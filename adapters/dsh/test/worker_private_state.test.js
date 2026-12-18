@@ -125,16 +125,52 @@ test('js_harness_worker_socket_parent_0700', { skip: !pythonAvailable() }, async
   }
 });
 
-test('js_harness_broad_parent_and_identity_repaired', { skip: !pythonAvailable() }, async (t) => {
+test('js_harness_broad_parent_refused_untouched_and_private_identity_record_replaced', { skip: !pythonAvailable() }, async (t) => {
   const base = scratch(t);
   const treeRoot = path.join(base, 'tree');
   writeTree(treeRoot);
+  // Round-21: an existing broad physical pact-harness leaf is not repaired.
   const stateRoot = path.join(base, 'state');
-  const worker = makeWorker(stateRoot, treeRoot);
-  const parent = path.dirname(worker.socketPath);
-  fs.mkdirSync(parent, { recursive: true });
+  const refusedWorker = makeWorker(stateRoot, treeRoot);
+  const refusedParent = path.dirname(refusedWorker.socketPath);
+  fs.mkdirSync(refusedParent, { recursive: true });
   fs.chmodSync(stateRoot, 0o700);
-  fs.chmodSync(parent, 0o777);
+  fs.chmodSync(refusedParent, 0o777);
+  const refusedRecord = identityPath(refusedWorker);
+  fs.writeFileSync(refusedRecord, '{"old":true}\n');
+  fs.chmodSync(refusedRecord, 0o644);
+  const beforeParent = fs.lstatSync(refusedParent);
+  const beforeRecord = fs.lstatSync(refusedRecord);
+  try {
+    await assert.rejects(refusedWorker.start(), (error) => {
+      assert.equal(error.code, STATE_PATH_UNSAFE);
+      assert.equal(error.path, fs.realpathSync(refusedParent));
+      assert.match(error.message, /existing directory is not private \(mode 0777, expected 0700\)/);
+      assert.match(error.message, /refusing to chmod it/);
+      return true;
+    });
+    assert.equal(refusedWorker.child, null, 'no child is spawned for a broad physical leaf');
+    assert.equal(refusedWorker.generation, 1);
+    const afterParent = fs.lstatSync(refusedParent);
+    assert.equal(afterParent.mode & 0o777, 0o777, 'broad leaf was not chmodded');
+    assert.equal(afterParent.ino, beforeParent.ino);
+    assert.equal(afterParent.ctimeMs, beforeParent.ctimeMs, 'broad leaf was not touched');
+    assert.equal(fs.lstatSync(refusedRecord).ino, beforeRecord.ino);
+    assert.equal(mode(refusedRecord), 0o644);
+    assert.equal(fs.readFileSync(refusedRecord, 'utf8'), '{"old":true}\n');
+    assert.deepEqual(fs.readdirSync(refusedParent).sort(), [path.basename(refusedRecord)]);
+  } finally {
+    refusedWorker.stop();
+  }
+
+  // With the already-private parent intact, the worker's owned-fd identity
+  // publication still replaces its own pre-existing broad record with 0600.
+  const privateState = path.join(base, 'private-state');
+  const worker = makeWorker(privateState, treeRoot);
+  const parent = path.dirname(worker.socketPath);
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  fs.chmodSync(privateState, 0o700);
+  fs.chmodSync(parent, 0o700);
   const record = identityPath(worker);
   fs.writeFileSync(record, '{"old":true}\n');
   fs.chmodSync(record, 0o644);
@@ -143,19 +179,19 @@ test('js_harness_broad_parent_and_identity_repaired', { skip: !pythonAvailable()
   try {
     await worker.start();
     child = worker.child;
-    assert.equal(mode(parent), 0o700, 'existing broad socket parent repaired');
     assert.equal(mode(record), 0o600, 'existing broad identity record replaced 0600');
     assert.notEqual(fs.lstatSync(record).ino, oldInode);
     const payload = JSON.parse(fs.readFileSync(record, 'utf8'));
     assert.equal(payload.pid, child.pid);
     assert.equal(payload.old, undefined);
-    assertWorkerPrivate(worker, stateRoot, child.pid);
+    assertWorkerPrivate(worker, privateState, child.pid);
   } finally {
     worker.stop();
     await waitForExit(child);
   }
   assert.equal(fs.existsSync(worker.socketPath), false);
   assert.equal(fs.existsSync(record), false);
+  assert.equal(mode(parent), 0o700);
 });
 
 test('js_harness_symlink_or_non_dir_parent_rejected', { skip: !pythonAvailable() }, async (t) => {
@@ -437,4 +473,180 @@ test('js_harness_configured_missing_parents_created_0700', { skip: !pythonAvaila
     assert.equal(mode(path.dirname(socket)), 0o700);
     assert.equal(mode(operator), 0o755);
   }
+});
+
+function canonicalSocketPath(worker, physicalRoot) {
+  return path.join(fs.realpathSync(physicalRoot), 'pact-harness', path.basename(worker.socketPath));
+}
+
+test('r21_adapter_owned_short_raw_alias_starts_real_worker_when_canonical_socket_is_too_long', { skip: !pythonAvailable() }, async (t) => {
+  const base = scratch(t);
+  const treeRoot = path.join(base, 'tree');
+  writeTree(treeRoot);
+  const physicalRoot = path.join(base, 'physical', 'p'.repeat(72));
+  fs.mkdirSync(physicalRoot, { recursive: true, mode: 0o700 });
+  fs.chmodSync(physicalRoot, 0o700);
+  const inner = path.join(base, 'short-b');
+  const outer = path.join(base, 'short-a');
+  fs.symlinkSync(physicalRoot, inner, 'dir');
+  fs.symlinkSync(inner, outer, 'dir');
+  const worker = makeWorker(outer, treeRoot);
+  const maxPathBytes = process.platform === 'linux' ? 107 : 103;
+  const rawSocket = worker.socketPath;
+  let child;
+  try {
+    await worker.start();
+    child = worker.child;
+    assert.ok(child && child.pid > 0);
+    const canonicalSocket = canonicalSocketPath(worker, physicalRoot);
+    assert.ok(Buffer.byteLength(canonicalSocket, 'utf8') > maxPathBytes, 'canonical physical socket exceeds AF_UNIX limit');
+    assert.ok(Buffer.byteLength(rawSocket, 'utf8') <= maxPathBytes, 'short operator alias keeps raw bind path under the limit');
+    assert.equal(worker.socketPath, rawSocket, 'worker keeps the raw alias spelling for bind and identity');
+    assert.equal(fs.lstatSync(outer).isSymbolicLink(), true);
+    assert.equal(fs.readlinkSync(inner), physicalRoot);
+    const payload = JSON.parse(fs.readFileSync(identityPath(worker), 'utf8'));
+    assert.equal(payload.pid, child.pid);
+    assert.equal(payload.socket, rawSocket);
+    assert.ok(fs.lstatSync(path.join(physicalRoot, 'pact-harness')).isDirectory());
+    assertWorkerPrivate(worker, physicalRoot, child.pid);
+    // The same raw socket under an operator-configured socketPath stays strict:
+    // its user-owned alias chain is refused without touching the physical dir.
+    const configured = makeWorker(physicalRoot, treeRoot, { socketPath: rawSocket });
+    const mirrored = (error) => error instanceof StatePathError && error.code === 'MIRROR_SYMLINKED_COMPONENT';
+    await assert.rejects(configured.start(), mirrored);
+    assert.equal(configured.child, null);
+    configured.stop();
+  } finally {
+    worker.stop();
+    await waitForExit(child);
+  }
+  assert.equal(fs.existsSync(worker.socketPath), false, 'raw alias socket cleaned up');
+  assert.equal(fs.existsSync(identityPath(worker)), false, 'raw alias identity cleaned up');
+  assert.deepEqual(fs.readdirSync(path.join(physicalRoot, 'pact-harness')), []);
+  assert.equal(fs.realpathSync(outer), fs.realpathSync(physicalRoot));
+  assert.equal(mode(physicalRoot), 0o700);
+});
+
+test('r21_adapter_owned_parent_refuses_below_root_symlink_non_dir_and_foreign_owners_without_mutation', { skip: !pythonAvailable() }, async (t) => {
+  const base = scratch(t);
+  const treeRoot = path.join(base, 'tree');
+  writeTree(treeRoot);
+
+  const state = path.join(base, 'state');
+  fs.mkdirSync(state, { mode: 0o700 });
+  fs.chmodSync(state, 0o700);
+  const victim = path.join(base, 'victim');
+  fs.mkdirSync(victim);
+  fs.chmodSync(victim, 0o755);
+  const sentinel = path.join(victim, 'operator-sentinel.txt');
+  fs.writeFileSync(sentinel, 'leave me alone\n');
+  fs.chmodSync(sentinel, 0o640);
+  fs.symlinkSync(victim, path.join(state, 'pact-harness'), 'dir');
+  const beforeState = fs.lstatSync(state);
+  const beforeVictim = fs.lstatSync(victim);
+  const beforeSentinel = fs.lstatSync(sentinel);
+  const linked = makeWorker(state, treeRoot);
+  try {
+    await assert.rejects(linked.start(), (error) => error instanceof StatePathError && error.code === 'MIRROR_SYMLINKED_COMPONENT');
+    assert.equal(linked.child, null);
+    assert.equal(fs.lstatSync(state).ctimeMs, beforeState.ctimeMs);
+    assert.equal(fs.lstatSync(victim).ctimeMs, beforeVictim.ctimeMs);
+    assert.equal(fs.lstatSync(victim).ino, beforeVictim.ino);
+    assert.equal(mode(victim), 0o755);
+    assert.equal(mode(sentinel), 0o640);
+    assert.equal(fs.lstatSync(sentinel).ctimeMs, beforeSentinel.ctimeMs);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'leave me alone\n');
+    assert.deepEqual(fs.readdirSync(victim), ['operator-sentinel.txt']);
+  } finally { linked.stop(); }
+
+  const nonDirState = path.join(base, 'state-file');
+  fs.mkdirSync(nonDirState, { mode: 0o700 });
+  fs.chmodSync(nonDirState, 0o700);
+  const leafFile = path.join(nonDirState, 'pact-harness');
+  fs.writeFileSync(leafFile, 'not a directory', { mode: 0o600 });
+  fs.chmodSync(leafFile, 0o600);
+  const beforeFile = fs.lstatSync(leafFile);
+  const fileWorker = makeWorker(nonDirState, treeRoot);
+  try {
+    await assert.rejects(fileWorker.start(), (error) => error instanceof StatePathError && error.code === STATE_PATH_UNSAFE);
+    assert.equal(fileWorker.child, null);
+    assert.equal(fs.lstatSync(leafFile).ino, beforeFile.ino);
+    assert.equal(fs.lstatSync(leafFile).ctimeMs, beforeFile.ctimeMs);
+    assert.equal(mode(leafFile), 0o600);
+    assert.equal(fs.readFileSync(leafFile, 'utf8'), 'not a directory');
+    assert.deepEqual(fs.readdirSync(nonDirState), ['pact-harness']);
+  } finally { fileWorker.stop(); }
+
+  // A same-UID process cannot create another owner on this host; deterministically
+  // simulate the ownership check seeing a foreign uid on the physical leaf.
+  const foreignState = path.join(base, 'state-foreign-simulation');
+  fs.mkdirSync(foreignState, { mode: 0o700 });
+  fs.chmodSync(foreignState, 0o700);
+  const foreignLeaf = path.join(foreignState, 'pact-harness');
+  fs.mkdirSync(foreignLeaf, { mode: 0o700 });
+  fs.chmodSync(foreignLeaf, 0o700);
+  const beforeForeign = fs.lstatSync(foreignLeaf);
+  const originalGetuid = process.getuid;
+  process.getuid = () => originalGetuid.call(process) + 1000;
+  try {
+    assert.throws(
+      () => preparePrivateSocketPath(path.join(foreignState, 'pact-harness', 'dsh-1-1.sock'), foreignState, { adapterOwned: true }),
+      (error) => error instanceof StatePathError && error.code === STATE_PATH_UNSAFE && /not owned by this user|owned by another user|different user/.test(error.message),
+    );
+  } finally {
+    process.getuid = originalGetuid;
+  }
+  assert.equal(fs.lstatSync(foreignLeaf).ino, beforeForeign.ino);
+  assert.equal(fs.lstatSync(foreignLeaf).ctimeMs, beforeForeign.ctimeMs);
+  assert.equal(mode(foreignLeaf), 0o700);
+  assert.deepEqual(fs.readdirSync(foreignLeaf), []);
+
+  // Shape and mode controls fail before touching the filesystem.
+  const shape = (error) => error instanceof StatePathError && error.code === STATE_PATH_UNSAFE;
+  assert.throws(() => preparePrivateSocketPath(path.join(foreignState, 'pact-harness', 'worker.sock'), foreignState, { adapterOwned: true }), shape);
+  assert.throws(() => preparePrivateSocketPath(path.join(foreignState, 'elsewhere', 'dsh-1-1.sock'), foreignState, { adapterOwned: true }), shape);
+  assert.throws(() => preparePrivateSocketPath(path.join(foreignState, 'pact-harness', 'dsh-1-1.sock'), foreignState, { configured: true, adapterOwned: true }), TypeError);
+  assert.throws(() => preparePrivateSocketPath(path.join(foreignState, 'pact-harness', 'dsh-1-1.sock'), undefined, { adapterOwned: true }), TypeError);
+});
+
+test('r21_direct_cli_without_opt_in_or_bad_adapter_leaf_refuses_without_mutation', { skip: !pythonAvailable() }, (t) => {
+  const base = scratch(t);
+  const treeRoot = path.join(base, 'tree');
+  writeTree(treeRoot);
+  const state = path.join(base, 'state');
+  fs.mkdirSync(state, { mode: 0o700 });
+  fs.chmodSync(state, 0o700);
+  const alias = path.join(base, 'alias');
+  fs.symlinkSync(state, alias, 'dir');
+  const env = { ...process.env, PYTHONPATH: SRC, PYTHONDONTWRITEBYTECODE: '1' };
+  // Installed default serve has no adapter opt-in: the user-owned alias parent
+  // is refused by the unchanged strict private-directory validation.
+  const direct = spawnSync('python3', ['-m', 'pact_harness', 'serve', '--socket', path.join(alias, 'pact-harness', 'dsh-1-1.sock'), '--plugin-root', treeRoot], { env, encoding: 'utf8', timeout: 15000 });
+  assert.notEqual(direct.status, 0, 'direct default serve must refuse an alias parent');
+  assert.match(direct.stderr, /^pact: pact-harness: unsafe private directory/);
+  assert.match(direct.stderr, /symlinked component refused|alias/);
+  assert.deepEqual(fs.readdirSync(state), [], 'refused direct serve created no parent, socket or record');
+
+  // The explicit Python opt-in validates the derived leaf name itself.
+  const wrongLeaf = spawnSync('python3', ['-m', 'pact_harness', 'serve', '--socket', path.join(alias, 'pact-harness', 'arbitrary.sock'), '--plugin-root', treeRoot, '--adapter-state-root', alias], { env, encoding: 'utf8', timeout: 15000 });
+  assert.notEqual(wrongLeaf.status, 0);
+  assert.match(wrongLeaf.stderr, /refusing a socket outside the derived adapter-owned pact-harness path/);
+  assert.deepEqual(fs.readdirSync(state), []);
+
+  // Even if a caller bypasses JS validation, Python never repairs a broad
+  // existing physical leaf under its explicit adapter opt-in.
+  const broadRoot = path.join(base, 'broad-root');
+  const broadLeaf = path.join(broadRoot, 'pact-harness');
+  fs.mkdirSync(broadLeaf, { recursive: true });
+  fs.chmodSync(broadRoot, 0o700);
+  fs.chmodSync(broadLeaf, 0o755);
+  const before = fs.lstatSync(broadLeaf);
+  const broad = spawnSync('python3', ['-m', 'pact_harness', 'serve', '--socket', path.join(broadRoot, 'pact-harness', 'dsh-1-1.sock'), '--plugin-root', treeRoot, '--adapter-state-root', broadRoot], { env, encoding: 'utf8', timeout: 15000 });
+  assert.notEqual(broad.status, 0);
+  assert.match(broad.stderr, /existing directory is not private \(mode 0755, expected 0700\)/);
+  assert.match(broad.stderr, /refusing to chmod it/);
+  assert.equal(fs.lstatSync(broadLeaf).ctimeMs, before.ctimeMs);
+  assert.equal(fs.lstatSync(broadLeaf).ino, before.ino);
+  assert.equal(mode(broadLeaf), 0o755);
+  assert.deepEqual(fs.readdirSync(broadLeaf), []);
 });

@@ -387,7 +387,88 @@ def test_cyclic_state_root_is_rejected_before_public_availability_gate(
     assert set(result) == {"type", "status", "ok", "code", "error", "message"}
     assert "baselinePath" not in result
     assert tree(tmp_path) == before
-    assert state.is_dir()
+    # A cyclic symlink is never a directory to the filesystem predicates; the
+    # fixture itself is the root loop and must remain untouched.
+    assert cyclic_root.is_symlink()
+    assert not cyclic_root.is_dir()
+
+
+
+@pytest.mark.parametrize("loop_kind", ["session_leaf_self_loop", "session_leaf_multistep_cycle"])
+def test_real_pinned_session_leaf_cycles_are_typed_mismatch_without_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loop_kind: str
+) -> None:
+    state = state_root(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / f"{loop_kind}-project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "CLAUDE.md").write_text("# doc\n", encoding="utf-8")
+    session_parent = state / "pact-sessions" / project.name
+    session_parent.mkdir(parents=True)
+    session_leaf = session_parent / "sess-resolver"
+    if loop_kind == "session_leaf_self_loop":
+        os.symlink(session_leaf.name, session_leaf)
+    else:
+        os.symlink("session-next", session_leaf)
+        os.symlink("session-tail", session_parent / "session-next")
+        os.symlink(session_leaf.name, session_parent / "session-tail")
+    expected = (
+        "cannot canonicalise pinned session directory: symlink loop detected while resolving "
+        "the pinned session directory"
+    )
+    baseline = session_parent / "claude-md-baseline.json"
+    before = tree(tmp_path)
+    assert any(kind == "l" for kind, _ in before), before
+    # The sibling baseline is a normal contained path; it must not be blamed
+    # for the cycle in the pinned session leaf.
+    assert project_memory._confined_baseline_path(baseline, state) == baseline.resolve(strict=False)
+    with pytest.raises(project_memory.ResolverError) as raised:
+        project_memory._reject_symlink_loop(session_leaf, "pinned session directory")
+    assert raised.value.code == project_memory.ERROR_MISMATCH
+    assert raised.value.message == expected
+    result = project_memory.resolve_project_memory(plugin_root(), request_for(project, project, state))
+    assert result["type"] == "resolve_project_memory"
+    assert result["status"] == "error" and result["ok"] is False
+    assert result["code"] == "resolver_mismatch"
+    assert result["error"] == expected
+    assert result["message"] == expected
+    assert set(result) == {"type", "status", "ok", "code", "error", "message"}
+    assert "baselinePath" not in result
+    assert tree(tmp_path) == before
+    # The valid sibling baseline still resolves and is not itself rejected.
+    assert project_memory._confined_baseline_path(baseline, state) == baseline.resolve(strict=False)
+
+
+def test_non_loop_session_derivation_runtime_error_keeps_truthful_generic_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = state_root(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / "generic-runtime-project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "CLAUDE.md").write_text("# doc\n", encoding="utf-8")
+    original_resolve = Path.resolve
+    failure_text = "injected pinned session derivation failure"
+
+    def failing_resolve(self: Path, *args, **kwargs):
+        if self.name == "sess-resolver" and self.parent.name == project.name and self.parent.parent.name == "pact-sessions":
+            # Non-loop RuntimeError injected without calling the vendor code.
+            raise RuntimeError(failure_text)
+        return original_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", failing_resolve)
+    expected = f"pinned session directory derivation failed: RuntimeError: {failure_text}"
+    before = tree(tmp_path)
+    result = project_memory.resolve_project_memory(plugin_root(), request_for(project, project, state))
+    assert result["type"] == "resolve_project_memory"
+    assert result["status"] == "error" and result["ok"] is False
+    assert result["code"] == project_memory.ERROR_MISMATCH
+    assert result["error"] == expected
+    assert result["message"] == expected
+    assert set(result) == {"type", "status", "ok", "code", "error", "message"}
+    assert "baselinePath" not in result
+    assert "symlink loop" not in result["error"].lower()
+    assert tree(tmp_path) == before
 
 
 def test_lexical_dotdot_baseline_escape_is_refused_before_canonicalization(tmp_path: Path) -> None:

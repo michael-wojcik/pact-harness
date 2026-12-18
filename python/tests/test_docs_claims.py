@@ -582,7 +582,7 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
 
 
 def test_round1_review_corrections_are_documented_truthfully() -> None:
-    """Round-20 truth: corrected retained observer/gate truth and R20 loop/state-leaf corrections; revisioned history remains dated."""
+    """Round-21 truth: adapter-owned derived socket-parent mode and pinned session-directory leaf loop rejection; prior revisions remain dated history."""
     readme = _plain(_page("README.md"))
     dsh = _plain(_page("docs/platforms/dsh.md"))
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
@@ -602,71 +602,94 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         'Direct file-descriptor, pre-bound native or external writes, SIGKILL, os._exit, native crash and hard termination are outside the observer; it is not transactional and gives no exactly-once guarantee on a broken stream.',
     ]
 
-    # ---- Plan Revision 23 controls; Revision 22 (§31), 21 (§30), 20 (§29), 19 (§28) and 18 (§27) are dated history. ----
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 23)")
-    assert plan.count("Revision 23 and Section 32 control") == 3
+    resolver_claims = [
+        'Round-21 also extends project-memory symlink-loop refusal to the pinned session-directory leaf under <stateRoot>/pact-sessions/<safe_slug>/<safe_session>.',
+        'A self or multi-step cyclic session leaf is refused deterministically as typed ERROR_MISMATCH resolver_mismatch with the stable message cannot canonicalise pinned session directory: symlink loop detected while resolving the pinned session directory on supported Python versions.',
+        'The earlier baseline/parent and state-root cyclic messages remain retained.',
+        'On the pinned derivation RuntimeError path the adapter classifies a real loop by probing the operands baseline/parent first and then the pinned session candidate, mirroring pinned slug/session sanitization only to identify which component loops and never matching exception text; a baseline or parent loop keeps its stable baseline diagnosis, a cyclic session leaf reports the session message, and a valid sibling baseline still resolves when only the session leaf loops.',
+        'A non-loop pinned-derivation RuntimeError, and the Python 3.12-style loop normalization that is not attributable to a real loop by operand probing, keeps the distinct generic typed diagnosis pinned session directory derivation failed: RuntimeError: ... rather than the cyclic session message; other canonicalization errors retain their prior handling.',
+        'The failure is typed and pathless with no baselinePath, no tree or state mutation, and existing point-in-time metadata-only reading without openat2, pinned directory handles or path-absence guarantees remains unchanged.',
+        'These Round-21 corrections install no installed host patch and change no parity verdict or promotion; dated owner and lead candidate observations are not official evidence, and only final emitted and audited Round-21 receipts at the exact frozen Round-21 source tree establish current measured counts.',
+        'Earlier Round-20 default derived-socket repair and session-leaf loop-classification statements are historical only and superseded by these current rules.',
+    ]
+
+    # ---- Plan Revision 24 controls; Revision 23 (§32), 22 (§31), 21 (§30), 20 (§29), 19 (§28) and 18 (§27) are dated history. ----
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 24)")
+    assert plan.count("Revision 24 and Section 33 control") == 3
     historic = plan.index("## 27. Revision 18 Addendum")
     previous = plan.index("## 28. Revision 19 Addendum")
     historical = plan.index("## 29. Revision 20 Addendum")
     prior_docs = plan.index("## 30. Revision 21 Addendum")
     r19_history = plan.index("## 31. Revision 22 Addendum")
-    current = plan.index("## 32. Revision 23 Addendum")
-    assert historic < previous < historical < prior_docs < r19_history < current
+    r20_history = plan.index("## 32. Revision 23 Addendum")
+    current = plan.index("## 33. Revision 24 Addendum")
+    assert historic < previous < historical < prior_docs < r19_history < r20_history < current
     assert plan.count("## 27. Revision 19 Addendum") == 0
     assert plan.count("## 28. Revision 19 Addendum") == 1
     assert plan.count("## 29. Revision 20 Addendum") == 1
     assert plan.count("## 30. Revision 21 Addendum") == 1
     assert plan.count("## 31. Revision 22 Addendum") == 1
     assert plan.count("## 32. Revision 23 Addendum") == 1
+    assert plan.count("## 33. Revision 24 Addendum") == 1
     history = plan[historic:previous]
     initial_history = plan[previous:historical]
     plan_history = plan[historical:prior_docs]
     docs_history = plan[prior_docs:r19_history]
-    plan_r19_history = plan[r19_history:current]
+    plan_r19_history = plan[r19_history:r20_history]
+    plan_r20_history = plan[r20_history:current]
     plan_current = plan[current:]
     require("plan historical section 27", history, [
-        "(historical; superseded by Revision 23 §32)",
+        "(historical; superseded by Revision 24 §33)",
         "Revision 18 was the controlling Round-16 truth reconciliation",
         "under plan revision 18 and audit run final-round16-",
         "it is never evidence, an oracle or source truth.",
     ])
     require("plan historical section 28", initial_history, [
         "Revision 19 was the controlling Round-17 truth reconciliation at that earlier freeze",
-        "Revision 23 §32 controls the shared raw blank gate admission, the independent per-origin turn-stopping policy, enforced-first block/refusal selection, corrected bounded delivery observation and the corrected wording of this earlier Round-17 summary.",
-        "(historical; superseded by Revision 23 §32)",
+        "Revision 24 §33 controls the shared raw blank gate admission, the independent per-origin turn-stopping policy, enforced-first block/refusal selection, corrected bounded delivery observation and the corrected wording of this earlier Round-17 summary.",
+        "(historical; superseded by Revision 24 §33)",
         "Revision 19 Addendum",
     ])
     require("plan historical section 29", plan_history, [
-        "Revision 20 recorded the accepted Round-17c/d behavior and evidence state at that earlier freeze; this section is retained only as history under Revision 23 §32.",
-        "Its old delivery-observer lifecycle and byte-count wording was inaccurate and is withdrawn; §32 states the corrected semantics.",
+        "Revision 20 recorded the accepted Round-17c/d behavior and evidence state at that earlier freeze; this section is retained only as history under Revision 24 §33.",
+        "Its old delivery-observer lifecycle and byte-count wording was inaccurate and is withdrawn; §33 states the corrected semantics.",
         "Round-17c/d behavior remains landed without a product or receipts-production change in Round 18.",
         "The initial Round-17 official generation and the earlier Round-17c/d official generation are superseded historical evidence and supply no current proof at this freeze.",
-        "(historical; superseded by Revision 23 §32)",
-        "The earlier Revision 20 observer lifecycle and byte-count wording was inaccurate and is superseded by the accurate character-count and bounded-retry semantics, residual limits and observer scope recorded in Revision 23 §32.",
+        "(historical; superseded by Revision 24 §33)",
+        "The earlier Revision 20 observer lifecycle and byte-count wording was inaccurate and is superseded by the accurate character-count and bounded-retry semantics, residual limits and observer scope recorded in Revision 24 §33.",
     ])
     require("plan historical section 30 Round-18 docs-only record", docs_history, [
-        "(historical; superseded by Revision 23 §32)",
-        "Revision 21 was the controlling Round-18 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 23 §32.",
+        "(historical; superseded by Revision 24 §33)",
+        "Revision 21 was the controlling Round-18 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 24 §33.",
         "Round 18 was documentation-only: it corrected the description of the existing Round-17c/d delivery observer, removed an obsolete duplicate gate paragraph from the DSH platform page, and updated proof labels and tests without changing product, receipts-production or host behavior.",
-        "Its observer lifecycle and character-count correction remains accurate landed truth and is restated for the current freeze in §32.3.",
+        "Its observer lifecycle and character-count correction remains accurate landed truth and is restated for the current freeze in §33.3.",
         "The Round-18 official generation and the earlier Round-17c/d and Round-17 initial official generations are superseded historical evidence and supply no current proof at this freeze.",
     ])
     require("plan retained historical Round-19 record", plan_r19_history, [
-        "(historical; superseded by Revision 23 §32)",
-        "Revision 22 recorded the accepted Round-19 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 23 §32.",
+        "(historical; superseded by Revision 24 §33)",
+        "Revision 22 recorded the accepted Round-19 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 24 §33.",
         "Round 19 landed two product corrections and their owned truth and tests with no installed-host patch and no gate verdict or promotion change.",
-        "Its closed affirmative native-bash-only legacy flat success admission, dual lexical-plus-canonical project-memory pinned-baseline containment, and its then-current F-TR-01 evidence condition and dated scoped observations are accurate history and remain retained where §32 does not supersede them.",
+        "Its closed affirmative native-bash-only legacy flat success admission, dual lexical-plus-canonical project-memory pinned-baseline containment, and its then-current F-TR-01 evidence condition and dated scoped observations are accurate history and remain retained where §33 does not supersede them.",
         "The Round-19 official generation and all earlier official generations are superseded historical evidence at this freeze and cannot retain eligibility.",
         "Strict installed foreground DTO normalization for bash and pwsh, descriptor-only JSON argument admission and all other parity verdicts are unchanged.",
     ])
-    require("plan current Round-20 introduction", plan_current, [
-        "Revision 23 is the controlling Round-20 truth reconciliation.",
-        "Round 20 lands two further product corrections and their owned truth and tests without patching the installed DSH host, changing host behavior, or changing any gate verdict, parity or promotion.",
-        "The installed DSH host remains the externally supplied 0.3.0-rc.4 executable; no host behavior change or graceful host turn-end claim is made.",
+    require("plan historical Round-20 revision record and current R21 proof", plan_r20_history, [
+        "Revision 23 recorded the accepted Round-20 truth reconciliation at that earlier freeze; this section is retained only as history under Revision 24 §33.",
+        "At that earlier freeze Round 20 landed two further product corrections and their owned truth and tests without patching the installed DSH host, changing host behavior, or changing any gate verdict, parity or promotion.",
+        "The installed DSH host remained the externally supplied 0.3.0-rc.4 executable; no host behavior change or graceful host turn-end claim was made.",
         "Revision 22's Round-19 strict closed affirmative legacy flat bash admission and dual normalized lexical-plus-canonical project-memory pinned-baseline containment remain landed behavior from that earlier round.",
         "Revision 21's Round-18 documentation-only observer lifecycle and character-count correction, Revision 20's accepted Round-17c/d raw gate/origin/block/observer semantics, and the retained receipt authority and task/state hardening remain accurate where not superseded here.",
         "The Round-19 official generation and all earlier official generations are superseded historical evidence.",
-        "Current proof is only final official Round-20 evidence emitted and audited on the exact frozen Round-20 source tree; missing, stale, unaudited or mismatching evidence supplies no current proof.",
+        "At that earlier freeze proof was only final official Round-20 evidence emitted and audited on the exact frozen Round-20 source tree, and that authority is superseded.",
+        "The Round-20 official generation is superseded historical evidence; current proof is only final official Round-21 evidence emitted and audited on the exact frozen Round-21 source tree, and missing, stale, unaudited or mismatching evidence supplies none.",
+        "Round-20's regular-file state-leaf checks and state-root/baseline loop rejection remain landed retained behavior; its earlier default derived socket-parent repair and cyclic session-leaf baseline classification are historical only and superseded by Round-21.",
+    ])
+    require("plan current Round-21 introduction", plan_current, [
+        "Revision 24 is the controlling Round-21 truth reconciliation.",
+        "Round 21 lands two further product corrections and their owned truth and tests without patching the installed DSH host, changing host behavior or changing any gate verdict, parity or promotion.",
+        "The installed DSH host remains externally supplied 0.3.0-rc.4; no host behavior change or graceful host turn-end claim is made.",
+        "D7 remains shadow, blocked and ineligible with EXT-F05 a documented external limit; D8 and worktree_guard remain shadow, blocked and ineligible as previously documented, and no frozen oracle verdict is upgraded.",
+        "Current proof is only the final official emitted-and-audited Round-21 evidence on the exact frozen Round-21 source tree",
     ])
     assert "Revision 22 is the controlling Round-19 truth reconciliation." not in plan_current
     assert "Revision 21 was the controlling Round-18 truth reconciliation" not in plan_current
@@ -693,7 +716,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "These are point-in-time checks only: they are not openat2, TOCTOU-free, existence or creation guarantees, and no other resolver paths are refactored.",
     ])
     # Round-20 product corrections in the controlling addendum.
-    require("plan current Round-20 symlink-loop rejection", plan_current, [
+    require("plan historical Round-20 symlink-loop rejection", plan_r20_history, [
         "After the existing normalized lexical strict-descendant checks and before the lenient resolve(strict=False) calls, _reject_symlink_loop calls os.path.realpath(..., strict=True) on stateRoot and then baselinePath solely to detect an OS-reported symlink loop (ELOOP).",
         "A detected loop raises typed ERROR_MISMATCH resolver_mismatch before any baselinePath is returned.",
         "The exact state-root message is 'cannot canonicalise state root: symlink loop detected while resolving state root'; the exact baseline message is 'cannot canonicalise pinned baseline path: symlink loop detected while resolving baseline or its parent components'.",
@@ -704,7 +727,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "These remain point-in-time checks: no pinned handle, openat2, TOCTOU-free, existence or creation guarantee is claimed, and other resolver paths are not refactored.",
         "Real symlink-loop tests cover self, multistep and cyclic-parent baseline loops and cyclic state-root loops before the availability gate, alongside affirmative contained-target and existing injected canonicalization controls.",
     ])
-    require("plan current Round-20 state-leaf publication", plan_current, [
+    require("plan historical Round-20 state-leaf publication", plan_r20_history, [
         "Both the existing-leaf preflight before any temporary is created and the second leaf check after fsync and close require a regular file after symlink refusal.",
         "An existing directory or other non-regular leaf is rejected as typed STATE_PATH_UNSAFE with exact message 'pact-dsh: state leaf is not a regular file: <canonical target>', without chmod, replacement or creation of a new persistent directory; only the owned temporary is cleaned up.",
         "At rename publication only a native error whose code is EISDIR is normalized to typed StatePathError STATE_PATH_UNSAFE with the same exact canonical-target message and the original native Error preserved as cause; every other rename error is rethrown as the identical original object with no guessed errno mapping.",
@@ -713,30 +736,55 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "EISDIR mapping was directly observed only on the macOS host; other errnos are exercised only as synthetic injected objects, and deterministic instrumentation at the fsync or rename seam is not a scheduler or multiprocess race proof.",
     ])
 
-    require("README Round-20 pinned-baseline symlink-loop truth", readme, [
-        "Round-20 corrects two further landed product seams with no installed-host patch and no gate verdict or promotion change.",
-        "For project-memory pinned-baseline confinement, after the normalized lexical strict-descendant checks and before the lenient canonical resolve(strict=False), the resolver probes each operand with os.path.realpath(strict=True) solely to detect an OS-reported symlink loop (ELOOP).",
-        "A loop while resolving the raw stateRoot or baselinePath or its parent components fails as typed ERROR_MISMATCH resolver_mismatch with no baselinePath returned.",
-        "The exact state-root message is cannot canonicalise state root: symlink loop detected while resolving state root; the exact baseline message is cannot canonicalise pinned baseline path: symlink loop detected while resolving baseline or its parent components.",
-        "State-root loop rejection runs before the public stateRoot availability isdir gate, and a cyclic pinned session-directory derivation RuntimeError containing a symlink loop maps to the baseline loop mismatch; other RuntimeErrors keep their distinct pinned-derivation diagnostic.",
-        "Non-loop OSError, RuntimeError or ValueError retains the existing canonicalization mismatch, real symlink aliases of stateRoot and contained leaf symlinks to existing targets remain accepted where the existing checks allow them, raw request echoes and pinned sessionDir spelling remain untouched, and the error payload keeps the same pathless typed mismatch keys with no baselinePath and no mutation.",
-        "These checks are point-in-time only, add no pinned directory handle or openat2 and make no TOCTOU-free, existence or creation guarantee",
+    require("README historical Round-20 pinned-baseline record", readme, [
+        "Historical Round-20 record, superseded by Round-21 and retained for provenance only: at that earlier freeze Round-20 corrected two further landed product seams with no installed-host patch and no gate verdict or promotion change.",
+        "At Round-20 a cyclic pinned session-directory derivation RuntimeError containing a symlink loop mapped to the baseline loop mismatch while other RuntimeErrors kept their distinct pinned-derivation diagnostic; Round-21 supersedes that session-leaf classification with the dedicated typed session-directory message and operand probing for current behavior.",
+        "Those checks were point-in-time only, added no pinned directory handle or openat2 and made no TOCTOU-free, existence or creation guarantee; other resolver paths were not refactored.",
+        "The earlier Round-19 statements above and this Round-20 record describe superseded authority; current proof is only the final official emitted-and-audited Round-21 evidence on the exact frozen Round-21 source tree.",
     ])
+    require("README current Round-21 worker socket-parent truth", readme, [
+        "Round-21 lands two further product corrections with no installed-host patch and no gate verdict, parity or promotion change.",
+        "Round-21 adds a narrow adapter-owned socket-parent mode for HarnessWorker's default derived path with stateRoot.",
+        'preparePrivateSocketPath(socketPath, stateRoot, {configured, adapterOwned}) requires mutually exclusive booleans; explicit configured socketPath, direct/default CLI without opt-in and unopted helpers retain prior strict or legacy contracts without this alias allowance.',
+        'adapterOwned requires string/String stateRoot, raw absolute parent equal to path.resolve(String(stateRoot))/pact-harness and a derived dsh-<pid>-<counter>.sock leaf.',
+        'It resolves the operator state-root alias to its physical root, refuses the filesystem anchor, requires the canonical pact-harness parent to already be a real same-UID exact-0700 directory or creates only missing directories 0700 beneath the resolved prefix, never chmods or repairs an existing broad, foreign, symlinked or mismatched leaf, requires canonical parent equality with expected parent and observed raw-parent realpath, and returns raw absolute alias spelling so a short operator symlink alias can start a real worker within AF_UNIX limits.',
+        'Existing below-root symlinked parents are refused with typed StatePathError MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves are refused with typed StatePathError STATE_PATH_UNSAFE without victim mutation.',
+        'HarnessWorker passes hidden optional --adapter-state-root only for this opt-in default.',
+        'warm.serve(strict_parent=True, adapter_state_root=...) validates before hooks import, revalidates after tree pin before unlink/bind requiring the same canonical parent path, and write_identity_record(adapter_state_root=..., expected_parent=validated_parent) revalidates before payload and again before dead-record pruning or temp creation.',
+        'Raw spelling is kept for bind, identity and cleanup.',
+        'These point-in-time same-UID cooperating-agent pathname checks compare canonical paths, not inodes or directory-handle identities; they give no openat2 atomicity or privilege separation and cannot prevent concurrent same-UID rename between validation and bind/write.',
+    ])
+    require("README current Round-21 resolver session-leaf truth", readme, resolver_claims)
     require("README Round-20 state-leaf publication truth", readme, [
         "Round-20 tightens that same atomic-publication confinement: both the existing-leaf preflight before any temporary is created and the second leaf check after fsync and close require a regular file after symlink refusal.",
         "An existing directory or other non-regular leaf is rejected as typed STATE_PATH_UNSAFE with message pact-dsh: state leaf is not a regular file: <canonical target>, without chmod, replacement or new persistent directory, and any owned temporary is cleaned up.",
         "At the rename publication step only a native error whose code is EISDIR is normalized to the same typed STATE_PATH_UNSAFE message and canonical target, preserving the original native Error as cause; any other rename error is rethrown as the identical original object without guessed errno mapping.",
         "This is a point-in-time path guard, not a directory-handle pin: same-UID substitution can still make publication fail typed on the host, but it is neither prevented nor rolled back.",
         "The EISDIR mapping was directly observed on the macOS host only; other errnos are exercised only as synthetic injected objects, and deterministic instrumentation at the fsync or rename seam is not a scheduler or multiprocess race proof.",
-        "For adapter state publication, an existing directory or other non-regular leaf is rejected in the preflight and second check as described above with no chmod of an existing file and cleanup of only the owned temporary, while at rename only a native EISDIR error maps to typed STATE_PATH_UNSAFE preserving its original cause; other errnos are rethrown identically and neither broad errno guessing nor prevention or rollback of same-UID substitution is claimed.",
+        "For adapter state publication, an existing directory or other non-regular leaf was rejected in preflight and the second check as described above with no chmod of an existing file and cleanup of only the owned temporary, while at rename only a native EISDIR error mapped to typed STATE_PATH_UNSAFE preserving its original cause; other errnos were rethrown identically and neither broad errno guessing nor prevention or rollback of same-UID substitution was claimed.",
     ])
-    require("DSH Round-20 pinned-baseline symlink-loop truth", dsh, [
-        "Round-20 tightens that pinned-baseline confinement without an installed-host patch or any parity verdict or promotion change.",
-        "_reject_symlink_loop calls os.path.realpath(..., strict=True) on stateRoot and then baselinePath solely to detect an OS-reported symlink loop (ELOOP).",
-        "A loop raises typed ERROR_MISMATCH resolver_mismatch before any baselinePath is returned.",
-        "The exact state-root message is cannot canonicalise state root: symlink loop detected while resolving state root; the exact baseline message is cannot canonicalise pinned baseline path: symlink loop detected while resolving baseline or its parent components.",
-        "State-root loop rejection runs before the public isdir availability gate in _resolve_with_pinned; a cyclic pinned session-directory derivation RuntimeError containing a symlink loop maps to the baseline mismatch while other RuntimeErrors keep their distinct pinned-derivation diagnostic.",
-        "Non-loop OSError, RuntimeError or ValueError retains the existing canonicalization mismatch.",
+    require("DSH historical Round-20 pinned-baseline record", dsh, [
+        "Historical Round-20 record, superseded by Round-21 and retained for provenance only: at that earlier freeze Round-20 corrected two further landed product seams with no installed-host patch and no gate verdict or promotion change.",
+        "At Round-20 a cyclic pinned session-directory derivation RuntimeError containing a symlink loop mapped to the baseline loop mismatch while other RuntimeErrors kept their distinct pinned-derivation diagnostic; Round-21 supersedes that session-leaf classification with the dedicated typed session-directory message and operand probing for current behavior.",
+        "Those checks were point-in-time only, added no pinned directory handle or openat2 and made no TOCTOU-free, existence or creation guarantee; other resolver paths were not refactored.",
+        "The earlier Round-19 statements above and this Round-20 record describe superseded authority; current proof is only the final official emitted-and-audited Round-21 evidence on the exact frozen Round-21 source tree.",
+    ])
+    require("DSH current Round-21 worker socket-parent truth", dsh, [
+        "Round-21 handles a narrow adapter-owned socket-parent mode for HarnessWorker's default derived path with stateRoot".replace("handles", "adds"),
+        "Round-21 adds a narrow adapter-owned socket-parent mode for HarnessWorker's default derived path with stateRoot.",
+        'preparePrivateSocketPath(socketPath, stateRoot, {configured, adapterOwned}) requires mutually exclusive booleans; explicit configured socketPath, direct/default CLI without opt-in and unopted helpers retain prior strict or legacy contracts without this alias allowance.',
+        'adapterOwned requires string/String stateRoot, raw absolute parent equal to path.resolve(String(stateRoot))/pact-harness and a derived dsh-<pid>-<counter>.sock leaf.',
+        'It resolves the operator state-root alias to its physical root, refuses the filesystem anchor, requires the canonical pact-harness parent to already be a real same-UID exact-0700 directory or creates only missing directories 0700 beneath the resolved prefix, never chmods or repairs an existing broad, foreign, symlinked or mismatched leaf, requires canonical parent equality with expected parent and observed raw-parent realpath, and returns raw absolute alias spelling so a short operator symlink alias can start a real worker within AF_UNIX limits.',
+        'Existing below-root symlinked parents are refused with typed StatePathError MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves are refused with typed StatePathError STATE_PATH_UNSAFE without victim mutation.',
+        'HarnessWorker passes hidden optional --adapter-state-root only for this opt-in default.',
+        'warm.serve(strict_parent=True, adapter_state_root=...) validates before hooks import, revalidates after tree pin before unlink/bind requiring the same canonical parent path, and write_identity_record(adapter_state_root=..., expected_parent=validated_parent) revalidates before payload and again before dead-record pruning or temp creation.',
+        'Raw spelling is kept for bind, identity and cleanup.',
+        'These point-in-time same-UID cooperating-agent pathname checks compare canonical paths, not inodes or directory-handle identities; they give no openat2 atomicity or privilege separation and cannot prevent concurrent same-UID rename between validation and bind/write.',
+    ])
+    require("DSH current Round-21 resolver session-leaf truth", dsh, resolver_claims[:6] + [
+        "The earlier Round-19 and Round-20 proof-authority sentences and Round-20 default-socket-repair or session-leaf classifications are historical records of superseded generations only; current proof authority is only the final official emitted-and-audited Round-21 receipts on the exact frozen Round-21 source tree.",
+        "These Round-21 product corrections change no installed host, parity verdict or promotion.",
+        "Dated owner candidate observations are not official evidence and establish no measured count or eligibility; only final emitted and audited Round-21 receipts at the exact frozen Round-21 source tree establish current measured counts.",
     ])
     require("DSH Round-20 state-leaf publication truth", dsh, [
         "both the existing-leaf preflight before temporary creation and the second leaf check after fsync and close require a regular file after symlink refusal.",
@@ -744,7 +792,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "At rename only a native error whose code is EISDIR is normalized to typed StatePathError STATE_PATH_UNSAFE with the same exact canonical-target message and original native Error preserved as cause; every other rename error is rethrown as the identical original object without guessed errno mapping.",
         "These are point-in-time path guards without a pinned directory handle: same-UID substitution can still make publication fail typed on the host, but it is neither prevented nor rolled back.",
         "EISDIR mapping was directly observed only on the macOS host; other errnos are synthetic injected objects only, and deterministic instrumentation at the fsync or rename seam is not a scheduler or multiprocess race proof.",
-        "These Round-20 product corrections change no installed host, parity verdict or promotion.",
+        "Those Round-20 product corrections changed no installed host, parity verdict or promotion.",
     ])
     # Shared raw policy admission contract, preserved raw provenance and separate sanitization.
     assert "A present turn_stop gate must be a string of at most 200 Unicode code points with at least one code point outside the 30-code-point blank set: U+0009 through U+000D, U+001C through U+0020, U+0085, U+00A0, U+1680, U+2000 through U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF." in plan_history
@@ -806,17 +854,17 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "The older description that retried cleanup serialization only while delivery was confirmed or spoke of complete-byte counts is withdrawn.",
     ])
     require("plan current retained authority and limits", plan_current, [
-        "The existing ordinary and cleanup authority, reserved exit 86, accurate owned_group_verified proof propagation, preserved scratch, and direct-file-descriptor/native/non-Python limits remain retained; no fresh complete Round-20 passing runtime-witness or evidence-suite count and no officially measured Round-20 predicate total are asserted here.",
+        "The existing ordinary and cleanup authority, reserved exit 86, accurate owned_group_verified proof propagation, preserved scratch, and direct-file-descriptor/native/non-Python limits remain retained; no fresh complete Round-21 passing runtime-witness or evidence-suite count and no officially measured Round-21 predicate total are asserted here.",
     ])
     assert "re-raises the original exception" not in plan_current
     require("plan current T0 governance", plan_current, [
         "F-TR-01 remains controlling governance truth: promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
         "The generic audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or computes coverage or eligibility.",
         "Audit success says nothing about whether eligible:true is justified.",
-        "The declarative Round-20 eligible:true condition is justified only when the final official emitted-and-audited Round-20 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result match, all emitted predicates true, the full emitted arm matrix matched pinned-hook expectations and binding to that exact frozen Round-20 source tree; stale evidence leaves the declaration unjustified without rewriting live gate behavior.",
-        "Only final emitted and audited Round-20 receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance.",
+        "The declarative Round-21 eligible:true condition is justified only when the final official emitted-and-audited Round-21 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result match, all emitted predicates true, the full emitted arm matrix matched pinned-hook expectations and binding to that exact frozen Round-21 source tree; stale evidence leaves the declaration unjustified without rewriting live gate behavior.",
+        "Only final emitted and audited Round-21 receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance.",
         "D7, D8 and worktree_guard remain shadow, blocked and ineligible for their documented external or separately unproven facts; EXT-F05 remains a documented external limit and no frozen oracle verdict is upgraded.",
-        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-20 witness and provenance snapshot under plan revision 23 and audit run final-round20- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth.",
+        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-21 witness and provenance snapshot under plan revision 24 and audit run final-round21- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth.",
         "Dynamic truth tests derive the live fingerprint and read actual emitted receipts; they never hardcode prospective hashes and never suppress freshness failures.",
     ])
     # Current claims never retain the withdrawn prose or mislabel dated history.
@@ -833,9 +881,9 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
 
     # ---- README current c/d condition, observer authority and limits. ----
     require("README current proof", readme, [
-        "Current proof is the final official Round-20 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-20 source tree: schemaVersion 2, comparison.result: match, all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations, bound to that source.",
+        "Current proof is the final official Round-21 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-21 source tree: schemaVersion 2, comparison.result: match, all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations, bound to that source.",
         "Missing, stale, unaudited or mismatching evidence supplies no current proof.",
-        "The Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, the Round-16 official, the Round-15 official, the Round-14 official, the Round-13 official, the Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
+        "The Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, the Round-16 official, the Round-15 official, the Round-14 official, the Round-13 official, the Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
     ])
     require("README R17cd summary", readme, [
         "Round-17c/d refines the Round-17 receipt report classification, origin-gate and task/atomic-path corrections without patching the installed host or adding a runtime-witness arm or predicate.",
@@ -902,14 +950,14 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
 
     # ---- DSH: dated status, raw admission, enforced-first policy, observer and provenance. ----
     require("DSH current status", dsh, [
-        "**Round-20 final evidence status.** Current official evidence is the final Round-20 evidence generation only when emitted and audited on the exact frozen Round-20 source tree.",
+        "**Round-21 final evidence status.** Current official evidence is the final Round-21 evidence generation only when emitted and audited on the exact frozen Round-21 source tree.",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set, enforced-first block/refusal selection and independent per-origin turn-stopping policy with truthful host-enforcement logging, and bounded embedded stdout delivery observation with partial or ambiguous delivery reported as cleanup failure at reserved exit 86 in owned evidence tooling, with no installed-host patch, no graceful-turn-end claim and no gate verdict or promotion changes.",
-        "The Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, The Round-16 official, the Round-15 official",
+        "The Round-20 official generation, The Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, The Round-16 official, the Round-15 official",
     ])
     require("DSH current proof and sidecar", dsh, [
         "Round-17c/d refines the Round-17 receipt report classification, origin-gate and task/atomic-path corrections without patching the installed host or adding a runtime-witness arm or predicate.",
-        "The excluded claims sidecar is a supplementary Round-20 witness/provenance snapshot bound to the final official emitted-and-audited Round-20 generation when current, under plan revision 23 with audit run name final-round20- plus the first eight hexadecimal characters of the current frozen source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
-        "The Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, The Round-16 official, the Round-15 official",
+        "The excluded claims sidecar is a supplementary Round-21 witness/provenance snapshot bound to the final official emitted-and-audited Round-21 generation when current, under plan revision 24 with audit run name final-round21- plus the first eight hexadecimal characters of the current frozen source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
+        "The Round-20 official generation, The Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, The Round-16 official, the Round-15 official",
     ])
     require("DSH raw gate admission", dsh, [
         "Round-17c/d makes the gate admission rule a shared raw policy contract.",
@@ -938,7 +986,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "The agent/turn-stopping origin log is either shadowed:true or omits shadowed and never reports shadowed:false, and a block gate or reason is never the source of an origin log.",
         "Existing block, loop and sink behavior is otherwise preserved.",
         "Fresh D7 acceptance for acceptance_stall_launcher requires the real additive gate on the validated v2 stop and rejects missing, null, blank, overlong, non-string, wrong-origin or cross-mode-differing gates; it verifies controlled calls 1–6, shadow never steering enforcement, and structured intent plus diagnostic guidance only.",
-        "The fresh controlled rc4 F05 probe exercises 14 checks and the Round-20 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16; historical Round-16 evidence remains 16 and is never substituted for current proof.",
+        "The fresh controlled rc4 F05 probe exercises 14 checks and the Round-21 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16; historical Round-16 evidence remains 16 and is never substituted for current proof.",
         "No installed live host or model turn is ended gracefully: D7 remains shadow, blocked and ineligible, and EXT-F05 remains the documented external host limit without a graceful turn-end control channel.",
     ])
     require("DSH governance summary policy and fresh validators", dsh, [
@@ -953,7 +1001,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "The agent/turn-stopping origin log is either shadowed:true or omits shadowed and never reports shadowed:false, and a block gate or reason is never the source of an origin log.",
         "Existing block, loop and sink behavior is otherwise preserved, and no graceful host turn end, steering capability or enforcement promotion is claimed.",
         "Fresh D7 validation requires the real additive gate naming acceptance_stall_launcher and rejects missing, null, raw-blank, overlong, non-string, wrong-origin and cross-mode-differing gates while retaining its deterministic 209 emitted predicates and controlled calls 1–6 shadow-never-steering evidence.",
-        "Fresh F05 boundary validation likewise requires that real gate; the fresh controlled rc4 probe exercises 14 checks and the fresh Round-20 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16, which remains 16 and is never substituted.",
+        "Fresh F05 boundary validation likewise requires that real gate; the fresh controlled rc4 probe exercises 14 checks and the fresh Round-21 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16, which remains 16 and is never substituted.",
         "This remains structured intent and diagnostic guidance only: no installed live host or model turn is ended gracefully, D7 stays shadow, blocked and ineligible, and EXT-F05 remains a documented external limit.",
         "These turn-stop and policy corrections are product/contract changes separate from owned receipts observation tooling and change no installed host, gate verdict, parity verdict or promotion status.",
     ])
@@ -1024,11 +1072,23 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "For adapter atomic state publication, both the existing-leaf preflight before temporary creation and the second leaf check after fsync and close require a regular file after symlink refusal.",
         "These are point-in-time path guards without a pinned directory handle: same-UID substitution can still make publication fail typed on the host, but it is neither prevented nor rolled back.",
     ])
-    require("merge short witness Round-20 product corrections", merge_s, [
+    require("merge short witness historical Round-20 product record", merge_s, [
         "Round-20 adds raw symlink-loop detection with strict realpath for project-memory stateRoot and baseline operands before lenient canonical resolution: ELOOP raises pathless typed resolver_mismatch with distinct exact state-root or baseline loop messages, state-root detection precedes the public availability gate, cyclic session-dir symlink-loop RuntimeError maps to the baseline mismatch, and other errors keep existing behavior; checks remain point-in-time only.",
         "Adapter state publication now requires a regular file at both existing-leaf checks, rejects existing directories or non-regular leaves with typed STATE_PATH_UNSAFE and cleans only its owned temporary, maps only native rename EISDIR to that typed error preserving its cause, rethrows all other errors identically, and claims no handle pin or race prevention or rollback.",
         "Host EISDIR mapping and deterministic seam tests are scoped observations only.",
-        "These product corrections change no parity verdict or promotion; only final audited Round-20 receipts establish current counts.",
+        "Those Round-20 product corrections changed no parity verdict or promotion; only final audited Round-20 receipts at that earlier freeze established the then-current counts, and that authority statement and its receipts are historical only and superseded by Round-21.",
+    ])
+    require("matrix current Round-21 merge witness truth and explicit historical supersession", merge_w, [
+        'Historical earlier-round record, superseded by Round-21 and retained for provenance only:',
+        'Round-21 supersedes the earlier Round-20 default derived adapter socket-parent repair description and its session-leaf loop classification; those earlier statements do not describe current Round-21 startup or resolver classification.',
+        "Round-21 adds a narrow adapter-owned socket-parent mode for HarnessWorker's default derived path with stateRoot. preparePrivateSocketPath(socketPath, stateRoot, {configured, adapterOwned}) requires mutually exclusive booleans; explicit configured socketPath, direct/default CLI without opt-in and unopted helpers retain prior strict or legacy contracts without this alias allowance. adapterOwned requires string/String stateRoot, raw absolute parent equal to path.resolve(String(stateRoot))/pact-harness and a derived dsh-<pid>-<counter>.sock leaf. It resolves the operator state-root alias to its physical root, refuses the filesystem anchor, requires the canonical pact-harness parent to already be a real same-UID exact-0700 directory or creates only missing directories 0700 beneath the resolved prefix, never chmods or repairs an existing broad, foreign, symlinked or mismatched leaf, requires canonical parent equality with expected parent and observed raw-parent realpath, and returns raw absolute alias spelling so a short operator symlink alias can start a real worker within AF_UNIX limits. Existing below-root symlinked parents are refused with typed StatePathError MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves are refused with typed StatePathError STATE_PATH_UNSAFE without victim mutation. HarnessWorker passes hidden optional --adapter-state-root only for this opt-in default. warm.serve(strict_parent=True, adapter_state_root=...) validates before hooks import, revalidates after tree pin before unlink/bind requiring the same canonical parent path, and write_identity_record(adapter_state_root=..., expected_parent=validated_parent) revalidates before payload and again before dead-record pruning or temp creation. Raw spelling is kept for bind, identity and cleanup. These point-in-time same-UID cooperating-agent pathname checks compare canonical paths, not inodes or directory-handle identities; they give no openat2 atomicity or privilege separation and cannot prevent concurrent same-UID rename between validation and bind/write. Round-21 also extends project-memory symlink-loop refusal to the pinned session-directory leaf under <stateRoot>/pact-sessions/<safe_slug>/<safe_session>. A self or multi-step cyclic session leaf is refused deterministically as typed ERROR_MISMATCH resolver_mismatch with the stable message cannot canonicalise pinned session directory: symlink loop detected while resolving the pinned session directory on supported Python versions. The earlier baseline/parent and state-root cyclic messages remain retained. On the pinned derivation RuntimeError path the adapter classifies a real loop by probing the operands baseline/parent first and then the pinned session candidate, mirroring pinned slug/session sanitization only to identify which component loops and never matching exception text; a baseline or parent loop keeps its stable baseline diagnosis, a cyclic session leaf reports the session message, and a valid sibling baseline still resolves when only the session leaf loops. A non-loop pinned-derivation RuntimeError, and the Python 3.12-style loop normalization that is not attributable to a real loop by operand probing, keeps the distinct generic typed diagnosis pinned session directory derivation failed: RuntimeError: ... rather than the cyclic session message; other canonicalization errors retain their prior handling. The failure is typed and pathless with no baselinePath, no tree or state mutation, and existing point-in-time metadata-only reading without openat2, pinned directory handles or path-absence guarantees remains unchanged. The earlier Round-19 and Round-20 proof-authority sentences and Round-20 default-socket-repair or session-leaf classifications are historical records of superseded generations only; current proof authority is only the final official emitted-and-audited Round-21 receipts on the exact frozen Round-21 source tree. These Round-21 product corrections change no installed host, parity verdict or promotion. Dated owner candidate observations are not official evidence and establish no measured count or eligibility; only final emitted and audited Round-21 receipts at the exact frozen Round-21 source tree establish current measured counts.",
+    ])
+    require("matrix current Round-21 veto truth and explicit historical supersession", veto, [
+        'Historical earlier-round record, superseded by Round-21 and retained for provenance only:',
+        "Round-21 supersedes the earlier Round-20 default derived adapter socket-parent repair description and its session-leaf loop classification; those earlier statements do not describe current Round-21 startup or resolver classification. Round-21 adds a narrow adapter-owned socket-parent mode for HarnessWorker's default derived path with stateRoot. preparePrivateSocketPath(socketPath, stateRoot, {configured, adapterOwned}) requires mutually exclusive booleans; explicit configured socketPath, direct/default CLI without opt-in and unopted helpers retain prior strict or legacy contracts without this alias allowance. adapterOwned requires string/String stateRoot, raw absolute parent equal to path.resolve(String(stateRoot))/pact-harness and a derived dsh-<pid>-<counter>.sock leaf. It resolves the operator state-root alias to its physical root, refuses the filesystem anchor, requires the canonical pact-harness parent to already be a real same-UID exact-0700 directory or creates only missing directories 0700 beneath the resolved prefix, never chmods or repairs an existing broad, foreign, symlinked or mismatched leaf, requires canonical parent equality with expected parent and observed raw-parent realpath, and returns raw absolute alias spelling so a short operator symlink alias can start a real worker within AF_UNIX limits. Existing below-root symlinked parents are refused with typed StatePathError MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves are refused with typed StatePathError STATE_PATH_UNSAFE without victim mutation. HarnessWorker passes hidden optional --adapter-state-root only for this opt-in default. warm.serve(strict_parent=True, adapter_state_root=...) validates before hooks import, revalidates after tree pin before unlink/bind requiring the same canonical parent path, and write_identity_record(adapter_state_root=..., expected_parent=validated_parent) revalidates before payload and again before dead-record pruning or temp creation. Raw spelling is kept for bind, identity and cleanup. These point-in-time same-UID cooperating-agent pathname checks compare canonical paths, not inodes or directory-handle identities; they give no openat2 atomicity or privilege separation and cannot prevent concurrent same-UID rename between validation and bind/write. Round-21 also extends project-memory symlink-loop refusal to the pinned session-directory leaf under <stateRoot>/pact-sessions/<safe_slug>/<safe_session>. A self or multi-step cyclic session leaf is refused deterministically as typed ERROR_MISMATCH resolver_mismatch with the stable message cannot canonicalise pinned session directory: symlink loop detected while resolving the pinned session directory on supported Python versions. The earlier baseline/parent and state-root cyclic messages remain retained. On the pinned derivation RuntimeError path the adapter classifies a real loop by probing the operands baseline/parent first and then the pinned session candidate, mirroring pinned slug/session sanitization only to identify which component loops and never matching exception text; a baseline or parent loop keeps its stable baseline diagnosis, a cyclic session leaf reports the session message, and a valid sibling baseline still resolves when only the session leaf loops. A non-loop pinned-derivation RuntimeError, and the Python 3.12-style loop normalization that is not attributable to a real loop by operand probing, keeps the distinct generic typed diagnosis pinned session directory derivation failed: RuntimeError: ... rather than the cyclic session message; other canonicalization errors retain their prior handling. The failure is typed and pathless with no baselinePath, no tree or state mutation, and existing point-in-time metadata-only reading without openat2, pinned directory handles or path-absence guarantees remains unchanged. The earlier Round-19 and Round-20 proof-authority sentences and Round-20 default-socket-repair or session-leaf classifications are historical records of superseded generations only; current proof authority is only the final official emitted-and-audited Round-21 receipts on the exact frozen Round-21 source tree. These Round-21 product corrections change no installed host, parity verdict or promotion. Dated owner candidate observations are not official evidence and establish no measured count or eligibility; only final emitted and audited Round-21 receipts at the exact frozen Round-21 source tree establish current measured counts.",
+    ])
+    require("matrix current Round-21 merge side effects truth and explicit historical supersession", merge_s, [
+        "Round-21 supersedes the earlier Round-20 default derived adapter socket-parent repair description and its session-leaf loop classification; those earlier statements do not describe current Round-21 startup or resolver classification. Round-21 adds HarnessWorker's opt-in adapter-owned socket-parent mode only for its default derived stateRoot path: configured paths, direct/default CLI without opt-in and unopted helpers keep prior contracts. Adapter-owned mode requires the exact raw derived parent and leaf shape, canonicalizes the operator alias to a physical root, rejects the filesystem anchor, accepts or creates only an owned exact-0700 canonical parent without repairing an existing broad/foreign/symlink/non-directory leaf, requires raw-parent realpath and expected canonical-parent path equality, and returns the raw alias spelling. Python serve and identity-record paths revalidate that canonical parent before hooks, before bind and before identity work; these are point-in-time pathname checks, not inode or handle pinning, privilege separation or TOCTOU immunity. Round-21 also deterministically rejects cyclic project-memory pinned session leaves with typed pathless resolver_mismatch and a dedicated stable session-loop message, retaining baseline/state-root diagnoses; RuntimeError classification probes operands without matching exception text, keeps a distinct generic diagnostic for non-loop or unattributable failures, and preserves valid sibling baselines and read-only metadata limits. Prior Round-19 and Round-20 statements are historical and superseded; only final official emitted-and-audited Round-21 receipts on the exact frozen Round-21 source tree establish current counts, and these product corrections change no parity verdict or promotion.",
     ])
     turn = _plain(claim["capabilities"]["control.turn.block"]["honestLimit"])
     stop = _plain(claim["capabilities"]["event.agent.stop"]["honestLimit"])
@@ -1039,15 +1099,19 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "claim veto": veto, "claim turn": turn, "claim stop": stop,
     }
     for label, surface in fields.items():
-        assert "Round-20" in surface, label
-        assert any(marker in surface for marker in ["final official Round-20", "final official emitted-and-audited Round-20", "final emitted and audited Round-20"]), label
+        assert "Round-21" in surface, label
+        assert any(marker in surface for marker in ["final official Round-21", "final official emitted-and-audited Round-21", "final emitted and audited Round-21"]), label
+        assert ("Round-20 official generation" in surface or "Round-20 official," in surface), label
+        assert "Only final emitted and audited Round-20 receipts establish actual measured counts" not in surface, label
+        assert "current proof authority is only the final official emitted-and-audited Round-20 receipts" not in surface, label
+        assert "final-round20-" not in surface and "final-round19-" not in surface, label
         assert "final official Round-16" not in surface, label
         assert "final official Round-17 " not in surface, label
         assert "final official Round-17c/d" not in surface, label
         assert "final official emitted-and-audited Round-17c/d" not in surface, label
         assert "final-round16-" not in surface, label
         assert "final-round17-" not in surface, label
-        assert "plan revision 20" not in surface and "plan revision 19" not in surface, label
+        assert all(token not in surface for token in ["plan revision 23", "plan revision 22", "plan revision 20", "plan revision 19"]), label
         assert "SIGTERM unwinding are preserved" not in surface, label
         assert "normally still re-raises" not in surface, label
     for label in ("claim stop", "claim turn", "EXT-F05", "D08 block"):
@@ -1060,7 +1124,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "this is not universal process-tree containment.",
         "Round-17c/d refines the product and Python-contract side of turn_stop origin-gate admission and selection.",
         "A present gate must be a string of at most 200 Unicode code points",
-        "the fresh Round-20 F05 boundary receipt carries 18 emitted predicates",
+        "the fresh Round-21 F05 boundary receipt carries 18 emitted predicates",
         "Earlier Round-17 staged stdout, SIGTERM masking, termination dominance, cleanup-reporting masks and failsafe",
     ])
     require("matrix merge witness receipt and observer corrected observer truth", merge_w, observer_truth)
@@ -1070,25 +1134,25 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "Round-17 initial official, Round-16 official, Round-15 official",
     ])
     require("matrix worktree boundary", worktree, [
-        "the final official Round-20 boundary receipt is the only current receipt proof",
+        "the final official Round-21 boundary receipt is the only current receipt proof",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
-        "The Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official generation, the Round-16 official generation",
+        "The Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official generation, the Round-16 official generation",
         "These conservative false negatives are deliberate. This proves adapter fail-closed behavior only on controlled synthetic tool.pre events, not a live installed-host invocation or filesystem edit, and worktree_guard remains shadow, blocked and ineligible for its separate unproven hook-side promotion facts regardless of matching evidence.",
     ])
     require("matrix D08 witness", d7_witness, [
-        "The current boundary proof condition is the final official Round-20 boundary receipt",
+        "The current boundary proof condition is the final official Round-21 boundary receipt",
         "all 11 emitted predicates true and bound to that final source",
         "the adapter emits no runtime warning — the product-scope limit is documentation-level only.",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
         "Round-17 initial official generation",
     ])
     require("matrix D08 boundary", d7_boundary, [
-        "current boundary evidence is the final official Round-20 EV-BOUND-D08",
-        "all 11 emitted predicates true and bound to the exact frozen Round-20 source",
+        "current boundary evidence is the final official Round-21 EV-BOUND-D08",
+        "all 11 emitted predicates true and bound to the exact frozen Round-21 source",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
     ])
     require("matrix D7 current runtime", d7_runtime + " " + d7_again, [
-        "Current deterministic evidence is the final official Round-20 runtime receipt",
+        "Current deterministic evidence is the final official Round-21 runtime receipt",
         "all 209 emitted predicates true and bound to that final source",
         "This gate stays shadow, parity blocked and ineligible even when the receipt matches",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
@@ -1096,19 +1160,19 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     require("matrix F05 and EXT-F05", f05_boundary + " " + ext_f05 + " " + turn, [
         "all 18 emitted predicates true and bound to that final source",
         "identical mirror boundaries/ext-f05.json regenerated from the same evidence",
-        "final official Round-20 EV-BOUND-F05",
+        "final official Round-21 EV-BOUND-F05",
         "closed_documented_external_limit, not parity promotion",
         "stays shadow, parity blocked and ineligible",
         "no installed live host/model turn-end claim is made",
     ])
     require("matrix veto governance", veto, [
-        "Only the final official emitted-and-audited Round-20 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-20 source tree establishes the current condition",
+        "Only the final official emitted-and-audited Round-21 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-21 source tree establishes the current condition",
         "It is static governance metadata, not a dynamically computed result",
-        "retained through Round-20",
+        "retained through Round-21",
         "There is no numeric PGID liveness check or signalling after",
         "this is not universal process-tree containment.",
         "Round-17c/d refines the product and Python-contract side of turn_stop origin-gate admission and selection.",
-        "the fresh Round-20 F05 boundary receipt carries 18 emitted predicates",
+        "the fresh Round-21 F05 boundary receipt carries 18 emitted predicates",
         "Earlier Round-17 staged stdout, SIGTERM masking, termination dominance, cleanup-reporting masks and failsafe",
     ])
     require("matrix veto governance corrected observer truth", veto, observer_truth)
@@ -1117,12 +1181,12 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "validate_handoff parity is blocked",
         "stays shadow, blocked and ineligible and is not promoted by evidence.",
         "the adapter emits no runtime warning.",
-        "Current boundary evidence for the separate product-scope external limit is the final official Round-20 EV-BOUND-D08",
+        "Current boundary evidence for the separate product-scope external limit is the final official Round-21 EV-BOUND-D08",
     ])
 
     # Preserve the accepted safety, provenance and governance regression coverage on the
     # historical addendum where those Round-17c/d facts remain recorded, and on the
-    # controlling Round-20 F-TR-01 addendum for the current proof and sidecar conditions.
+    # controlling Round-21 F-TR-01 addendum for the current proof and sidecar conditions.
     require("historical Round-17c/d retained hardening and provenance", plan_history, [
         "**Retained product and support hardening.** The product turn-stop correction is confined to DSH adapter and Python contract behavior and adds no installed-host patch or gate-promotion change.",
         "Raw blank-set admission, preserved raw gate provenance, independent per-origin turn-stopping policy with truthful host-enforcement logging, and enforced-first pre-step/post-execute block or refusal selection refine Round-17 policy without changing EXT-F05 external guidance-only limits.",
@@ -1135,24 +1199,25 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "The fresh controlled rc4 F05 boundary probe exercises 14 checks",
         "The Round-17c/d hermetic Python collect-only census measured 1,509 tests, up from the initial Round-17 measured 1,477 and the Round-16 reopened measured 1,417",
     ])
-    require("current Round-20 F-TR-01 governance and sidecar limits", plan_current, [
+    require("current Round-21 F-TR-01 governance and sidecar limits", plan_current, [
         "F-TR-01 remains controlling governance truth: promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
         "The generic audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or computes coverage or eligibility.",
         "Audit success says nothing about whether eligible:true is justified.",
-        "The declarative Round-20 eligible:true condition is justified only when the final official emitted-and-audited Round-20 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result match, all emitted predicates true, the full emitted arm matrix matched pinned-hook expectations and binding to that exact frozen Round-20 source tree; stale evidence leaves the declaration unjustified without rewriting live gate behavior.",
-        "Only final emitted and audited Round-20 receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance.",
+        "The declarative Round-21 eligible:true condition is justified only when the final official emitted-and-audited Round-21 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result match, all emitted predicates true, the full emitted arm matrix matched pinned-hook expectations and binding to that exact frozen Round-21 source tree; stale evidence leaves the declaration unjustified without rewriting live gate behavior.",
+        "Only final emitted and audited Round-21 receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance.",
         "D7, D8 and worktree_guard remain shadow, blocked and ineligible for their documented external or separately unproven facts; EXT-F05 remains a documented external limit and no frozen oracle verdict is upgraded.",
-        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-20 witness and provenance snapshot under plan revision 23 and audit run final-round20- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth.",
+        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-21 witness and provenance snapshot under plan revision 24 and audit run final-round21- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth.",
         "Dynamic truth tests derive the live fingerprint and read actual emitted receipts; they never hardcode prospective hashes and never suppress freshness failures.",
     ])
-    assert plan.count("Section 32 states the controlling Round-20 evidence gate") == 1
-    assert plan.count("Section 32 states the controlling Round-20 contract and evidence condition") == 1
-    assert "Section 30 states the controlling Round-20" not in plan
-    assert "Section 31 states the controlling Round-20" not in plan
+    assert plan.count("Section 33 states the controlling Round-21 evidence gate") == 1
+    assert plan.count("Section 33 states the controlling Round-21 contract and evidence condition") == 1
+    assert "Section 30 states the controlling Round-21" not in plan
+    assert "Section 31 states the controlling Round-21" not in plan
+    assert "Section 32 states the controlling Round-21" not in plan
     assert "Revision 20 §29 controls" not in plan
     assert "that earlier count was superseded by the Round-17c/d measured count recorded in Section 29." in initial_history
     assert "Round-19 measured count recorded in Section 29" not in plan
-    assert plan.count("**Bounded embedded stdout delivery observer and residual limits (withdrawn historical wording; corrected by Revision 23 §32).**") == 1
+    assert plan.count("**Bounded embedded stdout delivery observer and residual limits (withdrawn historical wording; corrected by Revision 24 §33).**") == 1
 
     # ---- Negative controls: weakening truth, stale proof, false promotion or universal guarantees must fail. ----
     eligibility = "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts."
@@ -1180,12 +1245,12 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     no_host_end = "No installed live host or model turn is ended gracefully: D7 remains shadow, blocked and ineligible, and EXT-F05 remains the documented external host limit without a graceful turn-end control channel."
     assert no_host_end in dsh
     assert _missing(dsh.replace(no_host_end, "The installed host now ends the turn gracefully."), [no_host_end]) == [no_host_end]
-    assert "Round-20 EV-RUNTIME-F01-ARMS" in plan_current and "final-round20-" in plan_current
-    old_proof = plan_current.replace("Round-20 EV-RUNTIME-F01-ARMS", "Round-17 EV-RUNTIME-F01-ARMS", 1)
-    assert old_proof != plan_current and "Round-17 EV-RUNTIME-F01-ARMS" in old_proof and _missing(old_proof, ["Round-20 EV-RUNTIME-F01-ARMS"]) == ["Round-20 EV-RUNTIME-F01-ARMS"]
-    stale_sidecar = plan_current.replace("final-round20-", "final-round17-")
-    assert stale_sidecar != plan_current and _missing(stale_sidecar, ["final-round20-"]) == ["final-round20-"]
-    removed_roster = "The Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, "
+    assert "Round-21 EV-RUNTIME-F01-ARMS" in plan_current and "final-round21-" in plan_current
+    old_proof = plan_current.replace("Round-21 EV-RUNTIME-F01-ARMS", "Round-17 EV-RUNTIME-F01-ARMS", 1)
+    assert old_proof != plan_current and "Round-17 EV-RUNTIME-F01-ARMS" in old_proof and _missing(old_proof, ["Round-21 EV-RUNTIME-F01-ARMS"]) == ["Round-21 EV-RUNTIME-F01-ARMS"]
+    stale_sidecar = plan_current.replace("final-round21-", "final-round17-")
+    assert stale_sidecar != plan_current and _missing(stale_sidecar, ["final-round21-"]) == ["final-round21-"]
+    removed_roster = "The Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official, "
     assert readme.count(removed_roster) == 1
     stale_superseded = readme.replace(removed_roster, "", 1)
     assert stale_superseded != readme and removed_roster not in stale_superseded and len(stale_superseded) == len(readme) - len(removed_roster)
@@ -1251,7 +1316,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert provenance_truth in readme
     wrong_provenance = readme.replace(provenance_truth, "initial Round-17 provenance snapshot recorded 40 objects and is authoritative over the final manifest.", 1)
     assert wrong_provenance != readme and "recorded 40 objects and is authoritative over the final manifest" in wrong_provenance and _missing(wrong_provenance, [provenance_truth]) == [provenance_truth]
-    supersede_truth = "Current proof is only final official Round-20 evidence emitted and audited on the exact frozen Round-20 source tree"
+    supersede_truth = "Current proof is only the final official emitted-and-audited Round-21 evidence on the exact frozen Round-21 source tree"
     assert supersede_truth in plan_current
     wrong_supersede = plan_current.replace(supersede_truth, "The earlier initial Round-17 official receipt remains current proof after any edit.", 1)
     assert "The earlier initial Round-17 official receipt remains current proof after any edit." in wrong_supersede and _missing(wrong_supersede, [supersede_truth]) == [supersede_truth]
@@ -1260,23 +1325,23 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert merge_promotion_truth in merge_w
     wrong_merge = merge_w.replace(merge_promotion_truth, "all emitted predicates were sampled without checking the full arm matrix.", 1)
     assert wrong_merge != merge_w and "sampled without checking the full arm matrix" in wrong_merge and _missing(wrong_merge, ["its full emitted arm matrix matched pinned-hook expectations"]) == ["its full emitted arm matrix matched pinned-hook expectations"]
-    counts_truth = "Only final emitted and audited Round-20 receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance."
+    counts_truth = "Only final emitted and audited Round-21 receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance."
     assert counts_truth in plan_current
     wrong_counts = plan_current.replace(counts_truth, "Fixed future F01 predicate totals are anticipated in advance and are official without receipts.", 1)
     assert "Fixed future F01 predicate totals are anticipated in advance" in wrong_counts and _missing(wrong_counts, [counts_truth]) == [counts_truth]
     assert "The Round-17c/d hermetic Python collect-only census measured 1,509 tests" in plan_history
     assert "No fresh complete Round-17c/d passing runtime-witness or evidence-suite count and no officially measured R17c/d predicate total are asserted here." in plan_history
-    current_limit_truth = "no fresh complete Round-20 passing runtime-witness or evidence-suite count and no officially measured Round-20 predicate total are asserted here."
+    current_limit_truth = "no fresh complete Round-21 passing runtime-witness or evidence-suite count and no officially measured Round-21 predicate total are asserted here."
     assert current_limit_truth in plan_current
     wrong_current_count = plan_current.replace(current_limit_truth, "A fresh complete Round-20 passing runtime-witness count is officially measured here.", 1)
     assert _missing(wrong_current_count, [current_limit_truth]) == [current_limit_truth]
-    readme_count_truth = "Round-20 truth reconciliation does not assert a fresh complete evidence-suite passing count here."
+    readme_count_truth = "Round-21 truth reconciliation does not assert a fresh complete evidence-suite passing count here."
     assert readme_count_truth in readme
     assert _missing(readme.replace(readme_count_truth, "Round-20 officially measured a fresh complete evidence-suite pass here."), [readme_count_truth]) == [readme_count_truth]
-    # Round-20 negative controls: typed ELOOP rejection and narrow native EISDIR mapping are not interchangeable with permissive loops or blanket error mapping.
-    loop_truth = "A loop raises typed ERROR_MISMATCH resolver_mismatch before any baselinePath is returned."
-    assert loop_truth in dsh
-    wrong_loop = dsh.replace(loop_truth, "A loop is silently resolved and returns a baselinePath without a mismatch.", 1)
+    # Round-20 historical and retained negative controls: typed ELOOP rejection and narrow native EISDIR mapping are not interchangeable with permissive loops or blanket error mapping.
+    loop_truth = "A detected loop raises typed ERROR_MISMATCH resolver_mismatch before any baselinePath is returned."
+    assert loop_truth in plan_r20_history
+    wrong_loop = plan_r20_history.replace(loop_truth, "A loop is silently resolved and returns a baselinePath without a mismatch.", 1)
     assert "silently resolved and returns a baselinePath" in wrong_loop and _missing(wrong_loop, [loop_truth]) == [loop_truth]
     matrix_loop_truth = "raising typed ERROR_MISMATCH resolver_mismatch before any baselinePath is returned."
     assert matrix_loop_truth in merge_w and matrix_loop_truth in veto
@@ -1298,3 +1363,28 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         assert "For adapter atomic state publication, both the existing-leaf preflight before temporary creation and the second leaf check after fsync and close require a regular file after symlink refusal." in surface, label
     assert "A loop is silently resolved and returns a baselinePath" not in dsh
     assert "Every rename error is normalized to typed STATE_PATH_UNSAFE" not in readme
+    # Round-21 negative controls: narrow adapter-owned strict confinement and typed session-leaf refusal must not weaken to automatic repair or the superseded baseline classification.
+    repair_truth = "never chmods or repairs an existing broad, foreign, symlinked or mismatched leaf"
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan current", plan_current), ("merge witness", merge_w), ("claim veto", veto)]:
+        assert repair_truth in surface, label
+        wrong_repair = surface.replace(repair_truth, "automatically repairs any existing broad or foreign socket parent")
+        assert wrong_repair != surface and "automatically repairs any existing broad or foreign socket parent" in wrong_repair and _missing(wrong_repair, [repair_truth]) == [repair_truth], label
+    session_truth = resolver_claims[1]
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan current", plan_current), ("merge witness", merge_w), ("claim veto", veto)]:
+        assert session_truth in surface, label
+        wrong_session = surface.replace(session_truth, "A cyclic pinned session leaf maps to the baseline loop mismatch rather than a dedicated session-directory diagnosis.")
+        assert wrong_session != surface and "maps to the baseline loop mismatch rather than a dedicated" in wrong_session and _missing(wrong_session, [session_truth]) == [session_truth], label
+    operand_truth = "never matching exception text"
+    assert operand_truth in plan_current and operand_truth in merge_w and operand_truth in veto
+    raw_operand_claim = merge_w.replace(operand_truth, "matches RuntimeError exception text", 1)
+    assert raw_operand_claim != merge_w and "matches RuntimeError exception text" in raw_operand_claim and _missing(raw_operand_claim, [operand_truth]) == [operand_truth]
+    assert "Round-21 automatically repairs an existing broad socket parent" not in readme and "Round-21 maps cyclic session leaves to the baseline diagnosis" not in dsh
+    # R21 error-code classification must remain split: below-root symlinked parents are MIRROR_SYMLINKED_COMPONENT; broad/foreign/non-directory/bad-shape leaves are STATE_PATH_UNSAFE. Neither may regress to the other error or mutate a victim.
+    old_socket_classification = "Existing broad, foreign-owned, below-root symlink, non-directory or bad-shape leaves are refused typed STATE_PATH_UNSAFE without victim mutation."
+    symlink_parent_truth = "Existing below-root symlinked parents are refused with typed StatePathError MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves are refused with typed StatePathError STATE_PATH_UNSAFE without victim mutation."
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan current", plan_current), ("merge witness", merge_w), ("claim veto", veto)]:
+        assert symlink_parent_truth in surface, label
+        wrong_class = surface.replace(symlink_parent_truth, "below-root symlinked socket parents are automatically repaired as STATE_PATH_UNSAFE after chmod and victim mutation")
+        assert wrong_class != surface and "below-root symlinked socket parents are automatically repaired" in wrong_class and _missing(wrong_class, [symlink_parent_truth]) == [symlink_parent_truth], label
+        assert old_socket_classification not in surface, label
+    assert "below-root symlinked socket parents are automatically repaired" not in readme and "below-root symlinked socket parents are automatically repaired" not in dsh and old_socket_classification not in readme and old_socket_classification not in dsh

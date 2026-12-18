@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import stat
 import subprocess
@@ -454,19 +455,115 @@ def _prune_dead_identity_records(socket_path: Path) -> None:
             continue
 
 
+_DERIVED_SOCKET_NAME = re.compile(r"dsh-[0-9]+-[0-9]+\.sock")
+
+
+def _canonical_adapter_root(raw_root: Path) -> Path:
+    """Resolve an operator state-root spelling to its physical directory.
+
+    The alias itself (for example a short `/tmp` symlink in front of a long
+    physical path) is allowed because it is the operator's explicit adapter
+    state root. Missing suffixes beneath an existing alias retain their
+    canonical prefix; dangling aliases, loops and non-directory ancestors are
+    refused without creating or changing anything.
+    """
+    cursor = raw_root
+    missing: list[str] = []
+    while True:
+        try:
+            info = os.lstat(cursor)
+        except FileNotFoundError:
+            if cursor.parent == cursor:
+                raise _private_dir_error(raw_root, "cannot locate an existing state-root ancestor")
+            missing.insert(0, cursor.name)
+            cursor = cursor.parent
+            continue
+        except OSError as exc:
+            raise _private_dir_error(raw_root, f"state-root ancestor cannot be inspected: {exc}", exc) from exc
+        break
+    try:
+        physical = Path(os.path.realpath(cursor, strict=True))
+        resolved_info = os.lstat(physical)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise _private_dir_error(raw_root, "state-root alias cannot be resolved to an existing directory", exc) from exc
+    if stat.S_ISLNK(resolved_info.st_mode) or not stat.S_ISDIR(resolved_info.st_mode):
+        raise _private_dir_error(raw_root, "state-root alias does not resolve to a directory")
+    resolved = physical.joinpath(*missing) if missing else physical
+    return resolved
+
+
+def ensure_adapter_socket_parent(socket_path: Path, adapter_state_root: Path | str) -> Path:
+    """Validate the opt-in HarnessWorker default socket parent; return its canonical path.
+
+    This is an explicit adapter-owned trust mode, not a relaxation of generic
+    private-directory validation. The raw socket must be exactly
+    ``<raw state root>/pact-harness/dsh-<pid>-<counter>.sock``. The raw root
+    may be an operator-controlled short alias (for example to keep bind()
+    within AF_UNIX's sun_path limit), while the existing physical
+    ``pact-harness`` leaf must already be a real, current-user-owned 0700
+    directory. It is never repaired or chmod'd here. Missing directories are
+    created 0700 only beneath the resolved physical prefix. The original raw
+    spelling remains the caller's bind and identity-record spelling.
+
+    This is a point-in-time pathname check for cooperating same-UID agents,
+    not privilege separation: without openat2-style resolution there is no
+    atomic guarantee against a concurrent same-UID rename between validation
+    and bind/write. Callers therefore revalidate before sensitive steps.
+    """
+    try:
+        raw_socket_text = os.fspath(socket_path)
+        raw_root_text = os.fspath(adapter_state_root)
+    except TypeError as exc:
+        raise _private_dir_error(Path(str(socket_path)), "socket path or adapter state root is not representable", exc) from exc
+    if not isinstance(raw_socket_text, str) or not raw_socket_text or not isinstance(raw_root_text, str) or not raw_root_text:
+        raise _private_dir_error(Path(str(socket_path)), "socket path and adapter state root must be non-empty text")
+    raw_socket = Path(os.path.abspath(raw_socket_text))
+    raw_root = Path(os.path.abspath(raw_root_text))
+    raw_parent = raw_root / WORKER_DIR
+    if raw_socket.parent != raw_parent or _DERIVED_SOCKET_NAME.fullmatch(raw_socket.name) is None:
+        raise _private_dir_error(raw_socket, "refusing a socket outside the derived adapter-owned pact-harness path")
+    canonical_root = _canonical_adapter_root(raw_root)
+    if canonical_root == Path(canonical_root.anchor):
+        raise _private_dir_error(raw_root, "refusing the filesystem root as an adapter state root")
+    expected_parent = canonical_root / WORKER_DIR
+    canonical_parent = ensure_private_dir(expected_parent, strict_existing=True)
+    if canonical_parent != expected_parent:
+        raise _private_dir_error(raw_parent, "physical socket parent does not match the resolved adapter state root")
+    try:
+        observed_parent = Path(os.path.realpath(raw_parent, strict=True))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise _private_dir_error(raw_parent, "raw socket parent cannot be resolved", exc) from exc
+    if observed_parent != canonical_parent:
+        raise _private_dir_error(raw_parent, "raw socket parent does not resolve to the validated private directory")
+    return canonical_parent
+
+
 def write_identity_record(
     socket_path: Path,
     plugin_root: Path,
     *,
     identity: Mapping[str, Any] | None = None,
     strict_parent: bool = False,
+    adapter_state_root: Path | str | None = None,
+    expected_parent: Path | None = None,
 ) -> Path:
     """Record this process's identity for the doctor to compare later.
 
     Serve passes the identity it validated after the import (its stamp was
     taken before it and re-checked after), so the record describes the tree the
-    worker actually imported rather than a second, later read.
+    worker actually imported rather than a second, later read. With the
+    explicit ``adapter_state_root`` opt-in, the canonical adapter-owned parent
+    is revalidated before any dead-record pruning or temporary creation (and
+    checked against ``expected_parent`` when supplied); ordinary callers keep
+    ``strict_parent`` validation unchanged.
     """
+    if expected_parent is not None and adapter_state_root is None:
+        raise TypeError("expected_parent requires adapter_state_root")
+    validated_parent: Path | None = None
+    if adapter_state_root is not None:
+        validated_parent = ensure_adapter_socket_parent(socket_path, adapter_state_root)
+        if expected_parent is not None and validated_parent != expected_parent:
+            raise _private_dir_error(Path(str(socket_path)), "adapter socket parent changed after validation")
     payload = dict(identity) if identity is not None else identity_payload(plugin_root)
     payload.update(
         {
@@ -479,7 +576,12 @@ def write_identity_record(
     # Validate the private parent before creating any temp in it. Adapter-owned
     # callers keep the legacy repair default; operator-configured paths opt in
     # to strict validation that never chmods an existing directory.
-    ensure_private_dir(path.parent, strict_existing=strict_parent)
+    if adapter_state_root is not None:
+        revalidated_parent = ensure_adapter_socket_parent(socket_path, adapter_state_root)
+        if validated_parent is not None and revalidated_parent != validated_parent:
+            raise _private_dir_error(path.parent, "adapter socket parent changed before writing the identity record")
+    else:
+        ensure_private_dir(path.parent, strict_existing=strict_parent)
     # A SIGKILLed worker cannot remove its own record; reap dead siblings now.
     _prune_dead_identity_records(socket_path)
     data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
@@ -735,6 +837,7 @@ __all__ = [
     "TreeUnstableError",
     "clear_cache",
     "digest_of",
+    "ensure_adapter_socket_parent",
     "identity_payload",
     "identity_record_path",
     "pin_identity",

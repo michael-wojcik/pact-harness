@@ -21,7 +21,7 @@ import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
-import { StatePathError, ensurePrivateDir } from './state_paths.js';
+import { StatePathError, STATE_PATH_UNSAFE, ensurePrivateDir, resolveStateRoot } from './state_paths.js';
 
 const START_TIMEOUT_MS = 20000;
 const DEFAULT_TIMEOUT_MS = 60000;
@@ -81,17 +81,65 @@ export function socketPathFor(stateRoot, pid = process.pid) {
  * Validate/create the socket parent as a real 0700 directory.
  * The operator-owned state root (and the platform temp directory) may be
  * aliases; everything below them is validated without following symlinks.
- * Default/derived adapter-owned socket parents keep private repair semantics
- * (an existing broader directory is repaired to 0700). A configured parent
- * (`configured: true`, an operator-supplied socketPath) is strict: an
- * existing directory must already be real, owned and exactly 0700, and is
- * never chmod'd; broader modes raise STATE_PATH_UNSAFE. Missing directories
- * are created 0700 in both modes.
+ * A configured parent (`configured: true`, an operator-supplied socketPath) is
+ * strict: an existing directory must already be real, owned and exactly 0700,
+ * and is never chmod'd; broader modes raise STATE_PATH_UNSAFE. The explicit
+ * `adapterOwned: true` opt-in is used only by HarnessWorker's default derived
+ * socket under an operator-owned stateRoot: the raw stateRoot may be a short
+ * symlink alias, but its canonical physical target must be owned by this uid;
+ * the raw socket parent must be exactly `<raw-root>/pact-harness` and the leaf
+ * `dsh-<pid>-<counter>.sock`. The physical leaf is validated or created with
+ * strictExisting: true (no repair, no chmod of a pre-existing broad or foreign
+ * directory) and never follows a symlink below the physical root. This is a
+ * same-uid, point-in-time path-based guard, not privilege separation or an
+ * openat2-style race exclusion. Direct helper callers without adapterOwned are
+ * not opted in; direct/legacy derivation retains repair semantics. Missing
+ * directories are created 0700 in every mode.
  * Returns the validated absolute socket path in the caller's spelling (keeping
  * macOS /var aliases short enough for AF_UNIX's sun_path limit).
  */
-export function preparePrivateSocketPath(socketPath, stateRoot, { configured = false } = {}) {
+const DERIVED_ADAPTER_SOCKET_LEAF = /^dsh-[0-9]+-[0-9]+\.sock$/;
+
+function validateAdapterOwnedSocketParent(absoluteSocket, stateRoot) {
+  const rawRoot = path.resolve(String(stateRoot));
+  const rawParent = path.join(rawRoot, 'pact-harness');
+  if (path.dirname(absoluteSocket) !== rawParent || !DERIVED_ADAPTER_SOCKET_LEAF.test(path.basename(absoluteSocket))) {
+    throw new StatePathError(
+      STATE_PATH_UNSAFE,
+      `pact-dsh: refusing a socket outside the derived adapter-owned pact-harness path: ${absoluteSocket}`,
+      { path: absoluteSocket },
+    );
+  }
+  // resolveStateRoot supports the operator-owned rawRoot alias, returns its
+  // physical directory, and refuses dangling aliases/non-directories.
+  const canonicalRoot = resolveStateRoot(rawRoot);
+  if (canonicalRoot === path.parse(canonicalRoot).root) {
+    throw new StatePathError(STATE_PATH_UNSAFE, 'pact-dsh: refusing the filesystem root as an adapter state root', {
+      path: rawRoot,
+    });
+  }
+  // strictExisting never chmods a pre-existing broad or foreign leaf; only a
+  // newly created missing pact-harness directory is assigned 0700.
+  const canonicalParent = ensurePrivateDir(canonicalRoot, ['pact-harness'], {
+    mode: 0o700,
+    strictExisting: true,
+  });
+  const expectedParent = path.join(canonicalRoot, 'pact-harness');
+  let observedRawParent;
+  try { observedRawParent = realpathSync(rawParent); } catch { observedRawParent = null; }
+  if (canonicalParent !== expectedParent || observedRawParent !== canonicalParent) {
+    throw new StatePathError(
+      STATE_PATH_UNSAFE,
+      `pact-dsh: socket parent does not resolve to the validated private directory: ${rawParent}`,
+      { path: rawParent },
+    );
+  }
+}
+
+export function preparePrivateSocketPath(socketPath, stateRoot, { configured = false, adapterOwned = false } = {}) {
   if (typeof configured !== 'boolean') throw new TypeError('pact-dsh: configured socket parent mode must be a boolean');
+  if (typeof adapterOwned !== 'boolean') throw new TypeError('pact-dsh: adapter-owned socket parent mode must be a boolean');
+  if (configured && adapterOwned) throw new TypeError('pact-dsh: configured and adapter-owned socket modes are mutually exclusive');
   const absoluteSocket = path.resolve(String(socketPath));
   const actualBytes = Buffer.byteLength(absoluteSocket, 'utf8');
   const limitBytes = AF_UNIX_SUN_PATH_BYTES;
@@ -103,6 +151,13 @@ export function preparePrivateSocketPath(socketPath, stateRoot, { configured = f
     );
   }
   const parent = path.dirname(absoluteSocket);
+  if (adapterOwned) {
+    if (typeof stateRoot !== 'string' && !(stateRoot instanceof String)) {
+      throw new TypeError('pact-dsh: adapter-owned socket parent requires a stateRoot');
+    }
+    validateAdapterOwnedSocketParent(absoluteSocket, stateRoot);
+    return absoluteSocket;
+  }
   const privateOptions = { mode: 0o700, strictExisting: configured };
   let canonicalDir;
   if (stateRoot) {
@@ -294,9 +349,12 @@ export class HarnessWorker {
     this.logger = options.logger;
     //: Classification: options.socketPath supplied (non-null/undefined) is an
     //: operator-configured path, honoured for every generation and validated
-    //: strictly without chmod. Omitted/null is adapter-owned: socketPathFor()
-    //: derives a path whose parent keeps 0700 repair, and each generation gets
-    //: a new path so a closing worker cannot race its replacement.
+    //: strictly without chmod. Omitted/null with a stateRoot is adapter-owned:
+    //: socketPathFor() derives a path under that root, whose canonical physical
+    //: pact-harness leaf must already be private 0700 or be newly created (never
+    //: repaired), and each generation gets a new leaf so a closing worker
+    //: cannot race its replacement. Without a stateRoot the temp default keeps
+    //: its legacy contract.
     this.optionsSocketPath = options.socketPath ?? null;
     this.socketPath = options.socketPath ?? socketPathFor(this.stateRoot);
     this.child = null;
@@ -349,10 +407,16 @@ export class HarnessWorker {
     this.generation += 1;
     this.stopping = false;
     this.socketPath = this.#nextSocketPath(this.generation === 1);
+    // Only the default derived socket under an operator-owned stateRoot opts
+    // into the adapter-owned trust rule. A configured socketPath and default
+    // temp-directory mode keep their existing strict/legacy contracts.
+    const adapterOwned = this.optionsSocketPath == null && Boolean(this.stateRoot);
     this.socketPath = preparePrivateSocketPath(this.socketPath, this.stateRoot, {
       configured: this.optionsSocketPath != null,
+      adapterOwned,
     });
     const args = ['-m', 'pact_harness', 'serve', '--socket', this.socketPath];
+    if (adapterOwned) args.push('--adapter-state-root', path.resolve(String(this.stateRoot)));
     if (this.pluginRoot) args.push('--plugin-root', String(this.pluginRoot));
     const child = spawn(this.python, args, {
       env: { ...this.env },

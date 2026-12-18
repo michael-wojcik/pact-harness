@@ -54,6 +54,7 @@ from ..contract import DIRECTIVE_CAPABILITIES, ENVELOPE_VERSIONS, TURN_STOP_CAPA
 from .worker_identity import (
     PrivateDirError,
     TreeUnstableError,
+    ensure_adapter_socket_parent,
     ensure_private_dir,
     identity_payload,
     pin_identity,
@@ -446,8 +447,24 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-def serve(socket_path: Path, plugin_root: Path, *, strict_parent: bool = True) -> None:
-    """Run the warm worker until interrupted."""
+def serve(
+    socket_path: Path,
+    plugin_root: Path,
+    *,
+    strict_parent: bool = True,
+    adapter_state_root: Path | str | None = None,
+) -> None:
+    """Run the warm worker until interrupted.
+
+    ``adapter_state_root`` is an explicit opt-in used only by HarnessWorker's
+    default derived socket path. The canonical adapter-owned parent is checked
+    before hooks are imported, revalidated just before unlink/bind, and again
+    before the identity record is written. It must stay the same private
+    physical directory; the original raw spelling is kept for bind/cleanup so
+    a short operator alias still fits AF_UNIX. This is a point-in-time check
+    for cooperating same-UID agents, not privilege separation or an openat2
+    atomicity guarantee. Direct CLI/default serve leaves it unset.
+    """
     if not warm_supported():
         raise WarmTransportError("the warm transport requires os.fork")
 
@@ -459,7 +476,11 @@ def serve(socket_path: Path, plugin_root: Path, *, strict_parent: bool = True) -
     # bind() so a platform alias such as macOS /var does not lengthen the
     # path past the AF_UNIX sun_path limit; the helper already proved the
     # final component is a real owned 0700 directory, never a symlink.
-    ensure_private_dir(socket_path.parent, strict_existing=strict_parent)
+    validated_adapter_parent: Path | None = None
+    if adapter_state_root is not None:
+        validated_adapter_parent = ensure_adapter_socket_parent(socket_path, adapter_state_root)
+    else:
+        ensure_private_dir(socket_path.parent, strict_existing=strict_parent)
     hooks_dir = plugin_root / "hooks"
     if not hooks_dir.is_dir():
         raise WarmTransportError(f"plugin root has no hooks directory: {plugin_root}")
@@ -477,6 +498,13 @@ def serve(socket_path: Path, plugin_root: Path, *, strict_parent: bool = True) -
             )
     except TreeUnstableError as exc:
         raise WarmTransportError(f"plugin tree is not readable as one observation: {exc}") from exc
+
+    if adapter_state_root is not None:
+        current_adapter_parent = ensure_adapter_socket_parent(socket_path, adapter_state_root)
+        if current_adapter_parent != validated_adapter_parent:
+            raise PrivateDirError(
+                f"pact-harness: unsafe private directory {socket_path.parent}: adapter socket parent changed before bind"
+            )
 
     try:
         socket_path.unlink()
@@ -502,7 +530,12 @@ def serve(socket_path: Path, plugin_root: Path, *, strict_parent: bool = True) -
         # of a second read) also keeps a failure inside the cleanup below.
         try:
             write_identity_record(
-                socket_path, plugin_root, identity=started, strict_parent=strict_parent
+                socket_path,
+                plugin_root,
+                identity=started,
+                strict_parent=strict_parent,
+                adapter_state_root=adapter_state_root,
+                expected_parent=validated_adapter_parent,
             )
         except TreeUnstableError as exc:
             raise WarmTransportError(

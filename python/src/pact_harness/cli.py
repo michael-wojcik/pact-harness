@@ -3190,7 +3190,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         )
         return EXIT_PROBLEM
     try:
-        serve(Path(args.socket), plugin_root)
+        if args.adapter_state_root is not None:
+            serve(Path(args.socket), plugin_root, adapter_state_root=Path(args.adapter_state_root))
+        else:
+            serve(Path(args.socket), plugin_root)
     except (WarmTransportError, PrivateDirError) as exc:
         print(f"pact: {exc}", file=sys.stderr)
         return EXIT_PROBLEM
@@ -3525,6 +3528,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--socket", required=True, metavar="PATH", help="unix socket to bind")
     serve.add_argument(
         "--plugin-root", metavar="DIR", help="vendored PACT tree to serve (default: resolve)"
+    )
+    serve.add_argument(
+        "--adapter-state-root",
+        metavar="DIR",
+        default=None,
+        help=argparse.SUPPRESS,
     )
     serve.set_defaults(func=_cmd_serve)
 

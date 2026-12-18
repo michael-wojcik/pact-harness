@@ -995,8 +995,8 @@ def _assert_final_sidecar_binding(
     actual_f01_sha: str,
     runtime_receipt: dict,
     *,
-    plan_revision: int = 23,
-    audit_round: str = "round20",
+    plan_revision: int = 24,
+    audit_round: str = "round21",
 ) -> None:
     """Validate a truthful final sidecar against the exact current source.
 
@@ -1036,7 +1036,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     assert payload["completeness"] == "complete"
     assert payload["namespace"] == "docs/review/dsh-parity-remediation-2026-12-17/claims"
     assert (root / "docs/plans/dsh-behavioral-parity-remediation.md").read_text(encoding="utf-8").startswith(
-        "# DSH Behavioral Parity Remediation Plan (Revision 23)"
+        "# DSH Behavioral Parity Remediation Plan (Revision 24)"
     )
     assert payload["baseline"]["commit"] == "b8c3f2776ec7ab99988923bef028779da4bc566f"
     assert set(payload["closureVocabulary"]) == {
@@ -1090,11 +1090,11 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
         # is Round-13, 16 is Round-14, 17 is Round-15, 18 is Round-16 and
         # 19 is the superseded initial Round-17 snapshot, 20 is the
         # superseded Round-17c/d contract, 21 is the superseded Round-18
-        # contract and 22 is the superseded Round-19 contract. Revision 23 is
-        # the current Round-20 contract. Any snapshot is current
+        # contract, 22 is the superseded Round-19 contract and 23 is the superseded Round-20 contract. Revision 24 is
+        # the current Round-21 contract. Any snapshot is current
         # only through final_bound above; otherwise it is deliberately
         # recognized as superseded, never promoted or rewritten.
-        historical_round = {5: ("round3", 343), 6: ("round4", 344), 8: ("round6", 344), 9: ("round7", 344), 10: ("round8", 345), 11: ("round9", 345), 12: ("round10", 345), 13: ("round11", 345), 14: ("round12", 345), 15: ("round13", 345), 16: ("round14", 345), 17: ("round15", 345), 18: ("round16", 345), 19: ("round17", 345), 20: ("round17", 345), 21: ("round18", 345), 22: ("round19", 345)}.get(payload["plan"]["revision"])
+        historical_round = {5: ("round3", 343), 6: ("round4", 344), 8: ("round6", 344), 9: ("round7", 344), 10: ("round8", 345), 11: ("round9", 345), 12: ("round10", 345), 13: ("round11", 345), 14: ("round12", 345), 15: ("round13", 345), 16: ("round14", 345), 17: ("round15", 345), 18: ("round16", 345), 19: ("round17", 345), 20: ("round17", 345), 21: ("round18", 345), 22: ("round19", 345), 23: ("round20", 345)}.get(payload["plan"]["revision"])
         assert historical_round is not None and payload["plan"]["path"] == "docs/plans/dsh-behavioral-parity-remediation.md"
         round_name, expected_files = historical_round
         assert final_audit_run == f"final-{round_name}-{binding['sourceTreeSha256'][:8]}"
@@ -1374,7 +1374,7 @@ def test_stale_receipt_or_code_hash_cannot_keep_eligibility() -> None:
 def test_final_sidecar_rev15_metadata_is_accepted_in_memory_with_strict_bindings() -> None:
     """Regression for the P1 final-bound contract mismatch (F-R13-SEC-01).
 
-    Round-20 controls with plan revision 23 and audit run final-round20-;
+    Round-21 controls with plan revision 24 and audit run final-round21-;
     explicit historical arguments keep the superseded Round-13 contract
     (revision 15, audit run final-round13-) regression-checked. The candidate
     here is only an in-memory copy; the excluded sidecar and official receipts
@@ -1410,15 +1410,15 @@ def test_final_sidecar_rev15_metadata_is_accepted_in_memory_with_strict_bindings
         audit_round="round13",
     )
 
-    # Current contract defaults must track Revision 23 / Round-20. This is a
+    # Current contract defaults must track Revision 24 / Round-21. This is a
     # genuinely shaped in-memory candidate bound to the actual on-disk receipt;
-    # it never claims that receipt is the final Round-20 official emission.
+    # it never claims that receipt is the final Round-21 official emission.
     current_candidate = deepcopy(candidate)
-    current_candidate["plan"]["revision"] = 23
-    current_candidate["finalEvidenceAudit"]["run"] = f"final-round20-{current['sha256'][:8]}"
+    current_candidate["plan"]["revision"] = 24
+    current_candidate["finalEvidenceAudit"]["run"] = f"final-round21-{current['sha256'][:8]}"
     _assert_final_sidecar_binding(current_candidate, current, actual_sha, runtime_receipt)
     old_default = deepcopy(current_candidate)
-    old_default["plan"]["revision"] = 22
+    old_default["plan"]["revision"] = 23
     with pytest.raises(AssertionError):
         _assert_final_sidecar_binding(old_default, current, actual_sha, runtime_receipt)
 
