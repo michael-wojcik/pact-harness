@@ -314,14 +314,117 @@ test('installed_dto_negatives_never_flatten', () => {
 });
 
 test('native_value_untouched', () => {
-  const value = { stdout: 'sensitive', stderr: 'err', exitCode: 0, extra: { keep: true } };
+  const value = { stdout: 'sensitive', stderr: 'err', exitCode: 0, interrupted: false };
   const exec = execFor('bash', { command: 'echo sensitive' });
   const argsSnapshot = structuredClone(exec.arguments);
   const event = pre(exec, { value });
   assert.deepEqual(event.tool.result, { stdout: 'sensitive', stderr: 'err', interrupted: false });
-  assert.deepEqual(value, { stdout: 'sensitive', stderr: 'err', exitCode: 0, extra: { keep: true } });
+  assert.deepEqual(value, { stdout: 'sensitive', stderr: 'err', exitCode: 0, interrupted: false });
   assert.deepEqual(exec.arguments, argsSnapshot);
   assert.equal(exec.arguments.command, 'echo sensitive');
+});
+
+test('r19_legacy_flat_bash_success_is_a_strict_closed_affirmative_shape', () => {
+  const flat = (stdout = 'ok', stderr = 'warn') => ({ stdout, stderr, interrupted: false });
+  const nullProto = Object.assign(Object.create(null), { stdout: 'null proto', stderr: '', exitCode: 0 });
+  for (const value of [
+    { stdout: 'ok', stderr: 'warn', exitCode: 0 },
+    { stdout: 'ok', stderr: 'warn', exitCode: 0, interrupted: false },
+    Object.freeze({ stdout: 'ok', stderr: 'warn', exitCode: 0, interrupted: false }),
+    nullProto,
+  ]) {
+    const expected = flat(value.stdout, value.stderr);
+    assert.deepEqual(normalizeToolResult('Bash', { command: 'echo ok' }, value, 'bash'), expected);
+    const event = pre(execFor('bash', { command: 'echo ok' }), { isError: false, value });
+    assert.deepEqual(event.tool.result, expected);
+  }
+  assert.deepEqual(normalizeToolResult('Bash', {}, { stdout: 'ok', stderr: 'warn', exitCode: -0 }, 'bash'), flat());
+
+  const cases = [
+    ['cold finding: reported error beside success-looking fields', { stdout: '', stderr: 'failed', exitCode: 0, error: 'failed', isError: true }],
+    ['unknown error field', { stdout: 'ok', stderr: '', exitCode: 0, error: 'partial failure' }],
+    ['unknown errorMessage field', { stdout: 'ok', stderr: '', exitCode: 0, errorMessage: 'failed' }],
+    ['unknown isError false', { stdout: 'ok', stderr: '', exitCode: 0, isError: false }],
+    ['unknown isError true', { stdout: 'ok', stderr: '', exitCode: 0, isError: true }],
+    ['extra nested payload', { stdout: 'ok', stderr: '', exitCode: 0, extra: { keep: true } }],
+    ['unknown extra undefined', { stdout: 'ok', stderr: '', exitCode: 0, extra: undefined }],
+    ['unknown isInterrupt false', { stdout: 'ok', stderr: '', exitCode: 0, isInterrupt: false }],
+    ['unknown is_interrupt false', { stdout: 'ok', stderr: '', exitCode: 0, is_interrupt: false }],
+    ['unknown aborted false', { stdout: 'ok', stderr: '', exitCode: 0, aborted: false }],
+    ['unknown timedOut false', { stdout: 'ok', stderr: '', exitCode: 0, timedOut: false }],
+    ['unknown signal null', { stdout: 'ok', stderr: '', exitCode: 0, signal: null }],
+    ['unknown signal', { stdout: 'ok', stderr: '', exitCode: 0, signal: 'SIGTERM' }],
+    ['unknown stopped', { stdout: 'ok', stderr: '', exitCode: 0, stopped: 'user' }],
+    ['unknown sandbox', { stdout: 'ok', stderr: '', exitCode: 0, sandbox: { mode: 'workspace-write', denied: false } }],
+    ['unknown truncated', { stdout: 'ok', stderr: '', exitCode: 0, truncated: false }],
+    ['unknown status', { stdout: 'ok', stderr: '', exitCode: 0, status: 'ok' }],
+    ['unknown jobId', { stdout: 'ok', stderr: '', exitCode: 0, jobId: 'job-1' }],
+    ['own kind even foreground', { stdout: 'ok', stderr: '', exitCode: 0, kind: 'foreground' }],
+    ['interrupted true', { stdout: 'ok', stderr: '', exitCode: 0, interrupted: true }],
+    ['interrupted string false', { stdout: 'ok', stderr: '', exitCode: 0, interrupted: 'false' }],
+    ['interrupted zero', { stdout: 'ok', stderr: '', exitCode: 0, interrupted: 0 }],
+    ['interrupted null', { stdout: 'ok', stderr: '', exitCode: 0, interrupted: null }],
+    ['interrupted own undefined', { stdout: 'ok', stderr: '', exitCode: 0, interrupted: undefined }],
+    ['missing exitCode', { stdout: 'ok', stderr: '' }],
+    ['exitCode null', { stdout: 'ok', stderr: '', exitCode: null }],
+    ['exitCode string zero', { stdout: 'ok', stderr: '', exitCode: '0' }],
+    ['exitCode false', { stdout: 'ok', stderr: '', exitCode: false }],
+    ['exitCode NaN', { stdout: 'ok', stderr: '', exitCode: Number.NaN }],
+    ['exitCode Infinity', { stdout: 'ok', stderr: '', exitCode: Number.POSITIVE_INFINITY }],
+    ['exitCode negative', { stdout: 'ok', stderr: '', exitCode: -1 }],
+    ['exitCode positive', { stdout: 'ok', stderr: '', exitCode: 1 }],
+    ['exitCode bigint', { stdout: 'ok', stderr: '', exitCode: 0n }],
+    ['missing stdout', { stderr: '', exitCode: 0 }],
+    ['stdout undefined', { stdout: undefined, stderr: '', exitCode: 0 }],
+    ['stdout null', { stdout: null, stderr: '', exitCode: 0 }],
+    ['stdout number', { stdout: 42, stderr: '', exitCode: 0 }],
+    ['stdout boxed string', { stdout: new String('ok'), stderr: '', exitCode: 0 }],
+    ['missing stderr', { stdout: 'ok', exitCode: 0 }],
+    ['stderr undefined', { stdout: 'ok', stderr: undefined, exitCode: 0 }],
+    ['stderr null', { stdout: 'ok', stderr: null, exitCode: 0 }],
+    ['stderr number', { stdout: 'ok', stderr: 7, exitCode: 0 }],
+    ['stderr boxed string', { stdout: 'ok', stderr: new String('err'), exitCode: 0 }],
+  ];
+  for (const [label, value] of cases) {
+    const snapshot = structuredClone(value);
+    const result = normalizeToolResult('Bash', { command: 'gh pr merge 7' }, value, 'bash');
+    assert.deepEqual(Object.keys(result), ['value'], label + ' direct wrapper');
+    assert.equal(result.value, value, label + ' direct raw identity');
+    const event = pre(execFor('bash', { command: 'gh pr merge 7' }), { isError: false, value });
+    assert.deepEqual(Object.keys(event.tool.result), ['value'], label + ' event wrapper');
+    assert.equal(event.tool.result.value, value, label + ' event raw identity');
+    assert.deepEqual(value, snapshot, label + ' raw value not mutated');
+  }
+
+  let getterCalls = 0;
+  const withGetter = { stdout: 'ok', stderr: '', exitCode: 0 };
+  Object.defineProperty(withGetter, 'error', { enumerable: true, get() { getterCalls++; return 'failed'; } });
+  const accessorResult = normalizeToolResult('Bash', {}, withGetter, 'bash');
+  assert.equal(accessorResult.value, withGetter);
+  assert.deepEqual(Object.keys(accessorResult), ['value']);
+  assert.equal(pre(execFor('bash', { command: 'true' }), { value: withGetter }).tool.result.value, withGetter);
+  assert.equal(getterCalls, 0, 'unknown accessor is rejected from descriptors without invocation');
+
+  const symbolKeyed = { stdout: 'ok', stderr: '', exitCode: 0 };
+  symbolKeyed[Symbol('extra')] = false;
+  const hidden = { stdout: 'ok', stderr: '', exitCode: 0 };
+  Object.defineProperty(hidden, 'hidden', { value: false, enumerable: false });
+  const inherited = Object.assign(Object.create({ extra: false }), { stdout: 'ok', stderr: '', exitCode: 0 });
+  for (const [label, value] of [['symbol key', symbolKeyed], ['non-enumerable key', hidden], ['custom prototype', inherited]]) {
+    assert.equal(normalizeToolResult('Bash', {}, value, 'bash').value, value, label);
+    assert.equal(pre(execFor('bash', { command: 'true' }), { value }).tool.result.value, value, label + ' event');
+  }
+  for (const trap of ['getPrototypeOf', 'ownKeys', 'getOwnPropertyDescriptor']) {
+    const hostile = new Proxy({ stdout: 'ok', stderr: '', exitCode: 0 }, { [trap]() { throw new Error(trap); } });
+    assert.equal(normalizeToolResult('Bash', {}, hostile, 'bash').value, hostile);
+    assert.equal(pre(execFor('bash', { command: 'true' }), { value: hostile }).tool.result.value, hostile);
+  }
+
+  // The closed legacy success form is native bash only; foreground DTO errors and interrupts stay uncertain.
+  for (const native of ['pwsh', 'terminal_send', 'Bash', undefined]) {
+    const value = { stdout: 'ok', stderr: '', exitCode: 0 };
+    assert.equal(normalizeToolResult('Bash', {}, value, native).value, value, String(native));
+  }
 });
 
 test('non_bash_value_not_unwrapped', () => {

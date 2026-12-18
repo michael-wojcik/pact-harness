@@ -805,8 +805,11 @@ export function normalizeToolResult(canonical, input, value, native) {
     //      {kind:'foreground', cwd, exitCode:0, signal:null, timedOut:false,
     //       aborted:false, timeoutMs, stdout:{text,truncated[,spillPath]},
     //       stderr:{text,truncated[,spillPath]}[,stopped][,sandbox]}
-    //   2. the legacy synthetic flat {stdout:string, stderr:string,
-    //      exitCode:0} fixture (no own kind field), for bash only.
+    //   2. the closed legacy synthetic flat success
+    //      {stdout:string, stderr:string, exitCode:0[, interrupted:false]} —
+    //      only those own data fields, for native bash only. Any other key,
+    //      including a reported error or genuine interruption, is not an
+    //      affirmative success and stays honestly wrapped.
     // Installed pwsh emits the same strict foreground DTO (with its sandbox
     // projection, which has no remote field), so native pwsh admits only that
     // closed installed form. Inherited, accessor, symbol-keyed, non-enumerable,
@@ -880,27 +883,27 @@ function installedForegroundShellSuccess(fields, native) {
   return { stdout: stdout.get('text'), stderr: stderr.get('text'), interrupted: false };
 }
 
-function hasRecognizedInterruptFields(fields) {
-  for (const key of ['interrupted', 'isInterrupt', 'is_interrupt', 'aborted', 'timedOut']) {
-    if (fields.has(key) && fields.get(key) !== undefined && fields.get(key) !== false) return true;
-  }
-  if (fields.has('signal')) {
-    const signal = fields.get('signal');
-    if (signal !== undefined && signal !== null && signal !== '') return true;
-  }
-  return false;
-}
+const LEGACY_BASH_SUCCESS_KEYS = new Set([
+  'stdout', 'stderr', 'exitCode', 'interrupted',
+]);
 
 function normalizeNativeShellSuccess(value, native) {
   const fields = readPlainJsonFields(value);
   if (!fields) return null;
   const installed = installedForegroundShellSuccess(fields, native);
   if (installed) return installed;
-  // The synthetic flat fixture is an accepted legacy shape for bash only;
-  // installed pwsh has no such result form.
+  // The synthetic flat fixture is an accepted legacy shape for native bash
+  // only; installed pwsh has no such result form. This is a closed affirmative
+  // success shape: reported errors, interruptions and unknown host fields can
+  // never masquerade as a completed command or retire an approval token.
   if (native !== 'bash' || fields.has('kind')) return null;
+  if (!hasOnlyFields(fields, LEGACY_BASH_SUCCESS_KEYS)) return null;
   if (typeof fields.get('stdout') !== 'string' || typeof fields.get('stderr') !== 'string') return null;
-  if (fields.get('exitCode') !== 0 || hasRecognizedInterruptFields(fields)) return null;
+  const exitCode = fields.get('exitCode');
+  if (typeof exitCode !== 'number' || !Number.isFinite(exitCode) || exitCode !== 0) return null;
+  // interrupted is optional for the legacy fixture, but if present must be
+  // exactly own false (not undefined, truthy, or a string).
+  if (fields.has('interrupted') && fields.get('interrupted') !== false) return null;
   return { stdout: fields.get('stdout'), stderr: fields.get('stderr'), interrupted: false };
 }
 

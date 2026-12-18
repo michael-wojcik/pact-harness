@@ -185,10 +185,12 @@ def test_baseline_path_matches_pinned_writer(tmp_path: Path, monkeypatch: pytest
     assert drift._BASELINE == "claude-md-baseline.json"
     session_dir = Path(result["sessionDir"])
     assert session_dir == state / "pact-sessions" / project.name / "sess-resolver"
-    expected_baseline = session_dir.parent / drift._BASELINE
+    expected_baseline = (session_dir.parent / drift._BASELINE).resolve(strict=False)
     assert result["baselinePath"] == str(expected_baseline)
+    assert Path(result["baselinePath"]).is_absolute()
+    assert Path(result["baselinePath"]) == expected_baseline
     assert Path(result["baselinePath"]).name == "claude-md-baseline.json"
-    assert Path(result["baselinePath"]).parent == session_dir.parent
+    assert Path(result["baselinePath"]).parent == session_dir.parent.resolve(strict=False)
     source = result["resolverSource"]
     assert source["baselineWriter"] == drift._write_baseline.__qualname__ == "_write_baseline"
     assert source["baselineWriterLine"] == drift._write_baseline.__code__.co_firstlineno
@@ -197,6 +199,156 @@ def test_baseline_path_matches_pinned_writer(tmp_path: Path, monkeypatch: pytest
     assert source["firstLine"] > 0
     assert pinned_doc[source["firstLine"] - 1].lstrip().startswith("def resolve_managed_document")
     assert not expected_baseline.exists()
+
+
+def test_symlink_alias_state_root_returns_canonical_baseline_without_rewriting_other_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    physical = tmp_path / "physical-state"
+    physical.mkdir()
+    alias = tmp_path / "state-alias"
+    os.symlink(physical, alias, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    project = tmp_path / "alias-project"
+    (project / ".claude").mkdir(parents=True)
+    doc = project / ".claude" / "CLAUDE.md"
+    doc.write_text("# alias doc\n", encoding="utf-8")
+    request = request_for(project, project, alias)
+    before = tree(tmp_path)
+    result = project_memory.resolve_project_memory(plugin_root(), request)
+    assert result["status"] == "ok", result
+    raw_baseline = alias / "pact-sessions" / project.name / "claude-md-baseline.json"
+    canonical_baseline = raw_baseline.resolve(strict=False)
+    assert canonical_baseline.is_relative_to(physical.resolve(strict=False))
+    assert result["baselinePath"] == str(canonical_baseline)
+    assert Path(result["baselinePath"]).is_absolute()
+    assert result["baselinePath"] != str(raw_baseline)
+    # Only baselinePath is canonicalized. The request keeps the raw alias and
+    # sessionDir/target stay exactly as the pinned resolver produced them.
+    assert result["request"]["stateRoot"] == str(alias)
+    assert result["request"]["stateRoot"] == request["stateRoot"]
+    assert result["sessionDir"] == str(alias / "pact-sessions" / project.name / "sess-resolver")
+    assert result["target"]["path"] == str(doc)
+    assert result["target"]["realpath"] == str(doc.resolve())
+    assert tree(tmp_path) == before
+    assert not canonical_baseline.exists()
+
+
+@pytest.mark.parametrize("escape_kind", ["parent_directory_symlink", "baseline_file_symlink"])
+def test_symlink_escaped_baseline_is_refused_with_typed_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, escape_kind: str
+) -> None:
+    state = state_root(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / "escape-project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "CLAUDE.md").write_text("# doc\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if escape_kind == "parent_directory_symlink":
+        os.symlink(outside, state / "pact-sessions", target_is_directory=True)
+    else:
+        sessions_dir = state / "pact-sessions" / project.name
+        sessions_dir.mkdir(parents=True)
+        escaped = sessions_dir / "claude-md-baseline.json"
+        (outside / "escaped-baseline.json").write_text("outside baseline untouched\n", encoding="utf-8")
+        os.symlink(outside / "escaped-baseline.json", escaped)
+    request = request_for(project, project, state)
+    before = tree(tmp_path)
+    result = project_memory.resolve_project_memory(plugin_root(), request)
+    assert result["type"] == "resolve_project_memory"
+    assert result["status"] == "error" and result["ok"] is False
+    assert result["code"] == project_memory.ERROR_MISMATCH
+    assert result["code"] == "resolver_mismatch"
+    assert "escapes canonical adapter stateRoot" in result["error"]
+    assert result["message"] == result["error"]
+    assert "baselinePath" not in result
+    assert tree(tmp_path) == before
+    if escape_kind == "parent_directory_symlink":
+        assert not (outside / "escaped-baseline.json").exists()
+    else:
+        assert (outside / "escaped-baseline.json").read_text(encoding="utf-8") == "outside baseline untouched\n"
+
+
+def test_lexical_dotdot_baseline_escape_is_refused_before_canonicalization(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    escaped = state / ".." / "outside-baseline.json"
+    # The old raw relative_to check accepted this path because the raw prefix
+    # matched. Normalized lexical containment must reject it without disk access.
+    assert escaped.relative_to(state).as_posix() == "../outside-baseline.json"
+    with pytest.raises(project_memory.ResolverError) as raised:
+        project_memory._confined_baseline_path(escaped, state)
+    assert raised.value.code == project_memory.ERROR_MISMATCH
+    assert "escapes adapter stateRoot" in raised.value.message
+    assert "after lexical normalization" in raised.value.message
+    # A state root that itself carries .. still works when the normalized
+    # baseline stays strictly below the normalized root.
+    dotted_root = tmp_path / "scratch" / ".." / "state"
+    inside = dotted_root / "pact-sessions" / "project" / "claude-md-baseline.json"
+    canonical = project_memory._confined_baseline_path(inside, dotted_root)
+    assert canonical == inside.resolve(strict=False)
+    assert canonical.is_absolute()
+    # Neither containment form accepts the root itself as a baseline target.
+    with pytest.raises(project_memory.ResolverError) as equal_lexical:
+        project_memory._confined_baseline_path(state, state)
+    assert equal_lexical.value.code == project_memory.ERROR_MISMATCH
+    os.symlink(state, state / "baseline-link", target_is_directory=True)
+    with pytest.raises(project_memory.ResolverError) as equal_resolved:
+        project_memory._confined_baseline_path(state / "baseline-link", state)
+    assert equal_resolved.value.code == project_memory.ERROR_MISMATCH
+    assert "not contained below canonical adapter stateRoot" in equal_resolved.value.message
+
+
+@pytest.mark.parametrize("failure", [OSError("unreadable path"), RuntimeError("symlink loop"), ValueError("bad path")])
+def test_baseline_canonicalization_failure_is_typed_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    state = state_root(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / "canonical-failure-project"
+    project.mkdir()
+    original_resolve = Path.resolve
+
+    def failing_resolve(self: Path, *args, **kwargs):
+        if self.name == "claude-md-baseline.json":
+            raise failure
+        return original_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", failing_resolve)
+    before = tree(tmp_path)
+    result = project_memory.resolve_project_memory(plugin_root(), request_for(project, project, state))
+    assert result["type"] == "resolve_project_memory"
+    assert result["status"] == "error" and result["ok"] is False
+    assert result["code"] == project_memory.ERROR_MISMATCH
+    assert "cannot canonicalise pinned baseline path" in result["error"]
+    assert result["message"] == result["error"]
+    assert tree(tmp_path) == before
+
+
+def test_state_root_canonicalization_failure_is_typed_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = state_root(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / "state-canonical-failure-project"
+    project.mkdir()
+    original_resolve = Path.resolve
+
+    def failing_resolve(self: Path, *args, **kwargs):
+        if str(self) == str(state):
+            raise RuntimeError("symlink loop at state root")
+        return original_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", failing_resolve)
+    before = tree(tmp_path)
+    result = project_memory.resolve_project_memory(plugin_root(), request_for(project, project, state))
+    assert result["status"] == "error" and result["ok"] is False
+    assert result["code"] == project_memory.ERROR_MISMATCH
+    assert "cannot canonicalise state root" in result["error"]
+    assert result["message"] == result["error"]
+    assert tree(tmp_path) == before
 
 
 def test_unavailable_returns_typed_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

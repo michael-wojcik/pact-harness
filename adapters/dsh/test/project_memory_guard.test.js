@@ -1651,11 +1651,16 @@ test('resolver_rpc_client_contract', async (t) => {
   assert.equal(rpc.target.exists, true);
   assert.equal(path.basename(rpc.target.path), 'CLAUDE.md');
   assert.equal(fs.realpathSync(rpc.target.path), docPath);
-  // The pinned baseline writer preserves the configured stateRoot spelling.
+  // baselinePath is the canonical resolved target, so a /tmp stateRoot alias
+  // reports its physical /private/tmp spelling. The request keeps the raw
+  // stateRoot spelling; resolution must remain read-only at that target.
+  const canonicalStateRoot = fs.realpathSync(stateRoot);
   const expectedBaseline = path.join(
-    stateRoot, 'pact-sessions', path.basename(realProject), 'claude-md-baseline.json',
+    canonicalStateRoot, 'pact-sessions', path.basename(realProject), 'claude-md-baseline.json',
   );
   assert.equal(rpc.baselinePath, expectedBaseline);
+  assert.equal(rpc.baselinePath, path.resolve(expectedBaseline));
+  assert.equal(rpc.request.stateRoot, stateRoot, 'the echoed request preserves the raw stateRoot spelling');
   assert.equal(fs.existsSync(expectedBaseline), false, 'resolution is read-only and must not create a baseline');
   assert.equal(rpc.resolverSource.module, 'shared.claude_md_manager');
   assert.equal(rpc.resolverSource.function, 'resolve_managed_document');

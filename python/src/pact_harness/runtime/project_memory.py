@@ -4,6 +4,15 @@ The DSH adapter must not guess where project memory lives. This module loads
 the pinned plugin's own resolver and drift helpers from the worker's plugin
 tree and answers one bounded request in an isolated forked child. It never
 creates, edits, or deletes project or state files: it only reads.
+
+The pinned session baseline must pass BOTH containment checks against the
+request's state root: a normalized lexical check (collapsing ``..`` without
+touching disk) and a canonical resolved check (following symlinks). Only then
+is ``baselinePath`` returned as the canonical absolute target
+``baseline_path.resolve(strict=False)`` — the physical path even when
+``request.stateRoot`` is a symlink alias. The request echoes the raw stateRoot,
+and ``sessionDir`` stays exactly as the pinned resolver produced it; neither
+is rewritten by baseline canonicalization.
 """
 
 from __future__ import annotations
@@ -226,6 +235,54 @@ def _source_identity(manager, drift, resolve_managed_document) -> dict[str, Any]
     }
 
 
+def _confined_baseline_path(baseline_path: Path, state_root: str | Path) -> Path:
+    """Return the canonical baseline target only after both containment checks.
+
+    First normalize both paths lexically (``os.path.normpath`` collapses ``..``
+    as text, without following symlinks or touching disk) and require the
+    baseline to be a strict descendant of the raw state root. Then resolve both
+    operands with ``strict=False`` and require the canonical baseline to be a
+    strict descendant of the canonical state root. A symlink alias naming the
+    state root is supported because its canonical baseline lands under the
+    canonical root; a symlinked parent or baseline that leads outside is
+    refused. The returned path is always ``baseline_path.resolve(strict=False)``.
+    Lexical escape, resolved escape, and canonicalization failure are typed
+    ERROR_MISMATCH. Only reads path metadata; never creates or modifies files.
+    """
+    lexical_root = Path(os.path.normpath(str(state_root)))
+    lexical_baseline = Path(os.path.normpath(str(baseline_path)))
+    try:
+        lexical_relative = lexical_baseline.relative_to(lexical_root)
+    except ValueError as exc:
+        raise ResolverError(
+            ERROR_MISMATCH,
+            f"pinned baseline path {baseline_path} escapes adapter stateRoot {state_root} after lexical normalization",
+        ) from exc
+    if not lexical_relative.parts:
+        raise ResolverError(
+            ERROR_MISMATCH,
+            f"pinned baseline path {baseline_path} is not contained below adapter stateRoot {state_root}",
+        )
+    try:
+        canonical_root = Path(state_root).resolve(strict=False)
+        canonical_baseline = baseline_path.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ResolverError(ERROR_MISMATCH, f"cannot canonicalise pinned baseline path: {exc}") from exc
+    try:
+        resolved_relative = canonical_baseline.relative_to(canonical_root)
+    except ValueError as exc:
+        raise ResolverError(
+            ERROR_MISMATCH,
+            f"resolved pinned baseline path {canonical_baseline} escapes canonical adapter stateRoot {canonical_root}",
+        ) from exc
+    if not resolved_relative.parts:
+        raise ResolverError(
+            ERROR_MISMATCH,
+            f"resolved pinned baseline path {canonical_baseline} is not contained below canonical adapter stateRoot {canonical_root}",
+        )
+    return canonical_baseline
+
+
 def _resolve_once(plugin_root: Path, inputs: dict[str, str]) -> dict[str, Any]:
     with _pinned_modules(plugin_root) as pinned:
         manager, drift, context, scope, pinned_paths = pinned
@@ -249,8 +306,8 @@ def _resolve_with_pinned(plugin_root: Path, inputs: dict[str, str], manager: Any
         configured = pinned_paths.get_claude_config_dir()
         try:
             configured_real = Path(configured).resolve()
-            state_real = Path(state_root).resolve()
-        except OSError as exc:
+            state_real = Path(state_root).resolve(strict=False)
+        except (OSError, RuntimeError, ValueError) as exc:
             raise ResolverError(ERROR_MISMATCH, f"cannot canonicalise state root: {exc}") from exc
         if configured_real != state_real:
             raise ResolverError(
@@ -298,20 +355,13 @@ def _resolve_with_pinned(plugin_root: Path, inputs: dict[str, str], manager: Any
             raise ResolverError(ERROR_MISMATCH, "pinned session directory derivation returned no path")
         session_dir = Path(session_dir_text)
         baseline_path = session_dir.parent / drift._BASELINE
-        try:
-            baseline_path.relative_to(Path(state_root))
-        except ValueError as exc:
-            raise ResolverError(
-                ERROR_MISMATCH,
-                f"pinned baseline path {baseline_path} escapes adapter stateRoot {state_root}",
-            ) from exc
+        baseline_real = str(_confined_baseline_path(baseline_path, state_root))
 
         target_path = Path(document.path)
         try:
             realpath = str(target_path.resolve(strict=False))
             base_real = str(Path(document.base).resolve(strict=False))
             root_real = str(Path(root).resolve(strict=False))
-            baseline_real = str(baseline_path)
         except OSError as exc:
             raise ResolverError(ERROR_UNAVAILABLE, f"cannot canonicalise resolved target: {exc}") from exc
         source = _source_identity(manager, drift, resolve_managed_document)
@@ -344,7 +394,11 @@ def resolve_project_memory(plugin_root: str | Path, request: Mapping[str, Any]) 
 
     Returns the JSON-ready RPC payload. Expected failures are typed with
     ``status: "error"``, ``ok: false`` and a stable ``code``; this function
-    never writes any project or state file.
+    never writes any project or state file. On success, ``baselinePath`` is
+    the canonical absolute ``baseline_path.resolve(strict=False)``, emitted
+    only after both lexical and resolved containment checks pass (including
+    when ``request.stateRoot`` is a symlink alias). The echoed request keeps
+    the raw stateRoot and ``sessionDir`` keeps the pinned resolver's own path.
     """
     try:
         inputs = _validated_inputs(request)
