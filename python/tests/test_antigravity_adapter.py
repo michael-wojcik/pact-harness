@@ -10998,3 +10998,474 @@ def test_cycle14_track1_regressions(tmp_path: Path) -> None:
     assert res_n3["decision"] == "deny"
     assert "simulated enforced hook boom" in res_n3["reason"]
     assert "pact-antigravity: PreToolUse evaluation error: simulated enforced hook boom" in err_n3.getvalue()
+
+
+# ─── Cycle 15 Track 1 Regressions (R15-B1, R15-B2, R15-S2, R15-S3, R15-N1, R15-N2, R15-N5) ──
+
+
+def test_cycle15_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R15-B1 (is_lead_agent_type + board isolation), R15-B2 (0700/UID/non-sticky warm socket parent), R15-S2 (source order + placeholders), R15-S3 (WARM=1 override), R15-N1/N2/N5."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+    import pact_harness.mcp.board as board_mod
+    from pact_harness.adapters.antigravity import (
+        TEAMMATE_FALLBACK_AGENT_TYPE,
+        is_lead_agent_type,
+    )
+    from pact_harness.runtime.warm import serve as warm_serve
+
+    # ── 1. R15-B1: Case/namespace-insensitive lead detection & board isolation ──
+    lead_variants = (
+        "pact-orchestrator",
+        "PACT:pact-orchestrator",
+        "pact:pact-orchestrator",
+        "Pact:pact-orchestrator",
+        "PACT-ORCHESTRATOR",
+        "Pact:PACT-ORCHESTRATOR",
+        "  Pact:pact-orchestrator  ",
+    )
+    for variant in lead_variants:
+        assert is_lead_agent_type(variant) is True, variant
+    for non_lead in (None, 123, "", "   ", "pact-backend-coder", "pact-teammate"):
+        assert is_lead_agent_type(non_lead) is False, non_lead
+
+    adapter = AntigravityAdapter()
+    for variant in ("Pact:pact-orchestrator", "PACT-ORCHESTRATOR", "Pact:PACT-ORCHESTRATOR"):
+        ev_lead = adapter.normalize(
+            _base_frame("SessionStart", agentType=variant),
+            default_role="unknown",
+        )
+        assert ev_lead.actor.role == "lead"
+        assert ev_lead.actor.type == LEAD_AGENT_TYPE
+
+    # Real MCP board end-to-end: teammates with mixed-case lead agentType CANNOT drain/ack team-lead messages
+    st_b1 = tmp_path / "st-r15-b1"
+    repo_b1 = tmp_path / "repo-r15-b1"
+    _init_git_repo(repo_b1)
+    root_sid_b1 = "c1500001-1111-4111-8111-000000000001"
+    team_b1 = team_name_for_session(root_sid_b1)
+    board = board_mod.Board(st_b1, namespace="antigravity")
+    created_b1 = board.create_team(repo_b1, root_sid_b1, team_b1)
+    lead_ctx = {
+        "project_dir": str(repo_b1),
+        "session_id": root_sid_b1,
+        "team": team_b1,
+        "actor": {"role": "lead", "name": "team-lead", "token": created_b1["token"]},
+    }
+    sec_added = board.add_member(lead_ctx, "secretary", "pact-secretary")
+    sec_ctx = {
+        "project_dir": str(repo_b1),
+        "session_id": root_sid_b1,
+        "team": team_b1,
+        "actor": {"role": "teammate", "name": "secretary", "token": sec_added["token"]},
+    }
+    board.send_message(sec_ctx, to="team-lead", message="lead-only-secret-r15-b1")
+    cfg_b1 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        state_root=st_b1,
+        warm_worker=False,
+    )
+    noop_eval = lambda _ev: []  # noqa: E731
+    for idx, variant in enumerate(
+        ("Pact:pact-orchestrator", "PACT-ORCHESTRATOR", "Pact:PACT-ORCHESTRATOR"),
+        start=1,
+    ):
+        for name_val in (None, "Backend Engineer", variant):
+            child_sid = f"c1500002-2222-4222-8222-0000000000{idx}{0 if name_val is None else 1}"
+            frame_kwargs: dict[str, Any] = {
+                "conversationId": child_sid,
+                "rootConversationId": root_sid_b1,
+                "cwd": str(repo_b1),
+                "workspacePaths": [str(repo_b1)],
+                "invocationNum": 1,
+                "agentType": variant,
+            }
+            if name_val is not None:
+                frame_kwargs["agentName"] = name_val
+            out_child = handle_hook_payload(
+                _base_frame("PreInvocation", **frame_kwargs),
+                cfg_b1,
+                evaluator=noop_eval,
+            )
+            assert "lead-only-secret-r15-b1" not in json.dumps(out_child), (variant, name_val)
+            # Direct defense-in-depth call on _drain_board_messages
+            steps_dir, ack_dir = bridge_mod._drain_board_messages(
+                st_b1,
+                project_dir=str(repo_b1),
+                board_session_id=root_sid_b1,
+                role="teammate",
+                agent_type=variant,
+                agent_name=name_val,
+            )
+            assert steps_dir == [] and ack_dir is None, (variant, name_val)
+
+    # Verify the lead's message is STILL unread after all teammate attempts
+    lead_inbox_before = board.list_messages(lead_ctx, unread_only=True)
+    assert any(
+        "lead-only-secret-r15-b1" in str(m.get("message", ""))
+        for m in lead_inbox_before.get("messages", [])
+    )
+
+    # Positive control: root lead with "Pact:pact-orchestrator" DOES resolve as lead and drain + ack!
+    out_lead, ack_lead = bridge_mod._handle_hook_with_ack(
+        _base_frame(
+            "PreInvocation",
+            conversationId=root_sid_b1,
+            rootConversationId=root_sid_b1,
+            cwd=str(repo_b1),
+            workspacePaths=[str(repo_b1)],
+            invocationNum=1,
+            agentType="Pact:pact-orchestrator",
+        ),
+        cfg_b1,
+        evaluator=noop_eval,
+    )
+    assert "lead-only-secret-r15-b1" in json.dumps(out_lead)
+    assert ack_lead is not None
+    ack_lead()
+    lead_inbox_after = board.list_messages(lead_ctx, unread_only=True)
+    assert lead_inbox_after.get("messages", []) == []
+
+    # record_team_member() & _mirror_spawned_member() NEVER persist lead agentType
+    st_mem_b1 = tmp_path / "st-r15-b1-mem"
+    sid_mem_b1 = "c15b1a00-1111-4111-8111-000000000001"
+    tm_b1 = team_name_for_session(sid_mem_b1)
+    for idx, variant in enumerate(
+        ("Pact:pact-orchestrator", "PACT-ORCHESTRATOR", "Pact:PACT-ORCHESTRATOR"),
+        start=1,
+    ):
+        updated_cfg = record_team_member(
+            st_mem_b1,
+            team_name=tm_b1,
+            session_id=sid_mem_b1,
+            cwd=str(repo_b1),
+            name=f"worker-{idx}",
+            agent_type=variant,
+        )
+        assert updated_cfg is not None
+        entry = next(m for m in updated_cfg["members"] if m["name"] == f"worker-{idx}")
+        assert entry["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+
+    spawn_ev_lead_type = adapter.normalize(
+        _base_frame(
+            "PostToolUse",
+            conversationId=sid_mem_b1,
+            rootConversationId=sid_mem_b1,
+            cwd=str(repo_b1),
+            workspacePaths=[str(repo_b1)],
+            toolCall={
+                "id": "t_r15_spawn_lead_type",
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "Pact:PACT-ORCHESTRATOR",
+                    "Name": "spawned-helper",
+                    "Prompt": "assist",
+                },
+            },
+            result='{"conversationId": "c15b1ch1-1111-4111-8111-000000000001"}',
+        ),
+        default_role="lead",
+    )
+    bridge_mod._mirror_spawned_member(st_mem_b1, spawn_ev_lead_type)
+    team_cfg_after = json.loads((st_mem_b1 / "teams" / tm_b1 / "config.json").read_text(encoding="utf-8"))
+    spawned_rec = next(m for m in team_cfg_after["members"] if m["name"] == "spawned-helper")
+    assert spawned_rec["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+
+    # ── 2. R15-B2: Warm-socket parent dir 0700 / UID / non-sticky checks + poll validation ──
+    with tempfile.TemporaryDirectory(prefix="pact-c15-b2-", dir="/tmp") as short_dir:
+        short_root = Path(short_dir)
+        plugin_copy = short_root / "plugin"
+        shutil.copytree(plugin_root() / "hooks", plugin_copy / "hooks")
+
+        # 2a. _validate_warm_socket refuses 0755, 0777, sticky (0o1700), /tmp, foreign UID, symlink parent
+        for bad_mode_name, bad_mode in (("dir755", 0o755), ("dir777", 0o777), ("sticky1700", 0o1700)):
+            d = short_root / bad_mode_name
+            d.mkdir(mode=0o700)
+            sock_p = d / "s.sock"
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(str(sock_p))
+            os.chmod(sock_p, 0o600)
+            s.close()
+            os.chmod(d, bad_mode)
+            try:
+                with pytest.raises(UnsafeStatePathError):
+                    _validate_warm_socket(sock_p)
+            finally:
+                os.chmod(d, 0o700)
+
+        # /tmp direct socket path is refused (sticky / foreign-owned)
+        with pytest.raises(UnsafeStatePathError):
+            _validate_warm_socket(Path("/tmp/pact-r15-b2-nonexistent.sock"))
+
+        # Symlink parent dir refused
+        real_d = short_root / "real-0700"
+        real_d.mkdir(mode=0o700)
+        sym_d = short_root / "sym-parent"
+        sym_d.symlink_to(real_d)
+        with pytest.raises(UnsafeStatePathError):
+            _validate_warm_socket(sym_d / "s.sock")
+
+        # Foreign st_uid parent dir refused (simulated cleanly via os.fstat wrapper)
+        uid_d = short_root / "foreign-uid"
+        uid_d.mkdir(mode=0o700)
+        uid_sock = uid_d / "u.sock"
+        s_u = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_u.bind(str(uid_sock))
+        os.chmod(uid_sock, 0o600)
+        s_u.close()
+        orig_fstat = os.fstat
+        target_ino = os.stat(uid_d).st_ino
+
+        class _ForeignStat:
+            def __init__(self, real_st: os.stat_result) -> None:
+                self._real = real_st
+                self.st_uid = os.getuid() + 1
+
+            def __getattr__(self, item: str) -> Any:
+                return getattr(self._real, item)
+
+        def _fake_foreign_fstat(fd: int) -> Any:
+            st = orig_fstat(fd)
+            if st.st_ino == target_ino:
+                return _ForeignStat(st)
+            return st
+
+        with monkeypatch.context() as mp_uid:
+            mp_uid.setattr(os, "fstat", _fake_foreign_fstat)
+            with pytest.raises(UnsafeStatePathError, match="owned by uid"):
+                _validate_warm_socket(uid_sock)
+            with pytest.raises(PermissionError, match="owned by uid"):
+                warm_serve(uid_sock, plugin_copy, idle_timeout_s=0.2)
+
+        # 2b. warm.serve() tightens owned 0777 parent dir to 0700 and refuses sticky / symlink parents
+        wide_dir = short_root / "wide-777"
+        wide_dir.mkdir(mode=0o700)
+        os.chmod(wide_dir, 0o777)
+        assert (stat.S_IMODE(wide_dir.stat().st_mode) & 0o077) != 0
+        wide_sock = wide_dir / "tightened.sock"
+        t_wide = threading.Thread(
+            target=warm_serve,
+            args=(wide_sock, plugin_copy),
+            kwargs={"idle_timeout_s": 0.25},
+            daemon=True,
+        )
+        t_wide.start()
+        t_wide.join(timeout=10.0)
+        assert not t_wide.is_alive()
+        assert stat.S_IMODE(wide_dir.stat().st_mode) == 0o700
+
+        sticky_serve_dir = short_root / "sticky-serve"
+        sticky_serve_dir.mkdir(mode=0o700)
+        os.chmod(sticky_serve_dir, 0o1700)
+        try:
+            with pytest.raises(PermissionError, match="sticky"):
+                warm_serve(sticky_serve_dir / "s.sock", plugin_copy, idle_timeout_s=0.2)
+            with pytest.raises(UnsafeStatePathError, match="sticky"):
+                bridge_mod._ensure_warm_worker(
+                    sticky_serve_dir / "s.sock",
+                    config=BridgeConfig(python=sys.executable, warm_worker=True),
+                    plugin_root=plugin_copy,
+                    state_root=short_root / "st-sticky",
+                )
+        finally:
+            os.chmod(sticky_serve_dir, 0o700)
+
+        with pytest.raises(PermissionError, match="symlink"):
+            warm_serve(sym_d / "s.sock", plugin_copy, idle_timeout_s=0.2)
+        with pytest.raises(UnsafeStatePathError):
+            bridge_mod._ensure_warm_worker(
+                sym_d / "s.sock",
+                config=BridgeConfig(python=sys.executable, warm_worker=True),
+                plugin_root=plugin_copy,
+                state_root=short_root / "st-sym",
+            )
+
+        # 2c. _ensure_warm_worker() tightens owned 0755 dir & validates socket BEFORE ping in readiness poll
+        ens_dir = short_root / "ens-755"
+        ens_dir.mkdir(mode=0o700)
+        os.chmod(ens_dir, 0o755)
+        ens_sock = ens_dir / "ens.sock"
+        poll_order: list[str] = []
+        orig_validate = bridge_mod._validate_warm_socket
+        orig_ping = bridge_mod._ping_warm_socket
+
+        def _spy_validate(sp: Path, **kw: Any) -> bool:
+            res = orig_validate(sp, **kw)
+            if sp == ens_sock and res:
+                poll_order.append("validate")
+            return res
+
+        def _spy_ping(sp: Path, **kw: Any) -> bool:
+            if sp == ens_sock:
+                poll_order.append("ping")
+            return orig_ping(sp, **kw)
+
+        try:
+            with monkeypatch.context() as mp_ens:
+                mp_ens.setattr(bridge_mod, "_validate_warm_socket", _spy_validate)
+                mp_ens.setattr(bridge_mod, "_ping_warm_socket", _spy_ping)
+                ok_ens = bridge_mod._ensure_warm_worker(
+                    ens_sock,
+                    config=BridgeConfig(python=sys.executable, warm_worker=True),
+                    plugin_root=plugin_copy,
+                    state_root=short_root / "st-ens",
+                    budget_s=8.0,
+                )
+            assert ok_ens is True
+            assert stat.S_IMODE(ens_dir.stat().st_mode) == 0o700
+            assert "validate" in poll_order and "ping" in poll_order
+            assert poll_order.index("validate") < poll_order.index("ping")
+        finally:
+            _stop_worker_from_identity(ens_sock)
+
+        # ── 7. R15-N5: _ping_warm_socket_info caps streaming peer > 65,536 bytes without '\n' ──
+        stream_sock = short_root / "stream-n5.sock"
+        stream_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stream_srv.bind(str(stream_sock))
+        os.chmod(stream_sock, 0o600)
+        stream_srv.listen(1)
+        stream_srv.settimeout(3.0)
+
+        def _stream_forever() -> None:
+            try:
+                conn, _ = stream_srv.accept()
+                with conn:
+                    conn.settimeout(1.0)
+                    try:
+                        conn.recv(1024)
+                    except OSError:
+                        pass
+                    chunk = b"A" * 8192
+                    for _ in range(32):  # 256 KiB, zero newlines
+                        try:
+                            conn.sendall(chunk)
+                        except OSError:
+                            break
+            except OSError:
+                pass
+            finally:
+                stream_srv.close()
+
+        t_stream = threading.Thread(target=_stream_forever, daemon=True)
+        t_stream.start()
+        try:
+            t_p0 = time.monotonic()
+            st_n5, rep_n5 = bridge_mod._ping_warm_socket_info(stream_sock, timeout_s=2.0)
+            elapsed_n5 = time.monotonic() - t_p0
+            assert st_n5 == "busy" and rep_n5 is None
+            assert elapsed_n5 < 1.5
+        finally:
+            t_stream.join(timeout=3.0)
+
+    # ── 3. R15-S2: _extract_spawned_child_ids source-position ordering & prose placeholder filtering ──
+    st_s2 = tmp_path / "st-r15-s2"
+    root_s2 = "c15s2000-0000-4000-8000-000000000000"
+    real_uuid_1 = "11111111-2222-3333-4444-555555555555"
+    mixed_text_first = (
+        f"Spawned conversation id: {real_uuid_1}\n"
+        'Debug metadata: {"session_id": "test-abc"}'
+    )
+    assert bridge_mod._extract_spawned_child_ids(mixed_text_first, exclude_id=root_s2) == [
+        real_uuid_1,
+        "test-abc",
+    ]
+    record_spawned_children(
+        st_s2,
+        root_session_id=root_s2,
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "coder-1"}],
+        result_text=mixed_text_first,
+        project_dir=str(repo_b1),
+    )
+    roles_s2_a = json.loads(roles_state_path(st_s2).read_text(encoding="utf-8"))
+    assert roles_s2_a["sessions"][real_uuid_1]["agentType"] == "pact-backend-coder"
+    assert roles_s2_a["sessions"][real_uuid_1]["agentName"] == "coder-1"
+
+    # 2-subagent batch with prose placeholders ("none", "null", "unknown", "n/a") before two real UUIDs
+    st_s2_b = tmp_path / "st-r15-s2-batch"
+    batch_u1 = "aaaaaaaa-1111-4111-8111-000000000001"
+    batch_u2 = "bbbbbbbb-2222-4222-8222-000000000002"
+    batch_text = (
+        "Prior session_id: none; fallback conversation_id: null; "
+        "session_id=unknown; session_id: n/a; session_id: pending\n"
+        f'{{"conversationId": "{batch_u1}"}}\n'
+        f"Spawned conversation id: {batch_u2}\n"
+    )
+    assert bridge_mod._extract_spawned_child_ids(batch_text, exclude_id=root_s2) == [
+        batch_u1,
+        batch_u2,
+    ]
+    record_spawned_children(
+        st_s2_b,
+        root_session_id=root_s2,
+        child_specs=[
+            {"TypeName": "pact-architect", "Name": "arch-1"},
+            {"TypeName": "pact-test-engineer", "Name": "tester-1"},
+        ],
+        result_text=batch_text,
+        project_dir=str(repo_b1),
+    )
+    roles_s2_b = json.loads(roles_state_path(st_s2_b).read_text(encoding="utf-8"))
+    assert roles_s2_b["sessions"][batch_u1]["agentType"] == "pact-architect"
+    assert roles_s2_b["sessions"][batch_u2]["agentType"] == "pact-test-engineer"
+
+    # ── 4. R15-S3: PACT_ANTIGRAVITY_WARM=1 overrides warm_worker=False (and =0 overrides True) ──
+    with monkeypatch.context() as mp_warm:
+        mp_warm.setenv(WARM_ENV_VAR, "1")
+        assert bridge_mod._auto_spawn_enabled(BridgeConfig(warm_worker=False)) is True
+        mp_warm.setenv(WARM_ENV_VAR, "true")
+        assert bridge_mod._auto_spawn_enabled(BridgeConfig(warm_worker=False)) is True
+        mp_warm.setenv(WARM_ENV_VAR, "0")
+        assert bridge_mod._auto_spawn_enabled(BridgeConfig(warm_worker=True)) is False
+        mp_warm.delenv(WARM_ENV_VAR, raising=False)
+        assert bridge_mod._auto_spawn_enabled(BridgeConfig(warm_worker=False)) is False
+        assert bridge_mod._auto_spawn_enabled(BridgeConfig(warm_worker=True)) is True
+
+    # ── 5. R15-N1: _stderr_log sanitizes ANSI/CR/LF/bidi, redacts secrets, and bounds to <= 1024 chars ──
+    err_n1 = io.StringIO()
+    raw_secret = "sk-live1234567890abcdef123456"
+    noisy_msg = (
+        f"\x1b[31mERROR\x1b[0m\r\nforged-line\u202e token={raw_secret} "
+        + ("Z" * 6000)
+    )
+    bridge_mod._stderr_log(err_n1, noisy_msg)
+    out_lines_n1 = err_n1.getvalue().splitlines()
+    assert len(out_lines_n1) == 1
+    line_n1 = out_lines_n1[0]
+    assert "\x1b[" not in line_n1
+    assert "\r" not in line_n1
+    assert "\u202e" not in line_n1
+    assert raw_secret not in line_n1
+    assert "[REDACTED]" in line_n1
+    assert len(line_n1) <= 1024
+
+    # ── 6. R15-N2: Enforced PreToolUse state-root resolution error logs diagnostic to stderr BEFORE denying ──
+    err_n2 = io.StringIO()
+    with monkeypatch.context() as mp_n2:
+        mp_n2.setattr(
+            bridge_mod,
+            "_resolve_state_root",
+            lambda _cfg: (_ for _ in ()).throw(RuntimeError("state root disk error")),
+        )
+        res_n2 = handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                toolCall={
+                    "id": "t_r15_n2",
+                    "name": "run_command",
+                    "args": {"CommandLine": "echo ok"},
+                },
+            ),
+            BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                warm_worker=False,
+            ),
+            stderr=err_n2,
+        )
+    assert res_n2["decision"] == "deny"
+    assert "state root disk error" in res_n2["reason"]
+    assert "pact-antigravity: state root error: state root disk error" in err_n2.getvalue()

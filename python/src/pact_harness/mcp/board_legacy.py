@@ -119,28 +119,112 @@ def _resolve_contained_bridge_cwd(
     *,
     relative: str,
 ) -> Path:
-    """Resolve an Antigravity bridge member cwd without requiring it to still exist (R14-B2).
+    """Resolve an Antigravity bridge member cwd without requiring deleted worktrees to exist (R14-B2/R15-S1).
 
-    Uses ``Path.resolve(strict=False)`` so deleted git worktrees under the
-    project stay valid while existing symlink prefixes, dangling symlinks,
-    symlink loops, NUL bytes, relative paths, and ``..`` escapes all fail closed.
+    Walks components top-down with ``os.lstat`` and ``Path.resolve(strict=True)``
+    so deleted git worktrees under the project stay valid while raw ``.``/``..``
+    segments, leading/trailing whitespace, NUL bytes, relative paths, file
+    prefixes, symlink loops (self or multi-hop), and all dangling symlinks fail
+    closed.
     """
-    if not isinstance(cwd, str) or not cwd.strip() or "\x00" in cwd:
+    if (
+        not isinstance(cwd, str)
+        or not cwd
+        or cwd != cwd.strip()
+        or "\x00" in cwd
+        or not cwd.startswith("/")
+    ):
         raise BoardError("malformed_state", f"legacy bridge member cwd is invalid: {relative}")
-    cwd_path = Path(cwd)
-    if not cwd_path.is_absolute():
-        raise BoardError("malformed_state", f"legacy bridge member cwd must be absolute: {relative}")
-    try:
-        resolved_cwd = cwd_path.resolve(strict=False)
-    except (OSError, RuntimeError, ValueError) as exc:
+    raw_segments = cwd.split("/")
+    if any(segment in (".", "..") for segment in raw_segments):
         raise BoardError(
-            "malformed_state", f"legacy bridge member cwd cannot be resolved: {relative}"
+            "malformed_state",
+            f"legacy bridge member cwd must not contain '.' or '..' segments: {relative}",
+        )
+    parts = [segment for segment in raw_segments if segment]
+    cur = Path("/")
+    for idx, part in enumerate(parts):
+        candidate = cur / part
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            try:
+                cur_resolved = cur.resolve(strict=True)
+            except OSError as exc:
+                raise BoardError(
+                    "malformed_state",
+                    f"legacy bridge member cwd cannot be resolved: {relative}",
+                ) from exc
+            if not cur_resolved.is_dir():
+                raise BoardError(
+                    "malformed_state",
+                    f"legacy bridge member cwd prefix is not a directory: {relative}",
+                )
+            if cur_resolved != canonical_project_path and not cur_resolved.is_relative_to(
+                canonical_project_path
+            ):
+                raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
+            return cur_resolved.joinpath(*parts[idx:])
+        except OSError as exc:
+            raise BoardError(
+                "malformed_state",
+                f"legacy bridge member cwd cannot be inspected: {relative}",
+            ) from exc
+
+        if stat.S_ISLNK(st.st_mode):
+            try:
+                resolved_link = candidate.resolve(strict=True)
+            except FileNotFoundError as exc:
+                try:
+                    nonstrict_target = candidate.resolve(strict=False)
+                except (OSError, RuntimeError, ValueError):
+                    nonstrict_target = None
+                if (
+                    nonstrict_target is not None
+                    and nonstrict_target != canonical_project_path
+                    and not nonstrict_target.is_relative_to(canonical_project_path)
+                ):
+                    raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
+                raise BoardError(
+                    "malformed_state",
+                    f"legacy bridge member cwd contains a dangling symlink: {relative}",
+                ) from exc
+            except (OSError, RuntimeError) as exc:
+                raise BoardError(
+                    "malformed_state",
+                    f"legacy bridge member cwd cannot be resolved: {relative}",
+                ) from exc
+            if not resolved_link.is_dir():
+                raise BoardError(
+                    "malformed_state",
+                    f"legacy bridge member cwd symlink target is not a directory: {relative}",
+                )
+            cur = resolved_link
+        else:
+            if not stat.S_ISDIR(st.st_mode):
+                raise BoardError(
+                    "malformed_state",
+                    f"legacy bridge member cwd must be a directory: {relative}",
+                )
+            cur = candidate
+
+    try:
+        cur_resolved = cur.resolve(strict=True)
+    except OSError as exc:
+        raise BoardError(
+            "malformed_state",
+            f"legacy bridge member cwd cannot be resolved: {relative}",
         ) from exc
-    if resolved_cwd != canonical_project_path and not resolved_cwd.is_relative_to(
+    if not cur_resolved.is_dir():
+        raise BoardError(
+            "malformed_state",
+            f"legacy bridge member cwd must be a directory: {relative}",
+        )
+    if cur_resolved != canonical_project_path and not cur_resolved.is_relative_to(
         canonical_project_path
     ):
         raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
-    return resolved_cwd
+    return cur_resolved
 
 
 class LegacyTransaction:

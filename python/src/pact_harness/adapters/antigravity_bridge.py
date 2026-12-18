@@ -70,7 +70,6 @@ from ..runtime.warm import WARM_PER_REQUEST_ENV_KEYS, WarmTransport
 from ..runtime.worker_identity import _pid_owns_record, identity_record_path
 from .antigravity import (
     LEAD_AGENT_TYPE,
-    LEAD_AGENT_TYPES,
     TEAMMATE_FALLBACK_AGENT_TYPE,
     AntigravityAdapter,
     _extract_conversation_leaf,
@@ -78,6 +77,7 @@ from .antigravity import (
     canonicalize_tool,
     conversation_ids_differ,
     is_child_conversation,
+    is_lead_agent_type,
     normalize_tool_arguments,
     root_conversation_id,
     sanitize_session_id,
@@ -264,6 +264,24 @@ _SPAWN_CHILD_JSON_ID_RE = re.compile(
 _SPAWN_CHILD_TEXT_ID_RE = re.compile(
     r"\b(?:conversation|session)[_ -]?id\s*[:=]\s*([A-Za-z0-9/_-]+)", re.IGNORECASE
 )
+_NON_CHILD_ID_PLACEHOLDERS: frozenset[str] = frozenset(
+    {
+        "none",
+        "null",
+        "nil",
+        "true",
+        "false",
+        "unknown",
+        "undefined",
+        "na",
+        "n/a",
+        "n-a",
+        "empty",
+        "pending",
+        "session",
+    }
+)
+_MAX_PING_RESPONSE_BYTES = 65_536
 _CONNECT_ERRNO_RE = re.compile(
     rf"\berrno\s+(?:{errno.ECONNREFUSED}|{errno.ENOENT}|111|61|2)\b"
 )
@@ -390,9 +408,16 @@ def _redact_secrets(text: str) -> str:
 
 
 def _stderr_log(stream: TextIO | None, message: str) -> None:
-    """Emit a secret-redacted diagnostic line to ``stream`` when non-None."""
+    """Emit a secret-redacted, sanitized, single-line diagnostic to ``stream`` when non-None."""
     if stream is not None:
-        print(_redact_secrets(message), file=stream)
+        sanitized = sanitize_directive_text(
+            _redact_secrets(str(message)[:4096]), bound=1024
+        )
+        single_line = " ".join(sanitized.splitlines()).strip()
+        if len(single_line) > 1024:
+            single_line = single_line[:1024].rstrip()
+        if single_line:
+            print(single_line, file=stream)
 
 
 def _sanitize_reason(
@@ -1499,7 +1524,7 @@ def _sanitize_teammate_agent_type(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     cleaned = value.strip()
-    if not cleaned or cleaned in LEAD_AGENT_TYPES:
+    if not cleaned or is_lead_agent_type(cleaned):
         return None
     return cleaned
 
@@ -1552,7 +1577,7 @@ def _sanitize_teammate_agent_name(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     cleaned = value.strip()
-    if not cleaned or cleaned in LEAD_AGENT_TYPES:
+    if not cleaned or is_lead_agent_type(cleaned):
         return None
     return cleaned
 
@@ -1584,15 +1609,28 @@ def _extract_spawned_child_ids(
             elif isinstance(item, str) and item.strip():
                 candidates.extend(_extract_spawned_child_ids(item, exclude_id=exclude_id))
     elif isinstance(result_value, str) and result_value.strip():
-        candidates.extend(_SPAWN_CHILD_JSON_ID_RE.findall(result_value))
-        candidates.extend(_SPAWN_CHILD_TEXT_ID_RE.findall(result_value))
+        positioned: list[tuple[int, str]] = []
+        for pattern in (_SPAWN_CHILD_JSON_ID_RE, _SPAWN_CHILD_TEXT_ID_RE):
+            for match in pattern.finditer(result_value):
+                positioned.append((match.start(), match.group(1)))
+        positioned.sort(key=lambda item: item[0])
+        candidates.extend(val for _, val in positioned)
 
     exclude_key = _role_session_key(exclude_id) if exclude_id else None
     seen: set[str] = set()
     ordered: list[str] = []
     for raw in candidates:
-        child_key = _role_session_key(raw)
-        if not child_key or child_key == "session":
+        raw_clean = raw.strip()
+        if not raw_clean:
+            continue
+        raw_leaf = _extract_conversation_leaf(raw_clean)
+        if (
+            raw_clean.lower() in _NON_CHILD_ID_PLACEHOLDERS
+            or raw_leaf.lower() in _NON_CHILD_ID_PLACEHOLDERS
+        ):
+            continue
+        child_key = _role_session_key(raw_clean)
+        if not child_key or child_key.lower() in _NON_CHILD_ID_PLACEHOLDERS:
             continue
         if exclude_key is not None and child_key == exclude_key:
             continue
@@ -2324,8 +2362,10 @@ def _with_resolved_role(
             updated["agentType"] = safe_type
         else:
             existing_type = updated.get("agentType")
-            if isinstance(existing_type, str) and existing_type.strip() in LEAD_AGENT_TYPES:
+            if is_lead_agent_type(existing_type):
                 updated.pop("agentType", None)
+        if is_lead_agent_type(updated.get("agentName")):
+            updated.pop("agentName", None)
         safe_name = _sanitize_teammate_agent_name(agent_name)
         if safe_name and not (
             isinstance(updated.get("agentName"), str) and updated["agentName"].strip()
@@ -2837,7 +2877,11 @@ def record_team_member(
     clean_agent_type = (
         _strip_pact_namespace(raw_agent_type).strip() if raw_agent_type else ""
     )
-    effective_agent_type = clean_agent_type or member_name
+    if is_lead_agent_type(clean_agent_type):
+        clean_agent_type = TEAMMATE_FALLBACK_AGENT_TYPE
+    effective_agent_type = clean_agent_type or (
+        TEAMMATE_FALLBACK_AGENT_TYPE if is_lead_agent_type(member_name) else member_name
+    )
 
     root = Path(state_root)
     with _acquire_legacy_projection_lock(root):
@@ -3004,8 +3048,12 @@ def _mirror_spawned_member(
     tool_input = event.tool.input
     raw_type = tool_input.get("subagent_type")
     subagent_type = raw_type.strip() if isinstance(raw_type, str) and raw_type.strip() else ""
+    if is_lead_agent_type(subagent_type):
+        subagent_type = TEAMMATE_FALLBACK_AGENT_TYPE
     raw_name = tool_input.get("name")
     member_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else ""
+    if is_lead_agent_type(member_name):
+        member_name = ""
 
     stripped_type = _strip_pact_namespace(subagent_type) if subagent_type else ""
     # Do not mirror anonymous/cold-reviewer general-purpose subagents into the PACT roster.
@@ -3156,8 +3204,9 @@ def _warm_env_override() -> bool | None:
 def _auto_spawn_enabled(config: BridgeConfig) -> bool:
     if not warm_supported():
         return False
-    if _warm_env_override() is False:
-        return False
+    override = _warm_env_override()
+    if override is not None:
+        return override
     return bool(config.warm_worker)
 
 
@@ -3185,12 +3234,13 @@ def _resolve_state_root(config: BridgeConfig) -> Path:
 def _validate_warm_socket(
     socket_path: Path, *, state_root: Path | None = None
 ) -> bool:
-    """Verify a warm socket and its parent directory are safe, same-UID, and mode ``0600``-only.
+    """Verify a warm socket and its parent directory are safe, same-UID, non-sticky, and ``0700``/``0600``-only.
 
     Returns ``True`` when the socket exists and is safe to connect, ``False``
     when the socket path or its parent directory does not exist, and raises
     ``UnsafeStatePathError`` when any parent component or the socket is a
-    symlink, non-socket, owned by another user, or group/world accessible.
+    symlink, non-directory/non-socket, owned by another user, sticky, or
+    group/world accessible.
     """
     _assert_no_dot_segments(socket_path, label="warm socket path")
     anchor: Path | None = None
@@ -3201,6 +3251,24 @@ def _validate_warm_socket(
     with _safe_dir_fd(socket_path.parent, anchor=anchor, create=False) as parent_fd:
         if parent_fd is None:
             return False
+        parent_st = os.fstat(parent_fd)
+        if not stat.S_ISDIR(parent_st.st_mode):
+            raise UnsafeStatePathError(
+                f"refusing non-directory warm socket parent: {socket_path.parent}"
+            )
+        if hasattr(os, "getuid") and parent_st.st_uid != os.getuid():
+            raise UnsafeStatePathError(
+                f"refusing warm socket parent owned by uid {parent_st.st_uid}: {socket_path.parent}"
+            )
+        if bool(parent_st.st_mode & stat.S_ISVTX):
+            raise UnsafeStatePathError(
+                f"refusing sticky warm socket parent directory: {socket_path.parent}"
+            )
+        parent_mode = stat.S_IMODE(parent_st.st_mode)
+        if parent_mode & 0o077 != 0:
+            raise UnsafeStatePathError(
+                f"refusing overly permissive warm socket parent mode {oct(parent_mode)}: {socket_path.parent}"
+            )
         try:
             st = os.stat(socket_path.name, dir_fd=parent_fd, follow_symlinks=False)
         except FileNotFoundError:
@@ -3252,9 +3320,21 @@ def _ping_warm_socket_info(
             client.connect(str(socket_path))
             client.sendall(b'{"type":"ping"}\n')
             chunks: list[bytes] = []
+            total_bytes = 0
             while True:
                 chunk = client.recv(4096)
                 if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > _MAX_PING_RESPONSE_BYTES:
+                    newline_pos = chunk.find(b"\n")
+                    if (
+                        newline_pos == -1
+                        or (total_bytes - len(chunk) + newline_pos)
+                        > _MAX_PING_RESPONSE_BYTES
+                    ):
+                        return "busy", None
+                    chunks.append(chunk[: newline_pos + 1])
                     break
                 chunks.append(chunk)
                 if b"\n" in chunk:
@@ -3486,6 +3566,26 @@ def _ensure_warm_worker(
             create=True,
         ) as sock_parent_fd:
             assert sock_parent_fd is not None
+            parent_st = os.fstat(sock_parent_fd)
+            if not stat.S_ISDIR(parent_st.st_mode):
+                raise UnsafeStatePathError(
+                    f"refusing non-directory warm socket parent: {socket_path.parent}"
+                )
+            if hasattr(os, "getuid") and parent_st.st_uid != os.getuid():
+                raise UnsafeStatePathError(
+                    f"refusing warm socket parent owned by uid {parent_st.st_uid}: {socket_path.parent}"
+                )
+            if bool(parent_st.st_mode & stat.S_ISVTX):
+                raise UnsafeStatePathError(
+                    f"refusing sticky warm socket parent directory: {socket_path.parent}"
+                )
+            if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
+                os.fchmod(sock_parent_fd, 0o700)
+                parent_st = os.fstat(sock_parent_fd)
+                if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
+                    raise UnsafeStatePathError(
+                        f"unable to secure warm socket parent directory to 0700: {socket_path.parent}"
+                    )
             with _exclusive_file_lock(lock_path, dir_fd=state_fd):
                 if _validate_warm_socket(socket_path, state_root=state_root):
                     match = _socket_matches_plugin_root(
@@ -3542,32 +3642,37 @@ def _ensure_warm_worker(
                     return False
 
                 deadline = time.monotonic() + max(min(WARM_SPAWN_TIMEOUT_S, budget_s), 0.1)
-                while time.monotonic() < deadline:
-                    if proc.poll() is not None:
-                        return False
-                    if socket_path.exists() and _ping_warm_socket(
-                        socket_path, timeout_s=0.2, expected_plugin_root=plugin_root
-                    ):
-                        return True
-                    time.sleep(0.025)
-
-                if proc.poll() is None:
-                    try:
-                        proc.terminate()
-                    except OSError:
-                        pass
-                    try:
-                        proc.wait(timeout=1.0)
-                    except subprocess.TimeoutExpired:
+                ready = False
+                try:
+                    while time.monotonic() < deadline:
+                        if proc.poll() is not None:
+                            return False
+                        if _validate_warm_socket(
+                            socket_path, state_root=state_root
+                        ) and _ping_warm_socket(
+                            socket_path, timeout_s=0.2, expected_plugin_root=plugin_root
+                        ):
+                            ready = True
+                            return True
+                        time.sleep(0.025)
+                    return False
+                finally:
+                    if not ready and proc.poll() is None:
                         try:
-                            proc.kill()
+                            proc.terminate()
                         except OSError:
                             pass
                         try:
                             proc.wait(timeout=1.0)
                         except subprocess.TimeoutExpired:
-                            pass
-                return False
+                            try:
+                                proc.kill()
+                            except OSError:
+                                pass
+                            try:
+                                proc.wait(timeout=1.0)
+                            except subprocess.TimeoutExpired:
+                                pass
 
 
 def _evaluate_event(
@@ -3854,14 +3959,17 @@ def _drain_board_messages(
         stripped_profile = _strip_pact_namespace(raw_profile).strip().lower()
         actor_profile = (
             stripped_profile
-            if _BOARD_SLUG_RE.fullmatch(stripped_profile) and len(stripped_profile) <= 128
+            if stripped_profile != LEAD_AGENT_TYPE
+            and not is_lead_agent_type(stripped_profile)
+            and _BOARD_SLUG_RE.fullmatch(stripped_profile)
+            and len(stripped_profile) <= 128
             else TEAMMATE_FALLBACK_AGENT_TYPE
         )
         raw_member = _sanitize_teammate_agent_name(agent_name)
         if raw_member is not None and raw_member.strip():
             stripped_raw = raw_member.strip()
             slug_member = _normalize_member_name(stripped_raw)
-            if slug_member in RESERVED_NAMES:
+            if slug_member in RESERVED_NAMES or is_lead_agent_type(slug_member):
                 member_name = None
             else:
                 member_name = slug_member
@@ -4028,6 +4136,7 @@ def _handle_hook_with_ack(
     try:
         state_root = _resolve_state_root(config)
     except Exception as exc:  # noqa: BLE001 -- fail closed on PreToolUse when enforced
+        _stderr_log(err_stream, f"pact-antigravity: state root error: {exc}")
         if hook_event == "PreToolUse":
             if should_enforce(HARNESS_FAILURE_RULE, config):
                 return (
@@ -4040,12 +4149,9 @@ def _handle_hook_with_ack(
                     },
                     None,
                 )
-            _stderr_log(err_stream, f"pact-antigravity: state root error: {exc}")
             return {"decision": "allow"}, None
         if hook_event == "Stop":
-            _stderr_log(err_stream, f"pact-antigravity: state root error: {exc}")
             return {"decision": "allow"}, None
-        _stderr_log(err_stream, f"pact-antigravity: state root error: {exc}")
         return {}, None
 
     warm_timeout = (
@@ -4148,7 +4254,7 @@ def _handle_hook_with_ack(
                         root_role_key=explicit_root_role_key,
                     ),
                 )
-            if isinstance(agent_type, str) and agent_type.strip() in LEAD_AGENT_TYPES:
+            if is_lead_agent_type(agent_type):
                 return (
                     dict(payload),
                     _ResolvedIdentity(

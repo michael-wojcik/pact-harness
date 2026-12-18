@@ -4953,3 +4953,167 @@ def test_r14_s3_wrapped_custom_skill_falls_back_to_dir_slug_for_display_title_fr
             full_body=oversized_body,
             full_ref_rel="references/full.md",
         )
+
+
+def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
+    tmp_path: Path,
+) -> None:
+    """R15-S4: workspace installs document PACT_PLUGIN_ROOT in rules/AGENTS.md and wrapped skills referencing ${PACT_PLUGIN_ROOT}, with zero host-path leaks."""
+    from pact_harness.install.antigravity import _render_wrapped_skill_md
+
+    source = pin_plugin_root()
+    workspace = tmp_path / "ws-r15-s4"
+    workspace.mkdir(parents=True, exist_ok=True)
+    ws_res = install_antigravity(source, scope="workspace", target=workspace)
+
+    # (a) rules/AGENTS.md documents PACT_PLUGIN_ROOT next to CLAUDE_CONFIG_DIR and stays <= 24,000 bytes
+    ws_rules = ws_res.rules_path.read_text(encoding="utf-8")
+    assert len(ws_rules.encode("utf-8")) <= MAX_RULE_BYTES
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in ws_rules
+    assert "**Workspace `${PACT_PLUGIN_ROOT}` scripts**" in ws_rules
+    assert "SessionStart" in ws_rules
+    assert "Plugin root:" in ws_rules
+    assert "resolve_plugin_root()" in ws_rules
+
+    # (b) wrapped pact-prune-memory/SKILL.md includes concise portable PACT_PLUGIN_ROOT note
+    prune_skill_md = (
+        ws_res.plugin_dir / "skills" / "pact-prune-memory" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    prune_full_md = (
+        ws_res.plugin_dir / "skills" / "pact-prune-memory" / "references" / "full.md"
+    ).read_text(encoding="utf-8")
+    assert len(prune_skill_md.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert "${PACT_PLUGIN_ROOT}" in prune_full_md
+    assert "Portable workspace note" in prune_skill_md
+    assert "PACT_PLUGIN_ROOT" in prune_skill_md
+    assert "Plugin root:" in prune_skill_md
+    assert "resolve_plugin_root()" in prune_skill_md
+
+    # Wrapped command without ${PACT_PLUGIN_ROOT} does not add unnecessary workspace note
+    compact_skill_md = (
+        ws_res.plugin_dir / "skills" / "pact-compact" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "Portable workspace note" not in compact_skill_md
+
+    # Zero host-specific absolute paths anywhere inside .agents/plugins/pact/
+    forbidden_host_paths = (
+        str(source.resolve()),
+        str(workspace.resolve()),
+        str(tmp_path.resolve()),
+    )
+    for file_path in ws_res.plugin_dir.rglob("*"):
+        if file_path.is_file():
+            content = file_path.read_text(encoding="utf-8", errors="replace")
+            for needle in forbidden_host_paths:
+                assert needle not in content, f"leaked {needle!r} into {file_path}"
+
+    # Global install omits workspace-specific PACT_PLUGIN_ROOT bullets/notes
+    global_res = install_antigravity(
+        source, scope="global", antigravity_home=tmp_path / "agy-global-r15-s4"
+    )
+    global_rules = global_res.rules_path.read_text(encoding="utf-8")
+    assert "**Workspace `${PACT_PLUGIN_ROOT}` scripts**" not in global_rules
+    global_prune_md = (
+        global_res.plugin_dir / "skills" / "pact-prune-memory" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "Portable workspace note" not in global_prune_md
+
+    # Extreme description with portable_plugin_root_note=True still strictly respects <= 24,000 bytes
+    extreme_wrapped = _render_wrapped_skill_md(
+        name="pact-prune-memory",
+        description="A" * 25_000,
+        full_body="# Prune\n\n" + ("${PACT_PLUGIN_ROOT}/scripts/x.py\n" * 900),
+        full_ref_rel="references/full.md",
+        portable_plugin_root_note=True,
+    )
+    assert len(extreme_wrapped.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+
+
+def test_r15_n3_rules_workflow_count_bootstrap_only_edge_case_and_post_skills_actual_counts(
+    tmp_path: Path,
+) -> None:
+    """R15-N3: Step 4 count matches listed non-bootstrap workflows, bootstrap-only omits hardcoded fallback, and rules/AGENTS.md counts reflect actual installed skills."""
+    import re
+
+    from pact_harness.install.antigravity import _render_rules_md
+
+    source = pin_plugin_root()
+
+    # (1) Standard install: Step 4 says "remaining 12 compiled PACT workflows" and lists 12 commands
+    agy_std = tmp_path / "agy-r15-n3-std"
+    res_std = install_antigravity(source, antigravity_home=agy_std)
+    rules_std = res_std.rules_path.read_text(encoding="utf-8")
+    assert len(rules_std.encode("utf-8")) <= MAX_RULE_BYTES
+    assert "Invoke the 13 compiled PACT workflows" not in rules_std
+    match_std = re.search(
+        r"4\. Invoke the remaining (\d+) compiled PACT workflows as slash commands \(([^)]+)\)",
+        rules_std,
+    )
+    assert match_std is not None, rules_std
+    listed_std = re.findall(r"`(/[a-z0-9-]+)`", match_std.group(2))
+    assert int(match_std.group(1)) == len(listed_std) == 12
+    assert "/pact-bootstrap" not in listed_std
+    assert "34 skills, bundled" in rules_std
+    assert "34 bundled skills (21 copied vendored + 13 compiled commands)" in rules_std
+
+    # (2) workflow_commands=("pact-bootstrap",) renders clean bootstrap-only wording without hardcoded 3-command fallback
+    bootstrap_only_rules = _render_rules_md(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        include_mcp=True,
+        coverage_counts=(21, 8, 29, 25, 10, 35),
+        agent_count=13,
+        specialist_count=12,
+        command_count=1,
+        vendored_skill_count=2,
+        workflow_commands=("pact-bootstrap",),
+    )
+    assert "`/pact-bootstrap` (Step 2) is the only installed compiled PACT workflow command" in bootstrap_only_rules
+    for bogus_cmd in ("/pact-orchestrate", "/pact-compact", "/pact-plan-mode"):
+        assert bogus_cmd not in bootstrap_only_rules
+
+    empty_wf_rules = _render_rules_md(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        include_mcp=True,
+        coverage_counts=(21, 8, 29, 25, 10, 35),
+        agent_count=13,
+        specialist_count=12,
+        command_count=0,
+        vendored_skill_count=2,
+        workflow_commands=(),
+    )
+    assert "No compiled PACT workflow commands were installed" in empty_wf_rules
+    for bogus_cmd in ("/pact-orchestrate", "/pact-compact", "/pact-plan-mode"):
+        assert bogus_cmd not in empty_wf_rules
+
+    # (3) Preserved user-owned skill dirs are excluded from bundled counts in rules/AGENTS.md
+    agy_user = tmp_path / "agy-r15-n3-user"
+    install_antigravity(source, antigravity_home=agy_user, include_skills=False)
+    user_skills_root = agy_user / "plugins" / PLUGIN_NAME / "skills"
+    user_vendored = user_skills_root / "pact-memory"
+    user_command = user_skills_root / "pact-compact"
+    user_vendored.mkdir(parents=True, exist_ok=True)
+    user_command.mkdir(parents=True, exist_ok=True)
+    (user_vendored / "SKILL.md").write_text("# My custom pact-memory\n", encoding="utf-8")
+    (user_command / "SKILL.md").write_text("# My custom pact-compact\n", encoding="utf-8")
+
+    res_user = install_antigravity(source, antigravity_home=agy_user, include_skills=True)
+    assert (user_vendored / "SKILL.md").read_text(encoding="utf-8") == "# My custom pact-memory\n"
+    assert (user_command / "SKILL.md").read_text(encoding="utf-8") == "# My custom pact-compact\n"
+
+    rules_user = res_user.rules_path.read_text(encoding="utf-8")
+    assert len(rules_user.encode("utf-8")) <= MAX_RULE_BYTES
+    assert "32 skills (2 user-owned skills preserved untouched)" in rules_user
+    assert "32 bundled skills (20 copied vendored + 12 compiled commands)" in rules_user
+    match_user = re.search(
+        r"4\. Invoke the remaining (\d+) compiled PACT workflows as slash commands \(([^)]+)\)",
+        rules_user,
+    )
+    assert match_user is not None, rules_user
+    listed_user = re.findall(r"`(/[a-z0-9-]+)`", match_user.group(2))
+    assert int(match_user.group(1)) == len(listed_user) == 11
+    assert "/pact-compact" not in listed_user
+    assert "/pact-bootstrap" not in listed_user

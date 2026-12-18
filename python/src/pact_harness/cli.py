@@ -2525,16 +2525,58 @@ def _validate_antigravity_parity_matrix(
                 f"parity_matrix_invalid: sum(events[*].registrations)={event_reg_total} "
                 f"disagrees with upstream.registrations={upstream['registrations']}"
             )
+        if registry is not None and all_events_valid:
+            from collections import Counter
+
+            declared_event_counts: dict[str, int] = {}
+            duplicate_events: list[str] = []
+            for item in events_list:
+                ev_name = item["event"]
+                if ev_name in declared_event_counts:
+                    duplicate_events.append(ev_name)
+                else:
+                    declared_event_counts[ev_name] = int(item["registrations"])
+            if duplicate_events:
+                problems.append(
+                    "parity_matrix_invalid: events contains duplicate event(s): "
+                    + ", ".join(sorted(set(duplicate_events)))
+                )
+            actual_event_counts = Counter(reg.event for reg in registry.registrations)
+            actual_events = set(registry.events)
+            declared_events = set(declared_event_counts)
+            missing_events = sorted(actual_events - declared_events)
+            extra_events = sorted(declared_events - actual_events)
+            if missing_events:
+                problems.append(
+                    "parity_matrix_invalid: events missing registry event(s): "
+                    + ", ".join(missing_events)
+                )
+            if extra_events:
+                problems.append(
+                    "parity_matrix_invalid: events contains unknown event(s): "
+                    + ", ".join(
+                        _forge_display_text(ev, bound=60) for ev in extra_events
+                    )
+                )
+            for ev_name in sorted(actual_events & declared_events):
+                if declared_event_counts[ev_name] != actual_event_counts[ev_name]:
+                    problems.append(
+                        f"parity_matrix_invalid: events.{ev_name}.registrations="
+                        f"{declared_event_counts[ev_name]} disagrees with registry count "
+                        f"{actual_event_counts[ev_name]}"
+                    )
 
     registrations_list = loaded.get("registrations")
     if not isinstance(registrations_list, list) or not registrations_list:
         problems.append("parity_matrix_invalid: registrations must be a non-empty list")
     else:
+        all_regs_valid = True
         for idx, item in enumerate(registrations_list):
             if not isinstance(item, dict):
                 problems.append(
                     f"parity_matrix_invalid: registrations[{idx}] must be an object"
                 )
+                all_regs_valid = False
                 continue
             for str_field in ("event", "hook", "status", "policy"):
                 if not _is_nonempty_str(item.get(str_field)):
@@ -2542,6 +2584,7 @@ def _validate_antigravity_parity_matrix(
                         f"parity_matrix_invalid: registrations[{idx}].{str_field} "
                         "must be a non-empty string"
                     )
+                    all_regs_valid = False
             if (
                 policy_names
                 and _is_nonempty_str(item.get("policy"))
@@ -2557,26 +2600,59 @@ def _validate_antigravity_parity_matrix(
                     f"parity_matrix_invalid: registrations[{idx}].matcher "
                     "must be null or a non-empty string"
                 )
+                all_regs_valid = False
             if not isinstance(item.get("async"), bool):
                 problems.append(
                     f"parity_matrix_invalid: registrations[{idx}].async must be a boolean"
                 )
+                all_regs_valid = False
         if upstream_ok and _is_pos_int(upstream.get("registrations")):
             if len(registrations_list) != upstream["registrations"]:
                 problems.append(
                     f"parity_matrix_invalid: len(registrations)={len(registrations_list)} "
                     f"disagrees with upstream.registrations={upstream['registrations']}"
                 )
+        if registry is not None and all_regs_valid:
+            from collections import Counter
+
+            actual_regs = Counter(
+                (reg.event, reg.hook, reg.matcher, bool(reg.async_))
+                for reg in registry.registrations
+            )
+            parity_regs = Counter(
+                (item["event"], item["hook"], item["matcher"], bool(item["async"]))
+                for item in registrations_list
+            )
+            if parity_regs != actual_regs:
+                missing_regs = sorted((actual_regs - parity_regs).elements())
+                extra_regs = sorted((parity_regs - actual_regs).elements())
+                if missing_regs:
+                    problems.append(
+                        "parity_matrix_invalid: registrations missing registry entry(ies): "
+                        + ", ".join(
+                            f"{ev}:{hk}" for ev, hk, _m, _a in missing_regs[:8]
+                        )
+                    )
+                if extra_regs:
+                    problems.append(
+                        "parity_matrix_invalid: registrations contains unexpected entry(ies): "
+                        + ", ".join(
+                            _forge_display_text(f"{ev}:{hk}", bound=80)
+                            for ev, hk, _m, _a in extra_regs[:8]
+                        )
+                    )
 
     modules_list = loaded.get("modules")
     if not isinstance(modules_list, list) or not modules_list:
         problems.append("parity_matrix_invalid: modules must be a non-empty list")
     else:
+        all_modules_valid = True
         for idx, item in enumerate(modules_list):
             if not isinstance(item, dict):
                 problems.append(
                     f"parity_matrix_invalid: modules[{idx}] must be an object"
                 )
+                all_modules_valid = False
                 continue
             for str_field in ("module", "applicability", "behavior", "policy"):
                 if not _is_nonempty_str(item.get(str_field)):
@@ -2584,6 +2660,7 @@ def _validate_antigravity_parity_matrix(
                         f"parity_matrix_invalid: modules[{idx}].{str_field} "
                         "must be a non-empty string"
                     )
+                    all_modules_valid = False
             if (
                 policy_names
                 and _is_nonempty_str(item.get("policy"))
@@ -2599,6 +2676,55 @@ def _validate_antigravity_parity_matrix(
                     f"parity_matrix_invalid: len(modules)={len(modules_list)} "
                     f"disagrees with upstream.registeredModules={upstream['registeredModules']}"
                 )
+        if registry is not None and all_modules_valid:
+            from .capabilities import applicability_for
+
+            declared_modules: dict[str, str] = {}
+            duplicate_modules: list[str] = []
+            for item in modules_list:
+                mod_name = item["module"]
+                if mod_name in declared_modules:
+                    duplicate_modules.append(mod_name)
+                else:
+                    declared_modules[mod_name] = item["applicability"]
+            if duplicate_modules:
+                problems.append(
+                    "parity_matrix_invalid: modules contains duplicate module(s): "
+                    + ", ".join(sorted(set(duplicate_modules)))
+                )
+            try:
+                app_rows = applicability_for(
+                    registry.source.parent.parent,
+                    get_adapter("antigravity").capabilities,
+                )
+                live_app = {row.hook: row.applies for row in app_rows}
+            except PactHarnessError as exc:
+                problems.append(
+                    "parity_matrix_invalid: cannot compute live module applicability: "
+                    f"{_forge_display_text(str(exc), bound=120)}"
+                )
+            else:
+                missing_mods = sorted(set(live_app) - set(declared_modules))
+                extra_mods = sorted(set(declared_modules) - set(live_app))
+                if missing_mods:
+                    problems.append(
+                        "parity_matrix_invalid: modules missing registry module(s): "
+                        + ", ".join(missing_mods)
+                    )
+                if extra_mods:
+                    problems.append(
+                        "parity_matrix_invalid: modules contains unknown module(s): "
+                        + ", ".join(
+                            _forge_display_text(mod, bound=60) for mod in extra_mods
+                        )
+                    )
+                for mod_name in sorted(set(live_app) & set(declared_modules)):
+                    if declared_modules[mod_name] != live_app[mod_name]:
+                        problems.append(
+                            f"parity_matrix_invalid: modules.{mod_name}.applicability="
+                            f"{_forge_display_text(declared_modules[mod_name], bound=30)} "
+                            f"disagrees with live applicability {live_app[mod_name]}"
+                        )
 
     unregistered_list = loaded.get("unregisteredModules")
     if unregistered_list is not None:

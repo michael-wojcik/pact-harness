@@ -431,6 +431,13 @@ def _strip_pact_namespace(value: str) -> str:
     return value[5:] if len(value) >= 5 and value[:5].lower() == "pact:" else value
 
 
+def is_lead_agent_type(value: Any) -> bool:
+    """True when ``value`` names the PACT lead agent (case/namespace-insensitive)."""
+    if not isinstance(value, str):
+        return False
+    return _strip_pact_namespace(value.strip()).strip().lower() == LEAD_AGENT_TYPE
+
+
 def _spawn_payload_from_spec(spec: Mapping[str, Any]) -> dict[str, Any]:
     """Extract canonical agent.spawn.pre payload fields from one subagent spec."""
     payload: dict[str, Any] = {}
@@ -1082,8 +1089,8 @@ def _actor_from_frame(frame: Mapping[str, Any], *, default_role: str) -> ActorRe
 
     if parent_conv is not None or is_child_by_root or explicit_role == "teammate":
         role = "teammate"
-        resolved_type = None if agent_type in LEAD_AGENT_TYPES else agent_type
-    elif agent_type in LEAD_AGENT_TYPES:
+        resolved_type = None if is_lead_agent_type(agent_type) else agent_type
+    elif is_lead_agent_type(agent_type):
         role = "lead"
         resolved_type = LEAD_AGENT_TYPE
     elif explicit_role == "lead":
@@ -1117,16 +1124,9 @@ def _agent_type_for(event: EventV1) -> str | None:
     if event.actor.role == "lead":
         return LEAD_AGENT_TYPE
     if event.actor.role == "teammate":
-        safe_type = (
-            event.actor.type
-            if event.actor.type and event.actor.type.strip() not in LEAD_AGENT_TYPES
-            else None
-        )
-        safe_name = (
-            event.actor.name
-            if event.actor.name and event.actor.name.strip() not in LEAD_AGENT_TYPES
-            else None
-        )
+        raw_type, raw_name = event.actor.type, event.actor.name
+        safe_type = raw_type if raw_type and not is_lead_agent_type(raw_type) else None
+        safe_name = raw_name if raw_name and not is_lead_agent_type(raw_name) else None
         return safe_type or safe_name or TEAMMATE_FALLBACK_AGENT_TYPE
     return None
 
@@ -1732,6 +1732,7 @@ __all__ = [
     "canonicalize_tool",
     "conversation_ids_differ",
     "is_child_conversation",
+    "is_lead_agent_type",
     "normalize_events",
     "normalize_tool_arguments",
     "root_conversation_id",

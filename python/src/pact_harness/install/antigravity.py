@@ -999,6 +999,9 @@ def _render_rules_md(
     command_count: int = 13,
     vendored_skill_count: int = 21,
     workflow_commands: Sequence[str] = (),
+    scope: str = "global",
+    skipped_skill_count: int = 0,
+    include_skills: bool | None = None,
 ) -> str:
     """Render plain Markdown ``rules/AGENTS.md`` (no YAML frontmatter, <= 24 KB)."""
     (
@@ -1045,27 +1048,62 @@ def _render_rules_md(
         else "- **MCP server**: disabled for this install (`--no-mcp`); re-run without "
         "`--no-mcp` to expose `pact_gate`, PACT Board, and memory/journal MCP tools.\n"
     )
+    skills_enabled = (
+        include_skills
+        if include_skills is not None
+        else (total_skill_count > 0 or skipped_skill_count > 0)
+    )
     slash_commands = [
         f"/{name}" for name in workflow_commands if name != "pact-bootstrap"
     ]
-    if slash_commands:
-        workflow_list = ", ".join(f"`{cmd}`" for cmd in slash_commands)
-    else:
-        workflow_list = "`/pact-orchestrate`, `/pact-compact`, `/pact-plan-mode`"
+    workflow_list = ", ".join(f"`{cmd}`" for cmd in slash_commands)
     incompatible_label = ", ".join(f"`{gate}`" for gate in INCOMPATIBLE_ENFORCE_GATES)
-    if total_skill_count > 0:
+    if skills_enabled:
         bootstrap_step = (
             "2. Run `/pact-bootstrap` (or `/pact:pact-bootstrap`) as your first action to\n"
             "   claim the lead role for this conversation, initialize the session, spawn\n"
             "   `pact-secretary`, and surface any paused work.\n"
         )
-        skills_step = (
-            f"4. Invoke the {command_count} compiled PACT workflows as slash commands "
-            f"({workflow_list}) or load any of the {total_skill_count} bundled skills "
-            f"({vendored_skill_count} copied vendored + {command_count} compiled commands) "
-            "by calling `read_file` on `skills/<name>/SKILL.md` (and `references/full.md` "
-            "when split for Antigravity's 24,000-byte skill limit).\n"
-        )
+        if total_skill_count == 0:
+            skills_step = (
+                "4. All matching skill directories were pre-existing user-owned skills "
+                "and left untouched by the installer; load them via `read_file` on "
+                "`skills/<name>/SKILL.md`.\n"
+            )
+        elif slash_commands:
+            skills_step = (
+                f"4. Invoke the remaining {len(slash_commands)} compiled PACT workflows "
+                f"as slash commands ({workflow_list}) or load any of the "
+                f"{total_skill_count} bundled skills ({vendored_skill_count} copied "
+                f"vendored + {command_count} compiled commands) by calling `read_file` "
+                "on `skills/<name>/SKILL.md` (and `references/full.md` when split for "
+                "Antigravity's 24,000-byte skill limit).\n"
+            )
+        elif "pact-bootstrap" in workflow_commands:
+            skills_step = (
+                "4. `/pact-bootstrap` (Step 2) is the only installed compiled PACT "
+                f"workflow command; load any of the {total_skill_count} bundled skills "
+                f"({vendored_skill_count} copied vendored + {command_count} compiled "
+                "commands) by calling `read_file` on `skills/<name>/SKILL.md` (and "
+                "`references/full.md` when split for Antigravity's 24,000-byte skill "
+                "limit).\n"
+            )
+        elif command_count == 0:
+            skills_step = (
+                "4. No compiled PACT workflow commands were installed; load any of the "
+                f"{total_skill_count} bundled skills ({vendored_skill_count} copied "
+                "vendored + 0 compiled commands) by calling `read_file` on "
+                "`skills/<name>/SKILL.md` (and `references/full.md` when split for "
+                "Antigravity's 24,000-byte skill limit).\n"
+            )
+        else:
+            skills_step = (
+                "4. Invoke installed compiled PACT workflows as slash commands or load "
+                f"any of the {total_skill_count} bundled skills ({vendored_skill_count} "
+                f"copied vendored + {command_count} compiled commands) by calling "
+                "`read_file` on `skills/<name>/SKILL.md` (and `references/full.md` when "
+                "split for Antigravity's 24,000-byte skill limit).\n"
+            )
     else:
         bootstrap_step = (
             "2. `/pact-bootstrap` was omitted for this install (`--no-skills`); re-run\n"
@@ -1076,6 +1114,22 @@ def _render_rules_md(
             "4. Skills were omitted for this install (`--no-skills`); re-run without "
             "`--no-skills` to bundle PACT workflow commands and vendored skills.\n"
         )
+    skipped_skills_note = (
+        f" ({skipped_skill_count} user-owned skill"
+        f"{'s' if skipped_skill_count != 1 else ''} preserved untouched)"
+        if skipped_skill_count > 0
+        else ""
+    )
+    workspace_plugin_root_line = (
+        "- **Workspace `${PACT_PLUGIN_ROOT}` scripts**: portable workspace installs\n"
+        "  rewrite unbundled vendored helper paths (such as `/pact-prune-memory`\n"
+        "  scripts) to `${PACT_PLUGIN_ROOT}/...`. Before running those commands via\n"
+        "  `run_command`, export `PACT_PLUGIN_ROOT` from the `SessionStart`\n"
+        "  `Plugin root:` line or:\n"
+        "  `PACT_PLUGIN_ROOT=\"$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')\"`.\n"
+        if scope == "workspace"
+        else ""
+    )
     return (
         "# PACT Operating Guide (Antigravity)\n"
         "\n"
@@ -1089,7 +1143,8 @@ def _render_rules_md(
         f"- **Default hook actor role**: `{default_role}`\n"
         f"{mcp_line}"
         f"- **Packaged artifacts**: {agent_count} agents (1 orchestrator + "
-        f"{specialist_count} specialists), {total_skill_count} skills, bundled "
+        f"{specialist_count} specialists), {total_skill_count} skills"
+        f"{skipped_skills_note}, bundled "
         "`protocols/`, and 6 lifecycle hooks in `hooks.json`.\n"
         "- **Install path note**: `ANTIGRAVITY_CONFIG_DIR` is a PACT installer\n"
         "  destination override only — `agy` itself does not read it natively and\n"
@@ -1099,6 +1154,7 @@ def _render_rules_md(
         "  `session_journal.py`, or `pact-memory` scripts via `run_command`, prefix\n"
         '  the command with `CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"` so CLI\n'
         "  helpers share state with PACT hooks and the MCP server.\n"
+        f"{workspace_plugin_root_line}"
         "- **Diagnostics**: run `pact doctor --adapter antigravity` to inspect wired hooks,\n"
         "  plugin health, warm worker state, and the last session activation record.\n"
         "\n"
@@ -1301,6 +1357,7 @@ def _render_wrapped_skill_md(
     full_body: str,
     full_ref_rel: str,
     full_ref_abs: Path | None = None,
+    portable_plugin_root_note: bool = False,
 ) -> str:
     """Render a concise ``<= MAX_SKILL_BODY_BYTES`` total-UTF-8 wrapper pointing to relative ``references/full.md``.
 
@@ -1338,6 +1395,16 @@ def _render_wrapped_skill_md(
             f"`{full_ref_rel}` in this skill directory to read the complete instructions."
         ),
     ]
+    plugin_root_note = (
+        f"> **Portable workspace note**: Before running `${{PACT_PLUGIN_ROOT}}/...` "
+        f"commands in `{full_ref_rel}` via `run_command`, export `PACT_PLUGIN_ROOT` "
+        "from the `SessionStart` `Plugin root:` line or "
+        "`PACT_PLUGIN_ROOT=\"$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')\"`."
+        if portable_plugin_root_note
+        else ""
+    )
+    if plugin_root_note:
+        parts.extend(["", plugin_root_note])
     if excerpt:
         parts.extend(["", "## Overview", "", excerpt])
     if headings:
@@ -1349,6 +1416,17 @@ def _render_wrapped_skill_md(
     rendered = header_prefix + body
     if len(rendered.encode("utf-8")) <= MAX_SKILL_BODY_BYTES:
         return rendered
+
+    if plugin_root_note:
+        minimal_with_note = (
+            f"{heading_line}\n\n"
+            f"Call `read_file` on `{full_ref_rel}` in this skill "
+            "directory for the full instructions.\n\n"
+            f"{plugin_root_note}\n"
+        )
+        rendered = header_prefix + minimal_with_note
+        if len(rendered.encode("utf-8")) <= MAX_SKILL_BODY_BYTES:
+            return rendered
 
     minimal_body = (
         f"{heading_line}\n\n"
@@ -3099,27 +3177,6 @@ def install_antigravity(
 
     source_vendored_skills = vendored_skills(resolved_plugin_root) if include_skills else []
     coverage_counts = _compute_coverage_counts(resolved_plugin_root)
-    rules_text = _render_rules_md(
-        mode=effective_mode,
-        enforce_gates=effective_enforce_gates,
-        gates=effective_gates,
-        default_role=effective_default_role,
-        include_mcp=include_mcp,
-        coverage_counts=coverage_counts,
-        agent_count=len(playbook.personas),
-        specialist_count=sum(
-            1 for persona in playbook.personas if persona.name != "pact-orchestrator"
-        ),
-        command_count=len(playbook.commands) if include_skills else 0,
-        vendored_skill_count=len(source_vendored_skills),
-        workflow_commands=[cmd.name for cmd in playbook.commands] if include_skills else (),
-    )
-    rules_bytes = len(rules_text.encode("utf-8"))
-    if rules_bytes > MAX_RULE_BYTES:
-        raise AntigravityInstallError(
-            f"generated rules/AGENTS.md is {rules_bytes} UTF-8 bytes, exceeding "
-            f"MAX_RULE_BYTES ({MAX_RULE_BYTES})"
-        )
 
     # Pre-flight symlink and type-collision audit on every installer-owned file
     # and subdirectory before writing a single byte so a planted symlink or
@@ -3337,11 +3394,7 @@ def install_antigravity(
                 mcp_config_path.unlink()
             mcp_config_path = None
 
-        # 6) rules/AGENTS.md (plain Markdown, no YAML frontmatter)
-        _ensure_real_dir(rules_dir)
-        _write_text_nofollow(rules_path, rules_text)
-
-        # 6b) Bundled protocols/ and reference/ (real files, zero symlinks, F-07)
+        # 6) Bundled protocols/ and reference/ (real files, zero symlinks, F-07)
         bundled_protocols: list[str] = []
         if source_protocols_dir.is_dir():
             bundled_protocols = _copy_skill_tree(
@@ -3569,11 +3622,15 @@ def install_antigravity(
                     _ensure_real_dir(refs_dir)
                     full_ref_path = refs_dir / "full.md"
                     _write_text_nofollow(full_ref_path, full_ref_body)
+                    needs_plugin_root_note = (
+                        portable_ws and "${PACT_PLUGIN_ROOT}" in full_ref_body
+                    )
                     wrapper_md = _render_wrapped_skill_md(
                         name=cmd_name,
                         description=command.description.strip() or f"PACT {cmd_name} command",
                         full_body=full_ref_body,
                         full_ref_rel="references/full.md",
+                        portable_plugin_root_note=needs_plugin_root_note,
                     )
                     _write_text_nofollow(cmd_dir / "SKILL.md", wrapper_md)
                     wrapped_command_skills.append(cmd_name)
@@ -3629,6 +3686,34 @@ def install_antigravity(
             notes.append(f"playbook note: {note}")
         for warning in playbook.warnings:
             notes.append(f"playbook warning: {warning}")
+
+        # 8b) rules/AGENTS.md (rendered after skills/ so packaged counts reflect actual installed skills)
+        rules_text = _render_rules_md(
+            mode=effective_mode,
+            enforce_gates=effective_enforce_gates,
+            gates=effective_gates,
+            default_role=effective_default_role,
+            include_mcp=include_mcp,
+            coverage_counts=coverage_counts,
+            agent_count=len(generated_agents),
+            specialist_count=sum(
+                1 for agent_name in generated_agents if agent_name != "pact-orchestrator"
+            ),
+            command_count=len(generated_commands),
+            vendored_skill_count=len(copied_vendored),
+            workflow_commands=generated_commands,
+            scope=scope,
+            skipped_skill_count=len(skipped_skills),
+            include_skills=include_skills,
+        )
+        rules_bytes = len(rules_text.encode("utf-8"))
+        if rules_bytes > MAX_RULE_BYTES:
+            raise AntigravityInstallError(
+                f"generated rules/AGENTS.md is {rules_bytes} UTF-8 bytes, exceeding "
+                f"MAX_RULE_BYTES ({MAX_RULE_BYTES})"
+            )
+        _ensure_real_dir(rules_dir)
+        _write_text_nofollow(rules_path, rules_text)
 
         # 9) .pact-antigravity.json manifest (final complete inventory)
         manifest = _build_manifest_payload(

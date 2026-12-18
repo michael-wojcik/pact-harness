@@ -2495,7 +2495,7 @@ def test_r14_b2_deleted_worktree_cwd_succeeds_across_order1_order2_session2_whil
         ("symlink_prefix", str(project / "escape" / "nonexistent"), "legacy_root_unowned"),
         ("dangling_symlink", str(project / "dangling"), "legacy_root_unowned"),
         ("dangling_child", str(project / "dangling" / "sub"), "legacy_root_unowned"),
-        ("dotdot_escape", f"{project}/../../{outside.name}/nonexistent", "legacy_root_unowned"),
+        ("dotdot_escape", f"{project}/../../{outside.name}/nonexistent", "malformed_state"),
         ("symlink_loop", str(project / "loop_a" / "sub"), "malformed_state"),
         ("nul_byte", f"{project}/ok\x00bad", "malformed_state"),
     )
@@ -2639,3 +2639,193 @@ def test_r14_b2_deleted_worktree_cwd_succeeds_across_order1_order2_session2_whil
             "malformed_state",
         )
         assert cfg_f1.read_bytes() == before_f1, label
+
+
+def test_r15_s1_component_cwd_walk_rejects_loops_dangling_dotdot_files_whitespace_and_allows_nested_deleted_worktrees(
+    tmp_path: Path,
+) -> None:
+    """R15-S1: component-by-component lstat+resolve(strict=True) walk closes loops, dangling links, '..'/'.', file prefixes, and whitespace while preserving nested deleted worktrees."""
+    import shutil
+
+    project = (tmp_path / "repo-r15-s1").resolve()
+    outside = (tmp_path / "outside-r15-s1").resolve()
+    project.mkdir()
+    outside.mkdir()
+
+    readme = project / "README.md"
+    readme.write_text("# repo\n", encoding="utf-8")
+    (project / "file_link").symlink_to(readme)
+    (project / "self_loop").symlink_to(project / "self_loop")
+    (project / "loop_in").symlink_to(outside / "loop_out")
+    (outside / "loop_out").symlink_to(project / "loop_in")
+    (project / "dangling_in").symlink_to(project / "missing-target")
+
+    # Seed Order 2 board-owned team once for all adversarial & positive checks.
+    state_ord2 = tmp_path / "state-r15-ord2"
+    state_ord2.mkdir(mode=0o700)
+    state_ord2.chmod(0o700)
+    opt2 = ToolOptions(adapter_id="antigravity", state_root=state_ord2)
+    s1 = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-r15-s1", "team": "session-r15-s1"},
+            opt2,
+        )
+    )
+    lead2 = {
+        "project_dir": str(project),
+        "session_id": "sid-r15-s1",
+        "team": "session-r15-s1",
+        "actor": {"role": "lead", "name": "team-lead", "token": s1["token"]},
+    }
+    cfg2_path = state_ord2 / "teams" / "session-r15-s1" / "config.json"
+    clean_bytes = cfg2_path.read_bytes()
+
+    rel_project = str(project).lstrip("/")
+    rejected_cases: tuple[tuple[str, str, str], ...] = (
+        ("self_loop", str(project / "self_loop"), "malformed_state"),
+        ("self_loop_child", str(project / "self_loop" / "sub"), "malformed_state"),
+        ("cross_boundary_loop", str(project / "loop_in"), "malformed_state"),
+        ("cross_boundary_loop_child", str(project / "loop_in" / "sub"), "malformed_state"),
+        ("in_project_dangling", str(project / "dangling_in"), "malformed_state"),
+        ("in_project_dangling_child", str(project / "dangling_in" / "sub"), "malformed_state"),
+        ("outside_in_dotdot_etc", f"/etc/nonexistent/../../{rel_project}", "malformed_state"),
+        ("outside_in_dotdot_tmp", f"{outside}/missing/../../{project.name}", "malformed_state"),
+        ("raw_dot_segment", f"{project}/./sub", "malformed_state"),
+        ("regular_file", str(readme), "malformed_state"),
+        ("regular_file_prefix", f"{readme}/sub", "malformed_state"),
+        ("file_symlink_prefix", f"{project / 'file_link'}/sub", "malformed_state"),
+        ("leading_whitespace", f" {project}", "malformed_state"),
+        ("trailing_whitespace", f"{project} ", "malformed_state"),
+    )
+
+    for label, bad_cwd, expected_ord2_code in rejected_cases:
+        # Order 1 (_is_valid_antigravity_bridge_config) rejects every case with legacy_root_unowned.
+        st1 = tmp_path / f"state-r15-o1-{label}"
+        team1 = f"session-r15-{label.replace('_', '-')}"
+        cfg1 = _write_bridge_team(
+            st1,
+            team1,
+            session_id=f"sid-o1-{label}",
+            mirrored_by="antigravity-bridge",
+            cwd=project,
+        )
+        doc1 = json.loads(cfg1.read_text(encoding="utf-8"))
+        doc1["members"].append(
+            {
+                "agentId": f"peer@{team1}",
+                "name": "peer-coder",
+                "agentType": "pact-backend-coder",
+                "cwd": bad_cwd,
+                "joinedAt": 1734500007000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            }
+        )
+        cfg1.write_text(json.dumps(doc1, indent=2) + "\n", encoding="utf-8")
+        cfg1.chmod(0o600)
+        before1 = cfg1.read_bytes()
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {"project_dir": str(project), "session_id": f"sid-o1-{label}", "team": team1},
+                ToolOptions(adapter_id="antigravity", state_root=st1),
+            ),
+            "legacy_root_unowned",
+        )
+        assert cfg1.read_bytes() == before1, label
+
+        # Order 2 (_normalize_bridge_member) rejects every case fail-closed.
+        cfg2_path.write_bytes(clean_bytes)
+        cfg2_path.chmod(0o600)
+        doc2 = json.loads(cfg2_path.read_text(encoding="utf-8"))
+        doc2["members"].append(
+            {
+                "agentId": "peer@session-r15-s1",
+                "name": "peer-coder",
+                "agentType": "pact-backend-coder",
+                "cwd": bad_cwd,
+                "joinedAt": 1734500007000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            }
+        )
+        cfg2_path.write_text(json.dumps(doc2, indent=2) + "\n", encoding="utf-8")
+        cfg2_path.chmod(0o600)
+        before2 = cfg2_path.read_bytes()
+        _error(
+            call_board_tool(
+                "pact_task_create",
+                {**lead2, "subject": f"Reject {label}", "description": label},
+                opt2,
+            ),
+            expected_ord2_code,
+        )
+        assert cfg2_path.read_bytes() == before2, label
+
+    # Positive control: deleted worktree AND nested deleted path under deleted .worktrees/
+    # both succeed cleanly in Order 1 and Order 2, normalizing cwd to canonical project path.
+    wt_nested = project / ".worktrees" / "feat-r15" / "packages" / "api"
+    wt_nested.mkdir(parents=True)
+    shutil.rmtree(project / ".worktrees")
+    assert not (project / ".worktrees").exists()
+
+    st_ok1 = tmp_path / "state-r15-ok1"
+    cfg_ok1 = _write_bridge_team(
+        st_ok1,
+        "session-r15-ok1",
+        session_id="sid-r15-ok1",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    ok_doc1 = json.loads(cfg_ok1.read_text(encoding="utf-8"))
+    ok_doc1["members"].append(
+        {
+            "agentId": "wt-nested@session-r15-ok1",
+            "name": "wt-nested",
+            "agentType": "pact-backend-coder",
+            "cwd": str(wt_nested),
+            "joinedAt": 1734500008000,
+            "backendType": "in-process",
+            "mirroredBy": "antigravity-bridge",
+        }
+    )
+    cfg_ok1.write_text(json.dumps(ok_doc1, indent=2) + "\n", encoding="utf-8")
+    cfg_ok1.chmod(0o600)
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-r15-ok1", "team": "session-r15-ok1"},
+            ToolOptions(adapter_id="antigravity", state_root=st_ok1),
+        )
+    )
+    adopted_ok1 = json.loads(cfg_ok1.read_text(encoding="utf-8"))
+    nested_m1 = [m for m in adopted_ok1["members"] if m["name"] == "wt-nested"]
+    assert len(nested_m1) == 1 and nested_m1[0]["cwd"] == str(project)
+
+    cfg2_path.write_bytes(clean_bytes)
+    cfg2_path.chmod(0o600)
+    ok_doc2 = json.loads(cfg2_path.read_text(encoding="utf-8"))
+    ok_doc2["members"].append(
+        {
+            "agentId": "wt-nested@session-r15-s1",
+            "name": "wt-nested",
+            "agentType": "pact-backend-coder",
+            "cwd": str(wt_nested),
+            "joinedAt": 1734500008000,
+            "backendType": "in-process",
+            "mirroredBy": "antigravity-bridge",
+        }
+    )
+    cfg2_path.write_text(json.dumps(ok_doc2, indent=2) + "\n", encoding="utf-8")
+    cfg2_path.chmod(0o600)
+    _ok(
+        call_board_tool(
+            "pact_task_create",
+            {**lead2, "subject": "Nested deleted wt", "description": "succeeds"},
+            opt2,
+        )
+    )
+    doc2_ok = json.loads(cfg2_path.read_text(encoding="utf-8"))
+    nested_m2 = [m for m in doc2_ok["members"] if m["name"] == "wt-nested"]
+    assert len(nested_m2) == 1 and nested_m2[0]["cwd"] == str(project)

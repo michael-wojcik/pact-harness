@@ -778,3 +778,91 @@ def test_doctor_reports_stale_antigravity_warm_worker(
         item.startswith("stale_worker:") for item in payload["worker_identity"]["findings"]
     )
     assert any(item.startswith("stale_worker:") for item in payload["warnings"])
+
+
+def test_doctor_antigravity_r15_n4_parity_matrix_rejects_renamed_registrations_events_and_flipped_applicability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R15-N4: `pact doctor --adapter antigravity` cross-checks actual event/registration/module identities and applicability, not just counts."""
+    import copy
+
+    from pact_harness import paths
+
+    prepare(tmp_path, monkeypatch)
+    real_root = paths.find_harness_root()
+    assert real_root is not None
+    fake_root = tmp_path / "fake-root-r15-n4"
+    shutil.copytree(real_root / "docs" / "conformance", fake_root / "docs" / "conformance")
+    (fake_root / "docs" / "platforms").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        real_root / "docs" / "platforms" / "antigravity.md",
+        fake_root / "docs" / "platforms" / "antigravity.md",
+    )
+    shutil.copytree(real_root / "harness", fake_root / "harness")
+    (fake_root / "python").symlink_to(real_root / "python", target_is_directory=True)
+    (fake_root / "vendor").symlink_to(real_root / "vendor", target_is_directory=True)
+    # Positive control: untouched real harness root passes doctor cleanly with parity_matrix populated,
+    # and untouched fake_root also produces zero parity_matrix_invalid errors.
+    code_real, payload_real = run_doctor(capsys, adapter="antigravity")
+    assert code_real == 0, payload_real["errors"]
+    assert payload_real["parity_matrix"] is not None
+
+    monkeypatch.setattr(cli, "find_harness_root", lambda: fake_root)
+
+    parity_file = fake_root / "docs" / "conformance" / "antigravity-parity-matrix.json"
+    orig_matrix = json.loads(parity_file.read_text(encoding="utf-8"))
+
+    _code_fake_ok, payload_fake_ok = run_doctor(capsys, adapter="antigravity")
+    assert payload_fake_ok["parity_matrix"] is not None
+    assert not any(
+        err.startswith("parity_matrix_invalid:") for err in payload_fake_ok["errors"]
+    ), payload_fake_ok["errors"]
+
+    # (a) Renamed hook in `registrations` keeping total count (35) unchanged.
+    mut_reg = copy.deepcopy(orig_matrix)
+    mut_reg["registrations"][0]["hook"] = "forged_renamed_hook"
+    parity_file.write_text(json.dumps(mut_reg, indent=2) + "\n", encoding="utf-8")
+    code_reg, payload_reg = run_doctor(capsys, adapter="antigravity")
+    assert code_reg == 1, payload_reg["errors"]
+    assert payload_reg["parity_matrix"] is None
+    assert any(
+        err.startswith("parity_matrix_invalid: registrations ")
+        and "forged_renamed_hook" in err
+        for err in payload_reg["errors"]
+    ), payload_reg["errors"]
+
+    # (b) Swapped `applicability` between a "run" and a "disable" module keeping 21/8 counts unchanged.
+    mut_app = copy.deepcopy(orig_matrix)
+    run_idx = next(i for i, row in enumerate(mut_app["modules"]) if row["applicability"] == "run")
+    dis_idx = next(
+        i for i, row in enumerate(mut_app["modules"]) if row["applicability"] == "disable"
+    )
+    run_mod = mut_app["modules"][run_idx]["module"]
+    dis_mod = mut_app["modules"][dis_idx]["module"]
+    mut_app["modules"][run_idx]["applicability"] = "disable"
+    mut_app["modules"][dis_idx]["applicability"] = "run"
+    parity_file.write_text(json.dumps(mut_app, indent=2) + "\n", encoding="utf-8")
+    code_app, payload_app = run_doctor(capsys, adapter="antigravity")
+    assert code_app == 1, payload_app["errors"]
+    assert payload_app["parity_matrix"] is None
+    assert any(
+        f"parity_matrix_invalid: modules.{run_mod}.applicability=" in err
+        for err in payload_app["errors"]
+    ), payload_app["errors"]
+    assert any(
+        f"parity_matrix_invalid: modules.{dis_mod}.applicability=" in err
+        for err in payload_app["errors"]
+    ), payload_app["errors"]
+
+    # (c) Renamed event in `events` keeping len(events)==13 and sum(registrations)==35 unchanged.
+    mut_ev = copy.deepcopy(orig_matrix)
+    mut_ev["events"][0]["event"] = "ForgedRenamedEvent"
+    parity_file.write_text(json.dumps(mut_ev, indent=2) + "\n", encoding="utf-8")
+    code_ev, payload_ev = run_doctor(capsys, adapter="antigravity")
+    assert code_ev == 1, payload_ev["errors"]
+    assert payload_ev["parity_matrix"] is None
+    assert any(
+        err.startswith("parity_matrix_invalid: events contains unknown event(s):")
+        and "ForgedRenamedEvent" in err
+        for err in payload_ev["errors"]
+    ), payload_ev["errors"]

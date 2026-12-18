@@ -60,6 +60,13 @@ Installs a portable workspace plugin to `<target>/.agents/plugins/pact/` using
 `./scripts/pact-hook.py`, relative `references/full.md`, and bundled
 `protocols/` with zero host-user absolute paths.
 
+> **Workspace script paths (`PACT_PLUGIN_ROOT`):** To avoid baking host-specific
+> absolute paths into a git-tracked workspace tree, workspace installs rewrite
+> unbundled vendored helper script paths (for example `/pact-prune-memory` helper
+> commands) to `${PACT_PLUGIN_ROOT}/...`. Before running those commands directly,
+> set `PACT_PLUGIN_ROOT` from the `SessionStart` `Plugin root:` line or via
+> `export PACT_PLUGIN_ROOT="$(python3 -c 'from pact_harness.paths import resolve_plugin_root; print(resolve_plugin_root())')"`.
+
 ### Installer flags
 
 | Flag | Default | Effect |
@@ -366,12 +373,15 @@ Mode resolution matches DSH and `conformance/gates.py`:
 
 Because `agy 1.6.0` plugin `sidecars` are not launched in `--no-server` mode
 (`Probe E1/E2`), the bridge uses a lazy detached warm worker by default
-(`warmWorker: true`, opt-out via `"warmWorker": false` or
-`PACT_ANTIGRAVITY_WARM=0`) bound to a per-plugin Unix socket
+(`warmWorker: true`; override via `"warmWorker": false`,
+`PACT_ANTIGRAVITY_WARM=0` to force cold evaluation, or `PACT_ANTIGRAVITY_WARM=1`
+to force warm-worker auto-spawn even when `warmWorker: false`) bound to a
+per-plugin Unix socket
 `<state_root>/pact-harness/ag-<sha256(resolved_plugin_root)[:12]>.sock`
 (or legacy `<state_root>/pact-harness/antigravity.sock` when no `pluginRoot`
-is scoped; mode `0600`, inside a `0700` dir checked component-by-component with
-`O_DIRECTORY | O_NOFOLLOW`, `F-26`, and UID ownership verified):
+is scoped; mode `0600`, inside a non-sticky `0700` dir checked
+component-by-component with `O_DIRECTORY | O_NOFOLLOW`, `F-26`, and same-UID
+ownership verified):
 
 - On first call when no worker is listening, the bridge acquires
   `.antigravity-worker.start.lock`, spawns detached `pact serve` with

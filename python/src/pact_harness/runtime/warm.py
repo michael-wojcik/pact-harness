@@ -30,12 +30,14 @@ wants parallel groups still gets them: its threads queue on the socket.
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import math
 import os
 import select
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -464,11 +466,67 @@ def serve(
     except TreeUnstableError as exc:
         raise WarmTransportError(f"plugin tree is not readable as one observation: {exc}") from exc
 
-    socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    socket_parent = Path(socket_path).parent
+    os_root_symlinks = (Path("/var"), Path("/tmp"), Path("/etc"))
+    check_path = socket_parent
+    while check_path != check_path.parent:
+        if check_path.is_symlink():
+            if check_path == socket_parent or check_path not in os_root_symlinks:
+                raise PermissionError(
+                    f"refusing symlinked warm socket parent directory: {socket_parent}"
+                )
+        check_path = check_path.parent
+
+    socket_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    open_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
-        socket_path.unlink()
-    except FileNotFoundError:
-        pass
+        parent_fd = os.open(str(socket_parent), open_flags)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise PermissionError(
+                f"refusing symlinked or non-directory warm socket parent: {socket_parent}"
+            ) from exc
+        raise
+    try:
+        parent_st = os.fstat(parent_fd)
+        if not stat.S_ISDIR(parent_st.st_mode):
+            raise PermissionError(
+                f"refusing non-directory warm socket parent: {socket_parent}"
+            )
+        if hasattr(os, "getuid") and parent_st.st_uid != os.getuid():
+            raise PermissionError(
+                f"refusing warm socket parent owned by uid {parent_st.st_uid}: {socket_parent}"
+            )
+        if bool(parent_st.st_mode & stat.S_ISVTX):
+            raise PermissionError(
+                f"refusing sticky warm socket parent directory: {socket_parent}"
+            )
+        if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
+            os.fchmod(parent_fd, 0o700)
+            parent_st = os.fstat(parent_fd)
+            if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
+                raise PermissionError(
+                    f"unable to secure warm socket parent directory to 0700: {socket_parent}"
+                )
+        try:
+            existing_st = os.stat(
+                socket_path.name, dir_fd=parent_fd, follow_symlinks=False
+            )
+        except FileNotFoundError:
+            existing_st = None
+        if existing_st is not None:
+            if stat.S_ISLNK(existing_st.st_mode):
+                raise PermissionError(
+                    f"refusing symlinked warm socket path: {socket_path}"
+                )
+            os.unlink(socket_path.name, dir_fd=parent_fd)
+    finally:
+        os.close(parent_fd)
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     # Create the socket inode atomically at 0600 (umask 0177) so concurrent
