@@ -84,6 +84,7 @@ from pact_harness.adapters.antigravity_bridge import (
     handle_hook_payload,
     load_bridge_config,
     mode_of,
+    parse_bridge_config,
     pending_queue_path,
     record_spawn_window,
     record_spawned_children,
@@ -8207,7 +8208,8 @@ def test_cycle3_track_b_regressions(
         default_role="unknown",
     )
     assert child_ident.role == "teammate"
-    assert child_ident.root_session_id == lead_key
+    assert child_ident.root_session_id == sanitize_session_id(lead_id)
+    assert child_ident.root_role_key == lead_key
 
     # Lead resolves again and MUST remain "lead" (never overwritten or demoted by child!)
     lead_ident = bridge_mod._resolve_conversation_identity(
@@ -8217,7 +8219,8 @@ def test_cycle3_track_b_regressions(
         default_role="unknown",
     )
     assert lead_ident.role == "lead"
-    assert lead_ident.root_session_id == lead_key
+    assert lead_ident.root_session_id == sanitize_session_id(lead_id)
+    assert lead_ident.root_role_key == lead_key
     assert bridge_mod._lookup_pinned_role(st_long, lead_id)[0] == "lead"
     assert bridge_mod._lookup_pinned_role(st_long, child_id)[0] == "teammate"
 
@@ -8325,6 +8328,299 @@ def test_cycle3_track_b_regressions(
             )
             is True
         )
+
+
+def test_cycle4_track2_regressions(tmp_path: Path) -> None:
+    """Non-mocked regressions for Cycle 4 Track 2: R4-C8, R4-C7b, and R4-C7a."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+    import pact_harness.mcp.board as board_mod
+
+    # ── 1. R4-C8: parse_bridge_config pure helper & SSOT parity with load_bridge_config ──
+    cfg_dir = tmp_path / "plugin-cfg-dir"
+    cfg_dir.mkdir()
+    blank_opt_doc = {
+        "mode": "shadow",
+        "enforceGates": ["git_commit_check"],
+        "gates": {"dispatch_gate": "shadow"},
+        "defaultRole": "lead",
+        "pluginRoot": "",
+        "stateRoot": "",
+        "warmSocket": "   ",
+        "python": "   ",
+        "warmWorker": False,
+    }
+    parsed = parse_bridge_config(blank_opt_doc, config_dir=cfg_dir, source="mem-config.json")
+    assert parsed.mode == "shadow"
+    assert parsed.enforce_gates == ("git_commit_check",)
+    assert parsed.gates == {"dispatch_gate": "shadow"}
+    assert parsed.default_role == "lead"
+    assert parsed.plugin_root is None
+    assert parsed.state_root is None
+    assert parsed.warm_socket is None
+    assert parsed.python is None
+    assert parsed.warm_worker is False
+    assert parsed.config_dir == cfg_dir
+
+    # File-backed load_bridge_config delegates to parse_bridge_config with 100% parity
+    cfg_file = cfg_dir / "pact-config.json"
+    cfg_file.write_text(json.dumps(blank_opt_doc), encoding="utf-8")
+    loaded = load_bridge_config(cfg_file)
+    assert loaded == parse_bridge_config(blank_opt_doc, config_dir=cfg_dir.resolve())
+
+    # Snake_case keys & None defaults
+    snake_parsed = parse_bridge_config(
+        {
+            "enforce_gates": None,
+            "gates": None,
+            "default_role": "unknown",
+            "warm_worker": None,
+        }
+    )
+    assert snake_parsed.enforce_gates == ()
+    assert snake_parsed.gates == {}
+    assert snake_parsed.default_role == "unknown"
+    assert snake_parsed.warm_worker is True
+
+    # Invalid inputs raise ValueError naming source
+    for bad_doc in (["not", "a", "dict"], "plain-str", 42, None):
+        with pytest.raises(ValueError, match="custom-source\\.json.*JSON object"):
+            parse_bridge_config(bad_doc, source="custom-source.json")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="mode must be one of"):
+        parse_bridge_config({"mode": "bogus"})
+    with pytest.raises(ValueError, match="default_role must be one of"):
+        parse_bridge_config({"defaultRole": "admin"})
+    with pytest.raises(ValueError, match="dot segment"):
+        parse_bridge_config({"stateRoot": "/tmp/../escape"})
+    with pytest.raises(ValueError, match="dot segment"):
+        parse_bridge_config({"warmSocket": "/tmp/../sock"})
+
+    # ── 2. R4-C7b: >64-char child extraction preserves distinct keys & excludes echoed root ──
+    st_c7b = tmp_path / "st-r4-c7b"
+    root_long = "c" * 64 + "0"
+    child_a = "c" * 64 + "1"
+    child_b = "c" * 64 + "2"
+    root_key = bridge_mod._role_session_key(root_long)
+    key_a = bridge_mod._role_session_key(child_a)
+    key_b = bridge_mod._role_session_key(child_b)
+    assert len({root_key, key_a, key_b}) == 3
+    assert sanitize_session_id(root_long) == sanitize_session_id(child_a) == sanitize_session_id(child_b) == "c" * 64
+
+    # Claim lead first so we also prove echoed >64-char root is never overwritten or included
+    assert claim_lead_role(st_c7b, session_id=root_long, root_session_id=root_long) == ("lead", True)
+    mixed_result = (
+        f'{{"conversationId": "{root_long}"}}\n'
+        f'{{"conversationId": "v1/default/org/{child_a}"}}\n'
+        f'{{"conversationId": "{child_b}"}}'
+    )
+    recorded = record_spawned_children(
+        st_c7b,
+        root_session_id=root_long,
+        child_specs=[
+            {"TypeName": "pact-backend-coder", "Name": "coder-alpha"},
+            {"TypeName": "pact-test-engineer", "Name": "tester-beta"},
+        ],
+        result_text=mixed_result,
+        project_dir=str(tmp_path),
+    )
+    assert recorded == [key_a, key_b]
+
+    roles_c7b = json.loads(roles_state_path(st_c7b).read_text(encoding="utf-8"))["sessions"]
+    assert roles_c7b[root_key]["role"] == "lead"
+    assert roles_c7b[key_a]["role"] == "teammate"
+    assert roles_c7b[key_a]["agentType"] == "pact-backend-coder"
+    assert roles_c7b[key_a]["agentName"] == "coder-alpha"
+    assert roles_c7b[key_a]["rootRoleKey"] == root_key
+    assert roles_c7b[key_a]["rootSessionId"] == sanitize_session_id(root_long)
+    assert roles_c7b[key_b]["role"] == "teammate"
+    assert roles_c7b[key_b]["agentType"] == "pact-test-engineer"
+    assert roles_c7b[key_b]["agentName"] == "tester-beta"
+    assert roles_c7b[key_b]["rootRoleKey"] == root_key
+    assert roles_c7b[key_b]["rootSessionId"] == sanitize_session_id(root_long)
+
+    # Both children resolve their recorded (agentType, agentName) cleanly
+    ident_a = bridge_mod._resolve_conversation_identity(
+        st_c7b, session_id=child_a, root_session_id=root_long, default_role="unknown"
+    )
+    ident_b = bridge_mod._resolve_conversation_identity(
+        st_c7b, session_id=child_b, root_session_id=root_long, default_role="unknown"
+    )
+    assert (ident_a.role, ident_a.agent_type, ident_a.agent_name) == (
+        "teammate",
+        "pact-backend-coder",
+        "coder-alpha",
+    )
+    assert (ident_b.role, ident_b.agent_type, ident_b.agent_name) == (
+        "teammate",
+        "pact-test-engineer",
+        "tester-beta",
+    )
+    assert ident_a.root_session_id == sanitize_session_id(root_long)
+    assert ident_b.root_session_id == sanitize_session_id(root_long)
+
+    # ── 3. R4-C7a: >64-char rootConversationId aligns team lookup & real MCP board drain ──
+    st_c7a = tmp_path / "st-r4-c7a"
+    proj_c7a = tmp_path / "proj-r4-c7a"
+    proj_c7a.mkdir()
+    long_root = "d" * 64 + "9"
+    long_child = "d" * 64 + "8"
+    long_root_key = bridge_mod._role_session_key(long_root)
+    long_child_key = bridge_mod._role_session_key(long_child)
+    board_sid = sanitize_session_id(long_root)
+    assert board_sid == "d" * 64 and long_root_key != board_sid and long_root_key != long_child_key
+
+    # Seed pact-session-context.json under contract session_id (d*64) matching session_init.py
+    ctx_dir = st_c7a / "pact-sessions" / proj_c7a.name / board_sid
+    ctx_dir.mkdir(parents=True)
+    (ctx_dir / "pact-session-context.json").write_text(
+        json.dumps({"team_name": "custom-long-team"}), encoding="utf-8"
+    )
+
+    # Seed real Antigravity MCP board bound to contract session_id (d*64)
+    board = board_mod.Board(st_c7a, namespace="antigravity")
+    team_res = board.create_team(project_dir=str(proj_c7a), session_id=board_sid, team="custom-long-team")
+    lead_ctx = {
+        "project_dir": str(proj_c7a),
+        "session_id": board_sid,
+        "team": team_res["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": team_res["token"]},
+    }
+    member_res = board.add_member(lead_ctx, name="coder-long", agent_type="pact-backend-coder")
+    coder_ctx = {
+        "project_dir": str(proj_c7a),
+        "session_id": board_sid,
+        "team": team_res["team"]["name"],
+        "actor": {"role": "teammate", "name": "coder-long", "token": member_res["token"]},
+    }
+
+    cfg_c7a = BridgeConfig(
+        mode="shadow",
+        default_role="unknown",
+        state_root=st_c7a,
+        warm_worker=False,
+    )
+
+    # 3a. Lead Claim-on-Bootstrap Turn 1 drains board message addressed to team-lead
+    board.send_message(coder_ctx, to="team-lead", message="turn1-board-ping")
+    turn1_out = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=long_root,
+            rootConversationId=long_root,
+            cwd=str(proj_c7a),
+            workspacePaths=[str(proj_c7a)],
+            invocationNum=0,
+            lastUserInput="/pact-bootstrap",
+        ),
+        cfg_c7a,
+        evaluator=lambda _e: [],
+    )
+    assert any(
+        "turn1-board-ping" in step.get("systemMessage", {}).get("systemMessage", "")
+        for step in turn1_out.get("injectSteps", [])
+    )
+
+    # 3b. Lead Turn 2 (persisted lead lookup) STILL drains board with board_sid == d*64
+    board.send_message(coder_ctx, to="team-lead", message="turn2-board-ping")
+    turn2_out = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=long_root,
+            rootConversationId=long_root,
+            cwd=str(proj_c7a),
+            workspacePaths=[str(proj_c7a)],
+            invocationNum=1,
+        ),
+        cfg_c7a,
+        evaluator=lambda _e: [],
+    )
+    assert any(
+        "turn2-board-ping" in step.get("systemMessage", {}).get("systemMessage", "")
+        for step in turn2_out.get("injectSteps", [])
+    )
+
+    # 3c. Parent PostToolUse(invoke_subagent) records >64-char child (excluding echoed >64-char root)
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=long_root,
+            rootConversationId=long_root,
+            cwd=str(proj_c7a),
+            workspacePaths=[str(proj_c7a)],
+            result=f'{{"conversationId": "{long_root}"}}\n{{"conversationId": "{long_child}"}}',
+            toolCall={
+                "id": "t_long_spawn",
+                "name": "invoke_subagent",
+                "args": {
+                    "Subagents": [
+                        {"TypeName": "pact-backend-coder", "Name": "coder-long", "Prompt": "Implement"}
+                    ]
+                },
+            },
+        ),
+        cfg_c7a,
+        evaluator=lambda _e: [],
+    )
+
+    # 3d. Child hook WITH rootConversationId resolves team "custom-long-team" & drains board
+    board.send_message(lead_ctx, to="coder-long", message="child-direct-msg")
+    seen_child_events: list[EventV1] = []
+    child_pre_out = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=long_child,
+            rootConversationId=long_root,
+            cwd=str(proj_c7a),
+            workspacePaths=[str(proj_c7a)],
+            invocationNum=0,
+            lastUserInput="start",
+        ),
+        cfg_c7a,
+        evaluator=lambda e: (seen_child_events.append(e) or []),
+    )
+    assert seen_child_events
+    assert seen_child_events[0].actor.role == "teammate"
+    assert seen_child_events[0].actor.type == "pact-backend-coder"
+    assert seen_child_events[0].actor.name == "coder-long"
+    assert seen_child_events[0].team is not None
+    assert seen_child_events[0].team.name == "custom-long-team"
+    assert any(
+        "child-direct-msg" in step.get("systemMessage", {}).get("systemMessage", "")
+        for step in child_pre_out.get("injectSteps", [])
+    )
+
+    # 3e. Legacy child hook OMITTING rootConversationId recovers contract root_session_id (d*64)
+    #     for both resolve_session_team_name and real board drain!
+    board.send_message(lead_ctx, to="coder-long", message="child-legacy-msg")
+    seen_legacy_events: list[EventV1] = []
+    child_legacy_out = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=long_child,
+            cwd=str(proj_c7a),
+            workspacePaths=[str(proj_c7a)],
+            invocationNum=0,
+            lastUserInput="continue",
+        ),
+        cfg_c7a,
+        evaluator=lambda e: (seen_legacy_events.append(e) or []),
+    )
+    assert seen_legacy_events
+    assert seen_legacy_events[0].actor.role == "teammate"
+    assert seen_legacy_events[0].team is not None
+    assert seen_legacy_events[0].team.name == "custom-long-team"
+    assert any(
+        "child-legacy-msg" in step.get("systemMessage", {}).get("systemMessage", "")
+        for step in child_legacy_out.get("injectSteps", [])
+    )
+
+    # Roles table kept lead and child strictly isolated under distinct _role_session_key keys
+    roles_c7a = json.loads(roles_state_path(st_c7a).read_text(encoding="utf-8"))["sessions"]
+    assert roles_c7a[long_root_key]["role"] == "lead"
+    assert roles_c7a[long_root_key]["rootSessionId"] == board_sid
+    assert roles_c7a[long_child_key]["role"] == "teammate"
+    assert roles_c7a[long_child_key]["rootRoleKey"] == long_root_key
+    assert roles_c7a[long_child_key]["rootSessionId"] == board_sid
+
 
 
 

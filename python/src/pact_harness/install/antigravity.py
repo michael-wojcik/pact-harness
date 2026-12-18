@@ -359,6 +359,22 @@ def _normalize_enforce_gates(gates: Sequence[str]) -> tuple[str, ...]:
     return tuple(normalized)
 
 
+def _validate_known_enforce_gates(
+    gates: Sequence[str],
+    *,
+    known_gate_ids: frozenset[str] | None = None,
+    hint: str = "",
+) -> None:
+    """Validate normalized gate IDs against the vendored gate matrix SSOT."""
+    resolved_known = _known_gate_ids() if known_gate_ids is None else known_gate_ids
+    unknown = [gate for gate in gates if gate not in resolved_known]
+    if unknown:
+        raise AntigravityInstallError(
+            f'unknown gate "{unknown[0]}"; '
+            f'known: {", ".join(sorted(resolved_known))}{hint}'
+        )
+
+
 def _validate_safe_entry_name(name: str, label: str) -> str:
     """Validate one top-level skill/agent/command name against a strict allowlist."""
     if not isinstance(name, str) or not _SAFE_ENTRY_NAME_RE.fullmatch(name):
@@ -763,10 +779,6 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    if not detail:\n"
         "        detail = type(exc).__name__\n"
         "    return detail\n"
-        "\n"
-        "\n"
-        "def _sanitize_reason(exc: BaseException) -> str:\n"
-        '    return f"PACT harness unavailable: {_sanitize_error_detail(exc)}"[:_MAX_REASON_CHARS]\n'
         "\n"
         "\n"
         "def _emit(payload: dict[str, object]) -> int:\n"
@@ -2516,14 +2528,9 @@ def install_antigravity(
     # mode == "off" clears effective_enforce_gates so typos never pass silently.
     known_gate_ids = _known_gate_ids()
     if normalized_enforce is not None:
-        unknown_explicit = [
-            gate for gate in normalized_enforce if gate not in known_gate_ids
-        ]
-        if unknown_explicit:
-            raise AntigravityInstallError(
-                f'unknown gate "{unknown_explicit[0]}"; '
-                f'known: {", ".join(sorted(known_gate_ids))}'
-            )
+        _validate_known_enforce_gates(
+            normalized_enforce, known_gate_ids=known_gate_ids
+        )
 
     if effective_mode == "off":
         effective_enforce_gates = ()
@@ -2578,17 +2585,14 @@ def install_antigravity(
                     )
 
     # MIN-07: validate preserved enforce_gates against known vendored gate IDs.
-    unknown_gates = [gate for gate in effective_enforce_gates if gate not in known_gate_ids]
-    if unknown_gates:
-        hint = (
-            "; run `pact install antigravity --reset` to restore the defaults"
-            if preserved and scope == "global" and enforce_gates is None
-            else ""
-        )
-        raise AntigravityInstallError(
-            f'unknown gate "{unknown_gates[0]}"; '
-            f'known: {", ".join(sorted(known_gate_ids))}{hint}'
-        )
+    hint = (
+        "; run `pact install antigravity --reset` to restore the defaults"
+        if preserved and scope == "global" and enforce_gates is None
+        else ""
+    )
+    _validate_known_enforce_gates(
+        effective_enforce_gates, known_gate_ids=known_gate_ids, hint=hint
+    )
 
     # BLK-07: explicit CLI --enforce-gate always takes effect over conflicting gates[g].
     if normalized_enforce is not None:

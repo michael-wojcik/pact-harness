@@ -23,6 +23,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -933,15 +934,62 @@ def _trusted_pact_harness_src() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def _path_is_inside(candidate: Path, ancestor: Path) -> bool:
-    """True when resolved ``candidate`` equals or is contained inside resolved ``ancestor``."""
+def _path_is_inside_untrusted(candidate: Path, ancestor: Path) -> bool:
+    """True when ``candidate`` (lexically or resolved) lies inside ``ancestor`` (lexically or resolved)."""
+    cand_variants: list[Path] = [Path(os.path.abspath(str(candidate)))]
     try:
-        resolved_candidate = candidate.resolve()
-        resolved_ancestor = ancestor.resolve()
-        resolved_candidate.relative_to(resolved_ancestor)
-        return True
-    except (OSError, ValueError):
+        cand_variants.append(candidate.resolve())
+    except OSError:
+        pass
+    anc_variants: list[Path] = [Path(os.path.abspath(str(ancestor)))]
+    try:
+        anc_variants.append(ancestor.resolve())
+    except OSError:
+        pass
+    for cand in cand_variants:
+        for anc in anc_variants:
+            try:
+                cand.relative_to(anc)
+                return True
+            except ValueError:
+                continue
+    return False
+
+
+def _ancestors_root_owned_and_unwritable(path: Path) -> bool:
+    """Verify every ancestor directory from ``/`` down to ``path.parent`` is root-owned and non-0o022.
+
+    Any symlink component along the chain (e.g. Debian ``/bin -> /usr/bin``) must
+    itself be root-owned (``lstat.st_uid == 0``) and resolve to a root-owned,
+    non-group/world-writable directory.
+    """
+    parent = Path(os.path.abspath(str(path))).parent
+    parts = parent.parts
+    if not parts:
         return False
+    cur = Path(parts[0])
+    chain = [cur]
+    for part in parts[1:]:
+        cur = cur / part
+        chain.append(cur)
+    for anc in chain:
+        try:
+            lst = os.lstat(anc)
+            if stat.S_ISLNK(lst.st_mode):
+                if lst.st_uid != 0:
+                    return False
+                st = os.stat(anc)
+            else:
+                st = lst
+        except OSError:
+            return False
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != 0
+            or (st.st_mode & 0o022) != 0
+        ):
+            return False
+    return True
 
 
 def _validate_antigravity_mcp_command(
@@ -951,10 +999,16 @@ def _validate_antigravity_mcp_command(
     plugin_dir: Path | None = None,
     state_root: Path | None = None,
 ) -> tuple[str | None, str | None]:
-    """Validate that an MCP command is a trusted executable Python interpreter (R3-B1)."""
+    """Validate that an MCP command is a trusted executable Python interpreter (R4-C1/R4-C6)."""
     if not isinstance(command, str) or not command.strip() or "\x00" in command:
         return None, "mcp_config.json pact server missing command"
     cleaned = command.strip()
+    raw_segments = re.split(r"[/\\]", cleaned)
+    if "." in raw_segments or ".." in raw_segments:
+        return (
+            None,
+            f"{_forge_display_text(cleaned)} must not contain '.' or '..' segments",
+        )
     cmd_path = Path(cleaned)
     if not _ANTIGRAVITY_PYTHON_BASENAME_RE.match(cmd_path.name):
         return (
@@ -984,9 +1038,12 @@ def _validate_antigravity_mcp_command(
             )
         candidate_exec = located
 
+    candidate_abs = Path(os.path.abspath(candidate_exec))
+    sys_abs = Path(os.path.abspath(sys.executable))
     try:
         resolved = Path(candidate_exec).resolve()
-        resolved_st = os.stat(resolved)
+        cand_lstat = os.lstat(candidate_abs)
+        resolved_st = os.lstat(resolved)
     except OSError as exc:
         return (
             None,
@@ -1000,54 +1057,72 @@ def _validate_antigravity_mcp_command(
             f"{_forge_display_text(cleaned)} does not resolve to a Python interpreter",
         )
 
-    # Trust invariant (R3-B1 Vector 2): accept ONLY (a) the exact Python binary
-    # currently running pact doctor, or (b) a root-owned, non-group/world-writable
-    # system Python in a root-owned, non-group/world-writable directory outside
-    # plugin_dir, state_root, /tmp, /var/tmp, and tempfile.gettempdir().
-    trusted = False
+    # Trust invariant (R4-C1):
+    # (a) Exact running interpreter (`sys.executable`) in the exact same directory
+    #     with the exact same entry name (defeating both PEP 405 symlink-venvs and
+    #     hardlink-venvs pointing at `sys.executable`), returning `sys.executable`.
     try:
         sys_resolved = Path(sys.executable).resolve()
         sys_st = os.stat(sys_resolved)
-        if resolved == sys_resolved or (
-            resolved_st.st_dev == sys_st.st_dev and resolved_st.st_ino == sys_st.st_ino
-        ):
-            trusted = True
+        sys_lstat = os.lstat(sys_abs)
+        same_running_entry = (
+            candidate_abs.parent.resolve() == sys_abs.parent.resolve()
+            and candidate_abs.name == sys_abs.name
+            and resolved == sys_resolved
+            and os.path.samestat(resolved_st, sys_st)
+            and (candidate_abs == sys_abs or os.path.samestat(cand_lstat, sys_lstat))
+        )
     except OSError:
-        pass
+        same_running_entry = False
+    if same_running_entry:
+        return sys.executable, None
 
-    if not trusted:
-        untrusted_roots: list[Path] = [
-            Path("/tmp"),
-            Path("/var/tmp"),
-            Path(tempfile.gettempdir()),
-        ]
-        if plugin_dir is not None:
-            untrusted_roots.append(plugin_dir)
-        if state_root is not None:
-            untrusted_roots.append(state_root)
-        in_untrusted_root = any(
-            _path_is_inside(resolved, bad_root) for bad_root in untrusted_roots
+    # (b) Root-owned, non-group/world-writable system Python whose candidate path,
+    #     resolved path, and EVERY ancestor directory up to `/` are root-owned and
+    #     non-0o022, outside plugin_dir/state_root/temp dirs, with no pyvenv.cfg;
+    #     returns canonical `str(resolved)` (never an unresolved symlink).
+    untrusted_roots: list[Path] = [
+        Path("/tmp"),
+        Path("/var/tmp"),
+        Path(tempfile.gettempdir()),
+    ]
+    if plugin_dir is not None:
+        untrusted_roots.append(plugin_dir)
+    if state_root is not None:
+        untrusted_roots.append(state_root)
+    in_untrusted_root = any(
+        _path_is_inside_untrusted(p, bad_root)
+        for p in (candidate_abs, candidate_abs.parent, resolved)
+        for bad_root in untrusted_roots
+    )
+    if not in_untrusted_root:
+        cand_mode_ok = (
+            stat.S_ISLNK(cand_lstat.st_mode) or (cand_lstat.st_mode & 0o022) == 0
         )
-        if not in_untrusted_root:
-            try:
-                parent_st = os.stat(resolved.parent)
-            except OSError:
-                parent_st = None
-            if (
-                parent_st is not None
-                and resolved_st.st_uid == 0
-                and (resolved_st.st_mode & 0o022) == 0
-                and parent_st.st_uid == 0
-                and (parent_st.st_mode & 0o022) == 0
-            ):
-                trusted = True
+        pyvenv_cfgs = (
+            resolved.parent / "pyvenv.cfg",
+            resolved.parent.parent / "pyvenv.cfg",
+            candidate_abs.parent / "pyvenv.cfg",
+            candidate_abs.parent.parent / "pyvenv.cfg",
+        )
+        has_pyvenv = any(os.path.lexists(str(cfg)) for cfg in pyvenv_cfgs)
+        if (
+            cand_lstat.st_uid == 0
+            and cand_mode_ok
+            and stat.S_ISREG(resolved_st.st_mode)
+            and resolved_st.st_uid == 0
+            and (resolved_st.st_mode & 0o022) == 0
+            and _ancestors_root_owned_and_unwritable(candidate_abs)
+            and _ancestors_root_owned_and_unwritable(resolved)
+            and not has_pyvenv
+        ):
+            return str(resolved), None
 
-    if not trusted:
-        return (
-            None,
-            f"untrusted MCP command; refusing to execute {_forge_display_text(cleaned)}",
-        )
-    return candidate_exec, None
+    return (
+        None,
+        f"untrusted MCP command; refusing to execute {_forge_display_text(cleaned)} "
+        "(run `pact doctor` with the configured Python interpreter or a root-owned system Python)",
+    )
 
 
 def _validate_antigravity_mcp_args(expanded_args: Sequence[str]) -> str | None:
@@ -1393,13 +1468,23 @@ def _read_plugin_json_nofollow(
     return loaded, None, True
 
 
-def _doctor_antigravity_plugin(
+@dataclass(frozen=True)
+class _AntigravityPluginPaths:
+    """Validated raw ``Path`` values returned alongside display-sanitized doctor JSON (R4-C4)."""
+
+    effective_state_root: Path
+    config_state_root: Path | None = None
+    config_plugin_root: Path | None = None
+    config_warm_socket: Path | None = None
+
+
+def _doctor_antigravity_plugin_with_paths(
     state_root: Path,
     env: Mapping[str, str] | None = None,
     *,
     explicit_state_root: bool = False,
-) -> dict[str, Any]:
-    """Inspect an installed global Antigravity native plugin without mutating it (F-01/F-11/Cold S3)."""
+) -> tuple[dict[str, Any], _AntigravityPluginPaths]:
+    """Inspect an installed global Antigravity native plugin without mutating it (F-01/F-11/R4-C4/R4-C8)."""
     from .install.antigravity import PLUGIN_NAME, resolve_antigravity_home
 
     environ = os.environ if env is None else env
@@ -1421,22 +1506,25 @@ def _doctor_antigravity_plugin(
         "config_state_root": None,
         "config_plugin_root": None,
         "config_warm_socket": None,
-        "effective_state_root": str(state_root),
+        "effective_state_root": _forge_display_text(str(state_root), bound=512),
         "errors": errors,
         "warnings": warnings,
         "notes": notes,
     }
+    raw_config_state_root: Path | None = None
+    raw_config_plugin_root: Path | None = None
+    raw_config_warm_socket: Path | None = None
 
     if plugins_dir.is_symlink():
         errors.append(
             f"antigravity_plugin_symlink: {_forge_display_text(str(plugins_dir))} is a symlink"
         )
-        return payload
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     if plugin_dir.is_symlink():
         errors.append(
             f"antigravity_plugin_symlink: {_forge_display_text(str(plugin_dir))} is a symlink"
         )
-        return payload
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
     dir_flags = (
         os.O_RDONLY
@@ -1446,7 +1534,7 @@ def _doctor_antigravity_plugin(
     try:
         plugins_fd = os.open(str(plugins_dir), dir_flags)
     except FileNotFoundError:
-        return payload
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             errors.append(
@@ -1461,13 +1549,13 @@ def _doctor_antigravity_plugin(
                 f"antigravity_plugin_unreadable: {_forge_display_text(str(plugins_dir))}: "
                 f"{_forge_display_text(str(exc))}"
             )
-        return payload
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
     try:
         try:
             dir_fd = os.open(PLUGIN_NAME, dir_flags, dir_fd=plugins_fd)
         except FileNotFoundError:
-            return payload
+            return payload, _AntigravityPluginPaths(effective_state_root=state_root)
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 errors.append(
@@ -1482,7 +1570,7 @@ def _doctor_antigravity_plugin(
                     f"antigravity_plugin_unreadable: {_forge_display_text(str(plugin_dir))}: "
                     f"{_forge_display_text(str(exc))}"
                 )
-            return payload
+            return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     finally:
         try:
             os.close(plugins_fd)
@@ -1498,12 +1586,12 @@ def _doctor_antigravity_plugin(
                 f"antigravity_plugin_unreadable: {_forge_display_text(str(plugin_dir))}: "
                 f"{_forge_display_text(str(exc))}"
             )
-            return payload
+            return payload, _AntigravityPluginPaths(effective_state_root=effective_state_root)
         if not stat.S_ISDIR(dir_st.st_mode):
             errors.append(
                 f"antigravity_plugin_invalid: {_forge_display_text(str(plugin_dir))} is not a directory"
             )
-            return payload
+            return payload, _AntigravityPluginPaths(effective_state_root=effective_state_root)
 
         payload["installed"] = True
 
@@ -1549,7 +1637,7 @@ def _doctor_antigravity_plugin(
                         f"antigravity_hooks_incomplete: missing {', '.join(missing)}"
                     )
 
-        # 3) pact-config.json -> SSOT validation via load_bridge_config() + ancestor-symlink checks (R3-S5)
+        # 3) pact-config.json -> dir_fd-pinned SSOT validation via parse_bridge_config() (R4-C4/R4-C8)
         cfg_doc, cfg_err, cfg_exists = _read_plugin_json_nofollow(dir_fd, "pact-config.json")
         if not cfg_exists:
             errors.append(
@@ -1558,7 +1646,7 @@ def _doctor_antigravity_plugin(
         elif cfg_err is not None or cfg_doc is None:
             errors.append(f"antigravity_config_invalid: {cfg_err}")
         else:
-            from .adapters.antigravity_bridge import load_bridge_config
+            from .adapters.antigravity_bridge import parse_bridge_config
             from .install.antigravity import (
                 AntigravityInstallError,
                 _normalize_config_path,
@@ -1573,7 +1661,11 @@ def _doctor_antigravity_plugin(
 
             bridge_cfg = None
             try:
-                bridge_cfg = load_bridge_config(plugin_dir / "pact-config.json")
+                bridge_cfg = parse_bridge_config(
+                    cfg_doc,
+                    config_dir=plugin_dir,
+                    source=str(plugin_dir / "pact-config.json"),
+                )
             except (ValueError, OSError, PactHarnessError) as exc:
                 errors.append(
                     f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
@@ -1587,12 +1679,12 @@ def _doctor_antigravity_plugin(
             )
             normalized_cfg_state: Path | None = None
             if raw_cfg_state is not None:
-                if not isinstance(raw_cfg_state, str) or not raw_cfg_state.strip():
+                if not isinstance(raw_cfg_state, str):
                     errors.append(
-                        "antigravity_config_invalid: pact-config.json stateRoot must be a non-empty string"
+                        "antigravity_config_invalid: pact-config.json stateRoot must be a string"
                     )
                     config_valid = False
-                else:
+                elif raw_cfg_state.strip():
                     try:
                         normalized_cfg_state = _normalize_config_path(
                             raw_cfg_state, "stateRoot"
@@ -1602,10 +1694,6 @@ def _doctor_antigravity_plugin(
                             f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
                         )
                         config_valid = False
-                    else:
-                        payload["config_state_root"] = _forge_display_text(
-                            str(normalized_cfg_state), bound=512
-                        )
 
             raw_cfg_warm_socket = (
                 cfg_doc["warmSocket"]
@@ -1614,15 +1702,12 @@ def _doctor_antigravity_plugin(
             )
             normalized_cfg_warm_socket: Path | None = None
             if raw_cfg_warm_socket is not None:
-                if (
-                    not isinstance(raw_cfg_warm_socket, str)
-                    or not raw_cfg_warm_socket.strip()
-                ):
+                if not isinstance(raw_cfg_warm_socket, str):
                     errors.append(
-                        "antigravity_config_invalid: pact-config.json warmSocket must be a non-empty string"
+                        "antigravity_config_invalid: pact-config.json warmSocket must be a string"
                     )
                     config_valid = False
-                else:
+                elif raw_cfg_warm_socket.strip():
                     try:
                         normalized_cfg_warm_socket = _normalize_config_path(
                             raw_cfg_warm_socket, "warmSocket"
@@ -1638,16 +1723,15 @@ def _doctor_antigravity_plugin(
                 if "pluginRoot" in cfg_doc
                 else cfg_doc.get("plugin_root")
             )
+            normalized_cfg_plugin: Path | None = None
             if raw_cfg_plugin is not None:
-                if not isinstance(raw_cfg_plugin, str) or not raw_cfg_plugin.strip():
+                if not isinstance(raw_cfg_plugin, str):
                     errors.append(
-                        "antigravity_config_invalid: pact-config.json pluginRoot must be a non-empty string"
+                        "antigravity_config_invalid: pact-config.json pluginRoot must be a string"
                     )
                     config_valid = False
-                else:
-                    payload["config_plugin_root"] = _forge_display_text(
-                        raw_cfg_plugin.strip(), bound=512
-                    )
+                elif raw_cfg_plugin.strip():
+                    normalized_cfg_plugin = Path(raw_cfg_plugin.strip()).expanduser()
 
             if config_valid and bridge_cfg is not None:
                 profile: dict[str, Any] = {
@@ -1662,12 +1746,25 @@ def _doctor_antigravity_plugin(
                     ],
                 }
                 payload["profile_settings"] = profile
-                if normalized_cfg_state is not None and not explicit_state_root:
-                    effective_state_root = normalized_cfg_state
-                    payload["effective_state_root"] = str(effective_state_root)
+                if normalized_cfg_state is not None:
+                    raw_config_state_root = normalized_cfg_state
+                    payload["config_state_root"] = _forge_display_text(
+                        str(normalized_cfg_state), bound=512
+                    )
+                    if not explicit_state_root:
+                        effective_state_root = normalized_cfg_state
+                        payload["effective_state_root"] = _forge_display_text(
+                            str(effective_state_root), bound=512
+                        )
                 if normalized_cfg_warm_socket is not None:
+                    raw_config_warm_socket = normalized_cfg_warm_socket
                     payload["config_warm_socket"] = _forge_display_text(
                         str(normalized_cfg_warm_socket), bound=512
+                    )
+                if normalized_cfg_plugin is not None:
+                    raw_config_plugin_root = normalized_cfg_plugin
+                    payload["config_plugin_root"] = _forge_display_text(
+                        str(normalized_cfg_plugin), bound=512
                     )
 
         # 4) mcp_config.json (optional when installed with --no-mcp) + real subprocess probe
@@ -1824,6 +1921,29 @@ def _doctor_antigravity_plugin(
         except OSError:
             pass
 
+    return (
+        payload,
+        _AntigravityPluginPaths(
+            effective_state_root=effective_state_root,
+            config_state_root=raw_config_state_root,
+            config_plugin_root=raw_config_plugin_root,
+            config_warm_socket=raw_config_warm_socket,
+        ),
+    )
+
+
+def _doctor_antigravity_plugin(
+    state_root: Path,
+    env: Mapping[str, str] | None = None,
+    *,
+    explicit_state_root: bool = False,
+) -> dict[str, Any]:
+    """Inspect an installed global Antigravity native plugin and return its JSON payload."""
+    payload, _ = _doctor_antigravity_plugin_with_paths(
+        state_root,
+        env=env,
+        explicit_state_root=explicit_state_root,
+    )
     return payload
 
 
@@ -1899,65 +2019,14 @@ def _validate_antigravity_parity_matrix(
 def _explicit_warm_socket_stale_findings(
     socket_path: Path, plugin_root: Path, state_root: Path
 ) -> list[str]:
-    """Check an explicit ``warmSocket`` outside ``<state_root>/pact-harness`` for stale workers (R3-S5)."""
-    from .runtime.worker_identity import (
-        WORKER_DIR,
-        identity_payload,
-        identity_record_path,
-        pin_label,
-    )
+    """Check an explicit ``warmSocket`` outside ``<state_root>/pact-harness`` via SSOT worker_identity (R4-C3)."""
+    from .runtime.worker_identity import stale_findings_for_socket
 
-    try:
-        if socket_path.parent.resolve() == (state_root / WORKER_DIR).resolve():
-            return []
-    except OSError:
-        pass
-    rec_path = identity_record_path(socket_path)
-    try:
-        opened = read_regular_file(rec_path, max_bytes=65536)
-    except (RecordReadError, OSError):
-        return []
-    if opened is None:
-        return []
-    raw, _ = opened
-    try:
-        record = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        return []
-    if not isinstance(record, dict):
-        return []
-    pid = record.get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return []
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return []
-    except PermissionError:
-        pass
-    except OSError:
-        return []
-
-    current = identity_payload(plugin_root)
-    started_digest = record.get("digest")
-    started_pin = record.get("pin") if isinstance(record.get("pin"), dict) else {}
-    recorded_root = record.get("plugin_root")
-    reasons: list[str] = []
-    if started_digest != current["digest"]:
-        s_short = started_digest[:12] if isinstance(started_digest, str) and started_digest else "unreadable"
-        c_short = str(current["digest"])[:12]
-        reasons.append(f"digest {s_short} -> {c_short}")
-    if started_pin != current["pin"]:
-        reasons.append(f"pin {pin_label(started_pin)} -> {pin_label(current['pin'])}")
-    if isinstance(recorded_root, str) and recorded_root != current["plugin_root"]:
-        reasons.append(f"plugin root {recorded_root} -> {current['plugin_root']}")
-    if not reasons:
-        return []
-    if started_digest == current["digest"]:
-        reasons.insert(0, "digest matches")
     return [
-        f"stale_worker: pid {pid} ({record.get('socket', str(socket_path))}): "
-        + "; ".join(reasons)
+        _forge_display_text(finding, bound=512)
+        for finding in stale_findings_for_socket(
+            socket_path, plugin_root, state_root=state_root
+        )
     ]
 
 
@@ -2631,36 +2700,31 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     effective_plugin_root = plugin
     configured_warm_socket: Path | None = None
     if adapter == "antigravity":
-        antigravity_plugin_payload = _doctor_antigravity_plugin(
+        antigravity_plugin_payload, ag_paths = _doctor_antigravity_plugin_with_paths(
             effective_state_root,
             env=os.environ,
             explicit_state_root=cli_state_root is not None,
         )
-        if isinstance(antigravity_plugin_payload.get("effective_state_root"), str):
-            candidate_root = Path(antigravity_plugin_payload["effective_state_root"])
-            cfg_root_str = antigravity_plugin_payload.get("config_state_root")
-            if (
-                cli_state_root is None
-                and isinstance(cfg_root_str, str)
-                and cfg_root_str
-                and candidate_root == Path(cfg_root_str)
-            ):
-                effective_state = StateRoot(
-                    path=candidate_root, source="pact-config.json"
-                )
-            elif candidate_root != effective_state.path:
-                effective_state = StateRoot(
-                    path=candidate_root, source=effective_state.source
-                )
-            effective_state_root = effective_state.path
-        cfg_plugin_raw = antigravity_plugin_payload.get("config_plugin_root")
-        if isinstance(cfg_plugin_raw, str) and cfg_plugin_raw.strip():
-            cfg_plugin_candidate = Path(cfg_plugin_raw.strip()).expanduser()
-            if (cfg_plugin_candidate / "hooks" / "hooks.json").is_file():
-                effective_plugin_root = cfg_plugin_candidate
-        cfg_sock_raw = antigravity_plugin_payload.get("config_warm_socket")
-        if isinstance(cfg_sock_raw, str) and cfg_sock_raw.strip():
-            configured_warm_socket = Path(cfg_sock_raw.strip()).expanduser()
+        if (
+            cli_state_root is None
+            and ag_paths.config_state_root is not None
+            and ag_paths.effective_state_root == ag_paths.config_state_root
+        ):
+            effective_state = StateRoot(
+                path=ag_paths.effective_state_root, source="pact-config.json"
+            )
+        elif ag_paths.effective_state_root != effective_state.path:
+            effective_state = StateRoot(
+                path=ag_paths.effective_state_root, source=effective_state.source
+            )
+        effective_state_root = effective_state.path
+        if (
+            ag_paths.config_plugin_root is not None
+            and (ag_paths.config_plugin_root / "hooks" / "hooks.json").is_file()
+        ):
+            effective_plugin_root = ag_paths.config_plugin_root
+        if ag_paths.config_warm_socket is not None:
+            configured_warm_socket = ag_paths.config_warm_socket
             antigravity_plugin_payload["warm_socket"] = str(configured_warm_socket)
         else:
             antigravity_plugin_payload["warm_socket"] = str(
@@ -2691,9 +2755,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "limit": worker_identity_limit(),
         }
         try:
-            worker_findings = list(
-                stale_worker_findings(effective_state_root, effective_plugin_root)
-            )
+            worker_findings = [
+                _forge_display_text(item, bound=512)
+                for item in stale_worker_findings(
+                    effective_state_root, effective_plugin_root
+                )
+            ]
             if configured_warm_socket is not None:
                 extra_findings = _explicit_warm_socket_stale_findings(
                     configured_warm_socket,
@@ -3632,8 +3699,7 @@ def _validate_antigravity_scope_args(args: argparse.Namespace, *, verb: str) -> 
 def _preflight_antigravity_install_args(
     args: argparse.Namespace,
 ) -> tuple[Path | None, str | None]:
-    """Validate Antigravity install options and paths BEFORE ``ensure_venv`` runs (R3-S2)."""
-    from .adapters.antigravity_bridge import MATRIX_GATE_IDS
+    """Validate Antigravity install options and paths BEFORE ``ensure_venv`` runs (R4-C2/R4-C5)."""
     from .install.antigravity import (
         _MODES,
         _VALID_ROLES,
@@ -3641,6 +3707,7 @@ def _preflight_antigravity_install_args(
         _assert_non_symlink_config_path,
         _normalize_config_path,
         _normalize_enforce_gates,
+        _validate_known_enforce_gates,
     )
 
     mode = getattr(args, "mode", None)
@@ -3655,21 +3722,52 @@ def _preflight_antigravity_install_args(
     if enforce_gates is not None:
         try:
             normalized_gates = _normalize_enforce_gates(enforce_gates)
+            _validate_known_enforce_gates(normalized_gates)
         except AntigravityInstallError as exc:
             return None, str(exc)
-        unknown_gates = [g for g in normalized_gates if g not in MATRIX_GATE_IDS]
-        if unknown_gates:
+
+    scope = getattr(args, "scope", "global")
+    if scope == "global":
+        raw_agy_home = getattr(args, "antigravity_home", None)
+        if raw_agy_home:
+            try:
+                _normalize_config_path(raw_agy_home, "antigravity_home")
+            except AntigravityInstallError as exc:
+                return None, str(exc)
+        else:
+            env_agy_home = (os.environ.get("ANTIGRAVITY_CONFIG_DIR") or "").strip()
+            if env_agy_home:
+                try:
+                    _normalize_config_path(env_agy_home, "ANTIGRAVITY_CONFIG_DIR")
+                except AntigravityInstallError as exc:
+                    return None, str(exc)
+    elif scope == "workspace":
+        raw_target = getattr(args, "target", None)
+        if raw_target is None or (isinstance(raw_target, str) and raw_target.strip() == "."):
+            try:
+                _assert_non_symlink_config_path(Path.cwd(), "target")
+            except AntigravityInstallError as exc:
+                return None, str(exc)
+        else:
+            try:
+                _normalize_config_path(raw_target, "target")
+            except AntigravityInstallError as exc:
+                return None, str(exc)
+
+    raw_plugin_root = getattr(args, "plugin_root", None)
+    if raw_plugin_root:
+        try:
+            norm_plugin = _normalize_config_path(raw_plugin_root, "pluginRoot")
+        except AntigravityInstallError as exc:
+            return None, str(exc)
+        if not norm_plugin.is_dir():
+            return None, f"pluginRoot {norm_plugin} is not an existing directory"
+        resolved_plugin = _plugin_root_from(str(norm_plugin))
+        if resolved_plugin is None or not (resolved_plugin / "hooks" / "hooks.json").is_file():
             return (
                 None,
-                f"unknown gate(s) in --enforce-gate: {', '.join(unknown_gates)}",
+                f"pluginRoot {norm_plugin} is not a valid PACT plugin directory (missing hooks/hooks.json)",
             )
-
-    raw_agy_home = getattr(args, "antigravity_home", None)
-    if raw_agy_home:
-        try:
-            _normalize_config_path(raw_agy_home, "antigravity_home")
-        except AntigravityInstallError as exc:
-            return None, str(exc)
 
     normalized_state_root: Path | None = None
     raw_state_root = getattr(args, "state_root", None)
@@ -3703,6 +3801,11 @@ def _cmd_install_antigravity(
     if scope_error is not None:
         return scope_error
 
+    preflight_state_root, preflight_err = _preflight_antigravity_install_args(args)
+    if preflight_err is not None:
+        print(f"pact: {preflight_err}", file=sys.stderr)
+        return EXIT_PROBLEM
+
     plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
     if plugin_root is None:
         print(
@@ -3716,12 +3819,7 @@ def _cmd_install_antigravity(
     antigravity_home = (
         Path(args.antigravity_home) if getattr(args, "antigravity_home", None) else None
     )
-    resolved_state_root = state_root
-    if resolved_state_root is None and getattr(args, "state_root", None):
-        resolved_state_root, state_err = _preflight_antigravity_install_args(args)
-        if state_err is not None:
-            print(f"pact: {state_err}", file=sys.stderr)
-            return EXIT_PROBLEM
+    resolved_state_root = state_root if state_root is not None else preflight_state_root
     try:
         result = install_antigravity(
             plugin_root,

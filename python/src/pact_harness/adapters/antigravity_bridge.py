@@ -509,17 +509,21 @@ def _open_read_regular_safe(
     return raw
 
 
-def load_bridge_config(path: Path | str) -> BridgeConfig:
-    """Load and validate a BridgeConfig from a regular, bounded JSON config file."""
-    config_path = Path(path).expanduser()
-    raw_bytes = _open_read_regular_safe(config_path, max_bytes=MAX_CONFIG_BYTES)
-    raw_text = raw_bytes.decode("utf-8")
-    try:
-        data = json.loads(raw_text)
-    except (json.JSONDecodeError, RecursionError) as exc:
-        raise ValueError(f"invalid JSON in {config_path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ValueError(f"config in {config_path} must be a JSON object")
+def parse_bridge_config(
+    data: Mapping[str, Any],
+    *,
+    config_dir: Path | None = None,
+    source: str = "pact-config.json",
+) -> BridgeConfig:
+    """Validate and construct a ``BridgeConfig`` from an already-parsed JSON mapping.
+
+    Shared by :func:`load_bridge_config` and ``pact doctor`` so already-loaded
+    ``dir_fd``-pinned config documents validate with identical semantics (including
+    treating empty/whitespace optional path strings as unset ``None``) without
+    re-opening the path.
+    """
+    if not isinstance(data, Mapping):
+        raise ValueError(f"config in {source} must be a JSON object")
 
     mode = data.get("mode", DEFAULT_MODE)
     if "enforceGates" in data:
@@ -543,14 +547,6 @@ def load_bridge_config(path: Path | str) -> BridgeConfig:
     raw_warm_worker = data.get("warmWorker", data.get("warm_worker", True))
     warm_worker = True if raw_warm_worker is None else raw_warm_worker
 
-    resolved_config_dir: Path | None
-    try:
-        resolved_config_dir = (
-            None if config_path.parent.is_symlink() else config_path.resolve().parent
-        )
-    except (OSError, RuntimeError):
-        resolved_config_dir = config_path.parent
-
     return BridgeConfig(
         mode=mode,
         enforce_gates=tuple(raw_enforced) if isinstance(raw_enforced, list) else raw_enforced,
@@ -561,7 +557,32 @@ def load_bridge_config(path: Path | str) -> BridgeConfig:
         python=python,
         warm_socket=warm_socket,
         warm_worker=warm_worker,
+        config_dir=config_dir,
+    )
+
+
+def load_bridge_config(path: Path | str) -> BridgeConfig:
+    """Load and validate a BridgeConfig from a regular, bounded JSON config file."""
+    config_path = Path(path).expanduser()
+    raw_bytes = _open_read_regular_safe(config_path, max_bytes=MAX_CONFIG_BYTES)
+    raw_text = raw_bytes.decode("utf-8")
+    try:
+        data = json.loads(raw_text)
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError(f"invalid JSON in {config_path}: {exc}") from exc
+
+    resolved_config_dir: Path | None
+    try:
+        resolved_config_dir = (
+            None if config_path.parent.is_symlink() else config_path.resolve().parent
+        )
+    except (OSError, RuntimeError):
+        resolved_config_dir = config_path.parent
+
+    return parse_bridge_config(
+        data,
         config_dir=resolved_config_dir,
+        source=str(config_path),
     )
 
 
@@ -1437,14 +1458,41 @@ def _sanitize_teammate_agent_type(value: Any) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class _ResolvedIdentity:
-    """Internal resolved actor identity for one hook invocation."""
+    """Internal resolved actor identity for one hook invocation.
+
+    ``root_session_id`` always carries the contract/board/team session ID
+    (``sanitize_session_id``), whereas ``root_role_key`` carries the
+    collision-resistant ``antigravity-roles.json`` key (``_role_session_key``).
+    """
 
     role: str
     agent_type: str | None = None
     agent_name: str | None = None
     root_session_id: str | None = None
+    root_role_key: str | None = None
     bootstrapped: bool = False
     resolved: bool = True
+
+
+def _entry_root_role_key(entry: Mapping[str, Any]) -> str | None:
+    raw = entry.get("rootRoleKey") or entry.get("rootSessionId") or entry.get("leadSessionId")
+    if isinstance(raw, str) and raw.strip():
+        return _role_session_key(raw)
+    return None
+
+
+def _entry_root_session_id(entry: Mapping[str, Any]) -> str | None:
+    raw = entry.get("rootSessionId") or entry.get("leadSessionId")
+    if isinstance(raw, str) and raw.strip():
+        return sanitize_session_id(raw)
+    return None
+
+
+def _window_lead_role_key(win: Mapping[str, Any]) -> str | None:
+    raw = win.get("leadRoleKey") or win.get("leadSessionId")
+    if isinstance(raw, str) and raw.strip():
+        return _role_session_key(raw)
+    return None
 
 
 def _sanitize_teammate_agent_name(value: Any) -> str | None:
@@ -1490,19 +1538,19 @@ def _extract_spawned_child_ids(
         else:
             candidates.extend(_SPAWN_CHILD_TEXT_ID_RE.findall(result_value))
 
-    exclude_clean = sanitize_session_id(exclude_id) if exclude_id else None
+    exclude_key = _role_session_key(exclude_id) if exclude_id else None
     seen: set[str] = set()
     ordered: list[str] = []
     for raw in candidates:
-        cleaned = sanitize_session_id(raw)
-        if not cleaned or cleaned == "session":
+        child_key = _role_session_key(raw)
+        if not child_key or child_key == "session":
             continue
-        if exclude_clean is not None and cleaned == exclude_clean:
+        if exclude_key is not None and child_key == exclude_key:
             continue
-        if cleaned in seen:
+        if child_key in seen:
             continue
-        seen.add(cleaned)
-        ordered.append(cleaned)
+        seen.add(child_key)
+        ordered.append(child_key)
     return ordered
 
 
@@ -1543,6 +1591,7 @@ def record_spawned_children(
     demoting an existing lead record.
     """
     root_key = _role_session_key(root_session_id)
+    root_clean = sanitize_session_id(root_session_id)
     child_ids = _extract_spawned_child_ids(result_text, exclude_id=root_key)
     if not child_ids:
         return []
@@ -1565,14 +1614,11 @@ def record_spawned_children(
                 if isinstance(existing, dict):
                     if existing.get("role") == "lead":
                         continue
-                    existing_root_raw = (
-                        existing.get("rootSessionId") or existing.get("leadSessionId")
-                    )
+                    existing_root_key = _entry_root_role_key(existing)
                     if (
                         existing.get("role") == "teammate"
-                        and isinstance(existing_root_raw, str)
-                        and existing_root_raw.strip()
-                        and _role_session_key(existing_root_raw) != root_key
+                        and existing_root_key is not None
+                        and existing_root_key != root_key
                     ):
                         # Refuse cross-root overwrite of another root session's teammate.
                         continue
@@ -1606,8 +1652,9 @@ def record_spawned_children(
                     "role": "teammate",
                     "agentType": effective_type,
                     "agentName": effective_name,
-                    "rootSessionId": root_key,
-                    "leadSessionId": root_key,
+                    "rootSessionId": root_clean,
+                    "rootRoleKey": root_key,
+                    "leadSessionId": root_clean,
                     "projectDir": proj_key
                     or (existing.get("projectDir") if isinstance(existing, dict) else None),
                     "pinnedAt": pinned_at,
@@ -1615,7 +1662,7 @@ def record_spawned_children(
                     "resolved": resolved_now,
                     "bootstrappedSessionInit": False,
                 }
-                recorded_ids.append(child_id)
+                recorded_ids.append(child_key)
             if recorded_ids:
                 _prune_roles_state(state, ts)
                 _write_json_atomic_safe(path, state, dir_fd=dir_fd)
@@ -1638,6 +1685,7 @@ def record_spawn_window(
     ts = time.time() if now is None else float(now)
     proj_key = _normalize_project_key(project_dir)
     lead_key = _role_session_key(lead_session_id)
+    lead_clean = sanitize_session_id(lead_session_id)
 
     with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
         assert dir_fd is not None
@@ -1649,7 +1697,8 @@ def record_spawn_window(
             _prune_roles_state(state, ts)
             state["spawnWindows"].append(
                 {
-                    "leadSessionId": lead_key,
+                    "leadSessionId": lead_clean,
+                    "leadRoleKey": lead_key,
                     "projectDir": proj_key,
                     "agentType": _sanitize_teammate_agent_type(agent_type),
                     "until": ts + max(float(window_seconds), 0.0),
@@ -1688,6 +1737,7 @@ def _resolve_conversation_identity(
     """
     session_key = _role_session_key(session_id)
     root_key = _role_session_key(root_session_id) if root_session_id else None
+    root_clean = sanitize_session_id(root_session_id) if root_session_id else None
     ts = time.time() if now is None else float(now)
     proj_key = _normalize_project_key(project_dir)
     state_dir = harness_state_dir(state_root)
@@ -1703,24 +1753,22 @@ def _resolve_conversation_identity(
                 sessions = state["sessions"]
                 existing = sessions.get(session_key)
                 if isinstance(existing, dict) and existing.get("role") == "teammate":
-                    existing_root_raw = (
-                        existing.get("rootSessionId") or existing.get("leadSessionId")
-                    )
-                    existing_root = (
-                        _role_session_key(existing_root_raw)
-                        if isinstance(existing_root_raw, str) and existing_root_raw.strip()
-                        else None
-                    )
-                    # Host-supplied root_key is authoritative over stored rootSessionId.
-                    if existing_root is None or existing_root == root_key:
+                    existing_root_key = _entry_root_role_key(existing)
+                    # Host-supplied root_key is authoritative over stored rootRoleKey.
+                    if existing_root_key is None or existing_root_key == root_key:
                         stored_type = _sanitize_teammate_agent_type(existing.get("agentType"))
                         stored_name = _sanitize_teammate_agent_name(existing.get("agentName"))
                         is_resolved = bool(existing.get("resolved", False))
                         prev_updated = existing.get("updatedAt")
                         dirty = False
-                        if existing.get("rootSessionId") != root_key or existing.get("leadSessionId") != root_key:
-                            existing["rootSessionId"] = root_key
-                            existing["leadSessionId"] = root_key
+                        if (
+                            existing.get("rootRoleKey") != root_key
+                            or existing.get("rootSessionId") != root_clean
+                            or existing.get("leadSessionId") != root_clean
+                        ):
+                            existing["rootRoleKey"] = root_key
+                            existing["rootSessionId"] = root_clean
+                            existing["leadSessionId"] = root_clean
                             dirty = True
                         if not isinstance(prev_updated, (int, float)) or (ts - float(prev_updated)) > 60.0:
                             existing["updatedAt"] = ts
@@ -1732,7 +1780,8 @@ def _resolve_conversation_identity(
                             role="teammate",
                             agent_type=stored_type or TEAMMATE_FALLBACK_AGENT_TYPE,
                             agent_name=stored_name,
-                            root_session_id=root_key,
+                            root_session_id=root_clean,
+                            root_role_key=root_key,
                             bootstrapped=False,
                             resolved=is_resolved,
                         )
@@ -1741,8 +1790,9 @@ def _resolve_conversation_identity(
                     "role": "teammate",
                     "agentType": TEAMMATE_FALLBACK_AGENT_TYPE,
                     "agentName": None,
-                    "rootSessionId": root_key,
-                    "leadSessionId": root_key,
+                    "rootSessionId": root_clean,
+                    "rootRoleKey": root_key,
+                    "leadSessionId": root_clean,
                     "projectDir": proj_key,
                     "pinnedAt": ts,
                     "updatedAt": ts,
@@ -1755,7 +1805,8 @@ def _resolve_conversation_identity(
                     role="teammate",
                     agent_type=TEAMMATE_FALLBACK_AGENT_TYPE,
                     agent_name=None,
-                    root_session_id=root_key,
+                    root_session_id=root_clean,
+                    root_role_key=root_key,
                     bootstrapped=False,
                     resolved=False,
                 )
@@ -1766,14 +1817,16 @@ def _resolve_conversation_identity(
         if dir_fd is None:
             return _ResolvedIdentity(
                 role=default_role,
-                root_session_id=root_key,
+                root_session_id=root_clean,
+                root_role_key=root_key,
             )
         try:
             pre_st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
         except FileNotFoundError:
             return _ResolvedIdentity(
                 role=default_role,
-                root_session_id=root_key,
+                root_session_id=root_clean,
+                root_role_key=root_key,
             )
         if stat.S_ISLNK(pre_st.st_mode):
             raise UnsafeStatePathError(f"refusing symlinked roles state file: {path}")
@@ -1795,12 +1848,8 @@ def _resolve_conversation_identity(
                         else None
                     )
                     agent_name = None
-                stored_root_raw = existing.get("rootSessionId") or existing.get("leadSessionId")
-                stored_root = (
-                    _role_session_key(stored_root_raw)
-                    if isinstance(stored_root_raw, str) and stored_root_raw.strip()
-                    else root_key
-                )
+                stored_root_clean = _entry_root_session_id(existing) or root_clean
+                stored_root_key = _entry_root_role_key(existing) or root_key
                 bootstrapped = bool(existing.get("bootstrappedSessionInit", False))
                 prev_updated = existing.get("updatedAt")
                 if not isinstance(prev_updated, (int, float)) or (ts - float(prev_updated)) > 60.0:
@@ -1811,7 +1860,8 @@ def _resolve_conversation_identity(
                     role=role,
                     agent_type=agent_type,
                     agent_name=agent_name,
-                    root_session_id=stored_root,
+                    root_session_id=stored_root_clean,
+                    root_role_key=stored_root_key,
                     bootstrapped=bootstrapped,
                     resolved=bool(existing.get("resolved", True)),
                 )
@@ -1821,7 +1871,8 @@ def _resolve_conversation_identity(
             if root_key is not None and root_key == session_key:
                 return _ResolvedIdentity(
                     role=default_role,
-                    root_session_id=root_key,
+                    root_session_id=root_clean,
+                    root_role_key=root_key,
                 )
 
             # Legacy fallback when rootConversationId is absent: only pin if no entry exists.
@@ -1833,7 +1884,7 @@ def _resolve_conversation_identity(
                     and isinstance(win.get("until"), (int, float))
                     and float(win["until"]) >= ts
                     and isinstance(win.get("leadSessionId"), str)
-                    and win["leadSessionId"] != session_key
+                    and _window_lead_role_key(win) != session_key
                     and _projects_match(win.get("projectDir"), proj_key)
                 ]
                 if matching_windows:
@@ -1846,12 +1897,17 @@ def _resolve_conversation_identity(
                     else:
                         inferred_type = None
                     latest = matching_windows[-1]
+                    latest_lead_clean = sanitize_session_id(latest["leadSessionId"])
+                    latest_lead_key = _window_lead_role_key(latest) or _role_session_key(
+                        latest["leadSessionId"]
+                    )
                     sessions[session_key] = {
                         "role": "teammate",
                         "agentType": inferred_type,
                         "agentName": None,
-                        "rootSessionId": latest["leadSessionId"],
-                        "leadSessionId": latest["leadSessionId"],
+                        "rootSessionId": latest_lead_clean,
+                        "rootRoleKey": latest_lead_key,
+                        "leadSessionId": latest_lead_clean,
                         "projectDir": proj_key,
                         "pinnedAt": ts,
                         "updatedAt": ts,
@@ -1864,14 +1920,16 @@ def _resolve_conversation_identity(
                         role="teammate",
                         agent_type=inferred_type,
                         agent_name=None,
-                        root_session_id=latest["leadSessionId"],
+                        root_session_id=latest_lead_clean,
+                        root_role_key=latest_lead_key,
                         bootstrapped=False,
                         resolved=inferred_type is not None,
                     )
 
     return _ResolvedIdentity(
         role=default_role,
-        root_session_id=root_key,
+        root_session_id=root_clean,
+        root_role_key=root_key,
     )
 
 
@@ -1950,6 +2008,7 @@ def claim_lead_role(
     after late ``SessionStart`` succeeds.
     """
     session_key = _role_session_key(session_id)
+    session_clean = sanitize_session_id(session_id)
     if conversation_ids_differ(session_id, root_session_id):
         return "teammate", False
 
@@ -1977,7 +2036,8 @@ def claim_lead_role(
                 "role": "lead",
                 "agentType": LEAD_AGENT_TYPE,
                 "leadSessionId": None,
-                "rootSessionId": session_key,
+                "rootSessionId": session_clean,
+                "rootRoleKey": session_key,
                 "projectDir": proj_key,
                 "pinnedAt": float(existing["pinnedAt"])
                 if isinstance(existing, dict) and isinstance(existing.get("pinnedAt"), (int, float))
@@ -3616,6 +3676,9 @@ def _handle_hook_with_ack(
                     role="teammate",
                     agent_type=TEAMMATE_FALLBACK_AGENT_TYPE,
                     root_session_id=root_id,
+                    root_role_key=_role_session_key(raw_root_for_role)
+                    if raw_root_for_role
+                    else None,
                     resolved=False,
                 )
             explicit_type = _sanitize_teammate_agent_type(payload.get("agentType"))
@@ -3623,12 +3686,16 @@ def _handle_hook_with_ack(
             eff_type = explicit_type or ident.agent_type or TEAMMATE_FALLBACK_AGENT_TYPE
             eff_name = explicit_name or ident.agent_name
             root_for_team = ident.root_session_id or root_id or session_id
+            root_role_key = ident.root_role_key or (
+                _role_session_key(raw_root_for_role) if raw_root_for_role else None
+            )
             root_team = resolve_session_team_name(state_root, root_for_team, project_dir)
             resolved_ident = _ResolvedIdentity(
                 role="teammate",
                 agent_type=eff_type,
                 agent_name=eff_name,
                 root_session_id=root_for_team,
+                root_role_key=root_role_key,
                 bootstrapped=False,
                 resolved=ident.resolved or bool(explicit_type or explicit_name),
             )
@@ -3649,6 +3716,10 @@ def _handle_hook_with_ack(
             agent_type = payload.get("agentType")
             explicit_role = payload.get("role")
             explicit_name = _sanitize_teammate_agent_name(payload.get("agentName"))
+            explicit_root_role_key = (
+                _role_session_key(raw_root_for_role) if raw_root_for_role else None
+            )
+            conv_role_key = _role_session_key(raw_conv_for_role or session_id)
             if isinstance(parent_conv, str) and parent_conv.strip():
                 p_root = sanitize_session_id(parent_conv)
                 return (
@@ -3658,6 +3729,7 @@ def _handle_hook_with_ack(
                         agent_type=_sanitize_teammate_agent_type(agent_type),
                         agent_name=explicit_name,
                         root_session_id=p_root,
+                        root_role_key=_role_session_key(parent_conv),
                     ),
                 )
             if isinstance(explicit_role, str) and explicit_role.strip() == "teammate":
@@ -3668,6 +3740,7 @@ def _handle_hook_with_ack(
                         agent_type=_sanitize_teammate_agent_type(agent_type),
                         agent_name=explicit_name,
                         root_session_id=root_id,
+                        root_role_key=explicit_root_role_key,
                     ),
                 )
             if isinstance(agent_type, str) and agent_type.strip() in LEAD_AGENT_TYPES:
@@ -3677,6 +3750,7 @@ def _handle_hook_with_ack(
                         role="lead",
                         agent_type=LEAD_AGENT_TYPE,
                         root_session_id=root_id or session_id,
+                        root_role_key=explicit_root_role_key or conv_role_key,
                     ),
                 )
             if isinstance(explicit_role, str) and explicit_role.strip() in (
@@ -3690,6 +3764,7 @@ def _handle_hook_with_ack(
                         role=r,
                         agent_type=LEAD_AGENT_TYPE if r == "lead" else None,
                         root_session_id=root_id or session_id,
+                        root_role_key=explicit_root_role_key or conv_role_key,
                     ),
                 )
             if isinstance(agent_type, str) and agent_type.strip():
@@ -3700,11 +3775,16 @@ def _handle_hook_with_ack(
                         agent_type=agent_type.strip(),
                         agent_name=explicit_name,
                         root_session_id=root_id,
+                        root_role_key=explicit_root_role_key,
                     ),
                 )
             return (
                 dict(payload),
-                _ResolvedIdentity(role=config.default_role, root_session_id=root_id),
+                _ResolvedIdentity(
+                    role=config.default_role,
+                    root_session_id=root_id,
+                    root_role_key=explicit_root_role_key,
+                ),
             )
 
         try:
@@ -3719,13 +3799,25 @@ def _handle_hook_with_ack(
             _stderr_log(err_stream, f"pact-antigravity: role lookup skipped: {exc}")
             return (
                 dict(payload),
-                _ResolvedIdentity(role=config.default_role, root_session_id=root_id),
+                _ResolvedIdentity(
+                    role=config.default_role,
+                    root_session_id=root_id,
+                    root_role_key=_role_session_key(raw_root_for_role)
+                    if raw_root_for_role
+                    else None,
+                ),
             )
+        session_role_key = _role_session_key(raw_conv_for_role or session_id)
+        is_distinct_root = (
+            ident.root_role_key != session_role_key
+            if ident.root_role_key is not None
+            else ident.root_session_id != session_id
+        )
         team_hint = (
             resolve_session_team_name(state_root, ident.root_session_id, project_dir)
             if ident.role == "teammate"
             and ident.root_session_id is not None
-            and ident.root_session_id != session_id
+            and is_distinct_root
             else None
         )
         return (
@@ -3895,6 +3987,9 @@ def _handle_hook_with_ack(
                         role="lead",
                         agent_type=LEAD_AGENT_TYPE,
                         root_session_id=root_id or session_id,
+                        root_role_key=_role_session_key(
+                            raw_root_for_role or raw_conv_for_role or session_id
+                        ),
                     )
                     effective_payload = _with_resolved_role(payload, "lead")
                     if should_run_init:
@@ -4227,7 +4322,12 @@ def _handle_hook_with_ack(
         ):
             _record_spawned_children_safe(
                 state_root,
-                root_session_id=ident.root_session_id or raw_conv_for_role or session_id,
+                root_session_id=(
+                    raw_root_for_role
+                    or raw_conv_for_role
+                    or ident.root_session_id
+                    or session_id
+                ),
                 child_specs=_extract_subagent_specs(post_raw_args),
                 result_text=payload.get("result"),
                 project_dir=project_dir,
@@ -4786,6 +4886,7 @@ __all__ = [
     "harness_state_dir",
     "load_bridge_config",
     "mode_of",
+    "parse_bridge_config",
     "pending_queue_path",
     "record_spawn_window",
     "record_spawned_children",

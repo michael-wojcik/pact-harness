@@ -79,7 +79,9 @@ plugin at `.agents/plugins/pact/` with `pact install antigravity --scope workspa
 bundling schema-clean `plugin.json`, 128×128 `assets/logo.svg`, root `hooks.json`
 wiring all 6 host hooks (`SessionStart`, `PreInvocation`, `PostInvocation`,
 `PreToolUse`, `PostToolUse`, `Stop`) via a pure-stdlib fail-closed
-`./scripts/pact-hook.py` shim, a lazy detached warm worker (`antigravity.sock`),
+`./scripts/pact-hook.py` shim, a lazy detached warm worker
+(`ag-<sha256(resolved_plugin_root)[:12]>.sock`, with legacy `antigravity.sock`
+fallback when `pluginRoot` is unset),
 `mcp_config.json` exposing 19 MCP tools including the generalized executable
 **MCP PACT Board** (`PACT_HOME/antigravity/board/`), `rules/AGENTS.md`, bundled
 `protocols/`, all 13 least-privilege personas in `agents/*.md` (`inheritMcp: false`
@@ -91,10 +93,11 @@ A fresh install runs in `shadow` mode enforcing `git_commit_check` (proven
 Claude/Antigravity verdict parity) with fail-safe `defaultRole: "unknown"`,
 deterministic `rootConversationId` teammate identity, and `--mode enforce`
 auto-pinning Tier T2-incompatible `acceptance_stall_launcher`, `dispatch_gate`,
-and `merge_guard_pre` to `shadow` unless explicitly opted in. Full 4-artifact
-conformance matrices (`docs/conformance/antigravity-*.json`) are checked by
-`pact doctor --adapter antigravity`; remove cleanly (preserving user-owned
-skills) with `pact uninstall antigravity`.
+and `merge_guard_pre` to `shadow` unless explicitly opted in. All 5 validated
+Antigravity JSON artifacts (the 4 conformance matrices plus
+`antigravity-parity-matrix.json` under `docs/conformance/antigravity-*.json`)
+are checked by `pact doctor --adapter antigravity`; remove cleanly (preserving
+user-owned skills) with `pact uninstall antigravity`.
 
 Full guide, gate matrix, event/tool tables, and declared limits:
 [docs/platforms/antigravity.md](docs/platforms/antigravity.md).

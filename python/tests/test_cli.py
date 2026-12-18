@@ -876,6 +876,107 @@ def test_cli_install_antigravity_preflight_rejects_symlink_state_root_and_bad_fl
         )
         assert code_bad == cli.EXIT_PROBLEM, bad_args
         assert not (clean_state / "venv").exists(), bad_args
+        captured_bad = capsys.readouterr()
+        if bad_args[0] == "--enforce-gate":
+            assert 'unknown gate "unknown_gate_name"' in captured_bad.err
+
+    # R4-C5: symlinked ANTIGRAVITY_CONFIG_DIR env (global scope, --antigravity-home omitted) + --venv
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(sym_agy))
+    code_env_sym = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(clean_state),
+            "--venv",
+            "--json",
+        ]
+    )
+    assert code_env_sym == cli.EXIT_PROBLEM
+    assert not (clean_state / "venv").exists()
+    capsys.readouterr()
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_home))
+
+    # R4-C5: --scope workspace --target ../bad --venv and symlinked --target --venv
+    for bad_target in ("../bad", str(sym_agy)):
+        code_ws_bad = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "workspace",
+                "--target",
+                bad_target,
+                "--state-root",
+                str(clean_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        assert code_ws_bad == cli.EXIT_PROBLEM, bad_target
+        assert not (clean_state / "venv").exists(), bad_target
         capsys.readouterr()
+
+    # R4-C5: invalid --plugin-root (dot segments, symlink, missing dir, empty dir) + --venv
+    empty_plugin = tmp_path / "empty-plugin"
+    empty_plugin.mkdir()
+    for bad_plugin in ("../bad-plugin", str(sym_agy), str(tmp_path / "missing-plugin"), str(empty_plugin)):
+        code_pl_bad = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_home),
+                "--plugin-root",
+                bad_plugin,
+                "--state-root",
+                str(clean_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        assert code_pl_bad == cli.EXIT_PROBLEM, bad_plugin
+        assert not (clean_state / "venv").exists(), bad_plugin
+        capsys.readouterr()
+
+    # R4-C5: positive control for documented `--scope workspace --target .`
+    ws_dir = tmp_path / "ws-dot"
+    ws_dir.mkdir()
+    monkeypatch.chdir(ws_dir)
+    code_ws_dot = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--scope",
+            "workspace",
+            "--target",
+            ".",
+            "--no-mcp",
+            "--json",
+        ]
+    )
+    assert code_ws_dot == cli.EXIT_OK
+    capsys.readouterr()
+
+    # R4-C5: direct _cmd_install_antigravity without --state-root still runs preflight
+    direct_args = cli.argparse.Namespace(
+        scope="global",
+        target=None,
+        antigravity_home=str(agy_home),
+        plugin_root=None,
+        state_root=None,
+        mode="shadow",
+        enforce_gate=["totally_bogus_direct"],
+        role=None,
+        reset=False,
+        no_mcp=True,
+        no_skills=True,
+        python=None,
+        venv=False,
+        json=True,
+    )
+    assert cli._cmd_install_antigravity(direct_args) == cli.EXIT_PROBLEM
+    assert 'unknown gate "totally_bogus_direct"' in capsys.readouterr().err
+
 
 

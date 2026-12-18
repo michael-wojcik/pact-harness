@@ -682,3 +682,83 @@ def test_worker_records_ignores_a_fifo_identity_record(tmp_path: Path) -> None:
     )
     assert process.returncode == 0, process.stderr[-500:]
     assert process.stdout.strip() == b"0 0"
+
+
+def test_stale_findings_for_socket_guards_overflow_pid_reuse_and_detects_live_owner(
+    tmp_path: Path,
+) -> None:
+    """R4-C3: stale_findings_for_socket guards MAX_PID overflow, filters recycled PIDs, and detects real owners."""
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    ext_dir = tmp_path / "external-sock"
+    ext_dir.mkdir()
+    ext_sock = ext_dir / "custom-worker.sock"
+    rec_path = worker_identity.identity_record_path(ext_sock)
+
+    # 1) Out-of-range PID (2**40) must NOT raise OverflowError, and unrelated live PIDs must return [].
+    for ignored_pid in (2**40, os.getpid(), 1):
+        rec_path.write_text(
+            json.dumps(
+                {
+                    "pid": ignored_pid,
+                    "socket": str(ext_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(root),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        assert worker_identity.stale_findings_for_socket(ext_sock, root, state_root=state) == []
+
+    # 2) Live subprocess whose command line contains str(ext_sock) IS reported as stale.
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(ext_sock)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        rec_path.write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "socket": str(ext_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(root),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        findings = worker_identity.stale_findings_for_socket(ext_sock, root, state_root=state)
+        assert len(findings) == 1
+        assert findings[0].startswith(f"stale_worker: pid {proc.pid} ({ext_sock}):")
+
+        # 3) Socket inside <state_root>/pact-harness is skipped when state_root is passed (deduped).
+        default_dir = state / worker_identity.WORKER_DIR
+        default_dir.mkdir(parents=True)
+        default_sock = default_dir / "ag-dup.sock"
+        default_rec = worker_identity.identity_record_path(default_sock)
+        default_rec.write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "socket": str(default_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(root),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        assert worker_identity.stale_findings_for_socket(default_sock, root, state_root=state) == []
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+

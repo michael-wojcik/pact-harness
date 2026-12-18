@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -28,9 +29,11 @@ from pact_harness.install.antigravity import (
     MAX_SKILL_BODY_BYTES,
     PLUGIN_NAME,
     SCHEMA_VERSION,
+    _known_gate_ids,
     _render_hook_shim,
     _render_hooks_json,
     _tools_for_persona,
+    _validate_known_enforce_gates,
     _validate_safe_entry_name,
 )
 from pact_harness.playbook.compile import split_frontmatter
@@ -3407,6 +3410,48 @@ def test_cold_n9_shim_stdin_peek_uses_anchored_hook_event_name_regex(tmp_path: P
     )
     assert len(stop_frame) > 4096
     assert _invoke_no_event(stop_frame) == {"decision": "allow"}
+
+
+def test_r4_c9_shim_has_no_dead_helpers_and_gate_validator_ssot() -> None:
+    """R4-C9 & R4-C2 SSOT: every helper/constant in generated scripts/pact-hook.py is referenced, and _validate_known_enforce_gates emits the canonical unknown-gate format."""
+    shim_source = _render_hook_shim(None)
+    tree = ast.parse(shim_source, filename="pact-hook.py")
+
+    defined_funcs = {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    defined_consts = {
+        target.id
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    loaded_names = {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    }
+
+    assert "_sanitize_reason" not in defined_funcs
+    assert defined_funcs - loaded_names == set(), (
+        f"unreferenced function(s) in rendered hook shim: {sorted(defined_funcs - loaded_names)}"
+    )
+    assert defined_consts - loaded_names == set(), (
+        f"unreferenced constant(s) in rendered hook shim: {sorted(defined_consts - loaded_names)}"
+    )
+
+    known = _known_gate_ids()
+    assert "git_commit_check" in known
+    _validate_known_enforce_gates(("git_commit_check",))
+    with pytest.raises(
+        AntigravityInstallError,
+        match=r'unknown gate "nonexistent_gate"; known: .*git_commit_check',
+    ):
+        _validate_known_enforce_gates(("nonexistent_gate",))
+
 
 
 

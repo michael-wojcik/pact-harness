@@ -114,6 +114,15 @@ pact doctor --adapter antigravity
     `stateRoot` unless `--state-root` is passed, `mcp_config.json` live bounded
     subprocess `initialize` + `tools/list` 19-tool MCP probe, and zero symlinks
     under `skills/`);
+    - **MCP probe command trust rule:** to avoid executing untrusted binaries or
+      PEP 405 virtual environments referenced by a tampered `mcp_config.json`,
+      `pact doctor` only executes either the exact Python interpreter currently
+      running `pact doctor` (`sys.executable`) or a root-owned, non-writable
+      system Python outside temp/plugin/state directories (with every ancestor
+      directory up to `/` root-owned and non-writable and no `pyvenv.cfg`). On
+      user-owned Python installs (Apple Silicon `/opt/homebrew`, `pyenv`,
+      `uv python`, `conda`, or `pact install --venv`), run `pact doctor` using
+      the same Python interpreter pinned in `mcp_config.json`.
   - warm worker tree-identity staleness (`worker_identity`);
   - `antigravity-activation.json` opened via `O_DIRECTORY | O_NOFOLLOW` and
     `O_NOFOLLOW | O_NONBLOCK` (`S_ISREG`, 64 KiB cap, allowlisted field
@@ -357,8 +366,8 @@ is scoped; mode `0600`, inside a `0700` dir checked component-by-component with
   `.antigravity-worker.start.lock`, spawns detached `pact serve` with
   `--idle-timeout 600` (so idle workers exit cleanly after 10 minutes instead
   of lingering indefinitely), `stdin/stdout/stderr = os.devnull`, and
-  `setsid=True` (never holding Antigravity's stdout pipe open), and polls
-  `ping`.
+  `start_new_session=True` (never holding Antigravity's stdout pipe open), and
+  polls `ping`.
 - If the resolved Unix socket path exceeds the portable `AF_UNIX` `sun_path`
   budget (`> 100` UTF-8 bytes), the bridge skips warm-worker spawn immediately
   and falls back cleanly to cold `engine.evaluate()` without stalling on

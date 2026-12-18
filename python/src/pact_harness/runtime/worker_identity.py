@@ -470,6 +470,55 @@ def _short_digest(value: Any) -> str:
     return value[:12] if isinstance(value, str) and value else "unreadable"
 
 
+def _stale_finding_for_record(
+    record: Mapping[str, Any],
+    current: Mapping[str, Any],
+    *,
+    fallback_socket: str = "unknown socket",
+) -> str | None:
+    """Inspect one identity record against ``current``; return a finding or None.
+
+    Enforces ``_pid_owns_record`` (which checks ``MAX_PID`` to prevent
+    ``OverflowError``, liveness, and non-truncating command-line socket
+    ownership to filter reused PIDs).
+    """
+    ownership_record = record
+    raw_socket = record.get("socket")
+    if (
+        (not isinstance(raw_socket, str) or not raw_socket)
+        and fallback_socket
+        and fallback_socket != "unknown socket"
+    ):
+        ownership_record = dict(record)
+        ownership_record["socket"] = fallback_socket
+    if not _pid_owns_record(ownership_record):
+        return None
+    pid = record.get("pid")
+    started_digest = record.get("digest")
+    started_pin = record.get("pin") if isinstance(record.get("pin"), dict) else {}
+    recorded_root = record.get("plugin_root")
+    current_digest = current["digest"]
+    current_pin = current["pin"]
+    current_root = current["plugin_root"]
+    reasons: list[str] = []
+    if started_digest != current_digest:
+        reasons.append(
+            f"digest {_short_digest(started_digest)} -> {_short_digest(current_digest)}"
+        )
+    if started_pin != current_pin:
+        reasons.append(
+            f"pin {pin_label(started_pin)} -> {pin_label(current_pin)}"
+        )
+    if isinstance(recorded_root, str) and recorded_root != current_root:
+        reasons.append(f"plugin root {recorded_root} -> {current_root}")
+    if not reasons:
+        return None
+    if started_digest == current_digest:
+        reasons.insert(0, "digest matches")
+    socket_label = raw_socket if isinstance(raw_socket, str) and raw_socket else fallback_socket
+    return f"stale_worker: pid {pid} ({socket_label}): " + "; ".join(reasons)
+
+
 def stale_worker_findings(state_root: Path, plugin_root: Path) -> list[str]:
     """Report live workers whose identity differs from this tree.
 
@@ -480,37 +529,52 @@ def stale_worker_findings(state_root: Path, plugin_root: Path) -> list[str]:
     TreeUnstableError for the doctor to report.
     """
     current = identity_payload(plugin_root)
-    current_digest = current["digest"]
-    current_pin = current["pin"]
-    current_root = current["plugin_root"]
     findings: list[str] = []
     for record in worker_records(state_root):
-        if not _pid_owns_record(record):
-            continue
-        pid = record.get("pid")
-        started_digest = record.get("digest")
-        started_pin = record.get("pin") if isinstance(record.get("pin"), dict) else {}
-        recorded_root = record.get("plugin_root")
-        reasons: list[str] = []
-        if started_digest != current_digest:
-            reasons.append(
-                f"digest {_short_digest(started_digest)} -> {_short_digest(current_digest)}"
-            )
-        if started_pin != current_pin:
-            reasons.append(
-                f"pin {pin_label(started_pin)} -> {pin_label(current_pin)}"
-            )
-        if isinstance(recorded_root, str) and recorded_root != current_root:
-            reasons.append(f"plugin root {recorded_root} -> {current_root}")
-        if not reasons:
-            continue
-        if started_digest == current_digest:
-            reasons.insert(0, "digest matches")
-        findings.append(
-            "stale_worker: pid "
-            f"{pid} ({record.get('socket', 'unknown socket')}): " + "; ".join(reasons)
-        )
+        finding = _stale_finding_for_record(record, current)
+        if finding is not None:
+            findings.append(finding)
     return findings
+
+
+def stale_findings_for_socket(
+    socket_path: Path,
+    plugin_root: Path,
+    *,
+    state_root: Path | None = None,
+) -> list[str]:
+    """Report a stale live worker for one explicit socket path (e.g. custom ``warmSocket``).
+
+    Skips sockets inside ``<state_root>/<WORKER_DIR>`` when ``state_root`` is
+    supplied (already covered by :func:`stale_worker_findings`). Enforces the
+    exact same bounded symlink-safe file read, ``MAX_PID`` guard, and PID-reuse
+    command-line ownership check as :func:`stale_worker_findings`.
+    """
+    if state_root is not None:
+        try:
+            if socket_path.parent.resolve() == (Path(state_root) / WORKER_DIR).resolve():
+                return []
+        except OSError:
+            pass
+    rec_path = identity_record_path(socket_path)
+    try:
+        opened = read_regular_file(rec_path, max_bytes=WORKER_RECORD_MAX_BYTES)
+    except (RecordReadError, OSError):
+        return []
+    if opened is None:
+        return []
+    raw, _ = opened
+    try:
+        record = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return []
+    if not isinstance(record, dict):
+        return []
+    current = identity_payload(plugin_root)
+    finding = _stale_finding_for_record(
+        record, current, fallback_socket=str(socket_path)
+    )
+    return [finding] if finding is not None else []
 
 
 def worker_identity_limit() -> str:
@@ -542,6 +606,7 @@ __all__ = [
     "pin_identity",
     "pin_label",
     "remove_identity_record",
+    "stale_findings_for_socket",
     "stale_worker_findings",
     "tree_digest",
     "tree_stamp",

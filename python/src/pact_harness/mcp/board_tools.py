@@ -3,7 +3,9 @@
 Location: python/src/pact_harness/mcp/board_tools.py
 Summary: Validates MCP tool arguments against strict JSON schemas and routes
          board tool calls into the adapter-scoped Board namespace
-         (``antigravity`` for Antigravity, ``kimi-code`` otherwise).
+         (``"antigravity"`` for ``"antigravity"``; ``"kimi-code"`` for
+         ``"kimi-code"``, ``"mcp"``, or ``None``; raises
+         ``BoardError("invalid_namespace", ...)`` for other adapters).
 Used by: pact_harness.mcp.tools (TOOL_DEFINITIONS, call_tool).
 """
 

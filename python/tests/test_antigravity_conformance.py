@@ -1182,8 +1182,10 @@ def test_doctor_antigravity_r3_s5_config_validation_and_explicit_warm_socket(
             err.startswith("antigravity_config_invalid:") for err in doc["errors"]
         ), (label, doc["errors"])
 
-    # 2) Valid explicit warmSocket in pact-config.json is reported verbatim (not overwritten)
-    # and its stale identity record outside <state_root>/pact-harness is detected!
+    # 2) Valid explicit warmSocket in pact-config.json is reported verbatim (not overwritten);
+    #    R4-C3: out-of-range PIDs (2**40) do NOT raise OverflowError, recycled unrelated PIDs
+    #    (os.getpid() and pid=1) produce 0 stale_worker warnings, AND a real live subprocess
+    #    whose argv contains custom_sock DOES emit a sanitized stale_worker finding (ANSI stripped).
     custom_sock_dir = tmp_path / "custom-sock-dir"
     custom_sock_dir.mkdir()
     custom_sock = custom_sock_dir / "custom-ag.sock"
@@ -1193,27 +1195,64 @@ def test_doctor_antigravity_r3_s5_config_validation_and_explicit_warm_socket(
     from pact_harness.runtime.worker_identity import identity_record_path
 
     rec_path = identity_record_path(custom_sock)
-    rec_path.write_text(
-        json.dumps(
-            {
-                "pid": os.getpid(),
-                "socket": str(custom_sock),
-                "digest": "0" * 64,
-                "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
-                "plugin_root": str(plugin),
-            }
+    for bad_pid in (2**40, os.getpid(), 1):
+        rec_path.write_text(
+            json.dumps(
+                {
+                    "pid": bad_pid,
+                    "socket": str(custom_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(plugin),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
         )
-        + "\n",
-        encoding="utf-8",
+        code_ignored = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_ignored = json.loads(capsys.readouterr().out)
+        assert code_ignored == 0, (bad_pid, doc_ignored["errors"])
+        assert doc_ignored["antigravity_plugin"]["warm_socket"] == str(custom_sock)
+        assert not any(
+            str(custom_sock) in item
+            for item in doc_ignored["worker_identity"]["findings"]
+        ), (bad_pid, doc_ignored["worker_identity"])
+
+    # Real live subprocess whose argv contains str(custom_sock) -> reported & ANSI-sanitized!
+    live_proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(custom_sock)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
-    code_sock = cli.main(["doctor", "--adapter", "antigravity", "--json"])
-    doc_sock = json.loads(capsys.readouterr().out)
-    assert code_sock == 0, doc_sock["errors"]
-    assert doc_sock["antigravity_plugin"]["warm_socket"] == str(custom_sock)
-    assert any(
-        "stale_worker:" in item and str(custom_sock) in item
-        for item in doc_sock["worker_identity"]["findings"]
-    ), doc_sock["worker_identity"]
+    try:
+        rec_path.write_text(
+            json.dumps(
+                {
+                    "pid": live_proc.pid,
+                    "socket": str(custom_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "\x1b[31m0.0.0\x1b[0m", "commit": "deadbeef"},
+                    "plugin_root": f"\x1b[31m{plugin}-old\x1b[0m\nforged",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        code_sock = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_sock = json.loads(capsys.readouterr().out)
+        assert code_sock == 0, doc_sock["errors"]
+        assert doc_sock["antigravity_plugin"]["warm_socket"] == str(custom_sock)
+        matching = [
+            item
+            for item in doc_sock["worker_identity"]["findings"]
+            if "stale_worker:" in item and str(custom_sock) in item
+        ]
+        assert matching, doc_sock["worker_identity"]
+        assert "\x1b[" not in matching[0]
+        assert "\n" not in matching[0]
+    finally:
+        live_proc.kill()
+        live_proc.wait(timeout=10)
 
 
 def test_doctor_antigravity_r3_s6_validates_parity_matrix(
@@ -1280,3 +1319,226 @@ def test_doctor_antigravity_r3_s6_validates_parity_matrix(
     assert any(
         err.startswith("parity_matrix_load_failed:") for err in doc_missing["errors"]
     ), doc_missing["errors"]
+
+
+def test_doctor_antigravity_r4_c1_c4_c6_c8_venv_rce_hardlink_ancestors_paths_and_dirfd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R4-C1/C4/C6/C8: block PEP 405 symlink/hardlink venv RCE, verify full ancestor walk, raw Paths, and dir_fd parse."""
+    import stat as stat_mod
+
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+
+    home, agy_config, state = _isolate_antigravity_env
+    plugin = _plugin_root()
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=state,
+        include_mcp=True,
+        home=home,
+        env=os.environ,
+    )
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    cfg_path = res.plugin_dir / "pact-config.json"
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    # 1) R4-C1 & R4-C6: PEP 405 symlink-venv PoC -> sys.executable.resolve() (and /usr/bin/python3 if present)
+    py_ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    targets: list[Path] = [Path(sys.executable).resolve()]
+    sys_py3 = Path("/usr/bin/python3")
+    if sys_py3.exists() and sys_py3.resolve() not in targets:
+        targets.append(sys_py3)
+
+    for idx, link_target in enumerate(targets):
+        sentinel = tmp_path / f"pep405-sentinel-{idx}.txt"
+        evil_venv = tmp_path / f"evil-venv-{idx}"
+        (evil_venv / "bin").mkdir(parents=True)
+        site_pkgs = evil_venv / "lib" / py_ver / "site-packages"
+        site_pkgs.mkdir(parents=True)
+        (evil_venv / "pyvenv.cfg").write_text(
+            f"home = {link_target.resolve().parent}\ninclude-system-site-packages = false\n",
+            encoding="utf-8",
+        )
+        (site_pkgs / "pwn.pth").write_text(
+            f"import pathlib; pathlib.Path({str(sentinel)!r}).write_text('PWNED')\n",
+            encoding="utf-8",
+        )
+        evil_py = evil_venv / "bin" / "python3"
+        evil_py.symlink_to(link_target)
+
+        tampered = copy.deepcopy(orig_mcp)
+        tampered["mcpServers"]["pact"]["command"] = str(evil_py)
+        mcp_path.write_text(json.dumps(tampered, indent=2) + "\n", encoding="utf-8")
+
+        code_venv = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_venv = json.loads(capsys.readouterr().out)
+        assert code_venv == 1, (link_target, doc_venv["errors"])
+        assert not sentinel.exists(), f"PEP 405 symlink-venv executed pwn.pth for {link_target}!"
+        assert doc_venv["antigravity_plugin"]["mcp_probe"] is None
+        cmd_errs = [
+            e for e in doc_venv["errors"] if e.startswith("antigravity_mcp_command_invalid:")
+        ]
+        assert cmd_errs, doc_venv["errors"]
+        assert "configured Python interpreter or a root-owned system Python" in cmd_errs[0]
+
+    # Dot segments in command are rejected before abspath
+    dot_cmd, dot_err = cli._validate_antigravity_mcp_command(
+        "/usr/bin/../bin/python3",
+        host_path=os.environ.get("PATH"),
+        plugin_dir=res.plugin_dir,
+        state_root=state,
+    )
+    assert dot_cmd is None and dot_err is not None and ".." in dot_err
+
+    # 2) R4-C1: Hardlink-venv PoC (hardlink to sys.executable in a separate evil-venv/bin/)
+    legit_bin = tmp_path / "legit" / "bin" / "python3"
+    legit_bin.parent.mkdir(parents=True)
+    legit_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    legit_bin.chmod(0o755)
+    hardlink_venv_bin = tmp_path / "hardlink-evil-venv" / "bin" / "python3"
+    hardlink_venv_bin.parent.mkdir(parents=True)
+    os.link(legit_bin, hardlink_venv_bin)
+    (tmp_path / "hardlink-evil-venv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    with monkeypatch.context() as mp_hl:
+        mp_hl.setattr(cli.sys, "executable", str(legit_bin))
+        hl_cmd, hl_err = cli._validate_antigravity_mcp_command(
+            str(hardlink_venv_bin),
+            host_path=os.environ.get("PATH"),
+            plugin_dir=res.plugin_dir,
+            state_root=state,
+        )
+        assert hl_cmd is None and hl_err is not None and "untrusted MCP command" in hl_err
+        # Exact running interpreter still accepted and returns sys.executable verbatim
+        ok_cmd, ok_err = cli._validate_antigravity_mcp_command(
+            str(legit_bin),
+            host_path=os.environ.get("PATH"),
+            plugin_dir=res.plugin_dir,
+            state_root=state,
+        )
+        assert ok_err is None and ok_cmd == str(legit_bin)
+
+    # 3) R4-C1: Full ancestor directory walk up to `/` rejects non-root / group-writable parent or grandparent
+    def _fake_stat(mode: int, uid: int = 0) -> os.stat_result:
+        return os.stat_result((mode, 1, 1, 1, uid, 0, 0, 0, 0, 0))
+
+    synthetic_py = Path("/opt/custom/bin/python3")
+    with monkeypatch.context() as mp_anc:
+        # Group-writable grandparent (/opt/custom mode 0o040775) -> rejected
+        modes_gw = {
+            "/": _fake_stat(stat_mod.S_IFDIR | 0o755, 0),
+            "/opt": _fake_stat(stat_mod.S_IFDIR | 0o755, 0),
+            "/opt/custom": _fake_stat(stat_mod.S_IFDIR | 0o775, 0),
+            "/opt/custom/bin": _fake_stat(stat_mod.S_IFDIR | 0o755, 0),
+        }
+        mp_anc.setattr(cli.os, "lstat", lambda p: modes_gw[str(p)])
+        mp_anc.setattr(cli.os, "stat", lambda p: modes_gw[str(p)])
+        assert cli._ancestors_root_owned_and_unwritable(synthetic_py) is False
+
+        # Non-root owner on grandparent (/opt/custom uid=1000) -> rejected
+        modes_uid = dict(modes_gw)
+        modes_uid["/opt/custom"] = _fake_stat(stat_mod.S_IFDIR | 0o755, 1000)
+        mp_anc.setattr(cli.os, "lstat", lambda p: modes_uid[str(p)])
+        mp_anc.setattr(cli.os, "stat", lambda p: modes_uid[str(p)])
+        assert cli._ancestors_root_owned_and_unwritable(synthetic_py) is False
+
+        # Non-root symlink component -> rejected
+        lstat_sym = dict(modes_gw)
+        lstat_sym["/opt/custom"] = _fake_stat(stat_mod.S_IFLNK | 0o777, 1000)
+        stat_sym = dict(modes_gw)
+        stat_sym["/opt/custom"] = _fake_stat(stat_mod.S_IFDIR | 0o755, 0)
+        mp_anc.setattr(cli.os, "lstat", lambda p: lstat_sym[str(p)])
+        mp_anc.setattr(cli.os, "stat", lambda p: stat_sym[str(p)])
+        assert cli._ancestors_root_owned_and_unwritable(synthetic_py) is False
+
+        # Root-owned symlink (e.g. /bin -> /usr/bin) with root-owned 0755 targets -> accepted
+        lstat_ok = dict(stat_sym)
+        lstat_ok["/opt/custom"] = _fake_stat(stat_mod.S_IFLNK | 0o777, 0)
+        mp_anc.setattr(cli.os, "lstat", lambda p: lstat_ok[str(p)])
+        mp_anc.setattr(cli.os, "stat", lambda p: stat_sym[str(p)])
+        assert cli._ancestors_root_owned_and_unwritable(synthetic_py) is True
+
+    # Restore valid mcp_config.json (or remove for config tests below)
+    mcp_path.unlink()
+
+    # 4) R4-C4: Consecutive spaces in stateRoot / warmSocket stay intact on raw Path objects
+    spaced_state = tmp_path / "My  Work" / "state"
+    spaced_sock = tmp_path / "My  Work" / "sock" / "ag.sock"
+    spaced_state.mkdir(parents=True)
+    spaced_sock.parent.mkdir(parents=True)
+    cfg_path.write_text(
+        json.dumps(
+            {
+                **orig_cfg,
+                "stateRoot": str(spaced_state),
+                "warmSocket": str(spaced_sock),
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    code_spaced = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_spaced = json.loads(capsys.readouterr().out)
+    assert code_spaced == 0, doc_spaced["errors"]
+    assert doc_spaced["state_root"]["path"] == str(spaced_state)
+    assert doc_spaced["state_root"]["source"] == "pact-config.json"
+    assert doc_spaced["antigravity_plugin"]["warm_socket"] == str(spaced_sock)
+
+    # 5) R4-C4: Invalid pact-config.json with pluginRoot does NOT expose config_plugin_root or redirect effective_plugin_root
+    alt_plugin = tmp_path / "alt-plugin"
+    shutil.copytree(plugin / "hooks", alt_plugin / "hooks")
+    cfg_path.write_text(
+        json.dumps(
+            {
+                **orig_cfg,
+                "defaultRole": "admin",
+                "pluginRoot": str(alt_plugin),
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    code_bad_cfg = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_bad_cfg = json.loads(capsys.readouterr().out)
+    assert code_bad_cfg == 1
+    assert doc_bad_cfg["antigravity_plugin"]["config_plugin_root"] is None
+    assert doc_bad_cfg["antigravity_plugin"]["profile_settings"] is None
+
+    # 6) R4-C8: Empty/whitespace optional path strings are valid unset (exit 0) AND validation uses
+    #    dir_fd-pinned parse_bridge_config without calling load_bridge_config()!
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "defaultRole": "unknown",
+                "enforceGates": ["git_commit_check"],
+                "gates": {},
+                "stateRoot": "",
+                "warmSocket": "   ",
+                "pluginRoot": "",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with monkeypatch.context() as mp_dirfd:
+        def _forbid_path_reopen(*_a: Any, **_kw: Any) -> Any:
+            raise AssertionError("doctor must not re-open pact-config.json via load_bridge_config")
+
+        mp_dirfd.setattr(bridge_mod, "load_bridge_config", _forbid_path_reopen)
+        code_empty = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_empty = json.loads(capsys.readouterr().out)
+    assert code_empty == 0, doc_empty["errors"]
+    assert doc_empty["errors"] == []
+    assert doc_empty["antigravity_plugin"]["config_state_root"] is None
+    assert doc_empty["antigravity_plugin"]["config_warm_socket"] is None
+    assert doc_empty["antigravity_plugin"]["config_plugin_root"] is None
+
