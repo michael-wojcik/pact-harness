@@ -2539,7 +2539,10 @@ def _validate_antigravity_parity_matrix(
             if duplicate_events:
                 problems.append(
                     "parity_matrix_invalid: events contains duplicate event(s): "
-                    + ", ".join(sorted(set(duplicate_events)))
+                    + ", ".join(
+                        _forge_display_text(ev, bound=60)
+                        for ev in sorted(set(duplicate_events))
+                    )
                 )
             actual_event_counts = Counter(reg.event for reg in registry.registrations)
             actual_events = set(registry.events)
@@ -2624,21 +2627,41 @@ def _validate_antigravity_parity_matrix(
                 for item in registrations_list
             )
             if parity_regs != actual_regs:
-                missing_regs = sorted((actual_regs - parity_regs).elements())
-                extra_regs = sorted((parity_regs - actual_regs).elements())
+                reg_sort_key = lambda item: (
+                    item[0],
+                    item[1],
+                    item[2] is not None,
+                    item[2] or "",
+                    item[3],
+                )
+                missing_regs = sorted(
+                    (actual_regs - parity_regs).elements(), key=reg_sort_key
+                )
+                extra_regs = sorted(
+                    (parity_regs - actual_regs).elements(), key=reg_sort_key
+                )
+
+                def _fmt_reg(ev: str, hk: str, matcher: str | None, is_async: bool) -> str:
+                    label = f"{ev}:{hk}"
+                    if matcher is not None:
+                        label = f"{label}[{matcher}]"
+                    if is_async:
+                        label = f"{label}(async)"
+                    return label
+
                 if missing_regs:
                     problems.append(
                         "parity_matrix_invalid: registrations missing registry entry(ies): "
                         + ", ".join(
-                            f"{ev}:{hk}" for ev, hk, _m, _a in missing_regs[:8]
+                            _fmt_reg(ev, hk, m, a) for ev, hk, m, a in missing_regs[:8]
                         )
                     )
                 if extra_regs:
                     problems.append(
                         "parity_matrix_invalid: registrations contains unexpected entry(ies): "
                         + ", ".join(
-                            _forge_display_text(f"{ev}:{hk}", bound=80)
-                            for ev, hk, _m, _a in extra_regs[:8]
+                            _forge_display_text(_fmt_reg(ev, hk, m, a), bound=80)
+                            for ev, hk, m, a in extra_regs[:8]
                         )
                     )
 
@@ -2690,7 +2713,10 @@ def _validate_antigravity_parity_matrix(
             if duplicate_modules:
                 problems.append(
                     "parity_matrix_invalid: modules contains duplicate module(s): "
-                    + ", ".join(sorted(set(duplicate_modules)))
+                    + ", ".join(
+                        _forge_display_text(mod, bound=60)
+                        for mod in sorted(set(duplicate_modules))
+                    )
                 )
             try:
                 app_rows = applicability_for(
@@ -6406,8 +6432,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         return EXIT_PROBLEM
     try:
         serve(Path(args.socket), plugin_root, idle_timeout_s=idle_timeout)
-    except WarmTransportError as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+    except (WarmTransportError, PermissionError, OSError) as exc:
+        print(f"pact: {_forge_display_text(str(exc), bound=240)}", file=sys.stderr)
         return EXIT_PROBLEM
     return EXIT_OK
 

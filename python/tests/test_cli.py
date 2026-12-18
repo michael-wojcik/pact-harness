@@ -2218,3 +2218,65 @@ def test_cli_install_antigravity_r12_s1_shadow_summary_reflects_per_gate_overrid
     out_mix = capsys.readouterr().out
     assert rc_mix == cli.EXIT_OK, out_mix
     assert _enforcing_line(out_mix) == "worktree_guard"
+
+
+def test_cli_serve_r16_s2_catches_permission_and_os_errors_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R16-S2: `pact serve` catches PermissionError/OSError cleanly with sanitized stderr and exit 1."""
+    from pact_harness.paths import resolve_plugin_root
+    from pact_harness.runtime import warm as warm_mod
+
+    plugin_root = resolve_plugin_root()
+    assert plugin_root is not None
+
+    # 1) Live invocation against world-writable /tmp socket exits cleanly with EXIT_PROBLEM.
+    bad_sock = Path("/tmp/pact-r16-bad.sock")
+    try:
+        rc_live = cli.main(
+            [
+                "serve",
+                "--socket",
+                str(bad_sock),
+                "--plugin-root",
+                str(plugin_root),
+            ]
+        )
+    finally:
+        bad_sock.unlink(missing_ok=True)
+    cap_live = capsys.readouterr()
+    assert rc_live == cli.EXIT_PROBLEM, cap_live
+    assert cap_live.err.startswith("pact: "), cap_live.err
+    assert "Traceback" not in cap_live.err
+
+    # 2) Direct PermissionError and OSError with ANSI sequences exit cleanly with sanitized stderr.
+    for exc_obj in (
+        PermissionError("refusing socket \x1b[31min /tmp\x1b[0m"),
+        OSError("bind failed \x1b[31meaddrinuse\x1b[0m"),
+    ):
+        def _raise_err(
+            _sock: Path,
+            _plugin: Path,
+            *,
+            idle_timeout_s: float | None = None,
+            _exc: BaseException = exc_obj,
+        ) -> None:
+            raise _exc
+
+        with monkeypatch.context() as mp_err:
+            mp_err.setattr(warm_mod, "serve", _raise_err)
+            rc_err = cli.main(
+                [
+                    "serve",
+                    "--socket",
+                    str(tmp_path / "warm.sock"),
+                    "--plugin-root",
+                    str(plugin_root),
+                ]
+            )
+        cap_err = capsys.readouterr()
+        assert rc_err == cli.EXIT_PROBLEM, (exc_obj, cap_err)
+        assert cap_err.err.startswith("pact: "), cap_err.err
+        assert "\x1b" not in cap_err.err, cap_err.err

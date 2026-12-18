@@ -866,3 +866,72 @@ def test_doctor_antigravity_r15_n4_parity_matrix_rejects_renamed_registrations_e
         and "ForgedRenamedEvent" in err
         for err in payload_ev["errors"]
     ), payload_ev["errors"]
+
+
+def test_doctor_antigravity_r16_s1_n1_none_safe_reg_sort_and_sanitized_duplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R16-S1 + R16-N1: registration diff sorting handles mixed None/str matchers without TypeError and sanitizes ANSI in duplicate events/modules."""
+    import copy
+
+    from pact_harness import paths
+
+    prepare(tmp_path, monkeypatch)
+    real_root = paths.find_harness_root()
+    assert real_root is not None
+    fake_root = tmp_path / "fake-root-r16-s1-n1"
+    shutil.copytree(real_root / "docs" / "conformance", fake_root / "docs" / "conformance")
+    (fake_root / "docs" / "platforms").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        real_root / "docs" / "platforms" / "antigravity.md",
+        fake_root / "docs" / "platforms" / "antigravity.md",
+    )
+    shutil.copytree(real_root / "harness", fake_root / "harness")
+    (fake_root / "python").symlink_to(real_root / "python", target_is_directory=True)
+    (fake_root / "vendor").symlink_to(real_root / "vendor", target_is_directory=True)
+    monkeypatch.setattr(cli, "find_harness_root", lambda: fake_root)
+
+    parity_file = fake_root / "docs" / "conformance" / "antigravity-parity-matrix.json"
+    orig_matrix = json.loads(parity_file.read_text(encoding="utf-8"))
+
+    # (a) R16-S1: two registrations sharing (event="PreToolUse", hook="same_hook") with
+    #     matcher=None vs matcher="Bash" must sort cleanly without TypeError.
+    mut_sort = copy.deepcopy(orig_matrix)
+    mut_sort["registrations"][0]["event"] = "PreToolUse"
+    mut_sort["registrations"][0]["hook"] = "same_hook"
+    mut_sort["registrations"][0]["matcher"] = None
+    mut_sort["registrations"][1]["event"] = "PreToolUse"
+    mut_sort["registrations"][1]["hook"] = "same_hook"
+    mut_sort["registrations"][1]["matcher"] = "Bash"
+    parity_file.write_text(json.dumps(mut_sort, indent=2) + "\n", encoding="utf-8")
+    code_sort, payload_sort = run_doctor(capsys, adapter="antigravity")
+    assert code_sort == 1, payload_sort["errors"]
+    assert payload_sort["parity_matrix"] is None
+    assert any(
+        err.startswith("parity_matrix_invalid: registrations contains unexpected entry(ies):")
+        and "PreToolUse:same_hook" in err
+        for err in payload_sort["errors"]
+    ), payload_sort["errors"]
+
+    # (b) R16-N1: ANSI escape sequences in duplicate events and duplicate modules are stripped.
+    mut_ansi = copy.deepcopy(orig_matrix)
+    evil_event = "\x1b[31mEvilEvent\x1b[0m"
+    evil_mod = "\x1b[31mEvilMod\x1b[0m"
+    mut_ansi["events"][0]["event"] = evil_event
+    mut_ansi["events"][1]["event"] = evil_event
+    mut_ansi["modules"][0]["module"] = evil_mod
+    mut_ansi["modules"][1]["module"] = evil_mod
+    parity_file.write_text(json.dumps(mut_ansi, indent=2) + "\n", encoding="utf-8")
+    code_ansi, payload_ansi = run_doctor(capsys, adapter="antigravity")
+    assert code_ansi == 1, payload_ansi["errors"]
+    assert payload_ansi["parity_matrix"] is None
+    assert any(
+        err.startswith("parity_matrix_invalid: events contains duplicate event(s):")
+        for err in payload_ansi["errors"]
+    ), payload_ansi["errors"]
+    assert any(
+        err.startswith("parity_matrix_invalid: modules contains duplicate module(s):")
+        for err in payload_ansi["errors"]
+    ), payload_ansi["errors"]
+    for err in payload_ansi["errors"]:
+        assert "\x1b" not in err, err

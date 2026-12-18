@@ -2170,38 +2170,50 @@ def _relativize_plugin_refs(
     *,
     portable_workspace: bool = False,
     installed_plugin_dir: Path | None = None,
+    include_skills: bool = True,
 ) -> str:
     """Rewrite compiled vendored-tree links in installed agents/commands.
 
-    Executable skill script paths (``skills/<skill>/scripts/...``) are rewritten
-    so CLI commands stay runnable from any project cwd (installed plugin path on
-    global installs; portable ``.agents/plugins/pact/skills/<skill>/scripts/...``
-    on workspace installs). Markdown doc links become plugin-relative.
+    When ``include_skills`` is True, executable skill script paths
+    (``skills/<skill>/scripts/...``) are rewritten so CLI commands stay runnable
+    from any project cwd (installed plugin path on global installs; portable
+    ``.agents/plugins/pact/skills/<skill>/scripts/...`` on workspace installs)
+    and command/skill doc links become plugin-relative. When ``include_skills``
+    is False (``--no-skills``), command and skill paths are left pointing at the
+    vendored source tree (global) or ``${PACT_PLUGIN_ROOT}/...`` (workspace) so
+    no dangling relative ``skills/...`` links are emitted.
     """
     root_str = str(resolved_plugin_root).rstrip("/")
     if not root_str or root_str not in body:
         return body
 
-    script_re = re.compile(
-        re.escape(root_str) + r"/skills/([A-Za-z0-9][A-Za-z0-9._-]*)/scripts/"
-    )
-    if portable_workspace:
-        script_prefix = f".agents/plugins/{PLUGIN_NAME}/skills"
-    elif installed_plugin_dir is not None:
-        script_prefix = f"{str(installed_plugin_dir.resolve()).rstrip('/')}/skills"
-    else:
-        script_prefix = "skills"
-    rewritten = script_re.sub(
-        lambda match: f"{script_prefix}/{match.group(1)}/scripts/",
-        body,
-    )
+    rewritten = body
+    if include_skills:
+        script_re = re.compile(
+            re.escape(root_str) + r"/skills/([A-Za-z0-9][A-Za-z0-9._-]*)/scripts/"
+        )
+        if portable_workspace:
+            script_prefix = f".agents/plugins/{PLUGIN_NAME}/skills"
+        elif installed_plugin_dir is not None:
+            script_prefix = f"{str(installed_plugin_dir.resolve()).rstrip('/')}/skills"
+        else:
+            script_prefix = "skills"
+        rewritten = script_re.sub(
+            lambda match: f"{script_prefix}/{match.group(1)}/scripts/",
+            rewritten,
+        )
 
-    cmd_re = re.compile(re.escape(root_str) + r"/commands/([A-Za-z0-9_-]+)\.md")
-    rewritten = cmd_re.sub(
-        lambda match: f"skills/pact-{match.group(1).lower()}/SKILL.md",
-        rewritten,
+        cmd_re = re.compile(re.escape(root_str) + r"/commands/([A-Za-z0-9_-]+)\.md")
+        rewritten = cmd_re.sub(
+            lambda match: f"skills/pact-{match.group(1).lower()}/SKILL.md",
+            rewritten,
+        )
+    relativized_subdirs = (
+        ("protocols", "reference", "skills", "agents")
+        if include_skills
+        else ("protocols", "reference", "agents")
     )
-    for subdir in ("protocols", "reference", "skills", "agents"):
+    for subdir in relativized_subdirs:
         rewritten = rewritten.replace(f"{root_str}/{subdir}/", f"{subdir}/")
     if portable_workspace:
         rewritten = rewritten.replace(f"{root_str}/", "${PACT_PLUGIN_ROOT}/")
@@ -3450,6 +3462,7 @@ def install_antigravity(
                     resolved_plugin_root,
                     portable_workspace=portable_ws,
                     installed_plugin_dir=destination,
+                    include_skills=include_skills,
                 ),
                 source=persona.source,
                 metadata=persona.metadata,
@@ -3824,6 +3837,7 @@ def uninstall_antigravity(
     if isinstance(prev_source, str) and prev_source.strip():
         source_roots.append(Path(prev_source))
 
+    has_agent_names_field = "agentNames" in loaded
     owned_agents = _extract_manifest_str_list(loaded, "agentNames")
     owned_commands = _extract_manifest_str_list(loaded, "commandSkillNames")
     owned_wrapped_vendored = set(
@@ -3877,7 +3891,7 @@ def uninstall_antigravity(
     # Remove owned agents/*.md
     agents_dir = destination / "agents"
     if agents_dir.is_dir() and not agents_dir.is_symlink():
-        if owned_agents:
+        if has_agent_names_field:
             for agent_name in owned_agents:
                 safe_name = _validate_safe_entry_name(agent_name, "agent")
                 agent_file = agents_dir / f"{safe_name}.md"

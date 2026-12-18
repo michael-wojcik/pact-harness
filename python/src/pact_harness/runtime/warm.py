@@ -467,7 +467,7 @@ def serve(
         raise WarmTransportError(f"plugin tree is not readable as one observation: {exc}") from exc
 
     socket_parent = Path(socket_path).parent
-    os_root_symlinks = (Path("/var"), Path("/tmp"), Path("/etc"))
+    os_root_symlinks = (Path("/var/run"), Path("/tmp"), Path("/var"), Path("/etc"))
     check_path = socket_parent
     while check_path != check_path.parent:
         if check_path.is_symlink():
@@ -523,6 +523,14 @@ def serve(
             if stat.S_ISLNK(existing_st.st_mode):
                 raise PermissionError(
                     f"refusing symlinked warm socket path: {socket_path}"
+                )
+            if not stat.S_ISSOCK(existing_st.st_mode):
+                raise PermissionError(
+                    f"refusing non-socket path at warm socket destination: {socket_path}"
+                )
+            if hasattr(os, "getuid") and existing_st.st_uid != os.getuid():
+                raise PermissionError(
+                    f"refusing warm socket owned by uid {existing_st.st_uid}: {socket_path}"
                 )
             os.unlink(socket_path.name, dir_fd=parent_fd)
     finally:

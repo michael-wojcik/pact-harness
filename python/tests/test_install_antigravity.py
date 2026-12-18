@@ -5117,3 +5117,172 @@ def test_r15_n3_rules_workflow_count_bootstrap_only_edge_case_and_post_skills_ac
     assert int(match_user.group(1)) == len(listed_user) == 11
     assert "/pact-compact" not in listed_user
     assert "/pact-bootstrap" not in listed_user
+
+
+def test_r16_s4_uninstall_preserves_custom_agents_on_explicit_empty_or_nonlist_agent_names(
+    tmp_path: Path,
+) -> None:
+    """R16-S4: uninstall preserves user-owned agents/*.md when manifest defines agentNames (even [] or non-list) and only globs on legacy manifests omitting agentNames."""
+    source = pin_plugin_root()
+
+    # (a) Explicit "agentNames": [] must preserve agents/my-custom-agent.md
+    agy_empty = tmp_path / "agy-r16-s4-empty"
+    res_empty = install_antigravity(source, antigravity_home=agy_empty, include_skills=False)
+    custom_agent = res_empty.plugin_dir / "agents" / "my-custom-agent.md"
+    custom_agent.write_text("# User Custom Agent\n", encoding="utf-8")
+    manifest_path = res_empty.plugin_dir / MANIFEST_NAME
+    manifest_empty = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_empty["agentNames"] = []
+    manifest_path.write_text(json.dumps(manifest_empty, indent=2) + "\n", encoding="utf-8")
+
+    un_empty = uninstall_antigravity(antigravity_home=agy_empty)
+    assert un_empty.removed is True
+    assert custom_agent.is_file()
+    assert custom_agent.read_text(encoding="utf-8") == "# User Custom Agent\n"
+    stub_empty = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert stub_empty["installed"] is False
+
+    # (b) Corrupt non-list "agentNames" fails safe and also preserves agents/my-custom-agent.md
+    agy_corrupt = tmp_path / "agy-r16-s4-corrupt"
+    res_corrupt = install_antigravity(source, antigravity_home=agy_corrupt, include_skills=False)
+    custom_corrupt = res_corrupt.plugin_dir / "agents" / "my-custom-agent.md"
+    custom_corrupt.write_text("# Keep on corrupt agentNames\n", encoding="utf-8")
+    corrupt_manifest_path = res_corrupt.plugin_dir / MANIFEST_NAME
+    manifest_corrupt = json.loads(corrupt_manifest_path.read_text(encoding="utf-8"))
+    manifest_corrupt["agentNames"] = "not-a-list"
+    corrupt_manifest_path.write_text(
+        json.dumps(manifest_corrupt, indent=2) + "\n", encoding="utf-8"
+    )
+
+    un_corrupt = uninstall_antigravity(antigravity_home=agy_corrupt)
+    assert un_corrupt.removed is True
+    assert custom_corrupt.is_file()
+    assert custom_corrupt.read_text(encoding="utf-8") == "# Keep on corrupt agentNames\n"
+
+    # (c) Legacy manifest omitting "agentNames" completely keeps the glob fallback
+    agy_legacy = tmp_path / "agy-r16-s4-legacy"
+    res_legacy = install_antigravity(source, antigravity_home=agy_legacy, include_skills=False)
+    legacy_manifest_path = res_legacy.plugin_dir / MANIFEST_NAME
+    manifest_legacy = json.loads(legacy_manifest_path.read_text(encoding="utf-8"))
+    del manifest_legacy["agentNames"]
+    legacy_manifest_path.write_text(
+        json.dumps(manifest_legacy, indent=2) + "\n", encoding="utf-8"
+    )
+
+    un_legacy = uninstall_antigravity(antigravity_home=agy_legacy)
+    assert un_legacy.removed is True
+    assert not res_legacy.plugin_dir.exists()
+
+
+def test_r16_n3_no_skills_avoids_dangling_skills_links_in_global_and_workspace_agents(
+    tmp_path: Path,
+) -> None:
+    """R16-N3: --no-skills keeps vendored command/skill paths (global) or ${PACT_PLUGIN_ROOT}/... (workspace) with zero dangling relative skills/ links."""
+    from pact_harness.install.antigravity import _relativize_plugin_refs
+
+    source = pin_plugin_root()
+    root_str = str(source.resolve()).rstrip("/")
+
+    # Direct helper check for script, command, skill, and bundled protocol refs under include_skills=False
+    sample = (
+        f"cmd={root_str}/commands/bootstrap.md "
+        f"skill={root_str}/skills/pact-agent-teams/SKILL.md "
+        f"script={root_str}/skills/pact-memory/scripts/cli.py "
+        f"proto={root_str}/protocols/pact-variety.md"
+    )
+    rel_global = _relativize_plugin_refs(
+        sample,
+        source.resolve(),
+        portable_workspace=False,
+        installed_plugin_dir=tmp_path / "inst",
+        include_skills=False,
+    )
+    assert rel_global == (
+        f"cmd={root_str}/commands/bootstrap.md "
+        f"skill={root_str}/skills/pact-agent-teams/SKILL.md "
+        f"script={root_str}/skills/pact-memory/scripts/cli.py "
+        "proto=protocols/pact-variety.md"
+    )
+    rel_ws = _relativize_plugin_refs(
+        sample,
+        source.resolve(),
+        portable_workspace=True,
+        installed_plugin_dir=tmp_path / "inst",
+        include_skills=False,
+    )
+    assert rel_ws == (
+        "cmd=${PACT_PLUGIN_ROOT}/commands/bootstrap.md "
+        "skill=${PACT_PLUGIN_ROOT}/skills/pact-agent-teams/SKILL.md "
+        "script=${PACT_PLUGIN_ROOT}/skills/pact-memory/scripts/cli.py "
+        "proto=protocols/pact-variety.md"
+    )
+
+    # (a) Global --no-skills install: valid vendored paths, zero dangling skills/ links
+    agy_global = tmp_path / "agy-r16-n3-global"
+    res_global = install_antigravity(
+        source, scope="global", antigravity_home=agy_global, include_skills=False
+    )
+    assert not (res_global.plugin_dir / "skills").exists()
+    orch_global = (res_global.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
+        encoding="utf-8"
+    )
+    sec_global = (res_global.plugin_dir / "agents" / "pact-secretary.md").read_text(
+        encoding="utf-8"
+    )
+    for forbidden in (
+        "skills/pact-bootstrap/SKILL.md",
+        "(skills/pact-teachback/SKILL.md",
+        "(skills/pact-agent-teams/SKILL.md",
+        f"{res_global.plugin_dir.resolve()}/skills/",
+    ):
+        assert forbidden not in orch_global
+        assert forbidden not in sec_global
+    assert f"{root_str}/commands/bootstrap.md" in orch_global
+    assert f"{root_str}/skills/pact-teachback/SKILL.md" in orch_global
+    assert f"{root_str}/skills/pact-agent-teams/SKILL.md" in orch_global
+    assert "protocols/pact-variety.md" in orch_global
+    assert f"{root_str}/protocols/" not in orch_global
+    assert f"{root_str}/skills/pact-agent-teams/SKILL.md#on-completion--handoff-required" in sec_global
+    assert "protocols/pact-variety.md" in sec_global
+    assert f"{root_str}/protocols/" not in sec_global
+
+    # (b) Workspace --no-skills install: ${PACT_PLUGIN_ROOT}/..., zero dangling skills/ links, zero host leaks
+    ws_dir = tmp_path / "ws-r16-n3"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    res_ws = install_antigravity(
+        source, scope="workspace", target=ws_dir, include_skills=False
+    )
+    assert not (res_ws.plugin_dir / "skills").exists()
+    orch_ws = (res_ws.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
+        encoding="utf-8"
+    )
+    sec_ws = (res_ws.plugin_dir / "agents" / "pact-secretary.md").read_text(
+        encoding="utf-8"
+    )
+    for forbidden in (
+        "skills/pact-bootstrap/SKILL.md",
+        "(skills/pact-teachback/SKILL.md",
+        "(skills/pact-agent-teams/SKILL.md",
+        ".agents/plugins/pact/skills/",
+    ):
+        assert forbidden not in orch_ws
+        assert forbidden not in sec_ws
+    assert "${PACT_PLUGIN_ROOT}/commands/bootstrap.md" in orch_ws
+    assert "${PACT_PLUGIN_ROOT}/skills/pact-teachback/SKILL.md" in orch_ws
+    assert "${PACT_PLUGIN_ROOT}/skills/pact-agent-teams/SKILL.md" in orch_ws
+    assert "protocols/pact-variety.md" in orch_ws
+    assert "${PACT_PLUGIN_ROOT}/protocols/" not in orch_ws
+    assert "${PACT_PLUGIN_ROOT}/skills/pact-agent-teams/SKILL.md#on-completion--handoff-required" in sec_ws
+    assert "protocols/pact-variety.md" in sec_ws
+    assert "${PACT_PLUGIN_ROOT}/protocols/" not in sec_ws
+
+    forbidden_host_paths = (
+        root_str,
+        str(ws_dir.resolve()),
+        str(tmp_path.resolve()),
+    )
+    for file_path in res_ws.plugin_dir.rglob("*"):
+        if file_path.is_file():
+            content = file_path.read_text(encoding="utf-8", errors="replace")
+            for needle in forbidden_host_paths:
+                assert needle not in content, f"leaked {needle!r} into {file_path}"

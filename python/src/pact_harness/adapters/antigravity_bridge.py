@@ -264,6 +264,7 @@ _SPAWN_CHILD_JSON_ID_RE = re.compile(
 _SPAWN_CHILD_TEXT_ID_RE = re.compile(
     r"\b(?:conversation|session)[_ -]?id\s*[:=]\s*([A-Za-z0-9/_-]+)", re.IGNORECASE
 )
+_TEXT_CHILD_ID_SHAPE_RE = re.compile(r"[0-9/_-]")
 _NON_CHILD_ID_PLACEHOLDERS: frozenset[str] = frozenset(
     {
         "none",
@@ -1610,9 +1611,12 @@ def _extract_spawned_child_ids(
                 candidates.extend(_extract_spawned_child_ids(item, exclude_id=exclude_id))
     elif isinstance(result_value, str) and result_value.strip():
         positioned: list[tuple[int, str]] = []
-        for pattern in (_SPAWN_CHILD_JSON_ID_RE, _SPAWN_CHILD_TEXT_ID_RE):
-            for match in pattern.finditer(result_value):
-                positioned.append((match.start(), match.group(1)))
+        for match in _SPAWN_CHILD_JSON_ID_RE.finditer(result_value):
+            positioned.append((match.start(), match.group(1)))
+        for match in _SPAWN_CHILD_TEXT_ID_RE.finditer(result_value):
+            val = match.group(1)
+            if _TEXT_CHILD_ID_SHAPE_RE.search(val):
+                positioned.append((match.start(), val))
         positioned.sort(key=lambda item: item[0])
         candidates.extend(val for _, val in positioned)
 
@@ -1650,14 +1654,18 @@ def _spec_type_and_name(spec: Mapping[str, Any]) -> tuple[str | None, str | None
         or spec.get("agentType")
     )
     agent_type = _sanitize_teammate_agent_type(raw_type)
-    raw_name = (
-        spec.get("Name")
-        or spec.get("name")
-        or spec.get("Role")
-        or spec.get("role")
+    explicit_name = _sanitize_teammate_agent_name(
+        spec.get("Name") or spec.get("name")
     )
-    agent_name = _sanitize_teammate_agent_name(raw_name)
-    if agent_type is not None and _strip_pact_namespace(agent_type) == _SECRETARY_AGENT_TYPE:
+    role_name = _sanitize_teammate_agent_name(
+        spec.get("Role") or spec.get("role")
+    )
+    agent_name = explicit_name or role_name
+    if (
+        agent_type is not None
+        and _strip_pact_namespace(agent_type).strip().lower() == _SECRETARY_AGENT_TYPE
+        and explicit_name is None
+    ):
         agent_name = _SECRETARY_MEMBER_NAME
     return agent_type, agent_name
 
@@ -3232,14 +3240,20 @@ def _resolve_state_root(config: BridgeConfig) -> Path:
 
 
 def _validate_warm_socket(
-    socket_path: Path, *, state_root: Path | None = None
+    socket_path: Path,
+    *,
+    state_root: Path | None = None,
+    allow_missing_permissive_owned_parent: bool = False,
 ) -> bool:
     """Verify a warm socket and its parent directory are safe, same-UID, non-sticky, and ``0700``/``0600``-only.
 
     Returns ``True`` when the socket exists and is safe to connect, ``False``
-    when the socket path or its parent directory does not exist, and raises
-    ``UnsafeStatePathError`` when any parent component or the socket is a
-    symlink, non-directory/non-socket, owned by another user, sticky, or
+    when the socket path or its parent directory does not exist (or when
+    ``allow_missing_permissive_owned_parent`` is ``True``, the parent is an
+    owned non-sticky directory, and ``socket_path.name`` does not yet exist so
+    ``_ensure_warm_worker`` can tighten it to ``0700`` before spawning), and
+    raises ``UnsafeStatePathError`` when any parent component or the socket is
+    a symlink, non-directory/non-socket, owned by another user, sticky, or
     group/world accessible.
     """
     _assert_no_dot_segments(socket_path, label="warm socket path")
@@ -3266,6 +3280,13 @@ def _validate_warm_socket(
             )
         parent_mode = stat.S_IMODE(parent_st.st_mode)
         if parent_mode & 0o077 != 0:
+            if allow_missing_permissive_owned_parent:
+                try:
+                    os.stat(
+                        socket_path.name, dir_fd=parent_fd, follow_symlinks=False
+                    )
+                except FileNotFoundError:
+                    return False
             raise UnsafeStatePathError(
                 f"refusing overly permissive warm socket parent mode {oct(parent_mode)}: {socket_path.parent}"
             )
@@ -3720,7 +3741,13 @@ def _evaluate_event(
             socket_path = None
 
     if socket_path is not None:
-        sock_ready = _validate_warm_socket(socket_path, state_root=state_root)
+        sock_ready = _validate_warm_socket(
+            socket_path,
+            state_root=state_root,
+            allow_missing_permissive_owned_parent=(
+                auto_spawn and resolved_plugin is not None
+            ),
+        )
         if sock_ready:
             match = _socket_matches_plugin_root(
                 socket_path, resolved_plugin, state_root=state_root
@@ -3973,7 +4000,10 @@ def _drain_board_messages(
                 member_name = None
             else:
                 member_name = slug_member
-                fallback_to_profile = stripped_raw.lower() != slug_member
+                fallback_to_profile = stripped_raw.lower() != slug_member or (
+                    actor_profile == _SECRETARY_AGENT_TYPE
+                    and slug_member == _SECRETARY_MEMBER_NAME
+                )
         else:
             member_name = None
 

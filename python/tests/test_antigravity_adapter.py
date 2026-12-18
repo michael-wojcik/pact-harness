@@ -11321,15 +11321,54 @@ def test_cycle15_track1_regressions(
         finally:
             _stop_worker_from_identity(ens_sock)
 
-        # ── 7. R15-N5: _ping_warm_socket_info caps streaming peer > 65,536 bytes without '\n' ──
+        # ── 7. R15-N5 / MIN-R16-01: _ping_warm_socket_info enforces 65,536-byte cap deterministically ──
+        # 7a. Oversized VALID JSON line (> 65,536 bytes ending in '\n') -> rejected as ("busy", None)
+        #     (without the cap, _ping_warm_socket_info parses it and returns ("ok", {...})).
+        big_json_sock = short_root / "big-json-n5.sock"
+        big_json_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        big_json_srv.bind(str(big_json_sock))
+        os.chmod(big_json_sock, 0o600)
+        big_json_srv.listen(1)
+        big_json_srv.settimeout(3.0)
+
+        def _serve_big_json() -> None:
+            try:
+                conn, _ = big_json_srv.accept()
+                with conn:
+                    conn.settimeout(1.0)
+                    try:
+                        conn.recv(1024)
+                    except OSError:
+                        pass
+                    payload = b'{"status":"ok","pad":"' + (b"A" * 70_000) + b'"}\n'
+                    try:
+                        conn.sendall(payload)
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+            finally:
+                big_json_srv.close()
+
+        t_big_json = threading.Thread(target=_serve_big_json, daemon=True)
+        t_big_json.start()
+        try:
+            st_big, rep_big = bridge_mod._ping_warm_socket_info(big_json_sock, timeout_s=2.0)
+            assert st_big == "busy" and rep_big is None
+        finally:
+            t_big_json.join(timeout=3.0)
+
+        # 7b. Streaming no-newline peer sends 80 KiB then holds conn open on stop_evt -> returns
+        #     ("busy", None) in < 1.0s (without the cap, client blocks until the 2.0s socket timeout).
         stream_sock = short_root / "stream-n5.sock"
         stream_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         stream_srv.bind(str(stream_sock))
         os.chmod(stream_sock, 0o600)
         stream_srv.listen(1)
         stream_srv.settimeout(3.0)
+        stream_stop = threading.Event()
 
-        def _stream_forever() -> None:
+        def _stream_then_hold() -> None:
             try:
                 conn, _ = stream_srv.accept()
                 with conn:
@@ -11339,25 +11378,27 @@ def test_cycle15_track1_regressions(
                     except OSError:
                         pass
                     chunk = b"A" * 8192
-                    for _ in range(32):  # 256 KiB, zero newlines
+                    for _ in range(10):  # 80 KiB, zero newlines
                         try:
                             conn.sendall(chunk)
                         except OSError:
                             break
+                    stream_stop.wait(timeout=3.0)
             except OSError:
                 pass
             finally:
                 stream_srv.close()
 
-        t_stream = threading.Thread(target=_stream_forever, daemon=True)
+        t_stream = threading.Thread(target=_stream_then_hold, daemon=True)
         t_stream.start()
         try:
             t_p0 = time.monotonic()
             st_n5, rep_n5 = bridge_mod._ping_warm_socket_info(stream_sock, timeout_s=2.0)
             elapsed_n5 = time.monotonic() - t_p0
             assert st_n5 == "busy" and rep_n5 is None
-            assert elapsed_n5 < 1.5
+            assert elapsed_n5 < 1.0
         finally:
+            stream_stop.set()
             t_stream.join(timeout=3.0)
 
     # ── 3. R15-S2: _extract_spawned_child_ids source-position ordering & prose placeholder filtering ──
@@ -11469,3 +11510,431 @@ def test_cycle15_track1_regressions(
     assert res_n2["decision"] == "deny"
     assert "state root disk error" in res_n2["reason"]
     assert "pact-antigravity: state root error: state root disk error" in err_n2.getvalue()
+
+
+# ─── Cycle 16 Track 1 Regressions (R16-B1, R16-S2, R16-S3, R16-N2) ───────────
+
+
+def test_cycle16_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R16-B1 (end-to-end 0o755 auto-tighten vs existing-socket deny), R16-S2 (warm.serve non-socket/foreign/var-run), R16-S3 (custom-named secretary drain), R16-N2 (text-regex ID shape filter)."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+    import pact_harness.mcp.board as board_mod
+    from pact_harness.runtime.warm import serve as warm_serve
+
+    # ── 1. R16-B1: End-to-end handle_hook_payload() tightening vs fail-closed guards ──
+    with tempfile.TemporaryDirectory(prefix="pact-c16-b1-", dir="/tmp") as short_dir:
+        short_root = Path(short_dir)
+        plugin_copy = short_root / "plugin"
+        shutil.copytree(plugin_root() / "hooks", plugin_copy / "hooks")
+        repo_b1 = short_root / "repo"
+        _init_git_repo(repo_b1)
+        sample_file = repo_b1 / "notes.txt"
+        sample_file.write_text("hello\n", encoding="utf-8")
+
+        read_frame = _base_frame(
+            "PreToolUse",
+            conversationId="c1600001-1111-4111-8111-000000000001",
+            rootConversationId="c1600001-1111-4111-8111-000000000001",
+            agentType="pact-orchestrator",
+            cwd=str(repo_b1),
+            workspacePaths=[str(repo_b1)],
+            toolCall={
+                "id": "t_c16_read",
+                "name": "read_file",
+                "args": {"Path": str(sample_file)},
+            },
+        )
+
+        # Missing parent dir returns False cleanly
+        assert (
+            _validate_warm_socket(
+                short_root / "no-such-dir" / "ag.sock",
+                allow_missing_permissive_owned_parent=True,
+            )
+            is False
+        )
+
+        # (a) Pre-existing owned 0o755 <state_root>/pact-harness (no socket yet) + handle_hook_payload(PreToolUse, read_file)
+        st_default_755 = short_root / "st-def"
+        harness_dir_755 = st_default_755 / "pact-harness"
+        harness_dir_755.mkdir(parents=True)
+        os.chmod(harness_dir_755, 0o755)
+        expected_def_sock = default_antigravity_socket_path(st_default_755, plugin_copy)
+        cfg_def = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_copy,
+            state_root=st_default_755,
+            python=sys.executable,
+            warm_worker=True,
+        )
+        try:
+            with monkeypatch.context() as mp:
+                mp.setenv(WARM_ENV_VAR, "1")
+                res_def = handle_hook_payload(read_frame, cfg_def)
+            assert res_def == {"decision": "allow"}
+            assert stat.S_IMODE(harness_dir_755.stat().st_mode) == 0o700
+            assert expected_def_sock.exists()
+        finally:
+            _stop_worker_from_identity(expected_def_sock)
+
+        # (b) Custom warmSocket in owned 0o755 dir (no socket yet): BOTH PreToolUse AND SessionStart tighten to 0o700
+        custom_755_pre = short_root / "c755-pre"
+        custom_755_pre.mkdir(mode=0o700)
+        os.chmod(custom_755_pre, 0o755)
+        custom_sock_pre = custom_755_pre / "ag.sock"
+        cfg_custom_pre = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_copy,
+            state_root=short_root / "st-cpre",
+            python=sys.executable,
+            warm_socket=custom_sock_pre,
+            warm_worker=True,
+        )
+        try:
+            with monkeypatch.context() as mp:
+                mp.setenv(WARM_ENV_VAR, "1")
+                res_cpre = handle_hook_payload(read_frame, cfg_custom_pre)
+            assert res_cpre == {"decision": "allow"}
+            assert stat.S_IMODE(custom_755_pre.stat().st_mode) == 0o700
+            assert custom_sock_pre.exists()
+        finally:
+            _stop_worker_from_identity(custom_sock_pre)
+
+        custom_755_ss = short_root / "c755-ss"
+        custom_755_ss.mkdir(mode=0o700)
+        os.chmod(custom_755_ss, 0o755)
+        custom_sock_ss = custom_755_ss / "ag.sock"
+        cfg_custom_ss = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_copy,
+            state_root=short_root / "st-css",
+            python=sys.executable,
+            warm_socket=custom_sock_ss,
+            warm_worker=True,
+        )
+        ss_frame = _base_frame(
+            "SessionStart",
+            conversationId="c1600002-1111-4111-8111-000000000002",
+            rootConversationId="c1600002-1111-4111-8111-000000000002",
+            agentType="pact-orchestrator",
+            cwd=str(repo_b1),
+            workspacePaths=[str(repo_b1)],
+        )
+        try:
+            with monkeypatch.context() as mp:
+                mp.setenv(WARM_ENV_VAR, "1")
+                res_css = handle_hook_payload(ss_frame, cfg_custom_ss)
+            assert isinstance(res_css, dict)
+            assert stat.S_IMODE(custom_755_ss.stat().st_mode) == 0o700
+            assert custom_sock_ss.exists()
+        finally:
+            _stop_worker_from_identity(custom_sock_ss)
+
+        # (c) Pre-existing socket, regular file, OR dangling symlink inside owned 0o755/0o777 dir STILL fails closed!
+        for mode_label, dir_mode in (("755", 0o755), ("777", 0o777)):
+            exist_dir = short_root / f"ex-{mode_label}"
+            exist_dir.mkdir(mode=0o700)
+            exist_sock = exist_dir / "pre.sock"
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(str(exist_sock))
+            os.chmod(exist_sock, 0o600)
+            s.close()
+            reg_entry = exist_dir / "reg.sock"
+            reg_entry.write_text("not-a-sock", encoding="utf-8")
+            dangling_entry = exist_dir / "dangling.sock"
+            dangling_entry.symlink_to(exist_dir / "does-not-exist-target")
+            os.chmod(exist_dir, dir_mode)
+            try:
+                for path_item in (exist_sock, reg_entry, dangling_entry):
+                    with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                        _validate_warm_socket(
+                            path_item, allow_missing_permissive_owned_parent=True
+                        )
+                cfg_ex = BridgeConfig(
+                    mode="shadow",
+                    enforce_gates=("git_commit_check",),
+                    default_role="lead",
+                    plugin_root=plugin_copy,
+                    state_root=short_root / f"st-ex-{mode_label}",
+                    python=sys.executable,
+                    warm_socket=exist_sock,
+                    warm_worker=True,
+                )
+                with monkeypatch.context() as mp:
+                    mp.setenv(WARM_ENV_VAR, "1")
+                    res_ex = handle_hook_payload(read_frame, cfg_ex)
+                assert res_ex["decision"] == "deny"
+                assert "overly permissive" in res_ex["reason"]
+                assert stat.S_IMODE(exist_dir.stat().st_mode) == dir_mode
+            finally:
+                os.chmod(exist_dir, 0o700)
+
+        # (d) Owned 0o755 dir with warmWorker=False, /tmp sticky parent, and symlink parent STILL fail closed!
+        cold_755 = short_root / "cold-755"
+        cold_755.mkdir(mode=0o700)
+        os.chmod(cold_755, 0o755)
+        try:
+            cfg_cold_755 = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_copy,
+                state_root=short_root / "st-cold755",
+                python=sys.executable,
+                warm_socket=cold_755 / "missing.sock",
+                warm_worker=False,
+            )
+            res_cold_755 = handle_hook_payload(read_frame, cfg_cold_755)
+            assert res_cold_755["decision"] == "deny"
+            assert "overly permissive" in res_cold_755["reason"]
+        finally:
+            os.chmod(cold_755, 0o700)
+
+        real_ok = short_root / "real-sym-tgt"
+        real_ok.mkdir(mode=0o700)
+        sym_p = short_root / "sym-p-c16"
+        sym_p.symlink_to(real_ok)
+        for bad_sock in (Path("/tmp/pact-c16-missing-in-tmp.sock"), sym_p / "missing.sock"):
+            cfg_bad = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_copy,
+                state_root=short_root / "st-bad",
+                python=sys.executable,
+                warm_socket=bad_sock,
+                warm_worker=True,
+            )
+            with monkeypatch.context() as mp:
+                mp.setenv(WARM_ENV_VAR, "1")
+                res_bad = handle_hook_payload(read_frame, cfg_bad)
+            assert res_bad["decision"] == "deny", bad_sock
+
+        # ── 2. R16-S2: warm.serve() preserves non-socket files, rejects foreign-owned socket, allows /var/run ancestor ──
+        precious_dir = short_root / "precious-dir"
+        precious_dir.mkdir(mode=0o700)
+        precious = precious_dir / "precious.json"
+        precious_bytes = b'{"important": "do-not-delete"}\n'
+        precious.write_bytes(precious_bytes)
+        with pytest.raises(PermissionError, match="non-socket"):
+            warm_serve(precious, plugin_copy, idle_timeout_s=0.2)
+        assert precious.is_file() and precious.read_bytes() == precious_bytes
+
+        # Foreign-owned existing socket at destination is refused without unlinking
+        foreign_sock = precious_dir / "foreign-dest.sock"
+        fs = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        fs.bind(str(foreign_sock))
+        os.chmod(foreign_sock, 0o600)
+        fs.close()
+        orig_os_stat = os.stat
+
+        class _ForeignUidStat:
+            def __init__(self, real_st: os.stat_result) -> None:
+                self._real = real_st
+                self.st_uid = os.getuid() + 1
+
+            def __getattr__(self, item: str) -> Any:
+                return getattr(self._real, item)
+
+        def _fake_foreign_sock_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+            st = orig_os_stat(path, *args, **kwargs)
+            if path == foreign_sock.name and "dir_fd" in kwargs:
+                return _ForeignUidStat(st)
+            return st
+
+        with monkeypatch.context() as mp_fs:
+            mp_fs.setattr(os, "stat", _fake_foreign_sock_stat)
+            with pytest.raises(PermissionError, match="owned by uid"):
+                warm_serve(foreign_sock, plugin_copy, idle_timeout_s=0.2)
+        assert foreign_sock.exists()
+
+        # /var/run is accepted as an OS root symlink ancestor (never rejected as symlinked warm socket parent)
+        if Path("/var/run").is_symlink() and os.getuid() != 0:
+            with pytest.raises(PermissionError) as exc_info:
+                warm_serve(
+                    Path("/var/run/pact-r16-nonexistent-subdir/ag.sock"),
+                    plugin_copy,
+                    idle_timeout_s=0.2,
+                )
+            assert "refusing symlinked warm socket parent" not in str(exc_info.value)
+
+    # ── 3. R16-S3: Custom-named pact-secretary ("scribe") receives MCP board messages cleanly ──
+    st_s3 = tmp_path / "st-r16-s3"
+    repo_s3 = tmp_path / "repo-r16-s3"
+    _init_git_repo(repo_s3)
+    root_s3 = "c1653000-1111-4111-8111-000000000001"
+    scribe_cid = "c1653001-2222-4222-8222-000000000002"
+    role_sec_cid = "c1653002-3333-4333-8333-000000000003"
+    team_s3 = team_name_for_session(root_s3)
+
+    board_s3 = board_mod.Board(st_s3, namespace="antigravity")
+    created_s3 = board_s3.create_team(repo_s3, root_s3, team_s3)
+    lead_s3 = {
+        "project_dir": str(repo_s3),
+        "session_id": root_s3,
+        "team": team_s3,
+        "actor": {"role": "lead", "name": "team-lead", "token": created_s3["token"]},
+    }
+    scribe_added = board_s3.add_member(lead_s3, "scribe", "pact-secretary")
+    scribe_ctx = {
+        "project_dir": str(repo_s3),
+        "session_id": root_s3,
+        "team": team_s3,
+        "actor": {"role": "teammate", "name": "scribe", "token": scribe_added["token"]},
+    }
+    board_s3.send_message(lead_s3, to="scribe", message="Harvest handoff now")
+
+    cfg_s3 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        state_root=st_s3,
+        warm_worker=False,
+    )
+    noop_eval = lambda _ev: []  # noqa: E731
+
+    # (a) Explicit Name="scribe" spawn -> preserved in antigravity-roles.json -> PreInvocation drains & acks
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=root_s3,
+            rootConversationId=root_s3,
+            cwd=str(repo_s3),
+            workspacePaths=[str(repo_s3)],
+            result=f'{{"conversationId": "{scribe_cid}"}}',
+            toolCall={
+                "id": "t_r16_scribe_spawn",
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "pact-secretary",
+                    "Name": "scribe",
+                    "Prompt": "Harvest handoffs",
+                },
+            },
+        ),
+        cfg_s3,
+        evaluator=noop_eval,
+    )
+    roles_s3 = json.loads(roles_state_path(st_s3).read_text(encoding="utf-8"))
+    assert roles_s3["sessions"][scribe_cid]["agentType"] == "pact-secretary"
+    assert roles_s3["sessions"][scribe_cid]["agentName"] == "scribe"
+
+    out_scribe, ack_scribe = bridge_mod._handle_hook_with_ack(
+        _base_frame(
+            "PreInvocation",
+            conversationId=scribe_cid,
+            rootConversationId=root_s3,
+            cwd=str(repo_s3),
+            workspacePaths=[str(repo_s3)],
+            invocationNum=1,
+        ),
+        cfg_s3,
+        evaluator=noop_eval,
+    )
+    assert "Harvest handoff now" in json.dumps(out_scribe)
+    assert ack_scribe is not None
+    ack_scribe()
+    assert board_s3.list_messages(scribe_ctx, unread_only=True).get("messages", []) == []
+
+    # (b) Role-only spawn ("Role": "Session Secretary") still falls back to unique board secretary "scribe"
+    board_s3.send_message(lead_s3, to="scribe", message="Role fallback delivery")
+    record_spawned_children(
+        st_s3,
+        root_session_id=root_s3,
+        child_specs=[{"TypeName": "pact-secretary", "Role": "Session Secretary"}],
+        result_text=f'{{"conversationId": "{role_sec_cid}"}}',
+        project_dir=str(repo_s3),
+    )
+    roles_s3_after = json.loads(roles_state_path(st_s3).read_text(encoding="utf-8"))
+    assert roles_s3_after["sessions"][role_sec_cid]["agentName"] == "secretary"
+    out_role_sec, ack_role_sec = bridge_mod._handle_hook_with_ack(
+        _base_frame(
+            "PreInvocation",
+            conversationId=role_sec_cid,
+            rootConversationId=root_s3,
+            cwd=str(repo_s3),
+            workspacePaths=[str(repo_s3)],
+            invocationNum=1,
+        ),
+        cfg_s3,
+        evaluator=noop_eval,
+    )
+    assert "Role fallback delivery" in json.dumps(out_role_sec)
+    assert ack_role_sec is not None
+    ack_role_sec()
+
+    # (c) Multi-secretary board: explicit Name="scribe" stays unambiguous while Role-only fails closed on ambiguity
+    chronicler_added = board_s3.add_member(lead_s3, "chronicler", "pact-secretary")
+    assert isinstance(chronicler_added.get("token"), str) and chronicler_added["token"]
+    board_s3.send_message(lead_s3, to="scribe", message="Direct to scribe only")
+    board_s3.send_message(lead_s3, to="chronicler", message="Direct to chronicler only")
+
+    err_amb = io.StringIO()
+    out_amb, ack_amb = bridge_mod._handle_hook_with_ack(
+        _base_frame(
+            "PreInvocation",
+            conversationId=role_sec_cid,
+            rootConversationId=root_s3,
+            cwd=str(repo_s3),
+            workspacePaths=[str(repo_s3)],
+            invocationNum=1,
+        ),
+        cfg_s3,
+        evaluator=noop_eval,
+        stderr=err_amb,
+    )
+    assert out_amb == {} and ack_amb is None
+
+    out_direct_scribe, ack_direct_scribe = bridge_mod._handle_hook_with_ack(
+        _base_frame(
+            "PreInvocation",
+            conversationId=scribe_cid,
+            rootConversationId=root_s3,
+            cwd=str(repo_s3),
+            workspacePaths=[str(repo_s3)],
+            invocationNum=1,
+        ),
+        cfg_s3,
+        evaluator=noop_eval,
+    )
+    assert "Direct to scribe only" in json.dumps(out_direct_scribe)
+    assert "Direct to chronicler only" not in json.dumps(out_direct_scribe)
+    assert ack_direct_scribe is not None
+    ack_direct_scribe()
+
+    # ── 4. R16-N2: Text-regex child ID extractor rejects bare prose words like "omitted" ──
+    st_n2 = tmp_path / "st-r16-n2"
+    root_n2 = "c1692000-0000-4000-8000-000000000000"
+    u1 = "aaaaaaaa-1111-4111-8111-000000000001"
+    u2 = "bbbbbbbb-2222-4222-8222-000000000002"
+    omitted_text = (
+        "Prior session_id: omitted\n"
+        "Fallback conversation_id: absent; session_id=inherited\n"
+        f'{{"conversationId": "{u1}"}}\n'
+        f"Spawned conversation id: {u2}"
+    )
+    assert bridge_mod._extract_spawned_child_ids(omitted_text, exclude_id=root_n2) == [u1, u2]
+    record_spawned_children(
+        st_n2,
+        root_session_id=root_n2,
+        child_specs=[
+            {"TypeName": "pact-architect", "Name": "arch-1"},
+            {"TypeName": "pact-test-engineer", "Name": "tester-1"},
+        ],
+        result_text=omitted_text,
+        project_dir=str(repo_s3),
+    )
+    roles_n2 = json.loads(roles_state_path(st_n2).read_text(encoding="utf-8"))
+    assert roles_n2["sessions"][u1]["agentType"] == "pact-architect"
+    assert roles_n2["sessions"][u2]["agentType"] == "pact-test-engineer"
+    assert "omitted" not in roles_n2["sessions"]
+    # Structured JSON IDs (even alphabetic) remain accepted
+    assert bridge_mod._extract_spawned_child_ids('{"conversationId": "childalpha"}') == ["childalpha"]
