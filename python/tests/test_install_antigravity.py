@@ -37,7 +37,7 @@ from pact_harness.install.antigravity import (
     _validate_safe_entry_name,
 )
 from pact_harness.playbook.compile import split_frontmatter
-from pact_harness.playbook.model import Persona
+from pact_harness.playbook.model import Command, Persona
 
 
 def pin_plugin_root() -> Path:
@@ -436,6 +436,9 @@ def test_global_install_creates_complete_valid_plugin_tree(tmp_path: Path) -> No
         assert str(front.get("name", "")).strip()
         assert str(front.get("description", "")).strip()
         assert body.strip()
+        assert len(skill_md.encode("utf-8")) <= MAX_SKILL_BODY_BYTES, (
+            f"{skill_entry.name}/SKILL.md total bytes exceed {MAX_SKILL_BODY_BYTES} bytes"
+        )
         assert len(body.encode("utf-8")) <= MAX_SKILL_BODY_BYTES, (
             f"{skill_entry.name}/SKILL.md body exceeds {MAX_SKILL_BODY_BYTES} bytes"
         )
@@ -3949,6 +3952,188 @@ def test_r8_s3_shim_option_like_event_and_dangling_config_fail_closed(
         out = _run(dangling_argv)
         assert out["decision"] == "deny", (dangling_argv, out)
         assert out["reason"].startswith("PACT harness unavailable:"), (dangling_argv, out)
+
+
+def test_r9_s2_total_skill_md_byte_cap_covers_frontmatter_for_commands_and_vendored_skills(
+    tmp_path: Path,
+) -> None:
+    """R9-S2: 24,000-byte SKILL.md cap measures total rendered UTF-8 bytes (frontmatter + body) across commands, wrappers, and vendored skills."""
+    import shutil
+
+    from pact_harness.install.antigravity import (
+        _render_command_skill_md,
+        _render_wrapped_skill_md,
+    )
+
+    # (a) Compiled command whose body alone is <= 24,000 bytes (~23,980 B) but total with YAML frontmatter exceeds 24,000 B
+    borderline_body = "# Borderline Command\n\n" + ("a" * 23955) + "\n"
+    assert len(borderline_body.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    cmd = Command(
+        name="pact-borderline",
+        description="Borderline command description pushing frontmatter + body over 24 KiB",
+        argument_hint="",
+        body=borderline_body,
+        source=Path("commands/borderline.md"),
+    )
+    rendered_cmd, full_ref_body = _render_command_skill_md(cmd)
+    assert rendered_cmd == ""
+    assert full_ref_body is not None
+
+    wrapped_cmd = _render_wrapped_skill_md(
+        name=cmd.name,
+        description=cmd.description,
+        full_body=full_ref_body,
+        full_ref_rel="references/full.md",
+    )
+    assert len(wrapped_cmd.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert "references/full.md" in wrapped_cmd
+
+    # (b) Extreme frontmatter description (>24,000 B alone) + long headings still yields total SKILL.md <= 24,000 UTF-8 bytes
+    huge_desc = "Résumé " + ("é" * 13000)
+    huge_body = "# Huge Skill\n\n" + "\n".join(f"## Section {i}" for i in range(100)) + "\n"
+    wrapped_extreme = _render_wrapped_skill_md(
+        name="pact-huge-desc",
+        description=huge_desc,
+        full_body=huge_body,
+        full_ref_rel="references/full.md",
+    )
+    assert len(wrapped_extreme.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    front_ext, body_ext = split_frontmatter(wrapped_extreme)
+    assert front_ext["name"] == "pact-huge-desc"
+    assert "references/full.md" in body_ext
+
+    # (c) Synthetic vendored skill with ~23,980-byte body + frontmatter > 24,000 B wraps cleanly on install
+    source = pin_plugin_root()
+    synth_plugin = tmp_path / "synth-plugin-r9-s2"
+    shutil.copytree(source, synth_plugin, symlinks=True)
+    vendored_target = synth_plugin / "skills" / "pact-teachback" / "SKILL.md"
+    vendored_content = (
+        "---\n"
+        "name: pact-teachback\n"
+        "description: Borderline vendored skill whose frontmatter + body exceeds 24,000 bytes\n"
+        "---\n\n"
+        + borderline_body
+    )
+    assert len(vendored_content.encode("utf-8")) > MAX_SKILL_BODY_BYTES
+    vendored_target.write_text(vendored_content, encoding="utf-8")
+
+    agy_home = tmp_path / "agy-r9-s2"
+    res = install_antigravity(synth_plugin, antigravity_home=agy_home)
+    installed_teachback = res.plugin_dir / "skills" / "pact-teachback"
+    assert (installed_teachback / "references" / "full.md").is_file()
+    manifest = json.loads((res.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert "pact-teachback" in manifest["wrappedVendoredSkillNames"]
+    for skill_entry in (res.plugin_dir / "skills").iterdir():
+        raw_bytes = (skill_entry / "SKILL.md").read_bytes()
+        assert len(raw_bytes) <= MAX_SKILL_BODY_BYTES, (skill_entry.name, len(raw_bytes))
+
+
+def test_r9_n2_preserved_typo_enforce_gates_rejected_under_mode_off_until_reset(
+    tmp_path: Path,
+) -> None:
+    """R9-N2: preserved unknown enforceGates under mode='off' fail global reinstall with --reset hint until --reset or explicit --enforce-gate."""
+    source = pin_plugin_root()
+    agy_home = tmp_path / "agy-r9-n2"
+    first = install_antigravity(source, antigravity_home=agy_home)
+
+    cfg = json.loads(first.config_path.read_text(encoding="utf-8"))
+    cfg["mode"] = "off"
+    cfg["enforceGates"] = ["bogus_gate"]
+    first.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    # Plain global reinstall over {"mode": "off", "enforceGates": ["bogus_gate"]} must fail with --reset hint
+    with pytest.raises(
+        AntigravityInstallError,
+        match=r'unknown gate "bogus_gate".*--reset',
+    ):
+        install_antigravity(source, antigravity_home=agy_home)
+
+    # Explicit --mode off or --mode shadow does not silently discard the corrupted preserved enforceGates
+    for explicit_mode in ("off", "shadow"):
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r'unknown gate "bogus_gate".*--reset',
+        ):
+            install_antigravity(source, antigravity_home=agy_home, mode=explicit_mode)
+
+    # Explicit CLI --enforce-gate override replaces the preserved list and recovers cleanly
+    overridden = install_antigravity(
+        source,
+        antigravity_home=agy_home,
+        enforce_gates=("git_commit_check",),
+    )
+    assert overridden.mode == "off"
+    assert overridden.enforce_gates == ()
+
+    # Re-seed corrupted config and confirm --reset restores safe defaults
+    first.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    recovered = install_antigravity(source, antigravity_home=agy_home, reset=True)
+    assert recovered.mode == "shadow"
+    assert recovered.enforce_gates == ("git_commit_check",)
+
+
+def test_r9_s3_r9_b1_healthy_import_shim_forwards_malformed_flags_and_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """R9-S3 & R9-B1: healthy-import generated scripts/pact-hook.py forwards raw argv non-destructively to run_cli_hook and fails closed on malformed flags."""
+    source = pin_plugin_root()
+    agy_home = tmp_path / "agy-r9-s3"
+    res = install_antigravity(source, antigravity_home=agy_home, mode="off")
+    plugin_dir = res.plugin_dir
+
+    # Default pact-config.json is mode="off"; enf_cfg enforces all gates.
+    enf_cfg = tmp_path / "enforced-r9.json"
+    enf_cfg.write_text(
+        json.dumps({"mode": "enforce", "pluginRoot": str(source.resolve())}),
+        encoding="utf-8",
+    )
+
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r9-s3",
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m test"},
+            },
+        }
+    )
+    stop_stdin = json.dumps({"hookEventName": "Stop", "conversationId": "conv-r9-s3"})
+
+    def _run_healthy(argv: list[str], stdin_text: str) -> dict:
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", *argv],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            cwd=str(plugin_dir),
+            timeout=20,
+        )
+        assert proc.returncode == 0, (argv, proc.stderr)
+        line = proc.stdout.strip()
+        assert "\n" not in line, (argv, proc.stdout)
+        return json.loads(line)
+
+    # All malformed PreToolUse invocations must fail closed (deny), never silently drop dangling --event/--config
+    for bad_pretool_argv in (
+        ["--event", "--config", str(enf_cfg)],
+        ["--event", "PreToolUse", "--config"],
+        ["--event", "PreToolUse", "--config", "--unknown"],
+        ["--event", "PreToolUse", "--config="],
+        ["--config", str(enf_cfg), "--unknown"],
+    ):
+        out = _run_healthy(bad_pretool_argv, pretool_stdin)
+        assert out["decision"] == "deny", (bad_pretool_argv, out)
+        assert out["reason"].startswith("PACT harness unavailable:"), (
+            bad_pretool_argv,
+            out,
+        )
+
+    # Unknown flag with Stop stdin still returns {"decision": "allow"}
+    assert _run_healthy(["--config", str(enf_cfg), "--unknown"], stop_stdin) == {
+        "decision": "allow"
+    }
+
 
 
 

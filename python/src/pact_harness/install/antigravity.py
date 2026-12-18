@@ -566,9 +566,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         ")\n"
         "\n"
         "\n"
-        "def _extract_event_hint(argv: list[str]) -> tuple[str | None, list[str]]:\n"
+        "def _extract_event_hint(argv: list[str]) -> str | None:\n"
         "    event_hint: str | None = None\n"
-        "    remaining: list[str] = []\n"
         "    index = 0\n"
         "    while index < len(argv):\n"
         "        arg = argv[index]\n"
@@ -586,9 +585,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "            event_hint = cleaned or None\n"
         "            index += 1\n"
         "            continue\n"
-        "        remaining.append(arg)\n"
         "        index += 1\n"
-        "    return event_hint, remaining\n"
+        "    return event_hint\n"
         "\n"
         "\n"
         "def _extract_config_path(argv: list[str], default_path: Path) -> Path | None:\n"
@@ -830,8 +828,9 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "def main() -> int:\n"
         "    plugin_dir = Path(__file__).resolve().parent.parent\n"
         '    default_config_path = plugin_dir / "pact-config.json"\n'
-        "    event_hint, extra_argv = _extract_event_hint(sys.argv[1:])\n"
-        "    effective_config_path = _extract_config_path(extra_argv, default_config_path)\n"
+        "    raw_argv = sys.argv[1:]\n"
+        "    event_hint = _extract_event_hint(raw_argv)\n"
+        "    effective_config_path = _extract_config_path(raw_argv, default_config_path)\n"
         "    try:\n"
         "        if _CHECKOUT_SRC and _CHECKOUT_SRC not in sys.path:\n"
         "            sys.path.insert(0, _CHECKOUT_SRC)\n"
@@ -839,8 +838,7 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "\n"
         "        return int(\n"
         "            run_cli_hook(\n"
-        '                ["--config", str(default_config_path), *extra_argv],\n'
-        "                event_hint=event_hint,\n"
+        '                ["--config", str(default_config_path), *raw_argv],\n'
         "            )\n"
         "        )\n"
         "    except BaseException as exc:\n"
@@ -1258,7 +1256,7 @@ def _render_wrapped_skill_md(
     full_ref_rel: str,
     full_ref_abs: Path | None = None,
 ) -> str:
-    """Render a concise ``<= MAX_SKILL_BODY_BYTES`` wrapper pointing to relative ``references/full.md``.
+    """Render a concise ``<= MAX_SKILL_BODY_BYTES`` total-UTF-8 wrapper pointing to relative ``references/full.md``.
 
     ``full_ref_abs`` is accepted solely for backward signature compatibility and
     is never written into the generated Markdown (F-07 portability).
@@ -1266,12 +1264,20 @@ def _render_wrapped_skill_md(
     del full_ref_abs
     safe_name = _validate_safe_entry_name(name, "skill")
     clean_desc = description.strip() or f"PACT {safe_name} skill"
-    header = [
-        "---",
-        _yaml_field("name", safe_name),
-        _yaml_field("description", clean_desc),
-        "---",
-    ]
+
+    def _build_header(desc_text: str) -> str:
+        return (
+            "\n".join(
+                [
+                    "---",
+                    _yaml_field("name", safe_name),
+                    _yaml_field("description", desc_text),
+                    "---",
+                ]
+            )
+            + "\n\n"
+        )
+
     title, excerpt, headings = _extract_skill_outline(full_body)
     heading_line = title or f"# {safe_name}"
     body_bytes = len(full_body.encode("utf-8"))
@@ -1281,7 +1287,7 @@ def _render_wrapped_skill_md(
         "",
         (
             f"> **Full instructions ({body_bytes:,} bytes)**: This skill exceeds "
-            f"Antigravity's {MAX_SKILL_BODY_BYTES:,}-byte inline `SKILL.md` body limit. "
+            f"Antigravity's {MAX_SKILL_BODY_BYTES:,}-byte inline `SKILL.md` limit. "
             f"Before executing this workflow or applying this skill, call `read_file` on "
             f"`{full_ref_rel}` in this skill directory to read the complete instructions."
         ),
@@ -1292,15 +1298,52 @@ def _render_wrapped_skill_md(
         parts.extend(["", "## Sections in Full Reference", ""])
         parts.extend(f"- {heading}" for heading in headings)
 
+    header_prefix = _build_header(clean_desc)
     body = "\n".join(parts).rstrip() + "\n"
-    if len(body.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
-        minimal = (
-            f"{heading_line}\n\n"
-            f"Call `read_file` on `{full_ref_rel}` in this skill "
-            "directory for the full instructions.\n"
+    rendered = header_prefix + body
+    if len(rendered.encode("utf-8")) <= MAX_SKILL_BODY_BYTES:
+        return rendered
+
+    minimal_body = (
+        f"{heading_line}\n\n"
+        f"Call `read_file` on `{full_ref_rel}` in this skill "
+        "directory for the full instructions.\n"
+    )
+    rendered = header_prefix + minimal_body
+    if len(rendered.encode("utf-8")) <= MAX_SKILL_BODY_BYTES:
+        return rendered
+
+    minimal_body = (
+        f"# {safe_name}\n\n"
+        f"Call `read_file` on `{full_ref_rel}` in this skill "
+        "directory for the full instructions.\n"
+    )
+    rendered = header_prefix + minimal_body
+    if len(rendered.encode("utf-8")) <= MAX_SKILL_BODY_BYTES:
+        return rendered
+
+    # R9-S2: binary-search the longest description prefix keeping total UTF-8
+    # rendered SKILL.md (YAML frontmatter + minimal body) <= MAX_SKILL_BODY_BYTES.
+    minimal_bytes = len(minimal_body.encode("utf-8"))
+    low, high = 0, len(clean_desc)
+    best_desc = ""
+    while low <= high:
+        mid = (low + high) // 2
+        candidate_desc = (
+            (clean_desc[:mid].rstrip() + "...")
+            if mid < len(clean_desc)
+            else clean_desc
         )
-        body = minimal
-    return "\n".join(header) + "\n\n" + body
+        candidate_total = len(_build_header(candidate_desc).encode("utf-8")) + minimal_bytes
+        if candidate_total <= MAX_SKILL_BODY_BYTES:
+            best_desc = candidate_desc
+            low = mid + 1
+        else:
+            high = mid - 1
+    rendered = _build_header(best_desc) + minimal_body
+    if len(rendered.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
+        rendered = _build_header("") + minimal_body
+    return rendered
 
 
 def _render_command_skill_md(command: Command) -> tuple[str, str | None]:
@@ -1310,15 +1353,16 @@ def _render_command_skill_md(command: Command) -> tuple[str, str | None]:
     body = command.body.lstrip("\n")
     if body and not body.endswith("\n"):
         body += "\n"
-    if len(body.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
-        return "", body
     header = [
         "---",
         _yaml_field("name", name),
         _yaml_field("description", description),
         "---",
     ]
-    return "\n".join(header) + "\n\n" + body, None
+    rendered = "\n".join(header) + "\n\n" + body
+    if len(rendered.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
+        return "", body
+    return rendered, None
 
 
 def _is_owned_skill_link(link: Path, roots: Sequence[Path]) -> bool:
@@ -2561,8 +2605,6 @@ def install_antigravity(
         effective_mode = mode if mode is not None else existing_mode
         if normalized_enforce is not None:
             effective_enforce_gates = normalized_enforce
-        elif effective_mode == "off":
-            effective_enforce_gates = ()
         else:
             effective_enforce_gates = existing_enforce
         effective_default_role = default_role if default_role is not None else existing_role
@@ -2615,17 +2657,26 @@ def install_antigravity(
             normalized_enforce, known_gate_ids=known_gate_ids
         )
 
+    # R9-N2 / MIN-07: validate preserved enforceGates BEFORE effective_mode == "off"
+    # wipes effective_enforce_gates so typos never pass silently (symmetric with R8-S2).
+    preserved_hint = (
+        "; run `pact install antigravity --reset` to restore the defaults"
+        if preserved and scope == "global"
+        else ""
+    )
+    if normalized_enforce is None and effective_enforce_gates:
+        _validate_known_enforce_gates(
+            effective_enforce_gates,
+            known_gate_ids=known_gate_ids,
+            hint=preserved_hint,
+        )
+
     # R8-S2: validate preserved per-gate override keys against known vendored gate IDs.
     if effective_gates:
-        gates_hint = (
-            "; run `pact install antigravity --reset` to restore the defaults"
-            if preserved and scope == "global"
-            else ""
-        )
         _validate_known_enforce_gates(
             sorted(effective_gates),
             known_gate_ids=known_gate_ids,
-            hint=gates_hint,
+            hint=preserved_hint,
         )
 
     if effective_mode == "off":
@@ -3097,7 +3148,7 @@ def install_antigravity(
                     skill_md_path, allow_verified_symlink=False
                 )
                 front, body = split_frontmatter(skill_md_bytes.decode("utf-8"))
-                needs_wrap = len(body.encode("utf-8")) > MAX_SKILL_BODY_BYTES
+                needs_wrap = len(skill_md_bytes) > MAX_SKILL_BODY_BYTES
 
                 is_tracked_copied = skill_name in previous_copied_vendored
                 is_legacy_wrapped = _is_owned_wrapped_vendored_dir(

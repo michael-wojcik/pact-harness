@@ -9574,6 +9574,305 @@ def test_cycle8_track1_regressions() -> None:
     assert bridge_mod._extract_spawned_child_ids(sess_mixed, exclude_id=parent_id) == [child_id_2]
 
 
+# ─── Cycle 9 Track 1 Regressions (R9-B1, R9-B2, R9-S1, R9-N1) ────────────────
+
+
+def test_cycle9_track1_regressions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R9-B1 (dangling/empty --config & omitted --event fail-closed/Stop), R9-N1 (argparse stream isolation), R9-B2 (unhashable config types), R9-S1 (no synthetic 'session' root in record_spawned_children)."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+
+    state_root = tmp_path / "state-r9"
+    off_cfg = tmp_path / "off.json"
+    off_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "off",
+                "enforceGates": ["git_commit_check"],
+                "defaultRole": "lead",
+                "stateRoot": str(state_root),
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    enf_cfg = tmp_path / "enf.json"
+    enf_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "defaultRole": "lead",
+                "stateRoot": str(state_root),
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    pre_stdin = json.dumps(
+        _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t_r9", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+        )
+    )
+    stop_stdin = json.dumps(_base_frame("Stop"))
+
+    # ── 1a. R9-B1(a): ANY dangling or empty --config fails closed on PreToolUse ──
+    dangling_cases = [
+        ["--config", str(off_cfg), "--event", "PreToolUse", "--config"],
+        ["--config", str(off_cfg), "--event", "PreToolUse", "--config", "--unknown"],
+        ["--event", "PreToolUse", "--config", "--config", str(off_cfg)],
+        ["--config", str(enf_cfg), "--event", "PreToolUse", "--config"],
+        ["--config", str(off_cfg), "--event", "PreToolUse", "--config", "-x"],
+        ["--config", str(off_cfg), "--event", "PreToolUse", "--config", "--", str(off_cfg)],
+    ]
+    for argv in dangling_cases:
+        out = io.StringIO()
+        err = io.StringIO()
+        assert run_cli_hook(argv, stdin=io.StringIO(pre_stdin), stdout=out, stderr=err) == 0
+        resp = json.loads(out.getvalue())
+        assert resp["decision"] == "deny", (argv, resp)
+        assert resp["reason"].startswith("PACT harness unavailable:"), (argv, resp)
+        # R9-N1: ZERO leakage to global sys.stderr / sys.stdout
+        captured = capsys.readouterr()
+        assert captured.err == "" and captured.out == "", (argv, captured)
+        assert err.getvalue().strip() != ""
+
+    # Normal repeated valid --config <default> --config <override> keeps last-wins semantics
+    out_lw_off = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(enf_cfg), "--config", str(off_cfg), "--event", "PreToolUse", "--bogus-flag"],
+            stdin=io.StringIO(pre_stdin),
+            stdout=out_lw_off,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert json.loads(out_lw_off.getvalue()) == {"decision": "allow"}
+
+    out_lw_enf = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(off_cfg), "--config", str(enf_cfg), "--event", "PreToolUse", "--bogus-flag"],
+            stdin=io.StringIO(pre_stdin),
+            stdout=out_lw_enf,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert json.loads(out_lw_enf.getvalue())["decision"] == "deny"
+
+    # ── 1b. R9-B1(b): Omitted/blank/unrecognized --event on argparse SystemExit peeks bounded stdin ──
+    for bad_argv in (
+        ["--config", str(enf_cfg), "--bogus-flag"],
+        ["--config", str(enf_cfg), "--event=", "--bogus-flag"],
+        ["--config", str(enf_cfg), "--event", "NotARealEvent", "--bogus-flag"],
+        ["--config", str(off_cfg), "--config"],
+    ):
+        # PreToolUse stdin -> fail-closed deny
+        out_pre = io.StringIO()
+        assert run_cli_hook(bad_argv, stdin=io.StringIO(pre_stdin), stdout=out_pre, stderr=io.StringIO()) == 0
+        resp_pre = json.loads(out_pre.getvalue())
+        assert resp_pre["decision"] == "deny", (bad_argv, resp_pre)
+
+        # Stop stdin -> strict {"decision": "allow"} (never schema-invalid {})
+        out_stop = io.StringIO()
+        assert run_cli_hook(bad_argv, stdin=io.StringIO(stop_stdin), stdout=out_stop, stderr=io.StringIO()) == 0
+        assert json.loads(out_stop.getvalue()) == {"decision": "allow"}, bad_argv
+
+    # Non-dangling off_cfg with omitted --event + bogus flag allows PreToolUse cleanly
+    out_off_pre = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(off_cfg), "--bogus-flag"],
+            stdin=io.StringIO(pre_stdin),
+            stdout=out_off_pre,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert json.loads(out_off_pre.getvalue()) == {"decision": "allow"}
+
+    # Malformed/oversized PreToolUse stdin + bad argv still peeks prefix and denies
+    out_mal = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(enf_cfg), "--bogus-flag"],
+            stdin=io.StringIO('{"hookEventName": "PreToolUse", "broken": '),
+            stdout=out_mal,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert json.loads(out_mal.getvalue())["decision"] == "deny"
+
+    # ── 1c. R9-B1(c): Explicit empty/blank --config= when argparse succeeds fails closed ──
+    for empty_cfg_argv in (
+        ["--config=", "--event", "PreToolUse"],
+        ["--config", "", "--event", "PreToolUse"],
+        ["--config=   ", "--event", "PreToolUse"],
+        ["--config=", "--config", str(off_cfg), "--event", "PreToolUse"],
+        ["--config", str(off_cfg), "--config=", "--event", "PreToolUse"],
+        ["--config=", "--event="],
+    ):
+        out_empty = io.StringIO()
+        assert (
+            run_cli_hook(
+                empty_cfg_argv,
+                stdin=io.StringIO(pre_stdin),
+                stdout=out_empty,
+                stderr=io.StringIO(),
+            )
+            == 0
+        )
+        resp_empty = json.loads(out_empty.getvalue())
+        assert resp_empty["decision"] == "deny", (empty_cfg_argv, resp_empty)
+        assert resp_empty["reason"].startswith("PACT harness unavailable:"), (empty_cfg_argv, resp_empty)
+
+    # Empty --config= on Stop stdin still emits strict {"decision": "allow"} at exit 0
+    out_stop_empty = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config=", "--event="],
+            stdin=io.StringIO(stop_stdin),
+            stdout=out_stop_empty,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert json.loads(out_stop_empty.getvalue()) == {"decision": "allow"}
+
+    # ── 2. R9-N1: --help writes ONLY to injected stdout; argparse errors sanitize & redact to injected stderr ──
+    capsys.readouterr()
+    help_out = io.StringIO()
+    help_err = io.StringIO()
+    assert run_cli_hook(["--help"], stdin=io.StringIO(""), stdout=help_out, stderr=help_err) == 0
+    cap_help = capsys.readouterr()
+    assert cap_help.out == "" and cap_help.err == ""
+    assert "usage:" in help_out.getvalue().lower()
+    assert help_err.getvalue() == ""
+
+    sec_out = io.StringIO()
+    sec_err = io.StringIO()
+    secret_tok = "ghp_" + "A" * 36
+    assert (
+        run_cli_hook(
+            [f"--bad-\x1b[31m-{secret_tok}"],
+            stdin=io.StringIO(stop_stdin),
+            stdout=sec_out,
+            stderr=sec_err,
+        )
+        == 0
+    )
+    cap_sec = capsys.readouterr()
+    assert cap_sec.out == "" and cap_sec.err == ""
+    assert "\x1b" not in sec_err.getvalue()
+    assert secret_tok not in sec_err.getvalue()
+    assert "[REDACTED]" in sec_err.getvalue()
+    assert json.loads(sec_out.getvalue()) == {"decision": "allow"}
+
+    # ── 3. R9-B2: Non-hashable / wrong-typed JSON values raise ValueError (never TypeError) ──
+    bad_configs: list[dict[str, Any]] = [
+        {"mode": ["shadow"]},
+        {"mode": {"k": "v"}},
+        {"mode": 123},
+        {"mode": None},
+        {"defaultRole": ["lead"]},
+        {"defaultRole": {"role": "lead"}},
+        {"defaultRole": None},
+        {"gates": {"git_commit_check": ["enforce"]}},
+        {"gates": {"git_commit_check": {"mode": "enforce"}}},
+        {"gates": {"git_commit_check": None}},
+        {"gates": ["git_commit_check"]},
+        {"enforceGates": {"git_commit_check": True}},
+        {"enforceGates": [["git_commit_check"]]},
+        {"stateRoot": ["bad"]},
+        {"warmSocket": {"bad": 1}},
+        {"pluginRoot": 42},
+        {"python": ["python3"]},
+        {"warmWorker": ["yes"]},
+    ]
+    for doc in bad_configs:
+        with pytest.raises(ValueError):
+            parse_bridge_config(doc)
+
+    # ── 4. R9-S1: record_spawned_children never persists synthetic "session" root metadata ──
+    st_s1 = tmp_path / "st-r9-s1"
+    child_1 = "dd990001-1111-4111-8111-000000000001"
+    child_2 = "dd990002-2222-4222-8222-000000000002"
+    real_root = "aa990001-1111-4111-8111-000000000001"
+    child_real = "dd990003-3333-4333-8333-000000000003"
+
+    for idx, (syn_root, cid, cname) in enumerate(
+        (("", child_1, "coder-a"), ("session", child_2, "coder-b"))
+    ):
+        recorded = record_spawned_children(
+            st_s1,
+            root_session_id=syn_root,
+            child_specs=[{"TypeName": "pact-backend-coder", "Name": cname}],
+            result_text=f'{{"conversationId": "{cid}"}}',
+            project_dir="/repo",
+            now=2000.0 + idx,
+        )
+        assert recorded == [cid]
+
+    roles_s1 = json.loads(roles_state_path(st_s1).read_text(encoding="utf-8"))
+    for cid, cname in ((child_1, "coder-a"), (child_2, "coder-b")):
+        entry = roles_s1["sessions"][cid]
+        assert entry["role"] == "teammate"
+        assert entry["agentType"] == "pact-backend-coder"
+        assert entry["agentName"] == cname
+        assert entry["rootSessionId"] is None
+        assert entry["rootRoleKey"] is None
+        assert entry["leadSessionId"] is None
+    assert "session" not in roles_s1["sessions"]
+
+    # Root-less child resolves as teammate with root_session_id=None (no bogus "session" binding)
+    ident_c1 = bridge_mod._resolve_conversation_identity(
+        st_s1, session_id=child_1, project_dir="/repo", default_role="unknown"
+    )
+    assert ident_c1.role == "teammate"
+    assert ident_c1.agent_type == "pact-backend-coder"
+    assert ident_c1.agent_name == "coder-a"
+    assert ident_c1.root_session_id is None
+    assert ident_c1.root_role_key is None
+
+    # Root-less child upgrades cleanly once real rootConversationId arrives on child hook
+    ident_c1_up = bridge_mod._resolve_conversation_identity(
+        st_s1,
+        session_id=child_1,
+        root_session_id=real_root,
+        project_dir="/repo",
+        default_role="unknown",
+    )
+    assert ident_c1_up.role == "teammate"
+    assert ident_c1_up.agent_type == "pact-backend-coder"
+    assert ident_c1_up.agent_name == "coder-a"
+    assert ident_c1_up.root_session_id == real_root
+
+    # Root-less spawn MUST NOT overwrite an existing real-root teammate
+    assert record_spawned_children(
+        st_s1,
+        root_session_id=real_root,
+        child_specs=[{"TypeName": "pact-test-engineer", "Name": "tester-real"}],
+        result_text=f'{{"conversationId": "{child_real}"}}',
+        project_dir="/repo",
+    ) == [child_real]
+    assert record_spawned_children(
+        st_s1,
+        root_session_id="",
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "hijack"}],
+        result_text=f'{{"conversationId": "{child_real}"}}',
+        project_dir="/repo",
+    ) == []
+    roles_after = json.loads(roles_state_path(st_s1).read_text(encoding="utf-8"))
+    assert roles_after["sessions"][child_real]["agentName"] == "tester-real"
+    assert roles_after["sessions"][child_real]["rootSessionId"] == real_root
+
+
+
 
 
 

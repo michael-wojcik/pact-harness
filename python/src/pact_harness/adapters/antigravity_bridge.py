@@ -439,11 +439,11 @@ class BridgeConfig:
     config_dir: Path | None = None
 
     def __post_init__(self) -> None:
-        if self.mode not in GATE_MODES:
+        if not isinstance(self.mode, str) or self.mode not in GATE_MODES:
             raise ValueError(
                 f"mode must be one of {sorted(GATE_MODES)}, got {self.mode!r}"
             )
-        if self.default_role not in DEFAULT_ROLES:
+        if not isinstance(self.default_role, str) or self.default_role not in DEFAULT_ROLES:
             raise ValueError(
                 f"default_role must be one of {sorted(DEFAULT_ROLES)}, "
                 f"got {self.default_role!r}"
@@ -465,7 +465,7 @@ class BridgeConfig:
         for gate_name, gate_mode in self.gates.items():
             if not isinstance(gate_name, str) or not gate_name.strip():
                 raise ValueError(f"invalid gate key: {gate_name!r}")
-            if gate_mode not in GATE_MODES:
+            if not isinstance(gate_mode, str) or gate_mode not in GATE_MODES:
                 raise ValueError(
                     f"gate {gate_name!r} mode must be one of {sorted(GATE_MODES)}, "
                     f"got {gate_mode!r}"
@@ -1525,14 +1525,18 @@ class _ResolvedIdentity:
 def _entry_root_role_key(entry: Mapping[str, Any]) -> str | None:
     raw = entry.get("rootRoleKey") or entry.get("rootSessionId") or entry.get("leadSessionId")
     if isinstance(raw, str) and raw.strip():
-        return _role_session_key(raw)
+        key = _role_session_key(raw)
+        if not _is_synthetic_session_key(raw, key):
+            return key
     return None
 
 
 def _entry_root_session_id(entry: Mapping[str, Any]) -> str | None:
     raw = entry.get("rootSessionId") or entry.get("leadSessionId")
     if isinstance(raw, str) and raw.strip():
-        return sanitize_session_id(raw)
+        key = _role_session_key(raw)
+        if not _is_synthetic_session_key(raw, key):
+            return sanitize_session_id(raw)
     return None
 
 
@@ -1635,8 +1639,14 @@ def record_spawned_children(
     child SessionStart / parent PostToolUse race (Probe D2 / F-08) without ever
     demoting an existing lead record.
     """
-    root_key = _role_session_key(root_session_id)
-    root_clean = sanitize_session_id(root_session_id)
+    raw_root_key = _role_session_key(root_session_id)
+    if _is_synthetic_session_key(root_session_id, raw_root_key):
+        # Never persist synthetic "session" as rootSessionId/rootRoleKey/leadSessionId (R9-S1).
+        root_key: str | None = None
+        root_clean: str | None = None
+    else:
+        root_key = raw_root_key
+        root_clean = sanitize_session_id(root_session_id)
     child_ids = _extract_spawned_child_ids(result_text, exclude_id=root_key)
     if not child_ids:
         return []
@@ -4601,10 +4611,57 @@ def handle_hook_payload(
 # ─── CLI entrypoint ──────────────────────────────────────────────────────────
 
 
-def _build_cli_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+_CLI_EVENT_HINTS: frozenset[str] = frozenset(
+    {
+        "SessionStart",
+        "PreInvocation",
+        "PostInvocation",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+    }
+)
+
+
+class _BridgeArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser routing usage/errors to injected streams without touching sys.stderr (R9-N1)."""
+
+    def __init__(
+        self,
+        *args: Any,
+        out_stream: TextIO,
+        err_stream: TextIO,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._out_stream = out_stream
+        self._err_stream = err_stream
+
+    def _print_message(self, message: str, file: Any = None) -> None:
+        if not message:
+            return
+        if file is sys.stdout or file is self._out_stream:
+            self._out_stream.write(message)
+            self._out_stream.flush()
+            return
+        for line in message.splitlines():
+            cleaned = sanitize_directive_text(
+                _redact_secrets(line), bound=DENY_REASON_MAX_CHARS
+            )
+            if cleaned:
+                _stderr_log(self._err_stream, cleaned)
+
+
+def _build_cli_parser(
+    *,
+    out_stream: TextIO | None = None,
+    err_stream: TextIO | None = None,
+) -> argparse.ArgumentParser:
+    parser = _BridgeArgumentParser(
         prog="pact-antigravity-hook",
         description="Run one Antigravity hooks.json event through the PACT harness.",
+        out_stream=out_stream if out_stream is not None else sys.stdout,
+        err_stream=err_stream if err_stream is not None else sys.stderr,
     )
     parser.add_argument("--config", metavar="PATH", help="path to pact-config.json")
     parser.add_argument("--plugin-root", metavar="DIR", help="override vendored PACT root")
@@ -4647,7 +4704,7 @@ def _empty_response_for(event_name: str) -> dict[str, Any]:
 
 
 def _is_option_like_token(token: str, option_map: Mapping[str, str]) -> bool:
-    if token in option_map or token.startswith("--"):
+    if token in option_map or token.startswith("-"):
         return True
     return any(token.startswith(flag + "=") for flag in option_map)
 
@@ -4655,10 +4712,15 @@ def _is_option_like_token(token: str, option_map: Mapping[str, str]) -> bool:
 def _extract_pre_parse_hints(
     raw_argv: Sequence[str], *, event_hint: str | None = None
 ) -> tuple[str, argparse.Namespace]:
-    """Scan ``raw_argv`` before argparse runs so SystemExit can still fail closed (F-25).
+    """Scan ``raw_argv`` before argparse runs so SystemExit can still fail closed (F-25 / R9-B1).
 
-    Never consumes another option flag (e.g. ``--config --event PreToolUse``)
-    as the value of a preceding option.
+    Never consumes another option flag (e.g. ``--config --event PreToolUse`` or
+    ``--config --unknown``) as the value of a preceding option. Any dangling or
+    empty/blank ``--config`` anywhere in ``raw_argv`` sets sticky
+    ``config_dangling = True`` and clears ``config`` so fail-closed PreToolUse
+    handling cannot silently fall back to an earlier or later permissive config.
+    Normal repeated valid ``--config <default> --config <override>`` preserves
+    last-wins semantics.
     """
     option_map = {
         "--config": "config",
@@ -4668,26 +4730,53 @@ def _extract_pre_parse_hints(
         "--warm-socket": "warm_socket",
         "--event": "event",
     }
-    found: dict[str, str | None] = {dest: None for dest in option_map.values()}
+    found: dict[str, Any] = {dest: None for dest in option_map.values()}
+    config_dangling = False
     idx = 0
     total = len(raw_argv)
     while idx < total:
         token = raw_argv[idx]
+        if token == "--":
+            break
         if token in option_map:
+            dest = option_map[token]
             if idx + 1 < total and not _is_option_like_token(
                 raw_argv[idx + 1], option_map
             ):
-                found[option_map[token]] = raw_argv[idx + 1]
+                val = raw_argv[idx + 1]
+                if dest == "config":
+                    if not val.strip():
+                        config_dangling = True
+                        found["config"] = None
+                    elif not config_dangling:
+                        found["config"] = val
+                else:
+                    found[dest] = val
                 idx += 2
                 continue
+            if dest == "config":
+                config_dangling = True
+                found["config"] = None
             idx += 1
             continue
         for flag, dest in option_map.items():
             prefix = flag + "="
             if token.startswith(prefix):
-                found[dest] = token[len(prefix) :]
+                val = token[len(prefix) :]
+                if dest == "config":
+                    if not val.strip():
+                        config_dangling = True
+                        found["config"] = None
+                    elif not config_dangling:
+                        found["config"] = val
+                else:
+                    found[dest] = val
                 break
         idx += 1
+
+    if config_dangling:
+        found["config"] = None
+    found["config_dangling"] = config_dangling
 
     raw_hint = event_hint if event_hint is not None else found["event"]
     resolved_hint = (
@@ -4696,8 +4785,66 @@ def _extract_pre_parse_hints(
     return resolved_hint, argparse.Namespace(**found)
 
 
+def _peek_event_hint_from_stdin(
+    in_stream: TextIO, *, stdin_explicit: bool
+) -> str:
+    """Safely peek bounded stdin on argparse failure to infer PreToolUse / Stop (R9-B1)."""
+    if not stdin_explicit:
+        try:
+            if in_stream.isatty():
+                return ""
+        except Exception:  # noqa: BLE001 -- defensive against custom stream objects
+            pass
+
+    raw_buf = getattr(in_stream, "buffer", None)
+    text_for_json: str | None = None
+    head_prefix = ""
+    if raw_buf is not None and callable(getattr(raw_buf, "read", None)):
+        try:
+            raw_bytes = raw_buf.read(MAX_STDIN_BYTES + 1)
+        except OSError:
+            return ""
+        if not isinstance(raw_bytes, (bytes, bytearray)):
+            raw_bytes = str(raw_bytes).encode("utf-8", errors="replace")
+        head_prefix = bytes(raw_bytes[:_STDIN_PREFIX_BYTES]).decode(
+            "utf-8", errors="replace"
+        )
+        if len(raw_bytes) <= MAX_STDIN_BYTES:
+            text_for_json = bytes(raw_bytes).decode("utf-8", errors="replace")
+    else:
+        try:
+            raw_text = in_stream.read(MAX_STDIN_BYTES + 1)
+        except (OSError, UnicodeError, ValueError):
+            return ""
+        if not isinstance(raw_text, str):
+            raw_text = str(raw_text)
+        head_prefix = raw_text[:_STDIN_PREFIX_BYTES]
+        if len(raw_text) <= MAX_STDIN_BYTES:
+            text_for_json = raw_text
+
+    if text_for_json and text_for_json.strip():
+        try:
+            parsed = json.loads(text_for_json)
+        except (ValueError, RecursionError):
+            parsed = None
+        if isinstance(parsed, dict):
+            ev_name = _normalized_hook_event_name(parsed)
+            if ev_name:
+                return ev_name
+
+    if _prefix_indicates_pretooluse(head_prefix):
+        return "PreToolUse"
+    if _prefix_indicates_stop(head_prefix):
+        return "Stop"
+    return ""
+
+
 def _load_effective_config(args: argparse.Namespace) -> BridgeConfig:
-    if args.config:
+    if getattr(args, "config_dangling", False):
+        raise ValueError("missing or empty --config path")
+    if args.config is not None:
+        if not isinstance(args.config, str) or not args.config.strip():
+            raise ValueError("empty --config path")
         base = load_bridge_config(args.config)
     else:
         base = BridgeConfig()
@@ -4782,22 +4929,31 @@ def run_cli_hook(
         raw_argv, event_hint=event_hint
     )
 
-    parser = _build_cli_parser()
+    parser = _build_cli_parser(out_stream=out_stream, err_stream=err_stream)
     try:
         args = parser.parse_args(raw_argv)
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 2
         if code == 0:
             return 0
-        if pre_event_hint == "PreToolUse":
+        effective_pre_event = pre_event_hint
+        if effective_pre_event not in _CLI_EVENT_HINTS:
+            peeked_event = _peek_event_hint_from_stdin(
+                in_stream, stdin_explicit=stdin is not None
+            )
+            if peeked_event:
+                effective_pre_event = peeked_event
+        if effective_pre_event == "PreToolUse":
             return _emit_pretooluse_stdin_failure(
                 pre_hint_ns,
                 "invalid hook arguments",
                 out_stream=out_stream,
                 err_stream=err_stream,
             )
-        _write_json_line(out_stream, _empty_response_for(pre_event_hint))
+        _write_json_line(out_stream, _empty_response_for(effective_pre_event))
         return 0
+
+    setattr(args, "config_dangling", bool(getattr(pre_hint_ns, "config_dangling", False)))
 
     raw_hint = event_hint if event_hint is not None else getattr(args, "event", None)
     resolved_event_hint = (
@@ -4805,11 +4961,11 @@ def run_cli_hook(
     )
 
     def _effective_non_pretool_event(prefix: str) -> str:
-        if resolved_event_hint:
+        if resolved_event_hint in _CLI_EVENT_HINTS:
             return resolved_event_hint
         if _prefix_indicates_stop(prefix):
             return "Stop"
-        return ""
+        return resolved_event_hint
 
     raw_buf = getattr(in_stream, "buffer", None)
     if raw_buf is not None and callable(getattr(raw_buf, "read", None)):

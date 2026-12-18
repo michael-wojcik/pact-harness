@@ -2243,6 +2243,47 @@ def test_doctor_antigravity_r8_s1_uninstalled_preserved_user_files_and_spaced_pl
     ), doc_partial["errors"]
 
 
+def test_doctor_antigravity_r9_b2_unhashable_config_values_emit_valid_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R9-B2: list/dict in mode, defaultRole, or gates produce valid JSON with antigravity_config_invalid (no TypeError)."""
+    home, agy_config, state = _isolate_antigravity_env
+    plugin = _plugin_root()
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=state,
+        include_mcp=False,
+        home=home,
+        env=os.environ,
+    )
+    cfg_path = res.plugin_dir / "pact-config.json"
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    mutated_payloads: list[tuple[str, dict[str, Any]]] = [
+        ("mode_list", {**orig_cfg, "mode": ["shadow"]}),
+        ("mode_dict", {**orig_cfg, "mode": {"level": "shadow"}}),
+        ("default_role_list", {**orig_cfg, "defaultRole": ["lead"]}),
+        ("default_role_dict", {**orig_cfg, "defaultRole": {"role": "lead"}}),
+        ("gates_mode_list", {**orig_cfg, "gates": {"git_commit_check": ["enforce"]}}),
+        ("gates_mode_dict", {**orig_cfg, "gates": {"git_commit_check": {"mode": "enforce"}}}),
+    ]
+    for label, mutated in mutated_payloads:
+        cfg_path.write_text(json.dumps(mutated, indent=2) + "\n", encoding="utf-8")
+        code = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        captured = capsys.readouterr()
+        assert code == 1, (label, captured.out, captured.err)
+        doc = json.loads(captured.out)
+        assert any(
+            err.startswith("antigravity_config_invalid:") for err in doc["errors"]
+        ), (label, doc["errors"])
+
+
+
 
 
 
