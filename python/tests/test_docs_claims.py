@@ -582,7 +582,7 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
 
 
 def test_round1_review_corrections_are_documented_truthfully() -> None:
-    """Round-17c/d truth: shared raw gate policy, bounded stdout observer, provenance limits and retained governance."""
+    """Round-18 truth: corrected observer lifecycle/character counts, duplicate removal and retained raw-gate policy and governance."""
     readme = _plain(_page("README.md"))
     dsh = _plain(_page("docs/platforms/dsh.md"))
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
@@ -590,117 +590,154 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     def require(label: str, surface: str, claims: Iterable[str]) -> None:
         missing = _missing(surface, claims)
         assert not missing, label + " missing:\n" + "\n".join(missing)
+    observer_truth = [
+        'In owned evidence tooling, payload serialization and the literal cleanup failsafe are bounded in memory before attaching the embedded reporting stdout delivery observer, which wraps only the active Python-level stdout text seam.',
+        'It records Python-level write and flush outcomes, counts Python str characters returned by strict built-in int counts against the staged text length, and confirms delivery only after at least one write, exact complete character counts, and a clean unambiguous flush.',
+        'These are character counts, not byte measurements: the active json.dumps default ASCII escaping makes them coincide with UTF-8 byte counts for that active serialized payload only, and this fact does not generalize to arbitrary Unicode text or native streams.',
+        'After attachment, failed attempts retry only while the observer reports the stream untouched, with zero characters forwarded and no ambiguity; only a rejected write returning strict integer zero can leave it untouched for bounded retry, whereas an exception, non-integer, None, out-of-range or short positive count, or non-None flush result is ambiguous and suppresses any further write.',
+        'Complete confirmed delivery returns immediately and is never retried.',
+        'A writer seam claiming success without observer confirmation while untouched breaks to a single checked direct cleanup failsafe, or fails the ordinary commit; bounded retry exhaustion also fails closed.',
+        'Once any positive character count was forwarded or an attempt is ambiguous, cleanup append is suppressed and cleanup failure is reported at reserved exit 86.',
+        'Partial or ambiguous ordinary delivery raises delivery_error ProcessCleanupError mapped to reserved exit 86 without a cleanup suffix even if complete-looking characters were forwarded; partial cleanup JSON may leave only a prefix and still exits 86.',
+        'Direct file-descriptor, pre-bound native or external writes, SIGKILL, os._exit, native crash and hard termination are outside the observer; it is not transactional and gives no exactly-once guarantee on a broken stream.',
+    ]
 
-    # ---- Plan Revision 20 controls; Revision 19 and Revision 18 are dated history. ----
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 20)")
-    assert plan.count("Revision 20 and Section 29 control") == 3
+    # ---- Plan Revision 21 controls; Revisions 20, 19 and 18 are dated history. ----
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 21)")
+    assert plan.count("Revision 21 and Section 30 control") == 3
     historic = plan.index("## 27. Revision 18 Addendum")
     previous = plan.index("## 28. Revision 19 Addendum")
-    current = plan.index("## 29. Revision 20 Addendum")
-    assert historic < previous < current
+    historical = plan.index("## 29. Revision 20 Addendum")
+    current = plan.index("## 30. Revision 21 Addendum")
+    assert historic < previous < historical < current
     assert plan.count("## 27. Revision 19 Addendum") == 0
     assert plan.count("## 28. Revision 19 Addendum") == 1
     assert plan.count("## 29. Revision 20 Addendum") == 1
+    assert plan.count("## 30. Revision 21 Addendum") == 1
     history = plan[historic:previous]
-    initial_history = plan[previous:current]
+    initial_history = plan[previous:historical]
+    plan_history = plan[historical:current]
     plan_current = plan[current:]
     require("plan historical section 27", history, [
-        "(historical; superseded by Revision 20 §29)",
+        "(historical; superseded by Revision 21 §30)",
         "Revision 18 was the controlling Round-16 truth reconciliation",
         "under plan revision 18 and audit run final-round16-",
         "it is never evidence, an oracle or source truth.",
     ])
     require("plan historical section 28", initial_history, [
         "Revision 19 was the controlling Round-17 truth reconciliation at that earlier freeze",
-        "Revision 20 §29 controls the shared raw blank gate admission, the independent per-origin turn-stopping policy, enforced-first block/refusal selection, bounded delivery observation and the corrected wording of this earlier Round-17 summary.",
+        "Revision 21 §30 controls the shared raw blank gate admission, the independent per-origin turn-stopping policy, enforced-first block/refusal selection, corrected bounded delivery observation and the corrected wording of this earlier Round-17 summary.",
+        "(historical; superseded by Revision 21 §30)",
         "Revision 19 Addendum",
     ])
-    assert "The initial Round-17 official generation is superseded historical evidence and supplies no current proof." in plan_current
-    assert "Current proof is only the final official Round-17c/d evidence generation emitted and audited on the exact frozen Round-17c/d source tree; missing, stale, unaudited or mismatching evidence supplies none." in plan_current
+    require("plan historical section 29", plan_history, [
+        "Revision 20 recorded the accepted Round-17c/d behavior and evidence state at that earlier freeze; this section is retained only as history under Revision 21 §30.",
+        "Its old delivery-observer lifecycle and byte-count wording was inaccurate and is withdrawn; §30 states the corrected semantics.",
+        "Round-17c/d behavior remains landed without a product or receipts-production change in Round 18.",
+        "The initial Round-17 official generation and the earlier Round-17c/d official generation are superseded historical evidence and supply no current proof at this freeze.",
+        "(historical; superseded by Revision 21 §30)",
+        "The earlier Revision 20 observer lifecycle and byte-count wording was inaccurate and is superseded by the accurate character-count and bounded-retry semantics, residual limits and observer scope recorded in Revision 21 §30.",
+    ])
     require("plan current introduction", plan_current, [
-        "Revision 20 is the controlling Round-17c/d truth reconciliation.",
-        "It refines the initial Round-17 changes without replacing the installed host, adding a runtime-witness arm or predicate, changing a gate verdict, or promoting a shadow or external boundary.",
+        "Revision 21 is the controlling Round-18 truth reconciliation.",
+        "Round 18 is documentation-only: it corrects the description of the existing Round-17c/d observer, removes an obsolete duplicate gate paragraph from the DSH platform page, and updates proof labels and tests without changing product, receipts-production or host behavior.",
+        "The immediately preceding Round-17c/d official generation is superseded historical evidence; current proof is only final official Round-18 evidence emitted and audited on the exact frozen Round-18 source tree, with plan revision 21 and audit run final-round18- plus the first eight live source-fingerprint characters for an appropriately bound supplementary snapshot.",
+        "Round-17c/d introduced a bounded embedded reporting stdout delivery observer at that active Python-level reporting seam; Round-18 documentation-only corrections state its lifecycle and character-count semantics accurately without changing receipts-production behavior.",
     ])
+    assert "Revision 20 is the controlling Round-17c/d truth reconciliation." not in plan_current
+    assert "initial Round-17 official generation is superseded historical evidence and supplies no current proof." not in plan_current
+    assert "Current proof is only the final official Round-17c/d evidence generation" not in plan_current
+    assert "Round-17c/d adds a bounded embedded reporting stdout delivery observer" not in plan_current
     # Shared raw policy admission contract, preserved raw provenance and separate sanitization.
-    assert "A present turn_stop gate must be a string of at most 200 Unicode code points with at least one code point outside the 30-code-point blank set: U+0009 through U+000D, U+001C through U+0020, U+0085, U+00A0, U+1680, U+2000 through U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF." in plan_current
-    assert "U+200B is nonblank and host trim or strip is not the contract." in plan_current
-    assert "A present non-string, overlong or raw-blank gate rejects the whole envelope." in plan_current
-    assert "The raw validated gate is preserved unchanged for policy selection and provenance" in plan_current
-    assert "pure control code point such as U+0001 is admitted raw and drives policy while separate diagnostic rendering sanitization omits it from the rendered attribution or guidance suffix." in plan_current
-    assert "Rendered attribution is therefore not a claim of visual gate exactness." in plan_current
-    assert "absent or null remains wire-valid legacy attribution without authority, guidance or steering suppression." in plan_current
-    assert "turnStopOf returns only continue:false, stopReason and gate string-or-null." in plan_current
-    assert "the fold preserves the first authored winner and its own gate, and a later authored stop replacing an earlier fallback carries its own gate." in plan_current
-    assert "Version-1 bytes remain unchanged and unattributed legacy attribution cannot authorize a v1 stop; older strict readers reject the field fail-closed without a new handshake." in plan_current
+    assert "A present turn_stop gate must be a string of at most 200 Unicode code points with at least one code point outside the 30-code-point blank set: U+0009 through U+000D, U+001C through U+0020, U+0085, U+00A0, U+1680, U+2000 through U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF." in plan_history
+    assert "U+200B is nonblank and host trim or strip is not the contract." in plan_history
+    assert "A present non-string, overlong or raw-blank gate rejects the whole envelope." in plan_history
+    assert "The raw validated gate is preserved unchanged for policy selection and provenance" in plan_history
+    assert "pure control code point such as U+0001 is admitted raw and drives policy while separate diagnostic rendering sanitization omits it from the rendered attribution or guidance suffix." in plan_history
+    assert "Rendered attribution is therefore not a claim of visual gate exactness." in plan_history
+    assert "absent or null remains wire-valid legacy attribution without authority, guidance or steering suppression." in plan_history
+    assert "turnStopOf returns only continue:false, stopReason and gate string-or-null." in plan_history
+    assert "the fold preserves the first authored winner and its own gate, and a later authored stop replacing an earlier fallback carries its own gate." in plan_history
+    assert "Version-1 bytes remain unchanged and unattributed legacy attribution cannot authorize a v1 stop; older strict readers reject the field fail-closed without a new handshake." in plan_history
     # Independent per-origin turn-stopping policy and enforced-first block/refusal selection.
-    assert "**Independent per-origin turn-stopping policy and enforced-first block/refusal selection.**" in plan_current
-    assert "The adapter keeps turn_stop origin handling independent of and earlier than block selection, while block/refusal selection itself is enforced-first." in plan_current
-    assert "At tools/pre-execute, the raw validated gate selects origin policy and is preserved for provenance while emitted log fields are sanitized, bounded renderings rather than raw values." in plan_current
-    assert "An enforced origin appends bounded visible guidance once only to an existing enforced deny and logs turn_stop_requested with shadowed:false carrying sanitized, bounded turn_stop attribution hook and gate fields and a sanitized, bounded reason, never raw values; it never fabricates a deny or guidance when the enforced path produced none." in plan_current
-    assert "Rendering may omit control characters, normalize line endings, truncate overlong fields or show a pure-control raw gate as empty without replacing or changing the raw gate used in policy or provenance." in plan_current
-    assert "A shadow origin logs turn_stop_requested with shadowed:true and those same rendered attribution and reason fields as diagnostic only without guidance or altering unrelated enforced decisions; off is silent and inert; missing or null origin logs bounded turn_stop_unattributed with gate:null and rendered attribution hook and a sanitized, bounded reason without guidance or suppression." in plan_current
-    assert "At agent/turn-stopping, when a validated turn_stop exists the adapter first evaluates its own origin gate originMode independently of any block directives." in plan_current
-    assert "An enforce origin logs turn_stop_requested with hostAlreadyStopping:true, omits the shadowed field entirely, and returns immediately suppressing steering regardless of whether any enforced block exists; its emitted hook and gate fields are sanitized, bounded turn_stop attribution renderings and its reason is a sanitized, bounded stopReason rendering, never raw fields and never from a block; the raw validated gate still drives origin policy and provenance even when its rendered form is empty." in plan_current
-    assert "A shadow origin always logs turn_stop_requested with those same rendered attribution and reason fields shadowed:true and hostAlreadyStopping:true, then continues regardless of an enforced block and does not suppress that block steering." in plan_current
-    assert "Off is silent and continues; missing/null logs turn_stop_unattributed gate:null carrying rendered attribution hook and a sanitized, bounded reason and continues." in plan_current
-    assert "Legacy, off or unattributed stops do not themselves suppress later block policy." in plan_current
-    assert "Only after those origin decisions, the separate block branch selects the first visible enforced block, enforced-first over earlier shadow or off blocks; that block alone steers using its own gate and sanitized bounded reason unless loop guard, a missing sink or a failed steer prevents it." in plan_current
-    assert "If no enforced block is visible, a visible shadow block yields only the existing would-have-refused-turn-end diagnostic and never steers." in plan_current
-    assert "The same block branch applies when no turn_stop is present." in plan_current
-    assert "enforced-first pre-step/post-execute block or refusal selection" in plan_current
-    assert "The agent/turn-stopping origin log never reports shadowed:false, and a block gate or reason is never the source of an origin log." in plan_current
-    assert "Existing block, loop and sink behavior is otherwise preserved; no graceful host turn end, steering capability or enforcement promotion is claimed." in plan_current
-    assert "hostAlreadyStopping:true omitting the shadowed field, while shadow-first cases fall back" not in plan_current
-    assert "turn-stopping uses the first visible enforced block and logs" not in plan_current
-    assert "Only when no enforced block is visible does it use the first visible shadow block as diagnostic" not in plan_current
-    # Bounded stdout observer: retained authority plus exact limits.
-    # Bounded stdout observer: retained authority plus exact limits.
-    require("plan retained receipt authority", plan_current, [
+    assert "**Independent per-origin turn-stopping policy and enforced-first block/refusal selection.**" in plan_history
+    assert "The adapter keeps turn_stop origin handling independent of and earlier than block selection, while block/refusal selection itself is enforced-first." in plan_history
+    assert "At tools/pre-execute, the raw validated gate selects origin policy and is preserved for provenance while emitted log fields are sanitized, bounded renderings rather than raw values." in plan_history
+    assert "An enforced origin appends bounded visible guidance once only to an existing enforced deny and logs turn_stop_requested with shadowed:false carrying sanitized, bounded turn_stop attribution hook and gate fields and a sanitized, bounded reason, never raw values; it never fabricates a deny or guidance when the enforced path produced none." in plan_history
+    assert "Rendering may omit control characters, normalize line endings, truncate overlong fields or show a pure-control raw gate as empty without replacing or changing the raw gate used in policy or provenance." in plan_history
+    assert "A shadow origin logs turn_stop_requested with shadowed:true and those same rendered attribution and reason fields as diagnostic only without guidance or altering unrelated enforced decisions; off is silent and inert; missing or null origin logs bounded turn_stop_unattributed with gate:null and rendered attribution hook and a sanitized, bounded reason without guidance or suppression." in plan_history
+    assert "At agent/turn-stopping, when a validated turn_stop exists the adapter first evaluates its own origin gate originMode independently of any block directives." in plan_history
+    assert "An enforce origin logs turn_stop_requested with hostAlreadyStopping:true, omits the shadowed field entirely, and returns immediately suppressing steering regardless of whether any enforced block exists; its emitted hook and gate fields are sanitized, bounded turn_stop attribution renderings and its reason is a sanitized, bounded stopReason rendering, never raw fields and never from a block; the raw validated gate still drives origin policy and provenance even when its rendered form is empty." in plan_history
+    assert "A shadow origin always logs turn_stop_requested with those same rendered attribution and reason fields shadowed:true and hostAlreadyStopping:true, then continues regardless of an enforced block and does not suppress that block steering." in plan_history
+    assert "Off is silent and continues; missing/null logs turn_stop_unattributed gate:null carrying rendered attribution hook and a sanitized, bounded reason and continues." in plan_history
+    assert "Legacy, off or unattributed stops do not themselves suppress later block policy." in plan_history
+    assert "Only after those origin decisions, the separate block branch selects the first visible enforced block, enforced-first over earlier shadow or off blocks; that block alone steers using its own gate and sanitized bounded reason unless loop guard, a missing sink or a failed steer prevents it." in plan_history
+    assert "If no enforced block is visible, a visible shadow block yields only the existing would-have-refused-turn-end diagnostic and never steers." in plan_history
+    assert "The same block branch applies when no turn_stop is present." in plan_history
+    assert "enforced-first pre-step/post-execute block or refusal selection" in plan_history
+    assert "The agent/turn-stopping origin log never reports shadowed:false, and a block gate or reason is never the source of an origin log." in plan_history
+    assert "Existing block, loop and sink behavior is otherwise preserved; no graceful host turn end, steering capability or enforcement promotion is claimed." in plan_history
+    assert "hostAlreadyStopping:true omitting the shadowed field, while shadow-first cases fall back" not in plan_history
+    assert "turn-stopping uses the first visible enforced block and logs" not in plan_history
+    assert "Only when no enforced block is visible does it use the first visible shadow block as diagnostic" not in plan_history
+    # Historical Round-17c/d acceptance and retained authority remain dated history.
+    require("plan historical retained receipt authority", plan_history, [
         "Earlier Round-17 staged stdout, SIGTERM masking, termination dominance, cleanup-reporting masks and failsafe, narrow RuntimeError pass-through, accurate owned_group_verified proof propagation and preserved scratch remain retained.",
-        "This adapter-support and policy correction is separate from owned evidence tooling and does not alter any parity verdict." if False else "These adapter-support and policy corrections are separate from owned receipts observation and do not alter any parity verdict.",
+        "These adapter-support and policy corrections are separate from owned receipts observation and do not alter any parity verdict.",
+        "The product turn-stop correction is confined to DSH adapter and Python contract behavior and adds no installed-host patch or gate-promotion change.",
+        "Raw blank-set admission, preserved raw gate provenance, independent per-origin turn-stopping policy with truthful host-enforcement logging, and enforced-first pre-step/post-execute block or refusal selection refine Round-17 policy without changing EXT-F05 external guidance-only limits.",
+        "Round-17a bounded canonical task ids and dependency references, compact hidden unpredictable atomic temporary names, fail-closed symlink/foreign/non-directory checks and retained Round-16 forge-readiness/task hardening remain as previously accepted.",
+        "The fresh controlled rc4 F05 boundary probe exercises 14 checks",
+        "No fresh complete Round-17c/d passing runtime-witness or evidence-suite count and no officially measured R17c/d predicate total are asserted here.",
     ])
-    assert "Round-17d adds a bounded observer only at the active Python-level embedded stdout reporting seam." in plan_current
-    assert "treats delivery as confirmed only after at least one write, strict integer return counts covering exactly the expected bytes, and a clean flush without any ambiguous outcome." in plan_current
-    assert "Cleanup-failure serialization retries only while delivery remains confirmed and untouched." in plan_current
-    assert "A write returning zero or any strict partial count, a non-integer/out-of-range result, an exception or an ambiguous flush marks the stream touched or unrecoverable as appropriate." in plan_current
-    assert "Once any byte was forwarded, later partial or ambiguous delivery sets unrecoverable and suppresses appending cleanup JSON." in plan_current
-    assert "A zero-forward failure may use one checked direct failsafe only while the stream is still untouched; serialization or direct-flush retry exhaustion fails closed." in plan_current
-    assert "Partial or ambiguous ordinary emission raises a delivery_error ProcessCleanupError mapped to reserved exit 86, even though complete-looking ordinary bytes may already be present on the stream; no cleanup suffix is appended." in plan_current
-    assert "A touched partial cleanup-failure payload may leave only a JSON prefix and still exits 86." in plan_current
-    assert "The observer does not make ordinary delivery transactional, does not cover direct file-descriptor writes, pre-bound native streams or external writers, and does not constrain SIGKILL, os._exit, native crash or hard termination." in plan_current
-    assert "There is no exactly-once output guarantee on a broken stream." in plan_current
-    assert "Earlier Round-17 staged stdout, SIGTERM masking, termination dominance, cleanup-reporting masks and failsafe, narrow RuntimeError pass-through, accurate owned_group_verified proof propagation and preserved scratch remain retained." in plan_current
+    # Current Round-18 documentation-only observer lifecycle and character semantics.
+    require("plan current observer ownership and counts", plan_current, [
+        "Round-18 documentation-only corrections state its lifecycle and character-count semantics accurately without changing receipts-production behavior.",
+        "In owned evidence tooling, payload serialization and the literal cleanup failsafe are bounded in memory before attaching the embedded reporting stdout delivery observer, which wraps only the active Python-level stdout text seam.",
+        "It records Python-level write and flush outcomes, counts Python str characters returned by strict built-in int counts against the staged text length, and confirms delivery only after at least one write, exact complete character counts, and a clean unambiguous flush.",
+        "These are character counts, not byte measurements: the active json.dumps default ASCII escaping makes them coincide with UTF-8 byte counts for that active serialized payload only, and this fact does not generalize to arbitrary Unicode text or native streams.",
+        "Payload serialization and the literal cleanup failsafe are therefore prepared before observer attachment; the observer counts Python str characters, and only the active ASCII-escaped JSON payload happens to equate those character counts with UTF-8 bytes.",
+    ])
+    require("plan current observer retry and fail-closed boundaries", plan_current, [
+        "After attachment, failed attempts retry only while the observer reports the stream untouched, with zero characters forwarded and no ambiguity; only a rejected write returning strict integer zero can leave it untouched for bounded retry, whereas an exception, non-integer, None, out-of-range or short positive count, or non-None flush result is ambiguous and suppresses any further write.",
+        "Complete confirmed delivery returns immediately and is never retried.",
+        "A writer seam claiming success without observer confirmation while untouched breaks to a single checked direct cleanup failsafe, or fails the ordinary commit; bounded retry exhaustion also fails closed.",
+        "Once any positive character count was forwarded or an attempt is ambiguous, cleanup append is suppressed and cleanup failure is reported at reserved exit 86.",
+        "Partial or ambiguous ordinary delivery raises delivery_error ProcessCleanupError mapped to reserved exit 86 without a cleanup suffix even if complete-looking characters were forwarded; partial cleanup JSON may leave only a prefix and still exits 86.",
+        "Direct file-descriptor, pre-bound native or external writes, SIGKILL, os._exit, native crash and hard termination are outside the observer; it is not transactional and gives no exactly-once guarantee on a broken stream.",
+        "The older description that retried cleanup serialization only while delivery was confirmed or spoke of complete-byte counts is withdrawn.",
+    ])
+    require("plan current retained authority and limits", plan_current, [
+        "The existing ordinary and cleanup authority, reserved exit 86, accurate owned_group_verified proof propagation, preserved scratch, and direct-file-descriptor/native/non-Python limits remain retained; no fresh complete Round-18 passing runtime-witness or evidence-suite count and no officially measured Round-18 predicate total are asserted here.",
+    ])
     assert "re-raises the original exception" not in plan_current
-    # Retained product hardening and provenance bounds.
-    assert "**Retained product and support hardening.** The product turn-stop correction is confined to DSH adapter and Python contract behavior and adds no installed-host patch or gate-promotion change." in plan_current
-    assert "Raw blank-set admission, preserved raw gate provenance, independent per-origin turn-stopping policy with truthful host-enforcement logging, and enforced-first pre-step/post-execute block or refusal selection refine Round-17 policy without changing EXT-F05 external guidance-only limits." in plan_current
-    assert "Round-17a bounded canonical task ids and dependency references, compact hidden unpredictable atomic temporary names, fail-closed symlink/foreign/non-directory checks and retained Round-16 forge-readiness/task hardening remain as previously accepted." in plan_current
-    assert "These adapter-support and policy corrections are separate from owned receipts observation and do not alter any parity verdict." in plan_current
-    assert "Its archiveVerification.objectCount records the count visible at that generation instant before the later boundary lane archives its scripts, so it can be lower than the final bundle count." in plan_current
-    assert "For example, the initial Round-17 provenance snapshot recorded 38 objects while the final accepted manifest and audit recorded the complete final archive of 40 objects." in plan_current
-    assert "The final accepted manifest and audit are authoritative for the delivered evidence bundle; external-evidence closure is assessed separately by dispositions and provenance." in plan_current
-    assert "No fixed future provenance or archive count is asserted in advance, and provenance snapshot counts are never substituted for final manifest or audit counts." in plan_current
-    assert "The fresh controlled rc4 F05 boundary probe exercises 14 checks" in plan_current
-    assert "The Round-17c/d hermetic Python collect-only census measured 1,509 tests, up from the initial Round-17 measured 1,477 and the Round-16 reopened measured 1,417" in plan_current
-    assert "No fresh complete Round-17c/d passing runtime-witness or evidence-suite count and no officially measured R17c/d predicate total are asserted here." in plan_current
-    assert "promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts." in plan_current
-    assert "The generic audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or computes coverage or eligibility." in plan_current
-    assert "Audit success says nothing about whether eligible:true is justified." in plan_current
-    assert "The declarative Round-17c/d eligible:true condition is justified only when the final official emitted-and-audited Round-17c/d EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result match, all emitted predicates true, the full emitted arm matrix matched pinned-hook expectations and binding to that exact frozen Round-17c/d source tree; stale evidence leaves the declaration unjustified without rewriting live gate behavior." in plan_current
-    assert "Only final emitted and audited Round-17c/d receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance." in plan_current
-    assert "D7, D8 and worktree_guard remain shadow, blocked and ineligible for their documented external or separately unproven facts; EXT-F05 remains a documented external limit and no frozen oracle verdict is upgraded." in plan_current
-    assert "supplementary Round-17c/d witness and provenance snapshot under plan revision 20 and audit run final-round17- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth." in plan_current
-    assert "Dynamic truth tests derive the live fingerprint and read actual emitted receipts; they never hardcode prospective hashes and never suppress freshness failures." in plan_current
-    # No stale current-sounding proof or mislabeled historical section.
-    assert "initial Round-17 official generation is superseded historical evidence and supplies no current proof." in plan_current
-    assert "## 27. Revision 19 Addendum" not in plan
-    assert "## 28. Revision 20 Addendum" not in plan
+    require("plan current T0 governance", plan_current, [
+        "F-TR-01 remains controlling governance truth: promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
+        "The generic audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or computes coverage or eligibility.",
+        "Audit success says nothing about whether eligible:true is justified.",
+        "The declarative Round-18 eligible:true condition is justified only when the final official emitted-and-audited Round-18 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result match, all emitted predicates true, the full emitted arm matrix matched pinned-hook expectations and binding to that exact frozen Round-18 source tree; stale evidence leaves the declaration unjustified without rewriting live gate behavior.",
+        "Only final emitted and audited Round-18 receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance.",
+        "D7, D8 and worktree_guard remain shadow, blocked and ineligible for their documented external or separately unproven facts; EXT-F05 remains a documented external limit and no frozen oracle verdict is upgraded.",
+        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-18 witness and provenance snapshot under plan revision 21 and audit run final-round18- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth.",
+        "Dynamic truth tests derive the live fingerprint and read actual emitted receipts; they never hardcode prospective hashes and never suppress freshness failures.",
+    ])
+    # Current claims never retain the withdrawn prose or mislabel dated history.
+    for stale in [
+        "treats delivery as confirmed only after at least one write, strict integer return counts covering exactly the expected bytes",
+        "Cleanup-failure serialization retries only while delivery remains confirmed",
+        "Once any byte was forwarded",
+        "complete-looking ordinary bytes may already be present",
+        "initial Round-17 official generation is superseded historical evidence and supplies no current proof.",
+    ]:
+        assert stale not in plan_current, stale
+    for stale in ["## 27. Revision 19 Addendum", "## 28. Revision 20 Addendum"]:
+        assert stale not in plan, stale
 
     # ---- README current c/d condition, observer authority and limits. ----
     require("README current proof", readme, [
-        "Current proof is the final official Round-17c/d EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-17c/d source tree: schemaVersion 2, comparison.result: match, all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations, bound to that source.",
+        "Current proof is the final official Round-18 EV-RUNTIME-F01-ARMS receipt only when emitted and audited on the exact frozen Round-18 source tree: schemaVersion 2, comparison.result: match, all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations, bound to that source.",
         "Missing, stale, unaudited or mismatching evidence supplies no current proof.",
-        "The Round-17 initial official, the Round-16 official, the Round-15 official, the Round-14 official, the Round-13 official, the Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
+        "The Round-17c/d official generation, the Round-17 initial official, the Round-16 official, the Round-15 official, the Round-14 official, the Round-13 official, the Round-12 official, the Round-11 official, the Round-10 official, the Round-9 official, the Round-8 official, the Round-7 official, the Round-6 official, the Round-5 staged (never official), Round-4 official, Round-3 official, Round-2, Round-1 rc.3 and flat-only receipts are superseded historical evidence and cannot retain eligibility.",
     ])
     require("README R17cd summary", readme, [
         "Round-17c/d refines the Round-17 receipt report classification, origin-gate and task/atomic-path corrections without patching the installed host or adding a runtime-witness arm or predicate.",
@@ -714,15 +751,22 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "After those origin decisions, the separate block branch steers alone with the first visible enforced block using its own gate and sanitized bounded reason unless loop guard or an unavailable or failing sink prevents it; with no visible enforced block, a visible shadow block yields only the existing would-have-refused-turn-end diagnostic and never steers.",
         "The same block branch applies when no turn_stop is present.",
         "The agent/turn-stopping origin log never reports shadowed:false, and a block gate or reason is never the source of an origin log.",
-        "Partial or ambiguous ordinary delivery is a ProcessCleanupError mapped to reserved exit 86, complete-looking ordinary bytes may remain alongside exit 86, and partial cleanup JSON may leave only a prefix.",
-        "Direct file-descriptor, pre-bound native or external writes, SIGKILL and non-Python termination are outside the observer; there is no exactly-once output guarantee on a broken stream.",
     ])
+    require("README R17cd observed delivery semantics", readme, observer_truth)
 
-    require("README observer and authority", readme, [
-        "Round-17c/d adds a bounded embedded reporting stdout delivery observer only at that active Python-level seam: writes and flush return counts and exceptions or any ambiguous outcome are recorded, and only strict integer complete-byte counts with clean flush confirm delivery.",
-        "Cleanup-failure serialization retries only while delivery is confirmed; any touched partial or ambiguous write sets unrecoverable and suppresses further cleanup append; a zero-forward failure may use a checked direct failsafe only while the stream remains untouched; bounded retry exhaustion fails closed.",
-        "Partial or ambiguous ordinary output raises a delivery_error ProcessCleanupError mapped to reserved exit 86, with complete-looking bytes possibly already present and no cleanup suffix appended; partial cleanup JSON may likewise leave only its prefix with exit 86.",
-        "Direct file-descriptor or pre-bound native or external writes, SIGKILL and non-Python termination lie outside the observer; there is no exactly-once output guarantee on a broken stream.",
+    require("README R17cd observer truth and retained authority", readme, [
+        'Round-17c/d introduced a bounded embedded reporting stdout delivery observer at that active Python-level reporting seam; Round-18 documentation-only corrections state its lifecycle and character-count semantics accurately without changing receipts-production behavior.',
+        'In owned evidence tooling, payload serialization and the literal cleanup failsafe are bounded in memory before attaching the embedded reporting stdout delivery observer, which wraps only the active Python-level stdout text seam.',
+        'It records Python-level write and flush outcomes, counts Python str characters returned by strict built-in int counts against the staged text length, and confirms delivery only after at least one write, exact complete character counts, and a clean unambiguous flush.',
+        'These are character counts, not byte measurements: the active json.dumps default ASCII escaping makes them coincide with UTF-8 byte counts for that active serialized payload only, and this fact does not generalize to arbitrary Unicode text or native streams.',
+        'After attachment, failed attempts retry only while the observer reports the stream untouched, with zero characters forwarded and no ambiguity; only a rejected write returning strict integer zero can leave it untouched for bounded retry, whereas an exception, non-integer, None, out-of-range or short positive count, or non-None flush result is ambiguous and suppresses any further write.',
+        'Complete confirmed delivery returns immediately and is never retried.',
+        'A writer seam claiming success without observer confirmation while untouched breaks to a single checked direct cleanup failsafe, or fails the ordinary commit; bounded retry exhaustion also fails closed.',
+        'Once any positive character count was forwarded or an attempt is ambiguous, cleanup append is suppressed and cleanup failure is reported at reserved exit 86.',
+        'Partial or ambiguous ordinary delivery raises delivery_error ProcessCleanupError mapped to reserved exit 86 without a cleanup suffix even if complete-looking characters were forwarded; partial cleanup JSON may leave only a prefix and still exits 86.',
+        'Direct file-descriptor, pre-bound native or external writes, SIGKILL, os._exit, native crash and hard termination are outside the observer; it is not transactional and gives no exactly-once guarantee on a broken stream.',
+    ])
+    require("README retained authority", readme, [
         "The embedded runner uses one reporting classification and emission authority: ordinary stdout is staged in memory, SIGTERM is masked for emission, handled or pending OS signals and ownership proof are checked, and handled or deferred SIGTERM dominates ordinary success or errors including the emit step; ordinary output is withheld whenever termination was observed or proof is unavailable.",
         "The prior broad RuntimeError pass-through is narrowed to cleanup-classified ProcessCleanupError only; raw RuntimeError or other unexpected BaseException at wait, finalization or reporting checkpoints enters bounded anchored cleanup and produces a truthful ProcessCleanupError or embedded reserved exit 86.",
         "A public ProcessCleanupError has owned_group_verified True only from a fresh verified drain, actual reap, or an early ordinary failure before the child started",
@@ -754,19 +798,20 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert readme.count("this is not universal process-tree containment.") >= 1
     assert "processTreeSupervised: true" not in readme
     assert "guarantees universal containment" not in readme
-    assert "there is no exactly-once output guarantee on a broken stream." in readme
-    assert "Round-17c/d adds a bounded embedded reporting stdout delivery observer only at that active Python-level seam" in readme
+    require("README observed delivery truth", readme, observer_truth)
+    assert "Round-17c/d introduced a bounded embedded reporting stdout delivery observer at that active Python-level reporting seam; Round-18 documentation-only corrections state its lifecycle and character-count semantics accurately without changing receipts-production behavior." in readme
+    assert "Round-17c/d adds a bounded embedded reporting stdout delivery observer only at that active Python-level seam" not in readme
 
     # ---- DSH: dated status, raw admission, enforced-first policy, observer and provenance. ----
     require("DSH current status", dsh, [
-        "**Round-17c/d final evidence status.** Current official evidence is the final Round-17c/d evidence generation only when emitted and audited on the exact frozen Round-17c/d source tree.",
+        "**Round-18 final evidence status.** Current official evidence is the final Round-18 evidence generation only when emitted and audited on the exact frozen Round-18 source tree.",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set, enforced-first block/refusal selection and independent per-origin turn-stopping policy with truthful host-enforcement logging, and bounded embedded stdout delivery observation with partial or ambiguous delivery reported as cleanup failure at reserved exit 86 in owned evidence tooling, with no installed-host patch, no graceful-turn-end claim and no gate verdict or promotion changes.",
-        "The Round-17 initial official, The Round-16 official, the Round-15 official",
+        "The Round-17c/d official generation, the Round-17 initial official, The Round-16 official, the Round-15 official",
     ])
     require("DSH current proof and sidecar", dsh, [
         "Round-17c/d refines the Round-17 receipt report classification, origin-gate and task/atomic-path corrections without patching the installed host or adding a runtime-witness arm or predicate.",
-        "The excluded claims sidecar is a supplementary Round-17c/d witness/provenance snapshot bound to the final official emitted-and-audited Round-17c/d generation when current, under plan revision 20 with audit run name final-round17- plus the first eight hexadecimal characters of the current frozen source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
-        "The Round-17 initial official, The Round-16 official, the Round-15 official",
+        "The excluded claims sidecar is a supplementary Round-18 witness/provenance snapshot bound to the final official emitted-and-audited Round-18 generation when current, under plan revision 21 with audit run name final-round18- plus the first eight hexadecimal characters of the current frozen source fingerprint; it is never evidence, an oracle or a source of truth for the tracked matrices.",
+        "The Round-17c/d official generation, the Round-17 initial official, The Round-16 official, the Round-15 official",
     ])
     require("DSH raw gate admission", dsh, [
         "Round-17c/d makes the gate admission rule a shared raw policy contract.",
@@ -795,7 +840,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "The agent/turn-stopping origin log is either shadowed:true or omits shadowed and never reports shadowed:false, and a block gate or reason is never the source of an origin log.",
         "Existing block, loop and sink behavior is otherwise preserved.",
         "Fresh D7 acceptance for acceptance_stall_launcher requires the real additive gate on the validated v2 stop and rejects missing, null, blank, overlong, non-string, wrong-origin or cross-mode-differing gates; it verifies controlled calls 1–6, shadow never steering enforcement, and structured intent plus diagnostic guidance only.",
-        "The fresh controlled rc4 F05 probe exercises 14 checks and the Round-17c/d F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16; historical Round-16 evidence remains 16 and is never substituted for current proof.",
+        "The fresh controlled rc4 F05 probe exercises 14 checks and the Round-18 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16; historical Round-16 evidence remains 16 and is never substituted for current proof.",
         "No installed live host or model turn is ended gracefully: D7 remains shadow, blocked and ineligible, and EXT-F05 remains the documented external host limit without a graceful turn-end control channel.",
     ])
     require("DSH governance summary policy and fresh validators", dsh, [
@@ -810,13 +855,12 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "The agent/turn-stopping origin log is either shadowed:true or omits shadowed and never reports shadowed:false, and a block gate or reason is never the source of an origin log.",
         "Existing block, loop and sink behavior is otherwise preserved, and no graceful host turn end, steering capability or enforcement promotion is claimed.",
         "Fresh D7 validation requires the real additive gate naming acceptance_stall_launcher and rejects missing, null, raw-blank, overlong, non-string, wrong-origin and cross-mode-differing gates while retaining its deterministic 209 emitted predicates and controlled calls 1–6 shadow-never-steering evidence.",
-        "Fresh F05 boundary validation likewise requires that real gate; the fresh controlled rc4 probe exercises 14 checks and the fresh Round-17c/d F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16, which remains 16 and is never substituted.",
+        "Fresh F05 boundary validation likewise requires that real gate; the fresh controlled rc4 probe exercises 14 checks and the fresh Round-18 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16, which remains 16 and is never substituted.",
         "This remains structured intent and diagnostic guidance only: no installed live host or model turn is ended gracefully, D7 stays shadow, blocked and ineligible, and EXT-F05 remains a documented external limit.",
         "These turn-stop and policy corrections are product/contract changes separate from owned receipts observation tooling and change no installed host, gate verdict, parity verdict or promotion status.",
     ])
 
     require("DSH observer and retained receipt authority", dsh, [
-        "Round-17d adds a bounded embedded reporting stdout delivery observer only at that active Python-level seam.",
         "The embedded runner uses one reporting classification and emission authority: ordinary stdout is staged in memory, SIGTERM is masked for emission, handled or pending OS signals and ownership proof are checked, and handled or deferred SIGTERM dominates ordinary success or errors including the emit step; ordinary output is withheld whenever termination was observed or proof is unavailable.",
         "The prior broad RuntimeError pass-through is narrowed to cleanup-classified ProcessCleanupError only; raw RuntimeError or other unexpected BaseException at wait, finalization or reporting checkpoints enters bounded anchored cleanup and produces a truthful ProcessCleanupError or embedded reserved exit 86.",
         "Only catchable handled SIGTERM and injected BaseException at controlled checkpoints are covered; SIGKILL, os._exit, native crash, direct file-descriptor writes and hard termination remain outside it.",
@@ -826,12 +870,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "unverified PGIDs are never numeric-signalled and there is no numeric liveness or signal after leader reaping and no fallback.",
         "Internal retry bounds and deadlines are implementation limits, not public timing guarantees, and this is not universal process-tree containment.",
     ])
-    require("DSH observer residual", dsh, [
-        "Round-17c/d adds a bounded embedded reporting stdout delivery observer only at that active Python-level seam: writes and flush return counts and exceptions or any ambiguous outcome are recorded, and only strict integer complete-byte counts with clean flush confirm delivery.",
-        "Cleanup-failure serialization retries only while delivery is confirmed; any touched partial or ambiguous write sets unrecoverable and suppresses further cleanup append; a zero-forward failure may use a checked direct failsafe only while the stream remains untouched; bounded retry exhaustion fails closed.",
-        "Partial or ambiguous ordinary output raises a delivery_error ProcessCleanupError mapped to reserved exit 86, with complete-looking bytes possibly already present and no cleanup suffix appended; partial cleanup JSON may likewise leave only its prefix with exit 86.",
-        "Direct file-descriptor or pre-bound native or external writes, SIGKILL and non-Python termination lie outside the observer; there is no exactly-once output guarantee on a broken stream.",
-    ])
+    require("DSH observed delivery truth", dsh, observer_truth)
     require("DSH product hardening and provenance", dsh, [
         "Round-17c/d corrects the turn-stop policy and shared blank-gate contract in adapter and Python product code with no installed-host patch and no gate verdict or promotion change.",
         "The shared raw blank set admits only a present gate with at least one code point outside the listed 30 code points; raw validated attribution is preserved for policy and provenance even when separate rendering sanitization drops control characters.",
@@ -851,7 +890,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert "Round-17c/dc" not in dsh and "Round-17c/dc" not in readme and "Round-17c/dc" not in plan
     assert "processTreeSupervised: true" not in dsh and "processTreeSupervised: true" not in plan
     assert dsh.count("this is not universal process-tree containment.") >= 1
-    assert dsh.count("there is no exactly-once output guarantee on a broken stream.") >= 1
+    require("DSH observed no-exactly-once limit", dsh, observer_truth)
     assert "guarantees universal containment" not in dsh
     assert "Round-17 final evidence status" not in dsh
     assert "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts." in dsh
@@ -880,12 +919,15 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "claim veto": veto, "claim turn": turn, "claim stop": stop,
     }
     for label, surface in fields.items():
-        assert "Round-17c/d" in surface, label
-        assert "final official Round-17c/d" in surface or "final official emitted-and-audited Round-17c/d" in surface or "final emitted and audited Round-17c/d" in surface or "Round-17c/d" in surface, label
+        assert "Round-18" in surface, label
+        assert any(marker in surface for marker in ["final official Round-18", "final official emitted-and-audited Round-18", "final emitted and audited Round-18"]), label
         assert "final official Round-16" not in surface, label
         assert "final official Round-17 " not in surface, label
+        assert "final official Round-17c/d" not in surface, label
+        assert "final official emitted-and-audited Round-17c/d" not in surface, label
         assert "final-round16-" not in surface, label
-        assert "plan revision 19" not in surface or label in ("merge witness", "claim veto"), label
+        assert "final-round17-" not in surface, label
+        assert "plan revision 20" not in surface and "plan revision 19" not in surface, label
         assert "SIGTERM unwinding are preserved" not in surface, label
         assert "normally still re-raises" not in surface, label
     for label in ("claim stop", "claim turn", "EXT-F05", "D08 block"):
@@ -894,39 +936,39 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "Its human-maintained static eligible:true declaration is justified only when the final official runtime receipt",
         "all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations, bound to that final source.",
         "the embedded runner reports cleanup failure as structured JSON with reserved exit 86, including handled catchable interruption, and it installs no SIGTERM handler on module import.",
-        "Round-17d adds a bounded embedded reporting stdout delivery observer only at that active Python-level seam.",
         "There is no numeric PGID liveness check or signalling after",
         "this is not universal process-tree containment.",
         "Round-17c/d refines the product and Python-contract side of turn_stop origin-gate admission and selection.",
         "A present gate must be a string of at most 200 Unicode code points",
-        "the fresh Round-17c/d F05 boundary receipt carries 18 emitted predicates",
+        "the fresh Round-18 F05 boundary receipt carries 18 emitted predicates",
         "Earlier Round-17 staged stdout, SIGTERM masking, termination dominance, cleanup-reporting masks and failsafe",
     ])
+    require("matrix merge witness receipt and observer corrected observer truth", merge_w, observer_truth)
     require("matrix merge side effects", merge_s, [
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
         "cannot support eligible:true.",
         "Round-17 initial official, Round-16 official, Round-15 official",
     ])
     require("matrix worktree boundary", worktree, [
-        "the final official Round-17c/d boundary receipt is the only current receipt proof",
+        "the final official Round-18 boundary receipt is the only current receipt proof",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
-        "The Round-17 initial official generation",
+        "The Round-17c/d official generation, the Round-17 initial official generation, the Round-16 official generation",
         "These conservative false negatives are deliberate. This proves adapter fail-closed behavior only on controlled synthetic tool.pre events, not a live installed-host invocation or filesystem edit, and worktree_guard remains shadow, blocked and ineligible for its separate unproven hook-side promotion facts regardless of matching evidence.",
     ])
     require("matrix D08 witness", d7_witness, [
-        "The current boundary proof condition is the final official Round-17c/d boundary receipt",
+        "The current boundary proof condition is the final official Round-18 boundary receipt",
         "all 11 emitted predicates true and bound to that final source",
         "the adapter emits no runtime warning — the product-scope limit is documentation-level only.",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
         "Round-17 initial official generation",
     ])
     require("matrix D08 boundary", d7_boundary, [
-        "current boundary evidence is the final official Round-17c/d EV-BOUND-D08",
-        "all 11 emitted predicates true and bound to the exact frozen Round-17c/d source",
+        "current boundary evidence is the final official Round-18 EV-BOUND-D08",
+        "all 11 emitted predicates true and bound to the exact frozen Round-18 source",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
     ])
     require("matrix D7 current runtime", d7_runtime + " " + d7_again, [
-        "Current deterministic evidence is the final official Round-17c/d runtime receipt",
+        "Current deterministic evidence is the final official Round-18 runtime receipt",
         "all 209 emitted predicates true and bound to that final source",
         "This gate stays shadow, parity blocked and ineligible even when the receipt matches",
         "Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set",
@@ -934,29 +976,62 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     require("matrix F05 and EXT-F05", f05_boundary + " " + ext_f05 + " " + turn, [
         "all 18 emitted predicates true and bound to that final source",
         "identical mirror boundaries/ext-f05.json regenerated from the same evidence",
-        "final official Round-17c/d EV-BOUND-F05",
+        "final official Round-18 EV-BOUND-F05",
         "closed_documented_external_limit, not parity promotion",
         "stays shadow, parity blocked and ineligible",
         "no installed live host/model turn-end claim is made",
     ])
     require("matrix veto governance", veto, [
-        "Only the final official emitted-and-audited Round-17c/d EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-17c/d source tree establishes the current condition",
+        "Only the final official emitted-and-audited Round-18 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-18 source tree establishes the current condition",
         "It is static governance metadata, not a dynamically computed result",
-        "retained through Round-17c/d",
-        "Round-17d adds a bounded embedded reporting stdout delivery observer only at that active Python-level seam.",
+        "retained through Round-18",
         "There is no numeric PGID liveness check or signalling after",
         "this is not universal process-tree containment.",
         "Round-17c/d refines the product and Python-contract side of turn_stop origin-gate admission and selection.",
-        "the fresh Round-17c/d F05 boundary receipt carries 18 emitted predicates",
+        "the fresh Round-18 F05 boundary receipt carries 18 emitted predicates",
         "Earlier Round-17 staged stdout, SIGTERM masking, termination dominance, cleanup-reporting masks and failsafe",
     ])
+    require("matrix veto governance corrected observer truth", veto, observer_truth)
     require("matrix stop external limit", stop + " " + turn, [
         "DSH has no SubagentStop control channel",
         "validate_handoff parity is blocked",
         "stays shadow, blocked and ineligible and is not promoted by evidence.",
         "the adapter emits no runtime warning.",
-        "Current boundary evidence for the separate product-scope external limit is the final official Round-17c/d EV-BOUND-D08",
+        "Current boundary evidence for the separate product-scope external limit is the final official Round-18 EV-BOUND-D08",
     ])
+
+    # Preserve the accepted safety, provenance and governance regression coverage on the
+    # historical addendum where those Round-17c/d facts remain recorded, and on the
+    # controlling Round-18 F-TR-01 addendum for the current proof and sidecar conditions.
+    require("historical Round-17c/d retained hardening and provenance", plan_history, [
+        "**Retained product and support hardening.** The product turn-stop correction is confined to DSH adapter and Python contract behavior and adds no installed-host patch or gate-promotion change.",
+        "Raw blank-set admission, preserved raw gate provenance, independent per-origin turn-stopping policy with truthful host-enforcement logging, and enforced-first pre-step/post-execute block or refusal selection refine Round-17 policy without changing EXT-F05 external guidance-only limits.",
+        "Round-17a bounded canonical task ids and dependency references, compact hidden unpredictable atomic temporary names, fail-closed symlink/foreign/non-directory checks and retained Round-16 forge-readiness/task hardening remain as previously accepted.",
+        "These adapter-support and policy corrections are separate from owned receipts observation and do not alter any parity verdict.",
+        "Its archiveVerification.objectCount records the count visible at that generation instant before the later boundary lane archives its scripts, so it can be lower than the final bundle count.",
+        "For example, the initial Round-17 provenance snapshot recorded 38 objects while the final accepted manifest and audit recorded the complete final archive of 40 objects.",
+        "The final accepted manifest and audit are authoritative for the delivered evidence bundle; external-evidence closure is assessed separately by dispositions and provenance.",
+        "No fixed future provenance or archive count is asserted in advance, and provenance snapshot counts are never substituted for final manifest or audit counts.",
+        "The fresh controlled rc4 F05 boundary probe exercises 14 checks",
+        "The Round-17c/d hermetic Python collect-only census measured 1,509 tests, up from the initial Round-17 measured 1,477 and the Round-16 reopened measured 1,417",
+    ])
+    require("current Round-18 F-TR-01 governance and sidecar limits", plan_current, [
+        "F-TR-01 remains controlling governance truth: promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts.",
+        "The generic audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or computes coverage or eligibility.",
+        "Audit success says nothing about whether eligible:true is justified.",
+        "The declarative Round-18 eligible:true condition is justified only when the final official emitted-and-audited Round-18 EV-RUNTIME-F01-ARMS schemaVersion 2 receipt establishes comparison.result match, all emitted predicates true, the full emitted arm matrix matched pinned-hook expectations and binding to that exact frozen Round-18 source tree; stale evidence leaves the declaration unjustified without rewriting live gate behavior.",
+        "Only final emitted and audited Round-18 receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance.",
+        "D7, D8 and worktree_guard remain shadow, blocked and ineligible for their documented external or separately unproven facts; EXT-F05 remains a documented external limit and no frozen oracle verdict is upgraded.",
+        "The excluded claims sidecar, only when separately authorized after final freeze and emission, is a supplementary Round-18 witness and provenance snapshot under plan revision 21 and audit run final-round18- plus the first eight live source-fingerprint characters; it is never evidence, an oracle, a closure decision or source truth.",
+        "Dynamic truth tests derive the live fingerprint and read actual emitted receipts; they never hardcode prospective hashes and never suppress freshness failures.",
+    ])
+    assert plan.count("Section 30 states the controlling Round-18 evidence gate") == 1
+    assert plan.count("Section 30 states the controlling Round-18 contract and evidence condition") == 1
+    assert "Section 29 states the controlling Round-18" not in plan
+    assert "Revision 20 §29 controls" not in plan
+    assert "that earlier count was superseded by the Round-17c/d measured count recorded in Section 29." in initial_history
+    assert "Round-18 measured count recorded in Section 29" not in plan
+    assert plan.count("**Bounded embedded stdout delivery observer and residual limits (withdrawn historical wording; corrected by Revision 21 §30).**") == 1
 
     # ---- Negative controls: weakening truth, stale proof, false promotion or universal guarantees must fail. ----
     eligibility = "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts."
@@ -975,8 +1050,8 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         bad = surface.replace(truth, "this guarantees universal containment and output delivery.")
         assert _missing(bad, [truth]) == [truth], label
         assert "guarantees universal containment" in bad, label
-    no_once = "there is no exactly-once output guarantee on a broken stream."
-    no_once_matrix = "gives no exactly-once output guarantee on a broken stream."
+    no_once = "gives no exactly-once guarantee on a broken stream."
+    no_once_matrix = no_once
     for label, surface, limitation in [("README", readme, no_once), ("DSH", dsh, no_once), ("merge", merge_w, no_once_matrix), ("veto", veto, no_once_matrix)]:
         assert limitation in surface, label
         overclaimed = surface.replace(limitation, "ordinary delivery is exactly-once and always complete.")
@@ -984,18 +1059,18 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     no_host_end = "No installed live host or model turn is ended gracefully: D7 remains shadow, blocked and ineligible, and EXT-F05 remains the documented external host limit without a graceful turn-end control channel."
     assert no_host_end in dsh
     assert _missing(dsh.replace(no_host_end, "The installed host now ends the turn gracefully."), [no_host_end]) == [no_host_end]
-    old_proof = plan_current.replace("Round-17c/d EV-RUNTIME-F01-ARMS", "Round-17 EV-RUNTIME-F01-ARMS", 1)
-    assert _missing(old_proof, ["Round-17c/d EV-RUNTIME-F01-ARMS"]) == ["Round-17c/d EV-RUNTIME-F01-ARMS"]
-    stale_sidecar = plan_current.replace("final-round17-", "final-round16-", 1)
-    assert _missing(stale_sidecar, ["final-round17-"]) == ["final-round17-"]
-    stale_superseded = readme.replace("The Round-17 initial official, the Round-16 official, ", "The Round-16 official, ", 1)
-    assert _missing(stale_superseded, ["The Round-17 initial official, the Round-16 official, the Round-15 official"]) != []
+    old_proof = plan_current.replace("Round-18 EV-RUNTIME-F01-ARMS", "Round-17 EV-RUNTIME-F01-ARMS", 1)
+    assert _missing(old_proof, ["Round-18 EV-RUNTIME-F01-ARMS"]) == ["Round-18 EV-RUNTIME-F01-ARMS"]
+    stale_sidecar = plan_current.replace("final-round18-", "final-round17-")
+    assert _missing(stale_sidecar, ["final-round18-"]) == ["final-round18-"]
+    stale_superseded = readme.replace("The Round-17c/d official generation, the Round-17 initial official, ", "", 1)
+    assert _missing(stale_superseded, ["The Round-17c/d official generation, the Round-17 initial official,"]) != []
     assert readme.count("carries 18 emitted predicates") >= 1
     old_eight = readme.replace("carries 18 emitted predicates", "carries 16 emitted predicates")
     assert _missing(old_eight, ["carries 18 emitted predicates"]) == ["carries 18 emitted predicates"]
-    no_gate = plan_current.replace("A present turn_stop gate must be a string of at most 200 Unicode code points with at least one code point outside the 30-code-point blank set:", "A turn_stop gate uses host trim and any whitespace is blank:", 1)
+    no_gate = plan_history.replace("A present turn_stop gate must be a string of at most 200 Unicode code points with at least one code point outside the 30-code-point blank set:", "A turn_stop gate uses host trim and any whitespace is blank:", 1)
     assert "host trim and any whitespace is blank" in no_gate and _missing(no_gate, ["30-code-point blank set"]) != []
-    wrong_unknown = plan_current.replace("U+200B is nonblank and host trim or strip is not the contract.", "All zero-width characters are blank.", 1)
+    wrong_unknown = plan_history.replace("U+200B is nonblank and host trim or strip is not the contract.", "All zero-width characters are blank.", 1)
     assert _missing(wrong_unknown, ["U+200B is nonblank and host trim or strip is not the contract."]) == ["U+200B is nonblank and host trim or strip is not the contract."]
     enforce_truth = "An enforce origin logs turn_stop_requested with hostAlreadyStopping:true, omits the shadowed field entirely and returns immediately without steering, regardless of whether any enforced block exists; its emitted hook and gate fields are sanitized, bounded turn_stop attribution renderings and its reason is a sanitized, bounded stopReason rendering, never raw fields and never from a block; the raw validated gate still drives origin policy and provenance even when its rendered form is empty."
     assert enforce_truth in dsh
@@ -1017,8 +1092,8 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         for phrase in raw_log_phrases:
             assert phrase not in surface, (label, phrase)
     rendered_pre = "An enforced origin appends bounded visible guidance once only to an existing enforced deny and logs turn_stop_requested with shadowed:false carrying sanitized, bounded turn_stop attribution hook and gate fields and a sanitized, bounded reason, never raw values"
-    assert rendered_pre in plan_current
-    raw_pre = plan_current.replace(rendered_pre, "An enforced origin appends bounded visible guidance once only to an existing enforced deny and logs turn_stop_requested with shadowed:false naming the actual hook, raw gate and sanitized reason", 1)
+    assert rendered_pre in plan_history
+    raw_pre = plan_history.replace(rendered_pre, "An enforced origin appends bounded visible guidance once only to an existing enforced deny and logs turn_stop_requested with shadowed:false naming the actual hook, raw gate and sanitized reason", 1)
     assert "naming the actual hook, raw gate and sanitized reason" in raw_pre and _missing(raw_pre, [rendered_pre]) == [rendered_pre]
     render_truth = "emitted log fields are sanitized, bounded renderings rather than raw values"
     assert render_truth in dsh
@@ -1029,24 +1104,41 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         raw_field_claim = surface.replace("never the raw gate or necessarily the verbatim actual hook", "naming the actual hook and raw gate", 1)
         assert "naming the actual hook and raw gate" in raw_field_claim and _missing(raw_field_claim, ["never the raw gate or necessarily the verbatim actual hook"]) == ["never the raw gate or necessarily the verbatim actual hook"], label
     order_truth = "The adapter keeps turn_stop origin handling independent of and earlier than block selection, while block/refusal selection itself is enforced-first."
-    assert order_truth in plan_current
-    wrong_order = plan_current.replace(order_truth, "The adapter handles block selection first and only then uses turn_stop origin as a fallback.", 1)
+    assert order_truth in plan_history
+    wrong_order = plan_history.replace(order_truth, "The adapter handles block selection first and only then uses turn_stop origin as a fallback.", 1)
     assert _missing(wrong_order, [order_truth]) == [order_truth]
     conflation = "turn-stopping uses the first visible enforced block and logs hostAlreadyStopping:true"
     assert conflation not in plan_current and conflation not in readme and conflation not in dsh
-    wrong_prefix = readme.replace("Partial or ambiguous ordinary delivery is a ProcessCleanupError mapped to reserved exit 86, complete-looking ordinary bytes may remain alongside exit 86, and partial cleanup JSON may leave only a prefix.", "Every ordinary report is delivered completely before exit status is known.", 1)
-    assert _missing(wrong_prefix, ["Partial or ambiguous ordinary delivery is a ProcessCleanupError mapped to reserved exit 86"]) != []
-    assert plan_current.count("There is no exactly-once output guarantee on a broken stream.") >= 1
-    wrong_exactly = plan_current.replace("There is no exactly-once output guarantee on a broken stream.", "Output is transactional and exactly-once even on failure.")
-    assert "Output is transactional and exactly-once even on failure." in wrong_exactly and _missing(wrong_exactly, ["There is no exactly-once output guarantee on a broken stream."]) == ["There is no exactly-once output guarantee on a broken stream."]
+    ordinary_truth = "Partial or ambiguous ordinary delivery raises delivery_error ProcessCleanupError mapped to reserved exit 86 without a cleanup suffix even if complete-looking characters were forwarded; partial cleanup JSON may leave only a prefix and still exits 86."
+    assert ordinary_truth in readme and ordinary_truth in plan_current
+    wrong_prefix = readme.replace(ordinary_truth, "Every ordinary report is delivered completely before exit status is known.")
+    assert "Every ordinary report is delivered completely before exit status is known." in wrong_prefix and _missing(wrong_prefix, [ordinary_truth]) == [ordinary_truth]
+    old_wrong_prefix = "Partial or ambiguous ordinary delivery is a ProcessCleanupError mapped to reserved exit 86, complete-looking ordinary bytes may remain alongside exit 86, and partial cleanup JSON may leave only a prefix."
+    assert old_wrong_prefix not in readme and old_wrong_prefix not in plan_history
+    exactly_truth = "it is not transactional and gives no exactly-once guarantee on a broken stream."
+    assert exactly_truth in plan_current
+    wrong_exactly = plan_current.replace(exactly_truth, "Output is transactional and exactly-once even on failure.")
+    assert "Output is transactional and exactly-once even on failure." in wrong_exactly and _missing(wrong_exactly, [exactly_truth]) == [exactly_truth]
+    assert "There is no exactly-once output guarantee on a broken stream." not in plan_current
     wrong_provenance = readme.replace("the initial Round-17 provenance snapshot recorded 38 objects while the final accepted manifest and audit recorded 40.", "the initial Round-17 provenance snapshot recorded 40 objects and is authoritative over the final manifest.", 1)
     assert _missing(wrong_provenance, ["initial Round-17 provenance snapshot recorded 38 objects while the final accepted manifest and audit recorded 40."]) != []
-    wrong_supersede = plan_current.replace("Current proof is only the final official Round-17c/d evidence generation emitted and audited on the exact frozen Round-17c/d source tree; missing, stale, unaudited or mismatching evidence supplies none.", "The earlier initial Round-17 official receipt remains current proof after any edit.", 1)
-    assert _missing(wrong_supersede, ["Current proof is only the final official Round-17c/d evidence generation"]) != []
+    supersede_truth = "current proof is only final official Round-18 evidence emitted and audited on the exact frozen Round-18 source tree"
+    assert supersede_truth in plan_current
+    wrong_supersede = plan_current.replace(supersede_truth, "The earlier initial Round-17 official receipt remains current proof after any edit.", 1)
+    assert "The earlier initial Round-17 official receipt remains current proof after any edit." in wrong_supersede and _missing(wrong_supersede, [supersede_truth]) == [supersede_truth]
     assert "Round-17c/d" in merge_w and "Round-17c/d" in veto
     wrong_merge = merge_w.replace("all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations, bound to that final source.", "all emitted predicates were sampled without checking the full arm matrix.", 1)
     assert _missing(wrong_merge, ["its full emitted arm matrix matched pinned-hook expectations"]) == ["its full emitted arm matrix matched pinned-hook expectations"]
-    assert "Only final emitted and audited Round-17c/d receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance." in plan_current
-    assert "The Round-17c/d hermetic Python collect-only census measured 1,509 tests" in plan_current
-    assert "No fresh complete Round-17c/d passing runtime-witness or evidence-suite count and no officially measured R17c/d predicate total are asserted here." in plan_current
-    assert "Round-17c/d truth reconciliation does not assert a fresh complete evidence-suite passing count here." in readme
+    counts_truth = "Only final emitted and audited Round-18 receipts establish actual measured counts; they are never anticipated, and no fixed new F01 numeric total is asserted in advance."
+    assert counts_truth in plan_current
+    wrong_counts = plan_current.replace(counts_truth, "Fixed future F01 predicate totals are anticipated in advance and are official without receipts.", 1)
+    assert "Fixed future F01 predicate totals are anticipated in advance" in wrong_counts and _missing(wrong_counts, [counts_truth]) == [counts_truth]
+    assert "The Round-17c/d hermetic Python collect-only census measured 1,509 tests" in plan_history
+    assert "No fresh complete Round-17c/d passing runtime-witness or evidence-suite count and no officially measured R17c/d predicate total are asserted here." in plan_history
+    current_limit_truth = "no fresh complete Round-18 passing runtime-witness or evidence-suite count and no officially measured Round-18 predicate total are asserted here."
+    assert current_limit_truth in plan_current
+    wrong_current_count = plan_current.replace(current_limit_truth, "A fresh complete Round-18 passing runtime-witness count is officially measured here.", 1)
+    assert _missing(wrong_current_count, [current_limit_truth]) == [current_limit_truth]
+    readme_count_truth = "Round-18 truth reconciliation does not assert a fresh complete evidence-suite passing count here."
+    assert readme_count_truth in readme
+    assert _missing(readme.replace(readme_count_truth, "Round-18 officially measured a fresh complete evidence-suite pass here."), [readme_count_truth]) == [readme_count_truth]
