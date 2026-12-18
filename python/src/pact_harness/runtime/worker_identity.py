@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -274,17 +275,31 @@ def write_identity_record(
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # A SIGKILLed worker cannot remove its own record; reap dead siblings now.
     _prune_dead_identity_records(socket_path)
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    if hasattr(os, "O_CLOEXEC"):
+        flags |= os.O_CLOEXEC
+    fd = -1
+    created = False
     try:
-        temporary.write_text(
-            json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        fd = os.open(str(temporary), flags, 0o600)
+        created = True
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
         os.replace(temporary, path)
     except BaseException:
-        try:
-            temporary.unlink()
-        except OSError:
-            pass
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if created:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
         raise
     return path
 

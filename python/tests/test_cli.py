@@ -802,3 +802,80 @@ def test_cli_serve_idle_timeout_validation_and_forwarding(
     assert recorded[0][2] == 42.5
 
 
+def test_cli_install_antigravity_preflight_rejects_symlink_state_root_and_bad_flags_before_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R3-S2: symlinked --state-root/--antigravity-home and invalid flags fail BEFORE ensure_venv runs."""
+    home = tmp_path / "home"
+    agy_home = tmp_path / "agy-home"
+    outside = tmp_path / "outside-target"
+    clean_state = tmp_path / "clean-state"
+    for directory in (home, agy_home, outside, clean_state):
+        directory.mkdir(parents=True)
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "env-state"))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_home))
+
+    sym_state = tmp_path / "symlink-state"
+    sym_state.symlink_to(outside, target_is_directory=True)
+    code_sym_state = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--state-root",
+            str(sym_state),
+            "--venv",
+            "--json",
+        ]
+    )
+    assert code_sym_state == cli.EXIT_PROBLEM
+    assert not (outside / "venv").exists()
+    capsys.readouterr()
+
+    sym_agy = tmp_path / "symlink-agy"
+    sym_agy.symlink_to(outside, target_is_directory=True)
+    code_sym_agy = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(sym_agy),
+            "--state-root",
+            str(clean_state),
+            "--venv",
+            "--json",
+        ]
+    )
+    assert code_sym_agy == cli.EXIT_PROBLEM
+    assert not (clean_state / "venv").exists()
+    capsys.readouterr()
+
+    for bad_args in (
+        ["--mode", "invalid-mode"],
+        ["--enforce-gate", "unknown_gate_name"],
+    ):
+        code_bad = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_home),
+                "--state-root",
+                str(clean_state),
+                *bad_args,
+                "--venv",
+                "--json",
+            ]
+        )
+        assert code_bad == cli.EXIT_PROBLEM, bad_args
+        assert not (clean_state / "venv").exists(), bad_args
+        capsys.readouterr()
+
+

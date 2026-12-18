@@ -1531,3 +1531,28 @@ def test_bridge_adoption_refuses_0644_config_json_and_accepts_0600(tmp_path: Pat
     adopted = json.loads(cfg_path.read_text(encoding="utf-8"))
     assert "mirroredBy" not in adopted
     assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("namespace", ["kimi-code", "antigravity"])
+def test_pact_harness_created_at_0700_under_umask_0002_allows_both_boards(
+    tmp_path: Path, namespace: str
+) -> None:
+    """R3-S1: pact-harness/ created with mode 0o700 under umask 0002 works for both boards."""
+    project = tmp_path / f"project-umask-{namespace}"
+    project.mkdir()
+    state_root = tmp_path / f"state-umask-{namespace}"
+    state_root.mkdir()
+    shared_dir = state_root / "pact-harness"
+    previous_umask = os.umask(0o002)
+    try:
+        os.mkdir(shared_dir, 0o700)
+    finally:
+        os.umask(previous_umask)
+    assert stat.S_IMODE(shared_dir.stat().st_mode) == 0o700
+
+    created = Board(state_root, namespace=namespace).create_team(
+        project, f"session-umask-{namespace}", "pact-umask"
+    )
+    assert created["team"]["name"] == "pact-umask"
+    assert stat.S_IMODE(shared_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE((shared_dir / ".legacy-projection.lock").stat().st_mode) == 0o600

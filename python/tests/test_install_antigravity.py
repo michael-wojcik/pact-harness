@@ -3185,7 +3185,7 @@ def test_cold_n4_state_root_rejects_dot_segments_and_normalizes_relative_paths(
             {
                 "hookEventName": "PreToolUse",
                 "conversationId": "conv-cold-n4",
-                "toolCall": {"name": "read_file", "arguments": {"Path": "/tmp/demo.txt"}},
+                "toolCall": {"name": "read_file", "args": {"Path": "/tmp/demo.txt"}},
             }
         ),
         capture_output=True,
@@ -3390,7 +3390,7 @@ def test_cold_n9_shim_stdin_peek_uses_anchored_hook_event_name_regex(tmp_path: P
     pretool_frame = json.dumps(
         {
             "hookEventName": "PreToolUse",
-            "toolCall": {"name": "run_command", "arguments": {"CommandLine": "x" * 5000}},
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "x" * 5000}},
         }
     )
     assert len(pretool_frame) > 4096

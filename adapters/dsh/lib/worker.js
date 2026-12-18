@@ -183,7 +183,7 @@ export class HarnessWorker {
     this.generation += 1;
     this.stopping = false;
     this.socketPath = this.#nextSocketPath(this.generation === 1);
-    mkdirSync(path.dirname(this.socketPath), { recursive: true });
+    mkdirSync(path.dirname(this.socketPath), { recursive: true, mode: 0o700 });
     const args = ['-m', 'pact_harness', 'serve', '--socket', this.socketPath];
     if (this.pluginRoot) args.push('--plugin-root', String(this.pluginRoot));
     const child = spawn(this.python, args, {

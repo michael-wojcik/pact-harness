@@ -451,7 +451,13 @@ def serve(
         pass
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    server.bind(str(socket_path))
+    # Create the socket inode atomically at 0600 (umask 0177) so concurrent
+    # _validate_warm_socket() calls never observe a transient 0755 window.
+    old_umask = os.umask(0o177)
+    try:
+        server.bind(str(socket_path))
+    finally:
+        os.umask(old_umask)
     bound_stat = os.lstat(str(socket_path))
     os.chmod(socket_path, 0o600)
     server.listen(16)

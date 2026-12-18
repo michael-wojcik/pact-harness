@@ -28,6 +28,7 @@ import * as events from '../lib/events.js';
 import * as tasks from '../lib/tasks.js';
 import * as team from '../lib/team.js';
 import { sessionsRootFor } from '../lib/reconcile.js';
+import { writeForgeReadinessRecord } from '../lib/forge_readiness.js';
 import { HarnessWorker } from '../lib/worker.js';
 
 export function fakeCtx(services = {}) {
@@ -2058,6 +2059,29 @@ test('the activation record carries gates, tools, services and vendor modes', ()
     assert.equal(onDisk.vendorModes.PACT_DISPATCH_VARIETY_MODE, 'warn');
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('recordActivation and writeForgeReadinessRecord create pact-harness at 0o700 under umask 0002', () => {
+  const activationRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-umask-act-'));
+  const forgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-umask-forge-'));
+  const previousUmask = process.umask(0o002);
+  try {
+    recordActivation(normalizeConfig({ stateRoot: activationRoot }));
+    const actDir = path.join(activationRoot, 'pact-harness');
+    const actFile = path.join(actDir, 'dsh-activation.json');
+    assert.equal(fs.statSync(actDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(actFile).mode & 0o777, 0o600);
+
+    writeForgeReadinessRecord(forgeRoot, { schemaVersion: 1, ok: true });
+    const forgeDir = path.join(forgeRoot, 'pact-harness');
+    const forgeFile = path.join(forgeDir, 'forge-readiness.json');
+    assert.equal(fs.statSync(forgeDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(forgeFile).mode & 0o777, 0o600);
+  } finally {
+    process.umask(previousUmask);
+    fs.rmSync(activationRoot, { recursive: true, force: true });
+    fs.rmSync(forgeRoot, { recursive: true, force: true });
   }
 });
 

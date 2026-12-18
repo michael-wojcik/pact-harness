@@ -357,7 +357,7 @@ function cleanupStaleTemporaries(directory) {
 /** Atomic temp+rename, mode 0600; a failed write keeps the previous record. */
 export function writeForgeReadinessRecord(stateRoot, record) {
   const directory = path.join(String(stateRoot), 'pact-harness');
-  fs.mkdirSync(directory, { recursive: true });
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   cleanupStaleTemporaries(directory);
   const target = path.join(directory, RECORD_FILE);
   const temporary = path.join(

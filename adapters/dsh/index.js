@@ -685,7 +685,7 @@ export function registerSkills(ctx, settings, logger) {
 export function recordActivation(settings, extra = {}) {
   const root = settings.stateRoot ?? path.join(os.homedir(), '.pact');
   const directory = path.join(String(root), 'pact-harness');
-  mkdirSync(directory, { recursive: true });
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
   const record = {
     schemaVersion: 1,
     activatedAt: new Date().toISOString(),
@@ -694,7 +694,11 @@ export function recordActivation(settings, extra = {}) {
     enforceGates: [...settings.enforceGates],
     ...extra,
   };
-  writeFileSync(path.join(directory, 'dsh-activation.json'), JSON.stringify(record, null, 2));
+  writeFileSync(
+    path.join(directory, 'dsh-activation.json'),
+    JSON.stringify(record, null, 2),
+    { mode: 0o600 },
+  );
   return record;
 }
 

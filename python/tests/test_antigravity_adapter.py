@@ -6527,6 +6527,93 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
 # ─── Track B Round r01 Remediation Regressions (REM-07..REM-13) ──────────────
 
 
+def _exercise_failed_spawn_cold_fallback(
+    short_root: Path,
+    plugin_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    force_euid_zero: bool = False,
+) -> bool:
+    """Verify failed warm-worker spawn falls back to the real cold engine (NIT-R03-01).
+
+    On non-root hosts (euid != 0), uses an unmocked 0o500 socket directory so the
+    real child bind() fails with EACCES. Under root (euid == 0), CAP_DAC_OVERRIDE
+    bypasses 0o500 directory modes, so falls back to a non-root-bypassable
+    PermissionError from _spawn_warm_worker_detached (zero skips, zero stray workers).
+    Returns ``is_root`` so callers can assert which branch executed.
+    """
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+
+    if force_euid_zero:
+        with monkeypatch.context() as mp_uid:
+            mp_uid.setattr(os, "geteuid", lambda: 0)
+            is_root = getattr(os, "geteuid", lambda: 1)() == 0
+    else:
+        is_root = getattr(os, "geteuid", lambda: 1)() == 0
+
+    ro_sock_dir = short_root / "ro-sock-dir"
+    ro_sock_dir.mkdir(mode=0o700, exist_ok=True)
+    if not is_root:
+        os.chmod(ro_sock_dir, 0o500)
+    ro_repo = short_root / "ro-repo"
+    _init_git_repo(ro_repo)
+    (ro_repo / ".env").write_text("SECRET=value\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", ".env"], cwd=ro_repo, check=True, capture_output=True)
+    err_ro = io.StringIO()
+    spawn_intercepted = False
+    sock_path = ro_sock_dir / "cannot-bind.sock"
+    try:
+        with monkeypatch.context() as mp_root:
+            if is_root:
+                def _fail_spawn_under_root(*_args: Any, **_kwargs: Any) -> Any:
+                    nonlocal spawn_intercepted
+                    spawn_intercepted = True
+                    raise PermissionError("root-safe simulated warm worker spawn failure")
+
+                mp_root.setattr(bridge_mod, "_spawn_warm_worker_detached", _fail_spawn_under_root)
+            ro_cfg = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_dir,
+                state_root=short_root / "st-ro",
+                warm_socket=sock_path,
+                warm_worker=True,
+                python=sys.executable,
+            )
+            ro_deny = handle_hook_payload(
+                _base_frame(
+                    "PreToolUse",
+                    cwd=str(ro_repo),
+                    workspacePaths=[str(ro_repo)],
+                    toolCall={"id": "t_ro_deny", "name": "run_command", "args": {"CommandLine": "git commit -m leak"}},
+                ),
+                ro_cfg,
+                stderr=err_ro,
+            )
+            if is_root:
+                assert spawn_intercepted is True
+            assert not sock_path.exists()
+            assert ro_deny["decision"] == "deny"
+            assert ".env" in ro_deny["reason"] or "SACROSANCT" in ro_deny["reason"]
+            assert "falling back to cold engine" in err_ro.getvalue()
+            ro_allow = handle_hook_payload(
+                _base_frame(
+                    "PreToolUse",
+                    cwd=str(ro_repo),
+                    workspacePaths=[str(ro_repo)],
+                    toolCall={"id": "t_ro_allow", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+                ),
+                ro_cfg,
+                stderr=io.StringIO(),
+            )
+            assert ro_allow == {"decision": "allow"}
+    finally:
+        if not is_root:
+            os.chmod(ro_sock_dir, 0o700)
+    return is_root
+
+
 def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -6792,51 +6879,8 @@ def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retr
         assert time.monotonic() - t_fail0 < 2.0
 
         # Unmocked failed-spawn into read-only socket dir -> real cold engine executes and returns verdict!
-        ro_sock_dir = short_root / "ro-sock-dir"
-        ro_sock_dir.mkdir(mode=0o700)
-        os.chmod(ro_sock_dir, 0o500)
-        ro_repo = short_root / "ro-repo"
-        _init_git_repo(ro_repo)
-        (ro_repo / ".env").write_text("SECRET=value\n", encoding="utf-8")
-        subprocess.run(["git", "add", "-f", ".env"], cwd=ro_repo, check=True, capture_output=True)
-        err_ro = io.StringIO()
-        try:
-            ro_cfg = BridgeConfig(
-                mode="shadow",
-                enforce_gates=("git_commit_check",),
-                default_role="lead",
-                plugin_root=plugin_a,
-                state_root=short_root / "st-ro",
-                warm_socket=ro_sock_dir / "cannot-bind.sock",
-                warm_worker=True,
-                python=sys.executable,
-            )
-            ro_deny = handle_hook_payload(
-                _base_frame(
-                    "PreToolUse",
-                    cwd=str(ro_repo),
-                    workspacePaths=[str(ro_repo)],
-                    toolCall={"id": "t_ro_deny", "name": "run_command", "args": {"CommandLine": "git commit -m leak"}},
-                ),
-                ro_cfg,
-                stderr=err_ro,
-            )
-            assert ro_deny["decision"] == "deny"
-            assert ".env" in ro_deny["reason"] or "SACROSANCT" in ro_deny["reason"]
-            assert "falling back to cold engine" in err_ro.getvalue()
-            ro_allow = handle_hook_payload(
-                _base_frame(
-                    "PreToolUse",
-                    cwd=str(ro_repo),
-                    workspacePaths=[str(ro_repo)],
-                    toolCall={"id": "t_ro_allow", "name": "run_command", "args": {"CommandLine": "echo ok"}},
-                ),
-                ro_cfg,
-                stderr=io.StringIO(),
-            )
-            assert ro_allow == {"decision": "allow"}
-        finally:
-            os.chmod(ro_sock_dir, 0o700)
+        # Under root (euid == 0), uses root-safe non-bypassable fallback with zero skips (NIT-R03-01).
+        _exercise_failed_spawn_cold_fallback(short_root, plugin_a, monkeypatch)
 
         # Crashing spawn executable exits immediately -> proc.poll() fail-fast (<0.5s)!
         crash_py = short_root / "crash_py.sh"
@@ -8067,5 +8111,220 @@ def test_cycle2_remediation_redaction_concurrency_config_dir_team_norm_and_ids(
         == 0
     )
     assert json.loads(out_stop_empty_obj.getvalue()) == {"decision": "allow"}
+
+
+def test_cycle3_track_b_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regressions for Cycle 3 Track B fixes: R3-S3, R3-N1, R3-S4, R3-N2, NIT-R03-01."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+    import pact_harness.mcp.board as board_mod
+    from pact_harness.runtime.worker_identity import (
+        identity_record_path,
+        write_identity_record,
+    )
+
+    plugin_c3 = tmp_path / "plugin-c3"
+    shutil.copytree(plugin_root() / "hooks", plugin_c3 / "hooks")
+
+    # 1. R3-S3 & R3-N1: warm.serve() creates AF_UNIX socket atomically at 0600 under umask 0022
+    #    (even with os.chmod stubbed to a no-op!) AND write_identity_record creates *.identity.json at 0600.
+    short_base = "/tmp" if len(str(tmp_path).encode("utf-8")) > 55 else str(tmp_path)
+    with tempfile.TemporaryDirectory(prefix="pact-c3-", dir=short_base) as short_dir:
+        short_root = Path(short_dir)
+        sock_path = short_root / "pact-harness" / "atomic.sock"
+        ident_path = identity_record_path(sock_path)
+        package_src = str(Path(bridge_mod.__file__).resolve().parents[2])
+        env_sub = dict(os.environ)
+        env_sub["PYTHONPATH"] = package_src
+        script = (
+            "import os, pathlib; "
+            "os.umask(0o022); "
+            "os.chmod = lambda *_a, **_kw: None; "
+            "from pact_harness.runtime.warm import serve; "
+            f"serve(pathlib.Path({str(sock_path)!r}), pathlib.Path({str(plugin_c3)!r}), idle_timeout_s=0.6)"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", script],
+            env=env_sub,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise AssertionError(
+                        f"worker subprocess exited early ({proc.returncode}): {proc.stderr.read()}"
+                    )
+                if sock_path.exists() and ident_path.is_file():
+                    break
+                time.sleep(0.02)
+            assert sock_path.exists(), "warm worker socket was not created"
+            assert ident_path.is_file(), "warm worker identity file was not created"
+            # R3-S3: bind() itself created inode at 0600 without needing os.chmod()
+            assert (os.lstat(sock_path).st_mode & 0o777) == 0o600
+            # R3-N1: write_identity_record created *.identity.json at 0600
+            assert (os.lstat(ident_path).st_mode & 0o777) == 0o600
+            assert proc.wait(timeout=10.0) == 0
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5.0)
+
+        # Direct unit check of R3-N1 under umask 0022
+        direct_sock = short_root / "direct.sock"
+        old_umask = os.umask(0o022)
+        try:
+            written = write_identity_record(direct_sock, plugin_c3)
+            assert (os.lstat(written).st_mode & 0o777) == 0o600
+        finally:
+            os.umask(old_umask)
+
+    # 2. R3-S4: >64-char conversation IDs sharing a 64-char prefix get distinct collision-resistant keys
+    #    in antigravity-roles.json so child hooks NEVER overwrite or demote the lead!
+    st_long = tmp_path / "st-long-ids"
+    lead_id = "a" * 64 + "2"
+    child_id = "a" * 64 + "1"
+    std_uuid = "ec33ebf9-0cba-4100-8142-c61503f6c587"
+    assert bridge_mod._role_session_key(std_uuid) == sanitize_session_id(std_uuid)
+    assert bridge_mod._role_session_key(f"v1/default/devbox/{std_uuid}") == std_uuid
+    lead_key = bridge_mod._role_session_key(lead_id)
+    child_key = bridge_mod._role_session_key(child_id)
+    assert len(lead_key) == 64 and len(child_key) == 64
+    assert lead_key != child_key
+
+    assert claim_lead_role(st_long, session_id=lead_id, root_session_id=lead_id) == ("lead", True)
+    child_ident = bridge_mod._resolve_conversation_identity(
+        st_long,
+        session_id=child_id,
+        root_session_id=lead_id,
+        default_role="unknown",
+    )
+    assert child_ident.role == "teammate"
+    assert child_ident.root_session_id == lead_key
+
+    # Lead resolves again and MUST remain "lead" (never overwritten or demoted by child!)
+    lead_ident = bridge_mod._resolve_conversation_identity(
+        st_long,
+        session_id=lead_id,
+        root_session_id=lead_id,
+        default_role="unknown",
+    )
+    assert lead_ident.role == "lead"
+    assert lead_ident.root_session_id == lead_key
+    assert bridge_mod._lookup_pinned_role(st_long, lead_id)[0] == "lead"
+    assert bridge_mod._lookup_pinned_role(st_long, child_id)[0] == "teammate"
+
+    roles_data = json.loads(roles_state_path(st_long).read_text(encoding="utf-8"))
+    assert roles_data["sessions"][lead_key]["role"] == "lead"
+    assert roles_data["sessions"][child_key]["role"] == "teammate"
+
+    # 3. R3-N2: _drain_board_messages lowercases mixed-case agentName ("Coder-1") and drops
+    #    RESERVED_NAMES ("lead", "team-lead", "UNKNOWN") to member_name=None while handling "system" safely.
+    st_board = tmp_path / "st-board-r3n2"
+    proj_board = tmp_path / "proj-board-r3n2"
+    proj_board.mkdir()
+    board_sid = "c3000002-1111-4111-8111-000000000002"
+    board = board_mod.Board(st_board, namespace="antigravity")
+    created = board.create_team(project_dir=str(proj_board), session_id=board_sid, team="r3n2-team")
+    lead_ctx = {
+        "project_dir": str(proj_board),
+        "session_id": board_sid,
+        "team": created["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": created["token"]},
+    }
+    board.add_member(
+        lead_ctx,
+        name="coder-1",
+        agent_type="pact-backend-coder",
+    )
+
+    # 3a. Mixed-case "Coder-1" normalizes to "coder-1" and delivers cleanly
+    board.send_message(lead_ctx, to="coder-1", message="hello mixed-case")
+    err_mixed = io.StringIO()
+    steps_mixed, ack_mixed = bridge_mod._drain_board_messages(
+        st_board,
+        role="teammate",
+        agent_type="pact-backend-coder",
+        agent_name="Coder-1",
+        project_dir=str(proj_board),
+        board_session_id=board_sid,
+        stderr=err_mixed,
+    )
+    assert err_mixed.getvalue() == ""
+    assert len(steps_mixed) == 1
+    assert "hello mixed-case" in steps_mixed[0]["systemMessage"]["systemMessage"]
+    assert ack_mixed is not None
+    ack_mixed()
+
+    # 3b. Reserved names ("lead", "team-lead", "UNKNOWN") drop member_name=None -> profile binding delivers!
+    for reserved_name in ("lead", "team-lead", "UNKNOWN"):
+        marker = f"hello reserved {reserved_name}"
+        board.send_message(lead_ctx, to="coder-1", message=marker)
+        err_res = io.StringIO()
+        steps_res, ack_res = bridge_mod._drain_board_messages(
+            st_board,
+            role="teammate",
+            agent_type="pact-backend-coder",
+            agent_name=reserved_name,
+            project_dir=str(proj_board),
+            board_session_id=board_sid,
+            stderr=err_res,
+        )
+        assert err_res.getvalue() == ""
+        assert len(steps_res) == 1
+        assert marker in steps_res[0]["systemMessage"]["systemMessage"]
+        assert ack_res is not None
+        ack_res()
+
+    # 3c. Non-reserved unmatched slug "system" never crashes (hook_binding_not_found handled silently)
+    board.send_message(lead_ctx, to="coder-1", message="still waiting for coder-1")
+    err_sys = io.StringIO()
+    steps_sys, ack_sys = bridge_mod._drain_board_messages(
+        st_board,
+        role="teammate",
+        agent_type="pact-backend-coder",
+        agent_name="system",
+        project_dir=str(proj_board),
+        board_session_id=board_sid,
+        stderr=err_sys,
+    )
+    assert err_sys.getvalue() == ""
+    assert steps_sys == []
+    assert ack_sys is None
+    # Unread message remains intact for coder-1
+    steps_after, ack_after = bridge_mod._drain_board_messages(
+        st_board,
+        role="teammate",
+        agent_type="pact-backend-coder",
+        agent_name="coder-1",
+        project_dir=str(proj_board),
+        board_session_id=board_sid,
+        stderr=io.StringIO(),
+    )
+    assert len(steps_after) == 1
+    assert "still waiting for coder-1" in steps_after[0]["systemMessage"]["systemMessage"]
+    assert ack_after is not None
+    ack_after()
+
+    # 4. NIT-R03-01: forced os.geteuid == 0 fallback path passes cleanly without spawning a stray worker
+    monkeypatch.setenv(WARM_ENV_VAR, "1")
+    with tempfile.TemporaryDirectory(prefix="pact-c3root-", dir=short_base) as root_short_dir:
+        assert (
+            _exercise_failed_spawn_cold_fallback(
+                Path(root_short_dir),
+                plugin_c3,
+                monkeypatch,
+                force_euid_zero=True,
+            )
+            is True
+        )
+
 
 

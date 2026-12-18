@@ -385,9 +385,11 @@ symlinked `CLAUDE.md` `write_file(Append=True)`, or evaluation errors emit exit
 ## Role identity: `rootConversationId`, child-UUID map, and Claim-on-Bootstrap
 
 1. **Deterministic subagent detection (`F-08`):** whenever `rootConversationId`
-   is present and `sanitize_session_id(conversationId) != sanitize_session_id(rootConversationId)`,
-   the actor role is deterministically `"teammate"` (zero race window) and its
-   team resolves to the root conversation's team.
+   is present and `conversation_ids_differ(conversationId, rootConversationId)`
+   is true (comparing extracted final `/`-delimited leaves and sanitized IDs so
+   remote path-prefixed IDs match while >64-character prefix collisions remain
+   distinct), the actor role is deterministically `"teammate"` (zero race
+   window) and its team resolves to the root conversation's team.
 2. **Parent `PostToolUse` child-UUID persona upgrade (`Probe D2`):** parent
    `PostToolUse(invoke_subagent | swarm(add))` parses spawned child conversation
    UUIDs from `frame.result` and records exact `TypeName`/`agentName` in

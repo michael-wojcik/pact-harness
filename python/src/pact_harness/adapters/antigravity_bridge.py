@@ -72,6 +72,7 @@ from .antigravity import (
     LEAD_AGENT_TYPES,
     TEAMMATE_FALLBACK_AGENT_TYPE,
     AntigravityAdapter,
+    _extract_conversation_leaf,
     _extract_subagent_specs,
     canonicalize_tool,
     conversation_ids_differ,
@@ -1342,6 +1343,22 @@ def _roles_lock_path(state_root: Path) -> Path:
     return harness_state_dir(state_root) / f".{ROLES_FILENAME}.lock"
 
 
+def _role_session_key(raw_session_id: str) -> str:
+    """Return a collision-resistant <=64-char lookup key for ``antigravity-roles.json``.
+
+    Conversation IDs whose hierarchical leaf is <=64 chars map identically to
+    ``sanitize_session_id`` for 100% backward compatibility. Leaves >64 chars
+    append an 8-hex SHA-256 digest of the full leaf so distinct long IDs sharing
+    a 64-char prefix never overwrite one another in ``state["sessions"]``.
+    """
+    leaf = _extract_conversation_leaf(raw_session_id) if isinstance(raw_session_id, str) else ""
+    clean = sanitize_session_id(raw_session_id)
+    if len(leaf) > 64:
+        digest = hashlib.sha256(leaf.encode("utf-8")).hexdigest()[:8]
+        return f"{clean[:55]}-{digest}"
+    return clean
+
+
 def _normalize_project_key(project_dir: str | None) -> str | None:
     if not isinstance(project_dir, str) or not project_dir.strip():
         return None
@@ -1525,8 +1542,8 @@ def record_spawned_children(
     child SessionStart / parent PostToolUse race (Probe D2 / F-08) without ever
     demoting an existing lead record.
     """
-    clean_root = sanitize_session_id(root_session_id)
-    child_ids = _extract_spawned_child_ids(result_text, exclude_id=clean_root)
+    root_key = _role_session_key(root_session_id)
+    child_ids = _extract_spawned_child_ids(result_text, exclude_id=root_key)
     if not child_ids:
         return []
 
@@ -1543,7 +1560,8 @@ def record_spawned_children(
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
             sessions = state["sessions"]
             for idx, child_id in enumerate(child_ids):
-                existing = sessions.get(child_id)
+                child_key = _role_session_key(child_id)
+                existing = sessions.get(child_key)
                 if isinstance(existing, dict):
                     if existing.get("role") == "lead":
                         continue
@@ -1554,7 +1572,7 @@ def record_spawned_children(
                         existing.get("role") == "teammate"
                         and isinstance(existing_root_raw, str)
                         and existing_root_raw.strip()
-                        and sanitize_session_id(existing_root_raw) != clean_root
+                        and _role_session_key(existing_root_raw) != root_key
                     ):
                         # Refuse cross-root overwrite of another root session's teammate.
                         continue
@@ -1584,12 +1602,12 @@ def record_spawned_children(
                     and isinstance(existing.get("pinnedAt"), (int, float))
                     else ts
                 )
-                sessions[child_id] = {
+                sessions[child_key] = {
                     "role": "teammate",
                     "agentType": effective_type,
                     "agentName": effective_name,
-                    "rootSessionId": clean_root,
-                    "leadSessionId": clean_root,
+                    "rootSessionId": root_key,
+                    "leadSessionId": root_key,
                     "projectDir": proj_key
                     or (existing.get("projectDir") if isinstance(existing, dict) else None),
                     "pinnedAt": pinned_at,
@@ -1619,19 +1637,19 @@ def record_spawn_window(
     lock_path = _roles_lock_path(state_root)
     ts = time.time() if now is None else float(now)
     proj_key = _normalize_project_key(project_dir)
-    clean_sid = sanitize_session_id(lead_session_id)
+    lead_key = _role_session_key(lead_session_id)
 
     with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
         assert dir_fd is not None
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
-            lead_entry = state["sessions"].get(clean_sid)
+            lead_entry = state["sessions"].get(lead_key)
             if isinstance(lead_entry, dict):
                 lead_entry["updatedAt"] = ts
             _prune_roles_state(state, ts)
             state["spawnWindows"].append(
                 {
-                    "leadSessionId": clean_sid,
+                    "leadSessionId": lead_key,
                     "projectDir": proj_key,
                     "agentType": _sanitize_teammate_agent_type(agent_type),
                     "until": ts + max(float(window_seconds), 0.0),
@@ -1668,8 +1686,8 @@ def _resolve_conversation_identity(
          persisted role entry without overwriting it; only unpinned sessions
          consult the 5s spawn window fallback.
     """
-    clean_sid = sanitize_session_id(session_id)
-    clean_root = sanitize_session_id(root_session_id) if root_session_id else None
+    session_key = _role_session_key(session_id)
+    root_key = _role_session_key(root_session_id) if root_session_id else None
     ts = time.time() if now is None else float(now)
     proj_key = _normalize_project_key(project_dir)
     state_dir = harness_state_dir(state_root)
@@ -1683,26 +1701,26 @@ def _resolve_conversation_identity(
             with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
                 state = _load_roles_state_locked(path, dir_fd=dir_fd)
                 sessions = state["sessions"]
-                existing = sessions.get(clean_sid)
+                existing = sessions.get(session_key)
                 if isinstance(existing, dict) and existing.get("role") == "teammate":
                     existing_root_raw = (
                         existing.get("rootSessionId") or existing.get("leadSessionId")
                     )
                     existing_root = (
-                        sanitize_session_id(existing_root_raw)
+                        _role_session_key(existing_root_raw)
                         if isinstance(existing_root_raw, str) and existing_root_raw.strip()
                         else None
                     )
-                    # Host-supplied clean_root is authoritative over stored rootSessionId.
-                    if existing_root is None or existing_root == clean_root:
+                    # Host-supplied root_key is authoritative over stored rootSessionId.
+                    if existing_root is None or existing_root == root_key:
                         stored_type = _sanitize_teammate_agent_type(existing.get("agentType"))
                         stored_name = _sanitize_teammate_agent_name(existing.get("agentName"))
                         is_resolved = bool(existing.get("resolved", False))
                         prev_updated = existing.get("updatedAt")
                         dirty = False
-                        if existing.get("rootSessionId") != clean_root or existing.get("leadSessionId") != clean_root:
-                            existing["rootSessionId"] = clean_root
-                            existing["leadSessionId"] = clean_root
+                        if existing.get("rootSessionId") != root_key or existing.get("leadSessionId") != root_key:
+                            existing["rootSessionId"] = root_key
+                            existing["leadSessionId"] = root_key
                             dirty = True
                         if not isinstance(prev_updated, (int, float)) or (ts - float(prev_updated)) > 60.0:
                             existing["updatedAt"] = ts
@@ -1714,17 +1732,17 @@ def _resolve_conversation_identity(
                             role="teammate",
                             agent_type=stored_type or TEAMMATE_FALLBACK_AGENT_TYPE,
                             agent_name=stored_name,
-                            root_session_id=clean_root,
+                            root_session_id=root_key,
                             bootstrapped=False,
                             resolved=is_resolved,
                         )
 
-                sessions[clean_sid] = {
+                sessions[session_key] = {
                     "role": "teammate",
                     "agentType": TEAMMATE_FALLBACK_AGENT_TYPE,
                     "agentName": None,
-                    "rootSessionId": clean_root,
-                    "leadSessionId": clean_root,
+                    "rootSessionId": root_key,
+                    "leadSessionId": root_key,
                     "projectDir": proj_key,
                     "pinnedAt": ts,
                     "updatedAt": ts,
@@ -1737,7 +1755,7 @@ def _resolve_conversation_identity(
                     role="teammate",
                     agent_type=TEAMMATE_FALLBACK_AGENT_TYPE,
                     agent_name=None,
-                    root_session_id=clean_root,
+                    root_session_id=root_key,
                     bootstrapped=False,
                     resolved=False,
                 )
@@ -1748,14 +1766,14 @@ def _resolve_conversation_identity(
         if dir_fd is None:
             return _ResolvedIdentity(
                 role=default_role,
-                root_session_id=clean_root,
+                root_session_id=root_key,
             )
         try:
             pre_st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
         except FileNotFoundError:
             return _ResolvedIdentity(
                 role=default_role,
-                root_session_id=clean_root,
+                root_session_id=root_key,
             )
         if stat.S_ISLNK(pre_st.st_mode):
             raise UnsafeStatePathError(f"refusing symlinked roles state file: {path}")
@@ -1763,7 +1781,7 @@ def _resolve_conversation_identity(
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
             sessions = state["sessions"]
-            existing = sessions.get(clean_sid)
+            existing = sessions.get(session_key)
             if isinstance(existing, dict) and existing.get("role") in ("lead", "teammate"):
                 role = str(existing["role"])
                 stored_type = existing.get("agentType")
@@ -1779,9 +1797,9 @@ def _resolve_conversation_identity(
                     agent_name = None
                 stored_root_raw = existing.get("rootSessionId") or existing.get("leadSessionId")
                 stored_root = (
-                    sanitize_session_id(stored_root_raw)
+                    _role_session_key(stored_root_raw)
                     if isinstance(stored_root_raw, str) and stored_root_raw.strip()
-                    else clean_root
+                    else root_key
                 )
                 bootstrapped = bool(existing.get("bootstrappedSessionInit", False))
                 prev_updated = existing.get("updatedAt")
@@ -1800,10 +1818,10 @@ def _resolve_conversation_identity(
 
             # Known root session (conversationId == rootConversationId) is NEVER
             # misclassified by another session's legacy 5s spawn window.
-            if clean_root is not None and clean_root == clean_sid:
+            if root_key is not None and root_key == session_key:
                 return _ResolvedIdentity(
                     role=default_role,
-                    root_session_id=clean_root,
+                    root_session_id=root_key,
                 )
 
             # Legacy fallback when rootConversationId is absent: only pin if no entry exists.
@@ -1815,7 +1833,7 @@ def _resolve_conversation_identity(
                     and isinstance(win.get("until"), (int, float))
                     and float(win["until"]) >= ts
                     and isinstance(win.get("leadSessionId"), str)
-                    and win["leadSessionId"] != clean_sid
+                    and win["leadSessionId"] != session_key
                     and _projects_match(win.get("projectDir"), proj_key)
                 ]
                 if matching_windows:
@@ -1828,7 +1846,7 @@ def _resolve_conversation_identity(
                     else:
                         inferred_type = None
                     latest = matching_windows[-1]
-                    sessions[clean_sid] = {
+                    sessions[session_key] = {
                         "role": "teammate",
                         "agentType": inferred_type,
                         "agentName": None,
@@ -1853,7 +1871,7 @@ def _resolve_conversation_identity(
 
     return _ResolvedIdentity(
         role=default_role,
-        root_session_id=clean_root,
+        root_session_id=root_key,
     )
 
 
@@ -1882,7 +1900,7 @@ def _lookup_pinned_role(
     state_root: Path, session_id: str
 ) -> tuple[str | None, str | None, bool]:
     """Read an already-persisted role without consulting or consuming spawn windows."""
-    clean_sid = sanitize_session_id(session_id)
+    session_key = _role_session_key(session_id)
     state_dir = harness_state_dir(state_root)
     path = state_dir / ROLES_FILENAME
     lock_path = _roles_lock_path(state_root)
@@ -1898,7 +1916,7 @@ def _lookup_pinned_role(
 
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
-            existing = state["sessions"].get(clean_sid)
+            existing = state["sessions"].get(session_key)
             if isinstance(existing, dict) and existing.get("role") in ("lead", "teammate"):
                 role = str(existing["role"])
                 stored_type = existing.get("agentType")
@@ -1931,7 +1949,7 @@ def claim_lead_role(
     ``bootstrappedSessionInit`` unchanged so the caller only marks it ``True``
     after late ``SessionStart`` succeeds.
     """
-    clean_sid = sanitize_session_id(session_id)
+    session_key = _role_session_key(session_id)
     if conversation_ids_differ(session_id, root_session_id):
         return "teammate", False
 
@@ -1946,7 +1964,7 @@ def claim_lead_role(
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
             sessions = state["sessions"]
-            existing = sessions.get(clean_sid)
+            existing = sessions.get(session_key)
             if isinstance(existing, dict) and existing.get("role") == "teammate":
                 # Immutability invariant: a pinned teammate can NEVER become lead.
                 return "teammate", False
@@ -1955,11 +1973,11 @@ def claim_lead_role(
                 isinstance(existing, dict) and existing.get("bootstrappedSessionInit", False)
             )
             should_run = not already_init
-            sessions[clean_sid] = {
+            sessions[session_key] = {
                 "role": "lead",
                 "agentType": LEAD_AGENT_TYPE,
                 "leadSessionId": None,
-                "rootSessionId": clean_sid,
+                "rootSessionId": session_key,
                 "projectDir": proj_key,
                 "pinnedAt": float(existing["pinnedAt"])
                 if isinstance(existing, dict) and isinstance(existing.get("pinnedAt"), (int, float))
@@ -3387,6 +3405,8 @@ def _drain_board_messages(
     ):
         return [], None
 
+    from ..mcp.board import RESERVED_NAMES, BoardError, acknowledge_session, drain_session
+
     if role == "lead":
         actor_profile = LEAD_AGENT_TYPE
         member_name: str | None = "team-lead"
@@ -3399,15 +3419,15 @@ def _drain_board_messages(
             else TEAMMATE_FALLBACK_AGENT_TYPE
         )
         raw_member = _sanitize_teammate_agent_name(agent_name)
+        candidate_member = raw_member.strip().lower() if raw_member is not None else None
         member_name = (
-            raw_member
-            if raw_member is not None
-            and len(raw_member) <= 64
-            and _BOARD_SLUG_RE.fullmatch(raw_member)
+            candidate_member
+            if candidate_member is not None
+            and len(candidate_member) <= 64
+            and _BOARD_SLUG_RE.fullmatch(candidate_member)
+            and candidate_member not in RESERVED_NAMES
             else None
         )
-
-    from ..mcp.board import BoardError, acknowledge_session, drain_session
 
     try:
         drained = drain_session(
@@ -3852,7 +3872,7 @@ def _handle_hook_with_ack(
         ):
             try:
                 pinned_role, _pinned_type, _already_init = _lookup_pinned_role(
-                    state_root, session_id
+                    state_root, raw_conv_for_role or session_id
                 )
             except (OSError, ValueError, PactHarnessError) as exc:
                 _stderr_log(err_stream, f"pact-antigravity: role lookup skipped: {exc}")
@@ -4030,7 +4050,7 @@ def _handle_hook_with_ack(
         ):
             try:
                 pinned_role, _pinned_type, _already_init = _lookup_pinned_role(
-                    state_root, session_id
+                    state_root, raw_conv_for_role or session_id
                 )
             except (OSError, ValueError, PactHarnessError) as exc:
                 _stderr_log(err_stream, f"pact-antigravity: role lookup skipped: {exc}")
@@ -4151,7 +4171,7 @@ def _handle_hook_with_ack(
         if is_lead_spawn:
             _record_spawn_window_safe(
                 state_root,
-                lead_session_id=session_id,
+                lead_session_id=raw_conv_for_role or session_id,
                 project_dir=project_dir,
                 agent_type=_unambiguous_spawn_agent_type(events),
                 stderr=err_stream,
@@ -4207,7 +4227,7 @@ def _handle_hook_with_ack(
         ):
             _record_spawned_children_safe(
                 state_root,
-                root_session_id=ident.root_session_id or session_id,
+                root_session_id=ident.root_session_id or raw_conv_for_role or session_id,
                 child_specs=_extract_subagent_specs(post_raw_args),
                 result_text=payload.get("result"),
                 project_dir=project_dir,

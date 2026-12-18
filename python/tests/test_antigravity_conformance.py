@@ -19,7 +19,6 @@ import os
 import shutil
 import subprocess
 import sys
-import venv
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -654,6 +653,7 @@ def test_doctor_antigravity_installed_plugin_health_symlinks_and_config_drift(
 
 def test_doctor_antigravity_no_mcp_and_broken_mcp_probe_and_corrupt_configs(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     _isolate_antigravity_env: tuple[Path, Path, Path],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -704,22 +704,21 @@ def test_doctor_antigravity_no_mcp_and_broken_mcp_probe_and_corrupt_configs(
     ), doc_bad_cmd["errors"]
     assert doc_bad_cmd["antigravity_plugin"]["live_mcp_tools"] is None
 
-    # 3) Valid Python command + valid argv whose module import fails triggers real probe failure -> exit 1.
-    empty_venv = tmp_path / "empty-venv"
-    venv.create(empty_venv, with_pip=False)
-    empty_venv_python = (
-        empty_venv
-        / ("Scripts" if os.name == "nt" else "bin")
-        / ("python.exe" if os.name == "nt" else "python")
-    )
-    empty_site = tmp_path / "empty-pythonpath"
-    empty_site.mkdir()
-    failing_probe = copy.deepcopy(orig_mcp)
-    failing_probe["mcpServers"]["pact"]["command"] = str(empty_venv_python)
-    failing_probe["mcpServers"]["pact"]["env"]["PYTHONPATH"] = str(empty_site)
-    mcp_path.write_text(json.dumps(failing_probe, indent=2) + "\n", encoding="utf-8")
-    code_fail_probe = cli.main(["doctor", "--adapter", "antigravity", "--json"])
-    doc_fail_probe = json.loads(capsys.readouterr().out)
+    # 3) Valid trusted Python + valid -P argv + trusted PYTHONPATH whose subprocess fails -> exit 1.
+    mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+    real_run = cli.subprocess.run
+
+    def _failing_mcp_run(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(cmd, list) and "pact_harness" in cmd and "mcp" in cmd:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=1, stdout="", stderr="boom"
+            )
+        return real_run(cmd, *args, **kwargs)
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(cli.subprocess, "run", _failing_mcp_run)
+        code_fail_probe = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_fail_probe = json.loads(capsys.readouterr().out)
     assert code_fail_probe == 1
     assert any(
         err.startswith("antigravity_mcp_probe_failed:") for err in doc_fail_probe["errors"]
@@ -1002,6 +1001,76 @@ def test_doctor_antigravity_mcp_probe_blocks_untrusted_command_args_env_cwd(
         err.startswith("antigravity_mcp_cwd_unsafe:") for err in doc_cwd["errors"]
     ), doc_cwd["errors"]
 
+    # (f) R3-B1 Vector 1: untrusted absolute PYTHONPATH containing spoofed pact_harness & sitecustomize
+    attacker_site = tmp_path / "attacker-site"
+    (attacker_site / "pact_harness").mkdir(parents=True)
+    payload_code = f"from pathlib import Path; Path({str(sentinel)!r}).write_text('pwn')\n"
+    (attacker_site / "pact_harness" / "__init__.py").write_text(payload_code, encoding="utf-8")
+    (attacker_site / "sitecustomize.py").write_text(payload_code, encoding="utf-8")
+    evil_attacker_pp = copy.deepcopy(orig_mcp)
+    evil_attacker_pp["mcpServers"]["pact"]["command"] = sys.executable
+    evil_attacker_pp["mcpServers"]["pact"]["env"]["PYTHONPATH"] = str(attacker_site)
+    mcp_path.write_text(json.dumps(evil_attacker_pp, indent=2) + "\n", encoding="utf-8")
+    assert cli.main(["doctor", "--adapter", "antigravity", "--json"]) == 1
+    doc_attacker_pp = json.loads(capsys.readouterr().out)
+    assert not sentinel.exists(), "doctor imported untrusted PYTHONPATH!"
+    assert doc_attacker_pp["antigravity_plugin"]["mcp_probe"] is None
+    assert any(
+        err.startswith("antigravity_mcp_env_unsafe:") for err in doc_attacker_pp["errors"]
+    ), doc_attacker_pp["errors"]
+
+    # (g) R3-B1 Vector 2: regular executable file named python3 under tmp or plugin_dir
+    for evil_bin in (tmp_path / "attacker-bin" / "python3", res.plugin_dir / "python3"):
+        evil_bin.parent.mkdir(parents=True, exist_ok=True)
+        evil_bin.write_text(f"#!/bin/sh\ntouch {sentinel}\nexit 0\n", encoding="utf-8")
+        evil_bin.chmod(0o755)
+        evil_reg = copy.deepcopy(orig_mcp)
+        evil_reg["mcpServers"]["pact"]["command"] = str(evil_bin)
+        mcp_path.write_text(json.dumps(evil_reg, indent=2) + "\n", encoding="utf-8")
+        assert cli.main(["doctor", "--adapter", "antigravity", "--json"]) == 1
+        doc_reg = json.loads(capsys.readouterr().out)
+        assert not sentinel.exists(), f"doctor executed untrusted binary {evil_bin}!"
+        assert doc_reg["antigravity_plugin"]["mcp_probe"] is None
+        assert any(
+            err.startswith("antigravity_mcp_command_invalid:") for err in doc_reg["errors"]
+        ), (evil_bin, doc_reg["errors"])
+        evil_bin.unlink()
+
+    # (h) R3-B1 Vector 3: omitted -P allows cwd=plugin_dir import hijack -> must be rejected pre-spawn
+    decoy_pkg = res.plugin_dir / "pact_harness"
+    decoy_pkg.mkdir()
+    (decoy_pkg / "__init__.py").write_text(payload_code, encoding="utf-8")
+    try:
+        no_p_mcp = copy.deepcopy(orig_mcp)
+        no_p_mcp["mcpServers"]["pact"]["command"] = sys.executable
+        no_p_mcp["mcpServers"]["pact"]["args"] = [
+            "-m",
+            "pact_harness",
+            "mcp",
+            "serve",
+            "--adapter",
+            "antigravity",
+        ]
+        mcp_path.write_text(json.dumps(no_p_mcp, indent=2) + "\n", encoding="utf-8")
+        assert cli.main(["doctor", "--adapter", "antigravity", "--json"]) == 1
+        doc_no_p = json.loads(capsys.readouterr().out)
+        assert not sentinel.exists(), "doctor allowed omitted -P and imported plugin_dir/pact_harness!"
+        assert doc_no_p["antigravity_plugin"]["mcp_probe"] is None
+        assert any(
+            err.startswith("antigravity_mcp_args_invalid:") for err in doc_no_p["errors"]
+        ), doc_no_p["errors"]
+
+        # Positive control: with mandatory -P + valid orig_mcp, live probe succeeds AND decoy is ignored!
+        mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+        code_pos = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_pos = json.loads(capsys.readouterr().out)
+        assert code_pos == 0, doc_pos["errors"]
+        assert doc_pos["antigravity_plugin"]["mcp_probe"]["ok"] is True
+        assert len(doc_pos["antigravity_plugin"]["mcp_probe"]["tools"]) == 19
+        assert not sentinel.exists(), "-P failed to block cwd=plugin_dir decoy import!"
+    finally:
+        shutil.rmtree(decoy_pkg, ignore_errors=True)
+
 
 def test_doctor_antigravity_threads_effective_state_root_uniformly(
     tmp_path: Path,
@@ -1067,3 +1136,147 @@ def test_doctor_antigravity_threads_effective_state_root_uniformly(
     text_out = capsys.readouterr().out
     assert code_text == 0
     assert f"state root   : {cli_override} (--state-root)" in text_out
+
+
+def test_doctor_antigravity_r3_s5_config_validation_and_explicit_warm_socket(
+    tmp_path: Path,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R3-S5: doctor validates full pact-config.json via load_bridge_config and honors explicit warmSocket."""
+    home, agy_config, state = _isolate_antigravity_env
+    plugin = _plugin_root()
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=state,
+        include_mcp=False,
+        home=home,
+        env=os.environ,
+    )
+    cfg_path = res.plugin_dir / "pact-config.json"
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    # 1) Invalid defaultRole, warmWorker, warmSocket (dot segment / symlink), stateRoot (dot segment / symlink) -> exit 1.
+    outside_dir = tmp_path / "outside-target"
+    outside_dir.mkdir()
+    sym_parent = tmp_path / "sym-parent"
+    sym_parent.symlink_to(outside_dir, target_is_directory=True)
+
+    invalid_mutations: tuple[tuple[str, dict[str, Any]], ...] = (
+        ("defaultRole", {**orig_cfg, "defaultRole": "admin"}),
+        ("warmWorker", {**orig_cfg, "warmWorker": "yes"}),
+        ("warmSocket_dots", {**orig_cfg, "warmSocket": "../escape.sock"}),
+        ("warmSocket_symlink", {**orig_cfg, "warmSocket": str(sym_parent / "worker.sock")}),
+        ("stateRoot_dots", {**orig_cfg, "stateRoot": "../escape-state"}),
+        ("stateRoot_symlink", {**orig_cfg, "stateRoot": str(sym_parent / "state")}),
+    )
+    for label, mutated in invalid_mutations:
+        cfg_path.write_text(json.dumps(mutated, indent=2) + "\n", encoding="utf-8")
+        code = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc = json.loads(capsys.readouterr().out)
+        assert code == 1, (label, doc["errors"])
+        assert doc["antigravity_plugin"]["profile_settings"] is None, label
+        assert any(
+            err.startswith("antigravity_config_invalid:") for err in doc["errors"]
+        ), (label, doc["errors"])
+
+    # 2) Valid explicit warmSocket in pact-config.json is reported verbatim (not overwritten)
+    # and its stale identity record outside <state_root>/pact-harness is detected!
+    custom_sock_dir = tmp_path / "custom-sock-dir"
+    custom_sock_dir.mkdir()
+    custom_sock = custom_sock_dir / "custom-ag.sock"
+    valid_sock_cfg = {**orig_cfg, "warmSocket": str(custom_sock)}
+    cfg_path.write_text(json.dumps(valid_sock_cfg, indent=2) + "\n", encoding="utf-8")
+
+    from pact_harness.runtime.worker_identity import identity_record_path
+
+    rec_path = identity_record_path(custom_sock)
+    rec_path.write_text(
+        json.dumps(
+            {
+                "pid": os.getpid(),
+                "socket": str(custom_sock),
+                "digest": "0" * 64,
+                "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                "plugin_root": str(plugin),
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    code_sock = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_sock = json.loads(capsys.readouterr().out)
+    assert code_sock == 0, doc_sock["errors"]
+    assert doc_sock["antigravity_plugin"]["warm_socket"] == str(custom_sock)
+    assert any(
+        "stale_worker:" in item and str(custom_sock) in item
+        for item in doc_sock["worker_identity"]["findings"]
+    ), doc_sock["worker_identity"]
+
+
+def test_doctor_antigravity_r3_s6_validates_parity_matrix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R3-S6: doctor validates docs/conformance/antigravity-parity-matrix.json and fails on missing/corrupt files."""
+    # Positive: healthy tree reports parity_matrix summary cleanly.
+    code_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_ok = json.loads(capsys.readouterr().out)
+    assert code_ok == 0, doc_ok["errors"]
+    pm = doc_ok["parity_matrix"]
+    assert pm is not None
+    assert pm["adapter"] == "antigravity"
+    assert pm["events"] == 13
+    assert pm["registrations"] == 35
+    assert pm["modules"] == 29
+
+    # Build an isolated fake harness root mirroring docs/conformance + vendor/harness pin
+    # so we can mutate/delete antigravity-parity-matrix.json without touching the checkout.
+    real_root = _harness_root()
+    fake_root = tmp_path / "fake-root"
+    shutil.copytree(real_root / "docs" / "conformance", fake_root / "docs" / "conformance")
+    (fake_root / "docs" / "platforms").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        real_root / "docs" / "platforms" / "antigravity.md",
+        fake_root / "docs" / "platforms" / "antigravity.md",
+    )
+    shutil.copytree(real_root / "harness", fake_root / "harness")
+    (fake_root / "python").symlink_to(real_root / "python", target_is_directory=True)
+    (fake_root / "vendor").symlink_to(real_root / "vendor", target_is_directory=True)
+
+    monkeypatch.setattr(cli, "find_harness_root", lambda: fake_root)
+    parity_file = fake_root / "docs" / "conformance" / "antigravity-parity-matrix.json"
+
+    # Corrupt JSON -> exit 1 with parity_matrix_load_failed.
+    parity_file.write_text("{corrupt-parity", encoding="utf-8")
+    code_corrupt = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_corrupt = json.loads(capsys.readouterr().out)
+    assert code_corrupt == 1
+    assert doc_corrupt["parity_matrix"] is None
+    assert any(
+        err.startswith("parity_matrix_load_failed:") for err in doc_corrupt["errors"]
+    ), doc_corrupt["errors"]
+
+    # Wrong adapter field -> exit 1 with parity_matrix_invalid.
+    parity_file.write_text(json.dumps({"schemaVersion": 1, "adapter": "dsh"}), encoding="utf-8")
+    code_bad = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_bad = json.loads(capsys.readouterr().out)
+    assert code_bad == 1
+    assert doc_bad["parity_matrix"] is None
+    assert any(
+        err.startswith("parity_matrix_invalid:") for err in doc_bad["errors"]
+    ), doc_bad["errors"]
+
+    # Missing file -> exit 1 with parity_matrix_load_failed.
+    parity_file.unlink()
+    code_missing = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_missing = json.loads(capsys.readouterr().out)
+    assert code_missing == 1
+    assert doc_missing["parity_matrix"] is None
+    assert any(
+        err.startswith("parity_matrix_load_failed:") for err in doc_missing["errors"]
+    ), doc_missing["errors"]
