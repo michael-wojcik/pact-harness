@@ -1,10 +1,112 @@
 # Changelog
 
-## v0.10.1 — prepared (not tagged; PR pending)
+## v0.11.1 — released (PR #60 → `edc9e2b`; tag `v0.11.1`; GitHub release published 2026-12-13 with wheel and sdist and a body generated from this section by the hardened lane, PyPI verified; npm publish job succeeded, registry propagation pending at close-out)
+
+Patch release for what landed after the v0.11.0 tag. The only shipped behaviour change is PR #57's
+doctor/worker-record guard; the rest is test, CI and release-lane hardening.
+
+### Product
+
+- **Guarded record read + dead-worker-record reaper (PR #57, merged `30a97da`).** The doctor's record
+  read is handle-guarded, closing the FIFO/3.12 crash class, and the reaper removes dead worker
+  records; these are the only product surfaces this patch changes.
+
+### Test / CI / release-lane hardening
+
+- **Node 24 unification + hardened release lane (PR #56, merged `8e346af`).** The release and PR
+  contract workflows run Node 24; `npm test` and `publish-npm.sh` use the explicit `*.test.js` glob;
+  the tag gate now covers all three version surfaces (pyproject, adapter and `__init__.__version__`),
+  release notes come from the CHANGELOG section for the tag (colon and bare headings and `AnnAssign`
+  forms accepted, computed values fail closed), and the README and dated records were aligned.
+- **Actionlint SC2337 (PR #58, merged `fab8360`).** The release asset-upload loop uses a herestring
+  instead of `printf | grep -q`, removing the pipefail/SIGPIPE race; actionlint 1.7.12 is clean.
+- **Worker startup-timeout witness deflake (PR #59, merged `a0b9da1`).** The startup witnesses bind
+  to the stale branch and a bounded retry budget, with a ping-gated stale fixture, so the lane no
+  longer flakes.
+
+### Evidence
+
+- Python 1105 passed + 1 skipped (1106 collected, re-measured), node 283/283,
+  `pact doctor --require-tier T0` exit 0, upstream verify on the pinned v4.9.4 tree 0 errors;
+  manifests 0.11.1 across `python/pyproject.toml`, `adapters/dsh/package.json` and
+  `python/src/pact_harness/__init__.py`.
+
+## Unreleased — unified native Kimi adapter closeout (PR #47)
+
+- **Integration restored and measured.** Rebased onto current main, restored the
+  reviewed M12 production evaluator/conformance files omitted by the unified
+  merge, retained current-main doctor behavior, corrected valid custom
+  `PACT_HOME` reporting, and synchronized the current-tree ledger to 1,331
+  collected tests with 105 skip sites and zero xfail. Immutable released
+  evidence remains unchanged.
+- **Current PACT 4.9.5 verification.** Two hermetic macOS Python 3.12.7 runs of
+  all 1,331 tests each produced 1,329 passed + 1 default skip + 1 failure:
+  `test_a_post_auth_timeout_is_unreachable` timed out its immediate fake-`gh`
+  auth probe at the test's 0.2-second limit before the intended post-auth leg.
+  The focused witness passed on rerun; the current 4.9.5 vendor pin is OK.
+  Unprivileged Linux Docker Python 3.12.16 produced 1,329 passed + 1 default
+  skip + 1 failure when `test_real_m4_exact_8mib_framed_drain_ack_and_resend`
+  exceeded its board-worker deadline; the focused Linux witness passed in
+  16.48 seconds on rerun.
+- **Historical PACT 4.9.4 verification.** Python 3.12: 1,322 passed + 1 default
+  skip with empty hermetic sentinels; Kimi host 104/104; DSH Node 283/283;
+  zero-PyYAML ABI/import/frame 91/91; state-contract 34/34 with at most four
+  compat writes; isolated shadow/enforce doctors both errors=[] with 19 real
+  MCP tools and warm health. Clean unprivileged Linux Python 3.12.16 passed
+  1,322 tests + 1 skip and all 104 host tests, including the seven former ACP
+  CI failures; workflow receipts were repo-relative and sanitized, with rebound
+  hashes and no machine-local evidence dependency. No closeout-owned workers
+  remained and live config metadata was unchanged.
+- **Historical PACT 4.9.4 native review and Desktop dogfood.** The unified ACP review completed four
+  fresh serial warm lanes, revision 2, all 342 cold paths and same-round native
+  resume with zero failures in its successful session. Two independent real
+  Desktop 1.7.0 sandboxes each completed one permitted specialist and real MCP
+  calls with zero failure hooks and native SessionEnd. These are
+  scripted-provider adapter receipts, not real-model semantic approval; session
+  IDs and boundaries are recorded in `docs/platforms/kimi-code.md`.
+
+## v0.11.0 — released (PR #55 → `73445c6`; tag `v0.11.0`; GitHub release published 2026-12-12 with wheel and sdist, PyPI verified, npm verified — the registry serves 0.11.0 as latest)
+
+Released from the merge commit `73445c6`; this close-out commit is the released-state record.
+Minor release: two new doctor rows, the warm-worker identity contract, the journal adoption write
+and the run-measured skip audit.
+
+- **Warm worker tree identity (PR #43).** A host that spanned an upstream pin bump kept one warm
+  worker: it had imported the old `hooks/shared` modules and the engine caches the registry per
+  tree, so the new gates reached stale helpers and older gates failed open until a restart. The
+  worker is now bound to the plugin-tree identity (digest over `<plugin root>/hooks/**` plus the
+  pin): a changed tree answers `stale-tree`, the bridge refuses and respawns, evaluations are
+  serialised so a concurrent call is never lost, a SIGKILLed worker is detected from `signalCode`,
+  and `pact doctor` reports a live stale worker. Only provably pre-dispatch failures are retried —
+  a post-dispatch transport error is surfaced instead of risking a duplicated hook run — and SIGTERM
+  during a request unwinds the server so the identity record and socket are always removed. Limits
+  and the doctor's coverage are documented in `docs/platforms/dsh.md` (Warm worker and plugin-tree
+  identity), and the v0.10.1 line records the verified registry state.
+- **G-69 — adopted session_start synthesis + scope declaration (PR #44, merged `3ebc029`).** On adoption, a lead session whose journal's last lifecycle event is a close gains one synthesized `session_start` (`source=adopted`, `synthesized=true`) through the vendored CLI; G-51 now keys end-repair on an OPEN interval with a per-interval O_EXCL marker, so the repaired interval can be closed again and count-less markers from earlier releases cannot keep it open. The journal-lifecycle rules' scope is declared — complete-anchor-stream assumption, doctor informational, `--strict-journal` not for the live store — and the recorded pre-adoption work (45 findings) stays unverifiable rather than repaired.
+- **G-68 — skip census + run audit (PR #42, merged `ce67e906`).** The AST census now resolves import aliases, `pytest.param(marks=...)` and aliased `@mark.xfail` against a frozen exact-set inventory (96 at authoring; 102 after #43/#44 add skip sites), and a session-finish audit (`logreport` + `collectreport` + `sessionfinish`) compares the run's own skips and xfails with the counted registry — subset-safe, with declared reason-prefix allowances, a loud load failure and one visible truncation point — so a converted site reds by nodeid.
+- **Doctor GitHub readiness (PR #45, merged `eebf022`).** `pact doctor` prints a read-only `github readiness` warning-class row (`ready` / `unauthenticated` / `unreachable` / `unavailable`) so an unverifiable ref is distinguishable from a broken network or auth; it probes only through a short-timeout `gh` subprocess (auth plus one independently corroborated reachability probe), never an HTTP client, and a bare 401/403 is not treated as GitHub evidence. G-58 remains OPEN and gated.
+- **Dated-records closure (PR #53, merged `b7f24c0`).** Append-only 2026-12-11 closure notes were
+  added to the roadmap v0.10.0 session-log row and `docs/review/p8-integration-review.md`; the
+  dated prose is unchanged and the notes cite G-68 (PR #42, `ce67e906`), G-69 (PR #44,
+  `3ebc029`) and the docs closure (PR #46, `f01bbb1`). The forge pointers name both the
+  register's G-58 row and the changelog entry; G-58 remains OPEN (gated).
+- **Forge read-only readiness consumer (PR #54, merged `c38cfa8`).** `pact doctor` gains a
+  `forge_readiness` row for the DSH adapter, doctor-only: the bridge resolves repository identity
+  fs-only, calls the host's `ctx.forge.readiness` once per lead activation, and writes one atomic
+  sanitized record at `{stateRoot}/pact-harness/forge-readiness.json`. Absent is never green, a
+  record older than 24 h is `stale`, and unauthenticated/unavailable/unknown/stale are exactly one
+  warning each; there is no model-facing tool, no gate/hook/bridge decision reads the record, and
+  G-58 stays gated (W7 live reachability remains unfaked evidence).
+- **Evidence.** Python 1091 passed + 1 skipped (1092 collected, re-measured), node 283/283,
+  `pact doctor --require-tier T0` exit 0, upstream verify on the pinned v4.9.4 tree 0 errors;
+  manifests 0.11.0 across `python/pyproject.toml`, `adapters/dsh/package.json` and
+  `python/src/pact_harness/__init__.py`.
+
+
+## v0.10.1 — released (PR #41 → `fa04977`; tag `v0.10.1`; GitHub release, PyPI and npm verified — the npm registry serves 0.10.1 as latest)
 
 Upstream maintenance release: absorb PACT-Plugin v4.9.4 (`25030f89`) and ship the PR A
-matcher/vocabulary seam. Prepared on the release branch; the tag and the release-close commit
-are a separate user decision.
+matcher/vocabulary seam. Released from the merge commit `fa04977`; this close-out commit is the released-state record.
 
 - **Matcher seam (PR #40).** One shared parser replaces five ad-hoc readers. The anchored
   alternation matcher is understood whole-string, so the runtime no longer silently misses
@@ -253,8 +355,6 @@ its named witness, or as a declaration with reproducible evidence.
   trusted publishing (OIDC); no registry token is stored. This is the path npm
   points at while it restricts 2FA-bypass tokens (account changes August 2026,
   direct publishing January 2027).
-
-## Unreleased
 
 ## v0.6.1 — 2026-12-03
 

@@ -78,7 +78,7 @@ reads this and [plan.md](plan.md) before touching code.
   (exit code, directive kinds, decode health) for all 24 frames; `replay`
   compares a tree against a baseline and names each changed, added or removed
   cell. The baseline for the pin is committed at
-  `harness/corpus/pact-4.9.4.json` (53 cells, 29 hooks) and a test fails if the
+  `harness/corpus/pact-4.9.5.json` (53 cells, 29 hooks) and a test fails if the
   tree stops reproducing it. `sync-upstream.sh` replays it after a bump, because
   conformance asks whether every registration is understood while replay asks
   whether any of them now answers differently. `pact upstream inspect` extracts the surface: 35
@@ -94,7 +94,7 @@ reads this and [plan.md](plan.md) before touching code.
   and matcher tokens are both compared, because grouping changes stop hooks
   running on a tool while every token survives. `pact upstream check` reads the
   repository's tags and reports how far the pin is from the latest release
-  (the pin now follows upstream's latest, 4.9.4).
+  (the pin now follows upstream's latest, 4.9.5).
   `tools/sync-upstream.sh` performs the whole absorb: fetch, checkout,
   regenerate, classify, verify, conformance, rewrite the pin — and never
   commits, so a human reviews what moved. A guard test compiles the script's
@@ -138,6 +138,33 @@ reads this and [plan.md](plan.md) before touching code.
   skipped by default; Node 247/247; conformance 48/0; doctor exit 0; lifecycle
   lane 36 checks / 0 failed / 0 not run. Evidence record:
   `docs/review/p8-evidence-ledger.md`.
+- **M17 — unified Kimi adapter closeout complete.** Rebased the unified branch
+  onto `origin/main` `a0b9da1`; verified integration `d48490d` has code parent
+  `3fa7f9e`. The integration restored the reviewed M12 production files lost
+  by the integration merge while retaining current-main doctor fixes, corrected
+  custom `PACT_HOME` reporting, and re-pinned the actual tree at 1,331 collected
+  tests / 105 skip sites / zero xfail. Current PACT 4.9.5 verification: two
+  hermetic macOS Python 3.12.7 full runs each produced 1,329 passed + 1 default
+  skip + 1 failure when the post-auth timeout witness timed out its immediate
+  fake-`gh` auth probe at 0.2 seconds; the focused witness passed on rerun, and
+  the current vendor pin is OK. Unprivileged Linux Docker Python 3.12.16 produced
+  1,329 passed + 1 default skip + 1 failure when the real 8 MiB board drain/ack
+  witness exceeded its worker deadline; its focused Linux rerun passed in 16.48
+  seconds. Historical PACT 4.9.4 verification: Python 3.12
+  1,322 passed + 1 default skip; Kimi host 104/104; DSH Node 283/283;
+  zero-PyYAML ABI/import/frame 91/91; state-contract 34/34 with at most four
+  compat writes; shadow and enforce doctors both errors=[] with 19 real MCP
+  tools and warm health. The unified ACP review completed four fresh serial warm
+  lanes, revision 2, all 342 cold paths and same-ID native resume with zero
+  failures in its successful session. Two independent real Desktop 1.7.0
+  sandboxes each completed one permitted specialist and real MCP calls with
+  zero failure hooks and native SessionEnd. These are scripted-provider adapter
+  receipts, not real-model semantic approval. No closeout-owned workers remain
+  and live config metadata is unchanged. Clean unprivileged Linux Python 3.12.16
+  also passes 1,322 tests + 1 skip and all 104 host tests, including the seven
+  former ACP CI failures, with repo-relative sanitized workflow receipts,
+  rebound hashes and no machine-local evidence dependency. Full evidence and session IDs are in
+  [docs/platforms/kimi-code.md](platforms/kimi-code.md#m17-unified-integration-closeout).
 
 ### DSH end-to-end evidence (current)
 
@@ -224,12 +251,13 @@ PYTHONPATH=python/src python3 -m pact_harness doctor --adapter claude-code
 ## Repository and release
 
 The project is public at https://github.com/michael-wojcik/pact-harness. The MIT
-license is in the repository; the current release line is v0.8.0 with both
-artifacts (PyPI and npm), preceded by v0.5.1/v0.5.0/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
+license is in the repository; the current release line is v0.11.1 with both
+artifacts (PyPI and npm), preceded by v0.11.0/v0.10.1/v0.10.0/v0.9.0/v0.8.0/v0.7.1/v0.7.0/
+v0.6.2/v0.6.1/v0.5.1/v0.5.0/v0.4.1/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
 the PACT 4.8.41 absorption was released as v0.5.1 (PR #13 → `433deac`), the P5
 release is v0.6.1 (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1` manifest bump), the
 PACT 4.8.42 absorption is released as v0.6.2 (PR #19 → `d2a04c7`), and the
-residuals close-out is released as `v0.7.0` (PR #25 → `129f2ed`; tag `v0.7.0`; verified GitHub, PyPI and npm). The G-41/G-52 in-repo close is released as `v0.7.1` (PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm). **P6 — DSH plugin integration** and the **PACT v4.9.1 absorption** are merged (PR #33 → `c127aea`, PR #34 → `aec75af`) and released as `v0.8.0` (PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm).
+residuals close-out is released as `v0.7.0` (PR #25 → `129f2ed`; tag `v0.7.0`; verified GitHub, PyPI and npm). The G-41/G-52 in-repo close is released as `v0.7.1` (PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm). **P6 — DSH plugin integration** and the **PACT v4.9.1 absorption** are merged (PR #33 → `c127aea`, PR #34 → `aec75af`) and released as `v0.8.0` (PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm). The PACT 4.9.4 absorption is released as v0.10.1 (PR #41 → `fa04977`; tag `v0.10.1`; GitHub release and PyPI verified; the npm publish step succeeded, registry propagation unconfirmed at close-out). The v0.11.0 release is released as v0.11.0 (PR #55 → `73445c6`; tag `v0.11.0`; GitHub release published 2026-12-12 with wheel and sdist, PyPI verified, npm verified — the registry serves 0.11.0 as latest). The v0.11.1 release is released as v0.11.1 (PR #60 → `edc9e2b`; tag `v0.11.1`; GitHub release published 2026-12-13 with wheel and sdist and a body generated from the CHANGELOG section by the hardened lane, PyPI verified; the npm publish job succeeded, registry propagation pending at close-out).
 
 History was rewritten to remove the one local machine path that had been
 committed inside the surface manifest: branches and tags now carry no such
@@ -246,7 +274,7 @@ PACT turn has been proven both in CI and locally.
 
 ## Upstream absorption
 
-The harness follows upstream's releases; the pin is now PACT v4.9.4 and nothing
+The harness follows upstream's releases; the pin is now PACT v4.9.5 and nothing
 is behind.
 
 v0.1.5 absorbed v4.8.37, whose only classified change was a 20-second timeout on
@@ -290,14 +318,40 @@ parser artifacts (`^(Agent`, `Write)$`) that the shared matcher parser removed;
 73 is the measured count. The absorbed gate gets a gate-matrix row at
 `mode: shadow` with promotion blocked pending a DSH-frame parity witness, and
 `tools/sync-upstream.sh` exits 3 on the added-only corpus delta by design; the
-reviewed completion harvests the new baseline. The 4.9.4 **verdict** corpus is
-committed at `harness/corpus/pact-4.9.4.json` (53 cells); the **upstream parity
-corpus is a CI/recorder artifact not committed for this pin**
+reviewed completion harvests the new baseline. The 4.9.4 **verdict** corpus was
+harvested and committed at that pin (53 cells); the **upstream parity
+corpus is a CI/recorder artifact not committed for that pin**
 (`harness/corpus/upstream/` has no `pact-4.9.4.json`), with G-53 covering the
 sync pipeline's corpus-harvest gap. `pact upstream verify` reports 0 errors,
 conformance exercises 35/35 registrations, and replay shows 0 changed cells
-against the new baseline. The PACT 4.9.4 absorption is prepared on this branch;
-it is not released, and the tag and release-close remain a separate user
+against the 4.9.4 baseline. The PACT 4.9.4 absorption was released as v0.10.1
+(PR #41 → `fa04977`; tag `v0.10.1`), as recorded in the release history above.
+
+v4.9.5 is an L2 surface change with 15 classified differences: three changed
+modules and twelve artifact texts. Only `hooks/missed_wake_scan.py` changes
+behavior (the single-waiter peer-wait alarm: `awaiting_peer_response` waits,
+keyed dedup on `(task_id, since, reason)`, and a `covers_since`-anchored
+staleness clock); `hooks/peer_inject.py` is docstring-only, and
+`hooks/shared/session_journal.py` is comments plus a behavior-equivalent
+timezone-guard refactor. The twelve prose artifacts cover peer discovery, the
+split consultation cap (`update:` is one message per peer per task, capped;
+`question:` exchanges are uncapped), the who-to-ask table,
+`awaiting_peer_response` waits, the single-waiter missed-wake alarm, and
+dispatches naming peers and the team-config path. No new registry, matcher,
+environment-read, event or artifact surface appears (35 registrations, 73
+artifacts, 29 hook modules); `pact upstream verify` reports 0 errors,
+conformance exercises 35/35 registrations across 24 frames (53 checks) with 0
+failures, and verdicts are unchanged from 4.9.4. The 4.9.5 **verdict** corpus is
+committed at `harness/corpus/pact-4.9.5.json` (53 cells); the **upstream parity
+corpus is a CI/recorder artifact not committed for this pin**
+(`harness/corpus/upstream/` has no `pact-4.9.5.json`): G-53 (DONE, PR #23)
+already harvests the upstream parity corpus when the optional
+`PACT_UPSTREAM_REPO` is set, and that variable was unset during this sync, so
+the recorder skipped it. The playbook compiles with unchanged counts
+— 13 commands, 13 personas, 22 protocols, 3 references, 21 skills, with
+`telegram-setup` the one excluded command, warnings `[]`, and the prose
+declaration counts still `ToolSearch`=15 and `python3`=135. The PACT 4.9.5
+absorption is not released; the tag and release-close remain a separate user
 decision.
 
 Pin-dependent tests and the corpus baseline filename follow the pin of record,

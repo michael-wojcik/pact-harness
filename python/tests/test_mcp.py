@@ -20,7 +20,8 @@ def plugin_root() -> Path:
     root = paths.find_harness_root()
     if root is None:
         pytest.skip("not running inside the harness checkout")
-    candidate = paths.resolve_plugin_root(env={}, harness_root=root)
+    env = {"PACT_PLUGIN_ROOT": os.environ["PACT_PLUGIN_ROOT"]} if os.environ.get("PACT_PLUGIN_ROOT") else {}
+    candidate = paths.resolve_plugin_root(env=env, harness_root=root)
     if candidate is None or not candidate.is_dir():
         pytest.skip("vendored submodule not checked out")
     return candidate
@@ -81,11 +82,22 @@ def test_tools_are_listed_with_schemas(server: McpServer) -> None:
         "pact_memory_search",
         "pact_memory_status",
         "pact_status",
+        "pact_team_create",
+        "pact_team_get",
+        "pact_member_add",
+        "pact_member_remove",
+        "pact_task_create",
+        "pact_task_update",
+        "pact_task_list",
+        "pact_task_get",
+        "pact_message_send",
+        "pact_message_list",
+        "pact_message_ack",
     }
     for tool in tools:
         assert tool["inputSchema"]["type"] == "object"
     assert TOOL_DEFINITIONS == tools
-    assert len(tools) == 8
+    assert len(tools) == 19
 
 
 def test_status_reports_t0_and_the_registry(server: McpServer, pin) -> None:
@@ -181,7 +193,7 @@ def test_the_serve_loop_answers_requests_and_survives_bad_input(server: McpServe
     assert len(lines) == 3
     assert lines[0]["result"]["serverInfo"]["name"] == "pact-harness"
     assert lines[1]["error"]["code"] == -32700
-    assert len(lines[2]["result"]["tools"]) == 8
+    assert len(lines[2]["result"]["tools"]) == 19
 
 
 def test_the_server_runs_as_a_process(tmp_path: Path) -> None:
@@ -215,4 +227,4 @@ def test_the_server_runs_as_a_process(tmp_path: Path) -> None:
     assert completed.returncode == 0, completed.stderr
     responses = [json.loads(line) for line in completed.stdout.splitlines()]
     assert responses[0]["result"]["protocolVersion"] == "2024-11-05"
-    assert len(responses[1]["result"]["tools"]) == 8
+    assert len(responses[1]["result"]["tools"]) == 19

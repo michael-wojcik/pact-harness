@@ -1,0 +1,55 @@
+default_model = "mock"
+default_permission_mode = "auto"
+telemetry = false
+[providers.mock]
+type = "openai"
+base_url = "http://127.0.0.1:@PORT@/v1"
+api_key = "mock-key"
+[models.mock]
+provider = "mock"
+model = "mock"
+max_context_size = 262144
+capabilities = ["tool_use", "dynamically_loaded_tools"]
+[watch]
+enabled = false
+[mcp]
+startup_wait_ms = 10000
+[experimental.cli]
+wait_for = true
+notify_user = true
+[[hooks]]
+event = "SessionStart"
+command = "/usr/bin/env PACT_HOOK_LOG=@ROOT@/artifacts/hooks.jsonl @PYTHON@ @ROOT@/hook_recorder.py"
+timeout = 5
+[[hooks]]
+event = "UserPromptSubmit"
+command = "/usr/bin/env PACT_HOOK_LOG=@ROOT@/artifacts/hooks.jsonl @PYTHON@ @ROOT@/hook_recorder.py"
+timeout = 5
+[[hooks]]
+event = "PreToolUse"
+command = "/usr/bin/env PACT_HOOK_LOG=@ROOT@/artifacts/hooks.jsonl @PYTHON@ @ROOT@/hook_recorder.py"
+timeout = 5
+[[hooks]]
+event = "PostToolUse"
+command = "/usr/bin/env PACT_HOOK_LOG=@ROOT@/artifacts/hooks.jsonl @PYTHON@ @ROOT@/hook_recorder.py"
+timeout = 5
+[[hooks]]
+event = "PostToolUseFailure"
+command = "/usr/bin/env PACT_HOOK_LOG=@ROOT@/artifacts/hooks.jsonl @PYTHON@ @ROOT@/hook_recorder.py"
+timeout = 5
+[[hooks]]
+event = "SubagentStart"
+command = "/usr/bin/env PACT_HOOK_LOG=@ROOT@/artifacts/hooks.jsonl @PYTHON@ @ROOT@/hook_recorder.py"
+timeout = 5
+[[hooks]]
+event = "SubagentStop"
+command = "/usr/bin/env PACT_HOOK_LOG=@ROOT@/artifacts/hooks.jsonl @PYTHON@ @ROOT@/hook_recorder.py"
+timeout = 5
+[[hooks]]
+event = "Stop"
+command = "/usr/bin/env PACT_HOOK_LOG=@ROOT@/artifacts/hooks.jsonl @PYTHON@ @ROOT@/hook_recorder.py"
+timeout = 5
+[[hooks]]
+event = "SessionEnd"
+command = "/usr/bin/env PACT_HOOK_LOG=@ROOT@/artifacts/hooks.jsonl @PYTHON@ @ROOT@/hook_recorder.py"
+timeout = 5

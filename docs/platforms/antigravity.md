@@ -400,5 +400,36 @@ an unavailable harness logs the error and emits `{"decision": "allow"}`.
   the final non-empty `/` segment before `sanitize_id` so PACT session and team
   identifiers stay unique within the 64-character contract limit.
 
+### PACT v4.9.5 peer coordination and boundary drain
+
+- **Team config path substitution (`{team_config_path}`):** Compiled command and
+  persona prose preserves the literal `{team_config_path}` placeholder. On
+  Antigravity, substitute it manually from the bridge's active state root
+  (`stateRoot` in `pact-config.json` when configured, else `PACT_HOME`, else
+  `~/.pact` — never `~/.claude`): `<state-root>/teams/<team_name>/config.json`
+  when a mirrored team config exists (`members[]` is a snapshot, not proof of a
+  live subagent; omit `Team config: ...` when none exists). Because compiled
+  platform notes are prepended only to `pact-orchestrator`, include the resolved
+  `Team config: <path>`, a `Your peers: ...` line from your live roster, and the
+  boundary-drain instruction below in every specialist dispatch prompt.
+- **Mirrored inbox existence witnesses (`boundary-drain`):** The bridge writes
+  `PACT_HOME/teams/<team>/inboxes/<name>.json` as a static empty stub
+  (`{"name": ..., "team": ..., "messages": []}`) — an existence witness only,
+  never populated from Antigravity's native `send_message` (which Antigravity
+  delivers directly at turn start). Teammates should not report
+  `boundary-drain: inbox empty`; instead report
+  `boundary-drain: unavailable — mirrored inbox is an existence witness only, not populated from native Antigravity messages`
+  at protocol boundaries and proceed fail-safe without marking directives
+  reconciled from the stub.
+- **Peer-wait alarms and peer roster (`missed_wake_scan`, `peer_inject`):**
+  `missed_wake_scan` runs unmodified on `SessionStart` and `UserPromptSubmit`
+  (`PreInvocation` when `invocationNum == 0`), but because Antigravity has no
+  native task board (`TaskCreate`/`TaskUpdate`), `intentional_wait` task files
+  under `<state-root>/tasks/<team>/` are not written natively; coordinate
+  blocked `question:` waits directly via `send_message`. `SubagentStart`
+  (`peer_inject`) and `PostCompact` are declared unsupported, so the lead's
+  dispatch `Your peers:` line is the primary peer roster channel and no
+  compaction-time alarm or roster refresh fires.
+
 For cross-platform surface gaps and the formal harness ABI contract, see
 [unsupported.md](unsupported.md) and [abi.md](../architecture/abi.md).

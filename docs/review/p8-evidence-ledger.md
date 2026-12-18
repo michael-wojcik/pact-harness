@@ -73,7 +73,9 @@ prepared until the tag exists.
 - G-64 conversion limit (cold review, PR #39): the counted registry and the frozen 93-site inventory
   catch NEW skip sites and env-state changes; an EXISTING site converted to default-firing keeps its
   identity and the whole suite stays green (877 passed / 22 skipped repro). Run-measured conversion
-  detection is registered as G-68 (OPEN); G-64 remains DONE with this explicit limit.
+  detection is registered as G-68; **closed by G-68 (PR #42, merge `ce67e906`)**: the session-finish
+  run audit now reds a converted site by nodeid, and the census resolves the alias/param/marker shapes.
+  G-64 remains DONE with this limit recorded as the state at PR #39.
 - G-66: payload content remains distrusted after sanitization (prompt injection and homoglyphs are
   not removed); the bounds are policy. TEST captured one real refusing-stop emission in this phase
   (a validate_handoff SubagentStop refusal through the installed pact hook --passthrough path,
@@ -124,7 +126,9 @@ prepared until the tag exists.
   skip site would move the frozen 93-site inventory; CI and the normal developer environment are
   non-root, so the checks are live there.
 - **G-64 conversion limit:** new skip sites and environment-state changes are caught; an existing skip
-  site converted to default-firing keeps its inventory identity and stays green. Tracked as G-68.
+  site converted to default-firing keeps its inventory identity and stays green. Tracked as G-68,
+  then **closed by PR #42 (`ce67e906`)**: the run audit compares the run's own skip reports with the
+  counted registry at session finish, so a conversion reds by nodeid.
 
 - **G-61 rule-set provenance (cold review, round 2):** the four lifecycle rules are inherited verbatim
   from the P7 test helper; productionization did not adjudicate them against real data. The local store
@@ -136,7 +140,8 @@ prepared until the tag exists.
 - **Skip census shape gaps (cold review, round 2):** the test-local AST census recognizes
   pytest.skip/skipif/importorskip/xfail, pytest.mark and pytestmark, but misses import aliases,
   pytest.param(marks=...), and aliased @mark.xfail. A skip added in one of those shapes changes no
-  inventory identity and no count. Added to G-68 rather than treated as covered.
+  inventory identity and no count. Added to G-68 rather than treated as covered; **closed by PR #42
+  (`ce67e906`)** with the widened census and its per-shape negative controls.
 
 ## 5. Environment and anchor
 

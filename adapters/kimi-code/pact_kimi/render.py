@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, Mapping
+
+
+@dataclass(frozen=True, slots=True)
+class RenderResult:
+    exit_code: int = 0
+    output: dict[str, Any] | None = None
+    stderr: str | None = None
+
+
+def render_success(
+    native: Mapping[str, Any],
+    response: Mapping[str, Any],
+    *,
+    mode: str,
+    local_issue: str | None = None,
+    deferred: list[str] | None = None,
+) -> RenderResult:
+    event = native.get("hook_event_name")
+    directives = response["envelope"]["directives"]
+    host_directives = response.get("host", {}).get("directives", [])
+    notices = [str(item["text"]) for item in directives if item["kind"] == "notify"]
+    context = [str(item["text"]) for item in directives if item["kind"] == "inject"]
+    for item in directives:
+        if item["kind"] == "compact_instructions":
+            notices.append("PACT compaction instructions cannot be rendered by this Kimi event")
+        elif item["kind"] == "block" and event == "SubagentStop":
+            label = "deferred" if mode == "enforce" else "would defer (shadow)"
+            notices.append(f"PACT SubagentStop refusal {label}: {_bounded(str(item['reason']))}")
+        elif item["kind"] in {"deny", "block", "cancel"} and event not in {"PreToolUse", "UserPromptSubmit", "Stop", "SubagentStop"}:
+            notices.append(f"PACT refusal is observation-only for {event}: {_bounded(str(item.get('reason', item['kind'])))}")
+        elif item["kind"] == "ask" and event == "PreToolUse":
+            notices.append("PACT requests approval; deferring to Kimi's native permission decision")
+        elif item["kind"] == "ask" and event not in {"UserPromptSubmit", "Stop"}:
+            notices.append(f"PACT approval request is observation-only for {event}")
+        elif item["kind"] == "hook_error":
+            if item.get("fatal"):
+                return failure_result(
+                    native,
+                    mode=mode,
+                    reason=f"PACT worker hook failure: {item['message']}",
+                )
+    deferred = deferred or []
+    refusal = _refusal(directives, native)
+    if deferred and _blockable(native):
+        reason = "; ".join(deferred)
+        if mode == "enforce":
+            return _deny(native, f"PACT deferred refusal: {reason}")
+        notices.append(f"PACT deferred refusal (shadow): {reason}")
+    if local_issue:
+        if mode == "enforce" and _blockable(native):
+            return _deny(native, f"PACT identity refusal: {local_issue}")
+        label = "shadow" if mode == "shadow" else "observation-only"
+        notices.append(f"PACT identity refusal ({label}): {local_issue}")
+    if refusal:
+        reason = str(refusal.get("reason") or "PACT refused this operation")
+        if mode == "enforce":
+            return _deny(native, reason)
+        notices.append(f"PACT would refuse (shadow): {_bounded(reason)}")
+    rewrites = _rewrites(event, host_directives)
+    if rewrites and mode == "enforce":
+        return _success(native, context, notices, rewrites=rewrites)
+    for rewrite in rewrites:
+        notices.append(f"PACT would apply {rewrite} (shadow)")
+    return _success(native, context, notices)
+
+
+def failure_result(
+    native: Mapping[str, Any] | None,
+    *,
+    mode: str,
+    reason: str,
+    force_deny: bool = False,
+) -> RenderResult:
+    bounded = _bounded(reason or "unknown host failure")
+    if native is not None and mode == "enforce" and force_deny:
+        return _deny(native, f"PACT host failure: {bounded}")
+    if native is None and mode == "enforce":
+        return _deny({"hook_event_name": "PreToolUse"}, f"PACT host failure: {bounded}")
+    if native is not None and mode == "enforce" and _blockable(native):
+        return _deny(native, f"PACT host failure: {bounded}")
+    label = "shadow" if mode == "shadow" else "observation-only"
+    return RenderResult(output={"systemMessage": f"PACT host failure ({label}): {bounded}"})
+
+
+def observation_blocks(response: Mapping[str, Any]) -> list[str]:
+    return [
+        str(item["reason"])
+        for item in response["envelope"]["directives"]
+        if item["kind"] == "block" and item.get("reason")
+    ]
+
+
+def observation_refusals(response: Mapping[str, Any]) -> list[str]:
+    reasons = []
+    for item in response["envelope"]["directives"]:
+        if item["kind"] in {"deny", "block", "cancel"}:
+            reasons.append(str(item.get("reason") or item["kind"]))
+    return reasons
+
+
+def _refusal(directives: list[dict[str, Any]], native: Mapping[str, Any]) -> dict[str, Any] | None:
+    event = native.get("hook_event_name")
+    kinds = {"deny", "cancel"} if event in {"PreToolUse", "UserPromptSubmit"} else set()
+    if event == "Stop":
+        kinds = {"deny", "block", "cancel"}
+    if event == "SubagentStop":
+        kinds = set()
+    for directive in directives:
+        if directive["kind"] in kinds:
+            return directive
+    for directive in directives:
+        if directive["kind"] == "ask":
+            if event == "PreToolUse":
+                return None
+            if event in {"UserPromptSubmit", "Stop"}:
+                return {"reason": directive.get("reason") or "PACT requires approval"}
+    return None
+
+
+def _rewrites(event: Any, directives: list[dict[str, Any]]) -> dict[str, Any]:
+    rewrites: dict[str, Any] = {}
+    for directive in directives:
+        if directive["kind"] == "update_input" and event == "PreToolUse":
+            rewrites["updatedInput"] = directive["input"]
+        elif directive["kind"] == "update_tool_output" and event == "PostToolUse":
+            rewrites["updatedToolOutput"] = directive["output"]
+    return rewrites
+
+
+def _success(
+    native: Mapping[str, Any],
+    context: list[str],
+    notices: list[str],
+    *,
+    rewrites: dict[str, Any] | None = None,
+) -> RenderResult:
+    event = native.get("hook_event_name")
+    output: dict[str, Any] = {}
+    specific: dict[str, Any] = {}
+    if context and event in {"SessionStart", "UserPromptSubmit"}:
+        specific["additionalContext"] = "\n\n".join(_native_skill_routes(item) for item in context)
+    elif context:
+        notices.append("PACT additionalContext is unsupported for this Kimi event")
+    specific.update(rewrites or {})
+    if notices:
+        output["systemMessage"] = "\n".join(_bounded(item) for item in notices)
+    if specific:
+        output["hookSpecificOutput"] = specific
+    return RenderResult(output=output or None)
+
+
+def _deny(native: Mapping[str, Any], reason: str) -> RenderResult:
+    bounded = _bounded(reason)
+    if native.get("hook_event_name") == "Stop" and native.get("stop_hook_active") is True:
+        return RenderResult(output={"systemMessage": f"PACT Stop block suppressed on continuation: {bounded}"})
+    output = {
+        "hookSpecificOutput": {
+            "permissionDecision": "deny",
+            "permissionDecisionReason": bounded,
+        }
+    }
+    return RenderResult(exit_code=2, output=output, stderr=bounded)
+
+
+def _blockable(native: Mapping[str, Any]) -> bool:
+    if native.get("hook_event_name") not in {"PreToolUse", "UserPromptSubmit", "Stop"}:
+        return False
+    return not (
+        native.get("hook_event_name") == "Stop"
+        and native.get("stop_hook_active") is True
+    )
+
+
+def _native_skill_routes(value: str) -> str:
+    return re.sub(r'(Skill\(\s*["\'])PACT:([A-Za-z0-9_-]+)', r'\1pact-harness:\2', value)
+
+
+def _bounded(value: str) -> str:
+    clean = "".join(character if character >= " " or character in "\n\t" else "?" for character in _native_skill_routes(value))
+    return clean[:4000]

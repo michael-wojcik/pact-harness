@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,11 +40,14 @@ from .paths import (
     plugin_dir,
     plugin_source,
     resolve_backlog_dir,
+    resolve_kimi_code_home,
     resolve_memory_dir,
     resolve_plugin_root,
     resolve_python,
     resolve_state_root,
 )
+from .runtime.decode import sanitize_directive_text
+from .runtime.record_read import RecordReadError, read_regular_file
 from .runtime.registry import HookRegistry, RegistryError
 from .runtime.transport import warm_supported
 from .vendor import inspect_vendor, load_pin
@@ -727,6 +731,265 @@ def _read_antigravity_activation(
     return projected, None, errors
 
 
+# --- GitHub readiness -------------------------------------------------------
+#
+# The doctor's GitHub availability signal, and the answer to "is this ref
+# missing, or is GitHub/auth temporarily broken?". G-58 stays OPEN and gated:
+# this is a warning-class diagnostic, never a bridge decision and never a gate
+# input. It is not the forge consumer: the BRIDGE calls ctx.forge.readiness and
+# writes the forge readiness record this doctor reads separately; this row is a
+# short-timeout `gh` subprocess (no HTTP client, no dependency). At most two
+# calls: the auth probe, then one reachability/readiness probe (the branches are
+# mutually exclusive, so 2 x 5 s is the worst case). PACT_GH overrides the command
+# path so tests drive fake scripts through the real subprocess classifier.
+
+GITHUB_READINESS_TIMEOUT_SECONDS = 5.0
+
+#: gh stderr markers for a network-class failure: DNS, proxy, TLS, timeout.
+_GITHUB_NETWORK_MARKERS = (
+    "could not resolve host",
+    "no such host",
+    "dial tcp",
+    "connection refused",
+    "connection reset",
+    "network is unreachable",
+    "tls handshake",
+    "proxyconnect",
+    "i/o timeout",
+    "context deadline exceeded",
+    "timed out",
+    "timeout",
+)
+
+#: A GitHub auth phrase: gh or GitHub wrote it, so the API answered and the
+#: network path worked. Reachability is decisive for these.
+_GITHUB_AUTH_PHRASE_MARKERS = (
+    "bad credentials",
+    "requires authentication",
+    "authentication failed",
+)
+
+#: A bare HTTP 401/403 can come from a proxy, so the status alone is NOT evidence
+#: that GitHub answered. It counts only with corroboration: a GitHub URL in the
+#: same message (or one of the auth phrases above).
+_GITHUB_HTTP_AUTH_STATUS_MARKERS = ("http 401", "http 403")
+
+#: The corroborating GitHub host evidence for an HTTP auth status.
+_GITHUB_URL_MARKERS = ("api.github.com", "github.com")
+
+#: gh makes no API request at all when it has no credentials. The auth axis is
+#: decided (the credentials are absent) and reachability was never tested, so
+#: this is not ambiguity about the host.
+_GITHUB_NO_CREDENTIAL_MARKERS = (
+    "to get started with github cli",
+    "populate the gh_token",
+    "not logged into any github hosts",
+    "not logged in to any github hosts",
+)
+
+#: The cheap reachability call. GET /rate_limit answers anonymously upstream, but
+#: gh still needs credentials to issue it; one constant so a witness can pin it.
+_GITHUB_REACHABILITY_ARGS = (
+    "api",
+    "--method",
+    "GET",
+    "/rate_limit",
+    "--jq",
+    ".rate.limit",
+)
+
+
+def _github_probe_text(raw: str) -> str:
+    """One clean bounded line: this text becomes a doctor warning, not a transcript.
+
+    Reuses the G-66 strip-then-bound primitive so a misbehaving gh cannot inject
+    terminal control sequences, and collapses newlines so the row stays one line.
+    """
+    return " ".join(sanitize_directive_text(raw, bound=240).split())
+
+
+def _github_probe(
+    command: str, args: Sequence[str], timeout_seconds: float
+) -> tuple[int | None, str, bool]:
+    """Run one gh probe: (exit code or None, one bounded output line, timed_out)."""
+    try:
+        completed = subprocess.run(
+            [command, *args],
+            capture_output=True,
+            text=True,
+            # A non-UTF-8 gh must not crash a warning-class row (S2).
+            errors="replace",
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "", True
+    except OSError as exc:
+        # The cause is user-visible too: same strip and bound as subprocess text.
+        return None, _github_probe_text(str(exc)), False
+    return (
+        completed.returncode,
+        _github_probe_text(completed.stderr or completed.stdout or ""),
+        False,
+    )
+
+
+def _github_matches(text: str, markers: Sequence[str]) -> bool:
+    lowered = text.lower()
+    return any(marker in lowered for marker in markers)
+
+
+def _github_reachability(resolved: str, timeout_seconds: float) -> tuple[str, str]:
+    """Probe GitHub reachability independently of the auth probe's own wording.
+
+    gh auth status needs the network itself, so its failure text cannot name the
+    network axis: a proxy-blocked run surfaces as an auth failure (S1). Returns
+    (verdict, text): "reachable" (the API answered -- a GitHub auth phrase or an
+    HTTP auth status corroborated by a GitHub URL counts, because the connection
+    worked), "unreachable" (timeout or network class), "unavailable" (gh could
+    not be executed), "no-credentials" (gh refused client-side with no
+    credentials at all: the auth axis is decided, reachability untested), or
+    "ambiguous" (a failure that is none of those -- including a bare proxy-origin
+    401/403, which proves nothing about GitHub; the caller reports unreachable
+    and carries the captured text).
+    """
+    code, text, timed_out = _github_probe(
+        resolved, _GITHUB_REACHABILITY_ARGS, timeout_seconds
+    )
+    if timed_out:
+        return "unreachable", f"gh api timed out after {timeout_seconds:g}s"
+    if code is None:
+        # gh broke between the auth probe and this one: the same "cannot execute"
+        # state the auth probe reports, so the row cannot contradict itself (N1).
+        return "unavailable", f"gh api could not be executed: {text or 'no output'}"
+    if code == 0:
+        return "reachable", text
+    if _github_matches(text, _GITHUB_NETWORK_MARKERS):
+        return "unreachable", f"gh api network failure: {text}"
+    if _github_matches(text, _GITHUB_AUTH_PHRASE_MARKERS):
+        return "reachable", f"gh api answered with an auth error: {text}"
+    if _github_matches(
+        text, _GITHUB_HTTP_AUTH_STATUS_MARKERS
+    ) and _github_matches(text, _GITHUB_URL_MARKERS):
+        # A 401/403 corroborated by a GitHub URL: the API answered.
+        return "reachable", f"gh api answered with an auth error: {text}"
+    if _github_matches(text, _GITHUB_NO_CREDENTIAL_MARKERS):
+        return "no-credentials", text
+    return (
+        "ambiguous",
+        f"gh api failure is neither network nor proven auth: {text or 'no output'}",
+    )
+
+
+def _github_readiness(
+    gh_command: str = "gh", *, timeout_seconds: float = GITHUB_READINESS_TIMEOUT_SECONDS
+) -> dict[str, str]:
+    """Classify GitHub availability for the doctor.
+
+    States: ready (authenticated and a cheap reachability call answered),
+    unauthenticated (the credentials are absent or rejected), unreachable (the
+    network path failed), unavailable (gh is absent or cannot be executed).
+
+    A failed auth probe is never trusted to name the network axis: gh auth status
+    needs the network itself, so a proxy-blocked run surfaces as an auth failure.
+    The classifier re-probes reachability independently (GET /rate_limit) before
+    choosing: a reachable API with failed auth is unauthenticated; an unreachable
+    one is unreachable whatever the auth text said; a failure that is neither is
+    reported unreachable with the captured text, so the ambiguity is visible in
+    the reason rather than guessed away. A bare HTTP 401/403 is not proof the API
+    answered -- it can be the proxy's own status -- so it counts as reachable only
+    with a GitHub auth phrase or a GitHub URL in the same message.
+    """
+    command = (gh_command or "").strip() or "gh"
+    resolved = shutil.which(command)
+    if resolved is None:
+        return {
+            "state": "unavailable",
+            "command": command,
+            "reason": f"gh is not installed ({command!r} is not an executable on PATH)",
+        }
+
+    code, text, timed_out = _github_probe(resolved, ("auth", "status"), timeout_seconds)
+    if timed_out:
+        return {
+            "state": "unreachable",
+            "command": command,
+            "reason": f"gh auth status timed out after {timeout_seconds:g}s",
+        }
+    if code is None:
+        return {
+            "state": "unavailable",
+            "command": command,
+            "reason": f"gh could not be executed: {text or 'no output'}",
+        }
+    if code != 0:
+        auth_text = text or f"gh auth status exited {code}"
+        verdict, reach = _github_reachability(resolved, timeout_seconds)
+        if verdict == "reachable":
+            return {
+                "state": "unauthenticated",
+                "command": command,
+                "reason": (
+                    f"gh is not authenticated: {auth_text}; "
+                    f"GitHub is reachable ({reach})"
+                ),
+            }
+        if verdict == "unreachable":
+            return {
+                "state": "unreachable",
+                "command": command,
+                "reason": (
+                    "gh auth failed and GitHub could not be reached: "
+                    f"{reach}; auth output: {auth_text}"
+                ),
+            }
+        if verdict == "unavailable":
+            return {
+                "state": "unavailable",
+                "command": command,
+                "reason": (
+                    f"gh could not be executed for the reachability probe: {reach}; "
+                    f"auth output: {auth_text}"
+                ),
+            }
+        if verdict == "no-credentials":
+            return {
+                "state": "unauthenticated",
+                "command": command,
+                "reason": (
+                    f"gh has no credentials: {auth_text}; "
+                    "reachability was not tested"
+                ),
+            }
+        return {
+            "state": "unreachable",
+            "command": command,
+            "reason": (
+                "gh auth failed and reachability is ambiguous: "
+                f"{reach}; treated as unreachable"
+            ),
+        }
+
+    verdict, reach = _github_reachability(resolved, timeout_seconds)
+    if verdict == "unavailable":
+        return {
+            "state": "unavailable",
+            "command": command,
+            "reason": f"gh could not be executed for the readiness probe: {reach}",
+        }
+    if verdict != "reachable":
+        return {
+            "state": "unreachable",
+            "command": command,
+            "reason": f"gh api failed after a successful auth check: {reach}",
+        }
+    return {
+        "state": "ready",
+        "command": command,
+        "reason": f"gh is authenticated and GitHub answered (rate limit {reach or 'ok'})",
+    }
+
+
 def _bundle_state(value: object) -> str:
     """One bundle-service state; None means the record never probed it."""
     if value is True:
@@ -734,6 +997,306 @@ def _bundle_state(value: object) -> str:
     if value is False:
         return "not mounted (probed)"
     return "not probed by this record"
+
+
+#: The G-58 forge row's freshness bound: older than this is stale.
+FORGE_READINESS_FRESH_SECONDS = 24 * 3600
+#: Every record state this doctor recognizes; anything else is unknown.
+FORGE_READINESS_STATES = frozenset(
+    {"ready", "unauthenticated", "unavailable", "not-applicable", "unknown"}
+)
+
+
+def _forge_age_text(seconds: int | None) -> str:
+    if seconds is None:
+        return "unknown age"
+    if seconds < 60:
+        return f"{seconds}s ago"
+    if seconds < 3600:
+        return f"{seconds // 60}m ago"
+    if seconds < 86400:
+        return f"{seconds // 3600}h ago"
+    return f"{seconds // 86400}d ago"
+
+
+#: A record larger than this is not read; the bridge's own record is tiny.
+FORGE_RECORD_MAX_BYTES = 64 * 1024
+#: A checkedAt more than this far in the future is untrusted clock data.
+FORGE_FUTURE_SKEW_SECONDS = 300
+#: The only record markers this doctor accepts.
+FORGE_RECORD_MARKERS = ("forge-readiness", 1, "dsh-bridge")
+
+
+def _forge_scrub_surrogates(text: str) -> str:
+    """Replace lone surrogates so a print can never raise UnicodeEncodeError."""
+    return "".join(
+        "\ufffd" if 0xD800 <= ord(char) <= 0xDFFF else char for char in text
+    )
+
+
+def _forge_display_text(raw: object, *, bound: int = 240) -> str:
+    """One sanitized, bounded display line of unparseable record text."""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = sanitize_directive_text(raw, bound=bound)
+    # A JSON payload can carry a lone surrogate (U+D800..U+DFFF); stripping
+    # controls does not remove it, and printing it raises. Replace, never crash.
+    cleaned = _forge_scrub_surrogates(cleaned)
+    collapsed = " ".join(cleaned.split())
+    # The bound is the TOTAL: sanitize_directive_text may add a marker line,
+    # which must not push the display field past its nominal bound.
+    if len(collapsed) <= bound:
+        return collapsed
+    suffix = " [truncated]"
+    if bound <= len(suffix):
+        return collapsed[:bound]
+    return collapsed[: bound - len(suffix)] + suffix
+
+
+def _forge_clean_repository(raw: object) -> dict[str, str] | None:
+    """Whitelist the four identity fields; every value is untrusted text."""
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, str] = {}
+    for key in ("forge", "host", "owner", "name"):
+        value = raw.get(key)
+        if isinstance(value, str):
+            rendered = _forge_display_text(value, bound=120)
+            if rendered:
+                cleaned[key] = rendered
+    return cleaned or None
+
+
+def _forge_clean_service(raw: object) -> dict[str, object] | None:
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, object] = {}
+    if isinstance(raw.get("mounted"), bool):
+        cleaned["mounted"] = raw["mounted"]
+    if isinstance(raw.get("pluginVersion"), str):
+        rendered = _forge_display_text(raw["pluginVersion"], bound=80)
+        if rendered:
+            cleaned["pluginVersion"] = rendered
+    return cleaned or None
+
+
+def _forge_clean_session(raw: object) -> dict[str, str] | None:
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, str] = {}
+    for key, bound in (("id", 200), ("cwd", 400)):
+        value = raw.get(key)
+        if isinstance(value, str):
+            rendered = _forge_display_text(value, bound=bound)
+            if rendered:
+                cleaned[key] = rendered
+    return cleaned or None
+
+
+def _forge_attribution(session: Mapping[str, str] | None) -> str:
+    if not session:
+        return ""
+    id_text = session.get("id")
+    cwd_text = session.get("cwd")
+    if id_text and cwd_text:
+        return f"; session {id_text} @ {cwd_text}"
+    if id_text:
+        return f"; session {id_text}"
+    if cwd_text:
+        return f"; cwd {cwd_text}"
+    return ""
+
+
+def _forge_readiness(path: Path) -> dict[str, Any]:
+    """Read the bridge's forge readiness record; never green on doubt.
+
+    The record is untrusted text and reported evidence, not authority. Every
+    record-derived string is sanitized and bounded before it reaches a display
+    sink; an absent record is its own 'not reported' state (never green); a
+    record with foreign markers, a corrupt shape, a mounted-less provider
+    state, a future checkedAt or stale age can never render ready. Consumer-side
+    states stay distinct from provider states, so "no forge bundle in this
+    profile" never reads as "GitHub is down".
+    """
+    payload: dict[str, Any] = {
+        "status": "not-reported",
+        "record_status": None,
+        "display": "not reported (no bridge record)",
+        "reason": None,
+        "checkedAt": None,
+        "ageSeconds": None,
+        "stale": False,
+        "service": None,
+        "repository": None,
+        "session": None,
+        "message": None,
+        "detail": None,
+    }
+    def unreadable(reason: str) -> dict[str, Any]:
+        payload.update(
+            {
+                "status": "unknown",
+                "display": "unknown (record unreadable)",
+                "reason": _forge_display_text(reason),
+                "stale": False,
+            }
+        )
+        return payload
+
+    # Open the record ONCE, non-blocking, and type-check the HANDLE - never the
+    # path. An is_file() gate races an agent-writable path being swapped for a
+    # FIFO between the gate and the open; opening a FIFO for read would block
+    # the doctor forever. O_NONBLOCK makes a FIFO open return immediately, and
+    # fstat on the descriptor is the authoritative type decision.
+    try:
+        opened = read_regular_file(path, max_bytes=FORGE_RECORD_MAX_BYTES)
+    except RecordReadError as exc:
+        return unreadable(str(exc))
+    if opened is None:
+        return payload
+    raw, _ = opened
+    if len(raw) > FORGE_RECORD_MAX_BYTES:
+        return unreadable("record exceeds the 64 KiB read cap")
+    try:
+        loaded = json.loads(raw.decode("utf-8"))
+    except RecursionError:
+        # A deeply nested (but valid) record can hit the C parser's recursion
+        # limit on 3.12; that is malformed evidence, never a doctor crash.
+        return unreadable("record nesting exceeds the parser depth")
+    except (OSError, ValueError) as exc:
+        return unreadable(f"record unreadable: {exc}")
+    if not isinstance(loaded, dict):
+        return unreadable("record is not a JSON object")
+    # S2: a syntactically valid foreign record is not a forge readiness record.
+    schema_version = loaded.get("schemaVersion")
+    if (
+        loaded.get("kind") != FORGE_RECORD_MARKERS[0]
+        or not isinstance(schema_version, int)
+        or isinstance(schema_version, bool)
+        or schema_version != FORGE_RECORD_MARKERS[1]
+        or loaded.get("source") != FORGE_RECORD_MARKERS[2]
+    ):
+        return unreadable("record markers are not forge-readiness/schemaVersion 1/dsh-bridge")
+
+    record_status = loaded.get("status")
+    service = _forge_clean_service(loaded.get("service"))
+    repository = _forge_clean_repository(loaded.get("repository"))
+    session = _forge_clean_session(loaded.get("session"))
+    message_text = _forge_display_text(loaded.get("message"))
+    detail = _forge_display_text(loaded.get("detail")) or None
+    host = repository.get("host") if repository else None
+    owner = repository.get("owner") if repository else None
+    name = repository.get("name") if repository else None
+    has_repository = all(isinstance(value, str) and value for value in (host, owner, name))
+    attribution = _forge_attribution(session)
+
+    checked_at = loaded.get("checkedAt")
+    try:
+        moment = datetime.fromisoformat(str(checked_at).replace("Z", "+00:00"))
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        # Normalization belongs inside the guard: astimezone() on a year-1 local
+        # time can overflow when converted to UTC (New-1).
+        normalized_checked = moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        now = datetime.now(timezone.utc)
+        if (moment - now).total_seconds() > FORGE_FUTURE_SKEW_SECONDS:
+            return unreadable("record checkedAt is in the future")
+        age_seconds: int = max(0, int((now - moment).total_seconds()))
+    except (OverflowError, TypeError, ValueError):
+        return unreadable("record has no valid checkedAt")
+    stale = age_seconds > FORGE_READINESS_FRESH_SECONDS
+
+    if not isinstance(record_status, str) or record_status not in FORGE_READINESS_STATES:
+        # Never echo the untrusted value: it would reach the warning line.
+        return unreadable("record status is not a recognized readiness state")
+
+    payload.update(
+        {
+            "record_status": record_status,
+            "checkedAt": normalized_checked,
+            "ageSeconds": age_seconds,
+            "stale": stale,
+            "service": service,
+            "repository": repository,
+            "session": session,
+            "message": message_text or None,
+            "detail": detail,
+        }
+    )
+
+    # Lead ruling: staleness applies to EVERY record state except absent. An
+    # old not-applicable or unknown record is not current evidence.
+    if stale:
+        payload.update(
+            {
+                "status": "stale",
+                "display": (
+                    f"stale (checked {_forge_age_text(age_seconds)}); "
+                    f"last state {record_status}{attribution}"
+                ),
+                "reason": f"record older than {FORGE_READINESS_FRESH_SECONDS // 3600}h",
+            }
+        )
+        return payload
+
+    if record_status == "ready":
+        if not (
+            isinstance(service, dict)
+            and service.get("mounted") is True
+            and has_repository
+        ):
+            return unreadable("ready record without a mounted service and repository")
+        payload.update(
+            {
+                "status": "ready",
+                "display": (
+                    f"ready ({host}/{owner}/{name}, checked "
+                    f"{_forge_age_text(age_seconds)}){attribution}"
+                ),
+            }
+        )
+        return payload
+
+    if record_status in ("unauthenticated", "unavailable"):
+        if not (isinstance(service, dict) and service.get("mounted") is True):
+            return unreadable(f"{record_status} record without a mounted service")
+        where = (
+            f" ({host}/{owner}/{name}, checked {_forge_age_text(age_seconds)})"
+            if has_repository
+            else f" (checked {_forge_age_text(age_seconds)})"
+        )
+        suffix = f": {message_text}" if message_text else ""
+        payload.update(
+            {
+                "status": record_status,
+                "display": record_status + where + suffix + attribution,
+                "reason": (
+                    f"the host's forge service reported {record_status}" + suffix
+                ),
+            }
+        )
+        return payload
+
+    if record_status == "not-applicable":
+        reason = detail or "no reason recorded"
+        payload.update(
+            {
+                "status": "not-applicable",
+                "display": f"not applicable ({reason}){attribution}",
+                "reason": reason,
+            }
+        )
+        return payload
+
+    reason_text = message_text or detail or "no reason recorded"
+    payload.update(
+        {
+            "status": "unknown",
+            "display": f"unknown ({reason_text}){attribution}",
+            "reason": reason_text,
+        }
+    )
+    return payload
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -810,6 +1373,47 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
 
     state = resolve_state_root(adapter=adapter)
+    kimi_code_payload: dict[str, Any] | None = None
+    if adapter == "kimi-code":
+        from .install.kimi_code import doctor_kimi_code
+
+        kimi_code_payload = doctor_kimi_code(
+            kimi_home=resolve_kimi_code_home(),
+            state_root=state.path,
+            env=os.environ,
+        )
+        errors.extend(kimi_code_payload["errors"])
+        warnings.extend(kimi_code_payload["warnings"])
+        notes.extend(kimi_code_payload["notes"])
+
+    # ALERT fix: a warm worker that outlived its plugin tree still caches the
+    # old imports and registry, so report live workers whose identity differs
+    # from the current tree. Doctor sees records under its own resolved state
+    # root only, and the digest covers hooks/** only; both limits are stated in
+    # the payload so a reader is not misled by the check's coverage.
+    worker_identity_payload: dict[str, Any] | None = None
+    if adapter == "dsh" and plugin is not None:
+        from .runtime.worker_identity import (
+            TreeUnstableError,
+            stale_worker_findings,
+            worker_identity_limit,
+        )
+
+        worker_identity_payload = {
+            "findings": [],
+            "unreadable": None,
+            "limit": worker_identity_limit(),
+        }
+        try:
+            worker_findings = stale_worker_findings(state.path, plugin)
+        except (OSError, TreeUnstableError) as exc:
+            # An unreadable tree is a finding, never a crash: the identity is
+            # exactly what cannot be trusted, and the doctor must say so.
+            worker_identity_payload["unreadable"] = str(exc)
+            warnings.append(f"worker_identity_unreadable: {exc}")
+        else:
+            worker_identity_payload["findings"] = worker_findings
+            warnings.extend(worker_findings)
 
     # G-61: the journal lifecycle block is PACT-generic state (every adapter).
     # Findings aggregate into exactly ONE warning entry by default; the strict
@@ -864,31 +1468,40 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         except PactHarnessError:
             applicability_payload = None
 
+    adapter_definition = get_adapter(adapter) if implemented else None
+    tool_catalog_declaration = getattr(adapter_definition, "tool_catalog", None)
+    claim_declaration = getattr(adapter_definition, "claim_matrix", None)
+    conformance_enabled = implemented and adapter in {"dsh", "kimi-code"}
+
     event_coverage_payload: dict[str, object] | None = None
-    if adapter in ("dsh", "antigravity") and plugin is not None:
+    if adapter in {"dsh", "kimi-code", "antigravity"} and plugin is not None:
         from .conformance.coverage import (
             CoverageError,
             bridge_inventory_paths,
             evaluate_coverage,
             read_antigravity_inventory,
             read_bridge_inventory,
+            read_kimi_bridge_inventory,
             summarize,
         )
 
-        if adapter == "dsh":
+        if adapter in {"dsh", "kimi-code"}:
             if root is not None:
-                events_js, tools_js = bridge_inventory_paths(root)
                 try:
-                    report = evaluate_coverage(
-                        plugin, adapter, read_bridge_inventory(events_js, tools_js)
-                    )
-                except CoverageError as exc:
-                    # An installed wheel need not ship adapters/dsh, and node may be
-                    # absent: the evidence is unreadable, not the platform broken. One
-                    # warning keeps the doctor usable while saying the check did not run.
-                    warnings.append(f"event coverage unavailable: {exc}")
-                except PactHarnessError as exc:
-                    warnings.append(f"event coverage unavailable: {exc}")
+                    if adapter == "dsh":
+                        events_js, tools_js = bridge_inventory_paths(root)
+                        inventory = read_bridge_inventory(events_js, tools_js)
+                    else:
+                        inventory = read_kimi_bridge_inventory(root)
+                    report = evaluate_coverage(plugin, adapter, inventory)
+                except (CoverageError, PactHarnessError) as exc:
+                    if adapter == "dsh":
+                        # An installed wheel need not ship adapters/dsh, and node may be
+                        # absent: the evidence is unreadable, not the platform broken. One
+                        # warning keeps the doctor usable while saying the check did not run.
+                        warnings.append(f"event coverage unavailable: {exc}")
+                    else:
+                        errors.append(f"event_coverage_load_failed: {exc}")
                 else:
                     event_coverage_payload = summarize(report)
                     for declaration in report.unsupported:
@@ -913,7 +1526,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     matrix_obj: Any = None
     matrix_error: str | None = None
-    if adapter == "dsh":
+    if conformance_enabled:
         from .conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
 
         if root is None:
@@ -921,11 +1534,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             warnings.append(f"gate matrix unavailable: {matrix_error}")
         else:
             try:
-                matrix_obj = load_matrix(harness_matrix_path(root))
+                matrix_path = (
+                    harness_matrix_path(root)
+                    if adapter == "dsh"
+                    else harness_matrix_path(root, adapter)
+                )
+                matrix_obj = load_matrix(matrix_path)
             except GateMatrixError as exc:
-                # In a checkout an unreadable/corrupt matrix is a broken SSOT,
-                # not a missing optional: the doctor fails (S3). The wheel path
-                # above stays warning-only.
                 matrix_error = str(exc)
                 errors.append(f"gate_matrix_load_failed: {exc}")
 
@@ -944,6 +1559,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
             except (OSError, ValueError) as exc:
                 activation_error = f"cannot read {activation_path}: {exc}"
+    elif adapter == "kimi-code" and isinstance(kimi_code_payload, dict):
+        managed_gates = kimi_code_payload.get("gates")
+        if isinstance(managed_gates, dict) and managed_gates.get("mode") in {"shadow", "enforce"}:
+            activation_payload = {
+                "mode": managed_gates["mode"],
+                "activatedAt": "validated managed-plugin configuration",
+            }
 
     profile_settings: Mapping[str, Any] | None = None
     if matrix_obj is not None:
@@ -969,6 +1591,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 f"gate_profile_ambiguous: multiple pact-harness profiles found ({names}); "
                 "gate drift is not compared -- pass --profile to pact mode"
             )
+    if adapter == "kimi-code" and isinstance(activation_payload, dict):
+        profile_settings = {"mode": activation_payload.get("mode")}
 
     gates_payload: dict[str, object] | None = None
     if matrix_obj is not None:
@@ -1015,54 +1639,81 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             profile=profile_settings,
             activation=activation_payload,
             env=gate_env,
+            adapter_id=adapter,
         )
         gates_payload = summarize_gates(gates_report)
         errors.extend(gates_report.failures)
         warnings.extend(gates_report.warnings)
 
     tool_catalog_payload: dict[str, object] | None = None
-    if adapter == "dsh" and root is not None and implemented:
+    if conformance_enabled and root is not None:
         from .conformance.catalog import ToolCatalogError, evaluate_catalog_path
         from .conformance.catalog import summarize as summarize_catalog
 
-        declaration = getattr(get_adapter(adapter), "tool_catalog", None)
-        if not isinstance(declaration, str) or not declaration.strip():
+        if not isinstance(tool_catalog_declaration, str) or not tool_catalog_declaration.strip():
             warnings.append("tool catalog unavailable: the adapter declares no tool catalog")
         else:
-            catalog_file = Path(declaration)
+            catalog_file = Path(tool_catalog_declaration)
             if not catalog_file.is_absolute():
                 catalog_file = root / catalog_file
             live_tools: list[str] | None = None
             live_scope: str | None = None
-            if isinstance(activation_payload, dict):
+            if adapter == "dsh" and isinstance(activation_payload, dict):
                 tools_record = activation_payload.get("tools")
                 if isinstance(tools_record, dict) and isinstance(tools_record.get("names"), list):
                     live_tools = [str(name) for name in tools_record["names"]]
                     scope_value = tools_record.get("scope")
-                    # P6 §2.6: a legacy record has no scope field; None keeps
-                    # the old per-row drift behaviour plus a provenance note.
                     live_scope = scope_value if isinstance(scope_value, str) else None
+            elif isinstance(kimi_code_payload, dict):
+                tools_record = kimi_code_payload.get("tool_claims")
+                if isinstance(tools_record, dict) and isinstance(tools_record.get("tools"), list):
+                    live_tools = [
+                        f"mcp__pact__{name}"
+                        for name in tools_record["tools"]
+                        if isinstance(name, str)
+                    ]
+            observed_tools = (
+                event_coverage_payload.get("native_tools")
+                if isinstance(event_coverage_payload, dict)
+                else None
+            )
+            observed_names = (
+                [str(name) for name in observed_tools]
+                if isinstance(observed_tools, list)
+                else None
+            )
             try:
                 catalog_report = evaluate_catalog_path(
                     catalog_file,
                     matrix=matrix_obj,
                     live_tools=live_tools,
                     live_scope=live_scope,
+                    adapter_id=adapter,
+                    observed_tools=observed_names,
+                    live_channel="bridge" if adapter == "kimi-code" else None,
+                    live_drift_is_error=adapter == "kimi-code",
                 )
             except ToolCatalogError as exc:
-                warnings.append(f"tool catalog unavailable: {exc}")
+                if adapter == "dsh":
+                    warnings.append(f"tool catalog unavailable: {exc}")
+                else:
+                    errors.append(f"tool_catalog_load_failed: {exc}")
             else:
                 tool_catalog_payload = summarize_catalog(catalog_report)
                 errors.extend(catalog_report.failures)
                 warnings.extend(catalog_report.warnings)
 
     claim_matrix_payload: dict[str, object] | None = None
-    if adapter == "dsh" and root is not None and implemented:
-        from .conformance.claims import ClaimMatrixError, evaluate_claim_matrix
-        from .conformance.claims import read_claim_matrix
+    if conformance_enabled and root is not None:
+        from .conformance.claims import (
+            ClaimMatrixError,
+            evaluate_claim_matrix,
+            read_claim_matrix,
+            unsupported_declaration_path,
+            witness_bindings_path,
+        )
         from .conformance.claims import summarize as summarize_claims
 
-        claim_declaration = getattr(get_adapter(adapter), "claim_matrix", None)
         if not isinstance(claim_declaration, str) or not claim_declaration.strip():
             warnings.append("claim matrix unavailable: the adapter declares no claim matrix")
         else:
@@ -1075,10 +1726,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     capability.value
                     for capability in get_adapter(adapter).capabilities.capabilities
                 ]
-                unsupported_file = root / "docs" / "platforms" / "unsupported.md"
+                unsupported_file = unsupported_declaration_path(root, adapter)
                 try:
                     unsupported_doc = unsupported_file.read_text(encoding="utf-8")
-                except OSError:
+                except (OSError, UnicodeDecodeError):
                     unsupported_doc = ""
                     warnings.append(
                         f"claim matrix unsupported declaration unavailable: {unsupported_file}"
@@ -1089,9 +1740,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     repo_root=root,
                     unsupported_doc=unsupported_doc,
                     adapter_id=adapter,
+                    witness_bindings_relative=witness_bindings_path(
+                        root, adapter
+                    ).relative_to(root),
                 )
             except ClaimMatrixError as exc:
-                warnings.append(f"claim matrix unavailable: {exc}")
+                if adapter == "dsh":
+                    warnings.append(f"claim matrix unavailable: {exc}")
+                else:
+                    errors.append(f"claim_matrix_load_failed: {exc}")
             else:
                 claim_matrix_payload = summarize_claims(claim_report)
                 errors.extend(claim_report.failures)
@@ -1166,6 +1823,28 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     schema_problems = _schema_problems()
     errors.extend(schema_problems)
 
+    # GitHub readiness is a WARNING-class, doctor-only signal (G-58 stays OPEN:
+    # no bridge decision may consult it, and the adapter still never calls
+    # forge). A non-ready state adds exactly one warning; ready leaves the
+    # doctor green. PACT_GH overrides the command path for the tests' fake gh.
+    github = _github_readiness(
+        (os.environ.get("PACT_GH") or "").strip() or "gh",
+        timeout_seconds=GITHUB_READINESS_TIMEOUT_SECONDS,
+    )
+    if github["state"] != "ready":
+        warnings.append(f"github readiness: {github['state']} -- {github['reason']}")
+
+    # G-58 forge readiness: a record-reading, warning-class row for the DSH
+    # adapter only. It reports what the host's forge service saw (never a
+    # doctor-side shell probe), is never an error or a tier input, and can
+    # never render ready from an absent, corrupt or stale record. No bridge
+    # decision consults it; this row is the whole consumer.
+    forge: dict[str, Any] | None = None
+    if adapter == "dsh":
+        forge = _forge_readiness(state.path / "pact-harness" / "forge-readiness.json")
+        if forge["status"] in ("unauthenticated", "unavailable", "unknown", "stale"):
+            warnings.append(f"forge readiness: {forge['status']} -- {forge['reason']}")
+
     if args.require_tier:
         try:
             required = Tier(args.require_tier)
@@ -1197,7 +1876,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "lifecycle": lifecycle,
         "wake_ledger": wake_ledger,
         "journal": journal_payload,
+        "github_readiness": github,
         "task_mirror": mirror_payload,
+        "worker_identity": worker_identity_payload,
         "agent_memory_root": str(agent_memory_root) if agent_memory_root is not None else None,
         "agent_memory": agent_memory,
         "plugin_root": str(plugin) if plugin else None,
@@ -1214,13 +1895,20 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "bundles": bundles_payload,
         "gates": gates_payload,
         "gate_matrix_error": matrix_error,
-        "activation": activation_payload,
+        "activation": (
+            kimi_code_payload.get("activation")
+            if kimi_code_payload is not None
+            else activation_payload
+        ),
         "activation_error": activation_error,
+        "kimi_code": kimi_code_payload,
         "transport": {"cold": True, "warm": warm_supported()},
         "errors": errors,
         "warnings": warnings,
         "notes": notes,
     }
+    if forge is not None:
+        payload["forge_readiness"] = forge
 
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
@@ -1453,6 +2141,26 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 print(f"activation   : error ({activation_error})")
             else:
                 print("activation   : none recorded for this adapter")
+        if kimi_code_payload is not None:
+            activation = kimi_code_payload.get("activation", {})
+            coverage = kimi_code_payload.get("coverage", {})
+            tools = kimi_code_payload.get("tool_claims", {})
+            print(
+                "kimi install : "
+                f"{kimi_code_payload.get('plugin_root')} "
+                f"(mode {kimi_code_payload.get('mode', 'unknown')}, "
+                f"active {activation.get('enabled', False) if isinstance(activation, dict) else False})"
+            )
+            if isinstance(coverage, dict):
+                print(
+                    "kimi hooks   : "
+                    f"{coverage.get('registrations', 0)} registrations on "
+                    f"{len(coverage.get('events', []))} events"
+                )
+            if isinstance(tools, dict) and tools:
+                print(f"kimi MCP     : {len(tools.get('tools', []))} tools, healthy {tools.get('ok', False)}")
+            for limitation in kimi_code_payload.get("host_limitations", []):
+                print(f"host limit   : {limitation}")
         if bundles_payload is not None:
             print(
                 "bundles      : "
@@ -1475,6 +2183,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "transport    : cold"
             + ("; warm available" if warm_supported() else "; warm unavailable on this platform")
         )
+        print(f"github       : {github['state']} ({github['reason']})")
+        if forge is not None:
+            print(f"forge        : {forge['display']}")
         print(
             f"checks       : {len(errors)} error(s), {len(warnings)} warning(s), {len(notes)} note(s)"
         )
@@ -1698,6 +2409,8 @@ def _cmd_install(args: argparse.Namespace) -> int:
         return _cmd_install_generic(args)
     if args.platform == "claude-code":
         return _cmd_install_claude_code(args)
+    if args.platform == "kimi-code":
+        return _cmd_install_kimi_code(args)
     if args.platform != "dsh":
         print(f"pact: install for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
@@ -1750,6 +2463,8 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
         return _cmd_uninstall_generic(args)
     if args.platform == "claude-code":
         return _cmd_uninstall_claude_code(args)
+    if args.platform == "kimi-code":
+        return _cmd_uninstall_kimi_code(args)
     if args.platform != "dsh":
         print(f"pact: uninstall for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
@@ -2614,6 +3329,69 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_install_kimi_code(args: argparse.Namespace) -> int:
+    from .install.kimi_code import KimiCodeInstallError, install_kimi_code
+
+    mode = args.mode
+    if mode is not None and mode not in {"shadow", "enforce"}:
+        print("pact: kimi-code mode must be shadow or enforce", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        result = install_kimi_code(
+            source=Path(args.adapter_root) if getattr(args, "adapter_root", None) else None,
+            kimi_home=Path(args.kimi_home) if getattr(args, "kimi_home", None) else None,
+            state_root=Path(args.state_root) if getattr(args, "state_root", None) else None,
+            mode=mode,
+            python=getattr(args, "python", None),
+            main_agent=(
+                "" if getattr(args, "main_agent", None) == "none"
+                else getattr(args, "main_agent", None)
+            ),
+        )
+    except (KimiCodeInstallError, PactHarnessError) as exc:
+        print(f"pact: {exc}", file=sys.stderr)
+        return EXIT_PROBLEM
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"installed kimi-code in {result.mode} mode")
+        print(f"Kimi home   : {result.kimi_home}")
+        print(f"state root  : {result.state_root}")
+        print(f"plugin root : {result.plugin_root}")
+        print(f"MCP config  : {result.mcp_config}")
+        print(f"Python      : {result.python}")
+        print(f"main agent  : {result.main_agent or 'host default'}")
+        print(f"assets      : {result.installed} tracked")
+        for path in result.preserved:
+            print(f"preserved   : {path}")
+        for note in result.notes:
+            print(f"note        : {note}")
+    return EXIT_OK
+
+
+def _cmd_uninstall_kimi_code(args: argparse.Namespace) -> int:
+    from .install.kimi_code import KimiCodeInstallError, uninstall_kimi_code
+
+    try:
+        result = uninstall_kimi_code(
+            kimi_home=Path(args.kimi_home) if getattr(args, "kimi_home", None) else None,
+            state_root=Path(args.state_root) if getattr(args, "state_root", None) else None,
+        )
+    except (KimiCodeInstallError, PactHarnessError) as exc:
+        print(f"pact: {exc}", file=sys.stderr)
+        return EXIT_PROBLEM
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"uninstalled kimi-code ({result.removed} owned assets removed)")
+        print(f"plugin root : {result.plugin_root}")
+        for path in result.preserved:
+            print(f"preserved   : {path}")
+        for note in result.notes:
+            print(f"note        : {note}")
+    return EXIT_OK
+
+
 def _cmd_install_claude_code(args: argparse.Namespace) -> int:
     """Report or refuse a Claude Code install."""
     from .runtime.registry import HookRegistry
@@ -2959,7 +3737,7 @@ def build_parser() -> argparse.ArgumentParser:
     install = subparsers.add_parser("install", help="install the bridge into a host platform")
     install.add_argument(
         "platform",
-        choices=["antigravity", "dsh", "generic", "claude-code"],
+        choices=["antigravity", "claude-code", "dsh", "generic", "kimi-code"],
         help="platform to install into",
     )
     install.add_argument(
@@ -2992,6 +3770,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="project directory for workspace or generic installs",
     )
+    install.add_argument("--kimi-home", metavar="DIR", help="Kimi data root (default: KIMI_CODE_HOME)")
+    install.add_argument("--state-root", metavar="DIR", help="PACT state root (default: PACT_HOME)")
+    install.add_argument("--adapter-root", metavar="DIR", help="Kimi host plugin source tree")
+    install.add_argument("--python", metavar="PATH", help="Python 3.12 interpreter for installed hooks")
+    install.add_argument(
+        "--main-agent",
+        choices=["pact-orchestrator", "none"],
+        help="Kimi main agent explicitly launched by the user; omitted preserves the prior setting",
+    )
     install.add_argument("--skills-root", metavar="DIR", help="shared skills root for generic installs")
     install.add_argument(
         "--no-skills",
@@ -3007,7 +3794,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "antigravity/dsh: off, shadow or enforce (default: shadow for a new install, "
-            "preserved on reinstall); claude-code: native (default) or bridged"
+            "preserved on reinstall); claude-code: native (default) or bridged; "
+            "kimi-code: shadow for a new install, preserved on reinstall, or enforce"
         ),
     )
     install.add_argument(
@@ -3051,7 +3839,7 @@ def build_parser() -> argparse.ArgumentParser:
     uninstall = subparsers.add_parser("uninstall", help="remove the bridge from a host platform")
     uninstall.add_argument(
         "platform",
-        choices=["antigravity", "dsh", "generic", "claude-code"],
+        choices=["antigravity", "claude-code", "dsh", "generic", "kimi-code"],
         help="platform to uninstall from",
     )
     uninstall.add_argument(
@@ -3070,6 +3858,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="project directory for workspace or generic uninstalls",
     )
+    uninstall.add_argument("--kimi-home", metavar="DIR", help="Kimi data root (default: KIMI_CODE_HOME)")
+    uninstall.add_argument("--state-root", metavar="DIR", help="PACT state root (default: PACT_HOME)")
     uninstall.add_argument("--skills-root", metavar="DIR", help="shared skills root for generic uninstalls")
     uninstall.add_argument("--plugin-root", metavar="DIR", help="upstream tree whose links are removed")
     uninstall.add_argument("--profile", default="pact", help="DSH profile to update")

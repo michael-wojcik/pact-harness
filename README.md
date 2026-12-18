@@ -89,6 +89,32 @@ fail-safe `defaultRole: "unknown"` (lead identity is claimed on `/pact-bootstrap
 Full guide, event/tool tables, and declared limits:
 [docs/platforms/antigravity.md](docs/platforms/antigravity.md).
 
+### Kimi Code
+
+Kimi Code uses a per-user managed plugin and the warm PACT worker. The certified
+host receipt is CLI 2.10.0 with Desktop 1.7.0 (embedded core 2.10.0); CLI binary
+SHA-256 `79689722e5d41b23d05fec4b566133e83f3a5a33a768a6c26ef0ee0459304391`.
+Start in an isolated home while evaluating an update:
+
+```sh
+WORK=$(mktemp -d /tmp/pact-kimi.XXXXXX)
+mkdir -p "$WORK/home" "$WORK/kimi" "$WORK/state"
+HOME="$WORK/home" KIMI_CODE_HOME="$WORK/kimi" \
+  PACT_HOME="$WORK/state" \
+  pact install kimi-code --mode shadow --main-agent pact-orchestrator
+HOME="$WORK/home" KIMI_CODE_HOME="$WORK/kimi" \
+  PACT_HOME="$WORK/state" pact doctor --adapter kimi-code
+```
+
+Launch the main session explicitly as `pact-orchestrator`, use ACP or Desktop for
+the full Stop/SessionEnd lifecycle, and run exactly one specialist at a time.
+The adapter derives **T2**. Native permission approval remains necessary for
+high-assurance use because a hook that cannot launch or times out fails open.
+Plugin commands are version-sensitive; the managed assets support explicit
+command-shaped Skill invocation as the fallback. See
+[docs/platforms/kimi-code.md](docs/platforms/kimi-code.md) for the parity
+matrix, MCP coordination contract, update receipts and selective uninstall.
+
 ### MCP platforms
 
 ```sh
@@ -129,13 +155,14 @@ See [docs/platforms/claude-code.md](docs/platforms/claude-code.md).
 
 | Command | What it does |
 |---|---|
-| `pact doctor` | Report what is actually wired: adapter, tier, registry, pin, transport. Exits non-zero when a claim cannot be backed. |
+| `pact doctor` | Report what is actually wired: adapter, tier, registry, pin, transport, and GitHub readiness. Exits non-zero when a claim cannot be backed; the GitHub row is warning-class and never an error. |
 | `pact install dsh` / `pact uninstall dsh` | Install or remove the bridge in a DeepSeek Harness profile. |
 | `pact install antigravity` / `pact uninstall antigravity` | Install or remove the native Antigravity plugin (global or `--scope workspace`). |
 | `pact antigravity hook` | Run the Antigravity lifecycle hook bridge against one hook payload on stdin. |
 | `pact install … --venv` | Also create the memory CLI's virtual environment under the state home. |
 | `pact install generic` / `pact uninstall generic` | Write the managed `AGENTS.md` section and link the skills for an advisory platform. |
 | `pact install claude-code` | Native mode (nothing to install) or `--mode bridged --target DIR`, gated on byte parity across the 53-cell corpus. |
+| `pact install kimi-code` / `pact uninstall kimi-code` | Install or selectively remove the per-user Kimi managed plugin; use `--mode shadow|enforce` and `--main-agent pact-orchestrator` for lead-aware PACT operation. |
 | `pact hook HOOK` | Run one hook against one frame and print what it did (add `--raw` for the process result). |
 | `pact migrate-state --to DIR` | Move a state root, refusing a partial move; a canonical memory store moves with the root and the compat link is re-pointed atomically. |
 | `pact migrate-memory --to DIR` | Move the legacy home-pinned memory DB behind a declared compat symlink (dry-run by default; `--apply`; `--rollback BACKUP_DIR` restores the original bytes and verifies resolution). |
@@ -149,6 +176,42 @@ See [docs/platforms/claude-code.md](docs/platforms/claude-code.md).
 | `pact playbook build --platform dsh --out DIR` | Compile personas, commands, skills and protocols for a platform. |
 | `pact mcp serve` | Advisory tools over MCP stdio. |
 | `pact serve` | The warm hook worker the bridge uses. |
+
+`pact doctor` also reports a **github readiness** row, so an agent that sees an
+unverifiable GitHub ref can tell "GitHub/auth is temporarily broken" apart from
+"the thing genuinely is not there". It runs `gh` with a short timeout (no HTTP
+client) and prints one of four states with a one-line reason:
+
+- `ready` — `gh` is installed, authenticated, and a cheap reachability call
+  answered. `ready` adds no warning: healthy GitHub leaves the doctor green.
+- `unauthenticated` — the credentials are absent or rejected. A failed auth
+  probe is never trusted on its own: the row re-probes reachability
+  independently (`gh api --method GET /rate_limit`), and only a *reachable* API
+  with failed auth is `unauthenticated`. *Reachable* means the API answered: a
+  GitHub auth phrase, or an HTTP 401/403 corroborated by a GitHub URL in the same
+  message — a bare 401/403 can be the proxy's own status and is not evidence that
+  GitHub answered. When `gh` has no credentials at all it refuses client-side,
+  the row says `unauthenticated` and records that reachability was not tested.
+- `unreachable` — the network path failed: a timeout, a network-shaped `gh`
+  error, or any failure after a successful auth check. A failure that is neither
+  a network class nor GitHub auth evidence (for example a proxy 502, or a bare
+  proxy-origin 401/403) is `unreachable` with the captured text, so the
+  ambiguity is visible in the reason rather than guessed away.
+- `unavailable` — no executable `gh` on `PATH`, or `gh` is present but cannot be
+  executed (for example a file that fails to exec).
+
+Every non-ready state is exactly one warning: the row is warning-class, never an
+error, and never affects the tier gate. It is also doctor-only — no other command
+runs it, no bridge decision consults it, and forge itself remains untracked.
+`PACT_GH` overrides the command path (tests drive fake `gh` scripts through the
+real classifier).
+
+Two honest limits are recorded here rather than hidden: `gh`'s stderr wording is
+version-dependent, so the classifier re-probes reachability instead of trusting
+the auth probe's text and reports a labelled ambiguity when neither probe is
+decisive; and the reachability probe assumes `gh api --method GET /rate_limit`
+stays cheap and accessible (the endpoint answers anonymously upstream; `gh`
+still needs credentials to issue the call).
 
 Bare `pact`, or `pact` with flags only, passes through to the upstream Claude
 Code launcher. That is deliberate: upstream documents symlinking its own `pact`
@@ -164,6 +227,13 @@ journals its verdict, and only two of them act. `merge_guard_pre` and
 argument mapping sits between the gate and its input. Every other refusing gate
 waits until the mapping is proven.
 
+Kimi Code has the same shadow/enforce distinction: shadow reports refusals and
+rewrites without applying them; enforce renders an explicit denial or native
+rewrite. Its sibling gate matrix certifies individual gates independently, so
+enabling the host-wide enforce mode does not promote an unproven parity row; the
+matrix is a certification baseline, not a per-gate runtime selector. If the
+Python shim itself cannot start or exceeds the host deadline, Kimi fails open.
+
 ## Measured decisions
 
 - **Latency.** A single file edit ran five hooks when these numbers were
@@ -171,7 +241,8 @@ waits until the mapping is proven.
   run without bytecode caches: 4.1–4.8 s. Steady state: 201–380 ms. Warm
   transport: 28–31 ms. See [docs/latency.md](docs/latency.md).
 - **Counts.** 35 registrations on **13** manifest event names (PACT's model folds
-  `PostToolUseFailure` into `PostToolUse`), 29 modules, 3 async.
+  `PostToolUseFailure` into `PostToolUse`), 29 registered modules, 4 async
+  registrations (`pin_marker_writer` twice, `file_tracker`, and `session_end`).
 - **Forking.** A transport that forks must never be called from several threads:
   a child forked from a worker thread can deadlock on a lock held at that
   instant. The runtime enforces this with `supports_parallel`.
@@ -222,7 +293,7 @@ no error events, and the bridge wrote its activation record.
 ```sh
 git submodule update --init
 PYTHONPATH=python/src python3 -m pytest python/tests -q
-(cd adapters/dsh && node --test test/)
+(cd adapters/dsh && node --test test/*.test.js)
 tools/check-vendor-pin.sh
 ```
 
@@ -251,6 +322,7 @@ command, and `doctor` warns when the tree in use has uncommitted changes.
 - `harness/upstream-surface.v1.json` — the extracted surface baseline.
 - `python/src/pact_harness/` — the runtime.
 - `adapters/dsh/` — the cordis bridge.
+- `adapters/kimi-code/` — the Python-standard-library Kimi host plugin and captured wire fixtures.
 - `tools/` — repository tooling, including the upstream sync script.
 
 ## Publishing

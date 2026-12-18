@@ -47,7 +47,18 @@ from typing import Any, Mapping
 
 from ..errors import PactHarnessError
 from .launch import HookResult
+import signal
+
 from .transport import warm_supported
+from .worker_identity import (
+    TreeUnstableError,
+    identity_payload,
+    pin_identity,
+    remove_identity_record,
+    tree_digest,
+    tree_stamp,
+    write_identity_record,
+)
 
 #: Frame cap, mirroring the decoder's document bound.
 MAX_FRAME_BYTES = 8 * 1024 * 1024
@@ -298,7 +309,7 @@ class WarmTransport:
     ) -> dict[str, Any]:
         """Evaluate one normalised event inside the worker."""
         try:
-            return self._roundtrip(
+            response = self._roundtrip(
                 {
                     "type": "evaluate",
                     "adapter": adapter,
@@ -309,6 +320,16 @@ class WarmTransport:
             )
         except (OSError, socket.timeout, json.JSONDecodeError, WarmTransportError) as exc:
             return {"type": "evaluate", "status": "error", "error": f"warm worker unreachable: {exc}"}
+        if response.get("status") == "stale-tree":
+            # The DSH bridge respawns; this Python transport has no respawn
+            # policy, so it reports the condition explicitly instead of
+            # returning a stale success.
+            return {
+                "type": "evaluate",
+                "status": "error",
+                "error": "warm worker outlived its plugin tree; start a new worker",
+            }
+        return response
 
     def run(
         self,
@@ -349,6 +370,16 @@ class WarmTransport:
                 duration_ms=0,
                 launch_error=f"warm worker unreachable: {exc}",
             )
+        if response.get("status") == "stale-tree":
+            return HookResult(
+                hook=registration_script.stem,
+                script=registration_script,
+                exit=None,
+                stdout=b"",
+                stderr=b"",
+                duration_ms=0,
+                launch_error="warm worker outlived its plugin tree; start a new worker",
+            )
         return HookResult(
             hook=registration_script.stem,
             script=registration_script,
@@ -359,6 +390,11 @@ class WarmTransport:
             timed_out=bool(response.get("timed_out", False)),
             launch_error=response.get("launch_error"),
         )
+
+
+def _terminate_worker(signum: int, frame: Any) -> None:
+    """Turn SIGTERM into an unwind so the worker's cleanup runs."""
+    raise SystemExit(0)
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -377,7 +413,20 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
     hooks_dir = plugin_root / "hooks"
     if not hooks_dir.is_dir():
         raise WarmTransportError(f"plugin root has no hooks directory: {plugin_root}")
-    warm_import(hooks_dir)
+    # Capture the tree BEFORE the import and re-check after: an identity taken
+    # only afterwards could describe a tree whose first half was already
+    # imported. A move during the import means this process is mixed, so it
+    # refuses to serve and the client starts a worker on the settled tree.
+    try:
+        before = tree_stamp(plugin_root)
+        warm_import(hooks_dir)
+        started = identity_payload(plugin_root)
+        if tree_stamp(plugin_root) != before:
+            raise WarmTransportError(
+                "plugin tree changed while the warm worker imported it; restart the worker"
+            )
+    except TreeUnstableError as exc:
+        raise WarmTransportError(f"plugin tree is not readable as one observation: {exc}") from exc
 
     socket_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -389,7 +438,25 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
     server.bind(str(socket_path))
     os.chmod(socket_path, 0o600)
     server.listen(16)
+    # SIGTERM must run the cleanup: an unhandled signal skips finally blocks and
+    # would leave the identity record (and the socket) behind, which the doctor
+    # would then read as a live worker. Raising SystemExit unwinds the finally.
+    previous_term = None
     try:
+        try:
+            previous_term = signal.signal(signal.SIGTERM, _terminate_worker)
+        except (ValueError, OSError):
+            previous_term = None
+        # Carry the validated post-import identity into the record: the stamp
+        # was taken before the import and re-checked after it, so this payload
+        # describes the tree the worker actually imported. Reusing it (instead
+        # of a second read) also keeps a failure inside the cleanup below.
+        try:
+            write_identity_record(socket_path, plugin_root, identity=started)
+        except TreeUnstableError as exc:
+            raise WarmTransportError(
+                f"identity record could not be written: {exc}"
+            ) from exc
         while True:
             try:
                 connection, _ = server.accept()
@@ -406,7 +473,11 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
                         if len(data) > MAX_FRAME_BYTES:
                             break
                     request = json.loads(data.split(b"\n", 1)[0])
-                    response = _handle(request, plugin_root)
+                    response = _handle(request, plugin_root, started)
+                except SystemExit:
+                    # SIGTERM delivers SystemExit; swallowing it as a request
+                    # error would keep the worker (and its record/socket) alive.
+                    raise
                 except BaseException as exc:  # noqa: BLE001 -- a bad request must not kill the worker
                     response = {
                         "exit": None,
@@ -420,18 +491,65 @@ def serve(socket_path: Path, plugin_root: Path) -> None:
                     connection.sendall((json.dumps(response) + "\n").encode("utf-8"))
                 except OSError:
                     pass
+                if response.get("status") == "stale-tree":
+                    # The tree changed under us; the imports and the cached
+                    # registry are stale, so stop serving and let the client
+                    # start a worker on the new tree.
+                    break
     finally:
+        if previous_term is not None:
+            try:
+                signal.signal(signal.SIGTERM, previous_term)
+            except (ValueError, OSError):
+                pass
         server.close()
+        remove_identity_record(socket_path)
         try:
             socket_path.unlink()
         except FileNotFoundError:
             pass
 
 
-def _handle(request: Mapping[str, Any], plugin_root: Path) -> dict[str, Any]:
-    """Dispatch one worker request."""
+def _handle(
+    request: Mapping[str, Any],
+    plugin_root: Path,
+    started: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Dispatch one worker request, refusing one that outlived its tree."""
+    if started is not None:
+        current_pin = pin_identity(plugin_root)
+        try:
+            current = tree_digest(plugin_root)
+        except TreeUnstableError as exc:
+            return {
+                "type": str(request.get("type") or "script"),
+                "status": "stale-tree",
+                "started_digest": started.get("digest"),
+                "current_digest": "unreadable",
+                "pin": started.get("pin") or current_pin,
+                "current_pin": current_pin,
+                "reason": str(exc),
+            }
+        if current != started.get("digest") or current_pin != (started.get("pin") or {}):
+            # The pin is compared too: a pin file that changed without changing
+            # hooks/** is still a different contract than the one this worker
+            # imported under.
+            return {
+                "type": str(request.get("type") or "script"),
+                "status": "stale-tree",
+                "started_digest": started.get("digest"),
+                "current_digest": current,
+                "pin": started.get("pin") or current_pin,
+                "current_pin": current_pin,
+                "reason": "tree digest or pin changed",
+            }
     if request.get("type") == "ping":
-        return {"type": "ping", "status": "ok"}
+        return {
+            "type": "ping",
+            "status": "ok",
+            "digest": (started or {}).get("digest") or tree_digest(plugin_root),
+            "pin": (started or {}).get("pin") or pin_identity(plugin_root),
+        }
     if request.get("type") == "evaluate":
         return _evaluate(request, plugin_root)
     script = Path(str(request.get("script", "")))

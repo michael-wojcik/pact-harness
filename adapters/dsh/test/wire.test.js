@@ -27,6 +27,7 @@ import * as decisions from '../lib/decisions.js';
 import * as events from '../lib/events.js';
 import * as tasks from '../lib/tasks.js';
 import * as team from '../lib/team.js';
+import { sessionsRootFor } from '../lib/reconcile.js';
 import { HarnessWorker } from '../lib/worker.js';
 
 export function fakeCtx(services = {}) {
@@ -95,6 +96,58 @@ const here = path.dirname(new URL(import.meta.url).pathname);
 const repoRoot = path.resolve(here, '..', '..', '..');
 const pluginRoot = path.join(repoRoot, 'vendor', 'pact-plugin', 'pact-plugin');
 const pythonRoot = path.join(repoRoot, 'python', 'src');
+const JOURNAL_CLI = path.join(pluginRoot, 'hooks', 'shared', 'session_journal.py');
+const TEST_PYTHON = process.env.PACT_TEST_PYTHON ?? 'python3';
+
+/**
+ * G-69: the adoption-start wiring witness must not silently skip. The vendored
+ * journal CLI is what the bridge writes through, so its absence is a broken
+ * checkout, not an excuse to pass.
+ */
+function requireJournalCli() {
+  assert.ok(
+    fs.existsSync(JOURNAL_CLI),
+    'the vendored journal CLI is required for the G-69 adoption wiring witness; ' +
+      'run git submodule update --init vendor/pact-plugin',
+  );
+}
+
+/** Seed the current session's journal ending in a close (the adoption case). */
+function seedCloseEndingJournal(stateRoot, projectDir, sessionId) {
+  const dir = path.join(sessionsRootFor({ stateRoot, projectDir }), sessionId);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'session-journal.jsonl'),
+    [
+      { v: 1, type: 'session_start', ts: '2026-12-10T10:00:00Z', source: 'startup' },
+      { v: 1, type: 'lifecycle_decision', ts: '2026-12-10T10:00:01Z' },
+      { v: 1, type: 'session_end', ts: '2026-12-10T10:00:02Z' },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join('\n') + '\n',
+  );
+  return dir;
+}
+
+function readJournalRows(dir) {
+  return fs
+    .readFileSync(path.join(dir, 'session-journal.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+/** The synthesized starts the G-69 direction writes: source=adopted, marked. */
+function adoptedStarts(dir) {
+  return readJournalRows(dir).filter(
+    (row) => row.type === 'session_start' && row.synthesized === true && row.source === 'adopted',
+  );
+}
+
+/** Settings for a G-69 wire test: throwaway state root, real vendored writer. */
+function adoptionSettings(stateRoot) {
+  return settings({ stateRoot, python: TEST_PYTHON, pluginRoot });
+}
 
 /** The vendored tree plus the importable Python package, or the engine test skips. */
 function engineAvailable() {
@@ -260,6 +313,137 @@ test('session start injects into the agent', async () => {
   assert.match(injected[1].content[0].text, /DSH naming notes/);
 });
 
+test('lead activation writes the forge readiness record (G-58 wiring)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-cwd-'));
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+  fs.writeFileSync(
+    path.join(project, '.git', 'config'),
+    '[remote "origin"]\n\turl = git@github.com:o/n.git\n',
+  );
+  const calls = [];
+  const forge = {
+    pluginVersion: '9.9.9',
+    repositoryFromRemote: () => ({ forge: 'github', host: 'github.com', owner: 'o', name: 'n' }),
+    readiness: async (repository, signal) => {
+      calls.push({ repository, signal });
+      return { state: 'ready', message: 'ok' };
+    },
+  };
+  try {
+    const ctx = fakeCtx({ forge });
+    const agent = {
+      session: { id: 's', header: { cwd: project } },
+      name: 'lead',
+      inject: () => {},
+    };
+    wire(ctx, settings({ stateRoot }), depsFor(async () => envelope([]), ctx));
+    await ctx.emit('agent/created', { agent, source: 'startup' });
+
+    const file = path.join(stateRoot, 'pact-harness', 'forge-readiness.json');
+    const deadline = Date.now() + 3000;
+    while (!fs.existsSync(file) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(fs.existsSync(file), true, 'the lead activation must write the forge record');
+    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(record.status, 'ready');
+    assert.equal(record.service.pluginVersion, '9.9.9');
+    assert.deepEqual(record.repository, {
+      forge: 'github',
+      host: 'github.com',
+      owner: 'o',
+      name: 'n',
+    });
+    assert.equal(calls.length, 1);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('a teammate activation writes no forge record (one-writer gate, G-58)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-tm-'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-tm-cwd-'));
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+  fs.writeFileSync(
+    path.join(project, '.git', 'config'),
+    '[remote "origin"]\n\turl = git@github.com:o/n.git\n',
+  );
+  const calls = [];
+  const forge = {
+    pluginVersion: '9.9.9',
+    repositoryFromRemote: () => ({ forge: 'github', host: 'github.com', owner: 'o', name: 'n' }),
+    readiness: async (repository) => {
+      calls.push(repository);
+      return { state: 'ready', message: 'ok' };
+    },
+  };
+  try {
+    const ctx = fakeCtx({ forge });
+    const agent = {
+      session: { id: 's', header: { cwd: project } },
+      name: 'architect',
+      parentSessionId: 'parent-1',
+      inject: () => {},
+    };
+    wire(ctx, settings({ stateRoot }), depsFor(async () => envelope([]), ctx));
+    await ctx.emit('agent/created', { agent, source: 'startup' });
+    // The probe is fire-and-forget, so give a wrong (teammate) writer time to
+    // appear before asserting the negative.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(
+      fs.existsSync(path.join(stateRoot, 'pact-harness', 'forge-readiness.json')),
+      false,
+      'a teammate activation must not write the lead-only forge record',
+    );
+    assert.deepEqual(calls, []);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('a lead activation with no reported cwd degrades to repository-unknown (S7)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-s7-'));
+  const remoteCalls = [];
+  let readinessCalls = 0;
+  const forge = {
+    pluginVersion: '9.9.9',
+    repositoryFromRemote: (url) => {
+      remoteCalls.push(url);
+      return { forge: 'github', host: 'github.com', owner: 'o', name: 'n' };
+    },
+    readiness: async () => {
+      readinessCalls += 1;
+      return { state: 'ready', message: 'ok' };
+    },
+  };
+  try {
+    const ctx = fakeCtx({ forge });
+    // The app's own process.cwd() is a checkout, but the session reported no
+    // cwd; attributing the host's repo would be a guess (events.cwdOf falls
+    // back to process.cwd(), which this handler deliberately does not use).
+    const agent = { session: { id: 's', header: {} }, name: 'lead', inject: () => {} };
+    wire(ctx, settings({ stateRoot }), depsFor(async () => envelope([]), ctx));
+    await ctx.emit('agent/created', { agent, source: 'startup' });
+
+    const file = path.join(stateRoot, 'pact-harness', 'forge-readiness.json');
+    const deadline = Date.now() + 3000;
+    while (!fs.existsSync(file) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(fs.existsSync(file), true, 'the probe must still write a record');
+    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(record.status, 'not-applicable');
+    assert.equal(record.detail, 'repository-unknown');
+    assert.deepEqual(remoteCalls, []);
+    assert.equal(readinessCalls, 0);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
 test('an off gate drops its session.start directive at the agent/created sink (A11)', async () => {
   const ctx = fakeCtx();
   const injected = [];
@@ -373,6 +557,99 @@ test('a teammate does not re-select the task board', async () => {
   assert.deepEqual(calls, []);
 });
 
+test('a lead adoption with a lost session_start gets exactly one synthesized start (G-69 wire)', async (t) => {
+  requireJournalCli();
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69w-'));
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69wp-'));
+  t.after(() => {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+  const sessionId = 'sess-g69-wire-lead';
+  const dir = seedCloseEndingJournal(stateRoot, projectDir, sessionId);
+  const ctx = fakeCtx();
+  const seen = [];
+  const deps = depsFor(async (event) => {
+    seen.push(event.kind);
+    return envelope([]);
+  }, ctx);
+  wire(ctx, adoptionSettings(stateRoot), deps);
+
+  await ctx.emit('agent/created', {
+    agent: { session: { id: sessionId, header: { cwd: projectDir } }, inject: () => {} },
+    source: 'resume',
+  });
+
+  assert.deepEqual(seen, ['session.start'], 'the SessionStart hook is evaluated before reconciliation');
+  const synthesized = adoptedStarts(dir);
+  assert.equal(synthesized.length, 1, 'exactly one synthesized start for the adopted lead session');
+  assert.equal(synthesized[0].reason, 'adopted-after-close');
+  assert.equal(synthesized[0].session_id, sessionId);
+});
+
+test('a teammate adoption never synthesizes a start (G-69 wire)', async (t) => {
+  requireJournalCli();
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69w-'));
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69wp-'));
+  t.after(() => {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+  const sessionId = 'sess-g69-wire-teammate';
+  const dir = seedCloseEndingJournal(stateRoot, projectDir, sessionId);
+  const ctx = fakeCtx();
+  wire(ctx, adoptionSettings(stateRoot), depsFor(async () => envelope([]), ctx));
+
+  await ctx.emit('agent/created', {
+    agent: {
+      session: { id: sessionId, header: { cwd: projectDir } },
+      name: 'architect',
+      parentSessionId: 'parent-1',
+      inject: () => {},
+    },
+    source: 'resume',
+  });
+
+  assert.equal(adoptedStarts(dir).length, 0, 'a teammate frame is not the adopted lead session');
+});
+
+test('the adoption synthesis runs after the session.start hook (G-69 wire)', async (t) => {
+  requireJournalCli();
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69w-'));
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g69wp-'));
+  t.after(() => {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+  const sessionId = 'sess-g69-wire-order';
+  const dir = seedCloseEndingJournal(stateRoot, projectDir, sessionId);
+  const journalPath = path.join(dir, 'session-journal.jsonl');
+  const ctx = fakeCtx();
+  wire(ctx, adoptionSettings(stateRoot), depsFor(async (event) => {
+    if (event.kind === 'session.start') {
+      fs.appendFileSync(
+        journalPath,
+        JSON.stringify({ v: 1, type: 'session_start', source: 'resume', ts: '2026-12-10T10:00:03Z' }) + '\n',
+      );
+    }
+    return envelope([]);
+  }, ctx));
+
+  await ctx.emit('agent/created', {
+    agent: { session: { id: sessionId, header: { cwd: projectDir } }, inject: () => {} },
+    source: 'resume',
+  });
+
+  const starts = readJournalRows(dir).filter((row) => row.type === 'session_start');
+  assert.equal(starts.length, 2, 'the seeded start plus the hook-written start');
+  assert.equal(
+    adoptedStarts(dir).length,
+    0,
+    'the hook start is visible before reconciliation, so no synthesized start is added',
+  );
+  assert.equal(starts.at(-1).source, 'resume', 'the hook write is the last lifecycle event');
+});
+
 test('turn end refusal steers in enforce mode', async () => {
   const ctx = fakeCtx();
   const steered = [];
@@ -399,9 +676,15 @@ test('invalid configuration is rejected', () => {
   assert.throws(() => normalizeConfig({ mode: 'sometimes' }), TypeError);
   assert.throws(() => normalizeConfig({ enforceGates: 'merge_guard_pre' }), TypeError);
   assert.throws(() => normalizeConfig({ timeoutMs: 0 }), TypeError);
-  // An empty state root would make every mirror/store path CWD-relative.
+  // An empty CONFIGURED state root would make every mirror/store path
+  // CWD-relative, so it is rejected. An empty PACT_HOME is absent, not empty:
+  // the Python resolve_state_root ignores it, and the bridge resolves the same
+  // way (the cross-language agreement witness lives in forge_readiness.test.js).
   assert.throws(() => normalizeConfig({ stateRoot: '' }, {}), TypeError);
-  assert.throws(() => normalizeConfig({}, { PACT_HOME: '' }), TypeError);
+  assert.equal(
+    normalizeConfig({}, { PACT_HOME: '' }).stateRoot,
+    path.join(os.homedir(), '.pact'),
+  );
   assert.throws(() => normalizeConfig({ stateRoot: '   ' }, {}), TypeError);
 });
 
@@ -1693,9 +1976,10 @@ test('the activation-record builder populates the four doctor-facing fields (B2)
     tools: true,
     sandboxPolicy: true,
     // C2 (P6-5): the two bundle services are probed, not assumed; this fake
-    // context does not mount them.
+    // context does not mount them. Forge is presence-only for the G-58 row.
     pluginMarket: false,
     pluginManager: false,
+    forge: false,
   });
   assert.deepEqual(extras.vendorModes, { PACT_DISPATCH_VARIETY_MODE: 'warn' });
 });

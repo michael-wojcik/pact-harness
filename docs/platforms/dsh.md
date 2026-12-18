@@ -442,8 +442,21 @@ and the vendored integrity check through a declared read-only shim, then
 switches the pinned path atomically; `--rollback BACKUP_DIR` restores it).
 The `state-contract` CI lane audits a fresh-HOME run with a self-test and
 fails any durable write outside `PACT_HOME` except the four classes; it also
-drives the migration leg on a 100 MB-shaped store. In production the bridge
-exports only `CLAUDE_CONFIG_DIR=PACT_HOME`; the user's `HOME` is untouched. The
+drives the migration leg on a 100 MB-shaped store. The bridge resolves its
+state root from an explicit `stateRoot` config when present (not null): it must
+be a non-empty string without `..` segments, otherwise a `TypeError` is thrown
+and the bridge does not activate — there is no fallback. Only an omitted or
+null `stateRoot` falls through to `PACT_HOME` (trimmed; empty is absent;
+`..` is refused; `~` and `~/` expand against `HOME`), else `$HOME/.pact`.
+The bridge exports the active root as `CLAUDE_CONFIG_DIR` only in the host
+process when the variable is unset, and leaves an operator-set value alone,
+logging a mismatch warning without correcting it. Hook children are different:
+`runtime/env.py` `build_hook_env` always sets `CLAUDE_CONFIG_DIR` to the active
+state root, overriding any inherited operator value. An operator-set value can
+therefore survive in the lead's Bash environment while hooks and mirrored team
+files use the active bridge state root; derive `Team config` paths and PACT
+state from the active state root, never assume the shell's
+`CLAUDE_CONFIG_DIR` equals it. The user's `HOME` is untouched. The
 full `HOME` redirect is a test-only device (D-G), used by that lane to sandbox
 every home-derived writer.
 
@@ -536,7 +549,41 @@ The acceptance lane is `tools/lifecycle-lane.sh` (+ `.github/workflows/lifecycle
 35 checks over a throwaway DSH install covering stop/wake, pause/resume/refresh,
 host transitions (G-41: release/reassign and the declared frame omission),
 worktrees, agent memory, doctor and live isolation, with a completeness guard and
-an abort seam. Declared residual **G-51** (headless SessionEnd delivery at-most-once).
+an abort seam. Declared residuals: **G-51** (headless SessionEnd delivery at-most-once; a lost end is synthesized at the next adoption) and **G-69** (when an adopted lead session's journal last lifecycle event is a close, the bridge synthesizes the missing start -- source=adopted, synthesized=true -- so the anchor stream is complete only from that adoption forward; historical journals stay incomplete, and the synthesized start also flips the vendor liveness predicate so realign/resume-census consumers treat the session as live until G-51 reconciles the lost end, a fail-safe direction).
+
+## Warm worker and plugin-tree identity
+
+The bridge evaluates hooks through one warm Python worker per session. That
+worker imports `<plugin root>/hooks` once and the engine caches the hook
+registry for the tree, so a tree swap under a live host would otherwise be
+served with stale shared modules and a stale registry. Through v0.10.1 a host
+that spanned an upstream pin bump kept running the previous tree until restart;
+this fix closes that gap.
+
+The worker is now bound to a tree identity: a stat-first content digest of
+`<plugin root>/hooks/**` (the registry plus the shared modules) and the pin
+from a parent `harness/pact-pin.json`. A tree stamp is captured before the
+import and re-checked after it; the identity itself is taken after the import,
+so the worker record carries the validated post-import identity. Every request
+then re-checks the cheap stamp before dispatching. When the digest or the pin moves, the worker answers
+`stale-tree` and exits; the bridge stops it, starts a new worker (a fresh
+socket generation unless a fixed path was configured) and retries the
+evaluation once or more. An unchanged tree keeps the one warm worker, so the
+warm path is unchanged in the steady state.
+
+The worker writes `<socket>.identity.json` beside its socket for diagnostics.
+`pact doctor --adapter dsh` reports a `stale_worker` warning for a live pid
+whose recorded digest, pin or plugin root differs from the current tree. The
+record is removed on a clean exit, including SIGTERM.
+
+Limits, stated rather than hidden: the identity covers `hooks/**` only (an
+environment read, adapter code or installed-package change is outside it); it
+is a point-in-time observation (a tree that moves after the check is served
+until the next request notices); the doctor sees records under its own resolved
+state root, so a worker started under a different `PACT_HOME` is out of view; a
+caller-configured socket path is honoured but its namespace is the caller's;
+pid ownership is checked through the recorded socket in the process command,
+with liveness only where the platform cannot report it.
 
 ## Troubleshooting
 
@@ -574,6 +621,63 @@ The bridge maps that vocabulary instead of rewriting the artifacts:
   only [a-f0-9-] from the first eight characters, so the prefix used to collapse
   every session to the same team. The bridge strips the prefix before
   synthesising the Claude frame, which restores uniqueness.
+
+### Peer consultation, team config and boundary drain (PACT v4.9.5)
+
+PACT v4.9.5 introduces peer consultation prose: teammates can discover peers,
+send `update:` and `question:` messages, and wait on `awaiting_peer_response`,
+whose missed-wake alarm is the vendored `missed_wake_scan` hook. On DSH these
+are the adapter's declared limits, with an interim mitigation in the generated
+DSH platform note, not bridge enforcement.
+
+- **Team config path.** Compiled v4.9.5 prose keeps the `{team_config_path}`
+  placeholder literal because DSH has no template engine. The lead substitutes
+  `<state-root>/teams/<team_name>/config.json` manually when a team config
+  exists, omits the `Team config: ...` sentence when none exists, never
+  hardcodes `~/.claude`, and never assumes a fixed member count: `members[]` is
+  a snapshot. Resolve the state root from the active bridge configuration: a
+  present, non-null `stateRoot` must be a non-empty string without `..`
+  segments or activation throws (no fallback); only omitted/null falls through
+  to trimmed `PACT_HOME` (empty absent; `..` refused) and then `$HOME/.pact`.
+  The host bridge exports the state root as `CLAUDE_CONFIG_DIR` only when
+  unset and warns without correcting an operator-set value; hook children
+  always receive the active state root (`build_hook_env` overrides an inherited
+  value). An operator value can therefore persist in the lead's Bash shell, so
+  derive this path from the active state root, never assume the shell's
+  `CLAUDE_CONFIG_DIR` equals it.
+- **Static notes, lead-carried dispatch details.** The generated DSH platform
+  note is appended as a system-prompt section to the orchestrator persona
+  (`registerPersona`), and a spawned DSH teammate inherits the parent's prompt
+  section, so teammates do see the generated notes. The notes are static: they
+  contain the literal placeholder and no resolved team-config path and no live
+  roster. The lead therefore puts the concrete `Team config: <path>` line, the
+  live-roster `Your peers: ...` line, and the boundary-drain instruction in
+  every dispatch's task text (the Task B description), and keeps the bootstrap
+  secretary spawn's `Team config: <path>` substituted too.
+- **Mirrored inbox (G-70).** The `inboxes/<name>.json` files under the team
+  directory are existence witnesses only and are never populated from native
+  DSH messages. A teammate who sees a static empty stub must not report
+  `boundary-drain: inbox empty`; they report the deliberate DSH-specific reason
+  `boundary-drain: unavailable — mirrored inbox is an existence witness only, not populated from native DSH messages`
+  and proceed without blocking. That reason extends the vendored
+  `unavailable — <reason>` template/shape; it is not one of the vendored
+  enumeration's listed cases (no team-config path, missing file, read error),
+  and no hook parses `boundary-drain`, so the extension breaks no runtime
+  parser. This is not a real drain; the lead's Directive-Reflection Check
+  remains the backstop.
+- **Peer-wait alarm timing and teammate roster (G-71).** The vendored
+  `missed_wake_scan` hook runs on `UserPromptSubmit` and `SessionStart`. DSH
+  delivers its output at the lead's next prompt and at startup/resume, not at
+  the compaction instant: `PostCompact` directives and the `SubagentStart`
+  `peer_inject` output are discarded. A stale wait can therefore arrive deferred
+  at the next prompt/startup. PACT's vendored spawn-time `session_init` injects
+  no peer roster on DSH: the hook runs under the child session id and resolves
+  no lead-derived mirrored team config, so no peer list is injected at spawn,
+  and no compaction-time roster refresh is promised. DSH's native
+  `list_agents` tool remains available to a PACT teammate for peer discovery,
+  but it is not PACT roster delivery; the lead's dispatch task-text
+  `Your peers: ...` line from the live roster is a PACT dispatch convention
+  that must be repeated in every Task B description.
 
 **Known Claude-only prose is declared, not silently rewritten (P5, G-15,
 landed).** The compiled playbook carries 15 ToolSearch mentions and 135 direct

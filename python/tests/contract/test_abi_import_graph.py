@@ -2,8 +2,8 @@
 
 engine.py, contract/ and runtime/ must not import a concrete adapter module;
 engine.py may use only the composition seam (adapters.registry) and the ABI
-interface (adapters.base), and only inside functions. The spec-only host may
-import the ABI interface but never adapters.dsh or adapters.claude_code.
+interface (adapters.base), and only inside functions. The spec-only host and
+Kimi adapter may import the ABI interface but never another concrete adapter.
 """
 
 from __future__ import annotations
@@ -14,12 +14,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 PACKAGE = Path(__file__).resolve().parents[2] / "src" / "pact_harness"
 CONCRETE_ADAPTERS = {
     "pact_harness.adapters.dsh",
     "pact_harness.adapters.claude_code",
+    "pact_harness.adapters.kimi_code",
     "pact_harness.adapters.portable",
     "pact_harness.adapters.antigravity",
     "pact_harness.adapters.antigravity_bridge",
@@ -129,16 +128,23 @@ def test_spec_only_host_never_imports_a_shipped_adapter() -> None:
 
 
 def test_antigravity_adapter_imports_no_other_concrete_adapter() -> None:
-    other_adapters = {
-        "pact_harness.adapters.dsh",
-        "pact_harness.adapters.claude_code",
-        "pact_harness.adapters.portable",
+    other_adapters = CONCRETE_ADAPTERS - {
+        "pact_harness.adapters.antigravity",
+        "pact_harness.adapters.antigravity_bridge",
     }
     antigravity = PACKAGE / "adapters" / "antigravity.py"
     for target, _level in imports_of(antigravity):
         assert target not in other_adapters and not any(
             target.startswith(other + ".") for other in other_adapters
         ), f"adapters/antigravity.py imports {target}; it must implement the ABI independently"
+
+
+def test_kimi_adapter_never_imports_another_concrete_adapter() -> None:
+    path = PACKAGE / "adapters" / "kimi_code.py"
+    for target, _level in imports_of(path):
+        assert target not in CONCRETE_ADAPTERS - {"pact_harness.adapters.kimi_code"}
+        if target.startswith("pact_harness.adapters."):
+            assert target == "pact_harness.adapters.base"
 
 
 def test_importing_the_abi_core_loads_no_concrete_adapter() -> None:
@@ -153,6 +159,7 @@ def test_importing_the_abi_core_loads_no_concrete_adapter() -> None:
         "bad=[m for m in sys.modules if m in {"
         "'pact_harness.adapters.dsh',"
         "'pact_harness.adapters.claude_code',"
+        "'pact_harness.adapters.kimi_code',"
         "'pact_harness.adapters.portable',"
         "'pact_harness.adapters.antigravity',"
         "'pact_harness.adapters.antigravity_bridge'}];"

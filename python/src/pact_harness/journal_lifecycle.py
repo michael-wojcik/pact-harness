@@ -87,6 +87,36 @@ journals out of rule findings and reports them by name as
 `unanchored (child/teammate journal?) -- excluded from rule findings`; it does
 not treat a missing start as a defect.
 
+G-69 SCOPE -- THE RULES ASSUME A COMPLETE ANCHOR STREAM: `check_lifecycle`
+is defined over a stream in which every working interval opens with a
+`session_start` and closes with at most one `session_end`. The LIVE store's
+stream is incomplete: the vendor writes `session_start` on the normal lead path
+(#877), but an adoption can lose or skip that write; `session_end` is NOT
+lead-only (no frame guard; a phantom close is vendor-permitted); and headless
+DSH delivers SessionEnd at most once (G-51). An adoption can therefore resume a
+lead session whose journal ends in a close with no new start. The live-store
+findings are therefore adjudicated EXPECTED host/vendor patterns, not defects
+(G-69); 45 findings in the later 1,343-finding re-scan (the registered P8 scan
+recorded 1,301) have no later anchor and are unverifiable rather than proven
+expected. The adjudication criterion -- a later `session_start` exists -- cannot
+discriminate the recorded `8d763b06` defect: that shape is observationally
+identical to normal multi-arc operation, so the committed defect fixture stays
+RED as the capability guard, not as proof the shape is expected. The bridge now
+synthesizes the missing start at adoption (`source=adopted`,
+`synthesized=true`; `adapters/dsh/lib/reconcile.js`), so the stream is complete
+from that adoption forward; historical journals are not retroactively repaired.
+The production consumer (`pact doctor`) stays INFORMATIONAL; `--strict-journal`
+must not be run against the live store -- it is meaningful only over a complete
+anchor stream (the synthetic fixtures and the lanes).
+
+The synthesized start also satisfies the vendor's liveness predicate
+(`hooks/shared/pact_context.py` `_last_lifecycle_event`/`_is_live`): the adopted
+session reads LIVE until G-51 reconciles the lost end. That flips team realign
+and resume-census consumers toward skipping this session. The direction is
+fail-safe -- a live session is skipped rather than realigned or re-adopted -- but
+it is a cross-consumer effect of this repair, so it is declared here rather than
+left implicit.
+
 The checker is a test helper on purpose: the writers are vendor-owned and must
 not be changed here. The synthetic fixtures own the FAIL/PASS semantics and run
 on CI, including a committed fixture reproducing the 8d763b06 shape that MUST be

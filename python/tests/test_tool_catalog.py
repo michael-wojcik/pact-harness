@@ -15,6 +15,7 @@ import pytest
 
 from pact_harness import paths
 from pact_harness.adapters.dsh import DshAdapter
+from pact_harness.adapters.kimi_code import KimiCodeAdapter
 from pact_harness.conformance.catalog import (
     CATALOG_RELATIVE,
     CatalogReport,
@@ -28,6 +29,7 @@ from pact_harness.conformance.gates import (
     harness_matrix_path,
     load_matrix,
 )
+from pact_harness.runtime.vocabulary import MUTATING_TOOLS
 
 
 def harness_root() -> Path:
@@ -39,6 +41,32 @@ def harness_root() -> Path:
 
 def real_matrix() -> GateMatrix:
     return load_matrix(harness_matrix_path(harness_root()))
+
+
+def kimi_catalog_path() -> Path:
+    return harness_root() / "docs" / "conformance" / "kimi-code-tool-catalog.json"
+
+
+def kimi_matrix() -> GateMatrix:
+    return load_matrix(harness_root() / "docs" / "conformance" / "kimi-code-gate-matrix.json")
+
+
+def evaluate_kimi_catalog() -> CatalogReport:
+    payload = deepcopy(dict(read_catalog(kimi_catalog_path())))
+    for row in payload["tools"]:  # type: ignore[index]
+        assert row["appliesTo"] == ["kimi-code"], row["native"]
+    covered = {
+        row["canonical"] for row in payload["tools"] if row["canonical"] is not None  # type: ignore[index]
+    } | {row["canonical"] for row in payload["unsupportedCanonical"]}  # type: ignore[index]
+    assert MUTATING_TOOLS <= covered, sorted(MUTATING_TOOLS - covered)
+    board_names = {
+        "pact_team_create", "pact_team_get", "pact_member_add", "pact_member_remove",
+        "pact_task_create", "pact_task_update", "pact_task_list", "pact_task_get",
+        "pact_message_send", "pact_message_list", "pact_message_ack",
+    }
+    natives = {row["native"] for row in payload["tools"]}  # type: ignore[index]
+    assert {f"mcp__pact__{name}" for name in board_names} <= natives
+    return evaluate_catalog(payload, matrix=kimi_matrix(), adapter_id="kimi-code")
 
 
 def complete_catalog() -> dict[str, object]:
@@ -283,11 +311,21 @@ def test_the_real_catalog_covers_every_mutating_channel() -> None:
     assert report.gated >= 10
     assert report.unverified == 2, report.warnings
 
+    kimi = evaluate_kimi_catalog()
+    assert kimi.failures == (), kimi.failures
+    assert kimi.warnings == (), kimi.warnings
+    assert kimi.declared == 48
+    assert kimi.observed == 26
+    assert kimi.mutating == 26
+    assert kimi.unverified == 0
+
 
 def test_the_adapter_declares_the_catalog_it_ships() -> None:
     root = harness_root()
     assert DshAdapter.tool_catalog == str(CATALOG_RELATIVE)
     assert (root / DshAdapter.tool_catalog).is_file()
+    assert KimiCodeAdapter.tool_catalog == "docs/conformance/kimi-code-tool-catalog.json"
+    assert kimi_catalog_path().is_file()
 
 
 def test_the_summary_is_the_doctor_shape() -> None:

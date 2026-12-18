@@ -14,8 +14,10 @@ the files they point at stay true.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Iterable
 
@@ -23,6 +25,7 @@ import pytest
 
 from pact_harness import paths
 from pact_harness.adapters.registry import get_adapter
+from pact_harness.runtime.registry import HookRegistry
 from pact_harness.vendor import load_pin
 
 
@@ -53,6 +56,204 @@ def _plain(text: str) -> str:
     return _normalise(text).replace("`", "")
 
 
+def _raw_native_agent_calls(path: Path) -> list[dict[str, str | None]]:
+    calls: dict[str, dict] = {}
+    order: list[str] = []
+    results: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        value = json.loads(line)
+        update = value.get("params", {}).get("update", {})
+        kind = update.get("sessionUpdate")
+        call_id = update.get("toolCallId")
+        if kind == "tool_call" and update.get("title") == "Agent":
+            calls[call_id] = json.loads(update["content"][0]["content"]["text"])
+            order.append(call_id)
+        elif kind == "tool_call_update" and call_id in calls:
+            if isinstance(update.get("rawInput"), dict):
+                calls[call_id].update(update["rawInput"])
+            raw = update.get("rawOutput")
+            if update.get("status") == "completed" and isinstance(raw, str):
+                match = re.search(r"^agent_id:\s*(agent-[0-9]+)", raw, re.MULTILINE)
+                if match:
+                    results[call_id] = match.group(1)
+    assert set(order) == set(results), (path, order, results)
+    return [
+        {
+            "description": calls[call_id]["description"],
+            "resume": calls[call_id].get("resume"),
+            "agentId": results[call_id],
+        }
+        for call_id in order
+    ]
+
+
+def _assert_kimi_parity_inventory(root: Path) -> None:
+    matrix = json.loads(
+        (root / "docs" / "conformance" / "kimi-code-parity-matrix.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    upstream = matrix["upstream"]
+    assert matrix["adapter"] == "kimi-code"
+    assert matrix["tier"] == get_adapter("kimi-code").capabilities.tier.value
+    pin = load_pin(root)
+    assert upstream["version"] == pin.pact_version
+    assert upstream["commit"] == pin.commit
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    assert plugin is not None and plugin.is_dir()
+    registry = HookRegistry.from_plugin_root(plugin)
+    assert upstream["events"] == len(registry.events) == len(matrix["events"]) == 13
+    assert upstream["registrations"] == len(registry.registrations) == len(matrix["registrations"]) == 35
+    assert upstream["registeredModules"] == len(registry.modules()) == len(matrix["modules"]) == 29
+    assert upstream["asyncRegistrations"] == sum(
+        registration.async_ for registration in registry.registrations
+    ) == sum(row["async"] for row in matrix["registrations"]) == 4
+    actual_registrations = Counter(
+        (item.event, item.hook, item.matcher, item.async_)
+        for item in registry.registrations
+    )
+    matrix_registrations = Counter(
+        (row["event"], row["hook"], row["matcher"], row["async"])
+        for row in matrix["registrations"]
+    )
+    assert matrix_registrations == actual_registrations
+    assert {row["module"] for row in matrix["modules"]} == set(registry.modules())
+    host = root / "adapters" / "kimi-code"
+    assert (host / "hooks" / "hooks.json").is_file()
+    for module in (
+        [row["module"] for row in matrix["modules"]]
+        + [row["module"] for row in matrix["unregisteredModules"]]
+    ):
+        assert (host / "hooks" / f"{module}.py").is_file(), module
+    event_counts = Counter(item.event for item in registry.registrations)
+    assert {row["event"]: row["registrations"] for row in matrix["events"]} == dict(event_counts)
+
+    for kind, count, pattern in (
+        ("agents", 13, "agents/*.md"),
+        ("commands", 14, "commands/*.md"),
+        ("skills", 21, "skills/*/SKILL.md"),
+        ("protocols", 22, "protocols/*.md"),
+    ):
+        assert upstream[kind] == len(matrix[kind]) == count
+        disk = {path.parent.name if kind == "skills" else path.stem for path in host.glob(pattern)}
+        assert {row["name"] for row in matrix[kind]} == disk
+    behavioral = [
+        *host.glob("agents/*.md"),
+        *host.glob("commands/*.md"),
+        *host.glob("protocols/*.md"),
+        *host.glob("skills/*/SKILL.md"),
+    ]
+    assert len(behavioral) == 70
+    forbidden = (
+        "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "SendMessage", "taskId",
+        "TeamCreate", "TeamDelete", "two-call", "provisioned automatically",
+        "platform-provisioned", "platform pre-creates", "platform provisions",
+        "Agent resume does not work",
+    )
+    for path in behavioral:
+        text = path.read_text(encoding="utf-8")
+        assert "## Kimi Code execution contract" in text, path
+        for phrase in forbidden:
+            assert phrase not in text, (path, phrase)
+    orchestrator = (host / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    bootstrap = (host / "commands" / "bootstrap.md").read_text(encoding="utf-8")
+    peer_review = (host / "commands" / "peer-review.md").read_text(encoding="utf-8")
+    assert "pact_team_create" in bootstrap
+    assert "Durable board messages do not natively wake an idled Agent" in peer_review
+    assert 'Agent(description="Cold re-check"' in peer_review
+    assert "serially" in peer_review and "general-purpose" not in peer_review
+    assert "Agent(description=..., prompt=..., resume=" in orchestrator
+    for tool in (
+        "pact_team_create", "pact_member_add", "pact_task_create", "pact_task_update",
+        "pact_message_send", "pact_message_list", "pact_message_ack",
+    ):
+        assert tool in orchestrator, tool
+    policies = matrix["policies"]
+    for section in (
+        "events", "registrations", "modules", "agents", "commands", "skills",
+        "protocols", "workflows", "state", "mcp", "security",
+    ):
+        for row in matrix[section]:
+            policy = policies[row["policy"]]
+            assert policy["disposition"] != "blocked-dependency", row
+            assert policy["mitigation"].strip(), row
+            for witness in policy["witnesses"]:
+                assert (root / witness).is_file(), (section, witness)
+    assert matrix["openActionableGaps"] == []
+    assert all(not row["status"].startswith("pending-") for row in matrix["workflows"])
+    assets = matrix["adapterAssets"]
+    assert assets["reviewedMarkdown"] == assets["reviewedMarkdownProvenance"]["integratedTree"] == 134
+    assert assets["reviewedMarkdownProvenance"]["m14SourceTree"] == 129
+    expected_routes = {"bootstrap", "orchestrate", "comPACT", "rePACT", "imPACT", "plan-mode", "peer-review", "pause", "refresh", "wrap-up"}
+    assert set(assets["commandRoutes"]) == expected_routes
+    receipt_document = json.loads(
+        (root / "docs" / "conformance" / "kimi-code-workflow-receipts.json").read_text(encoding="utf-8")
+    )
+    assert "fresh native Agents" in receipt_document["crossSessionAgentReplayBoundary"]["disposition"]
+    receipts = receipt_document["receipts"]
+    by_workflow = {receipt["workflow"]: receipt for receipt in receipts}
+    assert {"rePACT", "imPACT", "plan-mode", "pause", "refresh", "wrap-up"} <= by_workflow.keys()
+    for workflow, receipt in by_workflow.items():
+        assert receipt["returncode"] == 0, workflow
+        assert receipt["promptStop"] == "end_turn", workflow
+        assert receipt["postToolUseFailures"] == 0, workflow
+        assert receipt["leftoverWorkers"] == [], workflow
+        assert receipt["cleanCloseResponses"] >= 1, workflow
+        assert receipt["providerStderrEmpty"] and receipt["driverStderrEmpty"], workflow
+        assert f"pact-harness:{workflow}" in receipt["skillInvocations"], workflow
+        assert receipt["nativeAgentCalls"], workflow
+        assert receipt["mcpCalls"] > 0, workflow
+        assert len(receipt["sha256"]["provider"]) == 64, workflow
+        acp_path = Path(receipt["root"])
+        if not acp_path.is_absolute():
+            acp_path = root / acp_path
+        acp_path = acp_path / "artifacts" / "acp-workflow.jsonl"
+        assert acp_path.is_file(), (workflow, acp_path)
+        assert hashlib.sha256(acp_path.read_bytes()).hexdigest() == receipt["sha256"]["acp"], workflow
+        assert receipt["nativeAgentCalls"] == _raw_native_agent_calls(acp_path), workflow
+    assert by_workflow["pause"]["resumeStop"] == "end_turn"
+    assert by_workflow["pause"]["cleanCloseResponses"] == 2
+    assert by_workflow["pause"]["resumeProviderActions"] > 0
+    assert by_workflow["refresh"]["resumeStop"] == "end_turn"
+    assert by_workflow["refresh"]["resumeProviderActions"] > 0
+    assert by_workflow["refresh"]["hookCounts"].get("PreCompact", 0) >= 1
+    assert by_workflow["refresh"]["hookCounts"].get("PostCompact", 0) >= 1
+    assert by_workflow["plan-mode"]["planArtifact"]["bytes"] > 0
+    assert "artifact_paths" in by_workflow["plan-mode"]["journalEventTypes"]
+    assert "session_paused" in by_workflow["pause"]["journalEventTypes"]
+    assert "session_refreshed" in by_workflow["refresh"]["journalEventTypes"]
+    assert "session_end" in by_workflow["wrap-up"]["journalEventTypes"]
+    assert by_workflow["wrap-up"]["cleanup"] == {"worktreeAbsent": True, "branchAbsent": True, "prState": "NONE"}
+
+
+def test_workflow_receipts_have_no_credentials_or_host_local_paths() -> None:
+    root = harness_root()
+    sensitive_field = re.compile(
+        r'(?i)(?:\\?")[^"\n]*(?:token|secret|password|credential|authorization|api_?key|private_key)[^"\n]*(?:\\?")\s*:'
+    )
+    credential_material = re.compile(
+        r'Bearer\s+[A-Za-z0-9_.-]{8,}|sk-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9]+|'
+        r'github_pat_[A-Za-z0-9_]+|AIza[0-9A-Za-z_-]+|xox[baprs]-[A-Za-z0-9-]+|'
+        r'BEGIN [A-Z ]*PRIVATE KEY'
+    )
+    host_local_path = re.compile(
+        r'(?:/private)?/tmp(?:/|\b)|/Users(?:/|\b)|/home(?:/|\b)|'
+        r'/var/folders(?:/|\b)|/opt/hostedtoolcache(?:/|\b)'
+    )
+    for path in sorted((root / "docs" / "conformance" / "kimi-code-workflow-receipts").rglob("*")):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        assert not sensitive_field.search(text), path
+        assert not credential_material.search(text), path
+        assert not host_local_path.search(text), path
+    readme = _page("README.md")
+    assert "29 registered modules, 4 async" in _normalise(readme)
+    assert "docs/platforms/kimi-code.md" in readme
+
+
 #: Pin versions whose absorption has a release line, keyed by the release tag.
 #: A pin bump is not a release: a version ABSENT here must not be described as
 #: released, and a version PRESENT here must be. The release-close commit flips
@@ -60,6 +261,7 @@ def _plain(text: str) -> str:
 RELEASED_PIN_VERSIONS: dict[str, str] = {
     "4.8.42": "v0.6.2",
     "4.9.1": "v0.8.0",
+    "4.9.4": "v0.10.1",
 }
 
 
@@ -128,11 +330,25 @@ def test_the_upstream_parity_corpus_state_is_honest() -> None:
     claims = [
         "upstream parity corpus is a CI/recorder artifact not committed for this pin",
         f"`harness/corpus/upstream/` has no `pact-{pin.pact_version}.json`",
-        "G-53 covering the sync pipeline's corpus-harvest gap",
+        # G-53 is DONE (PR #23): the real cause of the absent current-pin
+        # parity corpus is the unset optional PACT_UPSTREAM_REPO during sync.
+        "G-53 (DONE, PR #23) already harvests the upstream parity corpus when the optional `PACT_UPSTREAM_REPO` is set",
+        "that variable was unset during this sync, so the recorder skipped it",
     ]
     assert _missing(page, claims) == [], (
         f"progress.md no longer states the honest upstream-corpus state: {_missing(page, claims)}"
     )
+    # Only the current-pin paragraph carries this release-state wording; an
+    # earlier historical paragraph cannot mask a regression here.
+    start = page.index("The 4.9.5 **verdict** corpus")
+    end = page.index("Pin-dependent tests and the corpus baseline filename", start)
+    current_pin = page[start:end]
+    assert "The PACT 4.9.5 absorption is prepared on this branch" not in current_pin
+    assert "G-53 covering the sync pipeline's corpus-harvest gap" not in current_pin
+    assert (
+        "The PACT 4.9.5 absorption is not released; the tag and release-close "
+        "remain a separate user decision."
+    ) in current_pin
 
 
 def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
@@ -184,6 +400,96 @@ def test_the_progress_page_records_the_milestone_and_release_heads() -> None:
             f"progress.md no longer states the PACT {pin.pact_version} absorption is "
             f"released as {tag}; the pin has a release line"
         )
+
+
+def test_dsh_v495_contract_docs_state_the_corrected_limits() -> None:
+    """Live-documentation drift guard for docs/platforms/dsh.md (v4.9.5).
+
+    Requires the harness checkout. These are prose snapshot assertions, not
+    runtime witnesses: the state-root/export/hook-env claims are witnessed by
+    the Node adapter and Python runtime-env tests.
+    """
+    doc = _page("docs/platforms/dsh.md")
+    flat = _normalise(doc)
+    lines = doc.splitlines()
+    # F4: one corrected roster/alarm bullet, no orphan truncated remnant.
+    alarm_bullets = [line for line in lines if line.startswith("- **Peer-wait alarm timing")]
+    assert len(alarm_bullets) == 1
+    assert alarm_bullets[0].startswith(
+        "- **Peer-wait alarm timing and teammate roster (G-71).**"
+    )
+    orphan = (
+        "- **Peer-wait alarm timing (G-71).** The vendored `missed_wake_scan` hook runs"
+    )
+    assert not any(line.startswith(orphan) for line in lines)
+    claims = [
+        # State root: present-but-invalid throws, no fallback; only omitted/null falls through.
+        "The bridge resolves its state root from an explicit `stateRoot` config when present (not null): it must be a non-empty string without `..` segments, otherwise a `TypeError` is thrown and the bridge does not activate — there is no fallback.",
+        "Only an omitted or null `stateRoot` falls through to `PACT_HOME`",
+        # Export is host-process-only when unset; hook children are always overridden.
+        "The bridge exports the active root as `CLAUDE_CONFIG_DIR` only in the host process when the variable is unset",
+        "Hook children are different: `runtime/env.py` `build_hook_env` always sets `CLAUDE_CONFIG_DIR` to the active state root, overriding any inherited operator value.",
+        "derive `Team config` paths and PACT state from the active state root, never assume the shell's `CLAUDE_CONFIG_DIR` equals it",
+        # Notes are inherited by spawned teammates, but static; lead carries details.
+        "**Static notes, lead-carried dispatch details.**",
+        "a spawned DSH teammate inherits the parent's prompt section, so teammates do see the generated notes",
+        "The notes are static: they contain the literal placeholder and no resolved team-config path and no live roster.",
+        # Boundary reason is a DSH-specific extension of the template.
+        "they report the deliberate DSH-specific reason `boundary-drain: unavailable — mirrored inbox is an existence witness only, not populated from native DSH messages` and proceed without blocking",
+        "That reason extends the vendored `unavailable — <reason>` template/shape; it is not one of the vendored enumeration's listed cases (no team-config path, missing file, read error), and no hook parses `boundary-drain`, so the extension breaks no runtime parser.",
+        # Roster: no PACT spawn injection, but native list_agents remains available.
+        "PACT's vendored spawn-time `session_init` injects no peer roster on DSH",
+        "hook runs under the child session id and resolves no lead-derived mirrored team config, so no peer list is injected at spawn, and no compaction-time roster refresh is promised",
+        "DSH's native `list_agents` tool remains available to a PACT teammate for peer discovery, but it is not PACT roster delivery",
+        "the lead's dispatch task-text `Your peers: ...` line from the live roster is a PACT dispatch convention that must be repeated in every Task B description",
+    ]
+    missing = _missing(doc, claims)
+    assert missing == [], f"docs/platforms/dsh.md lost corrected v4.9.5 truths: {missing}"
+    forbidden = [
+        "**Lead-only delivery.**",
+        "teammates see only their persona body",
+        "platform notes reach only your orchestrator persona",
+        "only roster channel",
+        "in the vendored fail-safe form",
+        "The state root is an explicit non-empty `stateRoot` config, else non-empty",
+        "resolves its state root as an explicit non-empty `stateRoot` config, else",
+        # Withdrawn F3 claim: without a leading 'and' or capital, this substring
+        # catches both its former lowercase continuation and a capitalized
+        # standalone sentence once matching is case-insensitive.
+        "a teammate's roster arrives through `session_init` at spawn",
+    ]
+    # Compare normalized, casefolded forms on both sides so reflowed text or a
+    # changed initial capital cannot evade a withdrawn-claim control.
+    folded_flat = flat.casefold()
+    hits = [phrase for phrase in forbidden if _normalise(phrase).casefold() in folded_flat]
+    assert hits == [], f"docs/platforms/dsh.md contains withdrawn v4.9.5 claims: {hits}"
+
+
+def test_roadmap_v495_gaps_are_open_with_the_corrected_scope() -> None:
+    """Live-documentation drift guard for G-70/G-71 in docs/roadmap.md."""
+    rows = _page("docs/roadmap.md").splitlines()
+    g70 = [row for row in rows if row.startswith("| G-70 |")]
+    g71 = [row for row in rows if row.startswith("| G-71 |")]
+    assert len(g70) == 1 and len(g71) == 1
+    assert g70[0].rstrip().endswith("| OPEN |")
+    assert g71[0].rstrip().endswith("| OPEN |")
+    assert "deliberate DSH-specific extension reason" in g70[0]
+    assert "not one of the vendored enumeration's listed cases" in g70[0]
+    assert "boundary-drain: unavailable — mirrored inbox is an existence witness only, not populated from native DSH messages" in g70[0]
+    # G-71 names the missing vendored PACT spawn/refresh delivery, the deferred
+    # alarm timing, and explicitly distinguishes native DSH list_agents.
+    for phrase in [
+        "PACT's vendored spawn-time `session_init` runs under the child session id and resolves no lead-derived mirrored team config, so PACT injects no peer roster at spawn or refresh at compaction",
+        "DSH's native `list_agents` tool remains available to a PACT teammate and exposes the live roster",
+        "restore vendored PACT peer roster delivery at spawn",
+        "distinguish this from native DSH peer discovery (`list_agents`), which already works",
+    ]:
+        assert phrase in g71[0], f"G-71 lost corrected scope phrase: {phrase}"
+    assert "only roster channel" not in "".join(g70 + g71)
+    # Require the corrected non-exclusivity wording and forbid the old
+    # exclusivity overclaim it replaced.
+    assert "not the only discovery channel" in g71[0]
+    assert "is the only discovery channel" not in g71[0]
 
 
 def test_the_progress_page_names_the_acceptance_lanes_and_their_scripts_exist() -> None:
@@ -259,3 +565,4 @@ def test_removing_a_claim_makes_the_check_red() -> None:
     claim = "**not committed and not enabled**"
     assert _missing(text, [claim]) == []
     assert _missing(text.replace(_normalise(claim), ""), [claim]) == [claim]
+    _assert_kimi_parity_inventory(harness_root())

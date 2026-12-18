@@ -1,0 +1,275 @@
+{
+  "schemaVersion": 2,
+  "capabilities": {
+    "control.spawn.inject": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Kimi non-claim and prompt/systemPrompt replacement binding)",
+        "docs/platforms/kimi-code.md (no spawn-time context directive)"
+      ]
+    },
+    "control.tool.ask": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Kimi non-claim and native-ask replacement binding)",
+        "docs/platforms/kimi-code.md (PACT ask defers to native permission/ACP elicitation)"
+      ]
+    },
+    "control.tool.cancel": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Kimi non-claim and pre-dispatch boundary binding)",
+        "docs/platforms/kimi-code.md (pre-dispatch denial only)"
+      ]
+    },
+    "control.tool.veto": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_gate_matrix.py (real force-push/staged-secret parity and enforced native denial)",
+        "adapters/kimi-code/tests/test_bridge.py (explicit deny on worker, parser and timeout failures)"
+      ]
+    },
+    "control.turn.block": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_render.py (ACP Stop block and deferred SubagentStop refusal)"
+      ]
+    },
+    "control.turn.steer": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Kimi non-claim and block-feedback replacement binding)",
+        "docs/platforms/kimi-code.md (no true mid-turn steering)"
+      ]
+    },
+    "event.agent.idle": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Kimi non-claim and replacement binding)",
+        "docs/platforms/kimi-code.md (TeammateIdle has no clean bridge)"
+      ]
+    },
+    "event.agent.spawn.pre": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_kimi_code_adapter.py (normalized spawn call ID emitted as vendored tool_use_id without raw-ID leakage)",
+        "adapters/kimi-code/tests/test_identity.py (single-active Agent binding and ambiguity refusal)"
+      ]
+    },
+    "event.agent.start": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_identity.py (SubagentStart bound to one pending Agent call)"
+      ]
+    },
+    "event.agent.stop": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_render.py (SubagentStop refusal deferred to a blockable event)"
+      ]
+    },
+    "event.compact.post": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_events.py (PostCompact capture with absent summary preserved)"
+      ]
+    },
+    "event.compact.pre": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_events.py (manual PreCompact trigger/token capture)"
+      ]
+    },
+    "event.prompt.submit": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_render.py (SessionStart/UserPromptSubmit additionalContext rendering)"
+      ]
+    },
+    "event.session.end": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_events.py (ACP close SessionEnd capture normalized)"
+      ]
+    },
+    "event.session.start": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_events.py (real SessionStart capture normalized with source and raw evidence)"
+      ]
+    },
+    "event.task.completed": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_events.py (validated TurnStarted background completion and spoof rejection)"
+      ]
+    },
+    "event.tool.fail": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_events.py (native failure error object retained without result/exit-code fabrication)"
+      ]
+    },
+    "event.tool.post": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_events.py (optional tool_output preserved without fabrication)"
+      ]
+    },
+    "event.tool.pre": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_gate_matrix.py (real vendored gate parity and native denial witnesses)",
+        "adapters/kimi-code/tests/test_bridge.py (real captured PreToolUse through the strict worker/render path)"
+      ]
+    },
+    "event.turn.stop": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_render.py (Stop deny and stop_hook_active continuation suppression)"
+      ]
+    },
+    "native.commands": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Kimi non-claim and command-shaped Skill replacement binding)",
+        "docs/platforms/kimi-code.md (ACP/headless command limitation)"
+      ]
+    },
+    "native.instruction_file": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Kimi non-claim and managed systemPrompt replacement binding)",
+        "docs/platforms/kimi-code.md (managed systemPrompt/agents/skills)"
+      ]
+    },
+    "native.messaging": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Kimi non-claim and MCP message replacement binding)",
+        "docs/platforms/kimi-code.md (no general native teammate SendMessage)"
+      ]
+    },
+    "native.skills": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_assets.py (21 real packaged skills and manifest discovery)"
+      ]
+    },
+    "native.subagents.named": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_identity.py (named custom specialist bound serially)"
+      ]
+    },
+    "native.task.board": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Kimi non-claim and MCP replacement binding)",
+        "docs/platforms/kimi-code.md (native tasks/Tower are different surfaces)"
+      ]
+    },
+    "native.transcript": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_events.py (ACP Stop transcript_path preserved)"
+      ]
+    },
+    "ui.compact.instructions": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Kimi non-claim and recovery replacement binding)",
+        "docs/platforms/kimi-code.md (compact custom instructions unsupported)"
+      ]
+    },
+    "ui.context.inject": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_claim_matrix.py (runs the real Kimi stdlib host suite and binds declarations)",
+        "adapters/kimi-code/tests/test_render.py (additionalContext only on verified native events)"
+      ]
+    },
+    "ui.notify": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Kimi non-claim and systemMessage replacement binding)",
+        "docs/platforms/kimi-code.md (no claimed notification channel)"
+      ]
+    }
+  }
+}
