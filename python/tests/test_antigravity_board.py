@@ -1556,3 +1556,81 @@ def test_pact_harness_created_at_0700_under_umask_0002_allows_both_boards(
     assert created["team"]["name"] == "pact-umask"
     assert stat.S_IMODE(shared_dir.stat().st_mode) == 0o700
     assert stat.S_IMODE((shared_dir / ".legacy-projection.lock").stat().st_mode) == 0o600
+
+
+def test_cross_project_sibling_bridge_mirror_coexists_while_same_name_adoption_stays_refused(
+    tmp_path: Path,
+) -> None:
+    """R5-B3(b): Repo A's bridge mirror does not block Repo B's distinct team, nor can Repo B adopt Repo A's team."""
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    state_root = tmp_path / "state-coexist"
+    options = ToolOptions(adapter_id="antigravity", state_root=state_root)
+
+    # Repo A ran /pact-bootstrap and mirrored teams/session-repo-a/.
+    repo_a_cfg = _write_bridge_team(
+        state_root,
+        "session-repo-a",
+        session_id="sid-repo-a",
+        mirrored_by="antigravity-bridge",
+        cwd=repo_a,
+    )
+    repo_a_before = repo_a_cfg.read_bytes()
+
+    # Repo B creates its own distinct board team -> succeeds without touching Repo A's mirror.
+    created_b = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(repo_b),
+                "session_id": "sid-repo-b",
+                "team": "session-repo-b",
+            },
+            options,
+        )
+    )
+    assert created_b["team"]["name"] == "session-repo-b"
+    assert (state_root / "teams" / "session-repo-b" / "config.json").is_file()
+    assert repo_a_cfg.read_bytes() == repo_a_before
+
+    # Follow-up: Repo B attempting to adopt/overwrite Repo A's bridge team MUST fail (even with matching session_id).
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(repo_b),
+                "session_id": "sid-repo-a",
+                "team": "session-repo-a",
+            },
+            options,
+        ),
+        "malformed_state",
+    )
+    assert repo_a_cfg.read_bytes() == repo_a_before
+
+
+def test_foreign_non_slug_directory_in_teams_raises_legacy_root_unowned(tmp_path: Path) -> None:
+    """R5-N1: a foreign non-slug directory like teams/My_Foreign_Team raises legacy_root_unowned, not malformed_state."""
+    project = tmp_path / "project-nonslug"
+    project.mkdir()
+    state_root = tmp_path / "state-nonslug"
+    foreign_dir = state_root / "teams" / "My_Foreign_Team"
+    foreign_dir.mkdir(parents=True)
+    (state_root / "teams").chmod(0o700)
+    foreign_dir.chmod(0o700)
+    sentinel = foreign_dir / "config.json"
+    sentinel.write_text('{"name":"My_Foreign_Team"}\n', encoding="utf-8")
+    sentinel.chmod(0o600)
+
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "s1", "team": "pact-ag"},
+            ToolOptions(adapter_id="antigravity", state_root=state_root),
+        ),
+        "legacy_root_unowned",
+    )
+    assert sentinel.read_text(encoding="utf-8") == '{"name":"My_Foreign_Team"}\n'
+    assert not (state_root / "antigravity" / "legacy-project.json").exists()

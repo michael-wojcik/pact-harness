@@ -70,6 +70,21 @@ WORKER_START_TIMEOUT_S = 15.0
 #: How long a client waits for one hook response beyond the hook's own timeout.
 RESPONSE_GRACE_S = 5.0
 
+#: Strict allowlist of per-request hook policy environment variables that a warm
+#: worker client may forward on ``evaluate`` calls (R5-B1). Never includes
+#: execution/search-path/state-root/credential variables (PYTHONPATH, LD_PRELOAD,
+#: PYTHONSTARTUP, PATH, HOME, PACT_HOME, CLAUDE_CONFIG_DIR, secrets, etc.).
+WARM_PER_REQUEST_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "PACT_WORKTREE_PATH",
+        "PACT_PR_GREEDY_FIX",
+        "PACT_AUTONOMOUS_SCOPE_DETECTION",
+        "PACT_DISPATCH_INLINE_MISSION_MODE",
+        "PACT_DISPATCH_VARIETY_MODE",
+        "GIT_CEILING_DIRECTORIES",
+    }
+)
+
 
 class WarmTransportError(PactHarnessError):
     """The worker could not be reached, started, or trusted."""
@@ -307,18 +322,23 @@ class WarmTransport:
         adapter: str = "dsh",
         state_root: str | None = None,
         timeout_s: float | None = None,
+        env_overrides: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Evaluate one normalised event inside the worker."""
+        request: dict[str, Any] = {
+            "type": "evaluate",
+            "adapter": adapter,
+            "event": dict(event),
+            "state_root": state_root,
+        }
+        if env_overrides is not None:
+            request["env"] = {
+                key: value
+                for key, value in env_overrides.items()
+                if key in WARM_PER_REQUEST_ENV_KEYS and isinstance(value, str)
+            }
         try:
-            response = self._roundtrip(
-                {
-                    "type": "evaluate",
-                    "adapter": adapter,
-                    "event": dict(event),
-                    "state_root": state_root,
-                },
-                timeout_s,
-            )
+            response = self._roundtrip(request, timeout_s)
         except (OSError, socket.timeout, json.JSONDecodeError, WarmTransportError) as exc:
             return {"type": "evaluate", "status": "error", "error": f"warm worker unreachable: {exc}"}
         if response.get("status") == "stale-tree":
@@ -734,13 +754,21 @@ def _evaluate_now(request: Mapping[str, Any], plugin_root: Path) -> dict[str, An
         adapter = get_adapter(adapter_id)
         event = EventV1.from_dict(request.get("event"))
         state_root = request.get("state_root")
+        base_env = dict(os.environ)
+        req_env = request.get("env")
+        if isinstance(req_env, Mapping):
+            for key in WARM_PER_REQUEST_ENV_KEYS:
+                base_env.pop(key, None)
+            for key, value in req_env.items():
+                if key in WARM_PER_REQUEST_ENV_KEYS and isinstance(value, str):
+                    base_env[key] = value
         config = EngineConfig(
             adapter_id=adapter_id,
             plugin_root=plugin_root,
             state_root=Path(str(state_root)) if state_root else _default_state_root(),
             python=sys.executable,
             transport=_FORK_TRANSPORT,
-            base_env=dict(os.environ),
+            base_env=base_env,
         )
         envelope = evaluate(event, config, adapter=adapter)
         return {"type": "evaluate", "status": "ok", "envelope": envelope.to_dict()}

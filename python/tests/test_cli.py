@@ -979,4 +979,153 @@ def test_cli_install_antigravity_preflight_rejects_symlink_state_root_and_bad_fl
     assert 'unknown gate "totally_bogus_direct"' in capsys.readouterr().err
 
 
+def test_cli_install_antigravity_r5_s2_relative_dots_mount_symlinks_and_no_reset_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R5-S2: CLI paths allow ./ relative paths and symlinked parent mounts, refuse direct symlinks pre-venv without --reset hint."""
+    import shutil
+
+    from pact_harness.paths import find_harness_root, resolve_plugin_root
+
+    home = tmp_path / "home"
+    outside = tmp_path / "outside"
+    clean_state = tmp_path / "clean-state"
+    work_root = tmp_path / "work"
+    for directory in (home, outside, clean_state, work_root):
+        directory.mkdir(parents=True)
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "env-state"))
+
+    # 1) Direct symlinks on --target, ANTIGRAVITY_CONFIG_DIR, --antigravity-home, --plugin-root
+    #    fail pre-venv WITHOUT misleading `--reset` hints!
+    direct_link = tmp_path / "direct-link"
+    direct_link.symlink_to(outside, target_is_directory=True)
+    for extra_env, argv in (
+        (
+            {},
+            ["install", "antigravity", "--scope", "workspace", "--target", str(direct_link), "--state-root", str(clean_state), "--venv", "--json"],
+        ),
+        (
+            {"ANTIGRAVITY_CONFIG_DIR": str(direct_link)},
+            ["install", "antigravity", "--state-root", str(clean_state), "--venv", "--json"],
+        ),
+        (
+            {},
+            ["install", "antigravity", "--antigravity-home", str(direct_link), "--state-root", str(clean_state), "--venv", "--json"],
+        ),
+        (
+            {},
+            ["install", "antigravity", "--antigravity-home", str(work_root / "agy-p"), "--plugin-root", str(direct_link), "--state-root", str(clean_state), "--venv", "--json"],
+        ),
+    ):
+        with monkeypatch.context() as mp_sym:
+            for k, v in extra_env.items():
+                mp_sym.setenv(k, v)
+            rc = cli.main(argv)
+        assert rc == cli.EXIT_PROBLEM, argv
+        assert not (clean_state / "venv").exists(), argv
+        err_text = capsys.readouterr().err
+        assert "--reset" not in err_text, (argv, err_text)
+
+    # Leaf symlink (<base>/plugins/pact) is still refused pre-venv without --reset
+    leaf_home = tmp_path / "leaf-home"
+    (leaf_home / "plugins").mkdir(parents=True)
+    (leaf_home / "plugins" / "pact").symlink_to(outside, target_is_directory=True)
+    rc_leaf = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(leaf_home),
+            "--state-root",
+            str(clean_state),
+            "--venv",
+            "--json",
+        ]
+    )
+    assert rc_leaf == cli.EXIT_PROBLEM
+    assert not (clean_state / "venv").exists()
+    assert "--reset" not in capsys.readouterr().err
+
+    # 2) Benign ./ relative CLI paths succeed cleanly!
+    (work_root / "ws").mkdir()
+    monkeypatch.chdir(work_root)
+    for rel_argv in (
+        ["install", "antigravity", "--scope", "workspace", "--target", "./ws", "--no-mcp", "--no-skills", "--json"],
+        ["install", "antigravity", "--scope", "workspace", "--target", "./", "--no-mcp", "--no-skills", "--json"],
+        ["install", "antigravity", "--antigravity-home", "./cfg", "--no-mcp", "--no-skills", "--json"],
+    ):
+        rc_rel = cli.main(rel_argv)
+        assert rc_rel == cli.EXIT_OK, (rel_argv, capsys.readouterr())
+        capsys.readouterr()
+
+    harness_root = find_harness_root()
+    assert harness_root is not None
+    monkeypatch.chdir(harness_root)
+    rc_rel_plugin = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(work_root / "agy-rel-plugin"),
+            "--plugin-root",
+            "./vendor/pact-plugin/pact-plugin",
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    assert rc_rel_plugin == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+
+    # 3) Symlinked parent mount directory (/mount_link/repo where mount_link -> real_mount) succeeds
+    #    for --target, --antigravity-home, AND --plugin-root!
+    real_mount = tmp_path / "real-mount"
+    (real_mount / "repo").mkdir(parents=True)
+    (real_mount / "agy-cfg").mkdir(parents=True)
+    real_plugin = resolve_plugin_root()
+    assert real_plugin is not None
+    shutil.copytree(real_plugin, real_mount / "plugin-copy")
+    mount_link = tmp_path / "mount-link"
+    mount_link.symlink_to(real_mount, target_is_directory=True)
+
+    rc_mount_ws = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--scope",
+            "workspace",
+            "--target",
+            str(mount_link / "repo"),
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    assert rc_mount_ws == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+
+    rc_mount_global = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(mount_link / "agy-cfg"),
+            "--plugin-root",
+            str(mount_link / "plugin-copy"),
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    assert rc_mount_global == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+
+
+
 

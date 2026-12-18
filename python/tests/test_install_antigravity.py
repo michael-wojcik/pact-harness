@@ -290,8 +290,8 @@ def test_global_install_creates_complete_valid_plugin_tree(tmp_path: Path) -> No
     ]
     assert pact_mcp["env"]["ANTIGRAVITY_PLUGIN_ROOT"] == "${PLUGIN_ROOT}"
     assert "PYTHONPATH" in pact_mcp["env"]
-    assert pact_mcp["env"]["PACT_HOME"] == pact_mcp["env"]["CLAUDE_CONFIG_DIR"]
-    assert "${" not in pact_mcp["env"]["PACT_HOME"]
+    assert "PACT_HOME" not in pact_mcp["env"]
+    assert "CLAUDE_CONFIG_DIR" not in pact_mcp["env"]
 
     # 6) rules/AGENTS.md: plain Markdown, NO YAML frontmatter, <= 24,000 bytes, dynamic counts & F-18/F-31
     rules_path = plugin_dir / "rules" / "AGENTS.md"
@@ -3451,6 +3451,120 @@ def test_r4_c9_shim_has_no_dead_helpers_and_gate_validator_ssot() -> None:
         match=r'unknown gate "nonexistent_gate"; known: .*git_commit_check',
     ):
         _validate_known_enforce_gates(("nonexistent_gate",))
+
+
+def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R5-B2: global install without --state-root omits PACT_HOME/CLAUDE_CONFIG_DIR from mcp_config.json (matching omitted stateRoot); explicit --state-root pins both."""
+    source = pin_plugin_root()
+
+    # 1) Global install with PACT_HOME exported in env, NO --state-root -> zero install-time PACT_HOME leaked
+    staged_state = str(tmp_path / "stage-pact-home")
+    monkeypatch.setenv("PACT_HOME", staged_state)
+    agy_unpinned = tmp_path / "agy-unpinned"
+    res_unpinned = install_antigravity(source, scope="global", antigravity_home=agy_unpinned)
+
+    cfg_text = res_unpinned.config_path.read_text(encoding="utf-8")
+    assert res_unpinned.mcp_config_path is not None
+    mcp_text = res_unpinned.mcp_config_path.read_text(encoding="utf-8")
+    assert staged_state not in cfg_text
+    assert staged_state not in mcp_text
+
+    cfg_unpinned = json.loads(cfg_text)
+    mcp_unpinned = json.loads(mcp_text)["mcpServers"]["pact"]
+    assert "stateRoot" not in cfg_unpinned
+    assert "--state-root" not in mcp_unpinned["args"]
+    assert "PACT_HOME" not in mcp_unpinned["env"]
+    assert "CLAUDE_CONFIG_DIR" not in mcp_unpinned["env"]
+    assert mcp_unpinned["env"]["ANTIGRAVITY_PLUGIN_ROOT"] == "${PLUGIN_ROOT}"
+
+    # 2) Global install WITH explicit --state-root pins both pact-config.json and mcp_config.json identically
+    pinned_state = tmp_path / "pinned-state"
+    agy_pinned = tmp_path / "agy-pinned"
+    res_pinned = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=agy_pinned,
+        state_root=pinned_state,
+    )
+    cfg_pinned = json.loads(res_pinned.config_path.read_text(encoding="utf-8"))
+    assert res_pinned.mcp_config_path is not None
+    mcp_pinned = json.loads(res_pinned.mcp_config_path.read_text(encoding="utf-8"))[
+        "mcpServers"
+    ]["pact"]
+    assert cfg_pinned["stateRoot"] == str(pinned_state)
+    sr_idx = mcp_pinned["args"].index("--state-root")
+    assert mcp_pinned["args"][sr_idx + 1] == str(pinned_state)
+    assert mcp_pinned["env"]["PACT_HOME"] == str(pinned_state)
+    assert mcp_pinned["env"]["CLAUDE_CONFIG_DIR"] == str(pinned_state)
+
+
+def test_r5_n2_shim_empty_event_flag_falls_back_to_stdin_peek_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """R5-N2: generated scripts/pact-hook.py normalizes empty/whitespace --event= / --event '' to None and peeks stdin to fail closed on PreToolUse."""
+    plugin_dir = tmp_path / "r5-n2-plugin"
+    (plugin_dir / "scripts").mkdir(parents=True)
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+    shim_path.chmod(0o755)
+    (plugin_dir / CONFIG_NAME).write_text(
+        json.dumps({"mode": "enforce"}), encoding="utf-8"
+    )
+
+    broken_pkg_root = tmp_path / "broken-src"
+    (broken_pkg_root / "pact_harness").mkdir(parents=True)
+    (broken_pkg_root / "pact_harness" / "__init__.py").write_text(
+        'raise ImportError("simulated broken pact_harness")\n',
+        encoding="utf-8",
+    )
+    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m test"},
+            },
+        }
+    )
+
+    for empty_args in (
+        ["--event="],
+        ["--event", ""],
+        ["--event", "   "],
+        ["--event=   "],
+    ):
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", *empty_args],
+            input=pretool_stdin,
+            capture_output=True,
+            text=True,
+            cwd=str(plugin_dir),
+            env=broken_env,
+            timeout=15,
+        )
+        assert proc.returncode == 0, (empty_args, proc.stderr)
+        out = json.loads(proc.stdout.strip())
+        assert out["decision"] == "deny", (empty_args, out)
+        assert out["reason"].startswith("PACT harness unavailable:"), (empty_args, out)
+
+    stop_proc = subprocess.run(
+        [sys.executable, "-P", "./scripts/pact-hook.py", "--event="],
+        input=json.dumps({"hookEventName": "Stop"}),
+        capture_output=True,
+        text=True,
+        cwd=str(plugin_dir),
+        env=broken_env,
+        timeout=15,
+    )
+    assert stop_proc.returncode == 0, stop_proc.stderr
+    assert json.loads(stop_proc.stdout.strip()) == {"decision": "allow"}
+
 
 
 

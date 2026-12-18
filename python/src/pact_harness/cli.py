@@ -1126,25 +1126,14 @@ def _validate_antigravity_mcp_command(
 
 
 def _validate_antigravity_mcp_args(expanded_args: Sequence[str]) -> str | None:
-    """Validate that MCP args strictly match the ``_render_mcp_config()`` grammar (R3-B1)."""
+    """Validate that MCP args strictly match the ``_render_mcp_config()`` grammar (R3-B1/R5-N2)."""
     args = list(expanded_args)
-    if not args or args[0] != "-P":
+    if args[:5] != ["-P", "-m", "pact_harness", "mcp", "serve"]:
         return (
             "mcp_config.json pact server args must start with "
-            "-P -m pact_harness mcp serve or -P -m pact_harness.mcp.server"
+            "-P -m pact_harness mcp serve"
         )
-    idx = 1
-    if args[idx : idx + 4] == ["-m", "pact_harness", "mcp", "serve"]:
-        idx += 4
-        require_adapter = True
-    elif args[idx : idx + 2] == ["-m", "pact_harness.mcp.server"]:
-        idx += 2
-        require_adapter = False
-    else:
-        return (
-            "mcp_config.json pact server args must start with "
-            "-P -m pact_harness mcp serve or -P -m pact_harness.mcp.server"
-        )
+    idx = 5
 
     seen_flags: set[str] = set()
     adapter_value: str | None = None
@@ -1190,7 +1179,7 @@ def _validate_antigravity_mcp_args(expanded_args: Sequence[str]) -> str | None:
                 return (
                     f"mcp_config.json pact server {flag} must not contain '..' segments"
                 )
-    if require_adapter and adapter_value != "antigravity":
+    if adapter_value != "antigravity":
         return "mcp_config.json pact server args must include --adapter antigravity"
     return None
 
@@ -1848,12 +1837,7 @@ def _doctor_antigravity_plugin_with_paths(
 
                         mcp_pact_home = expanded_env.get("PACT_HOME", "").strip()
                         mcp_claude_cfg = expanded_env.get("CLAUDE_CONFIG_DIR", "").strip()
-                        if not (mcp_pact_home and mcp_claude_cfg):
-                            warnings.append(
-                                "antigravity_mcp_env_incomplete: mcp_config.json pact server "
-                                "missing PACT_HOME or CLAUDE_CONFIG_DIR"
-                            )
-                        else:
+                        if mcp_pact_home and mcp_claude_cfg:
                             try:
                                 resolved_pact = Path(mcp_pact_home).expanduser().resolve()
                                 resolved_claude = Path(mcp_claude_cfg).expanduser().resolve()
@@ -1873,6 +1857,14 @@ def _doctor_antigravity_plugin_with_paths(
                                     "state root disagrees with effective state root "
                                     f"{_forge_display_text(str(effective_state_root))}"
                                 )
+                        elif raw_config_state_root is not None or mcp_pact_home or mcp_claude_cfg:
+                            # R5-B2: when pact-config.json pins stateRoot, mcp_config.json MUST pin
+                            # both PACT_HOME and CLAUDE_CONFIG_DIR; when unpinned, both omitted is
+                            # valid (dynamic runtime PACT_HOME) while partial pinning warns incomplete.
+                            warnings.append(
+                                "antigravity_mcp_env_incomplete: mcp_config.json pact server "
+                                "missing PACT_HOME or CLAUDE_CONFIG_DIR"
+                            )
 
                         raw_cwd = pact_server.get("cwd")
                         probe_cwd, cwd_err = _validate_antigravity_mcp_cwd(
@@ -2623,12 +2615,6 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     from .dev import git_dirty
 
     source = plugin_source()
-    plugin_dirty = git_dirty(plugin) if plugin is not None else None
-    if source == "dev-link":
-        notes.append("plugin root is a development link; remove it with: pact dev unlink")
-    if plugin_dirty:
-        warnings.append("the tree in use has uncommitted changes (development link or PACT_PLUGIN_ROOT)")
-    registry_payload: dict[str, Any] | None = None
     if root is None:
         errors.append("harness root not found (no harness/pact-pin.json above this package)")
     else:
@@ -2647,23 +2633,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         except VendorError as exc:
             errors.append(str(exc))
 
-    if plugin is None:
-        errors.append("plugin root unresolved: no PACT_PLUGIN_ROOT and no vendored tree")
-    else:
-        try:
-            registry = HookRegistry.from_plugin_root(plugin)
-            registry_payload = {
-                "registrations": len(registry),
-                "events": len(registry.events),
-                "modules": len(registry.modules()),
-            }
-        except RegistryError as exc:
-            errors.append(str(exc))
-
     python = resolve_python()
     if python.runtime is None:
         considered = ", ".join(
-            f"{source}={result}" for source, _, result in python.considered
+            f"{py_source}={result}" for py_source, _, result in python.considered
         )
         errors.append(f"no Python >= 3.12 found (considered: {considered or 'none'})")
     elif not python.runtime.certified:
@@ -2696,6 +2669,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         warnings.extend(kimi_code_payload["warnings"])
         notes.extend(kimi_code_payload["notes"])
 
+    # R5-S3: resolve Antigravity plugin config (stateRoot, pluginRoot, warmSocket)
+    # BEFORE HookRegistry, modules, applicability, event_coverage, and matrix_registry
+    # so pact-config.json pluginRoot is honored uniformly with zero split-tree drift.
     antigravity_plugin_payload: dict[str, Any] | None = None
     effective_plugin_root = plugin
     configured_warm_socket: Path | None = None
@@ -2723,6 +2699,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             and (ag_paths.config_plugin_root / "hooks" / "hooks.json").is_file()
         ):
             effective_plugin_root = ag_paths.config_plugin_root
+            try:
+                changed_plugin = (
+                    plugin is None or effective_plugin_root.resolve() != plugin.resolve()
+                )
+            except OSError:
+                changed_plugin = plugin is None or effective_plugin_root != plugin
+            if changed_plugin:
+                source = "pact-config.json"
         if ag_paths.config_warm_socket is not None:
             configured_warm_socket = ag_paths.config_warm_socket
             antigravity_plugin_payload["warm_socket"] = str(configured_warm_socket)
@@ -2735,6 +2719,25 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         errors.extend(antigravity_plugin_payload["errors"])
         warnings.extend(antigravity_plugin_payload["warnings"])
         notes.extend(antigravity_plugin_payload["notes"])
+
+    plugin_dirty = git_dirty(effective_plugin_root) if effective_plugin_root is not None else None
+    if source == "dev-link":
+        notes.append("plugin root is a development link; remove it with: pact dev unlink")
+    if plugin_dirty:
+        warnings.append("the tree in use has uncommitted changes (development link or PACT_PLUGIN_ROOT)")
+    registry_payload: dict[str, Any] | None = None
+    if effective_plugin_root is None:
+        errors.append("plugin root unresolved: no PACT_PLUGIN_ROOT and no vendored tree")
+    else:
+        try:
+            registry = HookRegistry.from_plugin_root(effective_plugin_root)
+            registry_payload = {
+                "registrations": len(registry),
+                "events": len(registry.events),
+                "modules": len(registry.modules()),
+            }
+        except RegistryError as exc:
+            errors.append(str(exc))
 
     # ALERT fix: a warm worker that outlived its plugin tree still caches the
     # old imports and registry, so report live workers whose identity differs
@@ -2804,10 +2807,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         errors.extend(mirror_payload["errors"])
 
     modules_payload: list[dict[str, object]] | None = None
-    if plugin is not None:
+    if effective_plugin_root is not None:
         try:
             modules: dict[str, dict[str, object]] = {}
-            for registration in HookRegistry.from_plugin_root(plugin).registrations:
+            for registration in HookRegistry.from_plugin_root(effective_plugin_root).registrations:
                 entry = modules.setdefault(
                     registration.hook,
                     {"hook": registration.hook, "registrations": 0, "events": [], "async": False},
@@ -2822,12 +2825,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             modules_payload = None
 
     applicability_payload: list[dict[str, object]] | None = None
-    if plugin is not None and implemented:
+    if effective_plugin_root is not None and implemented:
         try:
             from .capabilities import applicability_for
 
             applicability_payload = [
-                row.to_dict() for row in applicability_for(plugin, declared)
+                row.to_dict() for row in applicability_for(effective_plugin_root, declared)
             ]
         except PactHarnessError:
             applicability_payload = None
@@ -2838,7 +2841,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     conformance_enabled = implemented and adapter in {"dsh", "kimi-code", "antigravity"}
 
     event_coverage_payload: dict[str, object] | None = None
-    if adapter in {"dsh", "kimi-code", "antigravity"} and plugin is not None:
+    if adapter in {"dsh", "kimi-code", "antigravity"} and effective_plugin_root is not None:
         from .conformance.coverage import (
             CoverageError,
             bridge_inventory_paths,
@@ -2857,7 +2860,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         inventory = read_bridge_inventory(events_js, tools_js)
                     else:
                         inventory = read_kimi_bridge_inventory(root)
-                    report = evaluate_coverage(plugin, adapter, inventory)
+                    report = evaluate_coverage(effective_plugin_root, adapter, inventory)
                 except (CoverageError, PactHarnessError) as exc:
                     if adapter == "dsh":
                         # An installed wheel need not ship adapters/dsh, and node may be
@@ -2876,7 +2879,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         else:
             try:
                 report = evaluate_coverage(
-                    plugin, adapter, read_antigravity_inventory()
+                    effective_plugin_root, adapter, read_antigravity_inventory()
                 )
             except (CoverageError, PactHarnessError) as exc:
                 errors.append(f"event_coverage_load_failed: {exc}")
@@ -2993,9 +2996,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     if isinstance(item, dict) and isinstance(item.get("manifest"), str)
                 ]
         matrix_registry: HookRegistry | None = None
-        if plugin is not None:
+        if effective_plugin_root is not None:
             try:
-                matrix_registry = HookRegistry.from_plugin_root(plugin)
+                matrix_registry = HookRegistry.from_plugin_root(effective_plugin_root)
             except RegistryError:
                 matrix_registry = None
         gate_env = dict(os.environ)
@@ -3282,7 +3285,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "worker_identity": worker_identity_payload,
         "agent_memory_root": str(agent_memory_root) if agent_memory_root is not None else None,
         "agent_memory": agent_memory,
-        "plugin_root": str(plugin) if plugin else None,
+        "plugin_root": str(effective_plugin_root) if effective_plugin_root else None,
         "plugin_source": source,
         "plugin_dirty": plugin_dirty,
         "pin": pin_payload,
@@ -3344,7 +3347,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             print(f"  compat {class_id:13}: {entry['path']} ({entry['kind']}){target}")
         source_suffix = "" if source == "vendored" else f" ({source})"
         dirty_suffix = ", dirty" if plugin_dirty else ""
-        print(f"plugin root  : {plugin}{source_suffix}{dirty_suffix}")
+        print(f"plugin root  : {effective_plugin_root}{source_suffix}{dirty_suffix}")
         if registry_payload:
             print(
                 "hook registry: "
@@ -3696,13 +3699,63 @@ def _validate_antigravity_scope_args(args: argparse.Namespace, *, verb: str) -> 
     return None
 
 
+def _validate_antigravity_cli_path(
+    raw_value: str | Path,
+    field_name: str,
+    *,
+    leaf_parts: tuple[str, ...] = (),
+) -> tuple[Path | None, str | None]:
+    """Validate one CLI invocation path for Antigravity install preflight (R5-S2).
+
+    Rejects empty strings, NUL bytes, ``..`` parent-traversal segments, a direct
+    symlink at the specified path, or any symlinked install leaf subpath.
+    Allows benign ``.`` segments (``./``, ``./ws``, ``./cfg``) and symlinked
+    parent mount directories (matching ``_assert_contained_destination``) without
+    emitting misleading ``--reset`` hints.
+    """
+    text = str(raw_value).strip()
+    if not text or "\x00" in text:
+        return None, f"{field_name} must be a non-empty path"
+    raw_parts = re.split(r"[/\\]", text)
+    if ".." in raw_parts:
+        return (
+            None,
+            f"{field_name} must not contain '..' segments: {_forge_display_text(text)}",
+        )
+    expanded = Path(text).expanduser()
+    if expanded.is_symlink():
+        return (
+            None,
+            f"{field_name} must not be a symlink: {_forge_display_text(str(expanded))}",
+        )
+    norm_path = Path(os.path.normpath(str(expanded)))
+    if not norm_path.is_absolute():
+        norm_path = Path(os.path.normpath(str(Path.cwd() / norm_path)))
+    if norm_path.is_symlink():
+        return (
+            None,
+            f"{field_name} must not be a symlink: {_forge_display_text(str(norm_path))}",
+        )
+    current = norm_path
+    for part in leaf_parts:
+        current = current / part
+        if current.is_symlink():
+            return (
+                None,
+                f"{field_name} install path must not be a symlink: "
+                f"{_forge_display_text(str(current))}",
+            )
+    return norm_path, None
+
+
 def _preflight_antigravity_install_args(
     args: argparse.Namespace,
 ) -> tuple[Path | None, str | None]:
-    """Validate Antigravity install options and paths BEFORE ``ensure_venv`` runs (R4-C2/R4-C5)."""
+    """Validate Antigravity install options and paths BEFORE ``ensure_venv`` runs (R4-C2/R4-C5/R5-S2)."""
     from .install.antigravity import (
         _MODES,
         _VALID_ROLES,
+        PLUGIN_NAME,
         AntigravityInstallError,
         _assert_non_symlink_config_path,
         _normalize_config_path,
@@ -3730,43 +3783,48 @@ def _preflight_antigravity_install_args(
     if scope == "global":
         raw_agy_home = getattr(args, "antigravity_home", None)
         if raw_agy_home:
-            try:
-                _normalize_config_path(raw_agy_home, "antigravity_home")
-            except AntigravityInstallError as exc:
-                return None, str(exc)
+            _, home_err = _validate_antigravity_cli_path(
+                raw_agy_home,
+                "--antigravity-home",
+                leaf_parts=("plugins", PLUGIN_NAME),
+            )
+            if home_err is not None:
+                return None, home_err
         else:
             env_agy_home = (os.environ.get("ANTIGRAVITY_CONFIG_DIR") or "").strip()
             if env_agy_home:
-                try:
-                    _normalize_config_path(env_agy_home, "ANTIGRAVITY_CONFIG_DIR")
-                except AntigravityInstallError as exc:
-                    return None, str(exc)
+                _, env_err = _validate_antigravity_cli_path(
+                    env_agy_home,
+                    "ANTIGRAVITY_CONFIG_DIR",
+                    leaf_parts=("plugins", PLUGIN_NAME),
+                )
+                if env_err is not None:
+                    return None, env_err
     elif scope == "workspace":
         raw_target = getattr(args, "target", None)
-        if raw_target is None or (isinstance(raw_target, str) and raw_target.strip() == "."):
-            try:
-                _assert_non_symlink_config_path(Path.cwd(), "target")
-            except AntigravityInstallError as exc:
-                return None, str(exc)
-        else:
-            try:
-                _normalize_config_path(raw_target, "target")
-            except AntigravityInstallError as exc:
-                return None, str(exc)
+        target_arg = "." if raw_target is None else raw_target
+        _, target_err = _validate_antigravity_cli_path(
+            target_arg,
+            "--target",
+            leaf_parts=(".agents", "plugins", PLUGIN_NAME),
+        )
+        if target_err is not None:
+            return None, target_err
 
     raw_plugin_root = getattr(args, "plugin_root", None)
     if raw_plugin_root:
-        try:
-            norm_plugin = _normalize_config_path(raw_plugin_root, "pluginRoot")
-        except AntigravityInstallError as exc:
-            return None, str(exc)
+        norm_plugin, plugin_err = _validate_antigravity_cli_path(
+            raw_plugin_root, "--plugin-root"
+        )
+        if plugin_err is not None or norm_plugin is None:
+            return None, plugin_err or "--plugin-root is invalid"
         if not norm_plugin.is_dir():
-            return None, f"pluginRoot {norm_plugin} is not an existing directory"
+            return None, f"--plugin-root {norm_plugin} is not an existing directory"
         resolved_plugin = _plugin_root_from(str(norm_plugin))
         if resolved_plugin is None or not (resolved_plugin / "hooks" / "hooks.json").is_file():
             return (
                 None,
-                f"pluginRoot {norm_plugin} is not a valid PACT plugin directory (missing hooks/hooks.json)",
+                f"--plugin-root {norm_plugin} is not a valid PACT plugin directory (missing hooks/hooks.json)",
             )
 
     normalized_state_root: Path | None = None

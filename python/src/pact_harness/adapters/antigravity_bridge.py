@@ -65,7 +65,7 @@ from ..runtime.decode import (
     sanitize_directive_text,
 )
 from ..runtime.transport import warm_supported
-from ..runtime.warm import WarmTransport
+from ..runtime.warm import WARM_PER_REQUEST_ENV_KEYS, WarmTransport
 from ..runtime.worker_identity import identity_record_path
 from .antigravity import (
     LEAD_AGENT_TYPE,
@@ -2371,21 +2371,71 @@ def _strip_pact_namespace(value: str) -> str:
     return value[5:] if value.startswith("PACT:") else value
 
 
-def _is_board_legacy_owned(state_root: Path) -> bool:
-    """True when an MCP board (Antigravity or Kimi Code) owns legacy PACT_HOME/teams & tasks (§4.6)."""
+def _is_kimi_legacy_owned(state_root: Path) -> bool:
+    """True when the Kimi Code MCP board owns legacy PACT_HOME/teams & tasks."""
     root = Path(state_root)
     if root.is_symlink():
         return False
-    for namespace in ("antigravity", "kimi-code"):
-        ns_dir = root / namespace
-        if ns_dir.is_symlink():
-            continue
-        marker = ns_dir / "legacy-project.json"
-        if marker.is_symlink():
-            continue
-        if marker.exists():
-            return True
-    return False
+    kimi_dir = root / "kimi-code"
+    if kimi_dir.is_symlink():
+        return False
+    marker = kimi_dir / "legacy-project.json"
+    if marker.is_symlink():
+        return False
+    return marker.exists()
+
+
+def _is_team_board_owned(state_root: Path, normalized_team: str) -> bool:
+    """Per-team ownership check for Antigravity bridge writes (R5-B3(a)).
+
+    Must be called while holding ``_acquire_legacy_projection_lock(state_root)``.
+    1. If ``<state_root>/kimi-code/legacy-project.json`` exists -> True (preserve
+       Kimi Code full yield untouched).
+    2. Inspect ``<state_root>/teams/<normalized_team>/config.json`` via
+       ``O_NOFOLLOW`` / ``dir_fd``:
+       - Missing team dir or missing ``config.json`` -> False (new session team
+         not yet owned by MCP Board; allow bridge mirroring for ``/pact-bootstrap``).
+       - Regular JSON dict carrying ``mirroredBy == "antigravity-bridge"`` -> False
+         (still owned by the bridge).
+       - Symlink or non-regular file (e.g. FIFO) -> raises ``UnsafeStatePathError``.
+       - Corrupt/unreadable non-empty file -> returns False so ``_ensure_team_locked``
+         raises ``AntigravityBridgeError`` without clobbering it.
+       - Valid JSON dict WITHOUT ``mirroredBy == "antigravity-bridge"`` -> True
+         (owned by MCP Board ``pact_team_create`` or Claude Code; YIELD).
+    """
+    root = Path(state_root)
+    if _is_kimi_legacy_owned(root):
+        return True
+
+    team_dir = root / "teams" / normalized_team
+    config_path = team_dir / "config.json"
+    with _safe_dir_fd(team_dir, anchor=root, create=False) as team_fd:
+        if team_fd is None:
+            return False
+        try:
+            st = os.stat(config_path.name, dir_fd=team_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            raise UnsafeStatePathError(f"refusing symlinked team config: {config_path}")
+        if not stat.S_ISREG(st.st_mode):
+            raise UnsafeStatePathError(f"refusing non-regular team config: {config_path}")
+        if st.st_size == 0:
+            return False
+        try:
+            raw_bytes = _open_read_regular_safe(
+                config_path, max_bytes=MAX_CONFIG_BYTES, dir_fd=team_fd
+            )
+            doc = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+        except UnsafeStatePathError:
+            raise
+        except (OSError, ValueError, RecursionError):
+            # Preserve fail-closed behavior in _ensure_team_locked (raises
+            # AntigravityBridgeError without clobbering corrupt/oversized files).
+            return False
+        if not isinstance(doc, dict):
+            return False
+        return doc.get("mirroredBy") != MIRRORED_BY_TAG
 
 
 @contextlib.contextmanager
@@ -2474,16 +2524,17 @@ def ensure_team(
     """Create the Claude-shaped session team mirror if absent (locked & idempotent).
 
     Acquires ``<state_root>/pact-harness/.legacy-projection.lock`` (shared with
-    ``mcp/board_legacy.py``) and yields ownership without writing when either
-    ``<state_root>/antigravity/legacy-project.json`` or
-    ``<state_root>/kimi-code/legacy-project.json`` exists (§4.6).
+    ``mcp/board_legacy.py``) and yields ownership without writing when
+    ``<state_root>/kimi-code/legacy-project.json`` exists or when
+    ``teams/<team_name>/config.json`` already exists without
+    ``mirroredBy == "antigravity-bridge"`` (R5-B3(a) / §4.6).
     """
     if not team_name:
         return None
     normalized_team = _normalize_team_name(team_name)
     root = Path(state_root)
     with _acquire_legacy_projection_lock(root):
-        if _is_board_legacy_owned(root):
+        if _is_team_board_owned(root, normalized_team):
             return None
         team_dir = root / "teams" / normalized_team
         inboxes_dir = team_dir / "inboxes"
@@ -2517,7 +2568,8 @@ def record_team_member(
     ``mcp/board_legacy.py``) and holds an exclusive team lock across
     read-modify-write so concurrent ``PostToolUse`` subprocesses never drop
     sibling members from ``config.json``. Yields ownership without writing when
-    the MCP board owns ``teams/`` (§4.6).
+    Kimi Code owns ``teams/`` or when this specific team's ``config.json`` is
+    owned by the MCP board / Claude Code without ``mirroredBy`` (R5-B3(a)).
     """
     raw_name = str(name or "").strip()
     if not team_name or not raw_name:
@@ -2530,7 +2582,7 @@ def record_team_member(
     )
     root = Path(state_root)
     with _acquire_legacy_projection_lock(root):
-        if _is_board_legacy_owned(root):
+        if _is_team_board_owned(root, normalized_team):
             return None
         team_dir = root / "teams" / normalized_team
         inboxes_dir = team_dir / "inboxes"
@@ -3027,11 +3079,25 @@ def _socket_matches_plugin_root(
                 record = _read_json_safe(
                     ident_path, max_bytes=MAX_CONFIG_BYTES, dir_fd=parent_fd
                 )
-                if not isinstance(record, dict):
-                    return False
-                return _plugin_roots_match(
+                if isinstance(record, dict) and _plugin_roots_match(
                     record.get("plugin_root"), expected_plugin_root
+                ):
+                    return True
+                # Mismatched or corrupt .identity.json (R5-S1): never unlink a
+                # live worker belonging to another plugin_root, but return None
+                # when both PID and socket are dead so _ensure_warm_worker can
+                # reap the stale custom warmSocket and spawn for expected_plugin_root.
+                rec_pid, pid_alive = _identity_pid_state(
+                    socket_path, state_root=state_root
                 )
+                if rec_pid is not None and pid_alive:
+                    return False
+                ping_status, _ping_reply = _ping_warm_socket_info(
+                    socket_path, timeout_s=0.2
+                )
+                if ping_status == "dead":
+                    return None
+                return False
 
     status, reply = _ping_warm_socket_info(socket_path, timeout_s=0.2)
     if status == "dead":
@@ -3131,77 +3197,90 @@ def _ensure_warm_worker(
             socket_path.parent,
             anchor=Path(state_root) if is_under_state else None,
             create=True,
-        ):
-            pass
+        ) as sock_parent_fd:
+            assert sock_parent_fd is not None
+            with _exclusive_file_lock(lock_path, dir_fd=state_fd):
+                if _validate_warm_socket(socket_path, state_root=state_root):
+                    match = _socket_matches_plugin_root(
+                        socket_path, plugin_root, state_root=state_root
+                    )
+                    if match is False:
+                        return False
+                    ping_status, ping_reply = _ping_warm_socket_info(socket_path)
+                    if ping_status == "ok":
+                        if (
+                            isinstance(ping_reply, dict)
+                            and ping_reply.get("status") == "ok"
+                            and _plugin_roots_match(
+                                ping_reply.get("plugin_root"), plugin_root
+                            )
+                        ):
+                            return True
+                        return False
+                    if ping_status == "busy":
+                        # Live worker is busy handling a >250ms hook: NEVER unlink or
+                        # spawn a duplicate worker; let this single hook fall back cold.
+                        return False
+                    # ping_status == "dead": only unlink if no live PID owns the identity record.
+                    _rec_pid, pid_alive = _identity_pid_state(
+                        socket_path, state_root=state_root
+                    )
+                    if pid_alive:
+                        return False
+                    try:
+                        os.unlink(socket_path.name, dir_fd=sock_parent_fd)
+                    except FileNotFoundError:
+                        pass
+                    ident_name = identity_record_path(socket_path).name
+                    try:
+                        ident_st = os.stat(
+                            ident_name, dir_fd=sock_parent_fd, follow_symlinks=False
+                        )
+                    except FileNotFoundError:
+                        ident_st = None
+                    if ident_st is not None and stat.S_ISREG(ident_st.st_mode):
+                        try:
+                            os.unlink(ident_name, dir_fd=sock_parent_fd)
+                        except FileNotFoundError:
+                            pass
 
-        with _exclusive_file_lock(lock_path, dir_fd=state_fd):
-            if _validate_warm_socket(socket_path, state_root=state_root):
-                match = _socket_matches_plugin_root(
-                    socket_path, plugin_root, state_root=state_root
-                )
-                if match is False:
+                try:
+                    proc = _spawn_warm_worker_detached(
+                        python_exe=python_exe,
+                        plugin_root=plugin_root,
+                        state_root=state_root,
+                        socket_path=socket_path,
+                    )
+                except OSError:
                     return False
-                ping_status, ping_reply = _ping_warm_socket_info(socket_path)
-                if ping_status == "ok":
-                    if (
-                        isinstance(ping_reply, dict)
-                        and ping_reply.get("status") == "ok"
-                        and _plugin_roots_match(ping_reply.get("plugin_root"), plugin_root)
+
+                deadline = time.monotonic() + max(min(WARM_SPAWN_TIMEOUT_S, budget_s), 0.1)
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        return False
+                    if socket_path.exists() and _ping_warm_socket(
+                        socket_path, timeout_s=0.2, expected_plugin_root=plugin_root
                     ):
                         return True
-                    return False
-                if ping_status == "busy":
-                    # Live worker is busy handling a >250ms hook: NEVER unlink or
-                    # spawn a duplicate worker; let this single hook fall back cold.
-                    return False
-                # ping_status == "dead": only unlink if no live PID owns the identity record.
-                _rec_pid, pid_alive = _identity_pid_state(
-                    socket_path, state_root=state_root
-                )
-                if pid_alive:
-                    return False
-                try:
-                    socket_path.unlink()
-                except FileNotFoundError:
-                    pass
+                    time.sleep(0.025)
 
-            try:
-                proc = _spawn_warm_worker_detached(
-                    python_exe=python_exe,
-                    plugin_root=plugin_root,
-                    state_root=state_root,
-                    socket_path=socket_path,
-                )
-            except OSError:
-                return False
-
-            deadline = time.monotonic() + max(min(WARM_SPAWN_TIMEOUT_S, budget_s), 0.1)
-            while time.monotonic() < deadline:
-                if proc.poll() is not None:
-                    return False
-                if socket_path.exists() and _ping_warm_socket(
-                    socket_path, timeout_s=0.2, expected_plugin_root=plugin_root
-                ):
-                    return True
-                time.sleep(0.025)
-
-            if proc.poll() is None:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-                try:
-                    proc.wait(timeout=1.0)
-                except subprocess.TimeoutExpired:
+                if proc.poll() is None:
                     try:
-                        proc.kill()
+                        proc.terminate()
                     except OSError:
                         pass
                     try:
                         proc.wait(timeout=1.0)
                     except subprocess.TimeoutExpired:
-                        pass
-            return False
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+                        try:
+                            proc.wait(timeout=1.0)
+                        except subprocess.TimeoutExpired:
+                            pass
+                return False
 
 
 def _evaluate_event(
@@ -3225,12 +3304,19 @@ def _evaluate_event(
     else:
         socket_path = None
 
+    env_overrides = {
+        key: value
+        for key, value in os.environ.items()
+        if key in WARM_PER_REQUEST_ENV_KEYS and isinstance(value, str)
+    }
+
     def _call_warm(sock: Path) -> dict[str, Any]:
         return WarmTransport(sock).evaluate(
             event.to_dict(),
             adapter="antigravity",
             state_root=str(state_root),
             timeout_s=timeout_s,
+            env_overrides=env_overrides,
         )
 
     if socket_path is not None:

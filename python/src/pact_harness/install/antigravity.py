@@ -48,7 +48,7 @@ from ..adapters.antigravity_bridge import (
     MATRIX_GATE_IDS,
 )
 from ..errors import PactHarnessError, VendorError
-from ..paths import find_harness_root, resolve_state_root
+from ..paths import find_harness_root
 from ..playbook.compile import PlaybookError, compile_playbook, split_frontmatter
 from ..playbook.model import Command, Persona
 from ..vendor import load_pin
@@ -559,11 +559,13 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    while index < len(argv):\n"
         "        arg = argv[index]\n"
         '        if arg == "--event" and index + 1 < len(argv):\n'
-        "            event_hint = argv[index + 1]\n"
+        "            cleaned = argv[index + 1].strip()\n"
+        "            event_hint = cleaned or None\n"
         "            index += 2\n"
         "            continue\n"
         '        if arg.startswith("--event="):\n'
-        '            event_hint = arg.split("=", 1)[1]\n'
+        '            cleaned = arg.split("=", 1)[1].strip()\n'
+        "            event_hint = cleaned or None\n"
         "            index += 1\n"
         "            continue\n"
         "        remaining.append(arg)\n"
@@ -841,9 +843,13 @@ def _render_mcp_config(
 
     Antigravity expands ``${PLUGIN_ROOT}`` only in ``args``, ``env``, and
     ``cwd`` (never in ``command``) and warns on undeclared ``${VAR}`` tokens.
-    Global installs pin concrete ``PACT_HOME`` and ``CLAUDE_CONFIG_DIR`` in
-    ``env`` so MCP tools and child processes share one state root; workspace
-    installs omit machine-local paths unless explicitly requested.
+    When an explicit ``state_root`` is configured, ``mcp_config.json`` pins
+    ``--state-root``, ``PACT_HOME``, and ``CLAUDE_CONFIG_DIR`` to match
+    ``pact-config.json``'s ``stateRoot``. When no explicit ``state_root`` is
+    configured, ``PACT_HOME`` and ``CLAUDE_CONFIG_DIR`` are omitted so both
+    hooks and ``pact mcp serve`` dynamically follow runtime ``PACT_HOME``
+    without install-time split-brain; workspace installs also omit
+    machine-local ``--plugin-root`` and ``PYTHONPATH``.
     """
     args = [
         "-P",
@@ -2865,20 +2871,13 @@ def install_antigravity(
         mcp_config_path: Path | None = mcp_target_path
         if include_mcp:
             if scope == "global":
-                mcp_state_root = (
-                    effective_state_root
-                    if effective_state_root is not None
-                    else resolve_state_root(
-                        adapter="antigravity", env=env, home=home
-                    ).path
-                )
                 mcp_payload = _render_mcp_config(
                     pinned_python,
                     resolved_plugin_root,
                     scope="global",
                     checkout_src=effective_checkout_src,
                     state_root=effective_state_root,
-                    mcp_state_root=mcp_state_root,
+                    mcp_state_root=effective_state_root,
                 )
             else:
                 mcp_payload = _render_mcp_config(

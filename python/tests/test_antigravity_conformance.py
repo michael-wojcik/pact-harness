@@ -1542,3 +1542,104 @@ def test_doctor_antigravity_r4_c1_c4_c6_c8_venv_rce_hardlink_ancestors_paths_and
     assert doc_empty["antigravity_plugin"]["config_warm_socket"] is None
     assert doc_empty["antigravity_plugin"]["config_plugin_root"] is None
 
+
+def test_doctor_antigravity_r5_b2_s3_n2_unpinned_mcp_env_plugin_root_order_and_args(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolate_antigravity_env: tuple[Path, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R5-B2/S3/N2: unpinned global mcp_config.json stays clean across PACT_HOME shifts, pact-config.json pluginRoot resolves before HookRegistry, and non-runnable -m pact_harness.mcp.server is rejected."""
+    home, agy_config, _default_state = _isolate_antigravity_env
+    plugin = _plugin_root()
+
+    # 1) R5-B2: install globally under stage PACT_HOME WITHOUT --state-root, then run doctor under
+    #    a different runtime PACT_HOME -> 0 errors, 0 mcp_env_incomplete / mcp_state_root_mismatch warnings!
+    stage_state = tmp_path / "stage-state"
+    runtime_state = tmp_path / "runtime-state"
+    stage_state.mkdir()
+    runtime_state.mkdir()
+    monkeypatch.setenv("PACT_HOME", str(stage_state))
+
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=None,
+        include_mcp=True,
+        home=home,
+        env=os.environ,
+    )
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    cfg_path = res.plugin_dir / "pact-config.json"
+    mcp_doc = json.loads(mcp_path.read_text(encoding="utf-8"))
+    cfg_doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert "stateRoot" not in cfg_doc
+    assert "PACT_HOME" not in mcp_doc["mcpServers"]["pact"]["env"]
+    assert "CLAUDE_CONFIG_DIR" not in mcp_doc["mcpServers"]["pact"]["env"]
+
+    monkeypatch.setenv("PACT_HOME", str(runtime_state))
+    code_unpinned = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_unpinned = json.loads(capsys.readouterr().out)
+    assert code_unpinned == 0, doc_unpinned["errors"]
+    assert doc_unpinned["errors"] == []
+    assert not any(
+        w.startswith(("antigravity_mcp_env_incomplete:", "antigravity_mcp_state_root_mismatch:"))
+        for w in doc_unpinned["warnings"]
+    ), doc_unpinned["warnings"]
+
+    # Partial pinning when unpinned (only PACT_HOME present) -> warns antigravity_mcp_env_incomplete
+    partial_mcp = copy.deepcopy(mcp_doc)
+    partial_mcp["mcpServers"]["pact"]["env"]["PACT_HOME"] = str(runtime_state)
+    mcp_path.write_text(json.dumps(partial_mcp, indent=2) + "\n", encoding="utf-8")
+    code_partial = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_partial = json.loads(capsys.readouterr().out)
+    assert code_partial == 0, doc_partial["errors"]
+    assert any(
+        w.startswith("antigravity_mcp_env_incomplete:") for w in doc_partial["warnings"]
+    ), doc_partial["warnings"]
+
+    # Pinned stateRoot in pact-config.json with omitted PACT_HOME/CLAUDE_CONFIG_DIR -> warns incomplete
+    mcp_path.write_text(json.dumps(mcp_doc, indent=2) + "\n", encoding="utf-8")
+    pinned_cfg = {**cfg_doc, "stateRoot": str(runtime_state)}
+    cfg_path.write_text(json.dumps(pinned_cfg, indent=2) + "\n", encoding="utf-8")
+    code_pinned_missing = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_pinned_missing = json.loads(capsys.readouterr().out)
+    assert code_pinned_missing == 0, doc_pinned_missing["errors"]
+    assert any(
+        w.startswith("antigravity_mcp_env_incomplete:") for w in doc_pinned_missing["warnings"]
+    ), doc_pinned_missing["warnings"]
+
+    # Restore clean unpinned pact-config.json + mcp_config.json for R5-S3
+    cfg_path.write_text(json.dumps(cfg_doc, indent=2) + "\n", encoding="utf-8")
+
+    # 2) R5-S3: PACT_PLUGIN_ROOT unset AND resolve_plugin_root returns None -> doctor resolves
+    #    effective_plugin_root from pact-config.json BEFORE HookRegistry/modules/applicability/event_coverage!
+    monkeypatch.delenv("PACT_PLUGIN_ROOT", raising=False)
+    with monkeypatch.context() as mp_plug:
+        mp_plug.setattr(cli, "resolve_plugin_root", lambda **_kw: None)
+        code_s3 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_s3 = json.loads(capsys.readouterr().out)
+    assert code_s3 == 0, doc_s3["errors"]
+    assert not any("plugin root unresolved" in e for e in doc_s3["errors"]), doc_s3["errors"]
+    assert doc_s3["plugin_root"] == str(plugin)
+    assert doc_s3["plugin_source"] == "pact-config.json"
+    assert doc_s3["registry"] is not None
+    assert doc_s3["modules"] is not None
+    assert doc_s3["applicability"] is not None
+    assert doc_s3["event_coverage"] is not None
+    assert doc_s3["worker_identity"] is not None
+
+    # 3) R5-N2: non-runnable -m pact_harness.mcp.server is rejected by _validate_antigravity_mcp_args
+    err_nonrunnable = cli._validate_antigravity_mcp_args(["-P", "-m", "pact_harness.mcp.server"])
+    assert err_nonrunnable is not None
+    assert "-P -m pact_harness mcp serve" in err_nonrunnable
+    assert "pact_harness.mcp.server" not in err_nonrunnable
+    assert (
+        cli._validate_antigravity_mcp_args(
+            ["-P", "-m", "pact_harness", "mcp", "serve", "--adapter", "antigravity"]
+        )
+        is None
+    )
+
+

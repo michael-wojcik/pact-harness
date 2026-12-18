@@ -22,7 +22,7 @@ plugin directory containing:
 | `hooks.json` | Lifecycle hooks placed directly at the **plugin root** (not `hooks/hooks.json`, as required for native Antigravity plugins). Registers all **6** Antigravity host hooks (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) invoking `<python> -P ./scripts/pact-hook.py --event <HookEventName>` (relative shim path because Antigravity runs plugin hooks with `cwd = <plugin_root>`). |
 | `scripts/pact-hook.py` | Executable Python shim (`0755`) with a **pure-stdlib fail-closed safety net** (`F-02`): zero `pact_harness` imports execute before the stdlib guard is active, so any import, config, or startup crash during `PreToolUse` reads `pact-config.json` with stdlib `json` (treating unreadable config as enforced and honoring `mode == "off"`) and emits `{"decision": "deny", "reason": "PACT harness unavailable: ..."}` at exit `0`. |
 | `pact-config.json` | Bridge configuration: enforcement `mode`, `enforceGates`, per-gate `gates`, `defaultRole` (default `"unknown"`), `warmWorker` (default `true`), optional `pluginRoot` (omitted on portable workspace installs), optional `stateRoot` and explicit `warmSocket`, and interpreter path. |
-| `mcp_config.json` | Optional stdio MCP server entry (`pact`, invoked by Antigravity via `call_mcp_tool` on `pact_pact`) running `<python> -P -m pact_harness mcp serve --adapter antigravity` with `ANTIGRAVITY_PLUGIN_ROOT: "${PLUGIN_ROOT}"` and pinned `PACT_HOME` / `CLAUDE_CONFIG_DIR` env (global installs, `F-31`) exposing all **19** tools (8 core advisory/journal/memory + 11 executable PACT Board tools; omitted with `--no-mcp`). |
+| `mcp_config.json` | Optional stdio MCP server entry (`pact`, invoked by Antigravity via `call_mcp_tool` on `pact_pact`) running `<python> -P -m pact_harness mcp serve --adapter antigravity` with `ANTIGRAVITY_PLUGIN_ROOT: "${PLUGIN_ROOT}"` and pinned `PACT_HOME` / `CLAUDE_CONFIG_DIR` env when `--state-root` is explicitly supplied (omitted on unpinned global/workspace installs so runtime `PACT_HOME` resolution applies, `F-31`) exposing all **19** tools (8 core advisory/journal/memory + 11 executable PACT Board tools; omitted with `--no-mcp`). |
 | `rules/AGENTS.md` | Plain Markdown operating guide (no YAML frontmatter, strictly `<= 24,000` UTF-8 bytes) with dynamically computed agent/skill/command/hook counts, `agy 1.6.0` tool vocabulary map, MCP PACT Board usage, `CLAUDE_CONFIG_DIR` helper CLI guidance, and honest Tier T2 limits. |
 | `protocols/` | Real copied vendored PACT protocol markdown files (plus `reference/` when present) so agent and skill cross-references resolve inside the plugin directory without machine-local checkout paths (`F-07`). |
 | `agents/*.md` | All 13 compiled PACT personas with **omitted `commandExecutionPolicy`** (respecting host confirmation policy) and least-privilege role-scoped `tools:` + `inheritMcp`: `pact-orchestrator` (`mainAgent: true`, `subagent: false`, `inheritMcp: true`), strictly read-only reviewers (`pact-auditor` and `pact-security-engineer` with `read_file`, `search_web`, `send_message`, `ask_question` only and **`inheritMcp: false`** to block mutating MCP tools, `F-19`), and 10 build/research/memory/test specialists (`mainAgent: false`, `subagent: true`, `inheritMcp: true`). |
@@ -227,7 +227,7 @@ top-level keys:
 
 | Antigravity hook | `pact.event.v1` kind(s) | Stdin normalization & runtime behavior | Strict protojson stdout |
 |---|---|---|---|
-| `SessionStart` | `session.start` | `source` (`frame.source` or `"startup"`); writes `antigravity-activation.json`; determines role deterministically via `conversationId != rootConversationId` (teammate) or `antigravity-roles.json` (fallback spawn window when `rootConversationId` absent); mirrors `PACT_HOME/teams/{team}/config.json` tagged with `"mirroredBy": "antigravity-bridge"` (omitting ephemeral `leadProcess`, yielding to the MCP board once `antigravity/legacy-project.json` exists); drains unread MCP board messages and acknowledges them strictly after stdout flush. | `{"injectSteps": [...]}` when visible directives or board messages exist, else `{}`. |
+| `SessionStart` | `session.start` | `source` (`frame.source` or `"startup"`); writes `antigravity-activation.json`; determines role deterministically via `conversationId != rootConversationId` (teammate) or `antigravity-roles.json` (fallback spawn window when `rootConversationId` absent); mirrors `PACT_HOME/teams/{team}/config.json` tagged with `"mirroredBy": "antigravity-bridge"` (omitting ephemeral `leadProcess`, yielding per team once that team is board-owned so sibling projects coexist cleanly); drains unread MCP board messages and acknowledges them strictly after stdout flush. | `{"injectSteps": [...]}` when visible directives or board messages exist, else `{}`. |
 | `PreInvocation` (`invocationNum == 0` or omitted) | `prompt.submit` | `payload.prompt` from `lastUserInput`. `/pact-bootstrap`, `/pact:bootstrap`, and `/pact:pact-bootstrap` claim the `lead` role for root conversations (`F-29`); `/pact-pin-memory`, `/pact:pin-memory`, `/pact:pact-pin-memory` (and `prune-memory` equivalents) rewrite cleanly to `/PACT:pin-memory` and `/PACT:prune-memory`. Lazily upgrades child role metadata from parent `PostToolUse` child-UUID mapping. | Drains validated queued steps + unread MCP board messages (acked post-stdout flush), then evaluates `prompt.submit`. Returns `{"injectSteps": [...]}` (with `"terminationBehavior": "terminate"` and an `errorMessage` step on enforced block/deny; allowlist `{"", "terminate"}` per Probe B) or `{}`. |
 | `PreInvocation` (`invocationNum > 0`) | *(none)* | Follow-up model call within the same turn; **never** re-runs `prompt.submit`. | Drains validated queued steps + unread MCP board messages (acked post-stdout flush), or `{}`. |
 | `PostInvocation` | *(delivery hook; no `EventV1`)* | Turn-end delivery/drain hook (`F-16`); never invokes vendored hooks. | Drains pending queue + unread MCP board messages (acked post-stdout flush) into `{"injectSteps": [...]}` or `{}`; never emits invalid `terminationBehavior` strings. |
@@ -297,10 +297,12 @@ PACT Board** under `PACT_HOME/antigravity/board/projects/<project-hash>/`
 - **Safe mirror adoption:** bridge-mirrored `teams/session-*/config.json` files
   are tagged `"mirroredBy": "antigravity-bridge"`. When `pact_team_create` runs
   for Antigravity on a state root containing only bridge-mirrored team files and
-  an empty `tasks/`, `LegacyTransaction` adopts them cleanly and writes
-  `PACT_HOME/antigravity/legacy-project.json`; once bound, the hook bridge
-  yields `teams/`/`tasks/` ownership to the board. Any foreign file in `teams/`
-  or `tasks/` fails closed with `legacy_root_unowned`.
+  an empty `tasks/`, `LegacyTransaction` adopts the matching team cleanly and
+  writes `PACT_HOME/antigravity/legacy-project.json`; once a team is board-owned
+  (no `"mirroredBy": "antigravity-bridge"` tag), the hook bridge yields that
+  team to the board while sibling cross-project bridge mirrors continue to
+  coexist cleanly. Any foreign file or non-slug directory in `teams/` or
+  `tasks/` fails closed with `legacy_root_unowned`.
 - **Canonical journal & post-stdout message drain:** `pact_task_update` enforces
   teachback and 6-field HANDOFF invariants and writes canonical `task_created`
   and `agent_handoff` events to
@@ -308,12 +310,13 @@ PACT Board** under `PACT_HOME/antigravity/board/projects/<project-hash>/`
   Unread board messages are drained on `SessionStart`, `PreInvocation`, and
   `PostInvocation` into `injectSteps` and acknowledged strictly **after** stdout
   flushes (a stdout write failure leaves messages unacknowledged for retry).
-- **Direct CLI helpers (`F-31`):** `mcp_config.json` exports both `PACT_HOME`
-  and `CLAUDE_CONFIG_DIR` on global installs. When running `pact_harvest.py`,
-  `session_journal.py`, or `pact-memory` scripts directly via `run_command`,
-  prefix the command with `CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"` so
-  helper CLIs read the same state root as hooks and MCP tools instead of
-  defaulting to `~/.claude`.
+- **Direct CLI helpers (`F-31`):** `mcp_config.json` pins both `PACT_HOME` and
+  `CLAUDE_CONFIG_DIR` when installed with an explicit `--state-root` (unpinned
+  installs omit both so MCP tools inherit runtime `PACT_HOME` resolution). When
+  running `pact_harvest.py`, `session_journal.py`, or `pact-memory` scripts
+  directly via `run_command`, prefix the command with
+  `CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"` so helper CLIs read the same
+  state root as hooks and MCP tools instead of defaulting to `~/.claude`.
 
 ## Enforcement mode, warm worker, and fail-closed `PreToolUse`
 
@@ -365,9 +368,14 @@ is scoped; mode `0600`, inside a `0700` dir checked component-by-component with
 - On first call when no worker is listening, the bridge acquires
   `.antigravity-worker.start.lock`, spawns detached `pact serve` with
   `--idle-timeout 600` (so idle workers exit cleanly after 10 minutes instead
-  of lingering indefinitely), `stdin/stdout/stderr = os.devnull`, and
-  `start_new_session=True` (never holding Antigravity's stdout pipe open), and
-  polls `ping`.
+  of lingering indefinitely), `stdin/stdout/stderr = os.devnull`, a scrubbed
+  environment allowlist, and `start_new_session=True` (never holding
+  Antigravity's stdout pipe open), and polls `ping`. Per-request worktree and
+  gate-mode overrides (`PACT_WORKTREE_PATH`, `PACT_PR_GREEDY_FIX`,
+  `PACT_AUTONOMOUS_SCOPE_DETECTION`, `PACT_DISPATCH_INLINE_MISSION_MODE`,
+  `PACT_DISPATCH_VARIETY_MODE`, `GIT_CEILING_DIRECTORIES`) are forwarded via the
+  worker request envelope (`WARM_PER_REQUEST_ENV_KEYS`) and applied per call
+  without leaking across sessions.
 - If the resolved Unix socket path exceeds the portable `AF_UNIX` `sun_path`
   budget (`> 100` UTF-8 bytes), the bridge skips warm-worker spawn immediately
   and falls back cleanly to cold `engine.evaluate()` without stalling on

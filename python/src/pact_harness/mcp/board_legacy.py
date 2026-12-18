@@ -428,8 +428,14 @@ class LegacyTransaction:
         if self.marker != expected:
             raise BoardError("legacy_project_conflict", CONFLICT_MESSAGE)
 
-    def _is_valid_antigravity_bridge_config(self, value: Any, team_name: str) -> bool:
-        """Verify config.json is a same-project antigravity-bridge team mirror."""
+    def _is_valid_antigravity_bridge_config(
+        self,
+        value: Any,
+        team_name: str,
+        *,
+        require_same_project: bool = True,
+    ) -> bool:
+        """Verify config.json is a valid antigravity-bridge team mirror."""
         if not isinstance(value, dict):
             return False
         if value.get("mirroredBy") != ANTIGRAVITY_BRIDGE_MARKER:
@@ -453,7 +459,7 @@ class LegacyTransaction:
                 resolved_cwd = str(cwd_path.resolve(strict=True))
             except OSError:
                 return False
-            if resolved_cwd != canonical_project:
+            if require_same_project and resolved_cwd != canonical_project:
                 return False
         return True
 
@@ -532,8 +538,14 @@ class LegacyTransaction:
         finally:
             os.close(inboxes_fd)
 
-    def _assert_antigravity_bridge_team(self, teams_fd: int, entry: str) -> None:
-        """Verify that an existing teams/ entry is a real same-project antigravity-bridge mirror."""
+    def _assert_antigravity_bridge_team(
+        self,
+        teams_fd: int,
+        entry: str,
+        *,
+        require_same_project: bool = True,
+    ) -> None:
+        """Verify that an existing teams/ entry is a real antigravity-bridge mirror."""
         try:
             link_info = os.stat(entry, dir_fd=teams_fd, follow_symlinks=False)
         except OSError as exc:
@@ -553,7 +565,10 @@ class LegacyTransaction:
                 "unsafe_state",
                 f"legacy directory must be a real non-symlink directory: teams/{entry}",
             )
-        _safe_component(entry, "legacy team")
+        try:
+            _safe_component(entry, "legacy team")
+        except BoardError as exc:
+            raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
         try:
             entry_fd = os.open(entry, _dir_flags(), dir_fd=teams_fd)
         except OSError as exc:
@@ -615,7 +630,9 @@ class LegacyTransaction:
             value = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
-        if not self._is_valid_antigravity_bridge_config(value, entry):
+        if not self._is_valid_antigravity_bridge_config(
+            value, entry, require_same_project=require_same_project
+        ):
             raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
 
     def _assert_unowned_root(self) -> None:
@@ -631,8 +648,17 @@ class LegacyTransaction:
                 if not entries:
                     continue
                 if self.namespace == "antigravity" and name == "teams":
+                    projected_teams = {
+                        team["name"]
+                        for team in self.state["teams"].values()
+                        if isinstance(team, Mapping) and isinstance(team.get("name"), str)
+                    }
                     for entry in entries:
-                        self._assert_antigravity_bridge_team(descriptor, entry)
+                        self._assert_antigravity_bridge_team(
+                            descriptor,
+                            entry,
+                            require_same_project=(entry in projected_teams),
+                        )
                     continue
                 raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
             finally:

@@ -125,6 +125,7 @@ from pact_harness.runtime.warm import (
     default_socket_path,
     spawn_worker,
 )
+from pact_harness.runtime.worker_identity import identity_record_path
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "pact_harness"
 
@@ -2117,6 +2118,7 @@ def test_non_mocked_warm_worker_seam_fallback_explicit_only_timeouts_and_validat
             adapter: str,
             state_root: str | None = None,
             timeout_s: float | None = None,
+            env_overrides: Any = None,
         ) -> dict[str, Any]:
             seen_timeouts.append((event["kind"], timeout_s))
             env = EnvelopeV1(
@@ -6065,19 +6067,59 @@ def test_ws1_f20_f25_f26_f27_f29_security_and_ownership_hardening(tmp_path: Path
     assert "leadProcess" not in created
     assert created["mirroredBy"] == MIRRORED_BY_TAG == "antigravity-bridge"
 
+    # R5-B3(a): per-team yield under antigravity/legacy-project.json + unconditional Kimi yield
     st_owned = tmp_path / "state-board-owned"
     (st_owned / "antigravity").mkdir(parents=True)
     (st_owned / "antigravity" / "legacy-project.json").write_text('{"projectId": "p1"}\n', encoding="utf-8")
-    assert ensure_team(st_owned, team_name="session-99999999", session_id="99999999-bbbb", cwd="/repo") is None
+    board_team_dir = st_owned / "teams" / "session-s1"
+    board_team_dir.mkdir(parents=True)
+    board_team_cfg = board_team_dir / "config.json"
+    board_team_bytes = json.dumps(
+        {"name": "session-s1", "leadSessionId": "s1-aaaa", "members": [{"name": "team-lead"}]}
+    ).encode("utf-8")
+    board_team_cfg.write_bytes(board_team_bytes)
+
+    # Board-owned team (no mirroredBy) yields None without modifying config or creating inboxes
+    assert ensure_team(st_owned, team_name="session-s1", session_id="s1-aaaa", cwd="/repo") is None
     assert record_team_member(
         st_owned,
+        team_name="session-s1",
+        session_id="s1-aaaa",
+        cwd="/repo",
+        name="secretary",
+        agent_type="pact-secretary",
+    ) is None
+    assert board_team_cfg.read_bytes() == board_team_bytes
+    assert not (board_team_dir / "inboxes").exists()
+
+    # Brand-new Session 2 team under antigravity/legacy-project.json IS mirrored for /pact-bootstrap
+    s2_created = ensure_team(st_owned, team_name="session-s2", session_id="s2-bbbb", cwd="/repo")
+    assert s2_created is not None and s2_created["mirroredBy"] == MIRRORED_BY_TAG
+    s2_updated = record_team_member(
+        st_owned,
+        team_name="session-s2",
+        session_id="s2-bbbb",
+        cwd="/repo",
+        name="secretary",
+        agent_type="pact-secretary",
+    )
+    assert s2_updated is not None and "secretary" in [m["name"] for m in s2_updated["members"]]
+    assert (st_owned / "teams" / "session-s2" / "inboxes" / "secretary.json").is_file()
+
+    # Kimi Code legacy-project.json still yields unconditionally without creating teams/
+    st_kimi_owned = tmp_path / "state-kimi-owned"
+    (st_kimi_owned / "kimi-code").mkdir(parents=True)
+    (st_kimi_owned / "kimi-code" / "legacy-project.json").write_text('{"projectId": "k1"}\n', encoding="utf-8")
+    assert ensure_team(st_kimi_owned, team_name="session-99999999", session_id="99999999-bbbb", cwd="/repo") is None
+    assert record_team_member(
+        st_kimi_owned,
         team_name="session-99999999",
         session_id="99999999-bbbb",
         cwd="/repo",
         name="secretary",
         agent_type="pact-secretary",
     ) is None
-    assert not (st_owned / "teams").exists()
+    assert not (st_kimi_owned / "teams").exists()
 
     # F-25: run_cli_hook catches argparse SystemExit and fails closed on PreToolUse when enforced
     enf_cfg = tmp_path / "enf.json"
@@ -8620,6 +8662,433 @@ def test_cycle4_track2_regressions(tmp_path: Path) -> None:
     assert roles_c7a[long_child_key]["role"] == "teammate"
     assert roles_c7a[long_child_key]["rootRoleKey"] == long_root_key
     assert roles_c7a[long_child_key]["rootSessionId"] == board_sid
+
+
+# ─── Cycle 5 Wave 5A Track 1 Regressions (R5-B1, R5-B3(a), R5-S1) ────────────
+
+
+def test_cycle5_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R5-B1 (warm per-request allowlisted env), R5-B3(a) (Session 2 bootstrap), R5-S1 (dead custom warmSocket recovery)."""
+    import pact_harness.engine as engine_mod
+    import pact_harness.mcp.board as board_mod
+    import pact_harness.runtime.warm as warm_mod
+
+    # ── 1. R5-B1: Real warm worker worktree_guard + zero bleed + strict allowlist ──
+    assert warm_mod.WARM_PER_REQUEST_ENV_KEYS == frozenset(
+        {
+            "PACT_WORKTREE_PATH",
+            "PACT_PR_GREEDY_FIX",
+            "PACT_AUTONOMOUS_SCOPE_DETECTION",
+            "PACT_DISPATCH_INLINE_MISSION_MODE",
+            "PACT_DISPATCH_VARIETY_MODE",
+            "GIT_CEILING_DIRECTORIES",
+        }
+    )
+
+    with tempfile.TemporaryDirectory(prefix="pact-c5-b1-", dir="/tmp") as short_dir:
+        short_root = Path(short_dir)
+        main_repo = short_root / "repo"
+        _init_git_repo(main_repo)
+        app_file = main_repo / "src" / "app.py"
+        app_file.parent.mkdir(parents=True)
+        app_file.write_text("VALUE = 1\n", encoding="utf-8")
+        wt_dir = main_repo / ".worktrees" / "feat-c5"
+        wt_dir.mkdir(parents=True)
+        (wt_dir / "src").mkdir(parents=True)
+        (wt_dir / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+        wg_state = short_root / "st-wg"
+        wg_sock = short_root / "wg.sock"
+        wg_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            gates={"worktree_guard": "enforce"},
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=wg_state,
+            python=sys.executable,
+            warm_socket=wg_sock,
+            warm_worker=True,
+        )
+        edit_outside_frame = _base_frame(
+            "PreToolUse",
+            conversationId="c5000001-1111-4111-8111-000000000001",
+            rootConversationId="c5000001-1111-4111-8111-000000000001",
+            cwd=str(main_repo),
+            workspacePaths=[str(main_repo)],
+            toolCall={
+                "id": "toolu_c5_wg",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(app_file),
+                    "Target": "VALUE = 1",
+                    "Replacement": "VALUE = 2",
+                },
+            },
+        )
+        worker_pid: int | None = None
+        monkeypatch.setenv(WARM_ENV_VAR, "1")
+        try:
+            # Call 1: PACT_WORKTREE_PATH set -> real warm worker denies edit outside worktree
+            monkeypatch.setenv("PACT_WORKTREE_PATH", str(wt_dir))
+            deny_out = handle_hook_payload(edit_outside_frame, wg_cfg)
+            assert deny_out["decision"] == "deny"
+            assert "worktree" in deny_out.get("reason", "").lower()
+
+            ident_file = identity_record_path(wg_sock)
+            assert ident_file.is_file()
+            worker_pid = json.loads(ident_file.read_text(encoding="utf-8"))["pid"]
+            assert isinstance(worker_pid, int) and worker_pid > 0
+
+            # Call 2 on the SAME live warm worker: PACT_WORKTREE_PATH unset -> allowed (zero bleed!)
+            monkeypatch.delenv("PACT_WORKTREE_PATH", raising=False)
+            allow_out = handle_hook_payload(edit_outside_frame, wg_cfg)
+            assert allow_out == {"decision": "allow"}
+            assert json.loads(ident_file.read_text(encoding="utf-8"))["pid"] == worker_pid
+        finally:
+            _stop_worker_from_identity(wg_sock)
+            _reap_pid(worker_pid)
+            monkeypatch.delenv("PACT_WORKTREE_PATH", raising=False)
+            monkeypatch.setenv(WARM_ENV_VAR, "0")
+
+    # 1b. Direct warm._evaluate_now() unit verification: allowlisted keys forwarded,
+    #     stale worker-startup values cleared, non-allowlisted keys strictly ignored.
+    captured_base_envs: list[dict[str, str]] = []
+
+    def _capture_evaluate(ev: EventV1, cfg: Any, *, adapter: Any) -> EnvelopeV1:
+        captured_base_envs.append(dict(cfg.base_env or {}))
+        return EnvelopeV1(
+            meta=EnvelopeMeta(hook="test", event=ev.kind, adapter=adapter.id, tier=Tier.T2),
+            directives=(Directive.allow(),),
+        )
+
+    with monkeypatch.context() as mp_env:
+        mp_env.setenv("PACT_WORKTREE_PATH", "/stale/worker-startup/wt")
+        mp_env.setenv("PACT_PR_GREEDY_FIX", "stale-startup")
+        mp_env.setenv("PYTHONPATH", "/safe/worker-pythonpath")
+        mp_env.delenv("LD_PRELOAD", raising=False)
+        mp_env.setattr(engine_mod, "evaluate", _capture_evaluate)
+        sample_ev = normalize_events(
+            _base_frame("PreInvocation", invocationNum=0, lastUserInput="hi"),
+            default_role="lead",
+        )[0].to_dict()
+
+        resp_fwd = warm_mod._evaluate_now(
+            {
+                "type": "evaluate",
+                "adapter": "antigravity",
+                "event": sample_ev,
+                "state_root": str(tmp_path / "st-warm-unit"),
+                "env": {
+                    "PACT_PR_GREEDY_FIX": "1",
+                    "PACT_DISPATCH_VARIETY_MODE": "strict",
+                    "PYTHONPATH": "/evil/injected",
+                    "LD_PRELOAD": "/evil/lib.so",
+                    "PYTHONSTARTUP": "/evil/startup.py",
+                    "PACT_HOME": "/evil/home",
+                },
+            },
+            plugin_root(),
+        )
+        assert resp_fwd["status"] == "ok"
+        assert len(captured_base_envs) == 1
+        env_seen = captured_base_envs[0]
+        assert env_seen["PACT_PR_GREEDY_FIX"] == "1"
+        assert env_seen["PACT_DISPATCH_VARIETY_MODE"] == "strict"
+        assert "PACT_WORKTREE_PATH" not in env_seen  # stale startup value cleared!
+        assert env_seen.get("PYTHONPATH") == "/safe/worker-pythonpath"
+        assert "LD_PRELOAD" not in env_seen
+        assert "PYTHONSTARTUP" not in env_seen
+        assert env_seen.get("PACT_HOME") != "/evil/home"
+
+        # Empty "env": {} clears ALL allowlisted startup keys without bleed
+        resp_empty = warm_mod._evaluate_now(
+            {
+                "type": "evaluate",
+                "adapter": "antigravity",
+                "event": sample_ev,
+                "state_root": str(tmp_path / "st-warm-unit"),
+                "env": {},
+            },
+            plugin_root(),
+        )
+        assert resp_empty["status"] == "ok"
+        assert "PACT_WORKTREE_PATH" not in captured_base_envs[1]
+        assert "PACT_PR_GREEDY_FIX" not in captured_base_envs[1]
+
+        # WarmTransport.evaluate client-side backward compat (None omits "env") & strict allowlist
+        sent_payloads: list[dict[str, Any]] = []
+
+        def _fake_roundtrip(self: WarmTransport, payload: Any, timeout_s: Any) -> dict[str, Any]:
+            sent_payloads.append(dict(payload))
+            return {"type": "evaluate", "status": "ok", "envelope": {}}
+
+        mp_env.setattr(WarmTransport, "_roundtrip", _fake_roundtrip)
+        wt_client = WarmTransport(tmp_path / "dummy.sock")
+        wt_client.evaluate(sample_ev, adapter="dsh")
+        wt_client.evaluate(
+            sample_ev,
+            adapter="antigravity",
+            env_overrides={
+                "PACT_WORKTREE_PATH": "/tmp/wt",
+                "PACT_PR_GREEDY_FIX": "1",
+                "PYTHONPATH": "/evil",
+                "LD_PRELOAD": "/evil.so",
+            },
+        )
+        assert "env" not in sent_payloads[0]
+        assert sent_payloads[1]["env"] == {
+            "PACT_WORKTREE_PATH": "/tmp/wt",
+            "PACT_PR_GREEDY_FIX": "1",
+        }
+
+    # ── 2. R5-B3(a): Real Session 2 /pact-bootstrap after antigravity/legacy-project.json exists ──
+    st_s2 = tmp_path / "st-r5-b3a"
+    repo_s1 = tmp_path / "repo-s1"
+    repo_s2 = tmp_path / "repo-s2"
+    _init_git_repo(repo_s1)
+    _init_git_repo(repo_s2)
+
+    # Session 1 creates a real board-owned team via MCP Board (writes antigravity/legacy-project.json
+    # AND projects teams/session-s1/config.json WITHOUT mirroredBy).
+    board = board_mod.Board(st_s2, namespace="antigravity")
+    board.create_team(project_dir=str(repo_s1), session_id="s1000001", team="session-s1")
+    assert (st_s2 / "antigravity" / "legacy-project.json").is_file()
+    s1_cfg_path = st_s2 / "teams" / "session-s1" / "config.json"
+    assert s1_cfg_path.is_file()
+    s1_cfg_before = s1_cfg_path.read_bytes()
+    assert json.loads(s1_cfg_before.decode("utf-8")).get("mirroredBy") != MIRRORED_BY_TAG
+
+    # Bridge MUST yield on Session 1's board-owned team
+    assert ensure_team(st_s2, team_name="session-s1", session_id="s1000001", cwd=str(repo_s1)) is None
+    assert (
+        record_team_member(
+            st_s2,
+            team_name="session-s1",
+            session_id="s1000001",
+            cwd=str(repo_s1),
+            name="secretary",
+            agent_type="pact-secretary",
+        )
+        is None
+    )
+    assert s1_cfg_path.read_bytes() == s1_cfg_before
+
+    # Session 2 on Repo B runs real SessionStart -> PostToolUse(invoke_subagent pact-secretary)
+    # -> vendored bootstrap_marker_writer.py stamps bootstrap-complete -> edit_file allowed!
+    conv_s2 = "c5000002-2222-4222-8222-000000000002"
+    team_s2 = team_name_for_session(conv_s2)
+    cfg_s2 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"bootstrap_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st_s2,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId=conv_s2,
+            rootConversationId=conv_s2,
+            cwd=str(repo_s2),
+            workspacePaths=[str(repo_s2)],
+        ),
+        cfg_s2,
+    )
+    s2_cfg_path = st_s2 / "teams" / team_s2 / "config.json"
+    assert s2_cfg_path.is_file()
+    assert json.loads(s2_cfg_path.read_text(encoding="utf-8"))["mirroredBy"] == MIRRORED_BY_TAG
+
+    s2_edit_frame = _base_frame(
+        "PreToolUse",
+        conversationId=conv_s2,
+        rootConversationId=conv_s2,
+        cwd=str(repo_s2),
+        workspacePaths=[str(repo_s2)],
+        toolCall={
+            "id": "toolu_s2_edit",
+            "name": "edit_file",
+            "args": {"Path": str(repo_s2 / "README.md"), "Target": "hello", "Replacement": "hi"},
+        },
+    )
+    assert handle_hook_payload(s2_edit_frame, cfg_s2)["decision"] == "deny"
+
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=conv_s2,
+            rootConversationId=conv_s2,
+            cwd=str(repo_s2),
+            workspacePaths=[str(repo_s2)],
+            toolCall={
+                "id": "toolu_s2_sec",
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "pact-secretary",
+                    "Role": "Session Secretary",
+                    "Prompt": "Deliver session briefing.",
+                },
+            },
+        ),
+        cfg_s2,
+    )
+    assert (st_s2 / "teams" / team_s2 / "inboxes" / "secretary.json").is_file()
+    s2_marker = st_s2 / "pact-sessions" / repo_s2.name / conv_s2 / "bootstrap-complete"
+    assert s2_marker.is_file(), "bootstrap_marker_writer.py should stamp Session 2 bootstrap-complete"
+    assert handle_hook_payload(s2_edit_frame, cfg_s2) == {"decision": "allow"}
+    assert s1_cfg_path.read_bytes() == s1_cfg_before
+
+    # ── 3. R5-S1: Custom warmSocket dead-socket + mismatched plugin_root recovery vs live preservation ──
+    with tempfile.TemporaryDirectory(prefix="pact-c5-s1-", dir="/tmp") as short_dir:
+        short_root = Path(short_dir)
+        plugin_a = short_root / "plugin-a"
+        plugin_b = short_root / "plugin-b"
+        shutil.copytree(plugin_root() / "hooks", plugin_a / "hooks")
+        shutil.copytree(plugin_root() / "hooks", plugin_b / "hooks")
+
+        repo_s1_warm = short_root / "repo-s1-warm"
+        _init_git_repo(repo_s1_warm)
+        (repo_s1_warm / ".env").write_text("SECRET=value\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-f", ".env"], cwd=repo_s1_warm, check=True, capture_output=True)
+
+        commit_frame = _base_frame(
+            "PreToolUse",
+            cwd=str(repo_s1_warm),
+            workspacePaths=[str(repo_s1_warm)],
+            toolCall={
+                "id": "t_c5_s1_commit",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m 'leak'"},
+            },
+        )
+        benign_frame = _base_frame(
+            "PreToolUse",
+            cwd=str(repo_s1_warm),
+            workspacePaths=[str(repo_s1_warm)],
+            toolCall={
+                "id": "t_c5_s1_benign",
+                "name": "run_command",
+                "args": {"CommandLine": "echo ok"},
+            },
+        )
+
+        # Obtain a guaranteed-dead PID by spawning and reaping a trivial child process
+        dead_proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead_proc.wait(timeout=5)
+        dead_pid = dead_proc.pid
+
+        monkeypatch.setenv(WARM_ENV_VAR, "1")
+        try:
+            # 3a. Dead custom warmSocket + .identity.json pointing to plugin_a (dead PID) -> recovers for plugin_b
+            dead_sock_a = short_root / "custom-dead-pid.sock"
+            sock_obj = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock_obj.bind(str(dead_sock_a))
+            os.chmod(dead_sock_a, 0o600)
+            sock_obj.close()
+            ident_a = identity_record_path(dead_sock_a)
+            ident_a.write_text(
+                json.dumps({"pid": dead_pid, "plugin_root": str(plugin_a.resolve())}),
+                encoding="utf-8",
+            )
+            os.chmod(ident_a, 0o600)
+
+            cfg_b_dead = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_b,
+                state_root=short_root / "st-dead-a",
+                python=sys.executable,
+                warm_socket=dead_sock_a,
+                warm_worker=True,
+            )
+            recovered_pid_a: int | None = None
+            try:
+                res_a = handle_hook_payload(commit_frame, cfg_b_dead)
+                assert res_a["decision"] == "deny"
+                new_ident_a = json.loads(ident_a.read_text(encoding="utf-8"))
+                assert Path(new_ident_a["plugin_root"]).resolve() == plugin_b.resolve()
+                recovered_pid_a = new_ident_a["pid"]
+                assert isinstance(recovered_pid_a, int) and recovered_pid_a != dead_pid
+                os.kill(recovered_pid_a, 0)
+            finally:
+                _stop_worker_from_identity(dead_sock_a)
+                _reap_pid(recovered_pid_a)
+
+            # 3b. Dead custom warmSocket + .identity.json pointing to plugin_a (missing/unknown PID) -> recovers for plugin_b
+            dead_sock_u = short_root / "custom-unknown-pid.sock"
+            sock_obj_u = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock_obj_u.bind(str(dead_sock_u))
+            os.chmod(dead_sock_u, 0o600)
+            sock_obj_u.close()
+            ident_u = identity_record_path(dead_sock_u)
+            ident_u.write_text(
+                json.dumps({"plugin_root": str(plugin_a.resolve())}),
+                encoding="utf-8",
+            )
+            os.chmod(ident_u, 0o600)
+
+            cfg_b_unknown = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_b,
+                state_root=short_root / "st-dead-u",
+                python=sys.executable,
+                warm_socket=dead_sock_u,
+                warm_worker=True,
+            )
+            recovered_pid_u: int | None = None
+            try:
+                res_u = handle_hook_payload(commit_frame, cfg_b_unknown)
+                assert res_u["decision"] == "deny"
+                new_ident_u = json.loads(ident_u.read_text(encoding="utf-8"))
+                assert Path(new_ident_u["plugin_root"]).resolve() == plugin_b.resolve()
+                recovered_pid_u = new_ident_u["pid"]
+                assert isinstance(recovered_pid_u, int)
+                os.kill(recovered_pid_u, 0)
+            finally:
+                _stop_worker_from_identity(dead_sock_u)
+                _reap_pid(recovered_pid_u)
+
+            # 3c. LIVE worker for plugin_a is NEVER unlinked/killed -> falls back cold cleanly
+            live_sock = short_root / "custom-live.sock"
+            worker_a = spawn_worker(
+                python=sys.executable,
+                plugin_root=plugin_a,
+                socket_path=live_sock,
+            )
+            try:
+                err_buf = io.StringIO()
+                cfg_b_live = BridgeConfig(
+                    mode="shadow",
+                    enforce_gates=("git_commit_check",),
+                    default_role="lead",
+                    plugin_root=plugin_b,
+                    state_root=short_root / "st-live",
+                    python=sys.executable,
+                    warm_socket=live_sock,
+                    warm_worker=True,
+                )
+                res_live = handle_hook_payload(benign_frame, cfg_b_live, stderr=err_buf)
+                assert res_live == {"decision": "allow"}
+                assert "plugin_root mismatch" in err_buf.getvalue()
+                assert worker_a.process.poll() is None
+                assert live_sock.exists()
+                live_ident = json.loads(
+                    identity_record_path(live_sock).read_text(encoding="utf-8")
+                )
+                assert Path(live_ident["plugin_root"]).resolve() == plugin_a.resolve()
+            finally:
+                worker_a.stop()
+        finally:
+            monkeypatch.setenv(WARM_ENV_VAR, "0")
+
 
 
 
