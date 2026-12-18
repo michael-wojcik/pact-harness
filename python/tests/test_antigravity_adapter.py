@@ -12209,3 +12209,305 @@ def test_cycle17_track1_regressions(
         assert "symlinked CLAUDE.md" in d_app["reason"], (label, d_app)
         assert d_ed["decision"] == "deny", (label, d_ed)
         assert "symlinked CLAUDE.md" in d_ed["reason"], (label, d_ed)
+
+
+# ─── Cycle 18 Track 1 Regressions (R18-B1, R18-S1, R18-N2) ───────────────────
+
+
+def test_cycle18_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R18-B1 (_ensure_warm_worker lock-ordered pre-fchmod refusal), R18-S1 (warm.serve pre-fchmod refusal), R18-N2 (Bearer/sk_test_/2-seg JWT redaction)."""
+    import contextlib
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+    from pact_harness.runtime.warm import serve as warm_serve
+
+    with tempfile.TemporaryDirectory(prefix="pact-c18-t1-", dir="/tmp") as short_dir:
+        short_root = Path(short_dir)
+        plugin_copy = short_root / "plugin"
+        shutil.copytree(plugin_root() / "hooks", plugin_copy / "hooks")
+        repo_c18 = short_root / "repo"
+        _init_git_repo(repo_c18)
+        sample_file = repo_c18 / "notes.txt"
+        sample_file.write_text("hello\n", encoding="utf-8")
+
+        read_frame = _base_frame(
+            "PreToolUse",
+            conversationId="c1800001-1111-4111-8111-000000000001",
+            rootConversationId="c1800001-1111-4111-8111-000000000001",
+            agentType="pact-orchestrator",
+            cwd=str(repo_c18),
+            workspacePaths=[str(repo_c18)],
+            toolCall={
+                "id": "t_c18_read",
+                "name": "read_file",
+                "args": {"Path": str(sample_file)},
+            },
+        )
+
+        # ── 1. R18-B1: _ensure_warm_worker & handle_hook_payload refuse existing entries in 0o777 dir WITHOUT fchmod ──
+        perm_dir = short_root / "perm-777"
+        perm_dir.mkdir(mode=0o700)
+        sock_planted = perm_dir / "planted.sock"
+        s_p = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_p.bind(str(sock_planted))
+        os.chmod(sock_planted, 0o600)
+        s_p.close()
+        reg_planted = perm_dir / "regular.sock"
+        reg_planted.write_text("keep-me", encoding="utf-8")
+        sym_planted = perm_dir / "dangling.sock"
+        sym_planted.symlink_to(perm_dir / "missing-target")
+        os.chmod(perm_dir, 0o777)
+        try:
+            for label, target_sock in (
+                ("socket", sock_planted),
+                ("regular_file", reg_planted),
+                ("dangling_symlink", sym_planted),
+            ):
+                st_b1 = short_root / f"st-b1-{label}"
+                cfg_b1 = BridgeConfig(
+                    mode="shadow",
+                    enforce_gates=("git_commit_check",),
+                    default_role="lead",
+                    plugin_root=plugin_copy,
+                    state_root=st_b1,
+                    python=sys.executable,
+                    warm_socket=target_sock,
+                    warm_worker=True,
+                )
+                with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                    bridge_mod._ensure_warm_worker(
+                        target_sock,
+                        config=cfg_b1,
+                        plugin_root=plugin_copy,
+                        state_root=st_b1,
+                    )
+                assert stat.S_IMODE(perm_dir.stat().st_mode) == 0o777, label
+
+                with monkeypatch.context() as mp:
+                    mp.setenv(WARM_ENV_VAR, "1")
+                    res = handle_hook_payload(read_frame, cfg_b1)
+                assert res["decision"] == "deny", label
+                assert "overly permissive" in res["reason"], label
+                assert stat.S_IMODE(perm_dir.stat().st_mode) == 0o777, label
+            assert reg_planted.read_text(encoding="utf-8") == "keep-me"
+        finally:
+            os.chmod(perm_dir, 0o700)
+
+        # Default <state_root>/pact-harness pre-existing at 0o777 with planted socket also stays untouched!
+        st_def_777 = short_root / "st-def-777"
+        def_hdir = st_def_777 / "pact-harness"
+        def_hdir.mkdir(parents=True)
+        def_sock = default_antigravity_socket_path(st_def_777, plugin_copy)
+        s_def = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_def.bind(str(def_sock))
+        os.chmod(def_sock, 0o600)
+        s_def.close()
+        os.chmod(def_hdir, 0o777)
+        try:
+            cfg_def_777 = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_copy,
+                state_root=st_def_777,
+                python=sys.executable,
+                warm_worker=True,
+            )
+            with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                bridge_mod._ensure_warm_worker(
+                    def_sock,
+                    config=cfg_def_777,
+                    plugin_root=plugin_copy,
+                    state_root=st_def_777,
+                )
+            assert stat.S_IMODE(def_hdir.stat().st_mode) == 0o777
+        finally:
+            os.chmod(def_hdir, 0o700)
+
+        # Positive control + lock ordering: 0o755 parent with missing socket acquires lock BEFORE fchmod(0o700) and spawns!
+        ok_755_dir = short_root / "ok-755"
+        ok_755_dir.mkdir(mode=0o700)
+        os.chmod(ok_755_dir, 0o755)
+        ok_755_sock = ok_755_dir / "clean.sock"
+        st_ok_755 = short_root / "st-ok-755"
+        order_events: list[str] = []
+        orig_lock = bridge_mod._exclusive_file_lock
+        orig_fchmod = os.fchmod
+        ok_755_ino = os.stat(ok_755_dir).st_ino
+
+        @contextlib.contextmanager
+        def _spy_lock(path: Path, **kw: Any) -> Any:
+            order_events.append("lock_enter")
+            with orig_lock(path, **kw):
+                yield
+
+        def _spy_fchmod(fd: int, mode: int) -> None:
+            if os.fstat(fd).st_ino == ok_755_ino:
+                order_events.append("fchmod_sock_parent")
+            orig_fchmod(fd, mode)
+
+        try:
+            with monkeypatch.context() as mp_ord:
+                mp_ord.setattr(bridge_mod, "_exclusive_file_lock", _spy_lock)
+                mp_ord.setattr(os, "fchmod", _spy_fchmod)
+                ok = bridge_mod._ensure_warm_worker(
+                    ok_755_sock,
+                    config=BridgeConfig(
+                        plugin_root=plugin_copy,
+                        state_root=st_ok_755,
+                        python=sys.executable,
+                        warm_worker=True,
+                    ),
+                    plugin_root=plugin_copy,
+                    state_root=st_ok_755,
+                    budget_s=8.0,
+                )
+            assert ok is True
+            assert stat.S_IMODE(ok_755_dir.stat().st_mode) == 0o700
+            assert "lock_enter" in order_events and "fchmod_sock_parent" in order_events
+            assert order_events.index("lock_enter") < order_events.index("fchmod_sock_parent")
+        finally:
+            _stop_worker_from_identity(ok_755_sock)
+
+        # ── 2. R18-S1: warm.serve() refuses existing destinations in 0o755 dir WITHOUT mutating dir mode ──
+        serve_755 = short_root / "serve-755"
+        serve_755.mkdir(mode=0o700)
+        precious = serve_755 / "precious.json"
+        precious_bytes = b'{"secret_plan": 42}\n'
+        precious.write_bytes(precious_bytes)
+        dangling_s1 = serve_755 / "dangling-s1.sock"
+        dangling_s1.symlink_to(serve_755 / "no-such-file")
+        same_uid_sock = serve_755 / "existing-same-uid.sock"
+        s_same = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_same.bind(str(same_uid_sock))
+        os.chmod(same_uid_sock, 0o600)
+        s_same.close()
+        foreign_s1_sock = serve_755 / "foreign-s1.sock"
+        s_for = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_for.bind(str(foreign_s1_sock))
+        os.chmod(foreign_s1_sock, 0o600)
+        s_for.close()
+        os.chmod(serve_755, 0o755)
+        try:
+            # (a) regular file precious.json
+            with pytest.raises(PermissionError, match="non-socket"):
+                warm_serve(precious, plugin_copy, idle_timeout_s=0.2)
+            assert stat.S_IMODE(serve_755.stat().st_mode) == 0o755
+            assert precious.is_file() and precious.read_bytes() == precious_bytes
+
+            # (b) dangling symlink
+            with pytest.raises(PermissionError, match="symlink"):
+                warm_serve(dangling_s1, plugin_copy, idle_timeout_s=0.2)
+            assert stat.S_IMODE(serve_755.stat().st_mode) == 0o755
+            assert dangling_s1.is_symlink()
+
+            # (c) foreign-owned socket
+            orig_os_stat = os.stat
+
+            class _ForeignUidS1:
+                def __init__(self, real_st: os.stat_result) -> None:
+                    self._real = real_st
+                    self.st_uid = os.getuid() + 1
+
+                def __getattr__(self, item: str) -> Any:
+                    return getattr(self._real, item)
+
+            def _fake_foreign_s1(path: Any, *args: Any, **kwargs: Any) -> Any:
+                st = orig_os_stat(path, *args, **kwargs)
+                if path == foreign_s1_sock.name and "dir_fd" in kwargs:
+                    return _ForeignUidS1(st)
+                return st
+
+            with monkeypatch.context() as mp_for:
+                mp_for.setattr(os, "stat", _fake_foreign_s1)
+                with pytest.raises(PermissionError, match="owned by uid"):
+                    warm_serve(foreign_s1_sock, plugin_copy, idle_timeout_s=0.2)
+            assert stat.S_IMODE(serve_755.stat().st_mode) == 0o755
+            assert foreign_s1_sock.exists()
+
+            # (d) existing same-UID socket in 0o755 dir
+            with pytest.raises(PermissionError, match="overly permissive"):
+                warm_serve(same_uid_sock, plugin_copy, idle_timeout_s=0.2)
+            assert stat.S_IMODE(serve_755.stat().st_mode) == 0o755
+            assert same_uid_sock.exists()
+        finally:
+            os.chmod(serve_755, 0o700)
+
+        # Positive control: warm.serve() in owned 0o755 dir with MISSING socket tightens to 0o700 cleanly
+        serve_ok_755 = short_root / "serve-ok-755"
+        serve_ok_755.mkdir(mode=0o700)
+        os.chmod(serve_ok_755, 0o755)
+        t_s1_ok = threading.Thread(
+            target=warm_serve,
+            args=(serve_ok_755 / "fresh.sock", plugin_copy),
+            kwargs={"idle_timeout_s": 0.25},
+            daemon=True,
+        )
+        t_s1_ok.start()
+        t_s1_ok.join(timeout=10.0)
+        assert not t_s1_ok.is_alive()
+        assert stat.S_IMODE(serve_ok_755.stat().st_mode) == 0o700
+
+    # ── 3. R18-N2: 10-char Bearer, 14-char sk_test_/sk_live_, and 2-segment unsigned JWT redaction ──
+    short_bearer = "Bearer abcdef1234"
+    short_sk_test = "sk_test_1234567890abcd"
+    short_sk_live = "sk_live_1234567890abcd"
+    jwt_2seg = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0"
+    jwt_2seg_dot = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+    secret_blob = (
+        f"leak {short_bearer} | {short_sk_test} | {short_sk_live} | "
+        f"{jwt_2seg} | {jwt_2seg_dot}"
+    )
+
+    # (a) Bridge stderr diagnostic
+    err_n2 = io.StringIO()
+    bridge_mod._stderr_log(err_n2, secret_blob)
+    logged_n2 = err_n2.getvalue()
+    assert "[REDACTED]" in logged_n2
+    for raw_tok in ("abcdef1234", short_sk_test, short_sk_live, "eyJhbGciOiJub25lIn0", "eyJzdWIiOiIxMjM0NTY3ODkwIn0"):
+        assert raw_tok not in logged_n2, (raw_tok, logged_n2)
+
+    # (b) Enforced PreToolUse deny reason
+    st_n2 = tmp_path / "st-r18-n2"
+    cfg_n2_deny = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        state_root=st_n2,
+        warm_worker=False,
+    )
+    res_n2_deny = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t_r18_n2_d", "name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+        ),
+        cfg_n2_deny,
+        evaluator=lambda _ev: [Directive.deny(secret_blob, rule="git_commit_check")],
+    )
+    assert res_n2_deny["decision"] == "deny"
+    assert "[REDACTED]" in res_n2_deny["reason"]
+    for raw_tok in ("abcdef1234", short_sk_test, short_sk_live, "eyJhbGciOiJub25lIn0", "eyJzdWIiOiIxMjM0NTY3ODkwIn0"):
+        assert raw_tok not in res_n2_deny["reason"], (raw_tok, res_n2_deny["reason"])
+
+    # (c) Shadow log redaction
+    cfg_n2_shadow = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        default_role="lead",
+        state_root=st_n2,
+        warm_worker=False,
+    )
+    res_n2_sh = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t_r18_n2_s", "name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+        ),
+        cfg_n2_shadow,
+        evaluator=lambda _ev: [Directive.deny(secret_blob, rule="wait_filler_gate")],
+    )
+    assert res_n2_sh == {"decision": "allow"}
+    shadow_text = (st_n2 / "pact-harness" / "antigravity-shadow.jsonl").read_text(encoding="utf-8")
+    assert "[REDACTED]" in shadow_text
+    for raw_tok in ("abcdef1234", short_sk_test, short_sk_live, "eyJhbGciOiJub25lIn0", "eyJzdWIiOiIxMjM0NTY3ODkwIn0"):
+        assert raw_tok not in shadow_text, (raw_tok, shadow_text)

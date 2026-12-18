@@ -293,15 +293,15 @@ _SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
     ),
-    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{12,}", re.IGNORECASE),
-    re.compile(r"\bsk_(?:live|test)_[0-9A-Za-z]{16,}"),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE),
+    re.compile(r"\bsk_(?:live|test)_[0-9A-Za-z]{12,}"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?"),
 )
 _ASSIGNMENT_REDACTION_RE = re.compile(
     r"(?im)\b([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|account[_-]?key)"
@@ -3579,121 +3579,172 @@ def _ensure_warm_worker(
     lock_path = state_dir / WARM_START_LOCK_FILENAME
     python_exe = config.python or sys.executable
 
-    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as state_fd:
-        assert state_fd is not None
-        with _safe_dir_fd(
-            socket_path.parent,
-            anchor=Path(state_root) if is_under_state else None,
-            create=True,
-        ) as sock_parent_fd:
-            assert sock_parent_fd is not None
-            parent_st = os.fstat(sock_parent_fd)
-            if not stat.S_ISDIR(parent_st.st_mode):
+    same_parent = socket_path.parent == state_dir
+    with contextlib.ExitStack() as stack:
+        state_fd = stack.enter_context(
+            _safe_dir_fd(state_dir, anchor=Path(state_root), create=not same_parent)
+        )
+        if state_fd is None:
+            state_fd = stack.enter_context(
+                _safe_dir_fd(state_dir, anchor=Path(state_root), create=True)
+            )
+            assert state_fd is not None
+        elif same_parent:
+            pre_st = os.fstat(state_fd)
+            if not stat.S_ISDIR(pre_st.st_mode):
                 raise UnsafeStatePathError(
                     f"refusing non-directory warm socket parent: {socket_path.parent}"
                 )
-            if hasattr(os, "getuid") and parent_st.st_uid != os.getuid():
+            if hasattr(os, "getuid") and pre_st.st_uid != os.getuid():
                 raise UnsafeStatePathError(
-                    f"refusing warm socket parent owned by uid {parent_st.st_uid}: {socket_path.parent}"
+                    f"refusing warm socket parent owned by uid {pre_st.st_uid}: {socket_path.parent}"
                 )
-            if bool(parent_st.st_mode & stat.S_ISVTX):
+            if bool(pre_st.st_mode & stat.S_ISVTX):
                 raise UnsafeStatePathError(
                     f"refusing sticky warm socket parent directory: {socket_path.parent}"
                 )
-            if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
-                os.fchmod(sock_parent_fd, 0o700)
-                parent_st = os.fstat(sock_parent_fd)
-                if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
+            pre_mode = stat.S_IMODE(pre_st.st_mode)
+            if (pre_mode & 0o077) != 0:
+                try:
+                    os.stat(socket_path.name, dir_fd=state_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
                     raise UnsafeStatePathError(
-                        f"unable to secure warm socket parent directory to 0700: {socket_path.parent}"
+                        f"refusing overly permissive warm socket parent mode {oct(pre_mode)}: {socket_path.parent}"
                     )
-            with _exclusive_file_lock(lock_path, dir_fd=state_fd):
-                if _validate_warm_socket(socket_path, state_root=state_root):
-                    match = _socket_matches_plugin_root(
-                        socket_path, plugin_root, state_root=state_root
-                    )
-                    if match is False:
-                        return False
-                    ping_status, ping_reply = _ping_warm_socket_info(socket_path)
-                    if ping_status == "ok":
-                        if (
-                            isinstance(ping_reply, dict)
-                            and ping_reply.get("status") == "ok"
-                            and _plugin_roots_match(
-                                ping_reply.get("plugin_root"), plugin_root
-                            )
-                        ):
-                            return True
-                        return False
-                    if ping_status == "busy":
-                        # Live worker is busy handling a >250ms hook: NEVER unlink or
-                        # spawn a duplicate worker; let this single hook fall back cold.
-                        return False
-                    # ping_status == "dead": only unlink if no live PID owns the identity record.
-                    _rec_pid, pid_alive = _identity_pid_state(
-                        socket_path, state_root=state_root
-                    )
-                    if pid_alive:
-                        return False
-                    try:
-                        os.unlink(socket_path.name, dir_fd=sock_parent_fd)
-                    except FileNotFoundError:
-                        pass
-                    ident_name = identity_record_path(socket_path).name
-                    try:
-                        ident_st = os.stat(
-                            ident_name, dir_fd=sock_parent_fd, follow_symlinks=False
-                        )
-                    except FileNotFoundError:
-                        ident_st = None
-                    if ident_st is not None and stat.S_ISREG(ident_st.st_mode):
-                        try:
-                            os.unlink(ident_name, dir_fd=sock_parent_fd)
-                        except FileNotFoundError:
-                            pass
 
-                try:
-                    proc = _spawn_warm_worker_detached(
-                        python_exe=python_exe,
-                        plugin_root=plugin_root,
-                        state_root=state_root,
-                        socket_path=socket_path,
+        stack.enter_context(_exclusive_file_lock(lock_path, dir_fd=state_fd))
+
+        if same_parent:
+            sock_parent_fd = state_fd
+        else:
+            sock_anchor = Path(state_root) if is_under_state else None
+            sock_parent_fd = stack.enter_context(
+                _safe_dir_fd(socket_path.parent, anchor=sock_anchor, create=False)
+            )
+            if sock_parent_fd is None:
+                sock_parent_fd = stack.enter_context(
+                    _safe_dir_fd(socket_path.parent, anchor=sock_anchor, create=True)
+                )
+            assert sock_parent_fd is not None
+
+        parent_st = os.fstat(sock_parent_fd)
+        if not stat.S_ISDIR(parent_st.st_mode):
+            raise UnsafeStatePathError(
+                f"refusing non-directory warm socket parent: {socket_path.parent}"
+            )
+        if hasattr(os, "getuid") and parent_st.st_uid != os.getuid():
+            raise UnsafeStatePathError(
+                f"refusing warm socket parent owned by uid {parent_st.st_uid}: {socket_path.parent}"
+            )
+        if bool(parent_st.st_mode & stat.S_ISVTX):
+            raise UnsafeStatePathError(
+                f"refusing sticky warm socket parent directory: {socket_path.parent}"
+            )
+        parent_mode = stat.S_IMODE(parent_st.st_mode)
+        if (parent_mode & 0o077) != 0:
+            try:
+                os.stat(socket_path.name, dir_fd=sock_parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise UnsafeStatePathError(
+                    f"refusing overly permissive warm socket parent mode {oct(parent_mode)}: {socket_path.parent}"
+                )
+            os.fchmod(sock_parent_fd, 0o700)
+            parent_st = os.fstat(sock_parent_fd)
+            if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
+                raise UnsafeStatePathError(
+                    f"unable to secure warm socket parent directory to 0700: {socket_path.parent}"
+                )
+
+        if _validate_warm_socket(socket_path, state_root=state_root):
+            match = _socket_matches_plugin_root(
+                socket_path, plugin_root, state_root=state_root
+            )
+            if match is False:
+                return False
+            ping_status, ping_reply = _ping_warm_socket_info(socket_path)
+            if ping_status == "ok":
+                if (
+                    isinstance(ping_reply, dict)
+                    and ping_reply.get("status") == "ok"
+                    and _plugin_roots_match(
+                        ping_reply.get("plugin_root"), plugin_root
                     )
+                ):
+                    return True
+                return False
+            if ping_status == "busy":
+                # Live worker is busy handling a >250ms hook: NEVER unlink or
+                # spawn a duplicate worker; let this single hook fall back cold.
+                return False
+            # ping_status == "dead": only unlink if no live PID owns the identity record.
+            _rec_pid, pid_alive = _identity_pid_state(
+                socket_path, state_root=state_root
+            )
+            if pid_alive:
+                return False
+            try:
+                os.unlink(socket_path.name, dir_fd=sock_parent_fd)
+            except FileNotFoundError:
+                pass
+            ident_name = identity_record_path(socket_path).name
+            try:
+                ident_st = os.stat(
+                    ident_name, dir_fd=sock_parent_fd, follow_symlinks=False
+                )
+            except FileNotFoundError:
+                ident_st = None
+            if ident_st is not None and stat.S_ISREG(ident_st.st_mode):
+                try:
+                    os.unlink(ident_name, dir_fd=sock_parent_fd)
+                except FileNotFoundError:
+                    pass
+
+        try:
+            proc = _spawn_warm_worker_detached(
+                python_exe=python_exe,
+                plugin_root=plugin_root,
+                state_root=state_root,
+                socket_path=socket_path,
+            )
+        except OSError:
+            return False
+
+        deadline = time.monotonic() + max(min(WARM_SPAWN_TIMEOUT_S, budget_s), 0.1)
+        ready = False
+        try:
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    return False
+                if _validate_warm_socket(
+                    socket_path, state_root=state_root
+                ) and _ping_warm_socket(
+                    socket_path, timeout_s=0.2, expected_plugin_root=plugin_root
+                ):
+                    ready = True
+                    return True
+                time.sleep(0.025)
+            return False
+        finally:
+            if not ready and proc.poll() is None:
+                try:
+                    proc.terminate()
                 except OSError:
-                    return False
-
-                deadline = time.monotonic() + max(min(WARM_SPAWN_TIMEOUT_S, budget_s), 0.1)
-                ready = False
+                    pass
                 try:
-                    while time.monotonic() < deadline:
-                        if proc.poll() is not None:
-                            return False
-                        if _validate_warm_socket(
-                            socket_path, state_root=state_root
-                        ) and _ping_warm_socket(
-                            socket_path, timeout_s=0.2, expected_plugin_root=plugin_root
-                        ):
-                            ready = True
-                            return True
-                        time.sleep(0.025)
-                    return False
-                finally:
-                    if not ready and proc.poll() is None:
-                        try:
-                            proc.terminate()
-                        except OSError:
-                            pass
-                        try:
-                            proc.wait(timeout=1.0)
-                        except subprocess.TimeoutExpired:
-                            try:
-                                proc.kill()
-                            except OSError:
-                                pass
-                            try:
-                                proc.wait(timeout=1.0)
-                            except subprocess.TimeoutExpired:
-                                pass
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        pass
 
 
 def _evaluate_event(

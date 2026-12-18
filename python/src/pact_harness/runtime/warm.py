@@ -506,13 +506,7 @@ def serve(
             raise PermissionError(
                 f"refusing sticky warm socket parent directory: {socket_parent}"
             )
-        if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
-            os.fchmod(parent_fd, 0o700)
-            parent_st = os.fstat(parent_fd)
-            if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
-                raise PermissionError(
-                    f"unable to secure warm socket parent directory to 0700: {socket_parent}"
-                )
+        parent_mode = stat.S_IMODE(parent_st.st_mode)
         try:
             existing_st = os.stat(
                 socket_path.name, dir_fd=parent_fd, follow_symlinks=False
@@ -532,7 +526,18 @@ def serve(
                 raise PermissionError(
                     f"refusing warm socket owned by uid {existing_st.st_uid}: {socket_path}"
                 )
+            if (parent_mode & 0o077) != 0:
+                raise PermissionError(
+                    f"refusing existing warm socket in overly permissive parent mode {oct(parent_mode)}: {socket_parent}"
+                )
             os.unlink(socket_path.name, dir_fd=parent_fd)
+        elif (parent_mode & 0o077) != 0:
+            os.fchmod(parent_fd, 0o700)
+            parent_st = os.fstat(parent_fd)
+            if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
+                raise PermissionError(
+                    f"unable to secure warm socket parent directory to 0700: {socket_parent}"
+                )
     finally:
         os.close(parent_fd)
 

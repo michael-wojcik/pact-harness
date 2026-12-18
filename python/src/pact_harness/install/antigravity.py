@@ -2214,7 +2214,9 @@ def _rewrite_markdown_links(text: str, transform: Callable[[str], str]) -> str:
     for line in text.splitlines(keepends=True):
         if not in_fence:
             open_match = _FENCE_OPEN_RE.match(line)
-            if open_match:
+            if open_match and not (
+                open_match.group(1)[0] == "`" and "`" in line[open_match.end() :]
+            ):
                 in_fence = True
                 fence_char = open_match.group(1)[0]
                 fence_len = len(open_match.group(1))
@@ -2239,9 +2241,9 @@ def _rewrite_markdown_links(text: str, transform: Callable[[str], str]) -> str:
                     match.group(2),
                     match.group(3),
                 )
-                if raw_target.startswith(
-                    ("http://", "https://", "mailto:", "file://", "data:", "#", "/", "${", "{")
-                ):
+                if raw_target.lower().startswith(
+                    ("http://", "https://", "mailto:", "file://", "data:")
+                ) or raw_target.startswith(("#", "/", "${", "{")):
                     return match.group(0)
                 if "#" in raw_target:
                     path_part, fragment = raw_target.split("#", 1)
@@ -2383,6 +2385,7 @@ def _relativize_plugin_refs(
     portable_workspace: bool = False,
     installed_plugin_dir: Path | None = None,
     include_skills: bool = True,
+    link_depth: int = 0,
 ) -> str:
     """Rewrite compiled vendored-tree links in installed agents/commands.
 
@@ -2390,10 +2393,14 @@ def _relativize_plugin_refs(
     (``skills/<skill>/scripts/...``) are rewritten so CLI commands stay runnable
     from any project cwd (installed plugin path on global installs; portable
     ``.agents/plugins/pact/skills/<skill>/scripts/...`` on workspace installs)
-    and command/skill doc links become plugin-relative. When ``include_skills``
-    is False (``--no-skills``), command and skill paths are left pointing at the
-    vendored source tree (global) or ``${PACT_PLUGIN_ROOT}/...`` (workspace) so
-    no dangling relative ``skills/...`` links are emitted.
+    and command/skill doc links become plugin-relative. When ``link_depth > 0``,
+    Markdown ``[label](target)`` links pointing at bundled plugin subdirectories
+    are additionally prefixed with ``"../" * link_depth`` so every Markdown link
+    resolves strictly relative to the emitting file's parent directory. When
+    ``include_skills`` is False (``--no-skills``), command and skill paths are
+    left pointing at the vendored source tree (global) or
+    ``${PACT_PLUGIN_ROOT}/...`` (workspace) so no dangling relative
+    ``skills/...`` links are emitted.
     """
     root_str = str(resolved_plugin_root).rstrip("/")
     if not root_str or root_str not in body:
@@ -2427,6 +2434,16 @@ def _relativize_plugin_refs(
     )
     for subdir in relativized_subdirs:
         rewritten = rewritten.replace(f"{root_str}/{subdir}/", f"{subdir}/")
+    if link_depth > 0:
+        depth_prefix = "../" * link_depth
+        dir_prefixes = tuple(f"{subdir}/" for subdir in relativized_subdirs)
+
+        def _shift_plugin_root_link(path_part: str) -> str:
+            if path_part.startswith(dir_prefixes):
+                return f"{depth_prefix}{path_part}"
+            return path_part
+
+        rewritten = _rewrite_markdown_links(rewritten, _shift_plugin_root_link)
     if portable_workspace:
         rewritten = rewritten.replace(f"{root_str}/", "${PACT_PLUGIN_ROOT}/")
         rewritten = rewritten.replace(root_str, "${PACT_PLUGIN_ROOT}")
@@ -3708,6 +3725,7 @@ def install_antigravity(
                     portable_workspace=portable_ws,
                     installed_plugin_dir=destination,
                     include_skills=include_skills,
+                    link_depth=1,
                 ),
                 source=persona.source,
                 metadata=persona.metadata,
@@ -3863,14 +3881,15 @@ def install_antigravity(
                         )
                     continue
                 _ensure_real_dir(cmd_dir)
-                raw_relativized_body = _relativize_plugin_refs(
+                skill_relativized_body = _relativize_plugin_refs(
                     command.body,
                     resolved_plugin_root,
                     portable_workspace=portable_ws,
                     installed_plugin_dir=destination,
+                    link_depth=2,
                 )
                 skill_depth_body = _rewrite_command_sibling_links(
-                    raw_relativized_body,
+                    skill_relativized_body,
                     command_stem_map=command_stem_map,
                     parent_prefix="../",
                 )
@@ -3886,8 +3905,15 @@ def install_antigravity(
                     refs_dir = cmd_dir / "references"
                     _ensure_real_dir(refs_dir)
                     full_ref_path = refs_dir / "full.md"
+                    full_ref_relativized = _relativize_plugin_refs(
+                        command.body,
+                        resolved_plugin_root,
+                        portable_workspace=portable_ws,
+                        installed_plugin_dir=destination,
+                        link_depth=3,
+                    )
                     full_ref_disk_body = _rewrite_command_sibling_links(
-                        raw_relativized_body.lstrip("\n"),
+                        full_ref_relativized.lstrip("\n"),
                         command_stem_map=command_stem_map,
                         parent_prefix="../../",
                     )

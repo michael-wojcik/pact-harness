@@ -5414,7 +5414,11 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
             stripped = line.lstrip(" ")
             if not in_fence:
                 m = re.match(r"^(`{3,}|~{3,})", stripped)
-                if m and len(line) - len(stripped) <= 3:
+                if (
+                    m
+                    and len(line) - len(stripped) <= 3
+                    and not (m.group(1)[0] == "`" and "`" in stripped[m.end() :])
+                ):
                     in_fence = True
                     fence_char = m.group(1)[0]
                     fence_len = len(m.group(1))
@@ -5442,9 +5446,9 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
                     if any(cs <= m.start(2) < ce for cs, ce in code_ranges):
                         continue
                     raw_target = m.group(2)
-                    if raw_target.startswith(
-                        ("http://", "https://", "mailto:", "file://", "data:", "#", "${", "{")
-                    ):
+                    if raw_target.lower().startswith(
+                        ("http://", "https://", "mailto:", "file://", "data:")
+                    ) or raw_target.startswith(("#", "${", "{")):
                         continue
                     path_part = raw_target.split("#", 1)[0]
                     if not path_part:
@@ -5453,9 +5457,8 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
                     if target_path.is_absolute():
                         exists = target_path.exists()
                     else:
-                        exists = (md_file.parent / target_path).exists() or (
-                            plugin_dir / target_path
-                        ).exists()
+                        # R18-S2: strict file-relative resolution with ZERO plugin_dir fallback
+                        exists = (md_file.parent / target_path).exists()
                     if not exists:
                         broken.append((rel_md, raw_target))
         return broken
@@ -5496,6 +5499,13 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
         broken = _collect_broken_links(res.plugin_dir)
         assert broken == [], f"{label} has broken Markdown links: {broken}"
 
+        # R18-S2: agents/*.md links use strict depth-1 file-relative prefix (../protocols/...)
+        architect_agent = (res.plugin_dir / "agents" / "pact-architect.md").read_text(
+            encoding="utf-8"
+        )
+        assert "(../protocols/algedonic.md)" in architect_agent
+        assert "(protocols/algedonic.md)" not in architect_agent
+
         proto_comp = (res.plugin_dir / "protocols" / "pact-completeness.md").read_text(
             encoding="utf-8"
         )
@@ -5523,14 +5533,18 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
             assert "(test-pyramid.md)" in testing_full
             assert "(references/test-pyramid.md)" not in testing_full
 
-            # Compiled command sibling links resolve directly from each emitting file's parent
+            # Compiled command skill links use strict depth-2 (SKILL.md) and depth-3 (references/full.md)
             impact_skill = (
                 res.plugin_dir / "skills" / "pact-impact" / "SKILL.md"
             ).read_text(encoding="utf-8")
+            assert "(../../protocols/algedonic.md)" in impact_skill
+            assert "(protocols/algedonic.md)" not in impact_skill
             assert "(../pact-orchestrate/SKILL.md)" in impact_skill
             compact_full = (
                 res.plugin_dir / "skills" / "pact-compact" / "references" / "full.md"
             ).read_text(encoding="utf-8")
+            assert "(../../../protocols/pact-communication-charter.md)" in compact_full
+            assert "(protocols/pact-communication-charter.md)" not in compact_full
             assert "(../../pact-orchestrate/SKILL.md#agent-stall-detection)" in compact_full
             wrap_skill = (
                 res.plugin_dir / "skills" / "pact-wrap-up" / "SKILL.md"
@@ -5546,3 +5560,54 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
             assert "../commands/orchestrate.md" not in proto_comp
             assert f"({expected_prefix}/skills/pact-teachback/SKILL.md)" in proto_auth
             assert "../skills/pact-teachback/SKILL.md" not in proto_auth
+
+
+def test_r18_n1_and_s2_commonmark_inline_fence_uppercase_scheme_and_depth_relativization(
+    tmp_path: Path,
+) -> None:
+    """R18-N1 & R18-S2: inline triple-backtick spans do not open fences, uppercase URL schemes stay untouched, and link_depth shifts only Markdown links."""
+    from pact_harness.install.antigravity import (
+        _relativize_plugin_refs,
+        _rewrite_markdown_links,
+        _shift_wrapped_skill_links,
+    )
+
+    # R18-N1(a): line starting with inline triple-backtick span must NOT open an unclosed code fence
+    inline_fence_md = "```inline``` text with [a](foo.md)\n[b](bar.md)\n"
+    rewritten_inline = _rewrite_markdown_links(inline_fence_md, lambda p: f"../{p}")
+    assert rewritten_inline == "```inline``` text with [a](../foo.md)\n[b](../bar.md)\n"
+
+    # R18-N1(b): uppercase / mixed-case RFC 3986 schemes stay completely untouched
+    scheme_md = (
+        "[Site](HTTPS://example.com/Path) "
+        "[Insecure](HTTP://example.com) "
+        "[Mail](MAILTO:a@b.c) "
+        "[Local](File:///etc/hosts) "
+        "[Blob](DATA:text/plain,hi) "
+        "[Rel](doc.md)\n"
+    )
+    shifted_schemes = _shift_wrapped_skill_links(scheme_md)
+    assert "[Site](HTTPS://example.com/Path)" in shifted_schemes
+    assert "[Insecure](HTTP://example.com)" in shifted_schemes
+    assert "[Mail](MAILTO:a@b.c)" in shifted_schemes
+    assert "[Local](File:///etc/hosts)" in shifted_schemes
+    assert "[Blob](DATA:text/plain,hi)" in shifted_schemes
+    assert "[Rel](../doc.md)" in shifted_schemes
+
+    # R18-S2: link_depth prefixes Markdown links while keeping Read(file_path=...) prose plugin-root-relative
+    root = tmp_path / "vendored-plugin"
+    root_str = str(root.resolve()).rstrip("/")
+    sample = (
+        f'Read(file_path="{root_str}/protocols/pact-variety.md") and '
+        f"[variety]({root_str}/protocols/pact-variety.md#top) and "
+        f"[team]({root_str}/skills/pact-agent-teams/SKILL.md)"
+    )
+    depth1 = _relativize_plugin_refs(sample, root.resolve(), link_depth=1)
+    assert 'Read(file_path="protocols/pact-variety.md")' in depth1
+    assert "[variety](../protocols/pact-variety.md#top)" in depth1
+    assert "[team](../skills/pact-agent-teams/SKILL.md)" in depth1
+
+    depth3 = _relativize_plugin_refs(sample, root.resolve(), link_depth=3)
+    assert 'Read(file_path="protocols/pact-variety.md")' in depth3
+    assert "[variety](../../../protocols/pact-variety.md#top)" in depth3
+    assert "[team](../../../skills/pact-agent-teams/SKILL.md)" in depth3
