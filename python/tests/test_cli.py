@@ -2443,3 +2443,155 @@ def test_r19_s1_symlinked_parent_mount_allows_venv_state_root_doctor_and_omits_r
         for err in doc_bad["errors"]
     ), doc_bad["errors"]
     assert all("--reset" not in err for err in doc_bad["errors"]), doc_bad["errors"]
+
+
+def test_r21_s3_unexpandable_tilde_and_poisoned_home_never_crash_doctor_install_or_uninstall(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R21-S3: ~no_such_user_xyz and poisoned HOME return clean structured errors (never raw RuntimeError tracebacks) across doctor, install, and uninstall."""
+    from pact_harness.install import install_antigravity
+    from pact_harness.paths import resolve_plugin_root
+
+    home = tmp_path / "home-r21-s3"
+    state = tmp_path / "state-r21-s3"
+    agy_cfg = tmp_path / "agy-r21-s3"
+    home.mkdir()
+    state.mkdir()
+    agy_cfg.mkdir()
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    source_plugin = resolve_plugin_root()
+    assert source_plugin is not None
+    res = install_antigravity(
+        source_plugin,
+        antigravity_home=agy_cfg,
+        state_root=state,
+        include_skills=False,
+    )
+    cfg_path = res.plugin_dir / "pact-config.json"
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+
+    # 1) ANTIGRAVITY_CONFIG_DIR="~no_such_user_xyz/cfg" in doctor (text & --json)
+    with monkeypatch.context() as mp:
+        mp.setenv("ANTIGRAVITY_CONFIG_DIR", "~no_such_user_xyz/cfg")
+        rc_j = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_j = capsys.readouterr()
+        assert rc_j == cli.EXIT_PROBLEM, cap_j
+        assert "Traceback" not in cap_j.err
+        doc_j = json.loads(cap_j.out)
+        assert any(
+            err.startswith("antigravity_home_invalid:") for err in doc_j["errors"]
+        ), doc_j["errors"]
+
+        rc_t = cli.main(["doctor", "--adapter", "antigravity"])
+        cap_t = capsys.readouterr()
+        assert rc_t == cli.EXIT_PROBLEM, cap_t
+        assert "Traceback" not in cap_t.err
+
+    # 2) pact-config.json with ~no_such_user_xyz in stateRoot / warmSocket / pluginRoot
+    for key, bad_val in (
+        ("stateRoot", "~no_such_user_xyz/state"),
+        ("warmSocket", "~no_such_user_xyz/worker.sock"),
+        ("pluginRoot", "~no_such_user_xyz/plugin"),
+    ):
+        cfg_path.write_text(
+            json.dumps({**orig_cfg, key: bad_val}, indent=2) + "\n", encoding="utf-8"
+        )
+        rc_cfg = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_cfg = capsys.readouterr()
+        assert rc_cfg == cli.EXIT_PROBLEM, (key, cap_cfg)
+        assert "Traceback" not in cap_cfg.err
+        doc_cfg = json.loads(cap_cfg.out)
+        assert any(
+            err.startswith("antigravity_config_invalid:") for err in doc_cfg["errors"]
+        ), (key, doc_cfg["errors"])
+    cfg_path.write_text(json.dumps(orig_cfg, indent=2) + "\n", encoding="utf-8")
+
+    # 3) mcp_config.json with ~no_such_user_xyz in PACT_HOME / CLAUDE_CONFIG_DIR
+    bad_mcp = json.loads(json.dumps(orig_mcp))
+    bad_mcp["mcpServers"]["pact"]["env"]["PACT_HOME"] = "~no_such_user_xyz/state"
+    bad_mcp["mcpServers"]["pact"]["env"]["CLAUDE_CONFIG_DIR"] = "~no_such_user_xyz/state"
+    mcp_path.write_text(json.dumps(bad_mcp, indent=2) + "\n", encoding="utf-8")
+    rc_mcp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    cap_mcp = capsys.readouterr()
+    assert rc_mcp == cli.EXIT_PROBLEM, cap_mcp
+    assert "Traceback" not in cap_mcp.err
+    doc_mcp = json.loads(cap_mcp.out)
+    assert any(
+        err.startswith("antigravity_mcp_env_unsafe:") for err in doc_mcp["errors"]
+    ), doc_mcp["errors"]
+    mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+
+    # 4) doctor --state-root ~no_such_user_xyz/state (text & --json)
+    for flag_set in (
+        ["doctor", "--adapter", "antigravity", "--state-root", "~no_such_user_xyz/state", "--json"],
+        ["doctor", "--adapter", "antigravity", "--state-root", "~no_such_user_xyz/state"],
+    ):
+        rc_sr = cli.main(flag_set)
+        cap_sr = capsys.readouterr()
+        assert rc_sr == cli.EXIT_PROBLEM, (flag_set, cap_sr)
+        assert "Traceback" not in cap_sr.err
+        if "--json" in flag_set:
+            doc_sr = json.loads(cap_sr.out)
+            assert any(
+                err.startswith("invalid_state_root:") for err in doc_sr["errors"]
+            ), doc_sr["errors"]
+        else:
+            assert "invalid_state_root:" in cap_sr.err
+
+    # 5) Poisoned HOME="/tmp/evil\x1b[31m" + doctor --state-root ~/state (text & --json)
+    with monkeypatch.context() as mp_home:
+        mp_home.setenv("HOME", "/tmp/evil\x1b[31m")
+        for flag_set in (
+            ["doctor", "--adapter", "antigravity", "--state-root", "~/state", "--json"],
+            ["doctor", "--adapter", "antigravity", "--state-root", "~/state"],
+        ):
+            rc_ph = cli.main(flag_set)
+            cap_ph = capsys.readouterr()
+            assert rc_ph == cli.EXIT_PROBLEM, (flag_set, cap_ph)
+            assert "Traceback" not in cap_ph.err
+            assert "\x1b" not in cap_ph.out and "\x1b" not in cap_ph.err
+            if "--json" in flag_set:
+                doc_ph = json.loads(cap_ph.out)
+                assert any(
+                    err.startswith("invalid_state_root:") for err in doc_ph["errors"]
+                ), doc_ph["errors"]
+            else:
+                assert "invalid_state_root:" in cap_ph.err
+
+    # 6) install & uninstall with ~no_such_user_xyz flags/env fail cleanly with EXIT_PROBLEM
+    bad_cli_invocations = [
+        ["install", "antigravity", "--state-root", "~no_such_user_xyz/state", "--no-skills"],
+        ["install", "antigravity", "--antigravity-home", "~no_such_user_xyz/agy", "--no-skills"],
+        ["install", "antigravity", "--plugin-root", "~no_such_user_xyz/p", "--no-skills"],
+        ["install", "antigravity", "--scope", "workspace", "--target", "~no_such_user_xyz/ws", "--no-skills"],
+        ["uninstall", "antigravity", "--antigravity-home", "~no_such_user_xyz/agy"],
+        ["uninstall", "antigravity", "--scope", "workspace", "--target", "~no_such_user_xyz/ws"],
+    ]
+    for argv in bad_cli_invocations:
+        rc_bad = cli.main(argv)
+        cap_bad = capsys.readouterr()
+        assert rc_bad == cli.EXIT_PROBLEM, (argv, cap_bad)
+        assert "Traceback" not in cap_bad.err
+        assert cap_bad.err.startswith("pact: "), (argv, cap_bad.err)
+
+    with monkeypatch.context() as mp_u:
+        mp_u.setenv("ANTIGRAVITY_CONFIG_DIR", "~no_such_user_xyz/agy")
+        rc_un = cli.main(["uninstall", "antigravity"])
+        cap_un = capsys.readouterr()
+        assert rc_un == cli.EXIT_PROBLEM, cap_un
+        assert "Traceback" not in cap_un.err
+        assert cap_un.err.startswith("pact: "), cap_un.err

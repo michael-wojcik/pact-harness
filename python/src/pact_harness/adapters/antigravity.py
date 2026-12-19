@@ -679,10 +679,10 @@ def _simulate_cumulative_edit(
 
     Scoped strictly to ``CLAUDE.md`` targets (matching ``pin_caps_gate`` /
     ``pin_staleness_gate``) so non-CLAUDE.md source files are never read from
-    disk or serialized into hook stdin. Returns ``None`` if the target is not
-    ``CLAUDE.md``, does not exist, is a symlink/non-regular file, exceeds
-    256 KiB, any hunk fails to match or overlaps, or the resulting content is
-    unchanged — allowing the caller to fall back cleanly to plain Edit normalization.
+    disk or serialized into hook stdin. Raises ``ValueError`` if ``CLAUDE.md``
+    (or an ancestor) is a symlink (``raise_on_symlink=True``, fail-closed on
+    enforced PreToolUse). Returns ``None`` for non-``CLAUDE.md``, missing,
+    non-regular, >256 KiB, unmatched/overlapping, or unchanged targets.
     """
     if not _is_claude_md_target(file_path):
         return None
@@ -1721,7 +1721,7 @@ def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
     if file_path.startswith("~"):
         try:
             target = target.expanduser()
-        except RuntimeError:
+        except (OSError, ValueError, RuntimeError):
             pass
     if not target.is_absolute() and base_dir:
         target = Path(base_dir) / target
@@ -1736,7 +1736,7 @@ def _canonical_trusted_roots(roots: Sequence[str | None]) -> set[Path]:
             continue
         try:
             candidate = Path(raw).expanduser().resolve()
-        except (OSError, RuntimeError):
+        except (OSError, ValueError, RuntimeError):
             continue
         if candidate != Path(candidate.anchor):
             resolved_set.add(candidate)
@@ -1747,7 +1747,7 @@ def _canonical_home_root() -> Path | None:
     """Return canonical resolved user home directory (for ``~/.claude/...`` mount matching)."""
     try:
         home = Path.home().resolve()
-    except (OSError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         return None
     return home if home != Path(home.anchor) else None
 

@@ -432,17 +432,17 @@ def _is_cwd_or_home(directory: Path) -> bool:
     """True when ``directory`` resolves to the process CWD or user home directory."""
     try:
         resolved = directory.resolve()
-    except (OSError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         return True
     try:
         if resolved == Path.cwd().resolve():
             return True
-    except (OSError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         pass
     try:
         if resolved == Path.home().resolve():
             return True
-    except (OSError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         pass
     return False
 
@@ -916,9 +916,12 @@ _FORK_TRANSPORT = ForkTransport()
 
 def _default_state_root() -> Path:
     override = (os.environ.get("PACT_HOME") or "").strip()
-    if override:
-        return Path(override).expanduser()
-    return Path.home() / ".pact"
+    try:
+        if override:
+            return Path(override).expanduser()
+        return Path.home() / ".pact"
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise WarmTransportError(f"cannot resolve default state root: {exc}") from exc
 
 
 @dataclass

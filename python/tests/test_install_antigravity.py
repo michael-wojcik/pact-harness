@@ -5940,3 +5940,256 @@ def test_r20_n1_relativize_plugin_refs_respects_command_stem_map_and_avoids_doub
     assert synth_root_str not in compact_full_w
     assert "pact-telegram-setup" not in orch_w
     assert "pact-telegram-setup" not in compact_full_w
+
+
+def test_r21_b1_shim_unexpandable_config_path_fails_closed_across_healthy_and_broken_import(
+    tmp_path: Path,
+) -> None:
+    """R21-B1: unexpandable ~no_such_user_xyz or poisoned-HOME --config fails closed (exit 0 + deny) on BOTH healthy and broken-import scripts/pact-hook.py."""
+    source = pin_plugin_root()
+    src_root = str((paths.find_harness_root() / "python" / "src").resolve())
+
+    # Healthy installed plugin with mode="off" default config
+    agy_home = tmp_path / "agy-r21-b1"
+    res = install_antigravity(
+        source,
+        antigravity_home=agy_home,
+        mode="off",
+        include_mcp=False,
+        include_skills=False,
+    )
+    healthy_dir = res.plugin_dir
+
+    # Broken-import standalone shim also with mode="off" default config
+    broken_dir = tmp_path / "broken-r21-b1"
+    (broken_dir / "scripts").mkdir(parents=True)
+    broken_shim = broken_dir / "scripts" / "pact-hook.py"
+    broken_shim.write_text(_render_hook_shim(checkout_src=None), encoding="utf-8")
+    broken_shim.chmod(0o755)
+    (broken_dir / "pact-config.json").write_text(
+        json.dumps({"mode": "off", "enforceGates": []}) + "\n",
+        encoding="utf-8",
+    )
+
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r21-b1",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+        }
+    )
+
+    base_env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
+    cases: list[tuple[str, list[str], dict[str, str]]] = [
+        (
+            "space_unexpandable",
+            ["--event", "PreToolUse", "--config", "~no_such_user_xyz/pact-config.json"],
+            {},
+        ),
+        (
+            "eq_unexpandable",
+            ["--event", "PreToolUse", "--config=~no_such_user_xyz/pact-config.json"],
+            {},
+        ),
+        (
+            "poisoned_home_tilde_config",
+            ["--event", "PreToolUse", "--config", "~/pact-config.json"],
+            {"HOME": "/tmp/evil\x1b[31m"},
+        ),
+    ]
+
+    for label, argv, extra_env in cases:
+        for mode_label, cwd_dir, env_map in (
+            ("healthy", healthy_dir, {**base_env, "PYTHONPATH": src_root, **extra_env}),
+            ("broken", broken_dir, {**base_env, "PYTHONPATH": "", **extra_env}),
+        ):
+            proc = subprocess.run(
+                [sys.executable, "-P", "./scripts/pact-hook.py", *argv],
+                input=pretool_stdin,
+                capture_output=True,
+                text=True,
+                cwd=str(cwd_dir),
+                env=env_map,
+                timeout=20,
+            )
+            assert proc.returncode == 0, (label, mode_label, proc.returncode, proc.stderr)
+            assert "Traceback" not in proc.stderr, (label, mode_label, proc.stderr)
+            line = proc.stdout.strip()
+            assert "\n" not in line, (label, mode_label, proc.stdout)
+            payload = json.loads(line)
+            assert payload.get("decision") == "deny", (label, mode_label, payload)
+            assert str(payload.get("reason", "")).startswith(
+                "PACT harness unavailable:"
+            ), (label, mode_label, payload)
+
+
+def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken_shim(
+    tmp_path: Path,
+) -> None:
+    """R21-S1: 1:1 healthy-vs-broken-import mode='off' parity on pluginRoot/--plugin-root (expanded) and python/--python (unexpanded control-char-only)."""
+    source = pin_plugin_root()
+    src_root = str((paths.find_harness_root() / "python" / "src").resolve())
+
+    agy_home = tmp_path / "agy-r21-s1"
+    res = install_antigravity(
+        source,
+        antigravity_home=agy_home,
+        mode="off",
+        include_mcp=False,
+        include_skills=False,
+    )
+    healthy_dir = res.plugin_dir
+
+    broken_dir = tmp_path / "broken-r21-s1"
+    (broken_dir / "scripts").mkdir(parents=True)
+    broken_shim = broken_dir / "scripts" / "pact-hook.py"
+    broken_shim.write_text(_render_hook_shim(checkout_src=None), encoding="utf-8")
+    broken_shim.chmod(0o755)
+    (broken_dir / "pact-config.json").write_text(
+        json.dumps({"mode": "off", "enforceGates": []}) + "\n",
+        encoding="utf-8",
+    )
+
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r21-s1",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+        }
+    )
+
+    cfg_dir = tmp_path / "r21-s1-configs"
+    cfg_dir.mkdir()
+    off_plain = cfg_dir / "off-plain.json"
+    off_plain.write_text(json.dumps({"mode": "off", "enforceGates": []}) + "\n", encoding="utf-8")
+    off_tilde_plugin = cfg_dir / "off-tilde-plugin.json"
+    off_tilde_plugin.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "pluginRoot": "~/plugin"}) + "\n",
+        encoding="utf-8",
+    )
+    off_baduser_plugin = cfg_dir / "off-baduser-plugin.json"
+    off_baduser_plugin.write_text(
+        json.dumps(
+            {"mode": "off", "enforceGates": [], "pluginRoot": "~no_such_user_xyz/plugin"}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    off_tilde_python = cfg_dir / "off-tilde-python.json"
+    off_tilde_python.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "python": "~/py"}) + "\n",
+        encoding="utf-8",
+    )
+    off_ctrl_python = cfg_dir / "off-ctrl-python.json"
+    off_ctrl_python.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "python": "/tmp/py\n"}) + "\n",
+        encoding="utf-8",
+    )
+
+    base_env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
+    poison_env = {"HOME": "/tmp/evil\x1b[31m"}
+
+    parity_cases: list[tuple[str, list[str], dict[str, str], str]] = [
+        (
+            "cfg_plugin_root_poisoned_home",
+            ["--event", "PreToolUse", "--config", str(off_tilde_plugin)],
+            poison_env,
+            "deny",
+        ),
+        (
+            "cfg_plugin_root_unknown_user",
+            ["--event", "PreToolUse", "--config", str(off_baduser_plugin)],
+            {},
+            "deny",
+        ),
+        (
+            "cli_plugin_root_unknown_user",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--plugin-root",
+                "~no_such_user_xyz/p",
+            ],
+            {},
+            "deny",
+        ),
+        (
+            "cli_plugin_root_poisoned_home",
+            ["--event", "PreToolUse", "--config", str(off_plain), "--plugin-root", "~/p"],
+            poison_env,
+            "deny",
+        ),
+        (
+            "cli_python_tilde_matches_bridge_unexpanded",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                "~no_such_user_xyz/py",
+            ],
+            {},
+            "allow",
+        ),
+        (
+            "cfg_python_tilde_poisoned_home_matches_bridge_unexpanded",
+            ["--event", "PreToolUse", "--config", str(off_tilde_python)],
+            poison_env,
+            "allow",
+        ),
+        (
+            "cfg_python_raw_control_denies",
+            ["--event", "PreToolUse", "--config", str(off_ctrl_python)],
+            {},
+            "deny",
+        ),
+        (
+            "cli_python_raw_control_denies",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                "/tmp/py\x1b[31m",
+            ],
+            {},
+            "deny",
+        ),
+    ]
+
+    for label, argv, extra_env, expected_decision in parity_cases:
+        outcomes: dict[str, dict[str, object]] = {}
+        for mode_label, cwd_dir, env_map in (
+            ("healthy", healthy_dir, {**base_env, "PYTHONPATH": src_root, **extra_env}),
+            ("broken", broken_dir, {**base_env, "PYTHONPATH": "", **extra_env}),
+        ):
+            proc = subprocess.run(
+                [sys.executable, "-P", "./scripts/pact-hook.py", *argv],
+                input=pretool_stdin,
+                capture_output=True,
+                text=True,
+                cwd=str(cwd_dir),
+                env=env_map,
+                timeout=20,
+            )
+            assert proc.returncode == 0, (label, mode_label, proc.returncode, proc.stderr)
+            payload = json.loads(proc.stdout.strip())
+            outcomes[mode_label] = payload
+            assert payload.get("decision") == expected_decision, (
+                label,
+                mode_label,
+                expected_decision,
+                payload,
+            )
+            if expected_decision == "deny":
+                assert str(payload.get("reason", "")).startswith(
+                    "PACT harness unavailable:"
+                ), (label, mode_label, payload)
+        assert outcomes["healthy"]["decision"] == outcomes["broken"]["decision"], (
+            label,
+            outcomes,
+        )

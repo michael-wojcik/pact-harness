@@ -13127,3 +13127,198 @@ def test_cycle20_track1_regressions(
         (st_sec / "teams" / team_name_for_session(root_sec) / "config.json").read_text(encoding="utf-8")
     )
     assert "scribe" in [m["name"] for m in team_sec_cfg_2["members"]]
+
+
+# ─── Cycle 21 Track 1 Regressions (R21-S2, expanduser/home sweep, R21-N1) ────
+
+
+def test_cycle21_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cycle 21 Track 1: R21-S2 expanduser/NUL hardening, Path.home sweep, and R21-N1 docstring."""
+    from pact_harness.adapters import antigravity as ag_mod
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.runtime import warm as warm_mod
+
+    repo = tmp_path / "repo-c21"
+    repo.mkdir()
+    readme = repo / "README.md"
+    readme.write_text("# hello\n", encoding="utf-8")
+    st_root = tmp_path / "st-c21"
+    st_root.mkdir(mode=0o700)
+    cfg_path = tmp_path / "pact-config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "defaultRole": "unknown",
+                "pluginRoot": str(plugin_root()),
+                "stateRoot": str(st_root),
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = load_bridge_config(cfg_path)
+
+    def _allow_eval(_event: Any) -> list[Any]:
+        return []
+
+    def _check_pretooluse_read_allows(
+        path_arg: str,
+        *,
+        conv_id: str,
+        cwd_val: str | None = None,
+    ) -> None:
+        frame = _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            rootConversationId=conv_id,
+            cwd=cwd_val if cwd_val is not None else str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={"id": f"t-{conv_id}", "name": "read_file", "args": {"Path": path_arg}},
+        )
+        direct_out = handle_hook_payload(frame, cfg, evaluator=_allow_eval)
+        assert direct_out == {"decision": "allow"}, (
+            f"handle_hook_payload failed for Path={path_arg!r}: {direct_out}"
+        )
+
+        cli_out = io.StringIO()
+        cli_err = io.StringIO()
+        rc = run_cli_hook(
+            ["--config", str(cfg_path), "--event", "PreToolUse"],
+            stdin=io.StringIO(json.dumps(frame)),
+            stdout=cli_out,
+            stderr=cli_err,
+        )
+        assert rc == 0
+        assert json.loads(cli_out.getvalue()) == {"decision": "allow"}, (
+            f"run_cli_hook failed for Path={path_arg!r}: out={cli_out.getvalue()!r} err={cli_err.getvalue()!r}"
+        )
+
+    # ── 1. R21-S2: Unexpandable ~no_such_user, NUL bytes, bad ANTIGRAVITY_CONFIG_DIR, unset HOME ──
+    _check_pretooluse_read_allows("~no_such_user_xyz/foo.txt", conv_id="c21-tilde-1")
+    _check_pretooluse_read_allows("foo\x00bar", conv_id="c21-nul-1")
+    _check_pretooluse_read_allows(
+        "foo\x00bar/skills/pact-bootstrap/SKILL.md", conv_id="c21-nul-boot-1"
+    )
+    _check_pretooluse_read_allows(
+        "skills/pact-bootstrap/SKILL.md",
+        conv_id="c21-bad-cwd-1",
+        cwd_val="~no_such_user_xyz/repo",
+    )
+
+    with monkeypatch.context() as mp:
+        mp.setenv("ANTIGRAVITY_CONFIG_DIR", "~no_such_user_xyz/cfg")
+        _check_pretooluse_read_allows(str(readme), conv_id="c21-agcfg-1")
+        _check_pretooluse_read_allows(
+            str(repo / "skills" / "pact-bootstrap" / "SKILL.md"),
+            conv_id="c21-agcfg-boot-1",
+        )
+
+    # Real unset HOME
+    with monkeypatch.context() as mp:
+        mp.delenv("HOME", raising=False)
+        _check_pretooluse_read_allows("~/foo.txt", conv_id="c21-nohome-real-1")
+
+    # Simulated container UID with no /etc/passwd entry (Path.home / expanduser raising RuntimeError)
+    real_expanduser = Path.expanduser
+
+    def _boom_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    def _boom_tilde_expanduser(self: Path) -> Path:
+        if str(self).startswith("~"):
+            raise RuntimeError("Could not determine home directory.")
+        return real_expanduser(self)
+
+    with monkeypatch.context() as mp:
+        mp.delenv("HOME", raising=False)
+        mp.setattr(Path, "home", staticmethod(_boom_home))
+        mp.setattr(Path, "expanduser", _boom_tilde_expanduser)
+        _check_pretooluse_read_allows("~/foo.txt", conv_id="c21-nohome-boom-1")
+        assert bridge_mod._is_cwd_or_home(tmp_path) is False
+        assert warm_mod._is_cwd_or_home(tmp_path) is False
+        assert ag_mod._canonical_home_root() is None
+        assert isinstance(
+            bridge_mod._bootstrap_allowed_plugin_roots(
+                {"cwd": "~no_such_user_xyz/repo"},
+                project_dir="~no_such_user_xyz/proj",
+            ),
+            list,
+        )
+        mp.delenv("PACT_HOME", raising=False)
+        with pytest.raises(warm_mod.WarmTransportError, match="cannot resolve default state root"):
+            warm_mod._default_state_root()
+
+    # ── 2. load_bridge_config & warm._default_state_root sweep ──
+    with pytest.raises(ValueError, match="invalid config path"):
+        load_bridge_config("~no_such_user_xyz/pact-config.json")
+    with pytest.raises(ValueError, match="must not contain NUL"):
+        load_bridge_config("foo\x00bar/pact-config.json")
+
+    bad_cfg_out = io.StringIO()
+    bad_cfg_err = io.StringIO()
+    bad_cfg_frame = _base_frame(
+        "PreToolUse",
+        conversationId="c21-badcfg-1",
+        rootConversationId="c21-badcfg-1",
+        cwd=str(repo),
+        toolCall={"id": "t-c21-badcfg", "name": "read_file", "args": {"Path": str(readme)}},
+    )
+    assert (
+        run_cli_hook(
+            ["--config", "~no_such_user_xyz/pact-config.json", "--event", "PreToolUse"],
+            stdin=io.StringIO(json.dumps(bad_cfg_frame)),
+            stdout=bad_cfg_out,
+            stderr=bad_cfg_err,
+        )
+        == 0
+    )
+    bad_cfg_resp = json.loads(bad_cfg_out.getvalue())
+    assert bad_cfg_resp["decision"] == "deny"
+    assert "PACT harness unavailable" in bad_cfg_resp["reason"]
+
+    with monkeypatch.context() as mp:
+        mp.setenv("PACT_HOME", "~no_such_user_xyz/pact")
+        with pytest.raises(warm_mod.WarmTransportError, match="cannot resolve default state root"):
+            warm_mod._default_state_root()
+
+    # ── 3. _normalize_team_cwd & adapters/antigravity.py below-1225 sweep ──
+    norm_tilde = bridge_mod._normalize_team_cwd("~no_such_user_xyz/repo")
+    assert isinstance(norm_tilde, str) and norm_tilde.endswith("~no_such_user_xyz/repo")
+    norm_nul = bridge_mod._normalize_team_cwd("bad\x00dir")
+    assert isinstance(norm_nul, str)
+
+    sim_target = ag_mod._resolve_simulation_target("~no_such_user_xyz/CLAUDE.md", str(repo))
+    assert isinstance(sim_target, Path)
+    trusted = ag_mod._canonical_trusted_roots(["~no_such_user_xyz/repo", "bad\x00path", str(repo)])
+    assert repo.resolve() in trusted
+
+    # Non-CLAUDE.md edit with unexpandable ~user must not crash normalize()
+    adapter = AntigravityAdapter()
+    ev_non_claude = adapter.normalize(
+        _base_frame(
+            "PreToolUse",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t-c21-edit-tilde",
+                "name": "replace_file_content",
+                "args": {
+                    "TargetFile": "~no_such_user_xyz/foo.txt",
+                    "TargetContent": "a",
+                    "ReplacementContent": "b",
+                },
+            },
+        ),
+        default_role="lead",
+    )
+    assert ev_non_claude.kind == "tool.pre"
+
+    # ── 4. R21-N1: _simulate_cumulative_edit docstring matches fail-closed symlink behavior ──
+    sim_doc = ag_mod._simulate_cumulative_edit.__doc__ or ""
+    assert "Raises ``ValueError``" in sim_doc
+    assert "raise_on_symlink=True" in sim_doc
+    assert "is a symlink/non-regular file" not in sim_doc

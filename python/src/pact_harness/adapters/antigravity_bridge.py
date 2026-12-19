@@ -394,7 +394,7 @@ def _optional_path(value: Any, name: str, *, reject_dot_segments: bool = False) 
         _assert_no_dot_segments(stripped, error_cls=ValueError, label=name)
     try:
         expanded = Path(stripped).expanduser()
-    except (OSError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         raise ValueError(f"invalid {name} path: {exc}") from exc
     _assert_no_control_chars_in_path(str(expanded), name)
     if reject_dot_segments:
@@ -630,7 +630,13 @@ def parse_bridge_config(
 
 def load_bridge_config(path: Path | str) -> BridgeConfig:
     """Load and validate a BridgeConfig from a regular, bounded JSON config file."""
-    config_path = Path(path).expanduser()
+    raw_text_path = str(path)
+    _assert_no_control_chars_in_path(raw_text_path, "config")
+    try:
+        config_path = Path(raw_text_path).expanduser()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ValueError(f"invalid config path: {exc}") from exc
+    _assert_no_control_chars_in_path(str(config_path), "config")
     raw_bytes = _open_read_regular_safe(config_path, max_bytes=MAX_CONFIG_BYTES)
     raw_text = raw_bytes.decode("utf-8")
     try:
@@ -643,7 +649,7 @@ def load_bridge_config(path: Path | str) -> BridgeConfig:
         resolved_config_dir = (
             None if config_path.parent.is_symlink() else config_path.resolve().parent
         )
-    except (OSError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         resolved_config_dir = config_path.parent
 
     return parse_bridge_config(
@@ -2230,11 +2236,13 @@ def _bootstrap_allowed_plugin_roots(
         if candidate is None:
             return
         text = str(candidate).strip()
-        if not text:
+        if not text or "\x00" in text:
             return
         try:
             path = Path(text.replace("\\", "/")).expanduser()
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
+            return
+        if "\x00" in str(path):
             return
         if path not in roots:
             roots.append(path)
@@ -2244,7 +2252,7 @@ def _bootstrap_allowed_plugin_roots(
     else:
         try:
             resolved = resolve_plugin_root()
-        except (OSError, ValueError, PactHarnessError):
+        except (OSError, ValueError, RuntimeError, PactHarnessError):
             resolved = None
         _add(resolved)
 
@@ -2253,20 +2261,26 @@ def _bootstrap_allowed_plugin_roots(
     _add(os.environ.get("ANTIGRAVITY_PLUGIN_ROOT"))
     try:
         _add(Path.home() / ".gemini" / "config" / "plugins" / "pact")
-    except (OSError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         pass
     ag_cfg_dir = (os.environ.get("ANTIGRAVITY_CONFIG_DIR") or "").strip()
-    if ag_cfg_dir:
-        _add(Path(ag_cfg_dir).expanduser() / "plugins" / "pact")
+    if ag_cfg_dir and "\x00" not in ag_cfg_dir:
+        try:
+            _add(Path(ag_cfg_dir.replace("\\", "/")).expanduser() / "plugins" / "pact")
+        except (OSError, ValueError, RuntimeError):
+            pass
 
     for base in (payload.get("cwd"), project_dir):
-        if isinstance(base, str) and base.strip():
-            _add(
-                Path(base.strip().replace("\\", "/")).expanduser()
-                / ".agents"
-                / "plugins"
-                / "pact"
-            )
+        if isinstance(base, str) and base.strip() and "\x00" not in base:
+            try:
+                _add(
+                    Path(base.strip().replace("\\", "/")).expanduser()
+                    / ".agents"
+                    / "plugins"
+                    / "pact"
+                )
+            except (OSError, ValueError, RuntimeError):
+                continue
     return roots
 
 
@@ -2317,14 +2331,29 @@ def _is_bootstrap_read_trigger(
     if not isinstance(file_path, str) or not file_path.strip():
         return False
     cleaned = file_path.strip().replace("\\", "/")
-    raw_path = Path(cleaned).expanduser()
+    if "\x00" in cleaned:
+        return False
+    try:
+        raw_path = Path(cleaned).expanduser()
+    except (OSError, ValueError, RuntimeError):
+        return False
+    if "\x00" in str(raw_path):
+        return False
     if not raw_path.is_absolute():
         base_dir = payload.get("cwd")
         if not isinstance(base_dir, str) or not base_dir.strip():
             base_dir = project_dir
         if not isinstance(base_dir, str) or not base_dir.strip():
             return False
-        raw_path = Path(base_dir.strip().replace("\\", "/")).expanduser() / raw_path
+        base_cleaned = base_dir.strip().replace("\\", "/")
+        if "\x00" in base_cleaned:
+            return False
+        try:
+            raw_path = Path(base_cleaned).expanduser() / raw_path
+        except (OSError, ValueError, RuntimeError):
+            return False
+        if "\x00" in str(raw_path):
+            return False
 
     norm_path = Path(_normalize_compare_path(raw_path))
     if len(norm_path.parts) < 4 or norm_path.parts[-3:] != (
@@ -2336,10 +2365,13 @@ def _is_bootstrap_read_trigger(
 
     candidate_root = norm_path.parents[2]
     # Refuse repository-local symlinks disguised as a plugin root.
-    if candidate_root.is_symlink():
+    try:
+        if candidate_root.is_symlink():
+            return False
+        candidate_norm = _normalize_compare_path(candidate_root)
+        candidate_os_norm = _os_prefix_normalized(candidate_root)
+    except (OSError, ValueError, RuntimeError):
         return False
-    candidate_norm = _normalize_compare_path(candidate_root)
-    candidate_os_norm = _os_prefix_normalized(candidate_root)
 
     for allowed_root in _bootstrap_allowed_plugin_roots(
         payload,
@@ -2347,13 +2379,16 @@ def _is_bootstrap_read_trigger(
         project_dir=project_dir,
         config_dir=config_dir,
     ):
-        if candidate_norm == _normalize_compare_path(allowed_root):
-            return True
-        if candidate_os_norm == _os_prefix_normalized(allowed_root):
-            return True
+        try:
+            if candidate_norm == _normalize_compare_path(allowed_root):
+                return True
+            if candidate_os_norm == _os_prefix_normalized(allowed_root):
+                return True
+        except (OSError, ValueError, RuntimeError):
+            continue
         try:
             allowed_resolved = _normalize_compare_path(allowed_root.resolve())
-        except (OSError, RuntimeError):
+        except (OSError, ValueError, RuntimeError):
             allowed_resolved = None
         if allowed_resolved and candidate_os_norm == allowed_resolved:
             return True
@@ -2750,8 +2785,11 @@ def _normalize_team_cwd(cwd: str | None) -> str:
         if raw:
             return str(Path(raw).expanduser().resolve())
         return str(Path.cwd().resolve())
-    except OSError:
-        return os.path.abspath(raw or ".")
+    except (OSError, ValueError, RuntimeError):
+        try:
+            return os.path.abspath(raw or ".")
+        except OSError:
+            return raw or "."
 
 
 def _ensure_team_locked(
@@ -3252,17 +3290,17 @@ def _is_cwd_or_home(directory: Path) -> bool:
     """True when ``directory`` resolves to the process CWD or user home directory."""
     try:
         resolved = directory.resolve()
-    except (OSError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         return True
     try:
         if resolved == Path.cwd().resolve():
             return True
-    except (OSError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         pass
     try:
         if resolved == Path.home().resolve():
             return True
-    except (OSError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         pass
     return False
 

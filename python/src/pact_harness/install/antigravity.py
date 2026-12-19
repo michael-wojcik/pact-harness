@@ -250,6 +250,26 @@ class AntigravityUninstallResult:
         }
 
 
+def _safe_home(field_name: str = "home", *, hint: str = "") -> Path:
+    """Resolve ``Path.home()``, converting ``(OSError, RuntimeError, ValueError)`` to ``AntigravityInstallError``."""
+    try:
+        return Path.home()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise AntigravityInstallError(
+            f"cannot expand home directory in {field_name}: {exc}{hint}"
+        ) from exc
+
+
+def _safe_expanduser(raw_value: Path | str, field_name: str, *, hint: str = "") -> Path:
+    """Expand ``~`` on ``raw_value``, converting ``(OSError, RuntimeError, ValueError)`` to ``AntigravityInstallError``."""
+    try:
+        return Path(raw_value).expanduser()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise AntigravityInstallError(
+            f"cannot expand home directory in {field_name}: {exc}{hint}"
+        ) from exc
+
+
 def resolve_antigravity_home(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
@@ -271,13 +291,15 @@ def resolve_antigravity_home(
         _assert_no_parent_traversal(override, "ANTIGRAVITY_CONFIG_DIR")
     if home is not None:
         _assert_no_unsafe_path_control(home, "home")
-    resolved_home = Path.home() if home is None else Path(home)
+    resolved_home = _safe_home("home") if home is None else Path(home)
     if override == "~":
         return resolved_home
     if override.startswith("~/"):
         return resolved_home / override[2:]
     if override:
-        return Path(override).expanduser()
+        expanded_override = _safe_expanduser(override, "ANTIGRAVITY_CONFIG_DIR")
+        _assert_no_unsafe_path_control(str(expanded_override), "ANTIGRAVITY_CONFIG_DIR")
+        return expanded_override
     return resolved_home / ".gemini" / "config"
 
 
@@ -301,7 +323,9 @@ def _resolve_base_and_destination(
             if not stripped_home:
                 raise AntigravityInstallError("antigravity_home must be a non-empty path")
             _assert_no_parent_traversal(stripped_home, "antigravity_home")
-            base = Path(stripped_home).expanduser()
+            base = _safe_expanduser(stripped_home, "antigravity_home")
+            _assert_no_unsafe_path_control(str(base), "antigravity_home")
+            _assert_no_parent_traversal(str(base), "antigravity_home")
         else:
             base = resolve_antigravity_home(env=env, home=home)
         rel_parts = ("plugins", PLUGIN_NAME)
@@ -312,7 +336,9 @@ def _resolve_base_and_destination(
         if not stripped_target:
             raise AntigravityInstallError("target must be a non-empty path")
         _assert_no_parent_traversal(stripped_target, "target")
-        workspace = Path(stripped_target).expanduser()
+        workspace = _safe_expanduser(stripped_target, "target")
+        _assert_no_unsafe_path_control(str(workspace), "target")
+        _assert_no_parent_traversal(str(workspace), "target")
     else:
         workspace = Path(".")
     rel_parts = (".agents", "plugins", PLUGIN_NAME)
@@ -602,8 +628,20 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    return event_hint\n"
         "\n"
         "\n"
+        "def _safe_expand_config_path(raw_val: str) -> Path | None:\n"
+        "    if _UNSAFE_PATH_CONTROL_RE.search(raw_val):\n"
+        "        return None\n"
+        "    try:\n"
+        "        expanded = Path(raw_val).expanduser()\n"
+        "    except (OSError, RuntimeError, ValueError):\n"
+        "        return None\n"
+        "    if _UNSAFE_PATH_CONTROL_RE.search(str(expanded)):\n"
+        "        return None\n"
+        "    return expanded\n"
+        "\n"
+        "\n"
         "def _extract_config_path(argv: list[str], default_path: Path) -> Path | None:\n"
-        '    """Honor the last --config flag in argv, returning None on any dangling/blank --config."""\n'
+        '    """Honor the last --config flag in argv, returning None on any dangling/blank/unexpandable --config."""\n'
         "    chosen: Path | None = None\n"
         "    seen_config = False\n"
         "    dangling = False\n"
@@ -620,7 +658,12 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "                    dangling = True\n"
         "                    chosen = None\n"
         "                elif not dangling:\n"
-        "                    chosen = Path(raw_val).expanduser()\n"
+        "                    expanded_cfg = _safe_expand_config_path(raw_val)\n"
+        "                    if expanded_cfg is None:\n"
+        "                        dangling = True\n"
+        "                        chosen = None\n"
+        "                    else:\n"
+        "                        chosen = expanded_cfg\n"
         "                index += 2\n"
         "                continue\n"
         "            dangling = True\n"
@@ -634,7 +677,12 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "                dangling = True\n"
         "                chosen = None\n"
         "            elif not dangling:\n"
-        "                chosen = Path(raw_val).expanduser()\n"
+        "                expanded_cfg = _safe_expand_config_path(raw_val)\n"
+        "                if expanded_cfg is None:\n"
+        "                    dangling = True\n"
+        "                    chosen = None\n"
+        "                else:\n"
+        "                    chosen = expanded_cfg\n"
         "            index += 1\n"
         "            continue\n"
         "        index += 1\n"
@@ -722,17 +770,17 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "        stripped = raw_val.strip()\n"
         "        if not stripped:\n"
         "            continue\n"
-        "        if reject_dots:\n"
-        "            if _has_dot_segments(stripped):\n"
+        '        if flag != "--python":\n'
+        "            if reject_dots and _has_dot_segments(stripped):\n"
         '                return f"refusing relative dot segment in {label}"\n'
         "            try:\n"
         "                expanded_str = str(Path(stripped).expanduser())\n"
-        "            except Exception:\n"
+        "            except (OSError, RuntimeError, ValueError):\n"
         '                return f"invalid {label} path"\n'
-        "            if _UNSAFE_PATH_CONTROL_RE.search(expanded_str) or _has_dot_segments(\n"
-        "                expanded_str\n"
-        "            ):\n"
+        "            if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):\n"
         '                return f"refusing unsafe expanded {label} path"\n'
+        "            if reject_dots and _has_dot_segments(expanded_str):\n"
+        '                return f"refusing relative dot segment in expanded {label}"\n'
         "    return None\n"
         "\n"
         "\n"
@@ -747,17 +795,16 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    stripped = value.strip()\n"
         "    if not stripped:\n"
         "        return True\n"
-        "    if reject_dot_segments:\n"
-        "        if _has_dot_segments(stripped):\n"
-        "            return False\n"
-        "        try:\n"
-        "            expanded_str = str(Path(stripped).expanduser())\n"
-        "        except Exception:\n"
-        "            return False\n"
-        "        if _UNSAFE_PATH_CONTROL_RE.search(expanded_str) or _has_dot_segments(\n"
-        "            expanded_str\n"
-        "        ):\n"
-        "            return False\n"
+        "    if reject_dot_segments and _has_dot_segments(stripped):\n"
+        "        return False\n"
+        "    try:\n"
+        "        expanded_str = str(Path(stripped).expanduser())\n"
+        "    except (OSError, RuntimeError, ValueError):\n"
+        "        return False\n"
+        "    if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):\n"
+        "        return False\n"
+        "    if reject_dot_segments and _has_dot_segments(expanded_str):\n"
+        "        return False\n"
         "    return True\n"
         "\n"
         "\n"
@@ -915,12 +962,13 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "\n"
         "\n"
         "def main() -> int:\n"
-        "    plugin_dir = Path(__file__).resolve().parent.parent\n"
-        '    default_config_path = plugin_dir / "pact-config.json"\n'
         "    raw_argv = sys.argv[1:]\n"
         "    event_hint = _extract_event_hint(raw_argv)\n"
-        "    effective_config_path = _extract_config_path(raw_argv, default_config_path)\n"
+        "    effective_config_path: Path | None = None\n"
         "    try:\n"
+        "        plugin_dir = Path(__file__).resolve().parent.parent\n"
+        '        default_config_path = plugin_dir / "pact-config.json"\n'
+        "        effective_config_path = _extract_config_path(raw_argv, default_config_path)\n"
         "        if _CHECKOUT_SRC and _CHECKOUT_SRC not in sys.path:\n"
         "            sys.path.insert(0, _CHECKOUT_SRC)\n"
         "        from pact_harness.adapters.antigravity_bridge import run_cli_hook\n"
@@ -1704,13 +1752,13 @@ def _normalize_config_path(
     if not stripped:
         raise AntigravityInstallError(f"{field_name} must not be empty{hint}")
     if raw_text != stripped:
-        raw_expanded = Path(raw_text).expanduser()
+        raw_expanded = _safe_expanduser(raw_text, field_name, hint=hint)
         if raw_expanded.is_symlink():
             raise AntigravityInstallError(
                 f"{field_name} path {raw_text!r} is a symlink; refusing symlinked path{hint}"
             )
     _assert_no_dot_segments(stripped, field_name, hint=hint)
-    expanded = Path(stripped).expanduser()
+    expanded = _safe_expanduser(stripped, field_name, hint=hint)
     _assert_no_unsafe_path_control(str(expanded), field_name, hint=hint)
     _assert_no_dot_segments(str(expanded), field_name, hint=hint)
     if not expanded.is_absolute():
@@ -2672,7 +2720,22 @@ def _parse_optional_path_field(
                 key,
                 hint="; run `pact install antigravity --reset` to restore the defaults",
             )
-            return Path(stripped).expanduser()
+            expanded_preserved = _safe_expanduser(
+                stripped,
+                key,
+                hint="; run `pact install antigravity --reset` to restore the defaults",
+            )
+            _assert_no_unsafe_path_control(
+                str(expanded_preserved),
+                key,
+                hint="; run `pact install antigravity --reset` to restore the defaults",
+            )
+            _assert_no_dot_segments(
+                str(expanded_preserved),
+                key,
+                hint="; run `pact install antigravity --reset` to restore the defaults",
+            )
+            return expanded_preserved
     return None
 
 
@@ -3087,7 +3150,8 @@ def install_antigravity(
     safe defaults plus explicit CLI arguments.
     """
     _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
-    source = Path(plugin_root).expanduser()
+    source = _safe_expanduser(plugin_root, "pluginRoot")
+    _assert_no_unsafe_path_control(str(source), "pluginRoot")
     if not (source / "hooks" / "hooks.json").is_file():
         raise AntigravityInstallError(
             f"{source} is not a PACT plugin tree (missing hooks/hooks.json)"
