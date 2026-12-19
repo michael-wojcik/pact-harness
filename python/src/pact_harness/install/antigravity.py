@@ -352,14 +352,14 @@ def _detect_checkout_src() -> Path | None:
 
 
 def _known_gate_ids() -> frozenset[str]:
-    """Return known vendored PACT gate IDs from the gate matrix or bridge fallback."""
+    """Return known vendored PACT gate IDs from the Antigravity gate matrix or bridge fallback."""
     from ..conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
 
     harness_root = find_harness_root()
     if harness_root is None:
         return frozenset(MATRIX_GATE_IDS)
     try:
-        matrix = load_matrix(harness_matrix_path(harness_root))
+        matrix = load_matrix(harness_matrix_path(harness_root, "antigravity"))
     except GateMatrixError as exc:
         raise AntigravityInstallError(f"gate matrix unreadable: {exc}") from exc
     return frozenset(row.gate for row in matrix.gates())
@@ -2476,6 +2476,7 @@ def _relativize_plugin_refs(
     installed_plugin_dir: Path | None = None,
     include_skills: bool = True,
     link_depth: int = 0,
+    command_stem_map: Mapping[str, str] | None = None,
 ) -> str:
     """Rewrite compiled vendored-tree links in installed agents/commands.
 
@@ -2513,10 +2514,18 @@ def _relativize_plugin_refs(
         )
 
         cmd_re = re.compile(re.escape(root_str) + r"/commands/([A-Za-z0-9_-]+)\.md")
-        rewritten = cmd_re.sub(
-            lambda match: f"skills/pact-{match.group(1).lower()}/SKILL.md",
-            rewritten,
-        )
+
+        def _replace_cmd_ref(match: re.Match[str]) -> str:
+            stem_l = match.group(1).lower()
+            if command_stem_map is not None:
+                mapped = command_stem_map.get(stem_l)
+                if mapped:
+                    return f"skills/{mapped}/SKILL.md"
+                return match.group(0)
+            skill_name = stem_l if stem_l.startswith("pact-") else f"pact-{stem_l}"
+            return f"skills/{skill_name}/SKILL.md"
+
+        rewritten = cmd_re.sub(_replace_cmd_ref, rewritten)
     relativized_subdirs = (
         ("protocols", "reference", "skills", "agents")
         if include_skills
@@ -3819,6 +3828,7 @@ def install_antigravity(
                     installed_plugin_dir=destination,
                     include_skills=include_skills,
                     link_depth=1,
+                    command_stem_map=command_stem_map,
                 ),
                 source=persona.source,
                 metadata=persona.metadata,
@@ -3980,6 +3990,7 @@ def install_antigravity(
                     portable_workspace=portable_ws,
                     installed_plugin_dir=destination,
                     link_depth=2,
+                    command_stem_map=command_stem_map,
                 )
                 skill_depth_body = _rewrite_command_sibling_links(
                     skill_relativized_body,
@@ -4004,6 +4015,7 @@ def install_antigravity(
                         portable_workspace=portable_ws,
                         installed_plugin_dir=destination,
                         link_depth=3,
+                        command_stem_map=command_stem_map,
                     )
                     full_ref_disk_body = _rewrite_command_sibling_links(
                         full_ref_relativized.lstrip("\n"),

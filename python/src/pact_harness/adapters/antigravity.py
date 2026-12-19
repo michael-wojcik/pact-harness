@@ -448,7 +448,8 @@ def _spawn_payload_from_spec(spec: Mapping[str, Any]) -> dict[str, Any]:
     )
     subagent_type = raw_subagent_type.strip() if raw_subagent_type is not None else None
     role = _string(spec.get("Role")) or _string(spec.get("role"))
-    name = _string(spec.get("Name")) or _string(spec.get("name")) or role
+    explicit_name = _string(spec.get("Name")) or _string(spec.get("name")) or _string(spec.get("agentName")) or _string(spec.get("agent_name"))
+    name = explicit_name or role
     description = (
         _string(spec.get("Description"))
         or _string(spec.get("description"))
@@ -464,11 +465,10 @@ def _spawn_payload_from_spec(spec: Mapping[str, Any]) -> dict[str, Any]:
     )
 
     # Antigravity's invoke_subagent schema invites human job titles for Role
-    # (e.g. "Session Secretary" or "PACT Secretary"), whereas PACT's unmodified
-    # bootstrap_gate carve-out and bootstrap_marker_writer key strictly on the
-    # literal name "secretary" for pact-secretary spawns. Normalize every
-    # pact-secretary spawn consistently with antigravity_bridge.py.
-    if subagent_type is not None and _strip_pact_namespace(subagent_type) == "pact-secretary":
+    # (e.g. "Session Secretary"), whereas bootstrap_gate/bootstrap_marker_writer
+    # key on "secretary" for Role-only pact-secretary spawns; preserve explicit Name.
+    is_sec = subagent_type is not None and _strip_pact_namespace(subagent_type).strip().lower() == "pact-secretary"
+    if is_sec and explicit_name is None:
         name = "secretary"
 
     if subagent_type is not None:

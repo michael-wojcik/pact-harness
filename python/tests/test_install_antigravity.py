@@ -5801,3 +5801,142 @@ def test_r19_n2_wrapped_skill_headers_report_exact_references_full_md_byte_sizes
             reported = int(match.group(1).replace(",", ""))
             actual = full_ref_path.stat().st_size
             assert reported == actual, (label, skill_name, reported, actual)
+
+
+def test_r20_s4_known_gate_ids_loads_antigravity_gate_matrix_not_dsh(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R20-S4: _known_gate_ids() reads docs/conformance/antigravity-gate-matrix.json rather than DSH's gate-matrix.json."""
+    from pact_harness.install import antigravity as agy_install_mod
+
+    harness_root = paths.find_harness_root()
+    assert harness_root is not None
+    real_matrix_path = harness_root / "docs" / "conformance" / "antigravity-gate-matrix.json"
+    template = json.loads(real_matrix_path.read_text(encoding="utf-8"))
+    base_row = dict(template["rows"][0])
+
+    fake_root = tmp_path / "fake-harness-r20-s4"
+    conf_dir = fake_root / "docs" / "conformance"
+    conf_dir.mkdir(parents=True)
+
+    agy_matrix = {**template, "rows": [{**base_row, "gate": "antigravity_only_test_gate"}]}
+    dsh_matrix = {**template, "rows": [{**base_row, "gate": "dsh_only_test_gate"}]}
+    agy_path = conf_dir / "antigravity-gate-matrix.json"
+    dsh_path = conf_dir / "gate-matrix.json"
+    agy_path.write_text(json.dumps(agy_matrix, indent=2) + "\n", encoding="utf-8")
+    dsh_path.write_text(json.dumps(dsh_matrix, indent=2) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(agy_install_mod, "find_harness_root", lambda: fake_root)
+    assert _known_gate_ids() == frozenset({"antigravity_only_test_gate"})
+
+    # Still succeeds when DSH's gate-matrix.json is completely absent
+    dsh_path.unlink()
+    assert _known_gate_ids() == frozenset({"antigravity_only_test_gate"})
+
+
+def test_r20_n1_relativize_plugin_refs_respects_command_stem_map_and_avoids_double_pact_prefix(
+    tmp_path: Path,
+) -> None:
+    """R20-N1: _relativize_plugin_refs() honors command_stem_map (leaving unmapped commands intact / ${PACT_PLUGIN_ROOT}) and never double-prefixes pact-* stems."""
+    import shutil
+
+    from pact_harness.install.antigravity import _relativize_plugin_refs
+
+    root = tmp_path / "vendored-r20-n1"
+    root_str = str(root.resolve()).rstrip("/")
+    sample = (
+        f"[tg]({root_str}/commands/telegram-setup.md) "
+        f"[boot]({root_str}/commands/bootstrap.md) "
+        f"[prefixed]({root_str}/commands/pact-bootstrap.md)"
+    )
+    stem_map = {"bootstrap": "pact-bootstrap", "pact-bootstrap": "pact-bootstrap"}
+
+    # 1) Global with command_stem_map: unmapped telegram-setup stays at vendored path; mapped/prefixed rewrite cleanly
+    rel_global = _relativize_plugin_refs(
+        sample,
+        root.resolve(),
+        portable_workspace=False,
+        include_skills=True,
+        link_depth=1,
+        command_stem_map=stem_map,
+    )
+    assert f"[tg]({root_str}/commands/telegram-setup.md)" in rel_global
+    assert "pact-telegram-setup" not in rel_global
+    assert "[boot](../skills/pact-bootstrap/SKILL.md)" in rel_global
+    assert "[prefixed](../skills/pact-bootstrap/SKILL.md)" in rel_global
+    assert "pact-pact-bootstrap" not in rel_global
+
+    # 2) Workspace with command_stem_map: unmapped telegram-setup becomes portable ${PACT_PLUGIN_ROOT}/commands/telegram-setup.md
+    rel_ws = _relativize_plugin_refs(
+        sample,
+        root.resolve(),
+        portable_workspace=True,
+        include_skills=True,
+        link_depth=1,
+        command_stem_map=stem_map,
+    )
+    assert "[tg](${PACT_PLUGIN_ROOT}/commands/telegram-setup.md)" in rel_ws
+    assert "pact-telegram-setup" not in rel_ws
+    assert root_str not in rel_ws
+    assert "[boot](../skills/pact-bootstrap/SKILL.md)" in rel_ws
+    assert "[prefixed](../skills/pact-bootstrap/SKILL.md)" in rel_ws
+
+    # 3) Direct call with command_stem_map=None never double-prefixes already pact--prefixed stems
+    rel_fallback = _relativize_plugin_refs(
+        sample,
+        root.resolve(),
+        portable_workspace=False,
+        include_skills=True,
+        link_depth=0,
+        command_stem_map=None,
+    )
+    assert "[boot](skills/pact-bootstrap/SKILL.md)" in rel_fallback
+    assert "[prefixed](skills/pact-bootstrap/SKILL.md)" in rel_fallback
+    assert "pact-pact-bootstrap" not in rel_fallback
+
+    # 4) End-to-end install threading command_stem_map into agents and wrapped command skills
+    source = pin_plugin_root()
+    synth_plugin = tmp_path / "synth-plugin-r20-n1"
+    shutil.copytree(source, synth_plugin, symlinks=True)
+    # Create an uncompiled non-command file under commands/ (not a compiled skill) or link to nonexistent telegram-setup.md
+    (synth_plugin / "commands" / "telegram-setup.md").unlink(missing_ok=True)
+    extra_ref = (
+        "\nSee [Telegram Setup](${CLAUDE_PLUGIN_ROOT}/commands/telegram-setup.md) "
+        "and [Boot](${CLAUDE_PLUGIN_ROOT}/commands/pact-bootstrap.md).\n"
+    )
+    orch_src = synth_plugin / "agents" / "pact-orchestrator.md"
+    orch_src.write_text(orch_src.read_text(encoding="utf-8") + extra_ref, encoding="utf-8")
+    compact_src = synth_plugin / "commands" / "comPACT.md"
+    compact_src.write_text(compact_src.read_text(encoding="utf-8") + extra_ref, encoding="utf-8")
+
+    synth_root_str = str(synth_plugin.resolve()).rstrip("/")
+    res_g = install_antigravity(
+        synth_plugin, scope="global", antigravity_home=tmp_path / "agy-r20-n1-g"
+    )
+    orch_g = (res_g.plugin_dir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    compact_full_g = (
+        res_g.plugin_dir / "skills" / "pact-compact" / "references" / "full.md"
+    ).read_text(encoding="utf-8")
+    assert f"[Telegram Setup]({synth_root_str}/commands/telegram-setup.md)" in orch_g
+    assert "[Boot](../skills/pact-bootstrap/SKILL.md)" in orch_g
+    assert "pact-telegram-setup" not in orch_g
+    assert "pact-pact-bootstrap" not in orch_g
+    assert f"[Telegram Setup]({synth_root_str}/commands/telegram-setup.md)" in compact_full_g
+    assert "[Boot](../../../skills/pact-bootstrap/SKILL.md)" in compact_full_g
+    assert "pact-telegram-setup" not in compact_full_g
+    assert "pact-pact-bootstrap" not in compact_full_g
+
+    ws_dir = tmp_path / "ws-r20-n1"
+    ws_dir.mkdir()
+    res_w = install_antigravity(synth_plugin, scope="workspace", target=ws_dir)
+    orch_w = (res_w.plugin_dir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    compact_full_w = (
+        res_w.plugin_dir / "skills" / "pact-compact" / "references" / "full.md"
+    ).read_text(encoding="utf-8")
+    assert "[Telegram Setup](${PACT_PLUGIN_ROOT}/commands/telegram-setup.md)" in orch_w
+    assert "[Telegram Setup](${PACT_PLUGIN_ROOT}/commands/telegram-setup.md)" in compact_full_w
+    assert synth_root_str not in orch_w
+    assert synth_root_str not in compact_full_w
+    assert "pact-telegram-setup" not in orch_w
+    assert "pact-telegram-setup" not in compact_full_w

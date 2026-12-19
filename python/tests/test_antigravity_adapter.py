@@ -11294,9 +11294,9 @@ def test_cycle15_track1_regressions(
                 state_root=short_root / "st-sym",
             )
 
-        # 2c. _ensure_warm_worker() tightens owned 0755 dir & validates socket BEFORE ping in readiness poll
-        ens_dir = short_root / "ens-755"
-        ens_dir.mkdir(mode=0o700)
+        # 2c. _ensure_warm_worker() tightens dedicated 0755 pact-harness dir & validates socket BEFORE ping in readiness poll
+        ens_dir = short_root / "ens-755" / "pact-harness"
+        ens_dir.mkdir(parents=True, mode=0o700)
         os.chmod(ens_dir, 0o755)
         ens_sock = ens_dir / "ens.sock"
         poll_order: list[str] = []
@@ -11592,9 +11592,9 @@ def test_cycle16_track1_regressions(
         finally:
             _stop_worker_from_identity(expected_def_sock)
 
-        # (b) Custom warmSocket in owned 0o755 dir (no socket yet): BOTH PreToolUse AND SessionStart tighten to 0o700
-        custom_755_pre = short_root / "c755-pre"
-        custom_755_pre.mkdir(mode=0o700)
+        # (b) Custom warmSocket in dedicated 0o755 pact-harness dir (no socket yet): BOTH PreToolUse AND SessionStart tighten to 0o700
+        custom_755_pre = short_root / "c755-pre" / "pact-harness"
+        custom_755_pre.mkdir(parents=True, mode=0o700)
         os.chmod(custom_755_pre, 0o755)
         custom_sock_pre = custom_755_pre / "ag.sock"
         cfg_custom_pre = BridgeConfig(
@@ -11617,8 +11617,8 @@ def test_cycle16_track1_regressions(
         finally:
             _stop_worker_from_identity(custom_sock_pre)
 
-        custom_755_ss = short_root / "c755-ss"
-        custom_755_ss.mkdir(mode=0o700)
+        custom_755_ss = short_root / "c755-ss" / "pact-harness"
+        custom_755_ss.mkdir(parents=True, mode=0o700)
         os.chmod(custom_755_ss, 0o755)
         custom_sock_ss = custom_755_ss / "ag.sock"
         cfg_custom_ss = BridgeConfig(
@@ -12336,9 +12336,9 @@ def test_cycle18_track1_regressions(
         finally:
             os.chmod(def_hdir, 0o700)
 
-        # Positive control + lock ordering: 0o755 parent with missing socket acquires lock BEFORE fchmod(0o700) and spawns!
-        ok_755_dir = short_root / "ok-755"
-        ok_755_dir.mkdir(mode=0o700)
+        # Positive control + lock ordering: dedicated 0o755 pact-harness parent with missing socket acquires lock BEFORE fchmod(0o700) and spawns!
+        ok_755_dir = short_root / "ok-755" / "pact-harness"
+        ok_755_dir.mkdir(parents=True, mode=0o700)
         os.chmod(ok_755_dir, 0o755)
         ok_755_sock = ok_755_dir / "clean.sock"
         st_ok_755 = short_root / "st-ok-755"
@@ -12768,3 +12768,362 @@ def test_cycle19_track1_regressions(
         finally:
             for d in (cwd_755, home_755, cwd_ph_755):
                 os.chmod(d, 0o700)
+
+
+# ─── Cycle 20 Track 1 Regressions (R18-S1+R20-S1, R20-S2, R19-N1+R20-S3, R20-N2) ──
+
+
+def test_cycle20_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R18-S1+R20-S1 (bridge refuses arbitrary permissive dirs), R20-S2 (whitespace & post-expanduser validation), R19-N1+R20-S3 (healthy run_cli_hook mode=off parity), R20-N2 (case-insensitive explicit-Name pact-secretary)."""
+    import argparse
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+
+    # ── 1. R18-S1 + R20-S1: Bridge refuses arbitrary pre-existing 0o755/0o777 dirs without fchmod ──
+    with tempfile.TemporaryDirectory(prefix="pact-c20-", dir="/tmp") as short_dir:
+        short_root = Path(short_dir)
+        plugin_copy = short_root / "pl"
+        shutil.copytree(plugin_root() / "hooks", plugin_copy / "hooks")
+        repo_c20 = short_root / "repo"
+        _init_git_repo(repo_c20)
+        sample_file = repo_c20 / "a.txt"
+        sample_file.write_text("hi\n", encoding="utf-8")
+
+        read_frame = _base_frame(
+            "PreToolUse",
+            conversationId="c2000001-1111-4111-8111-000000000001",
+            rootConversationId="c2000001-1111-4111-8111-000000000001",
+            agentType="pact-orchestrator",
+            cwd=str(repo_c20),
+            workspacePaths=[str(repo_c20)],
+            toolCall={"id": "t_c20_r", "name": "read_file", "args": {"Path": str(sample_file)}},
+        )
+
+        for label, bad_mode in (("arb755", 0o755), ("arb777", 0o777)):
+            arb_dir = short_root / label
+            arb_dir.mkdir(mode=0o700)
+            os.chmod(arb_dir, bad_mode)
+            arb_sock = arb_dir / "ag.sock"
+            st_arb = short_root / f"st-{label}"
+            cfg_arb = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_copy,
+                state_root=st_arb,
+                python=sys.executable,
+                warm_socket=arb_sock,
+                warm_worker=True,
+            )
+            try:
+                with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                    _validate_warm_socket(
+                        arb_sock,
+                        state_root=st_arb,
+                        allow_missing_permissive_owned_parent=True,
+                    )
+                assert stat.S_IMODE(arb_dir.stat().st_mode) == bad_mode, label
+
+                with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                    bridge_mod._ensure_warm_worker(
+                        arb_sock,
+                        config=cfg_arb,
+                        plugin_root=plugin_copy,
+                        state_root=st_arb,
+                    )
+                assert stat.S_IMODE(arb_dir.stat().st_mode) == bad_mode, label
+
+                with monkeypatch.context() as mp:
+                    mp.setenv(WARM_ENV_VAR, "1")
+                    res_arb = handle_hook_payload(read_frame, cfg_arb)
+                assert res_arb["decision"] == "deny", label
+                assert "overly permissive" in res_arb["reason"], label
+                assert stat.S_IMODE(arb_dir.stat().st_mode) == bad_mode, label
+            finally:
+                os.chmod(arb_dir, 0o700)
+
+        # Positive control: brand-new nonexistent custom dir IS created at 0o700 cleanly
+        fresh_custom_dir = short_root / "fresh-custom"
+        fresh_custom_sock = fresh_custom_dir / "ag.sock"
+        cfg_fresh = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_copy,
+            state_root=short_root / "st-fresh",
+            python=sys.executable,
+            warm_socket=fresh_custom_sock,
+            warm_worker=True,
+        )
+        try:
+            with monkeypatch.context() as mp:
+                mp.setenv(WARM_ENV_VAR, "1")
+                assert handle_hook_payload(read_frame, cfg_fresh) == {"decision": "allow"}
+            assert stat.S_IMODE(fresh_custom_dir.stat().st_mode) == 0o700
+            assert fresh_custom_sock.exists()
+        finally:
+            _stop_worker_from_identity(fresh_custom_sock)
+
+    # ── 2. R20-S2: _optional_path & _load_effective_config whitespace + post-expanduser validation ──
+    assert bridge_mod._optional_path(Path("   "), "state_root", reject_dot_segments=True) is None
+    assert bridge_mod._optional_path("   ", "plugin_root") is None
+
+    with monkeypatch.context() as mp_home:
+        mp_home.setenv("HOME", "/tmp/evil/../escaped")
+        with pytest.raises(ValueError, match="dot segment"):
+            bridge_mod._optional_path("~/pact", "state_root", reject_dot_segments=True)
+        mp_home.setenv("HOME", "/tmp/evil\x1b[31m")
+        with pytest.raises(ValueError, match="control"):
+            bridge_mod._optional_path("~/plugin", "plugin_root")
+
+    base_dir = tmp_path / "base-r20-s2"
+    base_dir.mkdir()
+    base_cfg_path = base_dir / "pact-config.json"
+    base_cfg_path.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "pluginRoot": str(base_dir / "pl"),
+                "stateRoot": str(base_dir / "st"),
+                "warmSocket": str(base_dir / "w.sock"),
+                "python": sys.executable,
+            }
+        ),
+        encoding="utf-8",
+    )
+    ws_ns = argparse.Namespace(
+        config=str(base_cfg_path),
+        config_dangling=False,
+        override_error=None,
+        plugin_root="   ",
+        state_root="",
+        warm_socket="  ",
+        python="   ",
+    )
+    eff_ws = bridge_mod._load_effective_config(ws_ns)
+    assert eff_ws.plugin_root == base_dir / "pl"
+    assert eff_ws.state_root == base_dir / "st"
+    assert eff_ws.warm_socket == base_dir / "w.sock"
+    assert eff_ws.python == sys.executable
+
+    for field_name, bad_ctrl in (
+        ("plugin_root", "\n"),
+        ("state_root", "\x1b"),
+        ("warm_socket", "\r"),
+        ("python", "\t"),
+    ):
+        ctrl_ns = argparse.Namespace(
+            config=str(base_cfg_path),
+            config_dangling=False,
+            override_error=None,
+            plugin_root=None,
+            state_root=None,
+            warm_socket=None,
+            python=None,
+        )
+        setattr(ctrl_ns, field_name, bad_ctrl)
+        with pytest.raises(ValueError, match="control"):
+            bridge_mod._load_effective_config(ctrl_ns)
+
+    # ── 3. R19-N1 + R20-S3: Healthy run_cli_hook matches broken-import shim 1:1 under mode="off" ──
+    off_cfg_path = tmp_path / "off-r20-s3.json"
+    off_cfg_path.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}),
+        encoding="utf-8",
+    )
+    valid_override_dir = tmp_path / "valid-override-r20"
+    valid_override_dir.mkdir()
+    pretool_stdin = json.dumps(
+        _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t_c20_s3", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+        )
+    )
+
+    deny_argv_cases: list[list[str]] = [
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--state-root", "../bad"],
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--state-root=../bad"],
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--warm-socket", "../bad.sock"],
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--warm-socket=./bad.sock"],
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--state-root"],
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--state-root", "--event", "PreToolUse"],
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--warm-socket"],
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--plugin-root"],
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--python"],
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--plugin-root", "/tmp/bad\x1b[31m"],
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--python", "python3\n"],
+        # Shadowed invalid override before a later valid override STILL denies!
+        [
+            "--config",
+            str(off_cfg_path),
+            "--event",
+            "PreToolUse",
+            "--state-root",
+            "../bad",
+            "--state-root",
+            str(valid_override_dir),
+        ],
+        [
+            "--config",
+            str(off_cfg_path),
+            "--event",
+            "PreToolUse",
+            "--python",
+            "py\n",
+            "--python",
+            sys.executable,
+        ],
+        # Invalid override + --help does NOT print plain-text help; fails closed!
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--state-root", "../bad", "--help"],
+    ]
+    assert is_clean_hook_help_request(deny_argv_cases[-1]) is False
+    for argv_case in deny_argv_cases:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        rc = run_cli_hook(
+            argv_case,
+            stdin=io.StringIO(pretool_stdin),
+            stdout=out_buf,
+            stderr=err_buf,
+        )
+        assert rc == 0, (argv_case, err_buf.getvalue())
+        resp = json.loads(out_buf.getvalue().strip())
+        assert resp["decision"] == "deny", (argv_case, resp)
+        assert resp["reason"].startswith("PACT harness unavailable:"), (argv_case, resp)
+
+    # Poisoned HOME + tilde CLI override denies even under mode="off"
+    with monkeypatch.context() as mp_ph:
+        mp_ph.setenv("HOME", "/tmp/evil/../escaped")
+        out_tilde = io.StringIO()
+        rc_tilde = run_cli_hook(
+            ["--config", str(off_cfg_path), "--event", "PreToolUse", "--state-root", "~/pact"],
+            stdin=io.StringIO(pretool_stdin),
+            stdout=out_tilde,
+            stderr=io.StringIO(),
+        )
+        assert rc_tilde == 0
+        resp_tilde = json.loads(out_tilde.getvalue().strip())
+        assert resp_tilde["decision"] == "deny"
+        assert resp_tilde["reason"].startswith("PACT harness unavailable:")
+
+    allow_argv_cases: list[list[str]] = [
+        ["--config", str(off_cfg_path), "--event", "PreToolUse"],
+        [
+            "--config",
+            str(off_cfg_path),
+            "--event",
+            "PreToolUse",
+            "--state-root",
+            str(valid_override_dir),
+            "--warm-socket",
+            str(valid_override_dir / "worker.sock"),
+        ],
+        [
+            "--config",
+            str(off_cfg_path),
+            "--event",
+            "PreToolUse",
+            "--",
+            "--state-root",
+            "../ignored-after-double-dash",
+        ],
+        ["--config", str(off_cfg_path), "--event", "PreToolUse", "--state-root", "   "],
+    ]
+    for argv_case in allow_argv_cases:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        rc = run_cli_hook(
+            argv_case,
+            stdin=io.StringIO(pretool_stdin),
+            stdout=out_buf,
+            stderr=err_buf,
+        )
+        assert rc == 0, (argv_case, err_buf.getvalue())
+        resp = json.loads(out_buf.getvalue().strip())
+        assert resp == {"decision": "allow"}, (argv_case, resp)
+
+    # ── 4. R20-N2: Case-insensitive & explicit-Name pact-secretary consistency across all 3 surfaces ──
+    adapter = AntigravityAdapter()
+    repo_sec = tmp_path / "repo-r20-n2"
+    _init_git_repo(repo_sec)
+    root_sec = "c2092000-1111-4111-8111-000000000001"
+    cid_role = "c2092001-2222-4222-8222-000000000002"
+    cid_explicit = "c2092002-3333-4333-8333-000000000003"
+    st_sec = tmp_path / "st-r20-n2"
+    cfg_sec = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        state_root=st_sec,
+        warm_worker=False,
+    )
+    noop_eval = lambda _ev: []  # noqa: E731
+
+    # (a) Role-only uppercase "PACT-SECRETARY" -> "secretary" in PreToolUse, roles.json, AND team config.json
+    role_args = {
+        "TypeName": "PACT-SECRETARY",
+        "Role": "Session Secretary",
+        "Prompt": "Brief",
+    }
+    pre_role_ev = adapter.normalize(
+        _base_frame("PreToolUse", toolCall={"id": "t_r20_sec_r", "name": "invoke_subagent", "args": role_args}),
+        default_role="lead",
+    )
+    assert pre_role_ev.kind == "agent.spawn.pre"
+    assert pre_role_ev.payload["name"] == "secretary"
+
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=root_sec,
+            rootConversationId=root_sec,
+            cwd=str(repo_sec),
+            workspacePaths=[str(repo_sec)],
+            result=f'{{"conversationId": "{cid_role}"}}',
+            toolCall={"id": "t_r20_sec_rp", "name": "invoke_subagent", "args": role_args},
+        ),
+        cfg_sec,
+        evaluator=noop_eval,
+    )
+    roles_sec = json.loads(roles_state_path(st_sec).read_text(encoding="utf-8"))
+    assert roles_sec["sessions"][cid_role]["agentName"] == "secretary"
+    team_sec_cfg = json.loads(
+        (st_sec / "teams" / team_name_for_session(root_sec) / "config.json").read_text(encoding="utf-8")
+    )
+    assert "secretary" in [m["name"] for m in team_sec_cfg["members"]]
+
+    # (b) Explicit Name="scribe" with uppercase "pact:PACT-SECRETARY" -> "scribe" in PreToolUse, roles.json, AND team config.json
+    explicit_args = {
+        "TypeName": "pact:PACT-SECRETARY",
+        "Name": "scribe",
+        "Role": "Session Secretary",
+        "Prompt": "Brief",
+    }
+    pre_exp_ev = adapter.normalize(
+        _base_frame("PreToolUse", toolCall={"id": "t_r20_sec_e", "name": "invoke_subagent", "args": explicit_args}),
+        default_role="lead",
+    )
+    assert pre_exp_ev.kind == "agent.spawn.pre"
+    assert pre_exp_ev.payload["name"] == "scribe"
+
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=root_sec,
+            rootConversationId=root_sec,
+            cwd=str(repo_sec),
+            workspacePaths=[str(repo_sec)],
+            result=f'{{"conversationId": "{cid_explicit}"}}',
+            toolCall={"id": "t_r20_sec_ep", "name": "invoke_subagent", "args": explicit_args},
+        ),
+        cfg_sec,
+        evaluator=noop_eval,
+    )
+    roles_sec_2 = json.loads(roles_state_path(st_sec).read_text(encoding="utf-8"))
+    assert roles_sec_2["sessions"][cid_explicit]["agentName"] == "scribe"
+    team_sec_cfg_2 = json.loads(
+        (st_sec / "teams" / team_name_for_session(root_sec) / "config.json").read_text(encoding="utf-8")
+    )
+    assert "scribe" in [m["name"] for m in team_sec_cfg_2["members"]]

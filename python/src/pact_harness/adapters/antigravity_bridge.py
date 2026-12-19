@@ -383,20 +383,23 @@ def _assert_no_control_chars_in_path(raw: str, name: str) -> None:
 def _optional_path(value: Any, name: str, *, reject_dot_segments: bool = False) -> Path | None:
     if value is None:
         return None
-    if isinstance(value, Path):
-        _assert_no_control_chars_in_path(str(value), name)
-        if reject_dot_segments:
-            _assert_no_dot_segments(value, error_cls=ValueError, label=name)
-        return value.expanduser()
-    if isinstance(value, str):
-        _assert_no_control_chars_in_path(value, name)
-        stripped = value.strip()
-        if not stripped:
-            return None
-        if reject_dot_segments:
-            _assert_no_dot_segments(stripped, error_cls=ValueError, label=name)
-        return Path(stripped).expanduser()
-    raise ValueError(f"{name} must be a path string or None, got {type(value).__name__}")
+    if not isinstance(value, (str, Path)):
+        raise ValueError(f"{name} must be a path string or None, got {type(value).__name__}")
+    raw_text = str(value)
+    _assert_no_control_chars_in_path(raw_text, name)
+    stripped = raw_text.strip()
+    if not stripped:
+        return None
+    if reject_dot_segments:
+        _assert_no_dot_segments(stripped, error_cls=ValueError, label=name)
+    try:
+        expanded = Path(stripped).expanduser()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"invalid {name} path: {exc}") from exc
+    _assert_no_control_chars_in_path(str(expanded), name)
+    if reject_dot_segments:
+        _assert_no_dot_segments(expanded, error_cls=ValueError, label=name)
+    return expanded
 
 
 def _redact_secrets(text: str) -> str:
@@ -1655,7 +1658,10 @@ def _spec_type_and_name(spec: Mapping[str, Any]) -> tuple[str | None, str | None
     )
     agent_type = _sanitize_teammate_agent_type(raw_type)
     explicit_name = _sanitize_teammate_agent_name(
-        spec.get("Name") or spec.get("name")
+        spec.get("Name")
+        or spec.get("name")
+        or spec.get("agentName")
+        or spec.get("agent_name")
     )
     role_name = _sanitize_teammate_agent_name(
         spec.get("Role") or spec.get("role")
@@ -3063,17 +3069,20 @@ def _mirror_spawned_member(
     if is_lead_agent_type(member_name):
         member_name = ""
 
-    stripped_type = _strip_pact_namespace(subagent_type) if subagent_type else ""
+    stripped_type = _strip_pact_namespace(subagent_type).strip() if subagent_type else ""
+    stripped_type_lower = stripped_type.lower()
     # Do not mirror anonymous/cold-reviewer general-purpose subagents into the PACT roster.
-    if stripped_type.lower() == "general-purpose" or (
-        not stripped_type and member_name.lower() == "general-purpose"
+    if stripped_type_lower == "general-purpose" or (
+        not stripped_type_lower and member_name.lower() == "general-purpose"
     ):
         return
 
-    if stripped_type == _SECRETARY_AGENT_TYPE:
-        member_name = _SECRETARY_MEMBER_NAME
-    elif not member_name:
-        member_name = stripped_type
+    if not member_name:
+        member_name = (
+            _SECRETARY_MEMBER_NAME
+            if stripped_type_lower == _SECRETARY_AGENT_TYPE
+            else stripped_type
+        )
     if not member_name:
         return
 
@@ -3276,6 +3285,23 @@ def _warm_socket_parent_anchor(parent_dir: Path, state_root: Path | None) -> Pat
     return parent_dir
 
 
+def _is_tightenable_warm_parent(
+    parent_dir: Path, *, same_parent: bool, created_parent: bool
+) -> bool:
+    """True when an owned permissive warm-socket parent dir may be tightened to ``0700``.
+
+    Mirrors ``runtime/warm.py``: only newly created directories, the state-root's
+    own ``pact-harness`` directory (``same_parent``), or a dedicated
+    ``pact-harness`` directory (never CWD, ``$HOME``, or arbitrary shared dirs)
+    may be automatically tightened via ``fchmod(0o700)``.
+    """
+    return not _is_cwd_or_home(parent_dir) and (
+        created_parent
+        or same_parent
+        or (parent_dir.name == "pact-harness" and parent_dir != Path("."))
+    )
+
+
 def _validate_warm_socket(
     socket_path: Path,
     *,
@@ -3286,15 +3312,20 @@ def _validate_warm_socket(
 
     Returns ``True`` when the socket exists and is safe to connect, ``False``
     when the socket path or its parent directory does not exist (or when
-    ``allow_missing_permissive_owned_parent`` is ``True``, the parent is an
-    owned non-sticky directory other than CWD/``$HOME``, and ``socket_path.name``
-    does not yet exist so ``_ensure_warm_worker`` can tighten it to ``0700``
-    before spawning), and raises ``UnsafeStatePathError`` when any parent
-    component or the socket is a symlink, non-directory/non-socket, owned by
-    another user, sticky, or group/world accessible.
+    ``allow_missing_permissive_owned_parent`` is ``True``, the parent is a
+    tightenable dedicated ``pact-harness`` directory other than CWD/``$HOME``,
+    and ``socket_path.name`` does not yet exist so ``_ensure_warm_worker`` can
+    tighten it to ``0700`` before spawning), and raises ``UnsafeStatePathError``
+    when any parent component or the socket is a symlink,
+    non-directory/non-socket, owned by another user, sticky, or group/world
+    accessible.
     """
     _assert_no_dot_segments(socket_path, label="warm socket path")
     anchor = _warm_socket_parent_anchor(socket_path.parent, state_root)
+    same_parent = (
+        state_root is not None
+        and socket_path.parent == harness_state_dir(state_root)
+    )
     with _safe_dir_fd(socket_path.parent, anchor=anchor, create=False) as parent_fd:
         if parent_fd is None:
             return False
@@ -3313,8 +3344,10 @@ def _validate_warm_socket(
             )
         parent_mode = stat.S_IMODE(parent_st.st_mode)
         if parent_mode & 0o077 != 0:
-            if allow_missing_permissive_owned_parent and not _is_cwd_or_home(
-                socket_path.parent
+            if allow_missing_permissive_owned_parent and _is_tightenable_warm_parent(
+                socket_path.parent,
+                same_parent=same_parent,
+                created_parent=False,
             ):
                 try:
                     os.stat(
@@ -3606,11 +3639,13 @@ def _ensure_warm_worker(
     python_exe = config.python or sys.executable
 
     same_parent = socket_path.parent == state_dir
+    created_parent = False
     with contextlib.ExitStack() as stack:
         state_fd = stack.enter_context(
             _safe_dir_fd(state_dir, anchor=Path(state_root), create=not same_parent)
         )
         if state_fd is None:
+            created_parent = same_parent
             state_fd = stack.enter_context(
                 _safe_dir_fd(state_dir, anchor=Path(state_root), create=True)
             )
@@ -3631,9 +3666,11 @@ def _ensure_warm_worker(
                 )
             pre_mode = stat.S_IMODE(pre_st.st_mode)
             if (pre_mode & 0o077) != 0:
-                if _is_cwd_or_home(socket_path.parent):
+                if not _is_tightenable_warm_parent(
+                    socket_path.parent, same_parent=True, created_parent=False
+                ):
                     raise UnsafeStatePathError(
-                        f"refusing to chmod overly permissive CWD/HOME warm socket parent mode {oct(pre_mode)}: {socket_path.parent}"
+                        f"refusing overly permissive warm socket parent mode {oct(pre_mode)}: {socket_path.parent}"
                     )
                 try:
                     os.stat(socket_path.name, dir_fd=state_fd, follow_symlinks=False)
@@ -3654,6 +3691,7 @@ def _ensure_warm_worker(
                 _safe_dir_fd(socket_path.parent, anchor=sock_anchor, create=False)
             )
             if sock_parent_fd is None:
+                created_parent = True
                 sock_parent_fd = stack.enter_context(
                     _safe_dir_fd(socket_path.parent, anchor=sock_anchor, create=True)
                 )
@@ -3674,15 +3712,19 @@ def _ensure_warm_worker(
             )
         parent_mode = stat.S_IMODE(parent_st.st_mode)
         if (parent_mode & 0o077) != 0:
-            if _is_cwd_or_home(socket_path.parent):
-                raise UnsafeStatePathError(
-                    f"refusing to chmod overly permissive CWD/HOME warm socket parent mode {oct(parent_mode)}: {socket_path.parent}"
-                )
             try:
                 os.stat(socket_path.name, dir_fd=sock_parent_fd, follow_symlinks=False)
             except FileNotFoundError:
                 pass
             else:
+                raise UnsafeStatePathError(
+                    f"refusing overly permissive warm socket parent mode {oct(parent_mode)}: {socket_path.parent}"
+                )
+            if not _is_tightenable_warm_parent(
+                socket_path.parent,
+                same_parent=same_parent,
+                created_parent=created_parent,
+            ):
                 raise UnsafeStatePathError(
                     f"refusing overly permissive warm socket parent mode {oct(parent_mode)}: {socket_path.parent}"
                 )
@@ -5168,14 +5210,38 @@ _CLI_VALUE_OPTIONS: dict[str, str] = {
 }
 
 
+_CLI_OVERRIDE_SPECS: dict[str, tuple[str, bool]] = {
+    "--state-root": ("state_root", True),
+    "--warm-socket": ("warm_socket", True),
+    "--plugin-root": ("plugin_root", False),
+    "--python": ("python", False),
+}
+
+
+def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
+    """Validate one CLI path/python override value; return error string or None."""
+    spec = _CLI_OVERRIDE_SPECS.get(flag)
+    if spec is None:
+        return None
+    label, reject_dots = spec
+    try:
+        _assert_no_control_chars_in_path(raw_val, label)
+        if raw_val.strip() and flag != "--python":
+            _optional_path(raw_val, label, reject_dot_segments=reject_dots)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class _CliArgvScan:
-    """Single-pass strict scan result for Antigravity hook CLI argv (R11-B1 SSOT)."""
+    """Single-pass strict scan result for Antigravity hook CLI argv (R11-B1 / R20-S3 SSOT)."""
 
     found: dict[str, str | None]
     config_dangling: bool
     saw_help: bool
     has_error: bool
+    override_error: str | None = None
 
 
 def _is_option_like_token(token: str, option_map: Mapping[str, str]) -> bool:
@@ -5185,22 +5251,23 @@ def _is_option_like_token(token: str, option_map: Mapping[str, str]) -> bool:
 
 
 def _scan_cli_argv(raw_argv: Sequence[str]) -> _CliArgvScan:
-    """Single-pass strict scanner for Antigravity hook argv (F-25 / R9-B1 / R11-B1).
+    """Single-pass strict scanner for Antigravity hook argv (F-25 / R9-B1 / R11-B1 / R20-S3).
 
     Never consumes another option-like token starting with ``"-"`` as the value
     of a preceding option (e.g. ``--config --event PreToolUse``,
-    ``--config --unknown``, ``--config --help``). Any dangling or empty/blank
-    ``--config`` anywhere in ``raw_argv`` sets sticky ``config_dangling = True``,
-    clears ``config``, and marks ``has_error = True``. Unknown/abbreviated flags,
-    missing option values, stray positional tokens, or any token after ``"--"``
-    mark ``has_error = True`` so ``-h``/``--help`` cannot bypass fail-closed
-    PreToolUse handling. Normal repeated valid ``--config <default> --config <override>``
-    preserves last-wins semantics.
+    ``--state-root --event PreToolUse``, ``--config --help``). Any dangling or
+    empty/blank ``--config`` anywhere in ``raw_argv`` sets sticky
+    ``config_dangling = True``, clears ``config``, and marks ``has_error = True``.
+    Any dangling or invalid ``--state-root`` / ``--warm-socket`` / ``--plugin-root``
+    / ``--python`` occurrence before ``"--"`` (even if shadowed by a later valid
+    occurrence) sets sticky ``override_error`` and ``has_error = True`` so healthy
+    ``run_cli_hook`` matches the pure-stdlib shim 1:1 even under ``mode="off"``.
     """
     found: dict[str, str | None] = {dest: None for dest in _CLI_VALUE_OPTIONS.values()}
     config_dangling = False
     saw_help = False
     has_error = False
+    override_error: str | None = None
     idx = 0
     total = len(raw_argv)
     while idx < total:
@@ -5228,12 +5295,19 @@ def _scan_cli_argv(raw_argv: Sequence[str]) -> _CliArgvScan:
                         found["config"] = val
                 else:
                     found[dest] = val
+                    err = _validate_cli_override_value(token, val)
+                    if err is not None:
+                        has_error = True
+                        if override_error is None:
+                            override_error = err
                 idx += 2
                 continue
             has_error = True
             if dest == "config":
                 config_dangling = True
                 found["config"] = None
+            elif token in _CLI_OVERRIDE_SPECS and override_error is None:
+                override_error = f"missing value for {token}"
             idx += 1
             continue
         matched_eq = False
@@ -5251,6 +5325,11 @@ def _scan_cli_argv(raw_argv: Sequence[str]) -> _CliArgvScan:
                         found["config"] = val
                 else:
                     found[dest] = val
+                    err = _validate_cli_override_value(flag, val)
+                    if err is not None:
+                        has_error = True
+                        if override_error is None:
+                            override_error = err
                 break
         if not matched_eq:
             has_error = True
@@ -5263,6 +5342,7 @@ def _scan_cli_argv(raw_argv: Sequence[str]) -> _CliArgvScan:
         config_dangling=config_dangling,
         saw_help=saw_help,
         has_error=has_error,
+        override_error=override_error,
     )
 
 
@@ -5275,12 +5355,13 @@ def is_clean_hook_help_request(raw_argv: Sequence[str]) -> bool:
 def _extract_pre_parse_hints(
     raw_argv: Sequence[str], *, event_hint: str | None = None
 ) -> tuple[str, argparse.Namespace]:
-    """Scan ``raw_argv`` before argparse runs so errors and malformed help fail closed (F-25 / R9-B1 / R11-B1)."""
+    """Scan ``raw_argv`` before argparse runs so errors and malformed help fail closed (F-25 / R9-B1 / R11-B1 / R20-S3)."""
     scan = _scan_cli_argv(raw_argv)
     ns_dict: dict[str, Any] = dict(scan.found)
     ns_dict["config_dangling"] = scan.config_dangling
     ns_dict["saw_help"] = scan.saw_help
     ns_dict["has_error"] = scan.has_error
+    ns_dict["override_error"] = scan.override_error
 
     raw_hint = event_hint if event_hint is not None else scan.found["event"]
     resolved_hint = (
@@ -5343,9 +5424,26 @@ def _peek_event_hint_from_stdin(
     return ""
 
 
+def _resolve_cli_override(
+    cli_value: Any, base_value: Any, *, label: str
+) -> Any:
+    """Resolve one CLI path/python override, validating controls before stripping whitespace."""
+    if cli_value is None:
+        return base_value
+    raw_text = str(cli_value)
+    _assert_no_control_chars_in_path(raw_text, label)
+    stripped = raw_text.strip()
+    if not stripped:
+        return base_value
+    return stripped
+
+
 def _load_effective_config(args: argparse.Namespace) -> BridgeConfig:
     if getattr(args, "config_dangling", False):
         raise ValueError("missing or empty --config path")
+    override_err = getattr(args, "override_error", None)
+    if override_err:
+        raise ValueError(str(override_err))
     if args.config is not None:
         if not isinstance(args.config, str) or not args.config.strip():
             raise ValueError("empty --config path")
@@ -5357,12 +5455,16 @@ def _load_effective_config(args: argparse.Namespace) -> BridgeConfig:
         enforce_gates=base.enforce_gates,
         gates=base.gates,
         default_role=base.default_role,
-        plugin_root=Path(args.plugin_root).expanduser()
-        if args.plugin_root
-        else base.plugin_root,
-        state_root=args.state_root if args.state_root else base.state_root,
-        python=args.python if args.python else base.python,
-        warm_socket=args.warm_socket if args.warm_socket else base.warm_socket,
+        plugin_root=_resolve_cli_override(
+            args.plugin_root, base.plugin_root, label="plugin_root"
+        ),
+        state_root=_resolve_cli_override(
+            args.state_root, base.state_root, label="state_root"
+        ),
+        python=_resolve_cli_override(args.python, base.python, label="python"),
+        warm_socket=_resolve_cli_override(
+            args.warm_socket, base.warm_socket, label="warm_socket"
+        ),
         warm_worker=base.warm_worker,
         config_dir=base.config_dir,
     )
@@ -5439,11 +5541,19 @@ def run_cli_hook(
         raw_argv, event_hint=event_hint
     )
 
-    if pre_hint_ns.config_dangling or (pre_hint_ns.saw_help and pre_hint_ns.has_error):
+    if (
+        pre_hint_ns.config_dangling
+        or pre_hint_ns.override_error
+        or (pre_hint_ns.saw_help and pre_hint_ns.has_error)
+    ):
         detail = (
             "missing or empty --config path"
             if pre_hint_ns.config_dangling
-            else "invalid hook arguments"
+            else (
+                str(pre_hint_ns.override_error)
+                if pre_hint_ns.override_error
+                else "invalid hook arguments"
+            )
         )
         _stderr_log(err_stream, f"pact-antigravity: {detail}")
         effective_pre_event = pre_event_hint
@@ -5488,6 +5598,7 @@ def run_cli_hook(
         return 0
 
     setattr(args, "config_dangling", bool(getattr(pre_hint_ns, "config_dangling", False)))
+    setattr(args, "override_error", getattr(pre_hint_ns, "override_error", None))
 
     raw_hint = event_hint if event_hint is not None else getattr(args, "event", None)
     resolved_event_hint = (
