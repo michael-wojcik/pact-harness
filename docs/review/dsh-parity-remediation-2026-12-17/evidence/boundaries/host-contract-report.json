@@ -2,8 +2,8 @@
   "adapter": {
     "files": {
       "index.js": {
-        "bytes": 147776,
-        "sha256": "e9b2e178400118f91835bae3276fd9e21408a60b1cdff98cc560fbc4317f1a56"
+        "bytes": 148122,
+        "sha256": "4f4539dbadeb96e0e6af63be4c875ff5fdb151e921485a5f431ecb7fddc41a0b"
       },
       "lib/decisions.js": {
         "bytes": 29294,
@@ -26,8 +26,8 @@
         "sha256": "4a3e8bf04f2b24cee9c12d73b604d7d01b32cf7c5c189d568b67b8e5ec321759"
       },
       "lib/project-memory-guard.js": {
-        "bytes": 93649,
-        "sha256": "4a4724324269703d25af6cd45ca1d398b9933cd4577a562a99390edfa4829529"
+        "bytes": 103699,
+        "sha256": "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"
       },
       "lib/reconcile.js": {
         "bytes": 17735,
@@ -38,20 +38,20 @@
         "sha256": "fba13095caa562b5bed5a436618fc81cdafbe684980b43c499ef32878432ff65"
       },
       "lib/tasks.js": {
-        "bytes": 20214,
-        "sha256": "c8232c890ac9691befb0d9e88e96e3c9a39af4fe9209c0da360f00a230ea0c3c"
+        "bytes": 20845,
+        "sha256": "2b7482e6d7cbbe9be8bed3499087450910c8d2f4958ac30a902ae637d31cdfb5"
       },
       "lib/team.js": {
-        "bytes": 9680,
-        "sha256": "1f214f1ad3e4f3f43a0a60f7d029c5d92bbb903c627507577e2c5994d1a2a73d"
+        "bytes": 10156,
+        "sha256": "15bdb5ce9d30181ba45c9781354a1db231caf1b00272e0b0e6f0fa1b9ede12fe"
       },
       "lib/tools.js": {
-        "bytes": 53594,
-        "sha256": "2902abafdf6f5b7382ab7d48a885eb4a900783808c2d13409812a57e26c9ac41"
+        "bytes": 54052,
+        "sha256": "9f311a1f45ee32bc36c7af1e0ac68b509cf5d7d6f59e0eea365e502bda060059"
       },
       "lib/worker.js": {
-        "bytes": 28288,
-        "sha256": "5e6d5396c95695ab600890235304acbe52e2c0c58ae667240cefc4922ca8f4f4"
+        "bytes": 32137,
+        "sha256": "a26ecedf84752ac900a7d9c4c2e01b9ee99c7cba83582775373abe06800d7059"
       },
       "package.json": {
         "bytes": 891,
@@ -59,7 +59,7 @@
       }
     },
     "index": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/adapters/dsh/index.js",
-    "indexSha256": "e9b2e178400118f91835bae3276fd9e21408a60b1cdff98cc560fbc4317f1a56",
+    "indexSha256": "4f4539dbadeb96e0e6af63be4c875ff5fdb151e921485a5f431ecb7fddc41a0b",
     "packageVersion": "0.12.0"
   },
   "d08": {
@@ -106,7 +106,7 @@
       ],
       "meta": {
         "adapter": "dsh",
-        "elapsed_ms": 7,
+        "elapsed_ms": 3,
         "event": "agent.stop",
         "hook": "validate_handoff",
         "tier": "T0"
@@ -118,7 +118,7 @@
         "role": "unknown"
       },
       "adapter": "dsh",
-      "at": "2026-12-18T22:27:50.817Z",
+      "at": "2026-12-19T21:34:34.938Z",
       "id": "evt_d89ed87482c3ca89",
       "kind": "agent.stop",
       "payload": {
@@ -163,7 +163,7 @@
         "backgroundTasks": null,
         "callerSeen": [],
         "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
-        "elapsedMs": 24.164,
+        "elapsedMs": 12.155,
         "envelope": {
           "directives": [
             {
@@ -172,7 +172,7 @@
           ],
           "meta": {
             "adapter": "dsh",
-            "elapsed_ms": 5,
+            "elapsed_ms": 2,
             "event": "turn.stop",
             "hook": "stop_background_gate",
             "tier": "T0"
@@ -208,7 +208,7 @@
           "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-service-unavailable\"}"
         ],
         "workerReadyBeforeMeasure": true,
-        "workerStartupMs": 212.329,
+        "workerStartupMs": 106.01,
         "workerWarnings": [],
         "wouldHaveRefusedWarning": false
       },
@@ -218,7 +218,7 @@
           "bbbbbbbb-0000-4000-8000-000000000202"
         ],
         "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
-        "elapsedMs": 1028.623,
+        "elapsedMs": 1032.872,
         "envelope": {
           "directives": [
             {
@@ -263,7 +263,7 @@
           "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-timeout\"}"
         ],
         "workerReadyBeforeMeasure": true,
-        "workerStartupMs": 211.603,
+        "workerStartupMs": 107.105,
         "workerWarnings": [],
         "wouldHaveRefusedWarning": false
       },
@@ -273,7 +273,7 @@
           "bbbbbbbb-0000-4000-8000-000000000202"
         ],
         "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
-        "elapsedMs": 21.56,
+        "elapsedMs": 12.152,
         "envelope": {
           "directives": [
             {
@@ -282,7 +282,7 @@
           ],
           "meta": {
             "adapter": "dsh",
-            "elapsed_ms": 4,
+            "elapsed_ms": 2,
             "event": "turn.stop",
             "hook": "stop_background_gate",
             "tier": "T0"
@@ -318,7 +318,7 @@
           "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-invalid-shape\"}"
         ],
         "workerReadyBeforeMeasure": true,
-        "workerStartupMs": 210.646,
+        "workerStartupMs": 105.913,
         "workerWarnings": [],
         "wouldHaveRefusedWarning": false
       },
@@ -419,7 +419,7 @@
           "bbbbbbbb-0000-4000-8000-000000000202"
         ],
         "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
-        "elapsedMs": 25.885,
+        "elapsedMs": 16.45,
         "envelope": {
           "directives": [
             {
@@ -430,7 +430,7 @@
           ],
           "meta": {
             "adapter": "dsh",
-            "elapsed_ms": 8,
+            "elapsed_ms": 4,
             "event": "turn.stop",
             "hook": "stop_background_gate",
             "tier": "T0"
@@ -560,7 +560,7 @@
           "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":15}"
         ],
         "workerReadyBeforeMeasure": true,
-        "workerStartupMs": 211.062,
+        "workerStartupMs": 105.274,
         "workerWarnings": [],
         "wouldHaveRefusedWarning": false
       },
@@ -570,7 +570,7 @@
           "bbbbbbbb-0000-4000-8000-000000000202"
         ],
         "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
-        "elapsedMs": 20.566,
+        "elapsedMs": 12.125,
         "envelope": {
           "directives": [
             {
@@ -579,7 +579,7 @@
           ],
           "meta": {
             "adapter": "dsh",
-            "elapsed_ms": 4,
+            "elapsed_ms": 2,
             "event": "turn.stop",
             "hook": "stop_background_gate",
             "tier": "T0"
@@ -615,7 +615,7 @@
           "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-threw: jobs offline\"}"
         ],
         "workerReadyBeforeMeasure": true,
-        "workerStartupMs": 212.443,
+        "workerStartupMs": 104.958,
         "workerWarnings": [],
         "wouldHaveRefusedWarning": false
       },
@@ -632,7 +632,7 @@
           "bbbbbbbb-0000-4000-8000-000000000202"
         ],
         "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
-        "elapsedMs": 20.634,
+        "elapsedMs": 12.239,
         "envelope": {
           "directives": [
             {
@@ -641,7 +641,7 @@
           ],
           "meta": {
             "adapter": "dsh",
-            "elapsed_ms": 4,
+            "elapsed_ms": 2,
             "event": "turn.stop",
             "hook": "stop_background_gate",
             "tier": "T0"
@@ -680,7 +680,7 @@
           "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":1}"
         ],
         "workerReadyBeforeMeasure": true,
-        "workerStartupMs": 210.658,
+        "workerStartupMs": 106.73,
         "workerWarnings": [],
         "wouldHaveRefusedWarning": false
       },
@@ -697,7 +697,7 @@
           "bbbbbbbb-0000-4000-8000-000000000202"
         ],
         "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
-        "elapsedMs": 24.385,
+        "elapsedMs": 15.191,
         "envelope": {
           "directives": [
             {
@@ -706,7 +706,7 @@
           ],
           "meta": {
             "adapter": "dsh",
-            "elapsed_ms": 6,
+            "elapsed_ms": 3,
             "event": "turn.stop",
             "hook": "stop_background_gate",
             "tier": "T0"
@@ -745,7 +745,7 @@
           "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":1}"
         ],
         "workerReadyBeforeMeasure": true,
-        "workerStartupMs": 265.388,
+        "workerStartupMs": 106.96,
         "workerWarnings": [],
         "wouldHaveRefusedWarning": false
       }
@@ -937,7 +937,7 @@
           ],
           "meta": {
             "adapter": "dsh",
-            "elapsed_ms": 63,
+            "elapsed_ms": 32,
             "event": "tool.pre",
             "hook": "acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate",
             "tier": "T0"
@@ -973,7 +973,7 @@
           ],
           "meta": {
             "adapter": "dsh",
-            "elapsed_ms": 58,
+            "elapsed_ms": 37,
             "event": "tool.pre",
             "hook": "acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate",
             "tier": "T0"
@@ -1014,7 +1014,7 @@
           ],
           "meta": {
             "adapter": "dsh",
-            "elapsed_ms": 55,
+            "elapsed_ms": 32,
             "event": "tool.pre",
             "hook": "acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate",
             "tier": "T0"
@@ -1057,7 +1057,7 @@
           ],
           "meta": {
             "adapter": "dsh",
-            "elapsed_ms": 57,
+            "elapsed_ms": 31,
             "event": "tool.pre",
             "hook": "acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate",
             "tier": "T0"
@@ -1106,7 +1106,7 @@
           ],
           "meta": {
             "adapter": "dsh",
-            "elapsed_ms": 54,
+            "elapsed_ms": 30,
             "event": "tool.pre",
             "hook": "acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate",
             "tier": "T0"
@@ -2367,7 +2367,7 @@
     }
   },
   "schemaVersion": 1,
-  "timestampUtc": "2026-12-18T22:27:46.645Z",
+  "timestampUtc": "2026-12-19T21:34:32.262Z",
   "tokenScan": {
     "counts": {
       "SubagentStop": 0,

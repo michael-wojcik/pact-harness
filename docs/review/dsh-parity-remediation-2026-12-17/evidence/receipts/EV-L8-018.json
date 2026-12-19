@@ -13,11 +13,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-18T22:24:41.212Z",
-  "endedAtUtc": "2026-12-18T22:24:41.257Z",
+  "startedAtUtc": "2026-12-19T21:29:22.292Z",
+  "endedAtUtc": "2026-12-19T21:29:22.337Z",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
-    "head": "bbaee910c18d324385cd836d1ce56df091cbac52",
+    "head": "b6b52d430fda21a0fcbde13481690c3dbe997460",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -45,22 +45,22 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 3,
-    "sourceTreeSha256": "a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2",
-    "sourceTreeFileCount": 345,
+    "sourceTreeStatusEntryCount": 182,
+    "sourceTreeSha256": "abbb91f3adf774cfbc407b5bd55532da0e74931005be0e1f555c0b9a36f67002",
+    "sourceTreeFileCount": 346,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 346,
+      "trackedAndUntrackedNonIgnoredPaths": 347,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
         "docs/review/dsh-behavioral-parity-remediation-closure.json"
       ],
-      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records"
+      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records; regular-file mode canonicalized to Git-style 100755 iff S_IXUSR else 100644; nonregular/absent modes preserved"
     }
   },
   "environment": {
     "mode": "explicit minimal scratch environment (13 forwarded keys)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-zs2ze1p_/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-o_0dwd14/project",
     "verifiedPluginRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
@@ -162,12 +162,12 @@
     {
       "argv": [
         "/Users/mj/n/bin/node",
-        "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/.parity-evidence-l8-stage-h7nwkup9/a/b/c/l8-work/scripts/record.mjs",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/.parity-evidence-l8-stage-kt9jmlr1/a/b/c/l8-work/scripts/record.mjs",
         "RCPT-L8-018"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-zs2ze1p_/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-o_0dwd14/project",
       "exitCode": 0,
-      "durationMs": 184
+      "durationMs": 170
     }
   ],
   "expected": {
@@ -182,13 +182,13 @@
       "duringFlightLines": 0,
       "appended": [
         {
-          "at": "2026-12-18T22:24:41.252Z",
+          "at": "2026-12-19T21:29:22.331Z",
           "from": "lead",
           "to": "reviewer",
           "messageId": "msg-flight"
         },
         {
-          "at": "2026-12-18T22:24:41.252Z",
+          "at": "2026-12-19T21:29:22.331Z",
           "to": "reviewer",
           "consumed": true,
           "messageId": "msg-flight"
@@ -205,57 +205,57 @@
       "removedStopped": [
         {
           "name": "architect",
-          "at": 1797632681252,
+          "at": 1797715762331,
           "reason": "stop_agent"
         }
       ]
     },
-    "ledgerPath": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-zs2ze1p_/pact-home/pact-harness/wake-ledger-session-a1b2c3d4.jsonl",
+    "ledgerPath": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-o_0dwd14/pact-home/pact-harness/wake-ledger-session-a1b2c3d4.jsonl",
     "lines": [
       {
-        "at": "2026-12-18T22:24:41.249Z",
+        "at": "2026-12-19T21:29:22.329Z",
         "from": "lead",
         "to": "architect",
         "messageId": "msg-1"
       },
       {
-        "at": "2026-12-18T22:24:41.250Z",
+        "at": "2026-12-19T21:29:22.329Z",
         "to": "architect",
         "consumed": true,
         "messageId": "msg-1"
       },
       {
-        "at": "2026-12-18T22:24:41.251Z",
+        "at": "2026-12-19T21:29:22.330Z",
         "from": "lead",
         "to": "reviewer",
         "messageId": "msg-dup"
       },
       {
-        "at": "2026-12-18T22:24:41.251Z",
+        "at": "2026-12-19T21:29:22.330Z",
         "from": "lead",
         "to": "reviewer",
         "messageId": "msg-dup"
       },
       {
-        "at": "2026-12-18T22:24:41.251Z",
+        "at": "2026-12-19T21:29:22.331Z",
         "to": "reviewer",
         "consumed": true,
         "messageId": "msg-dup"
       },
       {
-        "at": "2026-12-18T22:24:41.251Z",
+        "at": "2026-12-19T21:29:22.331Z",
         "to": "reviewer",
         "consumed": true,
         "messageId": "msg-dup"
       },
       {
-        "at": "2026-12-18T22:24:41.252Z",
+        "at": "2026-12-19T21:29:22.331Z",
         "from": "lead",
         "to": "reviewer",
         "messageId": "msg-flight"
       },
       {
-        "at": "2026-12-18T22:24:41.252Z",
+        "at": "2026-12-19T21:29:22.331Z",
         "to": "reviewer",
         "consumed": true,
         "messageId": "msg-flight"
@@ -291,7 +291,7 @@
     "pending": {
       "before": [
         {
-          "at": "2026-12-18T22:24:41.249Z",
+          "at": "2026-12-19T21:29:22.329Z",
           "from": "lead",
           "to": "architect",
           "messageId": "msg-1"
@@ -299,7 +299,7 @@
       ],
       "dupAfterOne": [
         {
-          "at": "2026-12-18T22:24:41.251Z",
+          "at": "2026-12-19T21:29:22.330Z",
           "from": "lead",
           "to": "reviewer",
           "messageId": "msg-dup"
@@ -311,7 +311,7 @@
       }
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-zs2ze1p_/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-o_0dwd14/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -351,7 +351,7 @@
     {
       "path": "raw/EV-L8-018/state-diff.txt",
       "bytes": 520,
-      "sha256": "8d306f86c39694df3d167a1c5314f6d21cdd3b8edd07d95d00fad2cdc60b3c08"
+      "sha256": "10e0327dea57d60c9946eb93691bc3a0507c3b26d1acf090df42b00e54b3fd5d"
     },
     {
       "path": "raw/EV-L8-018/stderr.txt",
@@ -361,7 +361,7 @@
     {
       "path": "raw/EV-L8-018/stdout.txt",
       "bytes": 2788,
-      "sha256": "85bd5761463bee15d649b7dea63e683b62e2ba7932ff5e960e5a56a1b6eb9e41"
+      "sha256": "3290f93853c31ace04bf1a00b4e8fe02dff1670b37edf3251a5707ba849dd9ab"
     },
     {
       "path": "raw/EV-L8-018/recorder-stdout.txt",

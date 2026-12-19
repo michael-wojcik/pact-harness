@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "dsh-parity-audit-finding-dispositions",
-  "generatedAtUtc": "2026-12-18T22:32:31Z",
+  "generatedAtUtc": "2026-12-19T21:46:05Z",
   "frozenEvidenceRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16/docs/review/dsh-behavioral-parity-2026-12-16",
   "frozenArtifacts": {
     "verificationReport": "aea0ba1e72ad3dc96113b6ba75c0c0c6a82e91f023516cd40bc223656e9c5a9e",

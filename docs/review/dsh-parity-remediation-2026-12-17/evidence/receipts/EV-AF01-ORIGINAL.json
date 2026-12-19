@@ -14,8 +14,8 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-18T22:27:43Z",
-  "endedAtUtc": "2026-12-18T22:27:44Z",
+  "startedAtUtc": "2026-12-19T21:34:29Z",
+  "endedAtUtc": "2026-12-19T21:34:30Z",
   "baseline": {
     "worktree": "committed-fixture://python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
     "head": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
@@ -134,7 +134,7 @@
     "snapshot": {
       "fixtureArchive": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
       "fixtureSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
-      "ephemeralScratch": "/tmp/pact-af01-original.rgwz7mlu",
+      "ephemeralScratch": "/tmp/pact-af01-original.115o1otw",
       "treeFiles": {
         "scenarios_a.py": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
         "l1_core.py": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
@@ -145,7 +145,7 @@
   },
   "oracle": {
     "description": "Byte-identical frozen l1_core.py + scenarios_a.py layers from the committed baseline fixture 98959a6, materialized into fresh scratch; frozen probe_g58 invoked with controlled forge=None (no live host invocation).",
-    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-original.rgwz7mlu/lane/scripts/driver_original.py /tmp/pact-af01-original.rgwz7mlu/baseline",
+    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-original.115o1otw/lane/scripts/driver_original.py /tmp/pact-af01-original.115o1otw/baseline",
     "hookPaths": [
       "fixture:python/tests/fixtures/frozen-baseline-98959a6.tar.gz!/docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py"
     ]
@@ -154,12 +154,12 @@
     {
       "argv": [
         "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
-        "/tmp/pact-af01-original.rgwz7mlu/lane/scripts/driver_original.py",
-        "/tmp/pact-af01-original.rgwz7mlu/baseline"
+        "/tmp/pact-af01-original.115o1otw/lane/scripts/driver_original.py",
+        "/tmp/pact-af01-original.115o1otw/baseline"
       ],
-      "cwd": "/tmp/pact-af01-original.rgwz7mlu",
+      "cwd": "/tmp/pact-af01-original.115o1otw",
       "exitCode": 4,
-      "durationMs": 857.662
+      "durationMs": 406.398
     }
   ],
   "expected": {
@@ -194,7 +194,7 @@
     },
     "observed_error": {
       "message": "'NoneType' object has no attribute 'get'",
-      "traceback": "Traceback (most recent call last):\n  File \"/tmp/pact-af01-original.rgwz7mlu/lane/scripts/driver_original.py\", line 40, in <module>\n    a.probe_g58(ev)\n    ~~~~~~~~~~~^^^^\n  File \"/private/tmp/pact-af01-original.rgwz7mlu/lane/scripts/scenarios_a.py\", line 313, in probe_g58\n    and str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(\"/private/tmp/\") or str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(str(ROOT)))\n                                                                                             ^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'get'\n",
+      "traceback": "Traceback (most recent call last):\n  File \"/tmp/pact-af01-original.115o1otw/lane/scripts/driver_original.py\", line 40, in <module>\n    a.probe_g58(ev)\n    ~~~~~~~~~~~^^^^\n  File \"/private/tmp/pact-af01-original.115o1otw/lane/scripts/scenarios_a.py\", line 313, in probe_g58\n    and str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(\"/private/tmp/\") or str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(str(ROOT)))\n                                                                                             ^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'get'\n",
       "type": "AttributeError"
     },
     "forgePresent": false,
@@ -292,7 +292,7 @@
     {
       "path": "raw/EV-AF01-ORIGINAL/report.json",
       "bytes": 2367,
-      "sha256": "cd469bbe7b8ceee52e765dca367e99366561005338dc99b0c64e9822af2c14b8"
+      "sha256": "39e58f0d324880820da3211fe2818624d2237439048e4f04dc6484a32eebcb31"
     }
   ],
   "controls": {

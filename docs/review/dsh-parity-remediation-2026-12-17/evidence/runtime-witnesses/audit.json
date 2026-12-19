@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "kind": "dsh-parity-evidence-audit",
-  "generatedAtUtc": "2026-12-18T22:27:31Z",
+  "generatedAtUtc": "2026-12-19T21:35:54Z",
   "root": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
   "pass": true,
   "audit_pass": true,
@@ -29,7 +29,7 @@
   "archiveVerification": {
     "schemaVersion": 1,
     "kind": "parity-evidence-archive-verification",
-    "verifiedAtUtc": "2026-12-18T22:27:31Z",
+    "verifiedAtUtc": "2026-12-19T21:35:54Z",
     "archiveRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
     "archive_verify": true,
     "objectCount": 3,

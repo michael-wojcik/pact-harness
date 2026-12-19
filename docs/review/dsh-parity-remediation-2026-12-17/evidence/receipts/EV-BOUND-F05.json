@@ -13,10 +13,10 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-18T22:27:45Z",
-  "endedAtUtc": "2026-12-18T22:27:51Z",
+  "startedAtUtc": "2026-12-19T21:34:31Z",
+  "endedAtUtc": "2026-12-19T21:34:35Z",
   "baseline": {
-    "head": "bbaee910c18d324385cd836d1ce56df091cbac52",
+    "head": "b6b52d430fda21a0fcbde13481690c3dbe997460",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -103,8 +103,8 @@
         "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
       },
       "index.js": {
-        "bytes": 147776,
-        "sha256": "e9b2e178400118f91835bae3276fd9e21408a60b1cdff98cc560fbc4317f1a56"
+        "bytes": 148122,
+        "sha256": "4f4539dbadeb96e0e6af63be4c875ff5fdb151e921485a5f431ecb7fddc41a0b"
       },
       "lib/decisions.js": {
         "bytes": 29294,
@@ -127,8 +127,8 @@
         "sha256": "4a3e8bf04f2b24cee9c12d73b604d7d01b32cf7c5c189d568b67b8e5ec321759"
       },
       "lib/project-memory-guard.js": {
-        "bytes": 93649,
-        "sha256": "4a4724324269703d25af6cd45ca1d398b9933cd4577a562a99390edfa4829529"
+        "bytes": 103699,
+        "sha256": "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"
       },
       "lib/reconcile.js": {
         "bytes": 17735,
@@ -139,20 +139,20 @@
         "sha256": "fba13095caa562b5bed5a436618fc81cdafbe684980b43c499ef32878432ff65"
       },
       "lib/tasks.js": {
-        "bytes": 20214,
-        "sha256": "c8232c890ac9691befb0d9e88e96e3c9a39af4fe9209c0da360f00a230ea0c3c"
+        "bytes": 20845,
+        "sha256": "2b7482e6d7cbbe9be8bed3499087450910c8d2f4958ac30a902ae637d31cdfb5"
       },
       "lib/team.js": {
-        "bytes": 9680,
-        "sha256": "1f214f1ad3e4f3f43a0a60f7d029c5d92bbb903c627507577e2c5994d1a2a73d"
+        "bytes": 10156,
+        "sha256": "15bdb5ce9d30181ba45c9781354a1db231caf1b00272e0b0e6f0fa1b9ede12fe"
       },
       "lib/tools.js": {
-        "bytes": 53594,
-        "sha256": "2902abafdf6f5b7382ab7d48a885eb4a900783808c2d13409812a57e26c9ac41"
+        "bytes": 54052,
+        "sha256": "9f311a1f45ee32bc36c7af1e0ac68b509cf5d7d6f59e0eea365e502bda060059"
       },
       "lib/worker.js": {
-        "bytes": 28288,
-        "sha256": "5e6d5396c95695ab600890235304acbe52e2c0c58ae667240cefc4922ca8f4f4"
+        "bytes": 32137,
+        "sha256": "a26ecedf84752ac900a7d9c4c2e01b9ee99c7cba83582775373abe06800d7059"
       }
     },
     "realWorker": true,
@@ -190,7 +190,7 @@
       ],
       "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
       "exitCode": 0,
-      "durationMs": 5531.1
+      "durationMs": 3363.5
     }
   ],
   "expected": {
@@ -358,8 +358,8 @@
           "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
         },
         "index.js": {
-          "bytes": 147776,
-          "sha256": "e9b2e178400118f91835bae3276fd9e21408a60b1cdff98cc560fbc4317f1a56"
+          "bytes": 148122,
+          "sha256": "4f4539dbadeb96e0e6af63be4c875ff5fdb151e921485a5f431ecb7fddc41a0b"
         },
         "lib/decisions.js": {
           "bytes": 29294,
@@ -382,8 +382,8 @@
           "sha256": "4a3e8bf04f2b24cee9c12d73b604d7d01b32cf7c5c189d568b67b8e5ec321759"
         },
         "lib/project-memory-guard.js": {
-          "bytes": 93649,
-          "sha256": "4a4724324269703d25af6cd45ca1d398b9933cd4577a562a99390edfa4829529"
+          "bytes": 103699,
+          "sha256": "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"
         },
         "lib/reconcile.js": {
           "bytes": 17735,
@@ -394,25 +394,25 @@
           "sha256": "fba13095caa562b5bed5a436618fc81cdafbe684980b43c499ef32878432ff65"
         },
         "lib/tasks.js": {
-          "bytes": 20214,
-          "sha256": "c8232c890ac9691befb0d9e88e96e3c9a39af4fe9209c0da360f00a230ea0c3c"
+          "bytes": 20845,
+          "sha256": "2b7482e6d7cbbe9be8bed3499087450910c8d2f4958ac30a902ae637d31cdfb5"
         },
         "lib/team.js": {
-          "bytes": 9680,
-          "sha256": "1f214f1ad3e4f3f43a0a60f7d029c5d92bbb903c627507577e2c5994d1a2a73d"
+          "bytes": 10156,
+          "sha256": "15bdb5ce9d30181ba45c9781354a1db231caf1b00272e0b0e6f0fa1b9ede12fe"
         },
         "lib/tools.js": {
-          "bytes": 53594,
-          "sha256": "2902abafdf6f5b7382ab7d48a885eb4a900783808c2d13409812a57e26c9ac41"
+          "bytes": 54052,
+          "sha256": "9f311a1f45ee32bc36c7af1e0ac68b509cf5d7d6f59e0eea365e502bda060059"
         },
         "lib/worker.js": {
-          "bytes": 28288,
-          "sha256": "5e6d5396c95695ab600890235304acbe52e2c0c58ae667240cefc4922ca8f4f4"
+          "bytes": 32137,
+          "sha256": "a26ecedf84752ac900a7d9c4c2e01b9ee99c7cba83582775373abe06800d7059"
         }
       }
     },
     "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
-    "timestamp": "2026-12-18T22:27:46.645Z",
+    "timestamp": "2026-12-19T21:34:32.262Z",
     "observation": {
       "boundary": "controlled synthetic canonical tools/pre-execute event through the real adapter wire and real pinned-hook worker; NOT a live installed-host invocation",
       "controlKind": "direct ctx.emit of a controlled synthetic canonical uppercase Write event (hook-frame-shaped fixture), evaluated by the real adapter listener and real pinned-hook worker",
@@ -570,8 +570,8 @@
   "rawArtifacts": [
     {
       "path": "boundaries/host-contract-report.json",
-      "bytes": 308227,
-      "sha256": "1e04edbb2a7626e40429b59bd9772f434317ae7d4593719116719a06eeaa5615"
+      "bytes": 308226,
+      "sha256": "b8e742140366604b28b6e5bdd3a2ab2283a363ae512de1cb151bc2d0a5c505e2"
     }
   ],
   "controls": {

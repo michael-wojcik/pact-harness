@@ -1,12 +1,12 @@
 {
   "schemaVersion": 2,
   "kind": "dsh-parity-evidence-manifest",
-  "generatedAtUtc": "2026-12-18T22:24:42Z",
+  "generatedAtUtc": "2026-12-19T21:29:23Z",
   "namespace": "docs/review/dsh-parity-remediation-2026-12-17/evidence",
   "oldNamespaceReadOnly": "docs/review/dsh-behavioral-parity-2026-12-16",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
-    "head": "bbaee910c18d324385cd836d1ce56df091cbac52",
+    "head": "b6b52d430fda21a0fcbde13481690c3dbe997460",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -34,17 +34,17 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 3,
-    "sourceTreeSha256": "a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2",
-    "sourceTreeFileCount": 345,
+    "sourceTreeStatusEntryCount": 182,
+    "sourceTreeSha256": "abbb91f3adf774cfbc407b5bd55532da0e74931005be0e1f555c0b9a36f67002",
+    "sourceTreeFileCount": 346,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 346,
+      "trackedAndUntrackedNonIgnoredPaths": 347,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
         "docs/review/dsh-behavioral-parity-remediation-closure.json"
       ],
-      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records"
+      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records; regular-file mode canonicalized to Git-style 100755 iff S_IXUSR else 100644; nonregular/absent modes preserved"
     }
   },
   "frozenEvidenceInput": {
@@ -52,2073 +52,2079 @@
   },
   "sourceTreeFiles": [
     {
+      "path": ".gitattributes",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e983010d386db33304c054ea860af10b163f3fb6678cc8c2d61138aa055aaba7"
+    },
+    {
       "path": ".github/workflows/contract.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d43d9536070f388a5d03cc93552851122d7760f9fdd5e47c91f34627c881eaba"
     },
     {
       "path": ".github/workflows/durability.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ba9ce00b9ae8608bcf90fd5d7567db7df95261bfa55a5159056613efc4f63050"
     },
     {
       "path": ".github/workflows/lifecycle-lane.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "433d6fcca6ed2fc308df0e02d905d185f900e26404ccf48109155f6c892d0076"
     },
     {
       "path": ".github/workflows/memory-lane.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "24ede3c841f3194628d85f9ad6e2aa0548eff467d27fd72ae208d98e72638d41"
     },
     {
       "path": ".github/workflows/model-nightly.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "bf4210b226426a419003e6e35ae1d80e817bbb6b2d5140424554c2200511b9a1"
     },
     {
       "path": ".github/workflows/p6-host-lane.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7fda9af62f445410d8deb3ffde91b187c356437c5a9fdf44ae511f0c947aacd0"
     },
     {
       "path": ".github/workflows/qualify.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "e8dedbcf4b550aa1fe1d139d431135ab9f1c2f7c5093eb71f178961f40b6cb3a"
     },
     {
       "path": ".github/workflows/release.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "83b9e146d29400757bd49a6740c47871058f8c301fad45343dd5cc04fc77b88d"
     },
     {
       "path": ".github/workflows/state-contract.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "26937b6b776b3f9f0e956c212a2bd897e6eb3e35cd9b30d73be7078e089f3f50"
     },
     {
       "path": ".github/workflows/upstream.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "449654f0a478dccbbe815ebdcb8d82d9bc8ccb64fc405880ca6486111b4dc247"
     },
     {
       "path": ".gitignore",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "cb68b9ca0d51c3098d13350663f14846467b1b4600cf4bcefe4750b2d2492934"
     },
     {
       "path": ".gitmodules",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5f0061d3eb27ba60ff53d442d22172ae2f8a022061c26098c85f4048d83c5830"
     },
     {
       "path": "CHANGELOG.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "041e69e0d6ff197862c33d472570bae7838339e200a87655a4b431ed9795e61e"
     },
     {
       "path": "LICENSE",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "9d23dad03e004e84f84d01bb4f188b40afd6b38997ce9ecb3353eddf3960de7b"
     },
     {
       "path": "README.md",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "b7a3afb5b6797b3b83f473403bca09ebcb6c2a7e36f272438b6716c9b8506d06"
+      "mode": "100644",
+      "sha256": "dc1f322a97718937f132192abfe8630fa27c48dfb02982ed071e4983b23d18d7"
     },
     {
       "path": "adapters/dsh/cordis.patch.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ebcdd8a672d1292f7b9bac0e119185d78c92b6ebbf2bd77c1caeb8871109b305"
     },
     {
       "path": "adapters/dsh/fixtures/fake_worker.mjs",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "30b2c641efd0297add583ee6aeeca7ab426e74359a6ab5c05359a072b27def86"
     },
     {
       "path": "adapters/dsh/index.js",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "e9b2e178400118f91835bae3276fd9e21408a60b1cdff98cc560fbc4317f1a56"
+      "mode": "100644",
+      "sha256": "4f4539dbadeb96e0e6af63be4c875ff5fdb151e921485a5f431ecb7fddc41a0b"
     },
     {
       "path": "adapters/dsh/lib/decisions.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d7adcc4bc0dfafc28673412feb555dfd9841bd98f8ea269c1f41183f80c44f5e"
     },
     {
       "path": "adapters/dsh/lib/events.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3a7be7c754585397f755155ecd6ec0931aa5ade62a0ea36226629593a9b9b513"
     },
     {
       "path": "adapters/dsh/lib/forge_readiness.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "c753508ce9cd9356a9bbcf64629e534aa606621b0ebc78fc52749bd83aa6b15c"
     },
     {
       "path": "adapters/dsh/lib/handoff.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "53b6be4017a42b6f21768c1d397bb3e9aeab3057e4f549931dcb71bdcc78efb4"
     },
     {
       "path": "adapters/dsh/lib/lifecycle.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "4a3e8bf04f2b24cee9c12d73b604d7d01b32cf7c5c189d568b67b8e5ec321759"
     },
     {
       "path": "adapters/dsh/lib/project-memory-guard.js",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "4a4724324269703d25af6cd45ca1d398b9933cd4577a562a99390edfa4829529"
+      "mode": "100644",
+      "sha256": "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"
     },
     {
       "path": "adapters/dsh/lib/reconcile.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "b8e84a84f8059636c1918b6a712416910dd9f56d0cdb13da904847a95befe2d6"
     },
     {
       "path": "adapters/dsh/lib/state_paths.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "fba13095caa562b5bed5a436618fc81cdafbe684980b43c499ef32878432ff65"
     },
     {
       "path": "adapters/dsh/lib/tasks.js",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "c8232c890ac9691befb0d9e88e96e3c9a39af4fe9209c0da360f00a230ea0c3c"
+      "mode": "100644",
+      "sha256": "2b7482e6d7cbbe9be8bed3499087450910c8d2f4958ac30a902ae637d31cdfb5"
     },
     {
       "path": "adapters/dsh/lib/team.js",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "1f214f1ad3e4f3f43a0a60f7d029c5d92bbb903c627507577e2c5994d1a2a73d"
+      "mode": "100644",
+      "sha256": "15bdb5ce9d30181ba45c9781354a1db231caf1b00272e0b0e6f0fa1b9ede12fe"
     },
     {
       "path": "adapters/dsh/lib/tool-catalog.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "e2c26b0e0448a27a480eb4450e9957a7461451e8ccd6c3f3eef451baf95af6ba"
     },
     {
       "path": "adapters/dsh/lib/tools.js",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "2902abafdf6f5b7382ab7d48a885eb4a900783808c2d13409812a57e26c9ac41"
+      "mode": "100644",
+      "sha256": "9f311a1f45ee32bc36c7af1e0ac68b509cf5d7d6f59e0eea365e502bda060059"
     },
     {
       "path": "adapters/dsh/lib/worker.js",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "5e6d5396c95695ab600890235304acbe52e2c0c58ae667240cefc4922ca8f4f4"
+      "mode": "100644",
+      "sha256": "a26ecedf84752ac900a7d9c4c2e01b9ee99c7cba83582775373abe06800d7059"
     },
     {
       "path": "adapters/dsh/package.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
     },
     {
       "path": "adapters/dsh/teams/session-e/config.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "84cc9fd4c55106550415342c864a39003d85d5006932d7e7495d191bee8e0aa3"
     },
     {
       "path": "adapters/dsh/teams/session-e/inboxes/architect.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "60e4ebd2fcf36239f4e52596eded0d573af07ac3d22ef00f529159a7e4f6f1c1"
     },
     {
       "path": "adapters/dsh/teams/session-e/inboxes/qa.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "19671121f0da3a64566d9d83b02bdffe12242e47c192d2a57dea9f6fd3185fbe"
     },
     {
       "path": "adapters/dsh/test/adoption_reconcile.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "b80f7309557f4c57ada5052343c102960a74c32512500401f777e195a0511059"
     },
     {
       "path": "adapters/dsh/test/agent_memory_tool.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "816374a4c47a34cc34149ec349590974687c6aaceac4511c5c83ebc58eb31ecd"
     },
     {
       "path": "adapters/dsh/test/apply_patch_oracle.test.js",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "755fa3d67f120a3af560a60fd25af06ef3a656c54a8f99b2c02fa5789640d1db"
     },
     {
       "path": "adapters/dsh/test/approval.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "060552896ea89396a7d35aaf449dd70ec049feb92e2224b14a11d6b88d4269ad"
     },
     {
       "path": "adapters/dsh/test/c9_coexistence.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5a515b56bfba02a5d345bc7d51f6ee500dc56497b945ee4116ad1b9ca18da7bc"
     },
     {
       "path": "adapters/dsh/test/catalog_alias.test.js",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "5c9579baf60ca0a83b5c1f453de916f2db6a9f8c69f2e21ce88ee14208f93489"
     },
     {
       "path": "adapters/dsh/test/event_coverage.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "c2a4dc69eabeda944dbb94a51231cde9c06a45e7cdede84fb5c7c9f178e8c832"
     },
     {
       "path": "adapters/dsh/test/forge_readiness.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "4277158f8de8a1ec222de7140d66503e4a4a02803de0851b16d83dfd9feed7c8"
     },
     {
       "path": "adapters/dsh/test/handoff_verify.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "385eedfc7fa11b29daef6575545b2fe640a79fdbbc527be241718ce5ed7f8d3b"
     },
     {
       "path": "adapters/dsh/test/harvest_root.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "453658ae931c541bc451323956285478aacfd90b66ae22dc1ffa8a9476a0ede0"
     },
     {
       "path": "adapters/dsh/test/lifecycle.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7f9633efadebcfdce2835e83ad54d377aec11b439f152a177b6bf7bf1452aeb4"
     },
     {
       "path": "adapters/dsh/test/native_ask.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d3e0ab7f81b009c53bdf77bc59615365c04b5e472bf5874b9594f4071adf97f5"
     },
     {
       "path": "adapters/dsh/test/pre_advisories.test.js",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "16dd24298b10ddcddcfe3c977e5a4671fdd0c58993feaa29842afdf3eb1001a7"
     },
     {
       "path": "adapters/dsh/test/project_memory_guard.test.js",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "7b9d77433a1ae0f20a7a6e165e46a386d58d3b9ea8e7647a82ce0661f2a2024f"
+      "mode": "100644",
+      "sha256": "71eb19d52952c3393a7bd7f9f494cbb4f1e08e6f39834c090f6f4f06df0b7246"
     },
     {
       "path": "adapters/dsh/test/project_memory_integration.test.js",
       "kind": "file",
-      "mode": "0o600",
-      "sha256": "9f5f82c0b46c3e3bb910bb62a11b5d3200efc3022295e6ac7f5b424d112112b8"
+      "mode": "100644",
+      "sha256": "cd09d9bdcdf88246e2de3cadcee8a0a3f51f820ea7c52464c7782ad346d7bc88"
     },
     {
       "path": "adapters/dsh/test/state_confinement.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "e79169645aa0ff9edd47fa6653a7711285d898228f3c21f7788659c6fdb8462a"
     },
     {
       "path": "adapters/dsh/test/state_paths.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "e97c0cbe207f7c616126d677bf88253a402465c65b7efff595559e764a7fd7a7"
     },
     {
       "path": "adapters/dsh/test/tasks.test.js",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "fa436c0c4bd92163023c1af08dcf059b4963f0b531cdacd8bddbbaa8c5137988"
+      "mode": "100644",
+      "sha256": "4cb5c05def68fa0654e218bdde910825acc063e4cc2dd60b3ee05a9b818e7695"
     },
     {
       "path": "adapters/dsh/test/team_confinement.test.js",
       "kind": "file",
-      "mode": "0o600",
-      "sha256": "40e65edfd618cd58178a792966607f33e07762919a91340478361e7d208c9b64"
+      "mode": "100644",
+      "sha256": "b06a04fc0d41714d607a3cc1642036e488a7446c3ec928db7df76ca6ea30fbca"
     },
     {
       "path": "adapters/dsh/test/tool_catalog.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "43ace7650845e4b45bd82b7870b2b741e9df8e15673f463d67a7944c0c559b3a"
     },
     {
       "path": "adapters/dsh/test/tool_normalization.test.js",
       "kind": "file",
-      "mode": "0o600",
-      "sha256": "ffc728a5e4e33a36f1e0e1cd7ca2eabadca3cbb32319190516c8308081fe29c9"
+      "mode": "100644",
+      "sha256": "ff6bb97747b86959e40d334788a46a793cdd3ff7f5e13579577826eb8ea0ea4a"
     },
     {
       "path": "adapters/dsh/test/turn_stop.test.js",
       "kind": "file",
-      "mode": "0o600",
-      "sha256": "b8532eccf1cb1921e1ea1c1b5e870adbbb192ca88098d7fdbbc6721bae9341d6"
+      "mode": "100644",
+      "sha256": "041f607f9b4f5a2bd79c1c15d3cc3cc72c8b4a3bc0c66bd8a8a8c2dc18b7b011"
     },
     {
       "path": "adapters/dsh/test/turn_stopping.test.js",
       "kind": "file",
-      "mode": "0o600",
-      "sha256": "16a5d38b1dbf801c44ae70bb1c49b6259511a947c057c726b884c0435eb804c3"
+      "mode": "100644",
+      "sha256": "0122787711bb754339faf9d6245d31503079cf34d68a62b7a2f4277fec77bad1"
     },
     {
       "path": "adapters/dsh/test/wire.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "078f7905ddda23bf2624bb7db3adfc02b792d69b8b8dab29124411c1ebffa183"
     },
     {
       "path": "adapters/dsh/test/worker.test.js",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "f531d54da39a59df896d0e4448dcf9d1dd9c3fa4ebd908b427bd0ff29a902636"
+      "mode": "100644",
+      "sha256": "3ec3b4ab321281857acea56ee5063f0a42c97551cd88ec8472ee3cea6ded2b5c"
     },
     {
       "path": "adapters/dsh/test/worker_identity.test.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "cb1542cb44c9dbbf06b5ece1f4b82ebcf266b84e5e0789b09958320e30749d78"
     },
     {
       "path": "adapters/dsh/test/worker_private_state.test.js",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "60e58480e65f53826e72bed299cddfa67e1b0f136a7d1c6f88fb3862b63752ab"
     },
     {
       "path": "adapters/dsh/test/worker_socket_path.test.js",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "1b439f7d02a4d6955e9dd69d90eaae55b0abdf39e11b7fa904ac67e06983d36e"
     },
     {
       "path": "docs/architecture.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "8e0940fd64be0838a5473841dab6d8cfc6093a95b52e90d3d2b4329477f4d960"
     },
     {
       "path": "docs/architecture/abi.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "9d705290e6fa484e5d03dfb2ef4da02a97a6d907fb7734be350da9a0b5fb3b0f"
     },
     {
       "path": "docs/architecture/absorb-upstream-v4.9.5.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "804fcb2d69379e10759b464b25f1fc61a80c22c72b471bde7dd05e9bb794a758"
     },
     {
       "path": "docs/architecture/p1-event-memory.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "86839ccb250713497d7baec22e45b9fe3eb3b3f751ce5e0618e1d313f7110124"
     },
     {
       "path": "docs/architecture/p2-enforcement.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "b08ff926c3ece32674052b631f9371edc551f438d52330b3d86bbcde89324521"
     },
     {
       "path": "docs/architecture/p3-state-contract.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "583923ef5b7d4da5f77fa60bc3cb38a6d2f1834f5b69ca9ce8c9a47e56deaf26"
     },
     {
       "path": "docs/architecture/p4-lifecycle.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "fa00fd0879c8f04c17bf511bc0dea7b7d220df6b378eb4a60b22845f360f6376"
     },
     {
       "path": "docs/architecture/p5-platform-generality.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "bd39ab5b4b74ce044568735b246364754d22fc46f10ca2f6c09181e6419d463d"
     },
     {
       "path": "docs/architecture/p6-design.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3b4af7aed9f070a8c6e4dbbcf38dd2f68772f214d22eb259d64f4cec2c19a32d"
     },
     {
       "path": "docs/architecture/p8-residual-closeout.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "bc6b60bd6585b98296cb0f9bbc3aa7e537467fa62665e33202c3a6742c24113d"
     },
     {
       "path": "docs/architecture/upstream-pin-matcher-vocabulary.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "10f82b2b38ed833af1766d63b5532f74e780248b857d324b64a2f18d1c7b9faa"
     },
     {
       "path": "docs/conformance/claim-matrix.json",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "314f3fcd295627dc59b573e013274637b6bf3a5da4e9d6720f67a6d88905ab71"
+      "mode": "100644",
+      "sha256": "40f944e09dd47582335c244d19e9639c3af41c781468130ecd81085c9df2d03e"
     },
     {
       "path": "docs/conformance/gate-matrix.json",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "b2903047521d6e842fd14dcb92d9551e879e6146bf280a7729fc6613d59532a8"
+      "mode": "100644",
+      "sha256": "8df9c96297778de381027fc2577b69eb5eb4f08168bafaaf1541a045129fe84f"
     },
     {
       "path": "docs/conformance/witness-bindings.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "06b20b64a36638d028f6a2b6384d61091d2c9db3bd1f55a96527561d09f9d6ba"
     },
     {
       "path": "docs/latency.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d4d719d37c220f051e336aab39ce2c15516edc1f51920ac5cc3932e0c6bd70b5"
     },
     {
       "path": "docs/plan.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "856ca70ccc18317cbd7fc515fc7bcef76a9a0618a7c6b6c202b32b8f3526a6c8"
     },
     {
       "path": "docs/plans/dsh-behavioral-parity-remediation.md",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "f3adb2a280737f6fee0766bb9889777c493f9d7d740328dff61e3cd790d35f32"
+      "mode": "100644",
+      "sha256": "cbeee8359baa4a445826b78d5fd9d9133ef4deb0be53739e6a7e621a82598c74"
     },
     {
       "path": "docs/plans/dsh-plugin-inventory.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "b80436d9b7be1dd763a86bf6d8c193857d810d5e4fad752a38281f822c7205ca"
     },
     {
       "path": "docs/plans/followups-close.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "8651fb68f896d3360715942c3d797d6f6a1dc5aef988add43fcf9c8e110d42e0"
     },
     {
       "path": "docs/plans/g34-durability-leg.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "6525e99a8e5b27f5ac763511870e68939897fb92d7538b4ecd87a5f957365108"
     },
     {
       "path": "docs/plans/p2-enforcement-scope.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "43e0f2158b2c8ad4eb59925d8bd8951912a69dae254d05dad4e68f9971dff6b9"
     },
     {
       "path": "docs/plans/p3-state-contract.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "9a533def6a630ef8cadf7b50eeac2bff59d0bef8f514f3b2909e979c4937cb7b"
     },
     {
       "path": "docs/plans/p6-dsh-integration-plan.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ddd40ce6273fd465398fd737ba7d7089b4aafec517f5912dd759ca24e6545e79"
     },
     {
       "path": "docs/plans/p6-plan-mode-control-feasibility.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d8f67ec4751670a0872536aaa379c68b7a6c40317769f38cb359631d29a4aec4"
     },
     {
       "path": "docs/plans/p7-post-p6-heads-plan.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a57d05d8abb6a00672c2feb1839080002efc7375e351a970dab28ca72c6f4443"
     },
     {
       "path": "docs/plans/p8-residual-closeout-plan.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "bba25187e50922ae7b31163fade38430155c8d786bce01e3a8e8dd0615422c67"
     },
     {
       "path": "docs/plans/residuals-close.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "394d9110b2de67a9e6ccd4fb934218112f798f7dbcf465dfd07178eda316344f"
     },
     {
       "path": "docs/plans/upstream-4.8.41.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "e2ac48bc778a82fab0b3d980f008bc342f858f0310d195602aae8c1d7fd3cb0d"
     },
     {
       "path": "docs/plans/upstream-pin-maintenance-plan.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "2e2045b6638524ec13ab8f6ab522091a255ddb0ba765c53ffcdef8f065838d9e"
     },
     {
       "path": "docs/platforms/claude-code.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "df1463209f7517029a34696a171b75b9ae5445990e5afd30a21b47f57d7d6194"
     },
     {
       "path": "docs/platforms/dsh.md",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "ee51a865c4ad721764ecb9684be92ba6b3f6aa024063feb7e363d45e1b793ed1"
+      "mode": "100644",
+      "sha256": "eeeda0ea29ef815d6d898848eaa0b0dd2b763cb3f442f8b617a5c768e1fa93ae"
     },
     {
       "path": "docs/platforms/generic.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5e99d782cea9918557c9e725ddeda03e2acc4fca2cb0fb0cf8d3c1054b0d6a15"
     },
     {
       "path": "docs/platforms/mcp.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ea243f04cecffb2829a9e36ec7b0acf3e631ef7eefe54202e135d815d60894ad"
     },
     {
       "path": "docs/platforms/unsupported.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "8547cf39d8d8304712a6e388f5f3db7741ac6b385edf60db47d6d7ba60e8ba1e"
     },
     {
       "path": "docs/preparation/absorb-upstream-v4.9.5.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7745fd8e47c62a46c3fa6da7f60f7540eebe15dacc4888b4fb2c4fb188a496de"
     },
     {
       "path": "docs/preparation/forge-consumer-seam.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "fdc2191e473940db4343a0b4705a55022dd2379f6ee1177dbcaefd07fbcd8783"
     },
     {
       "path": "docs/preparation/p1-memory-research.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "1f54259cb91e7c304e31bfa5ab7f18dc5138ef5d33c9238e446d0c4d5a723fa4"
     },
     {
       "path": "docs/preparation/p1-platform-research.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "135fe0a832ea1c23e34de8e2e696298b40b8596848b59f63bf969001cf0b011f"
     },
     {
       "path": "docs/preparation/p2-enforcement-research.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d9dd50af9defcfd26a8ad6f47714b64dd3efc5baea008976187b610813cbe944"
     },
     {
       "path": "docs/preparation/p6-claim-inventory.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "1038034f0c00124b5269d866214449fba7061a6a1d1ee6f489af28fe6e1b4568"
     },
     {
       "path": "docs/preparation/p6-lane-design.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7a670335bbbe332dccfdea95413594811f6868b473205b14d13ba1cd0528ef9b"
     },
     {
       "path": "docs/preparation/p6-probes.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "57b9955e53e1e8b8985e743df0649d7365a5d3dd96a23b45a388297245c2422d"
     },
     {
       "path": "docs/preparation/p8-residual-closeout.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a0ffa322ad2bd3bd86f6f7d8c4d0587bd4394909eb3b748228342cbf4fbdb217"
     },
     {
       "path": "docs/progress.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "1e4f1686f2478e74f4f167c042645e0751692af701f7789b194d810d4539a633"
     },
     {
       "path": "docs/review/absorb-upstream-v4.9.5-peer-review.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "11a0f59ead2b46b974fa49dcd1184f412e85ca6c342b09db4605db7fbee905f7"
     },
     {
       "path": "docs/review/absorb-upstream-v4.9.5-test-report.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a54c306fea3d817fd2b672330ba931c3887d6cd543251f54f5398dec41bc167d"
     },
     {
       "path": "docs/review/dsh-behavioral-parity-remediation/phase1-coordination.md",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "a9e2e607a576b9aa513bfd5bbb4eca5f462f496ca1eec4754a9ea29c2a2a3ed7"
     },
     {
       "path": "docs/review/dsh-behavioral-parity-remediation/phase1-docs-integrity.md",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "384b7e80459764a0c7ece1d28e2358e46b1ae298ab5dc6646b5d06c45ef4b6fa"
     },
     {
       "path": "docs/review/dsh-behavioral-parity-remediation/phase1-evidence/coordination-raw-evidence.tgz",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5fb597c25bfd4e7345c78757e2eda7a9d4875eb7c607695c750020178e794477"
     },
     {
       "path": "docs/review/dsh-behavioral-parity-remediation/phase1-evidence/state-security-raw-evidence.tgz",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5df6bd3b150955425406698deeadf305d37c2e8fcae558a760703f6b314f7f62"
     },
     {
       "path": "docs/review/dsh-behavioral-parity-remediation/phase1-runtime-normalization.md",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "d561621c8929f45e772adf2b9574357d279e9647a700024d5e6de49de799f607"
     },
     {
       "path": "docs/review/dsh-behavioral-parity-remediation/phase1-state-security.md",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "f583c1329acba13756c0fe257be1e4c858e867d1272e42b726d75f3afce5b9f6"
     },
     {
       "path": "docs/review/g36-g37.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "1e1947e7acdb722443377e3fd474164fa761013abfd0fa2c56da37e7a98f3758"
     },
     {
       "path": "docs/review/p1-event-memory.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3070f1109197d30923e56ae9dcf1ebe39fee14922b2daef57e280005331da346"
     },
     {
       "path": "docs/review/p2-enforcement.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "8cdf5c5100c8e21b84b6682abd6e8eb3ea19d43950d2b71e5eaa5f2fc17c5ff8"
     },
     {
       "path": "docs/review/p3-state-contract.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a9077cbf4dc061250b91dc0d5d46ea5c746203599c52e28c15a106826fbcc49a"
     },
     {
       "path": "docs/review/p3b-durability.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "edac8e4bc18e66362adadb785eecb9ec325fa3ee3307b4d8c1ceff5e5acedc25"
     },
     {
       "path": "docs/review/p4-lifecycle.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5e5050a3fb40332ba8700abeb88e86105a11a8673445a53d760945c0f6d0e29b"
     },
     {
       "path": "docs/review/p5-platform-generality.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ad8268ebe8283d9c98b7cabd6320e57bb527c142030ef7e69a1b15fa0cb887df"
     },
     {
       "path": "docs/review/p6-claim-audit.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "e1fed37fe742ad22a7585817cf9e3506e08b97e795b7e826b3e52d8481cfcefd"
     },
     {
       "path": "docs/review/p6-forge-probe.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3072cdecb25a1f856fd301028a461d3d5d9d7d33c555ccdafa0f2e4970542c5e"
     },
     {
       "path": "docs/review/p6-integration-review.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "bc433290a050ba9f1573eac396999bbe2a58748dabed912f9d675bf885bad142"
     },
     {
       "path": "docs/review/p6-plan-mode-lane.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a3a76685a09ca1b0da0cd7a7531f84289ee132302d6dbb1b5aecc2457bb1009d"
     },
     {
       "path": "docs/review/p6-test-report.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "f417060c0ff8aa418e2210740e2ef91191fd764515980f0d471d7e70bf7ffbac"
     },
     {
       "path": "docs/review/p7-catalog-capture.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "712810a2aad561ae6944d3eff613a6891bdd0df74f09a1f4da55da232b0e52bf"
     },
     {
       "path": "docs/review/p7-evidence-ledger.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3987baa1ed171b07f5f77aeb9bc05dfa28d9c9d56bb0497762831cc27adfb898"
     },
     {
       "path": "docs/review/p7-integration-review.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "b8c962b098112d015d413539517480e36d9b727916fac022b768b65690bab117"
     },
     {
       "path": "docs/review/p8-evidence-ledger.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "dc8699de72c37ec49a51ac39804d097d054be9e8337db07ad6a3dc3f90769b15"
     },
     {
       "path": "docs/review/p8-integration-review.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "593315a25ed50f49bb70368c8548a392d00365b0d52eb9820e65376fcf0a177a"
     },
     {
       "path": "docs/review/pr-a-test-report.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a14682db96c43a8cbfcb349b30d1067497e68feaf821bfa27f35f6c946fbba10"
     },
     {
       "path": "docs/review/pr-b-test-report.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "eaa1633f00f37c75ffb69aac4d31ca76fc34293920031ac1f483fe7db53f1f1a"
     },
     {
       "path": "docs/review/pr40-upstream-pin-matcher-review.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "05e8cf982b2aba93602d8463201da54d6c4878c514b2e63dba0c875cf3f4ed78"
     },
     {
       "path": "docs/roadmap.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "f47fb317e061b9923d0fd27363b93dedc92744cad5b6be4715c348d3e8776c2d"
     },
     {
       "path": "docs/state-contract.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "8521719eb456f2aa65da843a685b570fa00fc197b5d99eb28e69d395369eb379"
     },
     {
       "path": "docs/upstream-suite.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "09da2306c7e348c41f17f639fd485e7eadb06aa9fe3bed615e9c88157c0a97e8"
     },
     {
       "path": "harness/corpus/pact-4.8.39.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "f65472ce706672ac05fb051743351a1fb87890b0f8d8160feb94c7f81c9456b7"
     },
     {
       "path": "harness/corpus/pact-4.8.42.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "8fca1c6fff039c1ec0148bad9c5ce4fed2f65b69f288f3c1de562eb00dc16f0e"
     },
     {
       "path": "harness/corpus/pact-4.9.1.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "6b65b00fb7452aa47e732df4753dfa93d54e27ea248230e6df2059e83cdb37f4"
     },
     {
       "path": "harness/corpus/pact-4.9.4.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ba1c08aada83084293776c8561f35c20247e2eacee0b3c793745e4aebe30af35"
     },
     {
       "path": "harness/corpus/pact-4.9.5.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "18cd01819d95dac26032842eee77be6fc2fddab323511ec10f6d84ad9bf78276"
     },
     {
       "path": "harness/corpus/upstream/README.md",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "94112c9c6244566203e39856c2f5d054c838ea672f8b6ff5d0e838c03b01e476"
     },
     {
       "path": "harness/corpus/upstream/pact-4.8.38.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "08d936513801423c45b88b060c0e662b646b8a6cbf0e825c8bc2b9cd8c06b5e4"
     },
     {
       "path": "harness/pact-pin.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d8191868f131f52af55905202545e60403fa9a2352a1373270a5b4fe0bd485fb"
     },
     {
       "path": "harness/upstream-surface.v1.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "16a8a745db8224ebebcaec1392678ee646fd715ff15a1170d624923e41a6632f"
     },
     {
       "path": "python/bin/pact",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "04d78940447a715d3d0e53d74222db311df6b729d684eeafa85a3ee5c47ea308"
     },
     {
       "path": "python/pyproject.toml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "e2185a1fdec796b11fc8560fc4c8632e764dee76fc66114ea04c3c7a2623aea5"
     },
     {
       "path": "python/src/pact_harness/__init__.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ab1355add527b533f837ee62b88095bd3da6aec385f9c84ea79c09719180731f"
     },
     {
       "path": "python/src/pact_harness/__main__.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a92c665ba47883922dcf0113d86bfe2ae06ceed9d8bdbf44155b70a90d7a8e0a"
     },
     {
       "path": "python/src/pact_harness/adapters/__init__.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "2116fed3737fd9e9f75b7c8383a48de17e7a2689a3041f58c34df248273517e1"
     },
     {
       "path": "python/src/pact_harness/adapters/base.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "f46d9c7846052003914ba985bf323326bfc07d03befdab2bc129e6eea56736ec"
     },
     {
       "path": "python/src/pact_harness/adapters/claude_code.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "559139ea153dc3ff13d854ea9c344a80903576aed8355eaac8ad08bfead38a4f"
     },
     {
       "path": "python/src/pact_harness/adapters/dsh.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a6478dd321e2e94aef71231806df160612e6b9fc6cfe8f30a6b165a07537efb3"
     },
     {
       "path": "python/src/pact_harness/adapters/portable.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3269623e4de39a86af6b6c0ebcba47f2817c20453ce84f945bd9005cab9d1613"
     },
     {
       "path": "python/src/pact_harness/adapters/registry.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3deff93e0358b0564cf7fb358789b4060710ed95bdfd8f3de971b6c401b44575"
     },
     {
       "path": "python/src/pact_harness/capabilities.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "44483343dc226fe0be87d8666f48bc34baac19cdd0046f07137fa846504de3df"
     },
     {
       "path": "python/src/pact_harness/cli.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "8178968d9282c3479b07d7a031ec26c20f8e305a6fbbbf16044c272c8bf0f0ea"
     },
     {
       "path": "python/src/pact_harness/conformance/__init__.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "6cf1618989be3864fd173f75e446a75b5c2a079a14bc2282ba1fcccbec433ffe"
     },
     {
       "path": "python/src/pact_harness/conformance/catalog.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "9c9eccdfa8e91e9b06931ff263c6ce6bc5f0a89a1ec5854af88aef92ee750948"
     },
     {
       "path": "python/src/pact_harness/conformance/claims.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5578870556fae0844902d650bee97b6a6937e7f6e921077a65cf2d0a5adc14c8"
     },
     {
       "path": "python/src/pact_harness/conformance/corpus.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "22784aff4b54731ded29d0cf2743b24e800de46b901a4e1cbd051669167d55de"
     },
     {
       "path": "python/src/pact_harness/conformance/coverage.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "c1ad83ecc3701fff2ec10076cf181a488373c998ce3d6e3c48fa28b66a295223"
     },
     {
       "path": "python/src/pact_harness/conformance/gates.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3c4ac8003c5385cf1219bd1462a2f0268d3e9e68aaf7f65c2f84a43230091bba"
     },
     {
       "path": "python/src/pact_harness/conformance/harvest.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3d468f4c83a50334276afaced236ce25303af76c94ad82570715849a7291c60a"
     },
     {
       "path": "python/src/pact_harness/conformance/parity.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "141aa0f07c9d1432faffe53163802ce04b7480e1eca261cf9ca02814decc4c4a"
     },
     {
       "path": "python/src/pact_harness/conformance/suite.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "4f1e38805a6d45225ae212e326afd706e598e4ad7b84d80818644d6259ec12e1"
     },
     {
       "path": "python/src/pact_harness/conformance/upstream_corpus.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "4421d033c238d0abbb719a8daee0c867c0de05051c0550c4c0a588cb5a5d57a8"
     },
     {
       "path": "python/src/pact_harness/contract/__init__.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "16edb9d61036699be0c7d3e7c08c3a132a61fa4bb81ae9eb32a864acb00b5f43"
     },
     {
       "path": "python/src/pact_harness/contract/_util.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "480461ba03f3b2997b97a7ef07ba7b083a69d3b9416d3898d81cdb166849d956"
     },
     {
       "path": "python/src/pact_harness/contract/codec.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "0b8c7f1c6341ae586ce3363c941d60a29adcdb62b7070605ae0a26ec10413c5c"
     },
     {
       "path": "python/src/pact_harness/contract/directives.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "f255261b8bb39aecb334067ae6b3399bff17d8af03e9b3fdf5aa9eca243466bc"
     },
     {
       "path": "python/src/pact_harness/contract/events.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "24ad1625e614a2985ca892dbf5416ac1f5aba5d178cd67ec77038c8ae4cf5896"
     },
     {
       "path": "python/src/pact_harness/contract/schema/directive.v1.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "492f67f4188d08d171570b5af2c82d8eab8c2e2b8322e48407cd2266c68bf19d"
     },
     {
       "path": "python/src/pact_harness/contract/schema/event.v1.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "909ee1eb266104a4faa4d2488213477b36295814fc9bca45f5629d5824f1d102"
     },
     {
       "path": "python/src/pact_harness/dev.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "0c15c17e668e7743cb92696d7df2f18c87ffb5c07affdcf8ae5ff239a5a250ba"
     },
     {
       "path": "python/src/pact_harness/engine.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "91f984f2dbf20cdcdc6920c41c3f27ad4fa6eae2f1df405f5cceac6de1ee3bae"
     },
     {
       "path": "python/src/pact_harness/errors.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "b9e1e627db28eefb965d1802d1ef613fba4fd71411d150518b4ca9138153cc8c"
     },
     {
       "path": "python/src/pact_harness/install/__init__.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "4c9b830dd9df9ce3c99678f775b5ce651d5c80efcd7e101f876fc25161b8d5dd"
     },
     {
       "path": "python/src/pact_harness/install/claude_code.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "50d11bd72a5607caba2396318ad4b3d645fde6d20962b607608eed0d5397a9b5"
     },
     {
       "path": "python/src/pact_harness/install/dsh.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5f13124986cc35a403c45632ab22a71f082be6aac5b584eb39c746cc268f5e83"
     },
     {
       "path": "python/src/pact_harness/install/generic.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "0e4c76ddb5b88113306c991d1892cff8fa9c7ef61039e623cf826e46cb63e88f"
     },
     {
       "path": "python/src/pact_harness/install/modes.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a08626df6658f7321e594a84c6d85ec267c06187c231935c8ae9ad5f176f7688"
     },
     {
       "path": "python/src/pact_harness/install/venv.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ad6b607024f3a5d886d4fff2337700b8a33b1896947bbfbc9d38a1d4ebb36460"
     },
     {
       "path": "python/src/pact_harness/journal.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "79d10b605e55301735e1564a8aafcd12ea127b77e5b78ebf829ad78264810d93"
     },
     {
       "path": "python/src/pact_harness/journal_lifecycle.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "69657a24d1441f256bfcad9b7ec16d9b114f593f4e3560f3a4f1331450f9e941"
     },
     {
       "path": "python/src/pact_harness/mcp/__init__.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "c1c4b4f434126673de04a86dc8dd669fe1310c509b88fb7f52d7fa1d9cf4dc5c"
     },
     {
       "path": "python/src/pact_harness/mcp/server.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "262bddb873ab330303eebecebcf1c9d057f8f14bc16f609bd2500200d80f4eed"
     },
     {
       "path": "python/src/pact_harness/mcp/tools.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "73b7bb0926799ce9fbfc543e4e24a2803eda336c7872aafb5ab243793ecfcdfd"
     },
     {
       "path": "python/src/pact_harness/memory.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "2ac7fe79e87887b51897533398aa61f91ef0c2cf2809087eca8bd030cdb24c02"
     },
     {
       "path": "python/src/pact_harness/memory_migration.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "679d7f7ad4442603bc42257028ba01e8def24d2de2b068c380742702dcd13bdd"
     },
     {
       "path": "python/src/pact_harness/paths.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a6f09ba0eddce51505db9ef3ac3cc93f8305a022b3343adce99323dd9374b31f"
     },
     {
       "path": "python/src/pact_harness/playbook/__init__.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "66334ceee3e007f1702694a32251ba8f5e02d6a4e7d75b8fda5ed2f9b960e2a3"
     },
     {
       "path": "python/src/pact_harness/playbook/compile.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "9e81119be5bb21a1aaa075602c55459eb7c18cf3eb7f60a2c6322db923bf1774"
     },
     {
       "path": "python/src/pact_harness/playbook/model.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "07df335a311e507e3e611dce019bf025e7204c6744865f8773e8d9654cddc949"
     },
     {
       "path": "python/src/pact_harness/playbook/prose_declarations.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "93ccb2894776a73a158e4db731a222aa4b22df4d0ad7baef9cc93dc50901af0d"
     },
     {
       "path": "python/src/pact_harness/runtime/__init__.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "57a15faf773c9488037e12aacf3ee28e19c599b779931ccae93b95da49fffb2e"
     },
     {
       "path": "python/src/pact_harness/runtime/abi.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "81801f5c8ddafb2b51ddc28ff3858e7ed42a79b6d9ec5e94266e732ae75838a6"
     },
     {
       "path": "python/src/pact_harness/runtime/decode.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7cd5f345492e97620fa3e9a28d184eed04f17a2c193ee8be02d2cacd999f9398"
     },
     {
       "path": "python/src/pact_harness/runtime/env.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "07574a0677e835ede1acaf88b652e1980e1725f1bd81cae5ef2ce560829784df"
     },
     {
       "path": "python/src/pact_harness/runtime/launch.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "73dfd6d693045dc389a950f94081e77736dbcd20dbd752db1a3e991a5e424db2"
     },
     {
       "path": "python/src/pact_harness/runtime/manifest.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d0df0b360f0a89b50f9b349bd99d6bec95c06e9539dda7efd24d7a51077d5a30"
     },
     {
       "path": "python/src/pact_harness/runtime/matchers.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "903afaa989ae45d99d3d06a0b921544965d275ac5846ba26cbda4893f3342735"
     },
     {
       "path": "python/src/pact_harness/runtime/project_memory.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ddfd6f02412d53e3b321b552ec8d9706be7c36bdd4a208d18fb58d9700bb82e8"
     },
     {
       "path": "python/src/pact_harness/runtime/record_read.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "58cc4c1cb7ba300003dfffe1465e5e531506c695fff3ad1b0ce620337e1ac81b"
     },
     {
       "path": "python/src/pact_harness/runtime/registry.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7df076e005fb36cde7624b8eec3ae0be411c199189bdd9cdbcd0bdafe700d3c9"
     },
     {
       "path": "python/src/pact_harness/runtime/transport.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "f45039abc19581640e63357763ba59b1d65ed229ed26dfb13cba9a3ed3148ef9"
     },
     {
       "path": "python/src/pact_harness/runtime/vocabulary.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a4b6a8c5e77c5a5610b3cb59432f6acbb585dd8333f6f576363a6d1af72d255b"
     },
     {
       "path": "python/src/pact_harness/runtime/warm.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5286397edf19b7882c343b8965923a36f9123eb8a06a9fba03c7daf143887b58"
     },
     {
       "path": "python/src/pact_harness/runtime/worker_identity.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "23fb0a06677f35ca1b3329cf45c5ccefa4a9aab0150b2072817f1e8a5c106e9d"
     },
     {
       "path": "python/src/pact_harness/state_contract.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "040c384e2dd1550863e28d7feb10ca42f3dd197a96a6822566ba3d0f1b5922d4"
     },
     {
       "path": "python/src/pact_harness/upstream/__init__.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "13c95ca80dacbfb886b9bbb20dd7f327066f9500a3f235374dedcbc3b4d8b007"
     },
     {
       "path": "python/src/pact_harness/upstream/check.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "f54c13c916ebf593de3155d9a2e86f4e5ea6bc3618ba486ea751642e19e1faab"
     },
     {
       "path": "python/src/pact_harness/upstream/diff.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "e105259ad9013ef30dd5e2016386129949f9d423974c56f799d60a332069a754"
     },
     {
       "path": "python/src/pact_harness/upstream/inspect.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "2034a36c525835a5c9525cfdab013b23445e8f3bc87f5a2c8e12aa044ea28613"
     },
     {
       "path": "python/src/pact_harness/upstream/verify.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "0d27e307f8056a5516bcad348ad7135e4fd5231957775aec0f78c57e7c5caaba"
     },
     {
       "path": "python/src/pact_harness/vendor.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "511542a3f25199b152d4ff3709d69eed1ac5a8533632b631512f1742c0a5b82e"
     },
     {
       "path": "python/tests/_memory_db.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "432ae6dc61478d400721e35ebe61f3d8eaef9330b1b1ef8245e208664fdc1a4d"
     },
     {
       "path": "python/tests/conftest.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "b7509a75cd40a20c50798d201348fee5e0d0740821493c4503c485ddc03e7c7f"
     },
     {
       "path": "python/tests/contract/abi_fixtures.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "6ef54ce36d96d6f8322ddc33ca44346dcc8551fbc16ff42cdb22f2531f04d379"
     },
     {
       "path": "python/tests/contract/conftest.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3ae2bd14856ea978f41d4b72b96afc980bb858feec76830388a528a76cdbb802"
     },
     {
       "path": "python/tests/contract/spec_only_host.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "6caa9a919f2a24a907294b734d54aac0769f47cea240c4d0b795d642096376e9"
     },
     {
       "path": "python/tests/contract/test_abi_alias.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "e4bbf42e3e83265ec5b73f754694d90d5da4eed7c464140d9a2c37b12d285c0b"
     },
     {
       "path": "python/tests/contract/test_abi_claude_fallback.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d42418b9bff6bcacc33c2f7efd76fc041db18986a37f06a89f171312b426e1f3"
     },
     {
       "path": "python/tests/contract/test_abi_contract.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3f59eae29dd1f0b275ed1ec892a1c696865e992277a38b0fde1f2a4983f72ee6"
     },
     {
       "path": "python/tests/contract/test_abi_frame_equivalence.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "cf57e05fa1d3cda92f8be687a4a0481f6c9b711785be00d4a26681bfde1cf652"
     },
     {
       "path": "python/tests/contract/test_abi_import_graph.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7a80d914397451381cf1d0569cc93bb67ed61b08319f5cb1176a4fc0545bc50b"
     },
     {
       "path": "python/tests/contract/test_abi_kind_map.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "c901d15f02731ba845a788633756841d16a1cf2d10d85759697f574a456b8985"
     },
     {
       "path": "python/tests/contract/test_abi_negative_control.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5b86b4b730174361382fb76d5aa35e3cac438343493fbeaee87b51d639831485"
     },
     {
       "path": "python/tests/fixtures/anchored-tree/hooks/hooks.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "2c3826a4ce290c6e45c8a6903051c63898ee381e230f9a2df79f1ee6dd6fa94e"
     },
     {
       "path": "python/tests/fixtures/anchored-tree/hooks/marker_writer.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "814c0066bd3483940e296d4e0462faea9898e1281966964437964a66625ef700"
     },
     {
       "path": "python/tests/fixtures/dsh-parity-frozen-audit-98959a6.manifest.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "1aaffd9510af3edd6ce50ccef263e9f68bfd7b7c2551c6a8c74c93d6524f07c2"
     },
     {
       "path": "python/tests/fixtures/dsh-parity-frozen-audit-98959a6.tar.gz",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "37236eecc60f1ae9d4c0e07bcf87ba126914f14e7610996dcac978b1d51ee212"
     },
     {
       "path": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad"
     },
     {
       "path": "python/tests/matcher_fixtures.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "55c11673919b94f03a8037d97745f3ed99c10cc190c7a17853d556af63077e7f"
     },
     {
       "path": "python/tests/skip_audit.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "004e5efe5285d7f1d9c24627ee2df9f56458786b0822ddc74c957dcef440bbd9"
     },
     {
       "path": "python/tests/test_abi.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a1e4297937c058bcb52abab6ade4caab97f25ac5da5cdb4b6db15889de4304c5"
     },
     {
       "path": "python/tests/test_applicability.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7fbf5d727772fb53b7b0ff7d014985ec3f09a0e1d687c257c451b5e0c58c427c"
     },
     {
       "path": "python/tests/test_capabilities.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "51d8981247424ef35550f563808097be554478bab71112fe8508fd5f7dd9178c"
     },
     {
       "path": "python/tests/test_claim_matrix.py",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "8e3acefaa9d8f40c57fd7accdb186c51ad2f81594dbd866f565850f956b1306e"
+      "mode": "100644",
+      "sha256": "4438e7b31b3360da8cae454950b493d9db0f312f86745714d87a943c761714a0"
     },
     {
       "path": "python/tests/test_claude_adapter.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ffe895f2a45955a93c9b4a315fbfd9b1a65dc2bb79caf4551331c40b8e39bd26"
     },
     {
       "path": "python/tests/test_claude_code_bridged.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "f8bafeb217300bead3e11af5d325dc1dc7d2d1921e3d913ecdedf8422046aae2"
     },
     {
       "path": "python/tests/test_cli.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d5682c2a65fcb00d1c5e349dcb5168fc356d94da1a97dfa969c4bbf4f76164e5"
     },
     {
       "path": "python/tests/test_cli_extra.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "95bc6884f46f6a225e909e3f8a0c3f648d8f3c29f5bb39439499275bfa6009fb"
     },
     {
       "path": "python/tests/test_codec.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "133d04a4832c87aba9091e065163f3016576b3313fd41db67a378af5c0644cff"
     },
     {
       "path": "python/tests/test_conformance.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "c60160141445ca10136e76bf042833b920e03159d13a96735bddb4ec69df3381"
     },
     {
       "path": "python/tests/test_contract_directives.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3f5fe89ee314ddfcca61fb733438efde2a59999cf2064035c569530b3feef72c"
     },
     {
       "path": "python/tests/test_contract_events.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5a2af4448a650324d548857817295040f8f6f0fae35b33cd8f9f8d129dc89845"
     },
     {
       "path": "python/tests/test_decode.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a9dbd186206b7400131082fd213fc413b63bdfa18df30f4f019cf768c948928a"
     },
     {
       "path": "python/tests/test_dev.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3e4d8e4dbac56d3f61fde08f7c672f7f3c4bdf33f72ab1a7cb490756bd97be8f"
     },
     {
       "path": "python/tests/test_docs_claims.py",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "05cb47f7512f65e34a2bc971121c7defc166f0a50d0b2b0afe417a011a914873"
+      "mode": "100644",
+      "sha256": "a613408c6276b5d278576d437710cab2e78674e171f69707cab89e11324c104e"
     },
     {
       "path": "python/tests/test_docs_evidence_ledger.py",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "227ee7cbb9d8f28b32e007ca0b502213cdfb7e4756e141cd980ccd43f64fab7d"
+      "mode": "100644",
+      "sha256": "114183e1f27c00f2cd4aefdf502a2131fc0f00fb0c3385970a21cb5643dd36a3"
     },
     {
       "path": "python/tests/test_docs_unsupported.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "0d6b84b2084d7ec9e32a4a7a967339931ffbb99cc6740c7c2b8f6d7171d12a7f"
     },
     {
       "path": "python/tests/test_doctor_forge.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "fe16437fd1398304b2ae94b29770b39cf12b92e7b9a4be39316210d075288dba"
     },
     {
       "path": "python/tests/test_doctor_github.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "fa55b891fc102004060f1c33caf03cdc7318d78b7340d057b5a77e7704ad9028"
     },
     {
       "path": "python/tests/test_doctor_lifecycle.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7aa767a02d7825bfa251949b9dcd2802a90b947858ed2392725589b79c4afabd"
     },
     {
       "path": "python/tests/test_dsh_adapter.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "c661f69180707bf4a9b8abf6ad30d0a3ac6c79754aa557256676d75bb2cd1b99"
     },
     {
       "path": "python/tests/test_dsh_legacy_frame.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "1cbecb6a78cba3ef709eb89260c1777ccc11f91efcebf24a6a396180f67e2ff9"
     },
     {
       "path": "python/tests/test_dsh_team_mirror.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "fc5910e751f76540ea12c27f5c0ba4fddccc1c7c2646ddb642b089bec80373cd"
     },
     {
       "path": "python/tests/test_engine.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ed1dbad5e6b81473fd8fa2cb1c3f6e0af0ec0ebe7d96b8b2afcab64f348e8db0"
     },
     {
       "path": "python/tests/test_event_coverage.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "e8494c7166e9a92a38e010649977996a7225b483cd305c583e0ee19f64be680a"
     },
     {
       "path": "python/tests/test_gate_matrix.py",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "aedd94bd8ebb49feee22a47e91e02a0246debf9db91e699112ea0efa64cbb757"
+      "mode": "100644",
+      "sha256": "3615e34b7ff790ddeb5b46534f4f423e2013f300d415b5537831fe2ab92fcffe"
     },
     {
       "path": "python/tests/test_harvest.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "62eab063b9bb3c75f69ec71d200500dddeb10f96935b1570831faa561c4d41ff"
     },
     {
       "path": "python/tests/test_hook_diagnostics.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "268b4f65eaa83616e1b2309678647d09e09934ddc0eb2466e82874f0ccfa5a19"
     },
     {
       "path": "python/tests/test_install_dsh.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "1cf503df77079f1ae1865cfb5fb75f17ee5f08f7a56bc3280131086699fd31e4"
     },
     {
       "path": "python/tests/test_install_generic.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "cac14a1a0512739844e8e1f69d1fb14e33ba69eb86e037f3322cbb3fe4a7c2e4"
     },
     {
       "path": "python/tests/test_install_venv.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "8bae69f1454f6803697bae7978c1779365ad83522d2def39805b85df1e0527d2"
     },
     {
       "path": "python/tests/test_journal.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "97b198f78099502e21d0fbdefc15e3a0a77b24fc9861fc406fd39bf2f895282e"
     },
     {
       "path": "python/tests/test_matcher_bridge_witness.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "9a72b4395246dff65d11972243fbb37e7782d7bf6e694380bc0485d4ae297add"
     },
     {
       "path": "python/tests/test_matchers.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "c86705448e1be480c372aa9b5512759b613f3f2fdeec5a39044e152cf21d96b6"
     },
     {
       "path": "python/tests/test_mcp.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5da5282ef6d9f508a89767b90c165df765e52189748d4425c9d4ac9e27ab4f70"
     },
     {
       "path": "python/tests/test_memory.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "6f7d4cf3baafd3408010958011e505d5984ddc410ec4abfaabf1837fbb128e97"
     },
     {
       "path": "python/tests/test_memory_migration.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "23bd6aefce006a1e3970fb0faa23abb6c53022fd6d6fa8cec9c38893cc04e889"
     },
     {
       "path": "python/tests/test_mode_cli.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5c8ec9189c99e087e6e9fb6904f42c99cd9763a12d6219142aa0cf55ea006dbc"
     },
     {
       "path": "python/tests/test_parity_boundaries.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "cee6dc360974b2071a56528dc5f8f95a48f061e1e8ec3fb8b46f3722b21b5348"
     },
     {
       "path": "python/tests/test_parity_evidence.py",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "1646a7559bb3eb2863eed22b448156d9959845e153c9c68f26c1335bebe1542a"
+      "mode": "100644",
+      "sha256": "f145ee02c81d84d8b0eddd725218651648ec793bedcd2165d75313401b78e7ed"
     },
     {
       "path": "python/tests/test_parity_runtime_witnesses.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "b834d9f0cddd63705128d93b9a39320947fef7014cc2f630ea9ae9c3e5a0d269"
     },
     {
       "path": "python/tests/test_paths.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "9969652d73ff294a20cf2e0d3e8b3dace03d7f325d332b1c4153ee606e5701ba"
     },
     {
       "path": "python/tests/test_playbook.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "4ab913ae21f3d5b17ac09f354f105a6ce17aa848f6eba2b2808b1f23118ddfb0"
     },
     {
       "path": "python/tests/test_playbook_dsh_notes.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "0cc4c00d1ec286e6a5ac61e0f447df5b53f1c93fec9bf92ba678b7e6aee4169e"
     },
     {
       "path": "python/tests/test_project_memory_resolver.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "41cbdff943c9a31f5fee9af0d4aac2438f6854e805a41688041cd23de5419ec0"
     },
     {
       "path": "python/tests/test_prose_declarations.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "c67c641e682d1c8e6f8c2095726ca74c9bec36fa6eb7e44bc0cb266f81cd66f3"
     },
     {
       "path": "python/tests/test_record_read.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7f63eda08ea83cda2095752b75acf3ef87c184b7555c492414d53b2a2ca53f71"
     },
     {
       "path": "python/tests/test_registry.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d301647876fbd51f03dafcc9d4cce599ef672865c2f24ada9dcf63e2aa2f8e52"
     },
     {
       "path": "python/tests/test_runtime_env.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "c09e69b82bbf5026fd903fa0ebfcb13a37d40383be5cb663bd6cf5d74d74cb78"
     },
     {
       "path": "python/tests/test_secretary_host_retrieval.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "be1e429a22b0725f3ca8f67961a86d41cda49a753dd9131b760552b19a3f9f19"
     },
     {
       "path": "python/tests/test_session_journal_invariants.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "f3776d862af9c619821bffefa0780f6a2940f258729beccad3fbff2534ff91a8"
     },
     {
       "path": "python/tests/test_skip_audit_e2e.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "afa80a6331d19f022720799515ab6195a86e44a365a00bd87a5ce0064b3342e5"
     },
     {
       "path": "python/tests/test_state_contract.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7e1cc218a79fe377d49a322b90aed1e1d49b6427f713a5e2fad15151e10348b8"
     },
     {
       "path": "python/tests/test_sync_upstream.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "c23df8c9b579b3d03036e43f299d14011dfbc00f75bc254b5808e3b7e108853e"
     },
     {
       "path": "python/tests/test_task_gate_vocabulary.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5b741a60c1c73bd48813101b7fe10a586e8cf86b8040eebbff12926a70264977"
     },
     {
       "path": "python/tests/test_task_mirror_emit.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d1155c24dd5a1a54381ce4bade242824d29557c8cf693e7016f6dc04f5bf91fe"
     },
     {
       "path": "python/tests/test_tier_declarations.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a1425cbdeb3c1bf16af54b889e308b67f855738e8fea25f36f45d3fd63e94f7e"
     },
     {
       "path": "python/tests/test_tool_catalog.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "321afc8a3939bcfc6fab350bcbb3759cbc8aadfdc48bc079fd6dddb1e4e44afb"
     },
     {
       "path": "python/tests/test_turn_stop_contract.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "ea462932e910986437c96c71783ee4871562bbac4b5035f21df4706e3cdca3e7"
     },
     {
       "path": "python/tests/test_turn_stop_decoder.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "da696b323696fa908c44788bd80dffc8efe527ca9a315b985f0722eefa54d1b6"
     },
     {
       "path": "python/tests/test_turn_stop_engine.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "feddc3d1981697d5cff7e140140dfd6c117a218856e1031bc44149c058a44c67"
     },
     {
       "path": "python/tests/test_upstream.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "a2651fe9e56aa25b282426b625df4c3b312fd1def3f4b3a4906f7dfbdf4a4326"
     },
     {
       "path": "python/tests/test_upstream_corpus.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "ca65aaf015948b4d77a8523dfb5e77d2e072071b1951f4590430f904b7ab894e"
     },
     {
       "path": "python/tests/test_upstream_e2e.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3ef2cfd53076fb71f678615581d9fe6bb68072e2ae4bb4e6b84dbbf419dc910d"
     },
     {
       "path": "python/tests/test_vendor.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "2d8f62850bf95933a276353c46c8b1616ac5a68823cccc247b90ce1a18e8ca44"
     },
     {
       "path": "python/tests/test_version.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "11da0bb47b615526ec6e4efc7956bc17c37b8ee8872d1e0f680511f95e973d3f"
     },
     {
       "path": "python/tests/test_warm.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "23aa91a4b71a6006f8c04db30389fa36ed8159681e933fcde6ae34814f9feb9a"
     },
     {
       "path": "python/tests/test_warm_request_bounds.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "d5d7fd63226cc452de47d68f91ad8c188a77f4f70b29de86f6c3988f777ce6bf"
     },
     {
       "path": "python/tests/test_worker_capability.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "034d71b1ef6eecb0773cce10be5fa7e66710f3497a83a78123d98068ef2c95e2"
     },
     {
       "path": "python/tests/test_worker_identity.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "99ddbd12a4a410731b2d35b8e0bdf35f201587cfe7198208993182e67139e589"
     },
     {
       "path": "python/tests/test_worker_identity_private.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "b635472949acbc8889472022e7706149592e1b4a94f321fd7147c63d6bcee7a6"
     },
     {
       "path": "python/tests/test_worker_private_state.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "990b8b2b81da9083eb562abd551b168c03e5d899100949051021d1eedfdcc188"
     },
     {
       "path": "tools/auto-bump.py",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "82979d50bd868341ccc5892ce4121d3a72a0b55222baf168cb021c900c0a2160"
     },
     {
       "path": "tools/bump-radar.py",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "632cf74d104f5685774254863d38384486d3c5a1e24ae0f009acc1613a347146"
     },
     {
       "path": "tools/check-vendor-pin.sh",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "49947b060be81f53465dbbbbdd95342af9ef38cdd5377b8fbb6c64550306b894"
     },
     {
       "path": "tools/durability-lane.sh",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "4d4038ac30149af1e590c85de7aef9b78b7fbdf4415dc4307970743a11542d79"
     },
     {
       "path": "tools/harness-compat.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "876f10b9437161b27bccb735309434c92414a105faec1b2c9716cd0224eb5a11"
     },
     {
       "path": "tools/lifecycle-lane.sh",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "1f4728446cbb2eaea754e1b37cad3bfd2c2be6e0f9a22dd884f4082c74cc4d79"
     },
     {
       "path": "tools/lifecycle_lane_provider.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "23709955c56fa6e9037b6fc8e0432db8b7fe71813765263d2801f0f32993c911"
     },
     {
       "path": "tools/memory-lane.sh",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "508e39c8348e8516708dd47799811f154bc0cd462a0c636dba1b9ba506ae36c3"
     },
     {
       "path": "tools/memory_lane_provider.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "73d06ea767c4425c78f5311f6a98e46748729d94b575fe1318c79444843903f6"
     },
     {
       "path": "tools/mock_model_provider.py",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "f5b5304737b482055bc500e29c2e49a28664dc0a4fcaefe4b9788dd332909403"
     },
     {
       "path": "tools/model-lane.sh",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "2217f7ed52210ab6f2de9eaea421914ff0a131672a5f5c386d2954f73bea4b8d"
     },
     {
       "path": "tools/orchestration-lane.sh",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "6e82769902754ed5e0fe0e0d84f6bc058d86a1822cf4c2b84cd6cdcd65f98811"
     },
     {
       "path": "tools/p6-host-lane.sh",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "47d691c0fd68a96bbae7625abd49a0f90060fbddfdc4f9bcdc8e6728914a23c1"
     },
     {
       "path": "tools/p6_lane_harness/cordis.patch.yml",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "3ae23c4fa7cfb327ebf289732a79f61749d49030e9979848364a5256dec7df2c"
     },
     {
       "path": "tools/p6_lane_harness/index.js",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "0d391bdffa6cc17452d462d8b9c25185a5eb81e981e2588ba07d668920f7224f"
     },
     {
       "path": "tools/p6_lane_harness/package.json",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "d953f318594110603e1d5ee94bf5afd7037cebc39d4e8e750067e83e9044d647"
     },
     {
       "path": "tools/parity_evidence/__init__.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "4bf8763a9a70a2409fed3709d67690d6426f2e90aee8895e29d7d6f4579741e7"
     },
     {
       "path": "tools/parity_evidence/archive.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "e6ca3b24198163fd613a8c7a5febf1ec2de77ccdf0a36c219a3f03af4fac042d"
     },
     {
       "path": "tools/parity_evidence/boundaries.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "26436009faf6d7dac8b7b1d557902254ce688cef76d9e5e05f983703b0e4d414"
     },
     {
       "path": "tools/parity_evidence/cli.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "fbf22fc8dce9036e834273c4ebf66095d05f836a7b5b765a177462730667eae6"
     },
     {
       "path": "tools/parity_evidence/dispositions.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "822bb85a9840c2dbd93ff9b59ee1a9b072875baf614317c6033402cbb16de04d"
     },
     {
       "path": "tools/parity_evidence/frozen_fixture.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "9d87b560f42ae3544e728bf588f470b48dad8a626c72b27645cf473123ea5781"
     },
     {
       "path": "tools/parity_evidence/host_contract_probe.mjs",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840"
     },
     {
       "path": "tools/parity_evidence/probe_fork.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "698ea50cf40d5f08565d7a8c299863614722066e2237055f53d8a3bfc7007ac1"
     },
     {
       "path": "tools/parity_evidence/receipts.py",
       "kind": "file",
-      "mode": "0o644",
-      "sha256": "54f718da2128665caf5f40679f4d978d386c2138dcfeef3766c03668306eb14c"
+      "mode": "100644",
+      "sha256": "aa43f249681110158755b07bdab2eada7849cbadc3d8f851483e4ad8817d428b"
     },
     {
       "path": "tools/parity_evidence/verify_closure.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "db69a76d977884dae449d4eb1e9db1f1650e52e275e692020d72353365209b86"
     },
     {
       "path": "tools/parity_witnesses/__init__.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "942fbe4966bf13f46797f826cd76b6a2ea4c9c71253493579c0f57cb27f41d91"
     },
     {
       "path": "tools/parity_witnesses/runtime_witness_driver.mjs",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "e3dd5db2875471ee4a995c6be40b8a14b1e99957f05ceb0b1dfea30fd41bea7b"
     },
     {
       "path": "tools/parity_witnesses/runtime_witness_runner.py",
       "kind": "file",
-      "mode": "0o600",
+      "mode": "100644",
       "sha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e"
     },
     {
       "path": "tools/plan_mode_lane_provider.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "7de1f40f3a2fffb33ba8f4dd8093a1e2082a19ef06cb55ff51385b550f99d861"
     },
     {
       "path": "tools/publish-npm.sh",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "546484fed65036b73228df7be325f0a3cbd4e37b31a47e4e8f42367ff84bede2"
     },
     {
       "path": "tools/run-upstream-tests.sh",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "eda35de580acc3ddc92490fc8f58747949bccb82b34b90e1ab6909c014bbf72c"
     },
     {
       "path": "tools/state-contract-lane.sh",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "083535a9a40e4be3dd98eed4a68840e37a3883e07426de9783a80456268612e5"
     },
     {
       "path": "tools/sync-upstream.sh",
       "kind": "file",
-      "mode": "0o755",
+      "mode": "100755",
       "sha256": "5419477d6eca179140e154bb992e0d190a253bab69236d9327537d01e37a3928"
     },
     {
       "path": "tools/upstream-known-macos-gaps.txt",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "5d87f561257e8434feb2827d43ea7fc09fe6423ba3d1c78915b48e7514902e55"
     },
     {
       "path": "tools/upstream_recorder/sitecustomize.py",
       "kind": "file",
-      "mode": "0o644",
+      "mode": "100644",
       "sha256": "6f10f95d2340e2693a9e832355e03fa0e921202be531b3ec92cb2fec84ef34a8"
     },
     {
@@ -2142,8 +2148,8 @@
   "receipts": {
     "EV-L1-001": {
       "path": "receipts/EV-L1-001.json",
-      "sha256": "febc851db586dbfb8694acf8fa482930523120ee82bf04584da30e678a15a9a2",
-      "bytes": 9783,
+      "sha256": "766465cddd11d2c95e6dbaa3e8540d47b83c14bf61a30dc24e4bbfc43336e4bc",
+      "bytes": 9897,
       "lane": "L1",
       "rows": [
         "ARCH-01-vendor-pin-integrity"
@@ -2153,8 +2159,8 @@
     },
     "EV-L1-002": {
       "path": "receipts/EV-L1-002.json",
-      "sha256": "11be9dbd018732e69e0b3576ee934fd5cd8553e9058cedd1fd4ca63dac92a7c9",
-      "bytes": 9715,
+      "sha256": "27ec3e4ac072829414d1b480592d4d0540049c483456503cfdf61d014cdf0511",
+      "bytes": 9828,
       "lane": "L1",
       "rows": [
         "INST-01-local-plugin-load"
@@ -2164,8 +2170,8 @@
     },
     "EV-L1-003": {
       "path": "receipts/EV-L1-003.json",
-      "sha256": "cffbc6a51ba868fbba1fef31d6a09412b624960b9a43831a06785d04184dd873",
-      "bytes": 18636,
+      "sha256": "df2fdbf1a5420f46052885246d1c200ec7247b441064643bf7a510e7083cf14d",
+      "bytes": 18750,
       "lane": "L1",
       "rows": [
         "INST-02-installer-profile-patch"
@@ -2175,8 +2181,8 @@
     },
     "EV-L1-004": {
       "path": "receipts/EV-L1-004.json",
-      "sha256": "ee31827bd0beb2d23062e10305d0b15deeeb1a01deb25efe0d97f4a3139fb61a",
-      "bytes": 10448,
+      "sha256": "b5bcca0f7f8b92153500c6c8b7e15d4816b1ddd0ab3b00208bacf815b980700c",
+      "bytes": 10562,
       "lane": "L1",
       "rows": [
         "INST-03-activation-record-keyless"
@@ -2186,8 +2192,8 @@
     },
     "EV-L1-005": {
       "path": "receipts/EV-L1-005.json",
-      "sha256": "3fde0ee676ec4468fd06d3137a5ad8d605c2a70c0ff715e079a7706eeba92ada",
-      "bytes": 9937,
+      "sha256": "51309f558db4a583d35d70342ad15ecbf20cd2239bb2a44675f94dafca9ea09b",
+      "bytes": 10051,
       "lane": "L1",
       "rows": [
         "CLI-01-cli-capabilities"
@@ -2197,8 +2203,8 @@
     },
     "EV-L1-006": {
       "path": "receipts/EV-L1-006.json",
-      "sha256": "fcdccacef4650fd76c49b4602f519be20590150ddee26cd34a7dc418b23922d1",
-      "bytes": 259795,
+      "sha256": "08d2291cf0918e21810e9d1b3be5751ea635de9828917728026b2144e46fbe92",
+      "bytes": 338439,
       "lane": "L1",
       "rows": [
         "CLI-02-doctor-visibility"
@@ -2208,8 +2214,8 @@
     },
     "EV-L1-007": {
       "path": "receipts/EV-L1-007.json",
-      "sha256": "efcde62744086cad1a7fbe8c9d9229c4fcfef771bda85eb12f276543d06ff70b",
-      "bytes": 259751,
+      "sha256": "e152ede4ceed7a3a7192a704a5edda8271addf117330e314b3cee50e47dab266",
+      "bytes": 338395,
       "lane": "L1",
       "rows": [
         "CLI-03-github-readiness-row"
@@ -2219,8 +2225,8 @@
     },
     "EV-L1-008": {
       "path": "receipts/EV-L1-008.json",
-      "sha256": "8113977b67e8981fdbf9b21c31f4df13752729841fad87fac3895a85d215ea3a",
-      "bytes": 9809,
+      "sha256": "715792ccf40c30badc030100926702221c61102a871293485623d1ecaedaf6af",
+      "bytes": 9922,
       "lane": "L1",
       "rows": [
         "MODE-01-mode-resolution"
@@ -2230,8 +2236,8 @@
     },
     "EV-L1-009": {
       "path": "receipts/EV-L1-009.json",
-      "sha256": "318244958df22f1c778503f73391d278a68c1d7baddd69e5267776149c4f0726",
-      "bytes": 259746,
+      "sha256": "d02c45a9e00a6a888765ee08fd1508d38d5b37c54f7465ea74ea036a9b4e90b5",
+      "bytes": 338390,
       "lane": "L1",
       "rows": [
         "ROADMAP-G58-forge-readiness"
@@ -2241,8 +2247,8 @@
     },
     "EV-L1-010": {
       "path": "receipts/EV-L1-010.json",
-      "sha256": "adb690f400f3e8585ca8c6c8907e6527b8f6042588309e3d9743865ed35925e1",
-      "bytes": 9659,
+      "sha256": "6dc0894043cb6eefeabf7d1a6a0d194dd216b770785eb09fb81b7b9aec1c8f30",
+      "bytes": 9773,
       "lane": "L1",
       "rows": [
         "ROADMAP-G59-design-first-gate"
@@ -2252,8 +2258,8 @@
     },
     "EV-L1-011": {
       "path": "receipts/EV-L1-011.json",
-      "sha256": "676b7bd41a6e74477a21a86c8fc7c5f5101877afe21175c1168bce5f824c46dc",
-      "bytes": 9715,
+      "sha256": "3ef9f384d32f4ff29044f03217f3ef31c7e247ee917d0d821e2a621242efae2f",
+      "bytes": 9829,
       "lane": "L1",
       "rows": [
         "ROADMAP-G65-journal-findings"
@@ -2263,8 +2269,8 @@
     },
     "EV-L1-012": {
       "path": "receipts/EV-L1-012.json",
-      "sha256": "60f7079600bf64f1a6c25dafe62e6b30d00b18e80a157e2ec2eb0da8b142d398",
-      "bytes": 9893,
+      "sha256": "66890855cd49af117a80b6e0ef10f24619ccc413014065586ad52770c68adf9f",
+      "bytes": 10007,
       "lane": "L1",
       "rows": [
         "ROADMAP-G67-peer-review-evidence"
@@ -2274,8 +2280,8 @@
     },
     "EV-L2-001": {
       "path": "receipts/EV-L2-001.json",
-      "sha256": "b0e8bdd5b8693d83c7941215842695539e1e48a491dbb8630f382831252886f4",
-      "bytes": 13139,
+      "sha256": "8d63eeb8d8527e01c57b1eb07154f9b76e71693ff34f28b6278cc25db00bef66",
+      "bytes": 13253,
       "lane": "L2",
       "rows": [
         "ARCH-02-registration-topology"
@@ -2285,8 +2291,8 @@
     },
     "EV-L2-002": {
       "path": "receipts/EV-L2-002.json",
-      "sha256": "4f368eb3e85eca9cbf3b00cc765df920496281acf08555dec58244671bcc409d",
-      "bytes": 14350,
+      "sha256": "5e383b8e19e95d7492faaaf6310553dc939c705b755e0af1c3564d8475f18515",
+      "bytes": 14464,
       "lane": "L2",
       "rows": [
         "EVT-tool.pre",
@@ -2299,8 +2305,8 @@
     },
     "EV-L2-003": {
       "path": "receipts/EV-L2-003.json",
-      "sha256": "1a643e8435c0fa360031e668c473c8a12dce93c0e210d5e48a8f0a766f42dd01",
-      "bytes": 15595,
+      "sha256": "fa612e1cff1525e4351cb524b5dc51f8d712fac6923c1996fcb6d9d6e3bb60ad",
+      "bytes": 15709,
       "lane": "L2",
       "rows": [
         "EVT-tool.pre",
@@ -2312,8 +2318,8 @@
     },
     "EV-L2-004": {
       "path": "receipts/EV-L2-004.json",
-      "sha256": "898c6166c66292f1d7bbfae2f391748f1831cecf814a206db57360dc0d67bf4a",
-      "bytes": 13193,
+      "sha256": "343340e34eafb92c146731f4fd941dbb8b8cca979060c8fd48a3c5a1e5b617ff",
+      "bytes": 13307,
       "lane": "L2",
       "rows": [
         "EVT-tool.fail"
@@ -2323,8 +2329,8 @@
     },
     "EV-L2-005": {
       "path": "receipts/EV-L2-005.json",
-      "sha256": "88dca1f3abbcd0a1309fb58c7009db2189f10b7e98fd562c3bc4f8dec02db92a",
-      "bytes": 15052,
+      "sha256": "3f58c7bd2e7132b9bf82bfeccd1d79aeb7479836ae238a9a8f86923a489bdc09",
+      "bytes": 15166,
       "lane": "L2",
       "rows": [
         "EVT-compact.pre",
@@ -2337,8 +2343,8 @@
     },
     "EV-L5-001": {
       "path": "receipts/EV-L5-001.json",
-      "sha256": "89dbede38bdd3a5f115cff8898ad32042bdd59b559f830d2974ed4396c7aa9dd",
-      "bytes": 15643,
+      "sha256": "61710f6dc0b6a293e7eb819fb7f9542f9d1f9375d827bfcf20e04fb980820a66",
+      "bytes": 15757,
       "lane": "L5",
       "rows": [
         "TOOL-ask_user_question",
@@ -2412,8 +2418,8 @@
     },
     "EV-L5-002": {
       "path": "receipts/EV-L5-002.json",
-      "sha256": "903c7729a00cf6c28b2e2ad56f008d7d8b9f3f3e037177ca23bbd49b0d766251",
-      "bytes": 260081,
+      "sha256": "321ee9437be8e7a9c69446b6c6fbce075d5b5135fd90656f04cd1acba2f2ce39",
+      "bytes": 338725,
       "lane": "L5",
       "rows": [
         "TOOLS-01-catalog-compliance",
@@ -2425,8 +2431,8 @@
     },
     "EV-L5-003": {
       "path": "receipts/EV-L5-003.json",
-      "sha256": "953521e0e105749f09a0ce8ba67798641b4f09b7a52bc63da857413e6d515f05",
-      "bytes": 32989,
+      "sha256": "562836d7ccf69b53ef099e34519947fcf23e31eeeb44466c3bf29a24b9de685a",
+      "bytes": 33103,
       "lane": "L5",
       "rows": [
         "TOOL-ask_user_question",
@@ -2500,8 +2506,8 @@
     },
     "EV-L5-004": {
       "path": "receipts/EV-L5-004.json",
-      "sha256": "3d5f74054e0cdad1a40feddfed23958fb6a8a01e35e62298510f22bf5ef323dd",
-      "bytes": 16925,
+      "sha256": "86b200fbaf5d52ebdd4447a7933e6a9d577c477f3b2fbf524017cff2e910ffc4",
+      "bytes": 17039,
       "lane": "L5",
       "rows": [
         "GATE-run_code_capability",
@@ -2520,8 +2526,8 @@
     },
     "EV-L5-005": {
       "path": "receipts/EV-L5-005.json",
-      "sha256": "a35b3d44be96c635a2e593046d10dda8d2572d8d47b2dc59465a3b90af12336e",
-      "bytes": 10236,
+      "sha256": "de39d47832e0be1ce6ede71112eb5912f31d6e5ab4230ae38d3c3cde506c689b",
+      "bytes": 10349,
       "lane": "L5",
       "rows": [
         "BYPASS-TERMINAL-RAW",
@@ -2539,8 +2545,8 @@
     },
     "EV-L5-006": {
       "path": "receipts/EV-L5-006.json",
-      "sha256": "daa78b98321a62083edced01546ccee3875489b2983ce8d49f1d05f12b336a0b",
-      "bytes": 11000,
+      "sha256": "cf81576bba3599a448abd88a828a45ae34ae4cf5d63dc74b0ad1cf012bb673cc",
+      "bytes": 11114,
       "lane": "L5",
       "rows": [
         "BYPASS-UNCATALOGED-ALIAS",
@@ -2555,8 +2561,8 @@
     },
     "EV-L5-007": {
       "path": "receipts/EV-L5-007.json",
-      "sha256": "4ff3e7bbac9301738c15ac051fa9474628a4119282aaf668acc4681824df37c1",
-      "bytes": 13497,
+      "sha256": "4460598df97924d270f1e3b3a2c718455f6f4ece57936cb8ac21a4cb2a181c83",
+      "bytes": 13611,
       "lane": "L5",
       "rows": [
         "HOOK-track_files",
@@ -2570,8 +2576,8 @@
     },
     "EV-L5-008": {
       "path": "receipts/EV-L5-008.json",
-      "sha256": "e93ff06664401bea0e75704881492ebc7db0a32343ceec08508a188533aeed7f",
-      "bytes": 13026,
+      "sha256": "5aab67ee5bca0142be4bc438be55b7187ff3590583e2752e68f3e94f29ccf486",
+      "bytes": 13140,
       "lane": "L5",
       "rows": [
         "BYPASS-TERMINAL-RAW",
@@ -2598,8 +2604,8 @@
     },
     "EV-L6-001": {
       "path": "receipts/EV-L6-001.json",
-      "sha256": "39c3f1a7b999c529a5ac55643f3c7210467c63aa08b64b0f2b49d59e016a0b98",
-      "bytes": 10430,
+      "sha256": "90423829b932f729f2008d61e623d36ed0f828164a5ce566ce522bcf0e2c5ef8",
+      "bytes": 10544,
       "lane": "L6",
       "rows": [
         "PEER-ROSTER-INJECT"
@@ -2609,8 +2615,8 @@
     },
     "EV-L6-002": {
       "path": "receipts/EV-L6-002.json",
-      "sha256": "ef031280e3aa43cba86a8b009e20c497a400be08ca6ae90723bfea27d892a2bd",
-      "bytes": 10639,
+      "sha256": "d0956a2739af09ec22f53768216fc017d057030ef02346719ea764fe4303a068",
+      "bytes": 10753,
       "lane": "L6",
       "rows": [
         "PEER-ROSTER-WRITER"
@@ -2620,8 +2626,8 @@
     },
     "EV-L6-003": {
       "path": "receipts/EV-L6-003.json",
-      "sha256": "d1401b628cc562cb5a133076ac7d28c94c339ec6d8354e9b793ac274ed34c6c5",
-      "bytes": 11915,
+      "sha256": "1847cf926abc31de658f6b22e1f869de59b58f1ccbb11992df5957a7678d647f",
+      "bytes": 12029,
       "lane": "L6",
       "rows": [
         "PEER-ROSTER-WRITER",
@@ -2634,8 +2640,8 @@
     },
     "EV-L6-004": {
       "path": "receipts/EV-L6-004.json",
-      "sha256": "71fcaf8b5c14806291d3f29bc6943677328dcea33fb85c89519ccc8b67259a33",
-      "bytes": 11082,
+      "sha256": "bbb5b108b2c192230215b6b74409a64e140008c30266f26cc198623293bf736c",
+      "bytes": 11196,
       "lane": "L6",
       "rows": [
         "PEER-TEAMMATE-IDLE"
@@ -2645,8 +2651,8 @@
     },
     "EV-L6-005": {
       "path": "receipts/EV-L6-005.json",
-      "sha256": "d1e483bb981a8acd9f5e8b78d52cedd1dd53a1dfd70881cf2f8514b4f7712d36",
-      "bytes": 11734,
+      "sha256": "c6dcf6212b3486377f023503ceaeb4f963a09278460d46848657fb31fa23e02b",
+      "bytes": 11848,
       "lane": "L6",
       "rows": [
         "PEER-MISSED-WAKE-SCAN"
@@ -2656,8 +2662,8 @@
     },
     "EV-L6-006": {
       "path": "receipts/EV-L6-006.json",
-      "sha256": "da2a816339d539189fcde15f2ed8b870ff20dc77dd751c614aa0c99af15006f7",
-      "bytes": 12596,
+      "sha256": "ed0096417011b56df3cba594a3009a758131091b9958c09ccac5350ba35e03a4",
+      "bytes": 12786,
       "lane": "L6",
       "rows": [
         "PEER-DELIVERABLE-WAIT"
@@ -2667,8 +2673,8 @@
     },
     "EV-L6-007": {
       "path": "receipts/EV-L6-007.json",
-      "sha256": "d4b1f93bbafced22efc31ceef9c39b5e8e9a225f47fdf3830182b097ff2ec359",
-      "bytes": 12569,
+      "sha256": "673d16cfd4b5196f7ef6565f4092e09bde5f174002dc464ae1b43eb7dae36e2b",
+      "bytes": 12683,
       "lane": "L6",
       "rows": [
         "PEER-INBOX-WITNESS",
@@ -2679,8 +2685,8 @@
     },
     "EV-L7-001": {
       "path": "receipts/EV-L7-001.json",
-      "sha256": "8328d4d8d6cfe9117c0e3272bce9846f33156640c6e9bdc0c61ca63ecff8422e",
-      "bytes": 9920,
+      "sha256": "af1d33c8e0e628b9c1e56462cca492e87be42c50c316cde0a156da068736c380",
+      "bytes": 10033,
       "lane": "L7",
       "rows": [
         "HOOK-session_init",
@@ -2691,8 +2697,8 @@
     },
     "EV-L7-003": {
       "path": "receipts/EV-L7-003.json",
-      "sha256": "8a78d01167d7e364be42b09f353fa25f015fce6cb8c435a6b70707f3ba84f60c",
-      "bytes": 12133,
+      "sha256": "edb25ac57590241a558d746702cff83dffb9d0e4aa25fcb56f731af50aa67dab",
+      "bytes": 12247,
       "lane": "L7",
       "rows": [
         "STATE-ROOT-CONTRACT"
@@ -2702,8 +2708,8 @@
     },
     "EV-L7-004": {
       "path": "receipts/EV-L7-004.json",
-      "sha256": "6361d369a745c286a384bddf6a0059d0ced5e5f2277186239525ef2856f1fb68",
-      "bytes": 13145,
+      "sha256": "7e29c9032cd32aafa7fc0f5490de7e689eee26eac0bce88356d1c25cd9654cd0",
+      "bytes": 13259,
       "lane": "L7",
       "rows": [
         "STATE-AGENT-MEMORY"
@@ -2713,8 +2719,8 @@
     },
     "EV-L7-005": {
       "path": "receipts/EV-L7-005.json",
-      "sha256": "2cc9b7e947009aa22d7d18ff1b00cc7172ad7340c75b0dd8c73d87d2c174db0b",
-      "bytes": 13139,
+      "sha256": "517f20dffb725de7c19be2cd0462592883f742e0ce5a213bde972ee863097c0f",
+      "bytes": 13253,
       "lane": "L7",
       "rows": [
         "STATE-PROJECT-MEMORY",
@@ -2725,8 +2731,8 @@
     },
     "EV-L7-006": {
       "path": "receipts/EV-L7-006.json",
-      "sha256": "d43b13dd62e373dcff747656a04de3c385b7ae8c75c2ddfd195ef78190617045",
-      "bytes": 11657,
+      "sha256": "454fedbc86bd20e363e896677d85044b45c48b74f2e08cd8e4b6959fdd4b9ef1",
+      "bytes": 11771,
       "lane": "L7",
       "rows": [
         "STATE-MEMORY-CHAIN"
@@ -2736,8 +2742,8 @@
     },
     "EV-L7-007": {
       "path": "receipts/EV-L7-007.json",
-      "sha256": "b7b03050d7ac2e8f9f72f6d6977d217f5aa5f29152a06fa24b28ba5920c80fc8",
-      "bytes": 13232,
+      "sha256": "e460780d8b492ba0764f5c3d7d3481b06e49e51a0a9cf4e4bc7c28be1a036e81",
+      "bytes": 13346,
       "lane": "L7",
       "rows": [
         "STATE-WORKTREE-SKILLS"
@@ -2747,8 +2753,8 @@
     },
     "EV-L7-008": {
       "path": "receipts/EV-L7-008.json",
-      "sha256": "bbc28eef8726115c498f2d76be2350f4d1c3f1f928276698c64234fbf13910ee",
-      "bytes": 11486,
+      "sha256": "7f244265c743c1554ab491a361d59a2c7ef097d8a38382b5540297113b4d872a",
+      "bytes": 11600,
       "lane": "L7",
       "rows": [
         "STATE-ROOT-VALIDATION"
@@ -2758,8 +2764,8 @@
     },
     "EV-L9-001": {
       "path": "receipts/EV-L9-001.json",
-      "sha256": "c8d845c191e796803dfdf78bbe8177ab065178d71333425b5ee60b65bd2bec80",
-      "bytes": 9708,
+      "sha256": "e25ea91a03290d5984bfda2049d38415b913208bb57af9fcd26c3bb2ccdf03c5",
+      "bytes": 9821,
       "lane": "L9",
       "rows": [
         "PLB-PERSONA"
@@ -2769,8 +2775,8 @@
     },
     "EV-L9-002": {
       "path": "receipts/EV-L9-002.json",
-      "sha256": "8d38519aa8a28cdeca174b2095cf2122c654d20858045e77715e0d9c99ed515b",
-      "bytes": 9855,
+      "sha256": "abb263c4d0f44391c52817f889c5353691cd29081537f3035380a8a7f32e6f65",
+      "bytes": 9969,
       "lane": "L9",
       "rows": [
         "PLB-COMMANDS"
@@ -2780,8 +2786,8 @@
     },
     "EV-L9-003": {
       "path": "receipts/EV-L9-003.json",
-      "sha256": "e998434c242f6e00a8143cca18d3ef3ff14a79392df6060a267f13405e77e148",
-      "bytes": 10491,
+      "sha256": "3499a5648ea65a96d7c5a96e6c25bbd8430da950ec2a7445e7de826a76ec7c18",
+      "bytes": 10604,
       "lane": "L9",
       "rows": [
         "PLB-SKILLS"
@@ -2791,8 +2797,8 @@
     },
     "EV-L9-004": {
       "path": "receipts/EV-L9-004.json",
-      "sha256": "f11468a2b9a41e121651d2eb6016a6463728605c63a8810703559fed6b8c850b",
-      "bytes": 9731,
+      "sha256": "a29fa013a7e1e0cc913142c2fdec717b6443431f303448f390e0f462b20fc78c",
+      "bytes": 9845,
       "lane": "L9",
       "rows": [
         "PLB-PROTOCOLS"
@@ -2802,8 +2808,8 @@
     },
     "EV-L9-005": {
       "path": "receipts/EV-L9-005.json",
-      "sha256": "cd9ed30f233d54814989660e97c00ff18ceb20ca8f96ee87cc14cfa56e6728e0",
-      "bytes": 9862,
+      "sha256": "4dd9b9456895b8e7117c77f789a1ac4d2784d77c8f97e375d1c02945f392b395",
+      "bytes": 9976,
       "lane": "L9",
       "rows": [
         "PLB-REFS-TEMPLATES"
@@ -2813,8 +2819,8 @@
     },
     "EV-L9-006": {
       "path": "receipts/EV-L9-006.json",
-      "sha256": "a1a24dcaa0108bb9c09c2abe45158eb8a0c2795bcc3e2bfc323a5745edb5e012",
-      "bytes": 9831,
+      "sha256": "b2feab5eff3c824c9ab6defebfcf31fcba17eed7d620ed058963c46d9307f67a",
+      "bytes": 9945,
       "lane": "L9",
       "rows": [
         "PLB-SCRIPTS-BIN"
@@ -2824,8 +2830,8 @@
     },
     "EV-L9-007": {
       "path": "receipts/EV-L9-007.json",
-      "sha256": "21712115f6b3ad87c37b113ddeb538513980494ba2ac812b5bd10f0172fe1aa5",
-      "bytes": 9903,
+      "sha256": "eea219e202624ac6f3d4923a05581adbaf4756d83c25def40673e289bd0e9d81",
+      "bytes": 10016,
       "lane": "L9",
       "rows": [
         "PLB-SUPPORTING"
@@ -2835,8 +2841,8 @@
     },
     "EV-L9-008": {
       "path": "receipts/EV-L9-008.json",
-      "sha256": "ab9a229dce64521c038b1eee5a01283e06f62bb7c881bfe44755f660a61c15df",
-      "bytes": 9817,
+      "sha256": "60d6283325842bc2a7297947f8f46b5fde83deee0ac38186e0aaa47e8145691e",
+      "bytes": 9931,
       "lane": "L9",
       "rows": [
         "PLB-BUNDLED-ASSETS"
@@ -2846,8 +2852,8 @@
     },
     "EV-L9-009": {
       "path": "receipts/EV-L9-009.json",
-      "sha256": "5b197f8c7c0f6862396cef6e9525a8167b5e85cc1768888ad328631f8d44e374",
-      "bytes": 10094,
+      "sha256": "e9b156ebcddea4b6e62f891e9b153ce0ee47801566e67a001574a2f7432392fc",
+      "bytes": 10208,
       "lane": "L9",
       "rows": [
         "PLB-DSH-NOTES"
@@ -2857,8 +2863,8 @@
     },
     "EV-L9-010": {
       "path": "receipts/EV-L9-010.json",
-      "sha256": "7b67b11fdc08643401c23e5407966ce647d93077356a9be592b1a1c17045ee9e",
-      "bytes": 9855,
+      "sha256": "a42d466fb585db10711ebb562b8f83cbec285faa246e1a823b474da1480d531c",
+      "bytes": 9969,
       "lane": "L9",
       "rows": [
         "PLB-PLAN-MODE-BOUNDARY"
@@ -2868,8 +2874,8 @@
     },
     "EV-L9-011": {
       "path": "receipts/EV-L9-011.json",
-      "sha256": "b49b7bd30538f822c90ec76a9a736acd3ed02ba4bb179676eb633b059591c4ce",
-      "bytes": 9916,
+      "sha256": "a98b33f7ed50f1e94359fbcabbafc432c7a8a464e7a1d966f5db52e63581f6b8",
+      "bytes": 10030,
       "lane": "L9",
       "rows": [
         "OPT-TELEGRAM"
@@ -2879,8 +2885,8 @@
     },
     "EV-L9-012": {
       "path": "receipts/EV-L9-012.json",
-      "sha256": "b489916d876d0b4ddc985d78d78d6103da43dd620a2e7249ecec2333c4d35e03",
-      "bytes": 9864,
+      "sha256": "1f62bac446afd77d5b2123dddb898991dfb728fc28568838b565abc906e3586c",
+      "bytes": 9978,
       "lane": "L9",
       "rows": [
         "OPT-N8N"
@@ -2890,8 +2896,8 @@
     },
     "EV-L9-013": {
       "path": "receipts/EV-L9-013.json",
-      "sha256": "064b2cac8521a409301bf1cdc9bc40ad4cdef56639354bf7458165388e6aef08",
-      "bytes": 14251,
+      "sha256": "80dfaf1ba32152809d9bae888211e6c7d4815462f0eb0100d3461605320bd9e7",
+      "bytes": 14364,
       "lane": "L9",
       "rows": [
         "OPT-N8N",
@@ -2912,8 +2918,8 @@
     },
     "EV-L9-014": {
       "path": "receipts/EV-L9-014.json",
-      "sha256": "24a6aabcd8bae03537aaef817ae10b2f22fac3541c9a3961247e36ea12d87179",
-      "bytes": 12191,
+      "sha256": "4a1bfefe2179480cb9384aecc3c753721ad61a1a45138a3d5bb0cf5fe86f1d2b",
+      "bytes": 12305,
       "lane": "L9",
       "rows": [
         "PLB-PERSONA",
@@ -2928,8 +2934,8 @@
     },
     "EV-L10-001": {
       "path": "receipts/EV-L10-001.json",
-      "sha256": "160735a1286e725b54dd990fe6ca02be040b50adc0251710b77ee14aa7f398b4",
-      "bytes": 11700,
+      "sha256": "a90984b628c3cd825bf88c49318f72a8851cb6f5e9e3f452d2d2e2c5fafe3b3e",
+      "bytes": 11814,
       "lane": "L10",
       "rows": [
         "NFR-01-state-permissions"
@@ -2939,8 +2945,8 @@
     },
     "EV-L10-002": {
       "path": "receipts/EV-L10-002.json",
-      "sha256": "48636a4b37abf099997a5861398c6523915527c146b44c3c55e24a9cb86bea33",
-      "bytes": 11427,
+      "sha256": "79f9af879cd538b007b37f9c035d934f0dfa9c181c89f71ad668c3ca08da2217",
+      "bytes": 11541,
       "lane": "L10",
       "rows": [
         "NFR-02-path-symlink-boundaries"
@@ -2950,8 +2956,8 @@
     },
     "EV-L10-003": {
       "path": "receipts/EV-L10-003.json",
-      "sha256": "2d4ab5e42afd229c7f806fad194ed2daf5bfad560fcaf9535a5748a3af868e5a",
-      "bytes": 11724,
+      "sha256": "ce164b4ffc7db9ef476961d1f9e0596eed194bc3e8132e632f3e8e99d4c85db8",
+      "bytes": 11838,
       "lane": "L10",
       "rows": [
         "NFR-02-path-symlink-boundaries"
@@ -2961,8 +2967,8 @@
     },
     "EV-L10-004": {
       "path": "receipts/EV-L10-004.json",
-      "sha256": "a5c4060f9b86ac90ed7d305de1cfeecc1a49f5c6dae23361f6d9bbc258bb2b42",
-      "bytes": 11188,
+      "sha256": "5ad483ac0e4b1625f0a1d94ca17468cf3408af9e7b25c21cd3c0d1bfebcb1399",
+      "bytes": 11302,
       "lane": "L10",
       "rows": [
         "NFR-02-path-symlink-boundaries"
@@ -2972,8 +2978,8 @@
     },
     "EV-L10-005": {
       "path": "receipts/EV-L10-005.json",
-      "sha256": "5407d2e8b7e67a59e4a6b88b85dec99ce7122935bfe4e601b416c9b82d38765e",
-      "bytes": 13911,
+      "sha256": "67d3d3af5cc5c2f0bc58c33cadf58a996e7766e0fe29cdff3c0e13e8002e38a5",
+      "bytes": 14025,
       "lane": "L10",
       "rows": [
         "NFR-03-sanitization-and-bounds"
@@ -2983,8 +2989,8 @@
     },
     "EV-L10-006": {
       "path": "receipts/EV-L10-006.json",
-      "sha256": "031c32193d108f50303f5f0a71b0e2b9da00153850f5f3e2d8e3ef4a959a642d",
-      "bytes": 11998,
+      "sha256": "441305e6e881eb87f232a7402415294d6614c1e2c493dd796fbea7652b523275",
+      "bytes": 12112,
       "lane": "L10",
       "rows": [
         "NFR-03-sanitization-and-bounds"
@@ -2994,8 +3000,8 @@
     },
     "EV-L10-007": {
       "path": "receipts/EV-L10-007.json",
-      "sha256": "7c38e09c1622298b735ec527e76706278428663ec89aa42934f3872e544db6a5",
-      "bytes": 12404,
+      "sha256": "dd003101a65f07373a4b6ccd184696b258812d789996e74f50663ffe125bf4a0",
+      "bytes": 12594,
       "lane": "L10",
       "rows": [
         "NFR-04-worker-identity-integrity"
@@ -3005,8 +3011,8 @@
     },
     "EV-L10-008": {
       "path": "receipts/EV-L10-008.json",
-      "sha256": "a2247fe1319dad0bd0f00f079180e7dd011d2fc656f2d191fe118fb63ea713d6",
-      "bytes": 10734,
+      "sha256": "4345d011f9faf005269715a0c0197df1aa6621daa1f7a650d1dcc8874a46f8f8",
+      "bytes": 10848,
       "lane": "L10",
       "rows": [
         "NFR-06-fail-direction"
@@ -3016,8 +3022,8 @@
     },
     "EV-L10-009": {
       "path": "receipts/EV-L10-009.json",
-      "sha256": "d8c7bc94b7a755ef146efb7a6c7a0f63914aa1e56d9f79f734c7874d44f24bec",
-      "bytes": 15539,
+      "sha256": "9ffc849e9eda87006b2990b2ea8abb76de3e0a3f6b132ac0acb3046a5ac32e1e",
+      "bytes": 15653,
       "lane": "L10",
       "rows": [
         "NFR-06-fail-direction",
@@ -3028,8 +3034,8 @@
     },
     "EV-L10-010": {
       "path": "receipts/EV-L10-010.json",
-      "sha256": "74d4aaf09c28db828f7e968cd291f93f1bfc4dcd9e9caf404daf43a3e2d9c2cd",
-      "bytes": 10751,
+      "sha256": "776b1789ad2ce73d5de2fd8b0eeff5fb1de130b6488b8f5d15961212ee5d3e98",
+      "bytes": 10865,
       "lane": "L10",
       "rows": [
         "NFR-06-fail-direction"
@@ -3039,8 +3045,8 @@
     },
     "EV-L8-015": {
       "path": "receipts/EV-L8-015.json",
-      "sha256": "d34dbaa0a87b316b9ccc2b2b5bff66741a85bb62768f8a87ffdf479ef5f459d3",
-      "bytes": 16074,
+      "sha256": "09b7ec6e2d470c7f4743f8bc2bfb162378a45a2f33d3e4e99166ab02e0419638",
+      "bytes": 16188,
       "lane": "L8",
       "rows": [
         "TASK-01-mirror-write-through"
@@ -3050,8 +3056,8 @@
     },
     "EV-L8-016": {
       "path": "receipts/EV-L8-016.json",
-      "sha256": "6454c4bd537f38c431a1c0ad5e1aff6848741ad0e7e9b128a7874f2fb7db6825",
-      "bytes": 720037,
+      "sha256": "761b1ed5fbaef22e532e7618520c3c78d70c631512c9cea4496e7b314dbaf656",
+      "bytes": 720151,
       "lane": "L8",
       "rows": [
         "TASK-02-metadata-merge"
@@ -3061,8 +3067,8 @@
     },
     "EV-L8-017": {
       "path": "receipts/EV-L8-017.json",
-      "sha256": "b9fb2af8ed91f6d59bd8ffc6a1d399faf6db4120b5913be2d42343e5d3cdc088",
-      "bytes": 22630,
+      "sha256": "b5843843efee7655dbd5e1634d5e131653d4e734dd82d378ec4095ebac13674f",
+      "bytes": 22744,
       "lane": "L8",
       "rows": [
         "LIF-01-stop-agent-taskstop"
@@ -3072,8 +3078,8 @@
     },
     "EV-L8-018": {
       "path": "receipts/EV-L8-018.json",
-      "sha256": "64800b956413ce331de6482872fd8d07bee27b04ffc07f3c11a853b440ba68d8",
-      "bytes": 16743,
+      "sha256": "4af951ad75aefaf3ab0d684356ba4709c94da4dfa06ec44f04e97151fa834fde",
+      "bytes": 16857,
       "lane": "L8",
       "rows": [
         "LIF-02-wake-ledger"
@@ -3083,8 +3089,8 @@
     },
     "EV-L8-019": {
       "path": "receipts/EV-L8-019.json",
-      "sha256": "3df73a62c2720927d29d4dbe0e848a0f170b7e45dc2e11e2110ce68744a43263",
-      "bytes": 38445,
+      "sha256": "b168b88f540e7addc8c101e0c2adbc8878ecf5312218b483d39b79c71bba9c3e",
+      "bytes": 38559,
       "lane": "L8",
       "rows": [
         "LIF-03-adoption-reconcile"
@@ -4459,8 +4465,8 @@
       "inventory": {
         "present": true,
         "fileCount": 10,
-        "totalBytes": 1398069,
-        "digest": "329b235e7b24d3747aac96a34843a7c97dfac227c82ae8ca1c8e32eb12162559",
+        "totalBytes": 1396997,
+        "digest": "5fe18268b5535a6093469dc75a54ebf7a0a0555da0ee268627021ed58cb21cdd",
         "entries": [
           {
             "path": "runtime-witnesses/archive/scripts/3e5a65564d4ce1fd5c61822e7a642f171feb4e77f8509430f8e153aaaf61106e",
@@ -4480,37 +4486,37 @@
           {
             "path": "runtime-witnesses/audit.json",
             "bytes": 3384,
-            "sha256": "25111ae9e1af69b85d066ba3067ed788083a691cd92ba9bae06270ceb33f5da2"
+            "sha256": "6d6419153afae73cb8af7865d3e60ed4a8a5191370220a240781365383937f51"
           },
           {
             "path": "runtime-witnesses/raw/d7-calls.stderr.txt",
-            "bytes": 8179,
-            "sha256": "50d91759c94eb39b919c33ba7f53b1d333fafab60e4078629722ec4ead0b9071"
+            "bytes": 8174,
+            "sha256": "92b780a72a52dc2359c7b175b5c2d211a03d155651887967b24c879f81c1393b"
           },
           {
             "path": "runtime-witnesses/raw/d7-calls.trace.json",
             "bytes": 117264,
-            "sha256": "9a1bce16653f7aaaa03ceca5655c16cb633e2767f1b0efa363f6e5692cccd917"
+            "sha256": "6e9eff1def37a0ed3a0b0f0e0479f525d34d5a7c8fd2f9ca647a737f6c129940"
           },
           {
             "path": "runtime-witnesses/raw/f01-arms.stderr.txt",
-            "bytes": 71363,
-            "sha256": "6529cfd1072b88dd68e3309660e71a295ba8280f2bb5b4fcc5b3347ffde9e391"
+            "bytes": 71275,
+            "sha256": "4d3020a91556c1cccf20accf973f2c004c56d14e7d4c6954e55e302d81db7783"
           },
           {
             "path": "runtime-witnesses/raw/f01-arms.trace.json",
-            "bytes": 395922,
-            "sha256": "3aa0bf697a428473da28a528e24ecdab2f66fe16c2ea00a4b91e8f1c4b53695c"
+            "bytes": 395918,
+            "sha256": "7159e3a2e5a136d02dc0b0f614d34989a03b5a8231698f671bf4dbbcd2fdfb3c"
           },
           {
             "path": "runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json",
-            "bytes": 193642,
-            "sha256": "934e74e6e38c9c80b8865cf9e35614dcb1a767d9a62ec3bf833c9ee968a3440a"
+            "bytes": 193695,
+            "sha256": "1d76744968b487bb8122897ca8bcbc8e1785704b0b3b10fdb5a3a628531e8f0f"
           },
           {
             "path": "runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json",
-            "bytes": 405488,
-            "sha256": "fba7c7cdca52d825162da095bce015055ceb76a60a488857d01d25654179193e"
+            "bytes": 404460,
+            "sha256": "a909decd5eefc5a3d59c90a651df051029685f9b6828b4e5e01addc14f6f75cd"
           }
         ]
       },
@@ -4523,7 +4529,7 @@
       "auditFile": {
         "path": "runtime-witnesses/audit.json",
         "bytes": 3384,
-        "sha256": "25111ae9e1af69b85d066ba3067ed788083a691cd92ba9bae06270ceb33f5da2"
+        "sha256": "6d6419153afae73cb8af7865d3e60ed4a8a5191370220a240781365383937f51"
       }
     }
   ],
@@ -4613,49 +4619,49 @@
       "receiptId": "EV-AF01-ORIGINAL",
       "path": "receipts/EV-AF01-ORIGINAL.json",
       "bytes": 15984,
-      "sha256": "3d730f28d66c4e067a808e0be7a3622d8a098123235d0bd817befe1c1cafeb94",
+      "sha256": "62a6cec23b386787ea955474385b413474e7bf1d273b022711fdd8ff80d309cb",
       "lane": "AF01"
     },
     "EV-AF01-RETRY": {
       "receiptId": "EV-AF01-RETRY",
       "path": "receipts/EV-AF01-RETRY.json",
       "bytes": 17483,
-      "sha256": "cc3bd59598567202d49e0bdb047d9c0f5cfadaf3edd3c549c986840fb954439b",
+      "sha256": "a26266609947c5ed130bb81c8decd64c71721865ed38d66e66420d0850aed905",
       "lane": "AF01"
     },
     "EV-BOUND-D08": {
       "receiptId": "EV-BOUND-D08",
       "path": "receipts/EV-BOUND-D08.json",
-      "bytes": 29395,
-      "sha256": "b29b8fbb898707753004680c905464ae3eebee7606bbfe7f12fc3408accf7aae",
+      "bytes": 29399,
+      "sha256": "36cb7bb8970d8e88f215beb907bf1ef9ad219b11a08edc65a4d11e3087d240c5",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-EVIDENCE": {
       "receiptId": "EV-BOUND-EVIDENCE",
       "path": "receipts/EV-BOUND-EVIDENCE.json",
-      "bytes": 34607,
-      "sha256": "7555fea091cfb38f4f6b6b8ad72f3ef78cedbde3d80fbbc3b03541d8ff86601c",
+      "bytes": 34609,
+      "sha256": "4a9d566cf6be5678470096ee083c7b2f733050cb409833b782a2c800be97abec",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-F04": {
       "receiptId": "EV-BOUND-F04",
       "path": "receipts/EV-BOUND-F04.json",
-      "bytes": 63545,
-      "sha256": "ce8955685e338fecb64d33901aeb8dacd99bbb7cb4694b7d8154afe50e94b339",
+      "bytes": 63546,
+      "sha256": "8bf3d3d70892fc3b2e59652d8a7e066a9915f3976acffd5c24d3f1c0bd1230af",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-F05": {
       "receiptId": "EV-BOUND-F05",
       "path": "receipts/EV-BOUND-F05.json",
-      "bytes": 38115,
-      "sha256": "bf3d85674bf96d62edc6eb76e017a0c7eb7a884ecbcae0b6c163098ec523b08f",
+      "bytes": 38119,
+      "sha256": "9cb89c6af247a312af6ca6845ae5c723418c8a47091800fec13a7dc85a8b1002",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-F07": {
       "receiptId": "EV-BOUND-F07",
       "path": "receipts/EV-BOUND-F07.json",
-      "bytes": 98073,
-      "sha256": "11a6276811c2836c0d233f004b0b1476c7e1e642a86f925fcadde9045ce1e337",
+      "bytes": 98077,
+      "sha256": "617cecaa2900ef40100579c2777c984fea3c2916fa91c85264b1aaf5cd659e4e",
       "lane": "BOUNDARIES"
     }
   },
@@ -4663,14 +4669,14 @@
   "receiptInventory": {
     "algorithm": "sha256(JSON canonical entries)",
     "count": 75,
-    "digest": "5e00c4124f0c25c01b86f61e48b2b917e7782d0be8d78e777bb5ce4bfe0169da",
+    "digest": "9764b389520ecb2671b394dd782c470163d02cc392da5d499f126d554b7b1c27",
     "entries": [
       {
         "receiptId": "EV-AF01-ORIGINAL",
         "filenameStem": "EV-AF01-ORIGINAL",
         "path": "receipts/EV-AF01-ORIGINAL.json",
         "bytes": 15984,
-        "sha256": "3d730f28d66c4e067a808e0be7a3622d8a098123235d0bd817befe1c1cafeb94",
+        "sha256": "62a6cec23b386787ea955474385b413474e7bf1d273b022711fdd8ff80d309cb",
         "lane": "AF01",
         "family": "additive"
       },
@@ -4679,7 +4685,7 @@
         "filenameStem": "EV-AF01-RETRY",
         "path": "receipts/EV-AF01-RETRY.json",
         "bytes": 17483,
-        "sha256": "cc3bd59598567202d49e0bdb047d9c0f5cfadaf3edd3c549c986840fb954439b",
+        "sha256": "a26266609947c5ed130bb81c8decd64c71721865ed38d66e66420d0850aed905",
         "lane": "AF01",
         "family": "additive"
       },
@@ -4687,8 +4693,8 @@
         "receiptId": "EV-BOUND-D08",
         "filenameStem": "EV-BOUND-D08",
         "path": "receipts/EV-BOUND-D08.json",
-        "bytes": 29395,
-        "sha256": "b29b8fbb898707753004680c905464ae3eebee7606bbfe7f12fc3408accf7aae",
+        "bytes": 29399,
+        "sha256": "36cb7bb8970d8e88f215beb907bf1ef9ad219b11a08edc65a4d11e3087d240c5",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4696,8 +4702,8 @@
         "receiptId": "EV-BOUND-EVIDENCE",
         "filenameStem": "EV-BOUND-EVIDENCE",
         "path": "receipts/EV-BOUND-EVIDENCE.json",
-        "bytes": 34607,
-        "sha256": "7555fea091cfb38f4f6b6b8ad72f3ef78cedbde3d80fbbc3b03541d8ff86601c",
+        "bytes": 34609,
+        "sha256": "4a9d566cf6be5678470096ee083c7b2f733050cb409833b782a2c800be97abec",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4705,8 +4711,8 @@
         "receiptId": "EV-BOUND-F04",
         "filenameStem": "EV-BOUND-F04",
         "path": "receipts/EV-BOUND-F04.json",
-        "bytes": 63545,
-        "sha256": "ce8955685e338fecb64d33901aeb8dacd99bbb7cb4694b7d8154afe50e94b339",
+        "bytes": 63546,
+        "sha256": "8bf3d3d70892fc3b2e59652d8a7e066a9915f3976acffd5c24d3f1c0bd1230af",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4714,8 +4720,8 @@
         "receiptId": "EV-BOUND-F05",
         "filenameStem": "EV-BOUND-F05",
         "path": "receipts/EV-BOUND-F05.json",
-        "bytes": 38115,
-        "sha256": "bf3d85674bf96d62edc6eb76e017a0c7eb7a884ecbcae0b6c163098ec523b08f",
+        "bytes": 38119,
+        "sha256": "9cb89c6af247a312af6ca6845ae5c723418c8a47091800fec13a7dc85a8b1002",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4723,8 +4729,8 @@
         "receiptId": "EV-BOUND-F07",
         "filenameStem": "EV-BOUND-F07",
         "path": "receipts/EV-BOUND-F07.json",
-        "bytes": 98073,
-        "sha256": "11a6276811c2836c0d233f004b0b1476c7e1e642a86f925fcadde9045ce1e337",
+        "bytes": 98077,
+        "sha256": "617cecaa2900ef40100579c2777c984fea3c2916fa91c85264b1aaf5cd659e4e",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4732,8 +4738,8 @@
         "receiptId": "EV-L1-001",
         "filenameStem": "EV-L1-001",
         "path": "receipts/EV-L1-001.json",
-        "bytes": 9783,
-        "sha256": "febc851db586dbfb8694acf8fa482930523120ee82bf04584da30e678a15a9a2",
+        "bytes": 9897,
+        "sha256": "766465cddd11d2c95e6dbaa3e8540d47b83c14bf61a30dc24e4bbfc43336e4bc",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4741,8 +4747,8 @@
         "receiptId": "EV-L1-002",
         "filenameStem": "EV-L1-002",
         "path": "receipts/EV-L1-002.json",
-        "bytes": 9715,
-        "sha256": "11be9dbd018732e69e0b3576ee934fd5cd8553e9058cedd1fd4ca63dac92a7c9",
+        "bytes": 9828,
+        "sha256": "27ec3e4ac072829414d1b480592d4d0540049c483456503cfdf61d014cdf0511",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4750,8 +4756,8 @@
         "receiptId": "EV-L1-003",
         "filenameStem": "EV-L1-003",
         "path": "receipts/EV-L1-003.json",
-        "bytes": 18636,
-        "sha256": "cffbc6a51ba868fbba1fef31d6a09412b624960b9a43831a06785d04184dd873",
+        "bytes": 18750,
+        "sha256": "df2fdbf1a5420f46052885246d1c200ec7247b441064643bf7a510e7083cf14d",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4759,8 +4765,8 @@
         "receiptId": "EV-L1-004",
         "filenameStem": "EV-L1-004",
         "path": "receipts/EV-L1-004.json",
-        "bytes": 10448,
-        "sha256": "ee31827bd0beb2d23062e10305d0b15deeeb1a01deb25efe0d97f4a3139fb61a",
+        "bytes": 10562,
+        "sha256": "b5bcca0f7f8b92153500c6c8b7e15d4816b1ddd0ab3b00208bacf815b980700c",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4768,8 +4774,8 @@
         "receiptId": "EV-L1-005",
         "filenameStem": "EV-L1-005",
         "path": "receipts/EV-L1-005.json",
-        "bytes": 9937,
-        "sha256": "3fde0ee676ec4468fd06d3137a5ad8d605c2a70c0ff715e079a7706eeba92ada",
+        "bytes": 10051,
+        "sha256": "51309f558db4a583d35d70342ad15ecbf20cd2239bb2a44675f94dafca9ea09b",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4777,8 +4783,8 @@
         "receiptId": "EV-L1-006",
         "filenameStem": "EV-L1-006",
         "path": "receipts/EV-L1-006.json",
-        "bytes": 259795,
-        "sha256": "fcdccacef4650fd76c49b4602f519be20590150ddee26cd34a7dc418b23922d1",
+        "bytes": 338439,
+        "sha256": "08d2291cf0918e21810e9d1b3be5751ea635de9828917728026b2144e46fbe92",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4786,8 +4792,8 @@
         "receiptId": "EV-L1-007",
         "filenameStem": "EV-L1-007",
         "path": "receipts/EV-L1-007.json",
-        "bytes": 259751,
-        "sha256": "efcde62744086cad1a7fbe8c9d9229c4fcfef771bda85eb12f276543d06ff70b",
+        "bytes": 338395,
+        "sha256": "e152ede4ceed7a3a7192a704a5edda8271addf117330e314b3cee50e47dab266",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4795,8 +4801,8 @@
         "receiptId": "EV-L1-008",
         "filenameStem": "EV-L1-008",
         "path": "receipts/EV-L1-008.json",
-        "bytes": 9809,
-        "sha256": "8113977b67e8981fdbf9b21c31f4df13752729841fad87fac3895a85d215ea3a",
+        "bytes": 9922,
+        "sha256": "715792ccf40c30badc030100926702221c61102a871293485623d1ecaedaf6af",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4804,8 +4810,8 @@
         "receiptId": "EV-L1-009",
         "filenameStem": "EV-L1-009",
         "path": "receipts/EV-L1-009.json",
-        "bytes": 259746,
-        "sha256": "318244958df22f1c778503f73391d278a68c1d7baddd69e5267776149c4f0726",
+        "bytes": 338390,
+        "sha256": "d02c45a9e00a6a888765ee08fd1508d38d5b37c54f7465ea74ea036a9b4e90b5",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4813,8 +4819,8 @@
         "receiptId": "EV-L1-010",
         "filenameStem": "EV-L1-010",
         "path": "receipts/EV-L1-010.json",
-        "bytes": 9659,
-        "sha256": "adb690f400f3e8585ca8c6c8907e6527b8f6042588309e3d9743865ed35925e1",
+        "bytes": 9773,
+        "sha256": "6dc0894043cb6eefeabf7d1a6a0d194dd216b770785eb09fb81b7b9aec1c8f30",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4822,8 +4828,8 @@
         "receiptId": "EV-L1-011",
         "filenameStem": "EV-L1-011",
         "path": "receipts/EV-L1-011.json",
-        "bytes": 9715,
-        "sha256": "676b7bd41a6e74477a21a86c8fc7c5f5101877afe21175c1168bce5f824c46dc",
+        "bytes": 9829,
+        "sha256": "3ef9f384d32f4ff29044f03217f3ef31c7e247ee917d0d821e2a621242efae2f",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4831,8 +4837,8 @@
         "receiptId": "EV-L1-012",
         "filenameStem": "EV-L1-012",
         "path": "receipts/EV-L1-012.json",
-        "bytes": 9893,
-        "sha256": "60f7079600bf64f1a6c25dafe62e6b30d00b18e80a157e2ec2eb0da8b142d398",
+        "bytes": 10007,
+        "sha256": "66890855cd49af117a80b6e0ef10f24619ccc413014065586ad52770c68adf9f",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4840,8 +4846,8 @@
         "receiptId": "EV-L10-001",
         "filenameStem": "EV-L10-001",
         "path": "receipts/EV-L10-001.json",
-        "bytes": 11700,
-        "sha256": "160735a1286e725b54dd990fe6ca02be040b50adc0251710b77ee14aa7f398b4",
+        "bytes": 11814,
+        "sha256": "a90984b628c3cd825bf88c49318f72a8851cb6f5e9e3f452d2d2e2c5fafe3b3e",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4849,8 +4855,8 @@
         "receiptId": "EV-L10-002",
         "filenameStem": "EV-L10-002",
         "path": "receipts/EV-L10-002.json",
-        "bytes": 11427,
-        "sha256": "48636a4b37abf099997a5861398c6523915527c146b44c3c55e24a9cb86bea33",
+        "bytes": 11541,
+        "sha256": "79f9af879cd538b007b37f9c035d934f0dfa9c181c89f71ad668c3ca08da2217",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4858,8 +4864,8 @@
         "receiptId": "EV-L10-003",
         "filenameStem": "EV-L10-003",
         "path": "receipts/EV-L10-003.json",
-        "bytes": 11724,
-        "sha256": "2d4ab5e42afd229c7f806fad194ed2daf5bfad560fcaf9535a5748a3af868e5a",
+        "bytes": 11838,
+        "sha256": "ce164b4ffc7db9ef476961d1f9e0596eed194bc3e8132e632f3e8e99d4c85db8",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4867,8 +4873,8 @@
         "receiptId": "EV-L10-004",
         "filenameStem": "EV-L10-004",
         "path": "receipts/EV-L10-004.json",
-        "bytes": 11188,
-        "sha256": "a5c4060f9b86ac90ed7d305de1cfeecc1a49f5c6dae23361f6d9bbc258bb2b42",
+        "bytes": 11302,
+        "sha256": "5ad483ac0e4b1625f0a1d94ca17468cf3408af9e7b25c21cd3c0d1bfebcb1399",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4876,8 +4882,8 @@
         "receiptId": "EV-L10-005",
         "filenameStem": "EV-L10-005",
         "path": "receipts/EV-L10-005.json",
-        "bytes": 13911,
-        "sha256": "5407d2e8b7e67a59e4a6b88b85dec99ce7122935bfe4e601b416c9b82d38765e",
+        "bytes": 14025,
+        "sha256": "67d3d3af5cc5c2f0bc58c33cadf58a996e7766e0fe29cdff3c0e13e8002e38a5",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4885,8 +4891,8 @@
         "receiptId": "EV-L10-006",
         "filenameStem": "EV-L10-006",
         "path": "receipts/EV-L10-006.json",
-        "bytes": 11998,
-        "sha256": "031c32193d108f50303f5f0a71b0e2b9da00153850f5f3e2d8e3ef4a959a642d",
+        "bytes": 12112,
+        "sha256": "441305e6e881eb87f232a7402415294d6614c1e2c493dd796fbea7652b523275",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4894,8 +4900,8 @@
         "receiptId": "EV-L10-007",
         "filenameStem": "EV-L10-007",
         "path": "receipts/EV-L10-007.json",
-        "bytes": 12404,
-        "sha256": "7c38e09c1622298b735ec527e76706278428663ec89aa42934f3872e544db6a5",
+        "bytes": 12594,
+        "sha256": "dd003101a65f07373a4b6ccd184696b258812d789996e74f50663ffe125bf4a0",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4903,8 +4909,8 @@
         "receiptId": "EV-L10-008",
         "filenameStem": "EV-L10-008",
         "path": "receipts/EV-L10-008.json",
-        "bytes": 10734,
-        "sha256": "a2247fe1319dad0bd0f00f079180e7dd011d2fc656f2d191fe118fb63ea713d6",
+        "bytes": 10848,
+        "sha256": "4345d011f9faf005269715a0c0197df1aa6621daa1f7a650d1dcc8874a46f8f8",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4912,8 +4918,8 @@
         "receiptId": "EV-L10-009",
         "filenameStem": "EV-L10-009",
         "path": "receipts/EV-L10-009.json",
-        "bytes": 15539,
-        "sha256": "d8c7bc94b7a755ef146efb7a6c7a0f63914aa1e56d9f79f734c7874d44f24bec",
+        "bytes": 15653,
+        "sha256": "9ffc849e9eda87006b2990b2ea8abb76de3e0a3f6b132ac0acb3046a5ac32e1e",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4921,8 +4927,8 @@
         "receiptId": "EV-L10-010",
         "filenameStem": "EV-L10-010",
         "path": "receipts/EV-L10-010.json",
-        "bytes": 10751,
-        "sha256": "74d4aaf09c28db828f7e968cd291f93f1bfc4dcd9e9caf404daf43a3e2d9c2cd",
+        "bytes": 10865,
+        "sha256": "776b1789ad2ce73d5de2fd8b0eeff5fb1de130b6488b8f5d15961212ee5d3e98",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4930,8 +4936,8 @@
         "receiptId": "EV-L2-001",
         "filenameStem": "EV-L2-001",
         "path": "receipts/EV-L2-001.json",
-        "bytes": 13139,
-        "sha256": "b0e8bdd5b8693d83c7941215842695539e1e48a491dbb8630f382831252886f4",
+        "bytes": 13253,
+        "sha256": "8d63eeb8d8527e01c57b1eb07154f9b76e71693ff34f28b6278cc25db00bef66",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4939,8 +4945,8 @@
         "receiptId": "EV-L2-002",
         "filenameStem": "EV-L2-002",
         "path": "receipts/EV-L2-002.json",
-        "bytes": 14350,
-        "sha256": "4f368eb3e85eca9cbf3b00cc765df920496281acf08555dec58244671bcc409d",
+        "bytes": 14464,
+        "sha256": "5e383b8e19e95d7492faaaf6310553dc939c705b755e0af1c3564d8475f18515",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4948,8 +4954,8 @@
         "receiptId": "EV-L2-003",
         "filenameStem": "EV-L2-003",
         "path": "receipts/EV-L2-003.json",
-        "bytes": 15595,
-        "sha256": "1a643e8435c0fa360031e668c473c8a12dce93c0e210d5e48a8f0a766f42dd01",
+        "bytes": 15709,
+        "sha256": "fa612e1cff1525e4351cb524b5dc51f8d712fac6923c1996fcb6d9d6e3bb60ad",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4957,8 +4963,8 @@
         "receiptId": "EV-L2-004",
         "filenameStem": "EV-L2-004",
         "path": "receipts/EV-L2-004.json",
-        "bytes": 13193,
-        "sha256": "898c6166c66292f1d7bbfae2f391748f1831cecf814a206db57360dc0d67bf4a",
+        "bytes": 13307,
+        "sha256": "343340e34eafb92c146731f4fd941dbb8b8cca979060c8fd48a3c5a1e5b617ff",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4966,8 +4972,8 @@
         "receiptId": "EV-L2-005",
         "filenameStem": "EV-L2-005",
         "path": "receipts/EV-L2-005.json",
-        "bytes": 15052,
-        "sha256": "88dca1f3abbcd0a1309fb58c7009db2189f10b7e98fd562c3bc4f8dec02db92a",
+        "bytes": 15166,
+        "sha256": "3f58c7bd2e7132b9bf82bfeccd1d79aeb7479836ae238a9a8f86923a489bdc09",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4975,8 +4981,8 @@
         "receiptId": "EV-L5-001",
         "filenameStem": "EV-L5-001",
         "path": "receipts/EV-L5-001.json",
-        "bytes": 15643,
-        "sha256": "89dbede38bdd3a5f115cff8898ad32042bdd59b559f830d2974ed4396c7aa9dd",
+        "bytes": 15757,
+        "sha256": "61710f6dc0b6a293e7eb819fb7f9542f9d1f9375d827bfcf20e04fb980820a66",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -4984,8 +4990,8 @@
         "receiptId": "EV-L5-002",
         "filenameStem": "EV-L5-002",
         "path": "receipts/EV-L5-002.json",
-        "bytes": 260081,
-        "sha256": "903c7729a00cf6c28b2e2ad56f008d7d8b9f3f3e037177ca23bbd49b0d766251",
+        "bytes": 338725,
+        "sha256": "321ee9437be8e7a9c69446b6c6fbce075d5b5135fd90656f04cd1acba2f2ce39",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -4993,8 +4999,8 @@
         "receiptId": "EV-L5-003",
         "filenameStem": "EV-L5-003",
         "path": "receipts/EV-L5-003.json",
-        "bytes": 32989,
-        "sha256": "953521e0e105749f09a0ce8ba67798641b4f09b7a52bc63da857413e6d515f05",
+        "bytes": 33103,
+        "sha256": "562836d7ccf69b53ef099e34519947fcf23e31eeeb44466c3bf29a24b9de685a",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5002,8 +5008,8 @@
         "receiptId": "EV-L5-004",
         "filenameStem": "EV-L5-004",
         "path": "receipts/EV-L5-004.json",
-        "bytes": 16925,
-        "sha256": "3d5f74054e0cdad1a40feddfed23958fb6a8a01e35e62298510f22bf5ef323dd",
+        "bytes": 17039,
+        "sha256": "86b200fbaf5d52ebdd4447a7933e6a9d577c477f3b2fbf524017cff2e910ffc4",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5011,8 +5017,8 @@
         "receiptId": "EV-L5-005",
         "filenameStem": "EV-L5-005",
         "path": "receipts/EV-L5-005.json",
-        "bytes": 10236,
-        "sha256": "a35b3d44be96c635a2e593046d10dda8d2572d8d47b2dc59465a3b90af12336e",
+        "bytes": 10349,
+        "sha256": "de39d47832e0be1ce6ede71112eb5912f31d6e5ab4230ae38d3c3cde506c689b",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5020,8 +5026,8 @@
         "receiptId": "EV-L5-006",
         "filenameStem": "EV-L5-006",
         "path": "receipts/EV-L5-006.json",
-        "bytes": 11000,
-        "sha256": "daa78b98321a62083edced01546ccee3875489b2983ce8d49f1d05f12b336a0b",
+        "bytes": 11114,
+        "sha256": "cf81576bba3599a448abd88a828a45ae34ae4cf5d63dc74b0ad1cf012bb673cc",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5029,8 +5035,8 @@
         "receiptId": "EV-L5-007",
         "filenameStem": "EV-L5-007",
         "path": "receipts/EV-L5-007.json",
-        "bytes": 13497,
-        "sha256": "4ff3e7bbac9301738c15ac051fa9474628a4119282aaf668acc4681824df37c1",
+        "bytes": 13611,
+        "sha256": "4460598df97924d270f1e3b3a2c718455f6f4ece57936cb8ac21a4cb2a181c83",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5038,8 +5044,8 @@
         "receiptId": "EV-L5-008",
         "filenameStem": "EV-L5-008",
         "path": "receipts/EV-L5-008.json",
-        "bytes": 13026,
-        "sha256": "e93ff06664401bea0e75704881492ebc7db0a32343ceec08508a188533aeed7f",
+        "bytes": 13140,
+        "sha256": "5aab67ee5bca0142be4bc438be55b7187ff3590583e2752e68f3e94f29ccf486",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5047,8 +5053,8 @@
         "receiptId": "EV-L6-001",
         "filenameStem": "EV-L6-001",
         "path": "receipts/EV-L6-001.json",
-        "bytes": 10430,
-        "sha256": "39c3f1a7b999c529a5ac55643f3c7210467c63aa08b64b0f2b49d59e016a0b98",
+        "bytes": 10544,
+        "sha256": "90423829b932f729f2008d61e623d36ed0f828164a5ce566ce522bcf0e2c5ef8",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5056,8 +5062,8 @@
         "receiptId": "EV-L6-002",
         "filenameStem": "EV-L6-002",
         "path": "receipts/EV-L6-002.json",
-        "bytes": 10639,
-        "sha256": "ef031280e3aa43cba86a8b009e20c497a400be08ca6ae90723bfea27d892a2bd",
+        "bytes": 10753,
+        "sha256": "d0956a2739af09ec22f53768216fc017d057030ef02346719ea764fe4303a068",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5065,8 +5071,8 @@
         "receiptId": "EV-L6-003",
         "filenameStem": "EV-L6-003",
         "path": "receipts/EV-L6-003.json",
-        "bytes": 11915,
-        "sha256": "d1401b628cc562cb5a133076ac7d28c94c339ec6d8354e9b793ac274ed34c6c5",
+        "bytes": 12029,
+        "sha256": "1847cf926abc31de658f6b22e1f869de59b58f1ccbb11992df5957a7678d647f",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5074,8 +5080,8 @@
         "receiptId": "EV-L6-004",
         "filenameStem": "EV-L6-004",
         "path": "receipts/EV-L6-004.json",
-        "bytes": 11082,
-        "sha256": "71fcaf8b5c14806291d3f29bc6943677328dcea33fb85c89519ccc8b67259a33",
+        "bytes": 11196,
+        "sha256": "bbb5b108b2c192230215b6b74409a64e140008c30266f26cc198623293bf736c",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5083,8 +5089,8 @@
         "receiptId": "EV-L6-005",
         "filenameStem": "EV-L6-005",
         "path": "receipts/EV-L6-005.json",
-        "bytes": 11734,
-        "sha256": "d1e483bb981a8acd9f5e8b78d52cedd1dd53a1dfd70881cf2f8514b4f7712d36",
+        "bytes": 11848,
+        "sha256": "c6dcf6212b3486377f023503ceaeb4f963a09278460d46848657fb31fa23e02b",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5092,8 +5098,8 @@
         "receiptId": "EV-L6-006",
         "filenameStem": "EV-L6-006",
         "path": "receipts/EV-L6-006.json",
-        "bytes": 12596,
-        "sha256": "da2a816339d539189fcde15f2ed8b870ff20dc77dd751c614aa0c99af15006f7",
+        "bytes": 12786,
+        "sha256": "ed0096417011b56df3cba594a3009a758131091b9958c09ccac5350ba35e03a4",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5101,8 +5107,8 @@
         "receiptId": "EV-L6-007",
         "filenameStem": "EV-L6-007",
         "path": "receipts/EV-L6-007.json",
-        "bytes": 12569,
-        "sha256": "d4b1f93bbafced22efc31ceef9c39b5e8e9a225f47fdf3830182b097ff2ec359",
+        "bytes": 12683,
+        "sha256": "673d16cfd4b5196f7ef6565f4092e09bde5f174002dc464ae1b43eb7dae36e2b",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5110,8 +5116,8 @@
         "receiptId": "EV-L7-001",
         "filenameStem": "EV-L7-001",
         "path": "receipts/EV-L7-001.json",
-        "bytes": 9920,
-        "sha256": "8328d4d8d6cfe9117c0e3272bce9846f33156640c6e9bdc0c61ca63ecff8422e",
+        "bytes": 10033,
+        "sha256": "af1d33c8e0e628b9c1e56462cca492e87be42c50c316cde0a156da068736c380",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5119,8 +5125,8 @@
         "receiptId": "EV-L7-003",
         "filenameStem": "EV-L7-003",
         "path": "receipts/EV-L7-003.json",
-        "bytes": 12133,
-        "sha256": "8a78d01167d7e364be42b09f353fa25f015fce6cb8c435a6b70707f3ba84f60c",
+        "bytes": 12247,
+        "sha256": "edb25ac57590241a558d746702cff83dffb9d0e4aa25fcb56f731af50aa67dab",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5128,8 +5134,8 @@
         "receiptId": "EV-L7-004",
         "filenameStem": "EV-L7-004",
         "path": "receipts/EV-L7-004.json",
-        "bytes": 13145,
-        "sha256": "6361d369a745c286a384bddf6a0059d0ced5e5f2277186239525ef2856f1fb68",
+        "bytes": 13259,
+        "sha256": "7e29c9032cd32aafa7fc0f5490de7e689eee26eac0bce88356d1c25cd9654cd0",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5137,8 +5143,8 @@
         "receiptId": "EV-L7-005",
         "filenameStem": "EV-L7-005",
         "path": "receipts/EV-L7-005.json",
-        "bytes": 13139,
-        "sha256": "2cc9b7e947009aa22d7d18ff1b00cc7172ad7340c75b0dd8c73d87d2c174db0b",
+        "bytes": 13253,
+        "sha256": "517f20dffb725de7c19be2cd0462592883f742e0ce5a213bde972ee863097c0f",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5146,8 +5152,8 @@
         "receiptId": "EV-L7-006",
         "filenameStem": "EV-L7-006",
         "path": "receipts/EV-L7-006.json",
-        "bytes": 11657,
-        "sha256": "d43b13dd62e373dcff747656a04de3c385b7ae8c75c2ddfd195ef78190617045",
+        "bytes": 11771,
+        "sha256": "454fedbc86bd20e363e896677d85044b45c48b74f2e08cd8e4b6959fdd4b9ef1",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5155,8 +5161,8 @@
         "receiptId": "EV-L7-007",
         "filenameStem": "EV-L7-007",
         "path": "receipts/EV-L7-007.json",
-        "bytes": 13232,
-        "sha256": "b7b03050d7ac2e8f9f72f6d6977d217f5aa5f29152a06fa24b28ba5920c80fc8",
+        "bytes": 13346,
+        "sha256": "e460780d8b492ba0764f5c3d7d3481b06e49e51a0a9cf4e4bc7c28be1a036e81",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5164,8 +5170,8 @@
         "receiptId": "EV-L7-008",
         "filenameStem": "EV-L7-008",
         "path": "receipts/EV-L7-008.json",
-        "bytes": 11486,
-        "sha256": "bbc28eef8726115c498f2d76be2350f4d1c3f1f928276698c64234fbf13910ee",
+        "bytes": 11600,
+        "sha256": "7f244265c743c1554ab491a361d59a2c7ef097d8a38382b5540297113b4d872a",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5173,8 +5179,8 @@
         "receiptId": "EV-L8-015",
         "filenameStem": "EV-L8-015",
         "path": "receipts/EV-L8-015.json",
-        "bytes": 16074,
-        "sha256": "d34dbaa0a87b316b9ccc2b2b5bff66741a85bb62768f8a87ffdf479ef5f459d3",
+        "bytes": 16188,
+        "sha256": "09b7ec6e2d470c7f4743f8bc2bfb162378a45a2f33d3e4e99166ab02e0419638",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5182,8 +5188,8 @@
         "receiptId": "EV-L8-016",
         "filenameStem": "EV-L8-016",
         "path": "receipts/EV-L8-016.json",
-        "bytes": 720037,
-        "sha256": "6454c4bd537f38c431a1c0ad5e1aff6848741ad0e7e9b128a7874f2fb7db6825",
+        "bytes": 720151,
+        "sha256": "761b1ed5fbaef22e532e7618520c3c78d70c631512c9cea4496e7b314dbaf656",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5191,8 +5197,8 @@
         "receiptId": "EV-L8-017",
         "filenameStem": "EV-L8-017",
         "path": "receipts/EV-L8-017.json",
-        "bytes": 22630,
-        "sha256": "b9fb2af8ed91f6d59bd8ffc6a1d399faf6db4120b5913be2d42343e5d3cdc088",
+        "bytes": 22744,
+        "sha256": "b5843843efee7655dbd5e1634d5e131653d4e734dd82d378ec4095ebac13674f",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5200,8 +5206,8 @@
         "receiptId": "EV-L8-018",
         "filenameStem": "EV-L8-018",
         "path": "receipts/EV-L8-018.json",
-        "bytes": 16743,
-        "sha256": "64800b956413ce331de6482872fd8d07bee27b04ffc07f3c11a853b440ba68d8",
+        "bytes": 16857,
+        "sha256": "4af951ad75aefaf3ab0d684356ba4709c94da4dfa06ec44f04e97151fa834fde",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5209,8 +5215,8 @@
         "receiptId": "EV-L8-019",
         "filenameStem": "EV-L8-019",
         "path": "receipts/EV-L8-019.json",
-        "bytes": 38445,
-        "sha256": "3df73a62c2720927d29d4dbe0e848a0f170b7e45dc2e11e2110ce68744a43263",
+        "bytes": 38559,
+        "sha256": "b168b88f540e7addc8c101e0c2adbc8878ecf5312218b483d39b79c71bba9c3e",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5218,8 +5224,8 @@
         "receiptId": "EV-L9-001",
         "filenameStem": "EV-L9-001",
         "path": "receipts/EV-L9-001.json",
-        "bytes": 9708,
-        "sha256": "c8d845c191e796803dfdf78bbe8177ab065178d71333425b5ee60b65bd2bec80",
+        "bytes": 9821,
+        "sha256": "e25ea91a03290d5984bfda2049d38415b913208bb57af9fcd26c3bb2ccdf03c5",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5227,8 +5233,8 @@
         "receiptId": "EV-L9-002",
         "filenameStem": "EV-L9-002",
         "path": "receipts/EV-L9-002.json",
-        "bytes": 9855,
-        "sha256": "8d38519aa8a28cdeca174b2095cf2122c654d20858045e77715e0d9c99ed515b",
+        "bytes": 9969,
+        "sha256": "abb263c4d0f44391c52817f889c5353691cd29081537f3035380a8a7f32e6f65",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5236,8 +5242,8 @@
         "receiptId": "EV-L9-003",
         "filenameStem": "EV-L9-003",
         "path": "receipts/EV-L9-003.json",
-        "bytes": 10491,
-        "sha256": "e998434c242f6e00a8143cca18d3ef3ff14a79392df6060a267f13405e77e148",
+        "bytes": 10604,
+        "sha256": "3499a5648ea65a96d7c5a96e6c25bbd8430da950ec2a7445e7de826a76ec7c18",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5245,8 +5251,8 @@
         "receiptId": "EV-L9-004",
         "filenameStem": "EV-L9-004",
         "path": "receipts/EV-L9-004.json",
-        "bytes": 9731,
-        "sha256": "f11468a2b9a41e121651d2eb6016a6463728605c63a8810703559fed6b8c850b",
+        "bytes": 9845,
+        "sha256": "a29fa013a7e1e0cc913142c2fdec717b6443431f303448f390e0f462b20fc78c",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5254,8 +5260,8 @@
         "receiptId": "EV-L9-005",
         "filenameStem": "EV-L9-005",
         "path": "receipts/EV-L9-005.json",
-        "bytes": 9862,
-        "sha256": "cd9ed30f233d54814989660e97c00ff18ceb20ca8f96ee87cc14cfa56e6728e0",
+        "bytes": 9976,
+        "sha256": "4dd9b9456895b8e7117c77f789a1ac4d2784d77c8f97e375d1c02945f392b395",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5263,8 +5269,8 @@
         "receiptId": "EV-L9-006",
         "filenameStem": "EV-L9-006",
         "path": "receipts/EV-L9-006.json",
-        "bytes": 9831,
-        "sha256": "a1a24dcaa0108bb9c09c2abe45158eb8a0c2795bcc3e2bfc323a5745edb5e012",
+        "bytes": 9945,
+        "sha256": "b2feab5eff3c824c9ab6defebfcf31fcba17eed7d620ed058963c46d9307f67a",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5272,8 +5278,8 @@
         "receiptId": "EV-L9-007",
         "filenameStem": "EV-L9-007",
         "path": "receipts/EV-L9-007.json",
-        "bytes": 9903,
-        "sha256": "21712115f6b3ad87c37b113ddeb538513980494ba2ac812b5bd10f0172fe1aa5",
+        "bytes": 10016,
+        "sha256": "eea219e202624ac6f3d4923a05581adbaf4756d83c25def40673e289bd0e9d81",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5281,8 +5287,8 @@
         "receiptId": "EV-L9-008",
         "filenameStem": "EV-L9-008",
         "path": "receipts/EV-L9-008.json",
-        "bytes": 9817,
-        "sha256": "ab9a229dce64521c038b1eee5a01283e06f62bb7c881bfe44755f660a61c15df",
+        "bytes": 9931,
+        "sha256": "60d6283325842bc2a7297947f8f46b5fde83deee0ac38186e0aaa47e8145691e",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5290,8 +5296,8 @@
         "receiptId": "EV-L9-009",
         "filenameStem": "EV-L9-009",
         "path": "receipts/EV-L9-009.json",
-        "bytes": 10094,
-        "sha256": "5b197f8c7c0f6862396cef6e9525a8167b5e85cc1768888ad328631f8d44e374",
+        "bytes": 10208,
+        "sha256": "e9b156ebcddea4b6e62f891e9b153ce0ee47801566e67a001574a2f7432392fc",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5299,8 +5305,8 @@
         "receiptId": "EV-L9-010",
         "filenameStem": "EV-L9-010",
         "path": "receipts/EV-L9-010.json",
-        "bytes": 9855,
-        "sha256": "7b67b11fdc08643401c23e5407966ce647d93077356a9be592b1a1c17045ee9e",
+        "bytes": 9969,
+        "sha256": "a42d466fb585db10711ebb562b8f83cbec285faa246e1a823b474da1480d531c",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5308,8 +5314,8 @@
         "receiptId": "EV-L9-011",
         "filenameStem": "EV-L9-011",
         "path": "receipts/EV-L9-011.json",
-        "bytes": 9916,
-        "sha256": "b49b7bd30538f822c90ec76a9a736acd3ed02ba4bb179676eb633b059591c4ce",
+        "bytes": 10030,
+        "sha256": "a98b33f7ed50f1e94359fbcabbafc432c7a8a464e7a1d966f5db52e63581f6b8",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5317,8 +5323,8 @@
         "receiptId": "EV-L9-012",
         "filenameStem": "EV-L9-012",
         "path": "receipts/EV-L9-012.json",
-        "bytes": 9864,
-        "sha256": "b489916d876d0b4ddc985d78d78d6103da43dd620a2e7249ecec2333c4d35e03",
+        "bytes": 9978,
+        "sha256": "1f62bac446afd77d5b2123dddb898991dfb728fc28568838b565abc906e3586c",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5326,8 +5332,8 @@
         "receiptId": "EV-L9-013",
         "filenameStem": "EV-L9-013",
         "path": "receipts/EV-L9-013.json",
-        "bytes": 14251,
-        "sha256": "064b2cac8521a409301bf1cdc9bc40ad4cdef56639354bf7458165388e6aef08",
+        "bytes": 14364,
+        "sha256": "80dfaf1ba32152809d9bae888211e6c7d4815462f0eb0100d3461605320bd9e7",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5335,13 +5341,13 @@
         "receiptId": "EV-L9-014",
         "filenameStem": "EV-L9-014",
         "path": "receipts/EV-L9-014.json",
-        "bytes": 12191,
-        "sha256": "24a6aabcd8bae03537aaef817ae10b2f22fac3541c9a3961247e36ea12d87179",
+        "bytes": 12305,
+        "sha256": "4a1bfefe2179480cb9384aecc3c753721ad61a1a45138a3d5bb0cf5fe86f1d2b",
         "lane": "L9",
         "family": "owned_evidence_core"
       }
     ]
   },
   "receiptCountMeaning": "receiptCount/freshEquivalentCount/freshL8Count describe evidence-core-owned generated receipts; ownedReceiptCount + additiveReceiptCount = totalReceiptCount across shared receipts/*.json.",
-  "inventoryUpdatedAtUtc": "2026-12-18T22:32:31Z"
+  "inventoryUpdatedAtUtc": "2026-12-19T21:46:05Z"
 }
