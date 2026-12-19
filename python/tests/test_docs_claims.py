@@ -1070,6 +1070,37 @@ def test_round26_active_truth_is_generic_operator_log_only_and_fails_closed():
     assert "final-round<NN>" in dsh
     assert "final-round NN" in plan_controlling
 
+    # Narrow active-manual proof guard: historical-labelled records are exempt,
+    # while present-tense boundary evidence in the product-scope paragraph must
+    # use generic delivery-relative wording and never a stale dated final claim.
+    import re as _re
+
+    def _active_manual_plain(raw):
+        active = []
+        for paragraph in raw.split("\n\n"):
+            paragraph_plain = _plain(paragraph)
+            if not paragraph_plain:
+                continue
+            if _re.match(r"^(?:\*\*)?Historical\b", paragraph_plain):
+                continue
+            active.append(paragraph_plain)
+        return " ".join(active)
+
+    raw_page = _page("docs/platforms/dsh.md")
+    raw_pre, raw_tail = raw_page.split("<!-- gate-matrix:begin -->", 1)
+    assert "<!-- gate-matrix:end -->" in raw_tail
+    raw_manual = raw_pre + raw_tail.split("<!-- gate-matrix:end -->", 1)[1]
+    active_manual = _active_manual_plain(raw_manual)
+    canonical_d08 = "Current boundary evidence is only the newest final official emitted-and-audited EV-BOUND-D08 receipt bound to the exact frozen delivery source tree and commit: schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to that source."
+    stale_d08 = "Current boundary evidence is the final official Round-24 boundary receipt EV-BOUND-D08 only when emitted and audited on the exact frozen Round-24 source tree: schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to that source."
+    assert canonical_d08 in active_manual
+    assert stale_d08 not in active_manual
+    corrupted_boundary = active_manual.replace(canonical_d08, stale_d08)
+    assert stale_d08 in corrupted_boundary
+    assert _missing(corrupted_boundary, [canonical_d08]) == [canonical_d08]
+    assert stale_d08 not in _active_manual_plain("Historical Round-24 record, retained for provenance. " + stale_d08)
+    assert stale_d08 in _active_manual_plain("Active product-scope paragraph. " + stale_d08)
+
     # Negative control for dated proof labels: reinserting the former active claim
     # into any active narrative is detected as stale even when history remains.
     stale_claim = "Current proof is only the final official Round-24 generation"
