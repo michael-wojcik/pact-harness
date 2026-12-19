@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1551  # current-tree pin: Round-27 collection re-measured 1551 tests on the candidate tree including the added turn-stop diagnostic-provenance and scope truth regression (Round-26 final measured 1550 after the Stage-1 dated-current and fingerprint-portability regression; Round-26 initial measured 1549 with the ownership-fix regression; Round-25 measured 1543; Round-24 measured 1543; Round-23 measured 1543; Round-22 measured 1543; Round-21 measured 1527; Round-20 measured 1524; Round-19 measured 1517; Round-17c/d measured 1509; Round-17 initial measured 1477; Round-16 reopened measured 1417)
+P8_COLLECTED = 1552  # current-tree pin: Round-28 collection re-measured 1552 tests on the candidate tree including the added session-disposal cleanup truth regression (Round-27 measured 1551 with its diagnostic-provenance regression; Round-26 final measured 1550 after the Stage-1 dated-current and fingerprint-portability regression; Round-26 initial measured 1549 with the ownership-fix regression; Round-25 measured 1543; Round-24 measured 1543; Round-23 measured 1543; Round-22 measured 1543; Round-21 measured 1527; Round-20 measured 1524; Round-19 measured 1517; Round-17c/d measured 1509; Round-17 initial measured 1477; Round-16 reopened measured 1417)
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is

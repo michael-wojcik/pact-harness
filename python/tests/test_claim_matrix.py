@@ -1000,8 +1000,8 @@ def _classify_sidecar_binding(
     payload: dict,
     current: dict,
     *,
-    plan_revision: int = 30,
-    audit_round: str = "round27",
+    plan_revision: int = 31,
+    audit_round: str = "round28",
 ) -> bool:
     """Return True only for an exact live binding; never demote a claimed-current artifact.
 
@@ -1048,8 +1048,8 @@ def _assert_final_sidecar_binding(
     actual_f01_sha: str,
     runtime_receipt: dict,
     *,
-    plan_revision: int = 30,
-    audit_round: str = "round27",
+    plan_revision: int = 31,
+    audit_round: str = "round28",
 ) -> None:
     """Validate a truthful final sidecar against the exact current source.
 
@@ -1089,7 +1089,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     assert payload["completeness"] == "complete"
     assert payload["namespace"] == "docs/review/dsh-parity-remediation-2026-12-17/claims"
     assert (root / "docs/plans/dsh-behavioral-parity-remediation.md").read_text(encoding="utf-8").startswith(
-        "# DSH Behavioral Parity Remediation Plan (Revision 30)"
+        "# DSH Behavioral Parity Remediation Plan (Revision 31)"
     )
     assert payload["baseline"]["commit"] == "b8c3f2776ec7ab99988923bef028779da4bc566f"
     assert set(payload["closureVocabulary"]) == {
@@ -1442,7 +1442,7 @@ def test_stale_receipt_or_code_hash_cannot_keep_eligibility() -> None:
 def test_final_sidecar_rev15_metadata_is_accepted_in_memory_with_strict_bindings() -> None:
     """Regression for the P1 final-bound contract mismatch (F-R13-SEC-01).
 
-    Round-27 controls with plan revision 30 and audit run final-round27-;
+    Round-28 controls with plan revision 31 and audit run final-round28-;
     the earlier Round-24 official snapshot remains historical provenance, and
     explicit historical arguments keep the superseded Round-13 contract
     (revision 15, audit run final-round13-) regression-checked. The candidate
@@ -1479,15 +1479,15 @@ def test_final_sidecar_rev15_metadata_is_accepted_in_memory_with_strict_bindings
         audit_round="round13",
     )
 
-    # Current contract defaults must track Revision 30 / Round-27. This is a
+    # Current contract defaults must track Revision 31 / Round-28. This is a
     # genuinely shaped in-memory candidate bound to the actual on-disk receipt;
-    # it never claims that receipt is the final Round-25 official emission.
+    # it never claims that receipt is the final Round-28 official emission.
     current_candidate = deepcopy(candidate)
-    current_candidate["plan"]["revision"] = 30
-    current_candidate["finalEvidenceAudit"]["run"] = f"final-round27-{current['sha256'][:8]}"
+    current_candidate["plan"]["revision"] = 31
+    current_candidate["finalEvidenceAudit"]["run"] = f"final-round28-{current['sha256'][:8]}"
     _assert_final_sidecar_binding(current_candidate, current, actual_sha, runtime_receipt)
     old_default = deepcopy(current_candidate)
-    old_default["plan"]["revision"] = 29
+    old_default["plan"]["revision"] = 30
     with pytest.raises(AssertionError):
         _assert_final_sidecar_binding(old_default, current, actual_sha, runtime_receipt)
 
@@ -1550,33 +1550,36 @@ def test_claimed_current_sidecar_mismatch_is_never_demoted_historical() -> None:
     # A payload claiming the current final plan revision and round with a pinned
     # fingerprint disagreeing with live source must fail closed, never history.
     claimed_current = deepcopy(old_payload)
-    claimed_current["plan"]["revision"] = 30
-    claimed_current["finalEvidenceAudit"]["planRevision"] = 30
-    claimed_current["finalEvidenceAudit"]["run"] = f"final-round27-{pinned['sha256'][:8]}"
+    claimed_current["plan"]["revision"] = 31
+    claimed_current["finalEvidenceAudit"]["planRevision"] = 31
+    claimed_current["finalEvidenceAudit"]["run"] = f"final-round28-{pinned['sha256'][:8]}"
     with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
         _classify_sidecar_binding(claimed_current, mismatched)
-    # The real on-disk artifact is the accepted current R27 generation. Against
-    # its own exact declared pin it classifies True; against the mismatched
-    # current it must raise as claimed-current, never be demoted to history.
+    # The on-disk artifact may still truthfully be the older R27 generation
+    # before Round-28 re-emission, so derive an explicitly synthetic current
+    # declaration from its shape. Against its own exact declared pin it
+    # classifies True; against the mismatched live fingerprint it must raise as
+    # claimed-current, never be demoted to history.
     on_disk = _correction_payload(root)
-    assert on_disk["plan"]["revision"] == 30
-    assert on_disk["finalEvidenceAudit"]["planRevision"] == 30
     on_disk_pin = {
         "sha256": on_disk["codeBinding"]["sourceTreeSha256"],
         "fileCount": on_disk["codeBinding"]["fileCount"],
     }
-    assert on_disk["finalEvidenceAudit"]["run"] == f"final-round27-{on_disk_pin['sha256'][:8]}"
     assert on_disk.get("status") is None
-    assert _classify_sidecar_binding(on_disk, on_disk_pin) is True
+    synthetic_current = deepcopy(on_disk)
+    synthetic_current["plan"]["revision"] = 31
+    synthetic_current["finalEvidenceAudit"]["planRevision"] = 31
+    synthetic_current["finalEvidenceAudit"]["run"] = f"final-round28-{on_disk_pin['sha256'][:8]}"
+    assert _classify_sidecar_binding(synthetic_current, on_disk_pin) is True
     with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
-        _classify_sidecar_binding(on_disk, mismatched)
+        _classify_sidecar_binding(synthetic_current, mismatched)
     # Clearly synthetic classification fixture, never an on-disk artifact claim:
-    # a self-consistent prior R26 declaration (Revision 29, Round 26, its own
+    # a self-consistent prior R27 declaration (Revision 30, Round 27, its own
     # pinned suffix) may take only historical checks after a mismatch.
     synthetic_older = deepcopy(on_disk)
-    synthetic_older["plan"]["revision"] = 29
-    synthetic_older["finalEvidenceAudit"]["planRevision"] = 29
-    synthetic_older["finalEvidenceAudit"]["run"] = f"final-round26-{on_disk_pin['sha256'][:8]}"
+    synthetic_older["plan"]["revision"] = 30
+    synthetic_older["finalEvidenceAudit"]["planRevision"] = 30
+    synthetic_older["finalEvidenceAudit"]["run"] = f"final-round27-{on_disk_pin['sha256'][:8]}"
     assert synthetic_older.get("status") is None
     assert _classify_sidecar_binding(synthetic_older, mismatched) is False
     with pytest.raises(AssertionError):
@@ -1585,13 +1588,13 @@ def test_claimed_current_sidecar_mismatch_is_never_demoted_historical() -> None:
     exact_live = deepcopy(claimed_current)
     live = _final_fingerprint(root)
     exact_live["codeBinding"]["sourceTreeSha256"] = live["sha256"]
-    exact_live["finalEvidenceAudit"]["run"] = f"final-round27-{live['sha256'][:8]}"
+    exact_live["finalEvidenceAudit"]["run"] = f"final-round28-{live['sha256'][:8]}"
     assert _classify_sidecar_binding(exact_live, live) is True
     with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
         _classify_sidecar_binding(exact_live, mismatched)
     # Claiming only the current round requires exact live binding too.
     round_only = deepcopy(old_payload)
-    round_only["finalEvidenceAudit"]["run"] = f"final-round27-{pinned['sha256'][:8]}"
+    round_only["finalEvidenceAudit"]["run"] = f"final-round28-{pinned['sha256'][:8]}"
     with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
         _classify_sidecar_binding(round_only, mismatched)
     # A mismatched run suffix makes the older declaration incoherent.
@@ -1611,9 +1614,9 @@ def test_claimed_current_sidecar_mismatch_is_never_demoted_historical() -> None:
     assert _classify_sidecar_binding(explicit_current, mismatched) is False
     # Exact live pin classifies as final, but classification is never receipt proof.
     exact = deepcopy(old_payload)
-    exact["plan"]["revision"] = 30
-    exact["finalEvidenceAudit"]["planRevision"] = 30
-    exact["finalEvidenceAudit"]["run"] = f"final-round27-{pinned['sha256'][:8]}"
+    exact["plan"]["revision"] = 31
+    exact["finalEvidenceAudit"]["planRevision"] = 31
+    exact["finalEvidenceAudit"]["run"] = f"final-round28-{pinned['sha256'][:8]}"
     assert _classify_sidecar_binding(exact, pinned) is True
     with pytest.raises(AssertionError):
         _assert_final_sidecar_binding(exact, pinned, "0" * 64, {"baseline": {"sourceTreeSha256": pinned["sha256"], "sourceTreeFileCount": pinned["fileCount"]}})

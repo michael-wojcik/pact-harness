@@ -363,6 +363,46 @@ test('enforced_steer_once_and_loop_guard', async (t) => {
   assert.equal(h.steered.length, 2);
 });
 
+test('session_disposal_drops_only_its_own_retained_turn_steer_guard', async (t) => {
+  const jobs = { list: async () => [] };
+  const h = makeHarness(t, {
+    services: { jobs },
+    envelope: (event) => (event.kind === 'turn.stop' ? block('continue the turn') : empty()),
+  });
+  // This live session's id starts with the disposed session's id, so a prefix
+  // sweep would incorrectly remove its guard along with the disposed entry.
+  const liveSteered = [];
+  const liveAgent = {
+    session: { id: RAW_SID + '-live', header: { cwd: h.root } },
+    name: 'other',
+    steer: async (message) => { liveSteered.push(message); },
+  };
+  await h.stop({ turn: 7 });
+  await h.ctx.emit('agent/turn-stopping', { agent: liveAgent, turn: 7 });
+  assert.equal(h.steered.length, 1);
+  assert.equal(liveSteered.length, 1);
+  assert.equal(h.seen[0].payload.stop_hook_active, false);
+  assert.equal(h.seen[1].payload.stop_hook_active, false);
+  // Both sessions are guarded within their live turn until disposal.
+  await h.stop({ turn: 7 });
+  await h.ctx.emit('agent/turn-stopping', { agent: liveAgent, turn: 7 });
+  assert.equal(h.seen[2].payload.stop_hook_active, true);
+  assert.equal(h.seen[3].payload.stop_hook_active, true);
+  assert.equal(h.steered.length, 1);
+  assert.equal(liveSteered.length, 1);
+  await h.ctx.emit('session/disposed', { id: RAW_SID, header: { cwd: h.root } });
+  assert.equal(h.seen.at(-1).kind, 'session.end');
+  // The disposed session carries no retained guard: its next stop is fresh
+  // even for the same old turn id, and an enforced block can steer again.
+  await h.stop({ turn: 7 });
+  assert.equal(h.seen.at(-1).payload.stop_hook_active, false);
+  assert.equal(h.steered.length, 2);
+  // The other live session still retains its own guard within that turn.
+  await h.ctx.emit('agent/turn-stopping', { agent: liveAgent, turn: 7 });
+  assert.equal(h.seen.at(-1).payload.stop_hook_active, true);
+  assert.equal(liveSteered.length, 1);
+});
+
 test('shadow_logs_no_steer', async (t) => {
   const jobs = { list: async () => [] };
   const h = makeHarness(t, { services: { jobs }, envelope: block('shadow reason'), config: { mode: 'shadow', enforceGates: [], gates: { stop_background_gate: 'shadow' } } });

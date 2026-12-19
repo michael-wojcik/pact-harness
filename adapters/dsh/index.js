@@ -2321,8 +2321,9 @@ export function wire(ctx, settings, deps) {
   // restart of the same compaction, or the session's disposal.
   const compactionSummaries = new Map();
   // One adapter continuation per turn: stop_hook_active reports that the
-  // adapter already steered a continuation for this session+turn until the
-  // turn id changes (or a new user step resets a turn-less guard).
+  // adapter already steered a continuation for this session+turn. The guard
+  // resets when the turn id changes or a new user step arrives for a turn-less
+  // guard, and session disposal drops the session's retained entry.
   const turnSteerState = new Map();
 
   // The team lead's session id, learned from the lead's agent/created or from a
@@ -3171,6 +3172,11 @@ export function wire(ctx, settings, deps) {
     for (const key of compactionSummaries.keys()) {
       if (key.startsWith(prefix)) compactionSummaries.delete(key);
     }
+    // Drop this disposed session's own continuation guard. The Session carries
+    // its id directly, so resolve it through the same verified helper used for
+    // set/get without widening the accepted shape or touching other sessions.
+    const disposedSessionId = verifiedSessionIdOf({ session });
+    if (disposedSessionId) turnSteerState.delete(disposedSessionId);
     await ask(deps, settings, events.sessionEndEvent(session, ctx));
   });
 
