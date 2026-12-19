@@ -508,9 +508,25 @@ function nextTempToken() {
   return Date.now() + '.' + tempSequence;
 }
 
+// Kept self-contained in sync with adapters/dsh/lib/worker.js::validateStateRoot
+// because W2b (forge_readiness.test.js) restricts static imports here to node:fs/os/path.
+function validateStateRoot(stateRoot) {
+  if (typeof stateRoot !== 'string' || !stateRoot.trim() || stateRoot !== stateRoot.trim()) {
+    throw new Error('refusing invalid stateRoot: must be a non-empty string without surrounding whitespace');
+  }
+  if (stateRoot.includes('\0')) {
+    throw new Error('refusing invalid stateRoot: contains NUL byte');
+  }
+  if (stateRoot.split(/[\\/]+/).some((seg) => seg === '.' || seg === '..')) {
+    throw new Error(`refusing invalid stateRoot with relative dot segment: ${stateRoot}`);
+  }
+  return stateRoot;
+}
+
 /** Atomic temp+rename, mode 0600; a failed write keeps the previous record. */
 export function writeForgeReadinessRecord(stateRoot, record) {
-  const directory = path.join(String(stateRoot), 'pact-harness');
+  const validRoot = validateStateRoot(stateRoot);
+  const directory = path.join(validRoot, 'pact-harness');
   ensurePrivateHarnessDir(directory, { label: 'pact-harness' });
   cleanupStaleTemporaries(directory);
   const target = path.join(directory, RECORD_FILE);

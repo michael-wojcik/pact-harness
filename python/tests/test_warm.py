@@ -214,12 +214,16 @@ def test_a_request_after_a_tree_change_is_refused(tmp_path: Path) -> None:
     assert response["started_digest"] != response["current_digest"]
 
 
-def test_the_python_transport_reports_a_stale_worker(tmp_path: Path) -> None:
+def test_the_python_transport_reports_a_stale_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import json
     import socket
     import tempfile
     import threading
+    import time
 
+    from pact_harness.runtime import warm
     from pact_harness.runtime.warm import WarmTransport
 
     # A unix socket path has a tight length cap; pytest's tmp_path is too long.
@@ -227,34 +231,68 @@ def test_the_python_transport_reports_a_stale_worker(tmp_path: Path) -> None:
     socket_path = short_root / "worker.sock"
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(socket_path))
-    server.listen(2)
+    server.listen(4)
+    captured_requests: list[dict[str, object]] = []
 
     def serve() -> None:
-        for _ in range(2):
-            connection, _ = server.accept()
-            connection.recv(65536)
-            payload = {
-                "type": "evaluate",
-                "status": "stale-tree",
-                "started_digest": "a" * 64,
-                "current_digest": "b" * 64,
-            }
-            connection.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-            connection.close()
-        server.close()
+        try:
+            for idx in range(4):
+                connection, _ = server.accept()
+                raw = connection.recv(65536).split(b"\n", 1)[0]
+                captured_requests.append(json.loads(raw.decode("utf-8")))
+                if idx < 2:
+                    payload: dict[str, object] = {
+                        "type": "evaluate",
+                        "status": "stale-tree",
+                        "started_digest": "a" * 64,
+                        "current_digest": "b" * 64,
+                    }
+                else:
+                    payload = {"type": "evaluate", "status": "ok", "envelope": {"v": 1}}
+                connection.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+                connection.close()
+        finally:
+            server.close()
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
-    transport = WarmTransport(socket_path)
-    result = transport.run(tmp_path / "hook.py", b"", env={}, python="python3")
-    assert result.launch_error is not None
-    assert "outlived its plugin tree" in result.launch_error
-    evaluation = transport.evaluate({"kind": "tool.pre"}, timeout_s=1)
-    thread.join(timeout=5)
-    assert evaluation["status"] == "error"
-    assert "outlived its plugin tree" in evaluation["error"]
-    socket_path.unlink(missing_ok=True)
-    short_root.rmdir()
+    try:
+        transport = WarmTransport(socket_path)
+        result = transport.run(tmp_path / "hook.py", b"", env={}, python="python3")
+        assert result.launch_error is not None
+        assert "outlived its plugin tree" in result.launch_error
+        evaluation = transport.evaluate({"kind": "tool.pre"}, timeout_s=1)
+        assert evaluation["status"] == "error"
+        assert "outlived its plugin tree" in evaluation["error"]
+
+        # R38-S1: WarmTransport.evaluate() forwards timeout_s on the wire when set and omits it when None.
+        ev_with_timeout = transport.evaluate({"kind": "tool.pre"}, timeout_s=20.0)
+        assert ev_with_timeout["status"] == "ok"
+        ev_without_timeout = transport.evaluate({"kind": "tool.pre"}, timeout_s=None)
+        assert ev_without_timeout["status"] == "ok"
+        thread.join(timeout=5)
+        assert len(captured_requests) == 4
+        assert captured_requests[1]["timeout_s"] == 1
+        assert captured_requests[2]["timeout_s"] == 20.0
+        assert "timeout_s" not in captured_requests[3]
+
+        # R38-S1 worker enforcement: _evaluate() enforces transmitted timeout_s via _fork_call
+        # instead of falling back to DEFAULT_EVALUATE_TIMEOUT_S (120.0).
+        def _slow_eval(_req: object, _plugin_root: Path) -> dict[str, object]:
+            time.sleep(5.0)
+            return {"type": "evaluate", "status": "ok"}
+
+        monkeypatch.setattr(warm, "_evaluate_now", _slow_eval)
+        t0 = time.monotonic()
+        timed_out = warm._evaluate({"type": "evaluate", "timeout_s": 0.15}, tmp_path)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 3.0, elapsed
+        assert timed_out["status"] == "error", timed_out
+        assert "exceeded 0.15s" in str(timed_out.get("error", "")), timed_out
+    finally:
+        thread.join(timeout=5)
+        socket_path.unlink(missing_ok=True)
+        short_root.rmdir()
 
 
 def test_a_tree_move_during_import_refuses_to_serve(

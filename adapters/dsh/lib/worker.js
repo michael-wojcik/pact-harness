@@ -186,14 +186,31 @@ export function ensurePrivateHarnessDir(directory, { label } = {}) {
   }
 }
 
+/** Validate a raw stateRoot string before path.join collapses dot segments. */
+export function validateStateRoot(stateRoot) {
+  if (typeof stateRoot !== 'string' || !stateRoot.trim() || stateRoot !== stateRoot.trim()) {
+    throw new Error('refusing invalid stateRoot: must be a non-empty string without surrounding whitespace');
+  }
+  if (stateRoot.includes('\0')) {
+    throw new Error('refusing invalid stateRoot: contains NUL byte');
+  }
+  if (stateRoot.split(/[\\/]+/).some((seg) => seg === '.' || seg === '..')) {
+    throw new Error(`refusing invalid stateRoot with relative dot segment: ${stateRoot}`);
+  }
+  return stateRoot;
+}
+
 let socketCounter = 0;
 
 /** A per-process socket path short enough for a unix socket. */
 export function socketPathFor(stateRoot, pid = process.pid) {
+  if (stateRoot !== undefined && stateRoot !== null) {
+    const validRoot = validateStateRoot(stateRoot);
+    socketCounter += 1;
+    return path.join(validRoot, 'pact-harness', `dsh-${pid}-${socketCounter}.sock`);
+  }
   socketCounter += 1;
-  const stem = `dsh-${pid}-${socketCounter}.sock`;
-  if (stateRoot) return path.join(String(stateRoot), 'pact-harness', stem);
-  return path.join(os.tmpdir(), 'pact-harness', stem);
+  return path.join(os.tmpdir(), 'pact-harness', `dsh-${pid}-${socketCounter}.sock`);
 }
 
 /** Send one JSON request over a unix socket and read one JSON response. */
@@ -336,6 +353,9 @@ export class HarnessWorker {
   async #start() {
     this.generation += 1;
     this.stopping = false;
+    if (this.stateRoot !== undefined && this.stateRoot !== null) {
+      validateStateRoot(this.stateRoot);
+    }
     this.socketPath = this.#nextSocketPath(this.generation === 1);
     const rawSocketPath = String(this.socketPath ?? '');
     const socketBase = path.basename(rawSocketPath);

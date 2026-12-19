@@ -38,7 +38,11 @@ import {
   recordForgeReadinessWhenReady,
   resolveStateRoot,
 } from './lib/forge_readiness.js';
-import { HarnessWorker, ensurePrivateHarnessDir } from './lib/worker.js';
+import {
+  HarnessWorker,
+  ensurePrivateHarnessDir,
+  validateStateRoot,
+} from './lib/worker.js';
 
 export const name = 'pact-dsh';
 
@@ -693,8 +697,12 @@ export function registerSkills(ctx, settings, logger) {
 
 /** Write a startup record so a boot can be proven without a model. */
 export function recordActivation(settings, extra = {}) {
-  const root = settings.stateRoot ?? path.join(os.homedir(), '.pact');
-  const directory = path.join(String(root), 'pact-harness');
+  const hasExplicitStateRoot =
+    settings?.stateRoot !== undefined && settings?.stateRoot !== null;
+  const root = hasExplicitStateRoot
+    ? validateStateRoot(settings.stateRoot)
+    : path.join(os.homedir(), '.pact');
+  const directory = path.join(root, 'pact-harness');
   ensurePrivateHarnessDir(directory, { label: 'pact-harness' });
   const record = {
     schemaVersion: 1,

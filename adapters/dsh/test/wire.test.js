@@ -29,7 +29,11 @@ import * as tasks from '../lib/tasks.js';
 import * as team from '../lib/team.js';
 import { sessionsRootFor } from '../lib/reconcile.js';
 import { writeForgeReadinessRecord } from '../lib/forge_readiness.js';
-import { HarnessWorker, ensurePrivateHarnessDir } from '../lib/worker.js';
+import {
+  HarnessWorker,
+  ensurePrivateHarnessDir,
+  socketPathFor,
+} from '../lib/worker.js';
 
 export function fakeCtx(services = {}) {
   const listeners = new Map();
@@ -2905,4 +2909,85 @@ test('a completion write reaches the post frame with its status alias (G-39)', a
   assert.equal(post.tool.canonical, 'TaskUpdate');
   assert.equal(post.tool.input.status, 'completed', 'the completion status alias must reach the post frame');
   assert.equal(post.tool.input.taskId, 'task-9');
+});
+
+test('R38-S3: recordActivation, writeForgeReadinessRecord, socketPathFor, and HarnessWorker reject raw stateRoot traversal, dot segments, empty, non-string, and NUL before path.join', async () => {
+  const scratch = fs.mkdtempSync(path.join('/tmp', 'pact-r38-s3-'));
+  const escaped = path.join(scratch, 'escaped');
+  const inner = path.join(scratch, 'inner');
+  const customSockDir = path.join(scratch, 'custom-sock');
+  const noSpawnPython = path.join(scratch, 'no-such-python-r38');
+  try {
+    const badStateRoots = [
+      `${inner}/../escaped`,
+      `${inner}/./sub`,
+      `${inner}/.`,
+      `${inner}/..`,
+      '..',
+      '.',
+      '',
+      '   ',
+      ` ${inner}`,
+      `${inner}\0evil`,
+      123,
+      {},
+    ];
+    for (const badRoot of badStateRoots) {
+      assert.throws(
+        () => recordActivation({ mode: 'shadow', enforceGates: [], stateRoot: badRoot }),
+        /refusing invalid stateRoot/,
+        `recordActivation must refuse ${JSON.stringify(badRoot)}`,
+      );
+      assert.throws(
+        () => writeForgeReadinessRecord(badRoot, { schemaVersion: 1, ok: true }),
+        /refusing invalid stateRoot/,
+        `writeForgeReadinessRecord must refuse ${JSON.stringify(badRoot)}`,
+      );
+      assert.throws(
+        () => socketPathFor(badRoot, process.pid),
+        /refusing invalid stateRoot/,
+        `socketPathFor must refuse ${JSON.stringify(badRoot)}`,
+      );
+      await assert.rejects(
+        async () =>
+          new HarnessWorker({
+            stateRoot: badRoot,
+            python: noSpawnPython,
+            startTimeoutMs: 500,
+          }).start(),
+        /refusing invalid stateRoot/,
+        `HarnessWorker(stateRoot) must refuse ${JSON.stringify(badRoot)}`,
+      );
+      const customWorker = new HarnessWorker({
+        stateRoot: badRoot,
+        socketPath: path.join(customSockDir, 'w.sock'),
+        python: noSpawnPython,
+        startTimeoutMs: 500,
+      });
+      await assert.rejects(
+        () => customWorker.start(),
+        /refusing invalid stateRoot/,
+        `HarnessWorker(stateRoot + socketPath).start() must refuse ${JSON.stringify(badRoot)}`,
+      );
+    }
+
+    // Zero directories or files were created on disk across all rejected inputs.
+    assert.deepEqual(fs.readdirSync(scratch), []);
+    assert.equal(fs.existsSync(escaped), false);
+    assert.equal(fs.existsSync(inner), false);
+    assert.equal(fs.existsSync(customSockDir), false);
+
+    // Positive controls: undefined/null fallback on socketPathFor still uses os.tmpdir(),
+    // and clean stateRoot works on recordActivation + writeForgeReadinessRecord + socketPathFor.
+    assert.ok(socketPathFor(undefined, 999).startsWith(os.tmpdir()));
+    assert.ok(socketPathFor(null, 999).startsWith(os.tmpdir()));
+    const cleanRoot = path.join(scratch, 'clean-state');
+    assert.ok(socketPathFor(cleanRoot, 999).startsWith(path.join(cleanRoot, 'pact-harness')));
+    recordActivation({ mode: 'shadow', enforceGates: [], stateRoot: cleanRoot });
+    writeForgeReadinessRecord(cleanRoot, { schemaVersion: 1, ok: true });
+    assert.equal(fs.existsSync(path.join(cleanRoot, 'pact-harness', 'dsh-activation.json')), true);
+    assert.equal(fs.existsSync(path.join(cleanRoot, 'pact-harness', 'forge-readiness.json')), true);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 });

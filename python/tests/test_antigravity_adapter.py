@@ -15910,3 +15910,173 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     )
     assert no_fb_steps == [] and no_fb_ack is None
     assert "board drain skipped" in err_no_fb.getvalue()
+
+    # ── 22. R38-S2: Bridge plugin_root / pluginRoot / --plugin-root parity (dot segments & direct symlinks) ──
+    r38_root = r29_root / "r38-s2"
+    r38_mount_real = r38_root / "mount-real"
+    r38_plugin_real = r38_mount_real / "pact-plugin"
+    (r38_plugin_real / "hooks").mkdir(parents=True)
+    r38_mount_sym = r38_root / "mount-sym"
+    r38_mount_sym.symlink_to(r38_mount_real)
+    r38_direct_sym = r38_root / "sym-plugin"
+    r38_direct_sym.symlink_to(r38_plugin_real)
+
+    # Real non-symlink pluginRoot underneath a symlinked parent mount directory IS accepted
+    cfg_r38_mount_ok = BridgeConfig(plugin_root=r38_mount_sym / "pact-plugin")
+    assert cfg_r38_mount_ok.plugin_root == r38_mount_sym / "pact-plugin"
+
+    r38_off_cfg = r38_root / "off-config.json"
+    r38_off_cfg.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}),
+        encoding="utf-8",
+    )
+    r38_pre_stdin = json.dumps(
+        _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t_r38_s2", "name": "run_command", "args": {"CommandLine": "ls"}},
+        )
+    )
+    for bad_lbl, bad_pr in (
+        ("dotdot", f"{r38_plugin_real}/../pact-plugin"),
+        ("dot", f"{r38_plugin_real}/."),
+        ("direct_symlink", str(r38_direct_sym)),
+    ):
+        with pytest.raises(ValueError):
+            BridgeConfig(plugin_root=bad_pr)
+        bad_cfg_file = r38_root / f"bad-cfg-{bad_lbl}.json"
+        bad_cfg_file.write_text(
+            json.dumps({"mode": "off", "pluginRoot": bad_pr, "warmWorker": False}),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError):
+            load_bridge_config(bad_cfg_file)
+
+        # CLI --plugin-root override fails closed on PreToolUse EVEN under mode="off"
+        out_r38 = io.StringIO()
+        err_r38 = io.StringIO()
+        rc_r38 = run_cli_hook(
+            [
+                "--config",
+                str(r38_off_cfg),
+                "--event",
+                "PreToolUse",
+                "--plugin-root",
+                bad_pr,
+            ],
+            stdin=io.StringIO(r38_pre_stdin),
+            stdout=out_r38,
+            stderr=err_r38,
+        )
+        assert rc_r38 == 0, bad_lbl
+        decision_r38 = json.loads(out_r38.getvalue())
+        assert decision_r38["decision"] == "deny", (bad_lbl, decision_r38)
+        assert "PACT harness unavailable" in decision_r38["reason"], (bad_lbl, decision_r38)
+
+        # Bad pluginRoot inside pact-config.json also fails closed on PreToolUse even under mode="off"
+        out_r38_cfg = io.StringIO()
+        err_r38_cfg = io.StringIO()
+        rc_r38_cfg = run_cli_hook(
+            ["--config", str(bad_cfg_file), "--event", "PreToolUse"],
+            stdin=io.StringIO(r38_pre_stdin),
+            stdout=out_r38_cfg,
+            stderr=err_r38_cfg,
+        )
+        assert rc_r38_cfg == 0, bad_lbl
+        decision_r38_cfg = json.loads(out_r38_cfg.getvalue())
+        assert decision_r38_cfg["decision"] == "deny", (bad_lbl, decision_r38_cfg)
+
+    # ── 23. R38-N1: Strict candidate-dir deduplication in _drain_board_messages ──
+    # Non-existent /repo/missing/.. and relative "./" (when process CWD == repo) must NOT
+    # collapse onto and drop safe_fallback="/repo" (draining & acking cleanly with stderr == "").
+    bad_dotdot_cwd = f"{repo_wt}/missing/.."
+    board_wt.send_message(wt_lead_ctx, to="coder-wt", message="R38-N1 dotdot fallback msg")
+    err_r38_dd1 = io.StringIO()
+    res_r38_dd1 = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_wt_sid,
+            rootConversationId=root_sid_wt,
+            lastUserInput="r38 dotdot turn 1",
+            cwd=bad_dotdot_cwd,
+            workspacePaths=[bad_dotdot_cwd],
+        ),
+        cfg_wt,
+        evaluator=lambda _ev: [],
+        stderr=err_r38_dd1,
+    )
+    assert err_r38_dd1.getvalue() == ""
+    dd1_msgs = [s["systemMessage"]["systemMessage"] for s in res_r38_dd1.get("injectSteps", [])]
+    assert any("R38-N1 dotdot fallback msg" in m for m in dd1_msgs)
+
+    err_r38_dd2 = io.StringIO()
+    res_r38_dd2 = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_wt_sid,
+            rootConversationId=root_sid_wt,
+            lastUserInput="r38 dotdot turn 2",
+            cwd=bad_dotdot_cwd,
+            workspacePaths=[bad_dotdot_cwd],
+        ),
+        cfg_wt,
+        evaluator=lambda _ev: [],
+        stderr=err_r38_dd2,
+    )
+    assert err_r38_dd2.getvalue() == ""
+    assert res_r38_dd2.get("injectSteps", []) == []
+
+    # Relative "./" when process CWD == repo_wt also drains & acks via safe_fallback="/repo"
+    board_wt.send_message(wt_lead_ctx, to="coder-wt", message="R38-N1 rel-cwd fallback msg")
+    with monkeypatch.context() as mp_r38_cwd:
+        mp_r38_cwd.chdir(repo_wt)
+        err_r38_rel1 = io.StringIO()
+        res_r38_rel1 = handle_hook_payload(
+            _base_frame(
+                "PreInvocation",
+                conversationId=child_wt_sid,
+                rootConversationId=root_sid_wt,
+                lastUserInput="r38 rel turn 1",
+                cwd="./",
+                workspacePaths=["./"],
+            ),
+            cfg_wt,
+            evaluator=lambda _ev: [],
+            stderr=err_r38_rel1,
+        )
+        assert err_r38_rel1.getvalue() == ""
+        rel1_msgs = [
+            s["systemMessage"]["systemMessage"] for s in res_r38_rel1.get("injectSteps", [])
+        ]
+        assert any("R38-N1 rel-cwd fallback msg" in m for m in rel1_msgs)
+
+        err_r38_rel2 = io.StringIO()
+        res_r38_rel2 = handle_hook_payload(
+            _base_frame(
+                "PreInvocation",
+                conversationId=child_wt_sid,
+                rootConversationId=root_sid_wt,
+                lastUserInput="r38 rel turn 2",
+                cwd="./",
+                workspacePaths=["./"],
+            ),
+            cfg_wt,
+            evaluator=lambda _ev: [],
+            stderr=err_r38_rel2,
+        )
+        assert err_r38_rel2.getvalue() == ""
+        assert res_r38_rel2.get("injectSteps", []) == []
+
+    # Direct _drain_board_messages with invalid "/repo/missing/.." and fallback=None still logs!
+    err_r38_dd_nofb = io.StringIO()
+    dd_nofb_steps, dd_nofb_ack = bridge_mod._drain_board_messages(
+        st_r36_s2,
+        project_dir=bad_dotdot_cwd,
+        fallback_project_dir=None,
+        board_session_id=root_sid_wt,
+        role="teammate",
+        agent_type="pact-backend-coder",
+        agent_name="coder-wt",
+        stderr=err_r38_dd_nofb,
+    )
+    assert dd_nofb_steps == [] and dd_nofb_ack is None
+    assert "board drain skipped" in err_r38_dd_nofb.getvalue()

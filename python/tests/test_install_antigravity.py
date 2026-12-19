@@ -6628,6 +6628,159 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
             outcomes,
         )
 
+    # R38-S2: pure-stdlib broken-import fallback of real installed scripts/pact-hook.py enforces
+    # pluginRoot/--plugin-root dot-segment and direct-symlink refusal (even under mode="off")
+    # while permitting real directories under a symlinked ancestor mount.
+    r38_ws = tmp_path / "r38-s2-ws"
+    r38_ws.mkdir()
+    r38_res = install_antigravity(
+        source,
+        scope="workspace",
+        target=r38_ws,
+        mode="off",
+        include_mcp=False,
+        include_skills=False,
+    )
+    r38_mount_real = tmp_path / "r38-s2-real-mount"
+    r38_real_plugin = r38_mount_real / "real-plugin"
+    r38_real_plugin.mkdir(parents=True)
+    r38_mount_link = tmp_path / "r38-s2-sym-mount"
+    r38_mount_link.symlink_to(r38_mount_real, target_is_directory=True)
+    r38_sym_plugin = tmp_path / "r38-s2-sym-plugin"
+    r38_sym_plugin.symlink_to(r38_real_plugin, target_is_directory=True)
+    r38_sym_plugin_trailing = tmp_path / "r38-s2-sym-plugin-space "
+    r38_sym_plugin_trailing.symlink_to(r38_real_plugin, target_is_directory=True)
+
+    r38_cfg_dot = cfg_dir / "r38-off-dot-plugin.json"
+    r38_cfg_dot.write_text(
+        json.dumps(
+            {
+                "mode": "off",
+                "enforceGates": [],
+                "pluginRoot": f"{r38_real_plugin}/../pact-plugin",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    r38_cfg_sym = cfg_dir / "r38-off-sym-plugin.json"
+    r38_cfg_sym.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "pluginRoot": str(r38_sym_plugin)}) + "\n",
+        encoding="utf-8",
+    )
+    r38_cfg_sym_trailing = cfg_dir / "r38-off-sym-trailing-plugin.json"
+    r38_cfg_sym_trailing.write_text(
+        json.dumps(
+            {"mode": "off", "enforceGates": [], "pluginRoot": str(r38_sym_plugin_trailing)}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    r38_cfg_mount_ok = cfg_dir / "r38-off-mount-ok-plugin.json"
+    r38_cfg_mount_ok.write_text(
+        json.dumps(
+            {
+                "mode": "off",
+                "enforceGates": [],
+                "pluginRoot": str(r38_mount_link / "real-plugin"),
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    r38_broken_env = {**base_env, "PYTHONPATH": "/nonexistent"}
+    r38_cases: list[tuple[str, list[str], str]] = [
+        ("cfg_dot_segments", ["--event", "PreToolUse", "--config", str(r38_cfg_dot)], "deny"),
+        ("cfg_direct_symlink", ["--event", "PreToolUse", "--config", str(r38_cfg_sym)], "deny"),
+        (
+            "cfg_trailing_space_symlink",
+            ["--event", "PreToolUse", "--config", str(r38_cfg_sym_trailing)],
+            "deny",
+        ),
+        (
+            "cli_direct_symlink",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--plugin-root",
+                str(r38_sym_plugin),
+            ],
+            "deny",
+        ),
+        (
+            "cli_direct_symlink_equals",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                f"--plugin-root={r38_sym_plugin}",
+            ],
+            "deny",
+        ),
+        (
+            "cli_trailing_space_symlink",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--plugin-root",
+                str(r38_sym_plugin_trailing),
+            ],
+            "deny",
+        ),
+        (
+            "cli_dot_segments",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--plugin-root",
+                f"{r38_real_plugin}/../pact-plugin",
+            ],
+            "deny",
+        ),
+        (
+            "cfg_ancestor_mount_symlink_allowed",
+            ["--event", "PreToolUse", "--config", str(r38_cfg_mount_ok)],
+            "allow",
+        ),
+        (
+            "cli_ancestor_mount_symlink_allowed",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--plugin-root",
+                str(r38_mount_link / "real-plugin"),
+            ],
+            "allow",
+        ),
+    ]
+    for r38_label, r38_argv, r38_expected in r38_cases:
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", *r38_argv],
+            input=pretool_stdin,
+            capture_output=True,
+            text=True,
+            cwd=str(r38_res.plugin_dir),
+            env=r38_broken_env,
+            timeout=20,
+        )
+        assert proc.returncode == 0, (r38_label, proc.returncode, proc.stderr)
+        payload = json.loads(proc.stdout.strip())
+        assert payload.get("decision") == r38_expected, (r38_label, r38_expected, payload)
+        if r38_expected == "deny":
+            assert str(payload.get("reason", "")).startswith(
+                "PACT harness unavailable:"
+            ), (r38_label, payload)
+
 
 def test_r22_s1_resolve_antigravity_home_lazy_and_validates_home_and_expansion(
     tmp_path: Path,

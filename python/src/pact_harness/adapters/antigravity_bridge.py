@@ -396,7 +396,13 @@ def _assert_no_control_chars_in_path(raw: str, name: str) -> None:
             )
 
 
-def _optional_path(value: Any, name: str, *, reject_dot_segments: bool = False) -> Path | None:
+def _optional_path(
+    value: Any,
+    name: str,
+    *,
+    reject_dot_segments: bool = False,
+    reject_symlink: bool = False,
+) -> Path | None:
     if value is None:
         return None
     if not isinstance(value, (str, Path)):
@@ -406,6 +412,15 @@ def _optional_path(value: Any, name: str, *, reject_dot_segments: bool = False) 
     stripped = raw_text.strip()
     if not stripped:
         return None
+    if reject_symlink and raw_text != stripped:
+        try:
+            raw_is_symlink = Path(raw_text).expanduser().is_symlink()
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ValueError(f"invalid {name} path: {exc}") from exc
+        if raw_is_symlink:
+            raise ValueError(
+                f"{name} path {raw_text!r} is a symlink; refusing symlinked path"
+            )
     if reject_dot_segments:
         _assert_no_dot_segments(stripped, error_cls=ValueError, label=name)
     try:
@@ -415,6 +430,15 @@ def _optional_path(value: Any, name: str, *, reject_dot_segments: bool = False) 
     _assert_no_control_chars_in_path(str(expanded), name)
     if reject_dot_segments:
         _assert_no_dot_segments(expanded, error_cls=ValueError, label=name)
+    if reject_symlink:
+        try:
+            expanded_is_symlink = expanded.is_symlink()
+        except OSError as exc:
+            raise ValueError(f"invalid {name} path: {exc}") from exc
+        if expanded_is_symlink:
+            raise ValueError(
+                f"{name} path {expanded} is a symlink; refusing symlinked path"
+            )
     return expanded
 
 
@@ -519,7 +543,14 @@ class BridgeConfig:
         object.__setattr__(self, "gates", normalized_gates)
 
         object.__setattr__(
-            self, "plugin_root", _optional_path(self.plugin_root, "plugin_root")
+            self,
+            "plugin_root",
+            _optional_path(
+                self.plugin_root,
+                "plugin_root",
+                reject_dot_segments=True,
+                reject_symlink=True,
+            ),
         )
         object.__setattr__(
             self,
@@ -4800,10 +4831,16 @@ def _drain_board_messages(
     for cand in (project_dir, safe_fallback):
         if not isinstance(cand, str) or not cand.strip():
             continue
-        norm_key = _normalize_project_key(cand) or cand.strip()
-        if norm_key in seen_proj_keys:
-            continue
-        seen_proj_keys.add(norm_key)
+        strict_key: str | None = None
+        if _sanitize_project_dir(cand) is not None:
+            try:
+                strict_key = str(Path(cand.strip()).resolve(strict=True))
+            except (OSError, RuntimeError, ValueError):
+                strict_key = None
+        if strict_key is not None:
+            if strict_key in seen_proj_keys:
+                continue
+            seen_proj_keys.add(strict_key)
         candidate_dirs.append(cand)
 
     drained: Any = None
@@ -6008,11 +6045,11 @@ _CLI_VALUE_OPTIONS: dict[str, str] = {
 }
 
 
-_CLI_OVERRIDE_SPECS: dict[str, tuple[str, bool]] = {
-    "--state-root": ("state_root", True),
-    "--warm-socket": ("warm_socket", True),
-    "--plugin-root": ("plugin_root", False),
-    "--python": ("python", False),
+_CLI_OVERRIDE_SPECS: dict[str, tuple[str, bool, bool]] = {
+    "--state-root": ("state_root", True, False),
+    "--warm-socket": ("warm_socket", True, False),
+    "--plugin-root": ("plugin_root", True, True),
+    "--python": ("python", False, False),
 }
 
 
@@ -6021,11 +6058,16 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
     spec = _CLI_OVERRIDE_SPECS.get(flag)
     if spec is None:
         return None
-    label, reject_dots = spec
+    label, reject_dots, reject_sym = spec
     try:
         _assert_no_control_chars_in_path(raw_val, label)
         if raw_val.strip() and flag != "--python":
-            _optional_path(raw_val, label, reject_dot_segments=reject_dots)
+            _optional_path(
+                raw_val,
+                label,
+                reject_dot_segments=reject_dots,
+                reject_symlink=reject_sym,
+            )
     except ValueError as exc:
         return str(exc)
     return None

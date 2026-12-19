@@ -333,6 +333,8 @@ class WarmTransport:
             "event": dict(event),
             "state_root": state_root,
         }
+        if timeout_s is not None:
+            request["timeout_s"] = timeout_s
         if env_overrides is not None:
             request["env"] = {
                 key: value

@@ -756,10 +756,10 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "def _validate_cli_overrides(argv: list[str]) -> str | None:\n"
         '    """Validate CLI path/python overrides matching BridgeConfig.__post_init__."""\n'
         "    override_flags = {\n"
-        '        "--state-root": ("state_root", True),\n'
-        '        "--warm-socket": ("warm_socket", True),\n'
-        '        "--plugin-root": ("plugin_root", False),\n'
-        '        "--python": ("python", False),\n'
+        '        "--state-root": ("state_root", True, False),\n'
+        '        "--warm-socket": ("warm_socket", True, False),\n'
+        '        "--plugin-root": ("plugin_root", True, True),\n'
+        '        "--python": ("python", False, False),\n'
         "    }\n"
         "    index = 0\n"
         "    while index < len(argv):\n"
@@ -785,27 +785,45 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "            index += 1\n"
         "        if flag is None or raw_val is None:\n"
         "            continue\n"
-        "        label, reject_dots = override_flags[flag]\n"
+        "        label, reject_dots, reject_symlink = override_flags[flag]\n"
         "        if _UNSAFE_PATH_CONTROL_RE.search(raw_val):\n"
         '            return f"{label} contains unsafe control characters"\n'
         "        stripped = raw_val.strip()\n"
         "        if not stripped:\n"
         "            continue\n"
         '        if flag != "--python":\n'
+        "            if reject_symlink and raw_val != stripped:\n"
+        "                try:\n"
+        "                    if Path(raw_val).expanduser().is_symlink():\n"
+        '                        return f"{label} path is a symlink"\n'
+        "                except (OSError, RuntimeError, ValueError):\n"
+        '                    return f"invalid {label} path"\n'
         "            if reject_dots and _has_dot_segments(stripped):\n"
         '                return f"refusing relative dot segment in {label}"\n'
         "            try:\n"
-        "                expanded_str = str(Path(stripped).expanduser())\n"
+        "                expanded = Path(stripped).expanduser()\n"
+        "                expanded_str = str(expanded)\n"
         "            except (OSError, RuntimeError, ValueError):\n"
         '                return f"invalid {label} path"\n'
         "            if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):\n"
         '                return f"refusing unsafe expanded {label} path"\n'
         "            if reject_dots and _has_dot_segments(expanded_str):\n"
         '                return f"refusing relative dot segment in expanded {label}"\n'
+        "            if reject_symlink:\n"
+        "                try:\n"
+        "                    if expanded.is_symlink():\n"
+        '                        return f"{label} path is a symlink"\n'
+        "                except OSError:\n"
+        '                    return f"invalid {label} path"\n'
         "    return None\n"
         "\n"
         "\n"
-        "def _valid_optional_path(value: object, *, reject_dot_segments: bool) -> bool:\n"
+        "def _valid_optional_path(\n"
+        "    value: object,\n"
+        "    *,\n"
+        "    reject_dot_segments: bool,\n"
+        "    reject_symlink: bool = False,\n"
+        ") -> bool:\n"
         '    """Mirror antigravity_bridge._optional_path() validation in pure stdlib."""\n'
         "    if value is None:\n"
         "        return True\n"
@@ -816,16 +834,29 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    stripped = value.strip()\n"
         "    if not stripped:\n"
         "        return True\n"
+        "    if reject_symlink and value != stripped:\n"
+        "        try:\n"
+        "            if Path(value).expanduser().is_symlink():\n"
+        "                return False\n"
+        "        except (OSError, RuntimeError, ValueError):\n"
+        "            return False\n"
         "    if reject_dot_segments and _has_dot_segments(stripped):\n"
         "        return False\n"
         "    try:\n"
-        "        expanded_str = str(Path(stripped).expanduser())\n"
+        "        expanded = Path(stripped).expanduser()\n"
+        "        expanded_str = str(expanded)\n"
         "    except (OSError, RuntimeError, ValueError):\n"
         "        return False\n"
         "    if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):\n"
         "        return False\n"
         "    if reject_dot_segments and _has_dot_segments(expanded_str):\n"
         "        return False\n"
+        "    if reject_symlink:\n"
+        "        try:\n"
+        "            if expanded.is_symlink():\n"
+        "                return False\n"
+        "        except OSError:\n"
+        "            return False\n"
         "    return True\n"
         "\n"
         "\n"
@@ -910,7 +941,9 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "        return True\n"
         "\n"
         '    raw_plugin_root = raw["pluginRoot"] if "pluginRoot" in raw else raw.get("plugin_root")\n'
-        "    if not _valid_optional_path(raw_plugin_root, reject_dot_segments=False):\n"
+        "    if not _valid_optional_path(\n"
+        "        raw_plugin_root, reject_dot_segments=True, reject_symlink=True\n"
+        "    ):\n"
         "        return True\n"
         '    raw_state_root = raw["stateRoot"] if "stateRoot" in raw else raw.get("state_root")\n'
         "    if not _valid_optional_path(raw_state_root, reject_dot_segments=True):\n"
