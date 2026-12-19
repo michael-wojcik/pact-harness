@@ -286,6 +286,20 @@ class ForkTransport:
         )
 
 
+def _normalize_evaluate_timeout(raw: Any) -> float:
+    """Validate and clamp an evaluate timeout_s to ``(0, DEFAULT_EVALUATE_TIMEOUT_S]`` (R39-S1)."""
+    if raw is None:
+        return DEFAULT_EVALUATE_TIMEOUT_S
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, (int, float))
+        or not math.isfinite(raw)
+        or raw <= 0
+    ):
+        raise ValueError("timeout_s must be a positive finite number")
+    return min(float(raw), DEFAULT_EVALUATE_TIMEOUT_S)
+
+
 @dataclass(frozen=True, slots=True)
 class WarmTransport:
     """A client of one warm worker."""
@@ -327,14 +341,20 @@ class WarmTransport:
         env_overrides: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Evaluate one normalised event inside the worker."""
+        effective_timeout: float | None = None
+        if timeout_s is not None:
+            try:
+                effective_timeout = _normalize_evaluate_timeout(timeout_s)
+            except ValueError as exc:
+                return {"type": "evaluate", "status": "error", "error": str(exc)}
         request: dict[str, Any] = {
             "type": "evaluate",
             "adapter": adapter,
             "event": dict(event),
             "state_root": state_root,
         }
-        if timeout_s is not None:
-            request["timeout_s"] = timeout_s
+        if effective_timeout is not None:
+            request["timeout_s"] = effective_timeout
         if env_overrides is not None:
             request["env"] = {
                 key: value
@@ -342,7 +362,7 @@ class WarmTransport:
                 if key in WARM_PER_REQUEST_ENV_KEYS and isinstance(value, str)
             }
         try:
-            response = self._roundtrip(request, timeout_s)
+            response = self._roundtrip(request, effective_timeout)
         except (OSError, socket.timeout, json.JSONDecodeError, WarmTransportError) as exc:
             return {"type": "evaluate", "status": "error", "error": f"warm worker unreachable: {exc}"}
         if response.get("status") == "stale-tree":
@@ -942,8 +962,10 @@ def _evaluate(request: Mapping[str, Any], plugin_root: Path) -> dict[str, Any]:
     of routing evaluation through the worker: a tool call pays one socket round
     trip and one fork per hook, not one interpreter start per hook.
     """
-    timeout = request.get("timeout_s")
-    timeout_s = float(timeout) if timeout else DEFAULT_EVALUATE_TIMEOUT_S
+    try:
+        timeout_s = _normalize_evaluate_timeout(request.get("timeout_s"))
+    except ValueError as exc:
+        return {"type": "evaluate", "status": "error", "error": str(exc)}
     return _fork_call(lambda: _evaluate_now(request, plugin_root), timeout_s)
 
 

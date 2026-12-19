@@ -231,12 +231,12 @@ def test_the_python_transport_reports_a_stale_worker(
     socket_path = short_root / "worker.sock"
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(socket_path))
-    server.listen(4)
+    server.listen(5)
     captured_requests: list[dict[str, object]] = []
 
     def serve() -> None:
         try:
-            for idx in range(4):
+            for idx in range(5):
                 connection, _ = server.accept()
                 raw = connection.recv(65536).split(b"\n", 1)[0]
                 captured_requests.append(json.loads(raw.decode("utf-8")))
@@ -265,16 +265,52 @@ def test_the_python_transport_reports_a_stale_worker(
         assert evaluation["status"] == "error"
         assert "outlived its plugin tree" in evaluation["error"]
 
-        # R38-S1: WarmTransport.evaluate() forwards timeout_s on the wire when set and omits it when None.
+        # R38-S1 & R39-S1: WarmTransport.evaluate() forwards timeout_s on the wire when set,
+        # omits it when None, and clamps oversized finite values to DEFAULT_EVALUATE_TIMEOUT_S.
         ev_with_timeout = transport.evaluate({"kind": "tool.pre"}, timeout_s=20.0)
         assert ev_with_timeout["status"] == "ok"
         ev_without_timeout = transport.evaluate({"kind": "tool.pre"}, timeout_s=None)
         assert ev_without_timeout["status"] == "ok"
+        ev_clamped = transport.evaluate({"kind": "tool.pre"}, timeout_s=1e9)
+        assert ev_clamped["status"] == "ok"
         thread.join(timeout=5)
-        assert len(captured_requests) == 4
-        assert captured_requests[1]["timeout_s"] == 1
+        assert len(captured_requests) == 5
+        assert captured_requests[1]["timeout_s"] == 1.0
         assert captured_requests[2]["timeout_s"] == 20.0
         assert "timeout_s" not in captured_requests[3]
+        assert captured_requests[4]["timeout_s"] == warm.DEFAULT_EVALUATE_TIMEOUT_S
+
+        # R39-S1 client-side: non-positive, non-finite, bool, and non-numeric timeout_s fail
+        # immediately without opening a socket (server is already closed).
+        dead_transport = WarmTransport(short_root / "never-opened.sock")
+        for bad_client_timeout in (0, 0.0, -1.0, float("inf"), float("nan"), True, "abc"):
+            bad_res = dead_transport.evaluate({"kind": "tool.pre"}, timeout_s=bad_client_timeout)  # type: ignore[arg-type]
+            assert bad_res == {
+                "type": "evaluate",
+                "status": "error",
+                "error": "timeout_s must be a positive finite number",
+            }, (bad_client_timeout, bad_res)
+
+        # R39-S1 server-side: _evaluate() rejects invalid timeout_s cleanly (no exception/fork)
+        # and clamps oversized finite timeout_s to DEFAULT_EVALUATE_TIMEOUT_S (120.0).
+        for bad_server_timeout in (0, 0.0, -1.0, float("inf"), float("nan"), "inf", True, "abc", {}):
+            srv_bad = warm._evaluate({"type": "evaluate", "timeout_s": bad_server_timeout}, tmp_path)
+            assert srv_bad == {
+                "type": "evaluate",
+                "status": "error",
+                "error": "timeout_s must be a positive finite number",
+            }, (bad_server_timeout, srv_bad)
+
+        seen_fork_timeouts: list[float] = []
+        with monkeypatch.context() as mp_clamp:
+            mp_clamp.setattr(
+                warm,
+                "_fork_call",
+                lambda _fn, t: (seen_fork_timeouts.append(t), {"type": "evaluate", "status": "ok"})[1],
+            )
+            clamped_srv = warm._evaluate({"type": "evaluate", "timeout_s": 1e9}, tmp_path)
+        assert clamped_srv["status"] == "ok"
+        assert seen_fork_timeouts == [warm.DEFAULT_EVALUATE_TIMEOUT_S]
 
         # R38-S1 worker enforcement: _evaluate() enforces transmitted timeout_s via _fork_call
         # instead of falling back to DEFAULT_EVALUATE_TIMEOUT_S (120.0).

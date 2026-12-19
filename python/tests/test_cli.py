@@ -1979,6 +1979,117 @@ def test_cli_uninstall_antigravity_r11_b2_validates_paths_and_refuses_empty_syml
     assert json.loads(cap_uw.out)["removed"] is True
     assert not ws_manifest.exists()
 
+    # R39-C-N1: ANSI/control sequences in --target on --scope global are sanitized before stderr.
+    for scope_verb in ("install", "uninstall"):
+        rc_ansi = cli.main(
+            [scope_verb, "antigravity", "--scope", "global", "--target", "\x1b[31mFAKE\x1b[0m"]
+        )
+        cap_ansi = capsys.readouterr()
+        assert rc_ansi == cli.EXIT_USAGE, (scope_verb, cap_ansi)
+        assert "\x1b" not in cap_ansi.err, cap_ansi.err
+        assert "FAKE" in cap_ansi.err, cap_ansi.err
+
+    # R39-C-S4: OSError/PermissionError during install_antigravity or uninstall_antigravity
+    # exits EXIT_PROBLEM with clean sanitized `pact:` stderr (no unhandled traceback).
+    ro_install = tmp_path / "ro-install-home"
+    ro_install.mkdir()
+    ro_uninst = tmp_path / "ro-uninstall-home"
+    ro_uninst.mkdir()
+    rc_seed = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--scope",
+            "global",
+            "--antigravity-home",
+            str(ro_uninst),
+            "--no-skills",
+            "--no-mcp",
+            "--json",
+        ]
+    )
+    assert rc_seed == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+    ro_plugin_dir = ro_uninst / "plugins" / "pact"
+    assert (ro_plugin_dir / ".pact-antigravity.json").is_file()
+
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        ro_install.chmod(0o500)
+        ro_plugin_dir.chmod(0o500)
+        try:
+            rc_ro_in = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "global",
+                    "--antigravity-home",
+                    str(ro_install),
+                    "--no-skills",
+                    "--no-mcp",
+                ]
+            )
+            cap_ro_in = capsys.readouterr()
+            assert rc_ro_in == cli.EXIT_PROBLEM, cap_ro_in
+            assert "pact:" in cap_ro_in.err and "Traceback" not in cap_ro_in.err, cap_ro_in.err
+
+            rc_ro_un = cli.main(
+                [
+                    "uninstall",
+                    "antigravity",
+                    "--scope",
+                    "global",
+                    "--antigravity-home",
+                    str(ro_uninst),
+                ]
+            )
+            cap_ro_un = capsys.readouterr()
+            assert rc_ro_un == cli.EXIT_PROBLEM, cap_ro_un
+            assert "pact:" in cap_ro_un.err and "Traceback" not in cap_ro_un.err, cap_ro_un.err
+        finally:
+            ro_install.chmod(0o700)
+            ro_plugin_dir.chmod(0o700)
+    else:
+        from pact_harness.install import antigravity as ag_install_mod
+
+        with monkeypatch.context() as mp_ro:
+            mp_ro.setattr(
+                ag_install_mod,
+                "install_antigravity",
+                lambda *a, **kw: (_ for _ in ()).throw(PermissionError("denied\x1b[31m")),
+            )
+            mp_ro.setattr(
+                ag_install_mod,
+                "uninstall_antigravity",
+                lambda *a, **kw: (_ for _ in ()).throw(PermissionError("denied\x1b[31m")),
+            )
+            rc_ro_in = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "global",
+                    "--antigravity-home",
+                    str(ro_install),
+                    "--no-skills",
+                    "--no-mcp",
+                ]
+            )
+            cap_ro_in = capsys.readouterr()
+            assert rc_ro_in == cli.EXIT_PROBLEM and "pact:" in cap_ro_in.err and "\x1b" not in cap_ro_in.err
+            rc_ro_un = cli.main(
+                [
+                    "uninstall",
+                    "antigravity",
+                    "--scope",
+                    "global",
+                    "--antigravity-home",
+                    str(ro_uninst),
+                ]
+            )
+            cap_ro_un = capsys.readouterr()
+            assert rc_ro_un == cli.EXIT_PROBLEM and "pact:" in cap_ro_un.err and "\x1b" not in cap_ro_un.err
+
 
 def test_cli_install_antigravity_r11_s1_enforce_summary_text_non_contradictory(
     tmp_path: Path,

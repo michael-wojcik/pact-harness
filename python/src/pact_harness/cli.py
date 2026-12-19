@@ -5531,7 +5531,7 @@ def _validate_antigravity_scope_args(args: argparse.Namespace, *, verb: str) -> 
     if scope == "global" and raw_target is not None:
         print(
             f"pact: --target cannot be combined with --scope global for `{verb} antigravity`; "
-            f"pass `--scope workspace --target {raw_target}` for a workspace plugin, "
+            f"pass `--scope workspace --target {_forge_display_text(str(raw_target))}` for a workspace plugin, "
             "or omit --target (and use --antigravity-home DIR if needed) for a global plugin",
             file=sys.stderr,
         )
@@ -5932,8 +5932,8 @@ def _cmd_install_antigravity(
             python=normalized.python,
             state_root=normalized.state_root,
         )
-    except (AntigravityInstallError, PactHarnessError) as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+    except (AntigravityInstallError, PactHarnessError, OSError) as exc:
+        print(f"pact: {_forge_display_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if getattr(args, "json", False):
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
@@ -6058,8 +6058,8 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
             target=effective_target,
             antigravity_home=antigravity_home,
         )
-    except (AntigravityInstallError, PactHarnessError) as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+    except (AntigravityInstallError, PactHarnessError, OSError) as exc:
+        print(f"pact: {_forge_display_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if getattr(args, "json", False):
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))

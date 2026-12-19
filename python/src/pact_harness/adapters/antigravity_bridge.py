@@ -4566,6 +4566,28 @@ def _evaluate_event(
                     "pact-antigravity: warm worker plugin_root mismatch; falling back to cold engine",
                 )
                 sock_ready = False
+            elif match is None:
+                # Unverified dead/stale socket (absent or dead-PID .identity.json):
+                # never call _call_warm() directly before verifying plugin_root under lock.
+                if auto_spawn and resolved_plugin is not None:
+                    sock_ready = _ensure_warm_worker(
+                        socket_path,
+                        config=config,
+                        plugin_root=resolved_plugin,
+                        state_root=state_root,
+                        budget_s=min(WARM_SPAWN_TIMEOUT_S, timeout_s),
+                    )
+                    if not sock_ready:
+                        _stderr_log(
+                            stderr,
+                            "pact-antigravity: warm worker auto-spawn timed out; falling back to cold engine",
+                        )
+                else:
+                    sock_ready = False
+                    _stderr_log(
+                        stderr,
+                        "pact-antigravity: warm worker unreachable; falling back to cold engine",
+                    )
         elif auto_spawn and resolved_plugin is not None:
             sock_ready = _ensure_warm_worker(
                 socket_path,
@@ -4829,19 +4851,22 @@ def _drain_board_messages(
     candidate_dirs: list[str] = []
     seen_proj_keys: set[str] = set()
     for cand in (project_dir, safe_fallback):
-        if not isinstance(cand, str) or not cand.strip():
+        if not isinstance(cand, str):
+            continue
+        cleaned = cand.strip()
+        if not cleaned:
             continue
         strict_key: str | None = None
-        if _sanitize_project_dir(cand) is not None:
+        if _sanitize_project_dir(cleaned) is not None:
             try:
-                strict_key = str(Path(cand.strip()).resolve(strict=True))
+                strict_key = str(Path(cleaned).resolve(strict=True))
             except (OSError, RuntimeError, ValueError):
                 strict_key = None
         if strict_key is not None:
             if strict_key in seen_proj_keys:
                 continue
             seen_proj_keys.add(strict_key)
-        candidate_dirs.append(cand)
+        candidate_dirs.append(cleaned)
 
     drained: Any = None
     effective_project_dir: str | None = None

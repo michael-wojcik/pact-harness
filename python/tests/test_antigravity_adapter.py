@@ -2144,6 +2144,13 @@ def test_non_mocked_warm_worker_seam_fallback_explicit_only_timeouts_and_validat
             )
             return {"type": "evaluate", "status": "ok", "envelope": env.to_dict()}
 
+        # Seed matching .identity.json on stale_sock so R39-C-S2 verified-socket reuse runs fake_evaluate.
+        stale_ident = Path(str(stale_sock) + ".identity.json")
+        stale_ident.write_text(
+            json.dumps({"plugin_root": str(plugin_root().resolve())}),
+            encoding="utf-8",
+        )
+        os.chmod(stale_ident, 0o600)
         monkeypatch.setattr(WarmTransport, "evaluate", fake_evaluate)
         timeout_cfg = BridgeConfig(
             mode="shadow",
@@ -6571,15 +6578,23 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
         dummy.bind(str(fallback_sock))
         os.chmod(fallback_sock, 0o600)
         dummy.close()
-        monkeypatch.setattr(
-            WarmTransport,
-            "evaluate",
-            lambda self, *a, **kw: {
+        fallback_ident = Path(str(fallback_sock) + ".identity.json")
+        fallback_ident.write_text(
+            json.dumps({"plugin_root": str(plugin_root().resolve())}),
+            encoding="utf-8",
+        )
+        os.chmod(fallback_ident, 0o600)
+        stale_tree_eval_calls = {"n": 0}
+
+        def _fake_stale_tree_eval(self: WarmTransport, *a: Any, **kw: Any) -> dict[str, Any]:
+            stale_tree_eval_calls["n"] += 1
+            return {
                 "type": "evaluate",
                 "status": "error",
                 "error": "warm worker outlived its plugin tree; start a new worker",
-            },
-        )
+            }
+
+        monkeypatch.setattr(WarmTransport, "evaluate", _fake_stale_tree_eval)
         monkeypatch.setattr(bridge_mod, "_ensure_warm_worker", lambda *a, **kw: False)
         err_buf = io.StringIO()
         fb_cfg = BridgeConfig(
@@ -6593,6 +6608,7 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
             warm_worker=True,
         )
         fb_res = handle_hook_payload(commit_frame, fb_cfg, stderr=err_buf)
+        assert stale_tree_eval_calls["n"] == 1
         assert fb_res["decision"] == "deny"
         assert "falling back to cold engine" in err_buf.getvalue()
 
@@ -15920,6 +15936,8 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     r38_mount_sym.symlink_to(r38_mount_real)
     r38_direct_sym = r38_root / "sym-plugin"
     r38_direct_sym.symlink_to(r38_plugin_real)
+    r38_direct_sym_trailing = r38_root / "sym-plugin-space "
+    r38_direct_sym_trailing.symlink_to(r38_plugin_real)
 
     # Real non-symlink pluginRoot underneath a symlinked parent mount directory IS accepted
     cfg_r38_mount_ok = BridgeConfig(plugin_root=r38_mount_sym / "pact-plugin")
@@ -15940,9 +15958,11 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
         ("dotdot", f"{r38_plugin_real}/../pact-plugin"),
         ("dot", f"{r38_plugin_real}/."),
         ("direct_symlink", str(r38_direct_sym)),
+        ("direct_symlink_trailing_space", str(r38_direct_sym_trailing)),
     ):
         with pytest.raises(ValueError):
             BridgeConfig(plugin_root=bad_pr)
+        assert is_clean_hook_help_request(["--plugin-root", bad_pr, "--help"]) is False, bad_lbl
         bad_cfg_file = r38_root / f"bad-cfg-{bad_lbl}.json"
         bad_cfg_file.write_text(
             json.dumps({"mode": "off", "pluginRoot": bad_pr, "warmWorker": False}),
@@ -15971,6 +15991,29 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
         decision_r38 = json.loads(out_r38.getvalue())
         assert decision_r38["decision"] == "deny", (bad_lbl, decision_r38)
         assert "PACT harness unavailable" in decision_r38["reason"], (bad_lbl, decision_r38)
+
+        # Duplicate override (--plugin-root <bad> --plugin-root <good>) MUST still fail closed (MIN-R39-01)
+        out_r38_dup = io.StringIO()
+        err_r38_dup = io.StringIO()
+        rc_r38_dup = run_cli_hook(
+            [
+                "--config",
+                str(r38_off_cfg),
+                "--event",
+                "PreToolUse",
+                "--plugin-root",
+                bad_pr,
+                "--plugin-root",
+                str(r38_plugin_real),
+            ],
+            stdin=io.StringIO(r38_pre_stdin),
+            stdout=out_r38_dup,
+            stderr=err_r38_dup,
+        )
+        assert rc_r38_dup == 0, bad_lbl
+        decision_r38_dup = json.loads(out_r38_dup.getvalue())
+        assert decision_r38_dup["decision"] == "deny", (bad_lbl, decision_r38_dup)
+        assert "PACT harness unavailable" in decision_r38_dup["reason"], (bad_lbl, decision_r38_dup)
 
         # Bad pluginRoot inside pact-config.json also fails closed on PreToolUse even under mode="off"
         out_r38_cfg = io.StringIO()
@@ -16080,3 +16123,171 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     )
     assert dd_nofb_steps == [] and dd_nofb_ack is None
     assert "board drain skipped" in err_r38_dd_nofb.getvalue()
+
+    # R39-C-N2: direct _drain_board_messages with whitespace-padded project_dir strips before appending
+    board_wt.send_message(wt_lead_ctx, to="coder-wt", message="R39-C-N2 padded project_dir msg")
+    err_r39_pad = io.StringIO()
+    pad_steps, pad_ack = bridge_mod._drain_board_messages(
+        st_r36_s2,
+        project_dir=f" {repo_wt} ",
+        fallback_project_dir=str(repo_wt),
+        board_session_id=root_sid_wt,
+        role="teammate",
+        agent_type="pact-backend-coder",
+        agent_name="coder-wt",
+        stderr=err_r39_pad,
+    )
+    assert err_r39_pad.getvalue() == ""
+    assert any(
+        "R39-C-N2 padded project_dir msg" in s["systemMessage"]["systemMessage"]
+        for s in pad_steps
+    )
+    assert pad_ack is not None
+    pad_ack()
+    err_r39_pad2 = io.StringIO()
+    pad_steps2, pad_ack2 = bridge_mod._drain_board_messages(
+        st_r36_s2,
+        project_dir=f" {repo_wt} ",
+        fallback_project_dir=str(repo_wt),
+        board_session_id=root_sid_wt,
+        role="teammate",
+        agent_type="pact-backend-coder",
+        agent_name="coder-wt",
+        stderr=err_r39_pad2,
+    )
+    assert err_r39_pad2.getvalue() == ""
+    assert pad_steps2 == [] and pad_ack2 is None
+
+    # ── 24. R39-C-S2: match is None never falls through directly to _call_warm() ──
+    with tempfile.TemporaryDirectory(prefix="pact-r39s2-", dir="/tmp") as r39_sock_root_str:
+        r39_sock_root = Path(r39_sock_root_str)
+        os.chmod(r39_sock_root, 0o700)
+        r39_other_plugin = r38_root / "other-plugin-r39"
+        (r39_other_plugin / "hooks").mkdir(parents=True)
+        r39_benign_frame = _base_frame(
+            "PreToolUse",
+            cwd=str(repo_wt),
+            workspacePaths=[str(repo_wt)],
+            toolCall={"id": "t_r39_s2", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+        )
+        r39_env_allow = EnvelopeV1(
+            meta=EnvelopeMeta(hook="test", event="tool.pre", adapter="antigravity", tier=Tier.T2),
+            directives=(Directive.allow(),),
+        )
+
+        # Build two dead sockets that yield _socket_matches_plugin_root(...) is None:
+        # (a) absent .identity.json, (b) mismatched .identity.json with dead PID
+        dead_no_ident = r39_sock_root / "dead-no-ident.sock"
+        s_ni = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_ni.bind(str(dead_no_ident))
+        os.chmod(dead_no_ident, 0o600)
+        s_ni.close()
+
+        dead_mismatch_ident = r39_sock_root / "dead-mismatch.sock"
+        s_mm = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_mm.bind(str(dead_mismatch_ident))
+        os.chmod(dead_mismatch_ident, 0o600)
+        s_mm.close()
+        mm_ident_path = bridge_mod.identity_record_path(dead_mismatch_ident)
+        mm_ident_path.write_text(
+            json.dumps({"pid": 999999999, "plugin_root": str(r39_other_plugin.resolve())}),
+            encoding="utf-8",
+        )
+        os.chmod(mm_ident_path, 0o600)
+
+        for case_lbl, dead_sock in (
+            ("absent_identity", dead_no_ident),
+            ("mismatched_dead_identity", dead_mismatch_ident),
+        ):
+            assert (
+                bridge_mod._socket_matches_plugin_root(
+                    dead_sock, plugin_root(), state_root=r39_sock_root / "st-chk"
+                )
+                is None
+            ), case_lbl
+
+            # (1) warm_worker=False (auto_spawn=False): NEVER calls WarmTransport.evaluate; falls back cold
+            r39_eval_calls_off: list[str] = []
+            with monkeypatch.context() as mp_r39_off:
+                def _fail_if_eval(self: WarmTransport, *a: Any, **kw: Any) -> dict[str, Any]:
+                    r39_eval_calls_off.append("evaluate")
+                    raise AssertionError("WarmTransport.evaluate must NOT be called when match is None")
+
+                mp_r39_off.setattr(WarmTransport, "evaluate", _fail_if_eval)
+                err_r39_off = io.StringIO()
+                cfg_r39_off = BridgeConfig(
+                    mode="shadow",
+                    enforce_gates=("git_commit_check",),
+                    default_role="lead",
+                    plugin_root=plugin_root(),
+                    state_root=r39_sock_root / f"st-off-{case_lbl}",
+                    python=sys.executable,
+                    warm_socket=dead_sock,
+                    warm_worker=False,
+                )
+                res_r39_off = handle_hook_payload(r39_benign_frame, cfg_r39_off, stderr=err_r39_off)
+            assert r39_eval_calls_off == [], case_lbl
+            assert res_r39_off == {"decision": "allow"}, (case_lbl, res_r39_off)
+            assert (
+                "pact-antigravity: warm worker unreachable; falling back to cold engine"
+                in err_r39_off.getvalue()
+            ), (case_lbl, err_r39_off.getvalue())
+
+            # (2) warm_worker=True (auto_spawn=True) with _ensure_warm_worker -> False:
+            # routes into _ensure_warm_worker() directly, NEVER calls WarmTransport.evaluate, falls back cold
+            r39_trace_false: list[str] = []
+            with monkeypatch.context() as mp_r39_f:
+                mp_r39_f.setenv(WARM_ENV_VAR, "1")
+                mp_r39_f.setattr(
+                    bridge_mod,
+                    "_ensure_warm_worker",
+                    lambda *a, **kw: (r39_trace_false.append("ensure"), False)[1],
+                )
+                mp_r39_f.setattr(
+                    WarmTransport,
+                    "evaluate",
+                    lambda self, *a, **kw: (
+                        r39_trace_false.append("evaluate"),
+                        {"type": "evaluate", "status": "ok", "envelope": r39_env_allow.to_dict()},
+                    )[1],
+                )
+                err_r39_f = io.StringIO()
+                cfg_r39_on = BridgeConfig(
+                    mode="shadow",
+                    enforce_gates=("git_commit_check",),
+                    default_role="lead",
+                    plugin_root=plugin_root(),
+                    state_root=r39_sock_root / f"st-on-{case_lbl}",
+                    python=sys.executable,
+                    warm_socket=dead_sock,
+                    warm_worker=True,
+                )
+                res_r39_f = handle_hook_payload(r39_benign_frame, cfg_r39_on, stderr=err_r39_f)
+            assert r39_trace_false == ["ensure"], (case_lbl, r39_trace_false)
+            assert res_r39_f == {"decision": "allow"}, (case_lbl, res_r39_f)
+            assert (
+                "pact-antigravity: warm worker auto-spawn timed out; falling back to cold engine"
+                in err_r39_f.getvalue()
+            ), (case_lbl, err_r39_f.getvalue())
+
+            # (3) warm_worker=True (auto_spawn=True) with _ensure_warm_worker -> True:
+            # calls _ensure_warm_worker FIRST and only then WarmTransport.evaluate
+            r39_trace_true: list[str] = []
+            with monkeypatch.context() as mp_r39_t:
+                mp_r39_t.setenv(WARM_ENV_VAR, "1")
+                mp_r39_t.setattr(
+                    bridge_mod,
+                    "_ensure_warm_worker",
+                    lambda *a, **kw: (r39_trace_true.append("ensure"), True)[1],
+                )
+                mp_r39_t.setattr(
+                    WarmTransport,
+                    "evaluate",
+                    lambda self, *a, **kw: (
+                        r39_trace_true.append("evaluate"),
+                        {"type": "evaluate", "status": "ok", "envelope": r39_env_allow.to_dict()},
+                    )[1],
+                )
+                res_r39_t = handle_hook_payload(r39_benign_frame, cfg_r39_on)
+            assert r39_trace_true == ["ensure", "evaluate"], (case_lbl, r39_trace_true)
+            assert res_r39_t == {"decision": "allow"}, (case_lbl, res_r39_t)

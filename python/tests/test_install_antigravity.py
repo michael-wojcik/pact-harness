@@ -2263,6 +2263,53 @@ def test_cold_r02_n3_wrapped_vendored_skill_handles_ds_store_dotfiles_and_reject
             previous_source_roots=(),
         )
 
+    # R39-C-S3: non-UTF-8 SKILL.md raises AntigravityInstallError (never raw UnicodeDecodeError
+    # or silent raw-copy fallback) across direct _install_wrapped_vendored_skill(),
+    # preflight_install_destination(), and install_antigravity() for both <=24 KiB and >24 KiB.
+    import shutil
+
+    (src_skill / "references" / "escape-ref.md").unlink()
+    (src_skill / "SKILL.md").write_bytes(b"---\nname: bad\n---\n" + b"a" * 25000 + b"\xff\xfe\n")
+    with pytest.raises(AntigravityInstallError, match="not valid UTF-8"):
+        _install_wrapped_vendored_skill(
+            skill_name="synthetic-big",
+            source_skill_dir=src_skill,
+            dest_skill_dir=tmp_path / "dest-bad-utf8",
+            frontmatter=fm,
+            body=body_text,
+            previous_source_roots=(),
+        )
+
+    base_source = pin_plugin_root()
+    bad_utf8_plugin = tmp_path / "r39-c-s3-bad-utf8-plugin"
+    shutil.copytree(base_source, bad_utf8_plugin, symlinks=True)
+    bad_skill_md = bad_utf8_plugin / "skills" / "n8n-code-javascript" / "SKILL.md"
+    for payload_label, payload_bytes in (
+        ("small_le_24k", b"---\nname: n8n-code-javascript\ndescription: bad\n---\n\xff\xfe\n"),
+        (
+            "large_gt_24k",
+            b"---\nname: n8n-code-javascript\ndescription: bad\n---\n"
+            + b"x" * (MAX_SKILL_BODY_BYTES + 1024)
+            + b"\xff\xfe\n",
+        ),
+    ):
+        bad_skill_md.write_bytes(payload_bytes)
+        bad_home = tmp_path / f"agy-r39-s3-{payload_label}"
+        with pytest.raises(AntigravityInstallError):
+            preflight_install_destination(
+                plugin_root=bad_utf8_plugin,
+                antigravity_home=bad_home,
+                include_skills=True,
+                include_mcp=False,
+            )
+        with pytest.raises(AntigravityInstallError):
+            install_antigravity(
+                bad_utf8_plugin,
+                antigravity_home=bad_home,
+                include_skills=True,
+                include_mcp=False,
+            )
+
 
 # ---------------------------------------------------------------------------
 # Cycle 3 installer regression tests (R03-BLK-03, Cold r03 N9)
@@ -7176,3 +7223,194 @@ def test_r25_c_s1_preflight_blocks_nested_skill_scripts_and_incoming_subfiles_be
         assert hooks_json_path.read_bytes() == orig_hooks_json
     finally:
         incoming_dst.unlink()
+
+    # 3) R39-C-S1: protocols/ and reference/ preflight containment parity with _copy_skill_tree().
+    # (a) Intra-plugin symlink protocols/nested/link.md -> ../../reference/shared-note.md
+    #     succeeds identically on BOTH fresh install AND reinstall.
+    intra_source = tmp_path / "r39-s1-intra-source"
+    shutil.copytree(source, intra_source, symlinks=True)
+    (intra_source / "reference" / "shared-note.md").write_text(
+        "# Shared Intra-Plugin Note\n", encoding="utf-8"
+    )
+    (intra_source / "protocols" / "nested").mkdir(parents=True, exist_ok=True)
+    (intra_source / "protocols" / "nested" / "link.md").symlink_to(
+        Path("../../reference/shared-note.md")
+    )
+
+    intra_home = tmp_path / "agy-r39-s1-intra"
+    preflight_install_destination(
+        plugin_root=intra_source,
+        antigravity_home=intra_home,
+        include_skills=False,
+        include_mcp=False,
+    )
+    fresh_intra = install_antigravity(
+        intra_source,
+        antigravity_home=intra_home,
+        include_skills=False,
+        include_mcp=False,
+    )
+    copied_link = fresh_intra.plugin_dir / "protocols" / "nested" / "link.md"
+    assert copied_link.is_file() and not copied_link.is_symlink()
+    assert copied_link.read_text(encoding="utf-8") == "# Shared Intra-Plugin Note\n"
+
+    # Reinstall must also succeed cleanly (preflight must use resolved_plugin_root, not protocols/).
+    preflight_install_destination(
+        plugin_root=intra_source,
+        antigravity_home=intra_home,
+        include_skills=False,
+        include_mcp=False,
+    )
+    reinstall_intra = install_antigravity(
+        intra_source,
+        antigravity_home=intra_home,
+        include_skills=False,
+        include_mcp=False,
+    )
+    assert (reinstall_intra.plugin_dir / "protocols" / "nested" / "link.md").read_text(
+        encoding="utf-8"
+    ) == "# Shared Intra-Plugin Note\n"
+
+    # (b) Escaping top-level symlinks protocols/sub -> outside_dir & reference/sub -> outside_dir
+    #     (plus nested escaping file symlink) fail preflight on BOTH fresh install AND reinstall
+    #     BEFORE modifying any destination files or creating a venv.
+    outside_dir = tmp_path / "r39-s1-outside-dir"
+    outside_dir.mkdir()
+    (outside_dir / "secret.md").write_text("# secret\n", encoding="utf-8")
+
+    for escape_label, rel_link in (
+        ("protocols_top_dir", Path("protocols") / "sub"),
+        ("reference_top_dir", Path("reference") / "sub"),
+        ("protocols_nested_file", Path("protocols") / "nested" / "escape.md"),
+    ):
+        esc_source = tmp_path / f"r39-s1-esc-{escape_label}"
+        shutil.copytree(source, esc_source, symlinks=True)
+        link_path = esc_source / rel_link
+        link_path.parent.mkdir(parents=True, exist_ok=True)
+        link_target = (
+            outside_dir / "secret.md" if escape_label.endswith("_file") else outside_dir
+        )
+        link_path.symlink_to(link_target)
+
+        # Fresh install fails inside preflight BEFORE creating destination or venv
+        fresh_esc_home = tmp_path / f"agy-r39-s1-fresh-{escape_label}"
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            preflight_install_destination(
+                plugin_root=esc_source,
+                antigravity_home=fresh_esc_home,
+                include_skills=False,
+                include_mcp=False,
+            )
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            install_antigravity(
+                esc_source,
+                antigravity_home=fresh_esc_home,
+                include_skills=False,
+                include_mcp=False,
+            )
+        assert not (fresh_esc_home / "plugins" / PLUGIN_NAME).exists()
+
+        # Reinstall fails inside preflight BEFORE touching pact-config.json or assets/logo.svg
+        cfg_file = fresh_intra.config_path
+        logo_file = fresh_intra.plugin_dir / "assets" / "logo.svg"
+        orig_cfg_bytes = cfg_file.read_bytes()
+        orig_cfg_mtime = cfg_file.stat().st_mtime_ns
+        orig_logo_bytes = logo_file.read_bytes()
+        orig_logo_mtime = logo_file.stat().st_mtime_ns
+
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            preflight_install_destination(
+                plugin_root=esc_source,
+                antigravity_home=intra_home,
+                include_skills=False,
+                include_mcp=False,
+            )
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            install_antigravity(
+                esc_source,
+                antigravity_home=intra_home,
+                include_skills=False,
+                include_mcp=False,
+            )
+        assert cfg_file.read_bytes() == orig_cfg_bytes
+        assert cfg_file.stat().st_mtime_ns == orig_cfg_mtime
+        assert logo_file.read_bytes() == orig_logo_bytes
+        assert logo_file.stat().st_mtime_ns == orig_logo_mtime
+
+    # 4) R39-C-S1 symmetry: fresh-install escaping symlink inside vendored skills/<name>/
+    #    fails preflight BEFORE ensure_venv() or any destination writes, while unowned
+    #    pre-existing user skills (R8-B1) remain completely untouched.
+    esc_skill_source = tmp_path / "r39-s1-esc-vendored-skill"
+    shutil.copytree(source, esc_skill_source, symlinks=True)
+    (esc_skill_source / "skills" / "n8n-code-javascript" / "escape-note.md").symlink_to(
+        outside_dir / "secret.md"
+    )
+    fresh_skill_home = tmp_path / "agy-r39-s1-fresh-skill-escape"
+    fresh_skill_venv_state = tmp_path / "state-r39-s1-fresh-skill-escape"
+    with pytest.raises(AntigravityInstallError, match="resolves outside"):
+        preflight_install_destination(
+            plugin_root=esc_skill_source,
+            antigravity_home=fresh_skill_home,
+            include_skills=True,
+            include_mcp=False,
+        )
+    rc_esc_skill = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--venv",
+            "--plugin-root",
+            str(esc_skill_source),
+            "--antigravity-home",
+            str(fresh_skill_home),
+            "--state-root",
+            str(fresh_skill_venv_state),
+            "--no-mcp",
+        ]
+    )
+    cap_esc_skill = capsys.readouterr()
+    assert rc_esc_skill == cli.EXIT_PROBLEM, cap_esc_skill
+    assert "Traceback" not in cap_esc_skill.err
+    assert "resolves outside" in cap_esc_skill.err, cap_esc_skill.err
+    assert not (fresh_skill_venv_state / "venv").exists()
+    assert not (fresh_skill_home / "plugins" / PLUGIN_NAME).exists()
+
+    with pytest.raises(AntigravityInstallError, match="resolves outside"):
+        install_antigravity(
+            esc_skill_source,
+            antigravity_home=fresh_skill_home,
+            state_root=fresh_skill_venv_state,
+            include_skills=True,
+            include_mcp=False,
+        )
+    assert not (fresh_skill_home / "plugins" / PLUGIN_NAME).exists()
+
+    # R8-B1 preservation: pre-existing unowned user skill with colliding name (and even a foreign
+    # symlink inside it) is skipped intact by BOTH preflight_install_destination() and install!
+    unowned_home = tmp_path / "agy-r39-s1-unowned-user-skill"
+    unowned_base = install_antigravity(
+        source,
+        antigravity_home=unowned_home,
+        include_skills=False,
+        include_mcp=False,
+    )
+    user_colliding_dir = unowned_base.plugin_dir / "skills" / "n8n-code-javascript"
+    user_colliding_dir.mkdir(parents=True)
+    (user_colliding_dir / "SKILL.md").symlink_to(outside_dir / "secret.md")
+    (user_colliding_dir / "USER_CUSTOM.md").write_text("# User Owned\n", encoding="utf-8")
+
+    preflight_install_destination(
+        plugin_root=source,
+        antigravity_home=unowned_home,
+        include_skills=True,
+        include_mcp=False,
+    )
+    unowned_reinstall = install_antigravity(
+        source,
+        antigravity_home=unowned_home,
+        include_skills=True,
+        include_mcp=False,
+    )
+    assert "n8n-code-javascript" in unowned_reinstall.skipped_skills
+    assert (user_colliding_dir / "SKILL.md").is_symlink()
+    assert (user_colliding_dir / "USER_CUSTOM.md").read_text(encoding="utf-8") == "# User Owned\n"
