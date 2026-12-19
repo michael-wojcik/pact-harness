@@ -2632,7 +2632,7 @@ export function wire(ctx, settings, deps) {
         }));
       } else if (originMode !== 'off') {
         deps.logger?.warn?.('pact-dsh: turn_stop_unattributed ' + JSON.stringify({
-          code: 'turn_stop_unattributed', boundary: 'tools/pre-execute', hook, gate: null, reason,
+          code: 'turn_stop_unattributed', boundary: 'tools/pre-execute', hook, gate, reason,
         }));
       }
     }
@@ -3087,12 +3087,13 @@ export function wire(ctx, settings, deps) {
     const stopIntent = decisions.turnStopOf(envelope);
     if (stopIntent) {
       const attribution = decisions.turnStopAttribution(envelope, {});
+      const gate = attribution.gate ?? null;
       const reason = decisions.boundAdvisoryText(stopIntent.stopReason, decisions.TURN_STOP_REASON_MAX_CHARS);
       const originMode = stopIntent.gate === null ? null : decisions.modeOf(stopIntent.gate, settings);
       if (originMode === 'enforce') {
         deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
           code: 'turn_stop_requested', boundary: 'agent/turn-stopping',
-          hook: attribution.hook ?? null, gate: attribution.gate ?? null, reason,
+          hook: attribution.hook ?? null, gate, reason,
           hostAlreadyStopping: true,
         }));
         return;
@@ -3100,13 +3101,13 @@ export function wire(ctx, settings, deps) {
       if (originMode === 'shadow') {
         deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
           code: 'turn_stop_requested', boundary: 'agent/turn-stopping',
-          hook: attribution.hook ?? null, gate: attribution.gate ?? null, reason,
+          hook: attribution.hook ?? null, gate, reason,
           shadowed: true, hostAlreadyStopping: true,
         }));
       } else if (originMode !== 'off') {
         deps.logger?.warn?.('pact-dsh: turn_stop_unattributed ' + JSON.stringify({
           code: 'turn_stop_unattributed', boundary: 'agent/turn-stopping',
-          hook: attribution.hook ?? null, gate: null, reason,
+          hook: attribution.hook ?? null, gate, reason,
         }));
       }
     }

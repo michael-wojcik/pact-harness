@@ -746,6 +746,120 @@ test('preexecute_turn_stop_honors_only_an_enforced_origin_without_stealing_unrel
   assert.equal(JSON.stringify(noDeny.injected).includes('PACT_TURN_STOP_GUIDANCE'), false);
 });
 
+test('unattributed_pre_execute_reports_validated_gate_without_granting_invalid_mode_authority', async (t) => {
+  const originGate = 'acceptance_stall_launcher';
+  const meta = { hook: 'merge_guard_pre,acceptance_stall_launcher', event: 'tool.pre', adapter: 'dsh' };
+  const stopReason = 'INVALID ORIGIN MODE STOP';
+  const keys = ['boundary', 'code', 'gate', 'hook', 'reason'];
+
+  // normalizeConfig rejects invalid gate modes, but wire() trusts the runtime
+  // settings object it receives. Simulate an embedder/mutated settings object
+  // where this origin's mode is explicitly null or an unrecognized string.
+  for (const invalidMode of [null, 'bogus']) {
+    const mixedEnvelope = v2([
+      deny('force-push needs approval', 'merge_guard_pre'),
+      turnStop(stopReason, { gate: originGate }),
+    ], meta);
+    const h = makeWire(t, {
+      mode: 'enforce',
+      gates: { merge_guard_pre: 'enforce' },
+      envelope: mixedEnvelope,
+    });
+    h.settings.gates[originGate] = invalidMode;
+    assert.strictEqual(decisions.modeOf(originGate, h.settings), invalidMode);
+    const result = (await h.pre()).result;
+    assert.deepEqual(result, { kind: 'deny', reason: 'force-push needs approval' });
+    assert.equal(result.reason.includes('PACT_TURN_STOP_GUIDANCE'), false);
+    assert.equal(h.nextCalls, 0);
+    assert.equal(h.injected.length, 0);
+    assert.equal(h.steered.length, 0);
+    assert.deepEqual(stopLogs(h.warnings), []);
+    const logs = unattributedLogs(h.warnings);
+    assert.deepEqual(logs, [{
+      code: 'turn_stop_unattributed', boundary: 'tools/pre-execute', hook: meta.hook,
+      gate: originGate, reason: stopReason,
+    }], 'invalid mode must diagnose the origin gate it actually received');
+    assert.deepEqual(Object.keys(logs[0]).sort(), keys);
+
+    // No existing refusal: the invalid origin still cannot fabricate a deny
+    // or guidance, but its unattributed diagnostic remains provenance-truthful.
+    const aloneReason = 'INVALID ORIGIN MODE ALONE';
+    const alone = makeWire(t, {
+      mode: 'enforce',
+      envelope: v2([turnStop(aloneReason, { gate: originGate })], meta),
+    });
+    alone.settings.gates[originGate] = invalidMode;
+    const aloneResult = (await alone.pre()).result;
+    assert.deepEqual(aloneResult, ALLOW);
+    assert.equal(alone.nextCalls, 1);
+    assert.equal(alone.injected.length, 0);
+    assert.equal(alone.steered.length, 0);
+    assert.deepEqual(stopLogs(alone.warnings), []);
+    assert.deepEqual(unattributedLogs(alone.warnings), [{
+      code: 'turn_stop_unattributed', boundary: 'tools/pre-execute', hook: meta.hook,
+      gate: originGate, reason: aloneReason,
+    }]);
+    assert.equal(JSON.stringify(aloneResult).includes('PACT_TURN_STOP_GUIDANCE'), false);
+  }
+
+  // The diagnostic uses the already-validated attribution's sanitizer/bound,
+  // not raw directive text: controls are stripped at render time, a pure-control
+  // origin renders as the sanitizer's empty string, and a valid 200-code-point
+  // gate (including astral emoji) remains intact.
+  const mixedGate = ' \uFEFFacceptance_stall_launcher\u200B😀\u001C ';
+  const renderedMixed = ' \uFEFFacceptance_stall_launcher\u200B😀 ';
+  const maxGate = '😀'.repeat(decisions.TURN_STOP_GATE_MAX_CHARS);
+  const exotic = [
+    ['MIXED ORIGIN STOP', mixedGate, renderedMixed],
+    ['CONTROL ORIGIN STOP', '\u0001', ''],
+    ['MAX ORIGIN STOP', maxGate, maxGate],
+  ];
+  for (const [reason, rawGate, renderedGate] of exotic) {
+    const env = v2([
+      deny('host refusal', 'merge_guard_pre'),
+      turnStop(reason, { gate: rawGate }),
+    ], meta);
+    assert.equal(decisions.validateEnvelope(env).ok, true, reason);
+    assert.equal(decisions.turnStopOf(env).gate, rawGate, 'policy key stays raw');
+    assert.deepEqual(decisions.turnStopAttribution(env), { hook: meta.hook, gate: renderedGate });
+    const h = makeWire(t, { mode: 'enforce', envelope: env });
+    h.settings.gates[rawGate] = null;
+    assert.strictEqual(decisions.modeOf(rawGate, h.settings), null);
+    assert.deepEqual((await h.pre()).result, { kind: 'deny', reason: 'host refusal' });
+    assert.deepEqual(stopLogs(h.warnings), []);
+    const logs = unattributedLogs(h.warnings);
+    assert.deepEqual(logs, [{
+      code: 'turn_stop_unattributed', boundary: 'tools/pre-execute', hook: meta.hook,
+      gate: renderedGate, reason,
+    }], reason);
+    assert.equal(logs[0].gate, decisions.turnStopAttribution(env).gate);
+    assert.ok(Array.from(logs[0].gate).length <= decisions.TURN_STOP_GATE_MAX_CHARS);
+    if (rawGate !== renderedGate) {
+      assert.equal(h.warnings.some((line) => line.includes(rawGate)), false, 'raw controls are not logged');
+    }
+  }
+  assert.equal(Array.from(decisions.turnStopAttribution(v2([turnStop('x', { gate: mixedGate })]), {}).gate).length < mixedGate.length, true);
+
+  // Legacy missing/null origins still attest no gate and fail closed.
+  for (const [label, extra] of [['missing', {}], ['null', { gate: null }]]) {
+    const reason = 'LEGACY ' + label.toUpperCase();
+    const envelope = v2([
+      deny('force-push needs approval', 'merge_guard_pre'),
+      turnStop(reason, extra),
+    ], meta);
+    assert.equal(decisions.turnStopOf(envelope).gate, null, label);
+    const h = makeWire(t, { mode: 'enforce', envelope });
+    assert.deepEqual((await h.pre()).result, { kind: 'deny', reason: 'force-push needs approval' });
+    assert.deepEqual(stopLogs(h.warnings), []);
+    const logs = unattributedLogs(h.warnings);
+    assert.deepEqual(logs, [{
+      code: 'turn_stop_unattributed', boundary: 'tools/pre-execute', hook: meta.hook,
+      gate: null, reason,
+    }], label);
+    assert.deepEqual(Object.keys(logs[0]).sort(), keys);
+  }
+});
+
 test('r17c_turn_stop_gate_blank_set_is_explicit_shared_and_preserves_raw_nonblank', async (t) => {
   const expected = [
     0x0009, 0x000A, 0x000B, 0x000C, 0x000D,

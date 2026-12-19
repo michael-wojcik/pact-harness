@@ -83,7 +83,7 @@ function makeHarness(t, opts = {}) {
   };
   wire(ctx, config, deps);
   return {
-    root, ctx, agent, seen, steered, listCalls, warnings, deps,
+    root, ctx, agent, seen, steered, listCalls, warnings, deps, settings: config,
     async stop(payload = {}) {
       return ctx.emit('agent/turn-stopping', { agent, turn: 11, ...payload });
     },
@@ -553,6 +553,128 @@ test('turn_stopping_stop_origin_policy_matrix_r17b_b1', async (t) => {
     assert.equal(unattributed(malformed.warnings).length, 0);
     assert.ok(malformed.warnings.some((w) => w.includes('ENVELOPE_REJECTED') && w.includes('"event":"turn.stop"')));
     assert.equal(malformed.warnings.some((w) => w.includes(blockReason) || w.includes(stopReason)), false);
+  }
+});
+
+test('unattributed_turn_stopping_reports_validated_gate_without_suppressing_enforced_steer', async (t) => {
+  const originGate = 'acceptance_stall_launcher';
+  const meta = { hook: 'stop_background_gate,acceptance_stall_launcher', event: 'turn.stop', adapter: 'dsh' };
+  const blockReason = 'Background work is still running';
+  const blockDirective = { kind: 'block', reason: blockReason, gate: 'stop_background_gate' };
+  const makeEnvelope = (directives) => ({ v: 2, directives, meta });
+  const requested = (warnings) => warnings
+    .filter((line) => line.startsWith('pact-dsh: turn_stop_requested '))
+    .map((line) => JSON.parse(line.slice('pact-dsh: turn_stop_requested '.length)));
+  const unattributed = (warnings) => warnings
+    .filter((line) => line.startsWith('pact-dsh: turn_stop_unattributed '))
+    .map((line) => JSON.parse(line.slice('pact-dsh: turn_stop_unattributed '.length)));
+  const keys = ['boundary', 'code', 'gate', 'hook', 'reason'];
+  const jobs = { list: async () => [] };
+
+  // normalizeConfig rejects invalid gate modes, so mutate the normalized
+  // settings object wire() holds to reproduce explicit null/unrecognized mode.
+  for (const invalidMode of [null, 'bogus']) {
+    const stopReason = 'INVALID ORIGIN MODE STOP';
+    const h = makeHarness(t, {
+      services: { jobs },
+      config: { mode: 'enforce', gates: {} },
+      envelope: makeEnvelope([
+        blockDirective,
+        { kind: 'turn_stop', continue: false, stop_reason: stopReason, gate: originGate },
+      ]),
+    });
+    h.settings.gates[originGate] = invalidMode;
+    assert.strictEqual(decisions.modeOf(originGate, h.settings), invalidMode);
+    await h.stop({ turn: 2 });
+    assert.equal(h.steered.length, 1, 'invalid origin mode cannot suppress the unrelated enforced block steer');
+    assert.deepEqual(h.steered[0].content, [{ type: 'text', text: blockReason }]);
+    assert.equal(JSON.stringify(h.steered).includes('PACT_TURN_STOP_GUIDANCE'), false);
+    assert.deepEqual(requested(h.warnings), []);
+    const logs = unattributed(h.warnings);
+    assert.deepEqual(logs, [{
+      code: 'turn_stop_unattributed', boundary: 'agent/turn-stopping', hook: meta.hook,
+      gate: originGate, reason: stopReason,
+    }], 'invalid mode must diagnose the validated origin gate it received');
+    assert.deepEqual(Object.keys(logs[0]).sort(), keys);
+
+    const aloneReason = 'INVALID ORIGIN MODE ALONE';
+    const alone = makeHarness(t, {
+      services: { jobs },
+      config: { mode: 'enforce', gates: {} },
+      envelope: makeEnvelope([
+        { kind: 'turn_stop', continue: false, stop_reason: aloneReason, gate: originGate },
+      ]),
+    });
+    alone.settings.gates[originGate] = invalidMode;
+    await alone.stop({ turn: 2 });
+    assert.equal(alone.steered.length, 0, 'invalid origin mode cannot fabricate a steer');
+    assert.deepEqual(requested(alone.warnings), []);
+    assert.deepEqual(unattributed(alone.warnings), [{
+      code: 'turn_stop_unattributed', boundary: 'agent/turn-stopping', hook: meta.hook,
+      gate: originGate, reason: aloneReason,
+    }]);
+    assert.equal(alone.warnings.some((w) => w.includes('PACT_TURN_STOP_GUIDANCE')), false);
+  }
+
+  // Rendering stays truthful to decisions.turnStopAttribution: raw controls
+  // are stripped, pure-control gate renders as '', and a valid max-size emoji
+  // gate stays intact within the code-point bound.
+  const mixedGate = ' \uFEFFacceptance_stall_launcher\u200B😀\u001C ';
+  const renderedMixed = ' \uFEFFacceptance_stall_launcher\u200B😀 ';
+  const maxGate = '😀'.repeat(decisions.TURN_STOP_GATE_MAX_CHARS);
+  const exotic = [
+    ['MIXED ORIGIN STOP', mixedGate, renderedMixed],
+    ['CONTROL ORIGIN STOP', '\u0001', ''],
+    ['MAX ORIGIN STOP', maxGate, maxGate],
+  ];
+  for (const [reason, rawGate, renderedGate] of exotic) {
+    const env = makeEnvelope([
+      blockDirective,
+      { kind: 'turn_stop', continue: false, stop_reason: reason, gate: rawGate },
+    ]);
+    assert.equal(decisions.validateEnvelope(env).ok, true, reason);
+    assert.equal(decisions.turnStopOf(env).gate, rawGate, 'policy key stays raw');
+    assert.deepEqual(decisions.turnStopAttribution(env), { hook: meta.hook, gate: renderedGate });
+    const h = makeHarness(t, { services: { jobs }, config: { mode: 'enforce', gates: {} }, envelope: env });
+    h.settings.gates[rawGate] = null;
+    assert.strictEqual(decisions.modeOf(rawGate, h.settings), null);
+    await h.stop({ turn: 2 });
+    assert.equal(h.steered.length, 1, reason);
+    assert.deepEqual(h.steered[0].content, [{ type: 'text', text: blockReason }], reason);
+    assert.deepEqual(requested(h.warnings), [], reason);
+    const logs = unattributed(h.warnings);
+    assert.deepEqual(logs, [{
+      code: 'turn_stop_unattributed', boundary: 'agent/turn-stopping', hook: meta.hook,
+      gate: renderedGate, reason,
+    }], reason);
+    assert.equal(logs[0].gate, decisions.turnStopAttribution(env).gate);
+    assert.ok(Array.from(logs[0].gate).length <= decisions.TURN_STOP_GATE_MAX_CHARS);
+    if (rawGate !== renderedGate) {
+      assert.equal(h.warnings.some((line) => line.includes(rawGate)), false, 'raw controls are not logged');
+    }
+  }
+
+  // Legacy missing/null origins remain gate:null diagnostics and cannot stop
+  // the enforced block from steering.
+  for (const [label, extra] of [['missing', {}], ['null', { gate: null }]]) {
+    const reason = 'LEGACY ' + label.toUpperCase();
+    const env = makeEnvelope([
+      blockDirective,
+      { kind: 'turn_stop', continue: false, stop_reason: reason, ...extra },
+    ]);
+    assert.equal(decisions.turnStopOf(env).gate, null, label);
+    const h = makeHarness(t, { services: { jobs }, config: { mode: 'enforce' }, envelope: env });
+    await h.stop({ turn: 2 });
+    assert.equal(h.steered.length, 1, label);
+    assert.deepEqual(h.steered[0].content, [{ type: 'text', text: blockReason }], label);
+    assert.deepEqual(requested(h.warnings), [], label);
+    const logs = unattributed(h.warnings);
+    assert.deepEqual(logs, [{
+      code: 'turn_stop_unattributed', boundary: 'agent/turn-stopping', hook: meta.hook,
+      gate: null, reason,
+    }], label);
+    assert.deepEqual(Object.keys(logs[0]).sort(), keys, label);
+    assert.equal(JSON.stringify(h.steered).includes('PACT_TURN_STOP_GUIDANCE'), false, label);
   }
 });
 

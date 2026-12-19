@@ -582,7 +582,7 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
 
 
 def test_round1_review_corrections_are_documented_truthfully() -> None:
-    """Round-26 truth: generic newest-final proof authority, active F-04 operator-log-only honesty, merge_guard_pre conditional eligibility, strict sidecar mismatch handling, and carried-forward bounded Round-24 corrections and historical limits."""
+    """Round-27 truth: bounded turn-stop diagnostic provenance with active generic newest-final proof authority, operator-log-only F-04 honesty, conditional merge_guard_pre eligibility, strict sidecar mismatch handling, and carried-forward historical corrections and limits."""
     readme = _plain(_page("README.md"))
     dsh = _plain(_page("docs/platforms/dsh.md"))
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
@@ -605,31 +605,36 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         missing = _missing(surface, claims)
         assert not missing, label + " missing:\n" + "\n".join(missing)
 
-    # Revision 28 is the only controlling addendum; Revision 27 and its predecessors are dated history.
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 29)")
-    assert plan.count("Revision 29 and Section 38 control") == 4
+    # Revision 30 is the only controlling addendum; Revision 29/26 and earlier are dated history.
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 30)")
+    assert plan.count("Revision 30 and Section 39 control") == 4
     r23_history = plan.index("## 36. Revision 27 Addendum")
     r24_history = plan.index("## 37. Revision 28 Addendum")
-    current = plan.index("## 38. Revision 29 Addendum")
-    assert r23_history < r24_history < current
+    r26_history = plan.index("## 38. Revision 29 Addendum")
+    current = plan.index("## 39. Revision 30 Addendum")
+    assert r23_history < r24_history < r26_history < current
     assert plan.count("## 36. Revision 27 Addendum") == 1
     assert plan.count("## 37. Revision 28 Addendum") == 1
     assert plan.count("## 38. Revision 29 Addendum") == 1
+    assert plan.count("## 39. Revision 30 Addendum") == 1
     assert "controlling Round-23" not in plan[plan.index("**Status:**"):plan.index("**Work item:**")]
     plan_r23_history = plan[r23_history:r24_history]
-    plan_r24_history = plan[r24_history:current]
-    # plan_current retains all carried-forward accepted Round-24 truth plus the
-    # controlling addendum; controlling assertions use only the active prefix.
+    plan_r24_history = plan[r24_history:r26_history]
+    plan_r26_history = plan[r26_history:current]
+    # plan_current retains all carried-forward accepted truth plus the controlling
+    # addendum; controlling assertions use only the active Round-27 section.
     plan_current = plan[r24_history:]
     plan_controlling = plan[current:]
     plan_active = plan[:r23_history]
-    assert "(historical; superseded by Revision 29 §38)" in plan_r23_history
+    assert "(historical; superseded by Revision 30 §39)" in plan_r23_history
     assert "At that earlier Round-23 freeze, Revision 27 was the controlling truth reconciliation recorded below." in plan_r23_history
-    assert "(historical; superseded by Revision 29 §38)" in plan_r24_history
+    assert "(historical; superseded by Revision 30 §39)" in plan_r24_history
     assert "At that earlier freeze Revision 28 was the controlling Round-24 truth reconciliation" in plan_r24_history
-    assert "Revision 29 is the controlling Round-26 truth reconciliation" in plan_controlling
-    assert "Revisions 27–28 and earlier remain historical records of landed behavior and dated evidence, not current proof authority." in plan_controlling
-    assert "Revision 28 was the controlling Round-24" not in plan_controlling
+    assert "(historical; superseded by Revision 30 §39)" in plan_r26_history
+    assert "At the earlier Round-26 freeze, Revision 29 was the controlling truth reconciliation after fresh review" in plan_r26_history
+    assert "Revision 30 is the controlling Round-27 reconciliation." in plan_controlling
+    assert "Round-24 bounded landed behavior and Round-26 substantive truth remain carried forward." in plan_controlling
+    assert "Revision 29 was the controlling Round-26" not in plan_controlling
     assert plan.count(")in-state") == 0
     assert plan.count("§37)in-") == 0
 
@@ -637,11 +642,11 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "README": readme, "DSH": dsh, "plan": plan_controlling, "merge witness": merge_w,
         "merge side effects": merge_s, "veto": veto,
     }
-    # Every controlling narrative names Round 26 scope, bounded non-promotion and the generic final-official proof condition. Round-24 specifics remain carried-forward history below.
+    # Every controlling narrative names Round-27 scope, bounded non-promotion and the generic final-official proof condition. Earlier specifics remain in labelled history.
     assert "Round 24 addresses PR #64 peer-review findings" in plan_r24_history
     assert "PR #64 peer-review" not in plan_controlling
     for label, surface in surfaces.items():
-        assert "Round-26" in surface, label
+        assert "Round-27" in surface, label
         assert "gate verdict" in surface or "gate verdicts" in surface, label
         assert "parity verdict" in surface or "parity verdicts" in surface, label
         assert "promotion" in surface, label
@@ -942,7 +947,8 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert "final-round24-" not in dsh
     assert "final-round23-" not in dsh
     assert "plan revision 28" not in dsh
-    assert "never by a hardcoded future fingerprint, hash, count or HEAD" in plan_controlling
+    assert "no future fingerprint or label is hardcoded as evidence" in plan_controlling
+    assert "No final Round-27 count, fingerprint or receipt hash is anticipated here" in plan_controlling
     assert "Revision 27 is the controlling Round-24" not in plan
     assert "Revision 26 recorded the earlier accepted Round-22 corrections" not in plan
 
@@ -1032,10 +1038,13 @@ def test_round26_active_truth_is_generic_operator_log_only_and_fails_closed():
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     r23_history = plan.index("## 36. Revision 27 Addendum")
     r24_history = plan.index("## 37. Revision 28 Addendum")
-    current = plan.index("## 38. Revision 29 Addendum")
-    assert r23_history < r24_history < current
+    r26_history = plan.index("## 38. Revision 29 Addendum")
+    current = plan.index("## 39. Revision 30 Addendum")
+    assert r23_history < r24_history < r26_history < current
     plan_active = plan[:r23_history]
+    plan_r26_history = plan[r26_history:current]
     plan_controlling = plan[current:]
+    plan_current = plan[r24_history:]
     gate = _json.loads(_page("docs/conformance/gate-matrix.json"))
     claim = _json.loads(_page("docs/conformance/claim-matrix.json"))
     merge_w = _plain(gate["rows"][0]["witness"][0])
@@ -1056,9 +1065,13 @@ def test_round26_active_truth_is_generic_operator_log_only_and_fails_closed():
             "Current proof is only the final official Round-23 generation",
         ]:
             assert stale_dated not in surface, (label, stale_dated)
-    assert "never by a hardcoded future fingerprint, hash, count or HEAD" in plan_controlling
-    assert "Round-25 two test-only expectation alignments are historical illustrative evidence of this policy" in plan_controlling
-    assert "No final Round-26 count, fingerprint or receipt hash is anticipated here" in plan_controlling
+    assert "never by a hardcoded future fingerprint, hash, count or HEAD" in plan_r26_history
+    assert "Round-25 two test-only expectation alignments are historical illustrative evidence of this policy" in plan_r26_history
+    assert "No final Round-26 count, fingerprint or receipt hash is anticipated here" in plan_r26_history
+    assert "No final Round-27 count, fingerprint or receipt hash is anticipated here" in plan_controlling
+    assert "Round-26 official receipts and corrected supplementary sidecar are historical snapshots after these tracked Round-27 truth edits" in plan_controlling
+    assert "no future fingerprint or label is hardcoded as evidence" in plan_controlling
+    assert "final-round NN" in plan_controlling
     assert "a later final generation supersedes earlier official proof as historical" in merge_w
     assert "No final Round-26 counts, fingerprint or receipt hash is anticipated" in veto
     assert "final-round24-" not in plan_controlling
@@ -1120,14 +1133,14 @@ def test_round26_active_truth_is_generic_operator_log_only_and_fails_closed():
         "Stale evidence leaves eligible:true unjustified without rewriting the declared mode.",
         "generic audit checks receipt/schema/manifest/inventory/archive/closure structure only and never reads gate-matrix.json or certifies eligibility",
     ]:
-        assert phrase in plan_controlling, phrase
+        assert phrase in plan_current, phrase
     assert "human-maintained static eligible:true declaration is justified only when the newest final official emitted-and-audited EV-RUNTIME-F01-ARMS receipt establishes that condition" in merge_w
     stale_eligibility = "merge_guard_pre eligibility is verified dynamically by audit_receipts"
     governance_requirement = "not verified or enforced by audit_receipts or gates.py"
-    corrupted = plan_controlling.replace(governance_requirement, stale_eligibility)
+    corrupted = plan_current.replace(governance_requirement, stale_eligibility)
     assert stale_eligibility in corrupted
     assert _missing(corrupted, [governance_requirement]) == [governance_requirement]
-    assert "never reads gate-matrix.json or certifies eligibility" in plan_controlling
+    assert "never reads gate-matrix.json or certifies eligibility" in plan_current
 
     # F-R25-ARCH-02: actual active summary, derivation, acceptance, action, register and risk text is operator-log-only.
     for phrase in [
@@ -1146,7 +1159,7 @@ def test_round26_active_truth_is_generic_operator_log_only_and_fails_closed():
     ]:
         assert phrase in plan_active, phrase
     assert "CRON_COVERAGE_UNSUPPORTED" in plan_active and "this is not a user/model-visible warning" in plan_active
-    assert "not a visibility repair for absent services" in plan_controlling
+    assert "not a visibility repair for absent services" in plan_r26_history
     assert "operator/developer deps.logger.warn diagnostics (JOBS_SERVICE_UNAVAILABLE)" in dsh
     assert "original stronger user/model-visible honesty requirement remains UNMET" in dsh
     assert "no notify, inject, steer, prompt or other user/model-visible nonfatal diagnostic is delivered" in readme
@@ -1171,14 +1184,15 @@ def test_round26_active_truth_is_generic_operator_log_only_and_fails_closed():
     assert "PB-2 pre-existing unfixed/not closed_fixed" in veto
     assert "F-ARCH-02 is fixed with a visible warning" not in plan_controlling
 
-    # F-TR25-03: strict mismatch handling is documented; historical snapshots require an explicit declaration.
+    # F-TR25-03: the historical Round-26 wording is retained; active Round-27 truth states the verified older-self-consistent allowance too.
     for phrase in [
         "A mismatch is never silently reclassified as historical",
         "only when the artifact itself explicitly declares status superseded_historical_snapshot_not_current_pin",
         "Regression tests synthesize both a claimed-current mismatch and an explicitly historical snapshot in memory",
     ]:
-        assert phrase in plan_controlling, phrase
-    assert "superseded_historical_snapshot_not_current_pin" in plan_controlling
+        assert phrase in plan_r26_history, phrase
+    assert "superseded_historical_snapshot_not_current_pin" in plan_r26_history
+    assert "Sidecar handling fails closed on claimed-current mismatches and recognizes history only for explicitly superseded or verified older self-consistent snapshots; it never supplies current proof." in plan_controlling
 
 
 def test_round26_accepted_ownership_fix_is_bounded_and_truthfully_documented():
@@ -1193,7 +1207,7 @@ def test_round26_accepted_ownership_fix_is_bounded_and_truthfully_documented():
     dsh = _plain(_page("docs/platforms/dsh.md"))
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     plan_active = plan[:plan.index("## 36. Revision 27 Addendum")]
-    plan_controlling = plan[plan.index("## 38. Revision 29 Addendum"):]
+    plan_controlling = plan[plan.index("## 38. Revision 29 Addendum"):plan.index("## 39. Revision 30 Addendum")]
     gate = _json.loads(_page("docs/conformance/gate-matrix.json"))
     claim = _json.loads(_page("docs/conformance/claim-matrix.json"))
     matrix_surfaces = {
@@ -1202,8 +1216,9 @@ def test_round26_accepted_ownership_fix_is_bounded_and_truthfully_documented():
         "worktree": _plain(gate["rows"][5]["witness"][2]),
         "veto": _plain(claim["capabilities"]["control.tool.veto"]["honestLimit"]),
     }
-    for label, surface in [("README", readme), ("DSH", dsh), ("plan active", plan_active), ("plan controlling", plan_controlling)]:
-        assert "This docs-truth reconciliation itself changes owned documentation, matrices and truth tests only" in surface, label
+    plan_r26_history = plan[plan.index("## 38. Revision 29 Addendum"):plan.index("## 39. Revision 30 Addendum")]
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan R26 history", plan_r26_history), ("plan controlling", plan_controlling)]:
+        assert "owned documentation, matrices and truth tests only" in surface, label
         assert "F-COLD25-01" in surface, label
     for label, surface in matrix_surfaces.items():
         assert "docs-truth owned changes" in surface and "F-COLD25-01" in surface, label
@@ -1338,7 +1353,8 @@ def test_round26_stage1_active_truth_rejects_dated_current_and_bounds_fingerprin
     assert "Historical Round-24 evidence record and carried-forward landed behavior." in dsh
     plan_controlling = plan[plan.index("### 38.8 Fingerprint mode canonicalization portability"):]
     assert "## 38. Revision 29 Addendum" in plan
-    assert "historical; superseded by Revision 29" in plan
+    assert "## 39. Revision 30 Addendum" in plan
+    assert "historical; superseded by Revision 30 §39" in plan
     for pattern in stale_current:
         assert not re.search(pattern, plan_controlling, re.I), pattern
 
@@ -1369,3 +1385,170 @@ def test_round26_stage1_active_truth_rejects_dated_current_and_bounds_fingerprin
     assert corrupted_raw != dsh
     assert _missing(corrupted_raw, [nonregular_raw]) == [nonregular_raw]
     assert nonregular_raw not in corrupted_raw and "same-layout nonregular modes" in corrupted_raw
+
+
+def test_round27_turn_stop_diagnostic_provenance_is_truthful_and_bounded():
+    """R27 reports the received validated gate without authority/promotion.
+
+    The defect and its runtime-settings trust boundary are stated explicitly;
+    removed legacy/null behavior stays null and no graceful-end or visible-warning
+    repair is claimed. Active docs, matrices and plan share the correction while
+    mutations reintroducing present-tense stale/discounting claims fail closed.
+    """
+    import json as _json
+    readme = _plain(_page("README.md"))
+    dsh = _plain(_page("docs/platforms/dsh.md"))
+    plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
+    current = plan.index("## 39. Revision 30 Addendum")
+    controlling = plan[current:]
+    gate = _json.loads(_page("docs/conformance/gate-matrix.json"))
+    claim = _json.loads(_page("docs/conformance/claim-matrix.json"))
+    matrix_fields = [
+        ("merge witness", gate["rows"][0]["witness"][0]),
+        ("merge side effects", gate["rows"][0]["sideEffects"][1]),
+        ("worktree", gate["rows"][5]["witness"][2]),
+        ("D7 handoff witness", gate["rows"][11]["witness"][0]),
+        ("D7 handoff blocker", gate["rows"][11]["promotion"]["blockedBy"][0]),
+        ("D7 acceptance witness", gate["rows"][12]["witness"][0]),
+        ("F05 acceptance witness", gate["rows"][12]["witness"][1]),
+        ("D08 handoff blocker", gate["rows"][12]["promotion"]["blockedBy"][0]),
+        ("D08 acceptance blocker", gate["rows"][12]["promotion"]["blockedBy"][1]),
+        ("veto", claim["capabilities"]["control.tool.veto"]["honestLimit"]),
+        ("turn block", claim["capabilities"]["control.turn.block"]["honestLimit"]),
+        ("agent stop", claim["capabilities"]["event.agent.stop"]["honestLimit"]),
+    ]
+    fields = [(label, _plain(text)) for label, text in matrix_fields]
+
+    # Named source facts and measured dated observations are recorded on every
+    # active narrative and in the accepting matrices, not only in the plan.
+    common = [
+        "JavaScript-only",
+        "diagnostic provenance",
+        "one const gate = attribution.gate ?? null is declared once and reused",
+        "it now logs that existing gate",
+        "A missing or null legacy stop gate still logs gate:null",
+        "200-code-point astral emoji gate remains intact",
+        "normalizeConfig rejects invalid configured gate modes",
+        "already-normalized runtime settings object",
+        "remains explicitly unfixed and out of scope",
+        "not closed_fixed",
+        "original stronger user/model-visible warning",
+        "UNMET",
+        "operator/developer",
+        "final-round26-",
+    ]
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan controlling", controlling)] + fields:
+        for phrase in common:
+            if phrase == "final-round26-":
+                # Dated proof names are never current authority.
+                assert phrase not in surface, (label, phrase)
+            else:
+                assert phrase in surface, (label, phrase)
+
+    for label, surface in fields + [("plan controlling", controlling)]:
+        assert "No final Round-27 count" in surface, label
+        assert "requires separate post-emission authorization" in surface, label
+
+    # Docs describe the present-tense diagnostic and its exact scope boundary.
+    for label, surface in [("README", readme), ("DSH", dsh)]:
+        for phrase in [
+            "hardcoded gate:null even though the attribution gate was already validated, sanitized and bounded",
+            "controls may be omitted, a pure-control gate renders as empty, mixed gates retain non-control text",
+            "diagnostic provenance only, grants no authority, promotes no gate and adds no graceful host turn-end capability",
+            "normalizeConfig rejects invalid configured gate modes including null or an unrecognized value",
+            "not a normal configuration acceptance claim, and the fix relaxes no validation",
+            "an existing enforced deny still refuses without fabricated guidance",
+            "an unrelated enforced block still steers once",
+            "545 of 545",
+            "19762.982834",
+            "two tests above the prior 543 baseline",
+            "F-ARCH-02/F-04 remains truthful documentation of operator/developer logging only",
+        ]:
+            assert phrase in surface, (label, phrase)
+    for phrase in [
+        "The defect was provenance-only in the diagnostic fields of genuinely unattributed turn-stop records",
+        "previously hardcoded gate:null even though the adapter had already validated, sanitized and bounded the attribution gate",
+        "pure-control gate renders as the empty string",
+        "mixed gate has controls removed while its other text survives",
+        "grants no authority, does not promote a gate, does not create a graceful host turn-end capability",
+        "normalizeConfig rejects invalid configured gate modes, including null or unrecognized values",
+        "not a claim that invalid configured modes are accepted through normal configuration",
+        "No validation, configuration acceptance or authority rule is relaxed",
+        "Passed 545 of 545".lower(),
+        "19762.982834",
+        "two tests above the prior 543 baseline",
+        "an existing enforced deny still refuses without fabricated guidance",
+        "an unrelated enforced block still steers once",
+        "F-ARCH-02/F-04 remains docs-only",
+    ]:
+        if phrase == "passed 545 of 545":
+            assert "545 of 545" in controlling, phrase
+        else:
+            assert phrase in controlling, phrase
+
+    # Matrices state the exact trust-boundary diagnostic, unchanged branches and
+    # diagnostic-only status; all twelve notes retain the scoped counts/hashes.
+    for label, surface in fields:
+        for phrase in [
+            "Round-27 accepted product correction is JavaScript-only turn-stop diagnostic provenance",
+            "had hardcoded gate:null even though the attribution gate was already validated, sanitized and bounded",
+            "one const gate = attribution.gate ?? null is declared once and reused by requested enforce, requested shadow and unattributed diagnostics",
+            "controls may be omitted, a pure-control gate renders as empty, mixed gates retain non-control text and a valid 200-code-point astral emoji gate remains intact",
+            "diagnostic provenance only: it grants no authority, promotes no gate and adds no graceful host turn-end capability",
+            "normalizeConfig rejects invalid configured gate modes including null or an unrecognized value",
+            "not normal configuration acceptance, and the fix relaxes no validation",
+            "agent hermetic focused run 43 passed",
+            "agent full Node suite 545 of 545 passed",
+            "duration 19762.982834 milliseconds",
+            "two tests above the prior 543 baseline",
+            "This truth reconciliation changes owned documentation, matrices and truth tests only",
+            "F-ARCH-02/F-04 remains truthful documentation of operator/developer logging only with the original stronger user/model-visible warning criterion UNMET",
+            "supplies no current proof or eligibility until a fresh final emission",
+        ]:
+            assert phrase in surface, (label, phrase)
+        for path_sha in [
+            "adapters/dsh/index.js 148122 bytes sha256 4f4539dbadeb96e0e6af63be4c875ff5fdb151e921485a5f431ecb7fddc41a0b",
+            "adapters/dsh/test/turn_stop.test.js 66086 bytes sha256 041f607f9b4f5a2bd79c1c15d3cc3cc72c8b4a3bc0c66bd8a8a8c2dc18b7b011",
+            "adapters/dsh/test/turn_stopping.test.js 60467 bytes sha256 0122787711bb754339faf9d6245d31503079cf34d68a62b7a2f4277fec77bad1",
+        ]:
+            assert path_sha in surface, (label, path_sha)
+
+    # Negative controls: reinserting a present-tense null attribution, invalid
+    # config acceptance, enforcement authority/graceful end, or editing the docs
+    # to drop the runtime-settings qualification must be detected.
+    stale_null = "it still reports gate:null for that validated attribution gate"
+    canonical_null = "it now logs that existing gate"
+    stale_config = "normalizeConfig accepts invalid configured gate modes"
+    canonical_config = "normalizeConfig rejects invalid configured gate modes"
+    stale_authority = "enforcement authority and graceful turn-end promotion"
+    canonical_scope = "diagnostic provenance only"
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan controlling", controlling)] + fields:
+        assert stale_null not in surface and stale_config not in surface and stale_authority not in surface, label
+        mutated = surface.replace(canonical_null, stale_null)
+        assert stale_null in mutated and _missing(mutated, [canonical_null]) == [canonical_null], label
+        mutated = surface.replace(canonical_config, stale_config)
+        assert stale_config in mutated and _missing(mutated, [canonical_config]) == [canonical_config], label
+        mutated = surface.replace(canonical_scope, stale_authority)
+        assert stale_authority in mutated and _missing(mutated, [canonical_scope]) == [canonical_scope], label
+    for label, surface in [("README", readme), ("DSH", dsh)]:
+        stale_blanket = "normalizeConfig accepts invalid configured modes including null"
+        assert stale_blanket not in surface
+        mutated = surface.replace("fix relaxes no validation", "fix relaxes validation")
+        assert "fix relaxes validation" in mutated and _missing(mutated, ["fix relaxes no validation"]) == ["fix relaxes no validation"], label
+    assert "not a normal configuration acceptance claim, and the fix relaxes no validation" in readme or "not a normal configuration acceptance claim, and the fix relaxes no validation" in dsh
+    # Historical R26 receipts are explicitly not current proof, and the sidecar
+    # is never elevated to evidence/oracle/truth/closure authority or eligibility.
+    for label, surface in [("README", readme), ("DSH", dsh)]:
+        assert "supplementary excluded sidecar is never proof, oracle, truth or closure authority" in surface, label
+    assert "is never an oracle, truth or closure authority" in controlling
+    assert "cannot alter verdicts, eligibility or F-TR-01" in controlling
+    assert "requires separate post-emission authorization" in controlling
+    for label, surface in fields:
+        assert "is never evidence, truth, oracle or closure authority" in surface, label
+        assert "grants no authority" in surface, label
+    stale_sidecar_authority = "The excluded sidecar is evidence, an oracle and closure authority"
+    assert stale_sidecar_authority not in controlling and stale_sidecar_authority not in readme and stale_sidecar_authority not in dsh
+    canonical_sidecar_limit = "is never an oracle, truth or closure authority"
+    corrupted_sidecar = controlling.replace(canonical_sidecar_limit, "is an oracle, truth and closure authority")
+    assert "is an oracle, truth and closure authority" in corrupted_sidecar
+    assert _missing(corrupted_sidecar, [canonical_sidecar_limit]) == [canonical_sidecar_limit]
