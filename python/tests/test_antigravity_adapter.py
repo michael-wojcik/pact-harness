@@ -15398,3 +15398,297 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     assert seen_r33_events[-1].actor.role == "teammate"
     assert seen_r33_events[-1].team is not None
     assert seen_r33_events[-1].team.name == expected_parent_team
+
+    # ── 16. R36-S1: Multi-ID child dicts, wrapper IDs, and alias fallthrough in _extract_spawned_child_ids ──
+    r36_lead = "aa360000-1111-4111-8111-000000000000"
+    multi_id_payload = {
+        "subagents": [
+            {"conversationId": "child-conv-1", "agent_id": "agent-slot-1"},
+            {"conversationId": "child-conv-2", "agent_id": "agent-slot-2"},
+        ]
+    }
+    assert bridge_mod._extract_spawned_child_ids(multi_id_payload, exclude_id=r36_lead) == [
+        "child-conv-1",
+        "child-conv-2",
+    ]
+    assert bridge_mod._extract_spawned_child_ids(
+        json.dumps(multi_id_payload), exclude_id=r36_lead
+    ) == ["child-conv-1", "child-conv-2"]
+
+    st_r36_s1 = r29_root / "st-r36-s1"
+    recorded_s1 = record_spawned_children(
+        st_r36_s1,
+        root_session_id=r36_lead,
+        child_specs=[
+            {"TypeName": "pact-backend-coder", "Name": "backend-coder"},
+            {"TypeName": "pact-frontend-coder", "Name": "frontend-coder"},
+        ],
+        result_text=json.dumps(multi_id_payload),
+        project_dir=str(repo_r29),
+    )
+    assert recorded_s1 == ["child-conv-1", "child-conv-2"]
+    roles_s1 = json.loads(roles_state_path(st_r36_s1).read_text(encoding="utf-8"))["sessions"]
+    assert roles_s1["child-conv-1"]["agentType"] == "pact-backend-coder"
+    assert roles_s1["child-conv-1"]["agentName"] == "backend-coder"
+    assert roles_s1["child-conv-2"]["agentType"] == "pact-frontend-coder"
+    assert roles_s1["child-conv-2"]["agentName"] == "frontend-coder"
+    assert "agent-slot-1" not in roles_s1 and "agent-slot-2" not in roles_s1
+
+    # Wrapper top-level sessionId alongside subagents[] is skipped (no slot shift)
+    wrapper_payload = {
+        "sessionId": "wrapper-sess-999",
+        "subagents": [{"conversationId": "c1-r36"}, {"conversationId": "c2-r36"}],
+    }
+    assert bridge_mod._extract_spawned_child_ids(wrapper_payload, exclude_id=r36_lead) == [
+        "c1-r36",
+        "c2-r36",
+    ]
+    assert bridge_mod._extract_spawned_child_ids(
+        json.dumps(wrapper_payload), exclude_id=r36_lead
+    ) == ["c1-r36", "c2-r36"]
+
+    # Empty subagents[] still allows leaf ID extraction
+    assert bridge_mod._extract_spawned_child_ids(
+        {"conversationId": "leaf-only-r36", "subagents": []}, exclude_id=r36_lead
+    ) == ["leaf-only-r36"]
+
+    # Excluded parent ID or placeholder in an earlier alias key falls through to next valid alias
+    assert bridge_mod._extract_spawned_child_ids(
+        {"conversationId": r36_lead, "agent_id": "child-real-1"}, exclude_id=r36_lead
+    ) == ["child-real-1"]
+    assert bridge_mod._extract_spawned_child_ids(
+        {"conversationId": "unknown", "agent_id": "child-real-2"}, exclude_id=r36_lead
+    ) == ["child-real-2"]
+
+    # ── 17. R36-S2: Persisted projectDir round-trip for worktree teammates (board drain + ack + session context) ──
+    from pact_harness.mcp import board as board_r36_mod
+
+    assert bridge_mod._sanitize_project_dir("relative/path") is None
+    assert bridge_mod._sanitize_project_dir("/tmp/bad/../escape") is None
+    assert bridge_mod._sanitize_project_dir("/tmp/bad\npath") is None
+    assert bridge_mod._sanitize_project_dir("/tmp/bad\x00path") is None
+
+    st_r36_s2 = r29_root / "st-r36-s2"
+    repo_wt = r29_root / "repo-r36-wt"
+    wt_dir = repo_wt / ".worktrees" / "feat-sub"
+    wt_dir.mkdir(parents=True)
+    root_sid_wt = "bb360001-1111-4111-8111-000000000001"
+    child_wt_sid = "cc360002-2222-4222-8222-000000000002"
+    child_race_sid = "dd360003-3333-4333-8333-000000000003"
+
+    # Persist parent session context with custom team name under repo_wt slug
+    parent_ctx_dir = (
+        st_r36_s2
+        / "pact-sessions"
+        / bridge_mod._project_slug(str(repo_wt))
+        / root_sid_wt
+    )
+    parent_ctx_dir.mkdir(parents=True)
+    (parent_ctx_dir / "pact-session-context.json").write_text(
+        json.dumps({"team_name": "custom-parent-team"}), encoding="utf-8"
+    )
+
+    board_wt = board_r36_mod.Board(st_r36_s2, namespace="antigravity")
+    wt_team = board_wt.create_team(
+        project_dir=str(repo_wt),
+        session_id=root_sid_wt,
+        team="custom-parent-team",
+    )
+    wt_lead_ctx = {
+        "project_dir": str(repo_wt),
+        "session_id": root_sid_wt,
+        "team": wt_team["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": wt_team["token"]},
+    }
+    board_wt.add_member(wt_lead_ctx, name="coder-wt", agent_type="pact-backend-coder")
+    board_wt.add_member(wt_lead_ctx, name="coder-race", agent_type="pact-backend-coder")
+    board_wt.send_message(wt_lead_ctx, to="coder-wt", message="Worktree task msg 1")
+    board_wt.send_message(wt_lead_ctx, to="coder-race", message="Race worktree msg")
+
+    claim_lead_role(
+        st_r36_s2,
+        session_id=root_sid_wt,
+        project_dir=str(repo_wt),
+        mark_session_init=True,
+        root_session_id=root_sid_wt,
+    )
+    record_spawned_children(
+        st_r36_s2,
+        root_session_id=root_sid_wt,
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "coder-wt"}],
+        result_text=json.dumps({"conversationId": child_wt_sid}),
+        project_dir=str(repo_wt),
+    )
+
+    cfg_wt = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        default_role="unknown",
+        state_root=st_r36_s2,
+        warm_worker=False,
+    )
+    seen_wt_events: list[EventV1] = []
+    err_wt_1 = io.StringIO()
+    res_wt_1 = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_wt_sid,
+            rootConversationId=root_sid_wt,
+            lastUserInput="start worktree task",
+            cwd=str(wt_dir),
+            workspacePaths=[str(wt_dir)],
+        ),
+        cfg_wt,
+        evaluator=lambda ev: (seen_wt_events.append(ev), [])[1],
+        stderr=err_wt_1,
+    )
+    assert err_wt_1.getvalue() == ""
+    assert seen_wt_events[-1].team is not None
+    assert seen_wt_events[-1].team.name == "custom-parent-team"
+    wt_msgs_1 = [s["systemMessage"]["systemMessage"] for s in res_wt_1.get("injectSteps", [])]
+    assert any("Worktree task msg 1" in m for m in wt_msgs_1)
+
+    # Second turn from worktree sees 0 unread messages (proving ack ran against repo_wt!)
+    err_wt_2 = io.StringIO()
+    res_wt_2 = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_wt_sid,
+            rootConversationId=root_sid_wt,
+            lastUserInput="second turn",
+            cwd=str(wt_dir),
+            workspacePaths=[str(wt_dir)],
+        ),
+        cfg_wt,
+        evaluator=lambda _ev: [],
+        stderr=err_wt_2,
+    )
+    assert err_wt_2.getvalue() == ""
+    assert res_wt_2.get("injectSteps", []) == []
+
+    # Pre-spawn race: child SessionStart from worktree BEFORE record_spawned_children inherits
+    # lead's projectDir & parent team; then after record_spawned_children, PreInvocation drains & acks.
+    seen_race_events: list[EventV1] = []
+    err_race_ss = io.StringIO()
+    handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId=child_race_sid,
+            rootConversationId=root_sid_wt,
+            cwd=str(wt_dir),
+            workspacePaths=[str(wt_dir)],
+        ),
+        cfg_wt,
+        evaluator=lambda ev: (seen_race_events.append(ev), [])[1],
+        stderr=err_race_ss,
+    )
+    assert err_race_ss.getvalue() == ""
+    assert seen_race_events[-1].team is not None
+    assert seen_race_events[-1].team.name == "custom-parent-team"
+
+    record_spawned_children(
+        st_r36_s2,
+        root_session_id=root_sid_wt,
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "coder-race"}],
+        result_text=json.dumps({"conversationId": child_race_sid}),
+        project_dir=str(repo_wt),
+    )
+    err_race_pre1 = io.StringIO()
+    res_race_pre1 = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_race_sid,
+            rootConversationId=root_sid_wt,
+            lastUserInput="race turn 1",
+            cwd=str(wt_dir),
+            workspacePaths=[str(wt_dir)],
+        ),
+        cfg_wt,
+        evaluator=lambda _ev: [],
+        stderr=err_race_pre1,
+    )
+    assert err_race_pre1.getvalue() == ""
+    race_msgs_1 = [s["systemMessage"]["systemMessage"] for s in res_race_pre1.get("injectSteps", [])]
+    assert any("Race worktree msg" in m for m in race_msgs_1)
+
+    res_race_pre2 = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_race_sid,
+            rootConversationId=root_sid_wt,
+            lastUserInput="race turn 2",
+            cwd=str(wt_dir),
+            workspacePaths=[str(wt_dir)],
+        ),
+        cfg_wt,
+        evaluator=lambda _ev: [],
+    )
+    assert res_race_pre2.get("injectSteps", []) == []
+
+    # ── 18. R36-N1: Silent state_not_found on boardless Project B; malformed board still logs to stderr ──
+    st_r36_n1 = r29_root / "st-r36-n1"
+    proj_a = r29_root / "proj-a-board"
+    proj_b = r29_root / "proj-b-noboard"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    board_a = board_r36_mod.Board(st_r36_n1, namespace="antigravity")
+    board_a.create_team(project_dir=str(proj_a), session_id="sess-proj-a", team="team-a")
+
+    cfg_r36_n1 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        default_role="lead",
+        state_root=st_r36_n1,
+        warm_worker=False,
+    )
+    err_proj_b = io.StringIO()
+    handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId="sess-proj-b",
+            rootConversationId="sess-proj-b",
+            lastUserInput="hello project b",
+            cwd=str(proj_b),
+            workspacePaths=[str(proj_b)],
+        ),
+        cfg_r36_n1,
+        evaluator=lambda _ev: [],
+        stderr=err_proj_b,
+    )
+    assert err_proj_b.getvalue() == ""
+
+    # Corrupt Project A's board state -> genuine error still logs on both primary and fallback paths
+    board_a_files = list((st_r36_n1 / "antigravity" / "board" / "projects").rglob("state.json"))
+    assert board_a_files, "expected Project A board state.json"
+    board_a_files[0].write_text("{corrupt-json", encoding="utf-8")
+
+    err_proj_a_corrupt = io.StringIO()
+    handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId="sess-proj-a",
+            rootConversationId="sess-proj-a",
+            lastUserInput="hello corrupt a",
+            cwd=str(proj_a),
+            workspacePaths=[str(proj_a)],
+        ),
+        cfg_r36_n1,
+        evaluator=lambda _ev: [],
+        stderr=err_proj_a_corrupt,
+    )
+    assert "board drain skipped" in err_proj_a_corrupt.getvalue()
+
+    # Fallback to corrupt Project A from boardless Project B also logs (not swallowed!)
+    err_fb_corrupt = io.StringIO()
+    fb_steps, fb_ack = bridge_mod._drain_board_messages(
+        st_r36_n1,
+        project_dir=str(proj_b),
+        fallback_project_dir=str(proj_a),
+        board_session_id="sess-proj-a",
+        role="lead",
+        agent_type=LEAD_AGENT_TYPE,
+        agent_name=None,
+        stderr=err_fb_corrupt,
+    )
+    assert fb_steps == [] and fb_ack is None
+    assert "board drain skipped" in err_fb_corrupt.getvalue()

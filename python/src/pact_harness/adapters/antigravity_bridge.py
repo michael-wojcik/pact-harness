@@ -1732,6 +1732,24 @@ def _sanitize_teammate_agent_type(value: Any) -> str | None:
     return cleaned
 
 
+def _sanitize_project_dir(value: Any) -> str | None:
+    """Return a validated absolute project directory string without control chars or ``..``, or None (R36-S2)."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or cleaned == ".":
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        return None
+    try:
+        path = Path(cleaned)
+    except (ValueError, OSError):
+        return None
+    if not path.is_absolute() or ".." in path.parts:
+        return None
+    return cleaned
+
+
 @dataclass(frozen=True, slots=True)
 class _ResolvedIdentity:
     """Internal resolved actor identity for one hook invocation.
@@ -1739,6 +1757,9 @@ class _ResolvedIdentity:
     ``root_session_id`` always carries the contract/board/team session ID
     (``sanitize_session_id``), whereas ``root_role_key`` carries the
     collision-resistant ``antigravity-roles.json`` key (``_role_session_key``).
+    ``project_dir`` carries the persisted root/spawn project directory from
+    ``antigravity-roles.json`` so worktree/subdirectory teammates can fall back
+    to their parent's board and session context cleanly (R36-S2).
     """
 
     role: str
@@ -1746,6 +1767,7 @@ class _ResolvedIdentity:
     agent_name: str | None = None
     root_session_id: str | None = None
     root_role_key: str | None = None
+    project_dir: str | None = None
     bootstrapped: bool = False
     resolved: bool = True
 
@@ -1804,31 +1826,53 @@ def _extract_spawned_child_ids(
     """
     exclude_key = _role_session_key(exclude_id) if exclude_id else None
 
+    def _valid_candidate_key(raw: str) -> str | None:
+        raw_clean = raw.strip()
+        if not raw_clean:
+            return None
+        raw_leaf = _extract_conversation_leaf(raw_clean)
+        if (
+            raw_clean.lower() in _NON_CHILD_ID_PLACEHOLDERS
+            or raw_leaf.lower() in _NON_CHILD_ID_PLACEHOLDERS
+        ):
+            return None
+        child_key = _role_session_key(raw_clean)
+        if not child_key or child_key.lower() in _NON_CHILD_ID_PLACEHOLDERS:
+            return None
+        if exclude_key is not None and child_key == exclude_key:
+            return None
+        return child_key
+
     def _filter_candidates(raw_candidates: Sequence[str]) -> list[str]:
         seen: set[str] = set()
         ordered: list[str] = []
         for raw in raw_candidates:
-            raw_clean = raw.strip()
-            if not raw_clean:
-                continue
-            raw_leaf = _extract_conversation_leaf(raw_clean)
-            if (
-                raw_clean.lower() in _NON_CHILD_ID_PLACEHOLDERS
-                or raw_leaf.lower() in _NON_CHILD_ID_PLACEHOLDERS
-            ):
-                continue
-            child_key = _role_session_key(raw_clean)
-            if not child_key or child_key.lower() in _NON_CHILD_ID_PLACEHOLDERS:
-                continue
-            if exclude_key is not None and child_key == exclude_key:
-                continue
-            if child_key in seen:
+            child_key = _valid_candidate_key(raw)
+            if child_key is None or child_key in seen:
                 continue
             seen.add(child_key)
             ordered.append(child_key)
         return ordered
 
-    def _collect_from_mapping(obj: Mapping[str, Any], dest: list[str]) -> None:
+    def _collect_from_mapping(
+        obj: Mapping[str, Any], dest: list[str], *, depth: int = 0
+    ) -> None:
+        # Inspect nested child containers first (R36-S1): if present and non-empty
+        # with child entries, treat ``obj`` as a wrapper and ignore wrapper IDs.
+        nested_has_children = False
+        if depth < 8:
+            for list_key in ("subagents", "Subagents", "workers", "agents"):
+                nested = obj.get(list_key)
+                if isinstance(nested, list) and any(
+                    isinstance(item, Mapping) or (isinstance(item, str) and item.strip())
+                    for item in nested
+                ):
+                    nested_has_children = True
+                    _collect_from_json_value(nested, dest, depth=depth + 1)
+        if nested_has_children:
+            return
+        # On a leaf child object, emit at most ONE valid non-placeholder,
+        # non-excluded ID in priority order so multi-ID dicts never shift slots.
         for key in (
             "childConversationId",
             "child_conversation_id",
@@ -1839,22 +1883,17 @@ def _extract_spawned_child_ids(
             "agent_id",
         ):
             val = obj.get(key)
-            if isinstance(val, str) and val.strip():
+            if isinstance(val, str) and _valid_candidate_key(val) is not None:
                 dest.append(val.strip())
-        for list_key in ("subagents", "Subagents", "workers", "agents"):
-            nested = obj.get(list_key)
-            if isinstance(nested, list):
-                for item in nested:
-                    if isinstance(item, Mapping):
-                        _collect_from_mapping(item, dest)
+                break
 
     def _collect_from_json_value(parsed: Any, dest: list[str], *, depth: int) -> None:
         if isinstance(parsed, Mapping):
-            _collect_from_mapping(parsed, dest)
+            _collect_from_mapping(parsed, dest, depth=depth)
         elif isinstance(parsed, list) and depth < 8:
             for item in parsed:
                 if isinstance(item, Mapping):
-                    _collect_from_mapping(item, dest)
+                    _collect_from_mapping(item, dest, depth=depth + 1)
                 elif isinstance(item, str) and item.strip():
                     dest.extend(
                         _extract_spawned_child_ids(
@@ -1866,7 +1905,7 @@ def _extract_spawned_child_ids(
 
     candidates: list[str] = []
     if isinstance(result_value, Mapping):
-        _collect_from_mapping(result_value, candidates)
+        _collect_from_mapping(result_value, candidates, depth=_depth)
         return _filter_candidates(candidates)
     if isinstance(result_value, list):
         _collect_from_json_value(result_value, candidates, depth=_depth)
@@ -2043,6 +2082,17 @@ def record_spawned_children(
                     and isinstance(existing.get("pinnedAt"), (int, float))
                     else ts
                 )
+                root_entry = sessions.get(root_key) if root_key else None
+                root_proj = (
+                    _sanitize_project_dir(root_entry.get("projectDir"))
+                    if isinstance(root_entry, dict)
+                    else None
+                )
+                existing_proj = (
+                    _sanitize_project_dir(existing.get("projectDir"))
+                    if isinstance(existing, dict)
+                    else None
+                )
                 sessions[child_key] = {
                     "role": "teammate",
                     "agentType": effective_type,
@@ -2050,8 +2100,7 @@ def record_spawned_children(
                     "rootSessionId": root_clean,
                     "rootRoleKey": root_key,
                     "leadSessionId": root_clean,
-                    "projectDir": proj_key
-                    or (existing.get("projectDir") if isinstance(existing, dict) else None),
+                    "projectDir": proj_key or root_proj or existing_proj,
                     "pinnedAt": pinned_at,
                     "updatedAt": ts,
                     "resolved": resolved_now,
@@ -2167,6 +2216,12 @@ def _resolve_conversation_identity(
                 state = _load_roles_state_locked(path, dir_fd=dir_fd)
                 sessions = state["sessions"]
                 existing = sessions.get(session_key)
+                root_entry = sessions.get(root_key) if root_key else None
+                root_proj = (
+                    _sanitize_project_dir(root_entry.get("projectDir"))
+                    if isinstance(root_entry, dict)
+                    else None
+                )
                 if isinstance(existing, dict) and existing.get("role") == "teammate":
                     existing_root_key = _entry_root_role_key(existing)
                     # Host-supplied root_key is authoritative over stored rootRoleKey.
@@ -2174,6 +2229,12 @@ def _resolve_conversation_identity(
                         stored_type = _sanitize_teammate_agent_type(existing.get("agentType"))
                         stored_name = _sanitize_teammate_agent_name(existing.get("agentName"))
                         is_resolved = bool(existing.get("resolved", False))
+                        entry_proj = _sanitize_project_dir(existing.get("projectDir"))
+                        resolved_proj = (
+                            (entry_proj or root_proj)
+                            if is_resolved
+                            else (root_proj or entry_proj)
+                        )
                         prev_updated = existing.get("updatedAt")
                         dirty = False
                         if (
@@ -2184,6 +2245,9 @@ def _resolve_conversation_identity(
                             existing["rootRoleKey"] = root_key
                             existing["rootSessionId"] = root_clean
                             existing["leadSessionId"] = root_clean
+                            dirty = True
+                        if not is_resolved and root_proj and entry_proj != root_proj:
+                            existing["projectDir"] = root_proj
                             dirty = True
                         if not isinstance(prev_updated, (int, float)) or (ts - float(prev_updated)) > 60.0:
                             existing["updatedAt"] = ts
@@ -2197,10 +2261,12 @@ def _resolve_conversation_identity(
                             agent_name=stored_name,
                             root_session_id=root_clean,
                             root_role_key=root_key,
+                            project_dir=resolved_proj,
                             bootstrapped=False,
                             resolved=is_resolved,
                         )
 
+                placeholder_proj = root_proj or _sanitize_project_dir(proj_key)
                 sessions[session_key] = {
                     "role": "teammate",
                     "agentType": TEAMMATE_FALLBACK_AGENT_TYPE,
@@ -2208,7 +2274,7 @@ def _resolve_conversation_identity(
                     "rootSessionId": root_clean,
                     "rootRoleKey": root_key,
                     "leadSessionId": root_clean,
-                    "projectDir": proj_key,
+                    "projectDir": placeholder_proj or proj_key,
                     "pinnedAt": ts,
                     "updatedAt": ts,
                     "resolved": False,
@@ -2222,6 +2288,7 @@ def _resolve_conversation_identity(
                     agent_name=None,
                     root_session_id=root_clean,
                     root_role_key=root_key,
+                    project_dir=placeholder_proj,
                     bootstrapped=False,
                     resolved=False,
                 )
@@ -2269,6 +2336,19 @@ def _resolve_conversation_identity(
                     agent_name = None
                 stored_root_clean = _entry_root_session_id(existing) or root_clean
                 stored_root_key = _entry_root_role_key(existing) or root_key
+                root_entry = sessions.get(stored_root_key) if stored_root_key else None
+                root_proj = (
+                    _sanitize_project_dir(root_entry.get("projectDir"))
+                    if isinstance(root_entry, dict)
+                    else None
+                )
+                entry_proj = _sanitize_project_dir(existing.get("projectDir"))
+                is_resolved = bool(existing.get("resolved", True))
+                resolved_proj = (
+                    ((entry_proj or root_proj) if is_resolved else (root_proj or entry_proj))
+                    if role == "teammate"
+                    else entry_proj
+                )
                 bootstrapped = bool(existing.get("bootstrappedSessionInit", False))
                 prev_updated = existing.get("updatedAt")
                 if not isinstance(prev_updated, (int, float)) or (ts - float(prev_updated)) > 60.0:
@@ -2281,8 +2361,9 @@ def _resolve_conversation_identity(
                     agent_name=agent_name,
                     root_session_id=stored_root_clean,
                     root_role_key=stored_root_key,
+                    project_dir=resolved_proj,
                     bootstrapped=bootstrapped,
-                    resolved=bool(existing.get("resolved", True)),
+                    resolved=is_resolved,
                 )
 
             # Known root session (conversationId == rootConversationId) is NEVER
@@ -2320,6 +2401,14 @@ def _resolve_conversation_identity(
                     latest_lead_key = _window_lead_role_key(latest) or _role_session_key(
                         latest["leadSessionId"]
                     )
+                    lead_entry = sessions.get(latest_lead_key)
+                    lead_proj = (
+                        _sanitize_project_dir(lead_entry.get("projectDir"))
+                        if isinstance(lead_entry, dict)
+                        else None
+                    )
+                    win_proj = _sanitize_project_dir(latest.get("projectDir"))
+                    resolved_proj = lead_proj or win_proj or _sanitize_project_dir(proj_key)
                     sessions[session_key] = {
                         "role": "teammate",
                         "agentType": inferred_type,
@@ -2327,7 +2416,7 @@ def _resolve_conversation_identity(
                         "rootSessionId": latest_lead_clean,
                         "rootRoleKey": latest_lead_key,
                         "leadSessionId": latest_lead_clean,
-                        "projectDir": proj_key,
+                        "projectDir": resolved_proj or proj_key,
                         "pinnedAt": ts,
                         "updatedAt": ts,
                         "resolved": inferred_type is not None,
@@ -2341,6 +2430,7 @@ def _resolve_conversation_identity(
                         agent_name=None,
                         root_session_id=latest_lead_clean,
                         root_role_key=latest_lead_key,
+                        project_dir=resolved_proj,
                         bootstrapped=False,
                         resolved=inferred_type is not None,
                     )
@@ -2414,6 +2504,36 @@ def _lookup_pinned_role(
                 bootstrapped = bool(existing.get("bootstrappedSessionInit", False))
                 return role, agent_type, bootstrapped
     return None, None, False
+
+
+def _lookup_session_project_dir(
+    state_root: Path, role_key: str | None
+) -> str | None:
+    """Read an already-persisted sanitized ``projectDir`` for ``role_key`` without creating state (R36-S2)."""
+    if not role_key or role_key == "session":
+        return None
+    state_dir = harness_state_dir(state_root)
+    path = state_dir / ROLES_FILENAME
+    lock_path = _roles_lock_path(state_root)
+    with _safe_dir_fd(
+        state_dir,
+        anchor=Path(state_root),
+        create=False,
+        allow_legacy_read_exec_roots=frozenset({"pact-harness"}),
+    ) as dir_fd:
+        if dir_fd is None:
+            return None
+        try:
+            pre_st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        _assert_safe_regular_state_file(pre_st, "roles state file", path)
+        with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
+            state = _load_roles_state_locked(path, dir_fd=dir_fd)
+            entry = state["sessions"].get(role_key)
+            if isinstance(entry, dict):
+                return _sanitize_project_dir(entry.get("projectDir"))
+    return None
 
 
 def claim_lead_role(
@@ -2829,19 +2949,28 @@ def resolve_session_team_name(
     state_root: Path,
     session_id: str,
     project_dir: str | None = None,
+    *,
+    fallback_project_dir: str | None = None,
 ) -> str:
     """Return the session's persisted ``team_name`` when available, else derive it.
 
     Verifies every intermediate path component under ``<state_root>/pact-sessions``
-    is not a symlink before reading ``pact-session-context.json``.
+    is not a symlink before reading ``pact-session-context.json``. Checks
+    ``fallback_project_dir`` (R36-S2) when ``project_dir`` has no session context.
     """
-    slug = _project_slug(project_dir)
     safe_sid = _UNSAFE_SLUG_CHARS_RE.sub("_", str(session_id or ""))
-    if slug and safe_sid:
+    if safe_sid:
         root = Path(state_root)
-        if not _path_chain_has_symlink(
-            root, "pact-sessions", slug, safe_sid, "pact-session-context.json"
-        ):
+        seen_slugs: set[str] = set()
+        for candidate_dir in (project_dir, _sanitize_project_dir(fallback_project_dir)):
+            slug = _project_slug(candidate_dir)
+            if not slug or slug in seen_slugs:
+                continue
+            seen_slugs.add(slug)
+            if _path_chain_has_symlink(
+                root, "pact-sessions", slug, safe_sid, "pact-session-context.json"
+            ):
+                continue
             ctx_path = (
                 root
                 / "pact-sessions"
@@ -4528,10 +4657,16 @@ def _board_projects_dir_exists(state_root: Path) -> bool:
     return projects_dir.is_dir()
 
 
+_QUIET_BOARD_DRAIN_CODES: frozenset[str] = frozenset(
+    {"hook_binding_not_found", "state_not_found"}
+)
+
+
 def _drain_board_messages(
     state_root: Path,
     *,
     project_dir: str | None,
+    fallback_project_dir: str | None = None,
     board_session_id: str | None,
     role: str,
     agent_type: str | None,
@@ -4541,13 +4676,18 @@ def _drain_board_messages(
     """Drain unread Antigravity MCP board messages and return ``(steps, ack_callback)``.
 
     Lazily imports ``pact_harness.mcp.board`` only when
-    ``<state_root>/antigravity/board/projects`` exists. The returned ``ack_callback``
-    MUST be invoked strictly AFTER stdout flush so a write failure leaves messages
-    unacknowledged for retry on the next hook (§4.6).
+    ``<state_root>/antigravity/board/projects`` exists. When ``project_dir`` has
+    no Antigravity board or hook binding (``state_not_found`` /
+    ``hook_binding_not_found``) and ``fallback_project_dir`` (from persisted
+    ``antigravity-roles.json`` ``projectDir``, R36-S2) resolves to a distinct
+    canonical path, retries against ``fallback_project_dir`` and binds the
+    returned post-stdout-flush ``ack_callback`` strictly to the
+    ``effective_project_dir`` that succeeded (§4.6).
     """
+    safe_fallback = _sanitize_project_dir(fallback_project_dir)
     if (
         role == "unknown"
-        or not project_dir
+        or (not project_dir and not safe_fallback)
         or not board_session_id
         or not _board_projects_dir_exists(state_root)
     ):
@@ -4585,45 +4725,70 @@ def _drain_board_messages(
         else:
             member_name = None
 
-    effective_member_name = member_name
-    try:
-        drained = drain_session(
-            state_root,
-            project_dir,
-            board_session_id,
-            actor_profile,
-            member_name=effective_member_name,
-            namespace="antigravity",
-        )
-    except BoardError as exc:
-        if (
-            fallback_to_profile
-            and effective_member_name is not None
-            and getattr(exc, "code", "") == "hook_binding_not_found"
-        ):
-            effective_member_name = None
-            try:
-                drained = drain_session(
-                    state_root,
-                    project_dir,
-                    board_session_id,
-                    actor_profile,
-                    member_name=None,
-                    namespace="antigravity",
-                )
-            except (BoardError, OSError, ValueError) as retry_exc:
-                if not (
-                    isinstance(retry_exc, BoardError)
-                    and getattr(retry_exc, "code", "") == "hook_binding_not_found"
-                ):
+    candidate_dirs: list[str] = []
+    seen_proj_keys: set[str] = set()
+    for cand in (project_dir, safe_fallback):
+        if not isinstance(cand, str) or not cand.strip():
+            continue
+        norm_key = _normalize_project_key(cand) or cand.strip()
+        if norm_key in seen_proj_keys:
+            continue
+        seen_proj_keys.add(norm_key)
+        candidate_dirs.append(cand)
+
+    drained: Any = None
+    effective_project_dir: str | None = None
+    effective_member_name: str | None = member_name
+    for cand_dir in candidate_dirs:
+        attempt_member = member_name
+        try:
+            drained = drain_session(
+                state_root,
+                cand_dir,
+                board_session_id,
+                actor_profile,
+                member_name=attempt_member,
+                namespace="antigravity",
+            )
+            effective_project_dir = cand_dir
+            effective_member_name = attempt_member
+            break
+        except BoardError as exc:
+            exc_code = getattr(exc, "code", "")
+            if (
+                fallback_to_profile
+                and attempt_member is not None
+                and exc_code == "hook_binding_not_found"
+            ):
+                try:
+                    drained = drain_session(
+                        state_root,
+                        cand_dir,
+                        board_session_id,
+                        actor_profile,
+                        member_name=None,
+                        namespace="antigravity",
+                    )
+                    effective_project_dir = cand_dir
+                    effective_member_name = None
+                    break
+                except BoardError as retry_exc:
+                    if getattr(retry_exc, "code", "") in _QUIET_BOARD_DRAIN_CODES:
+                        continue
                     _stderr_log(stderr, f"pact-antigravity: board drain skipped: {retry_exc}")
-                return [], None
-        else:
-            if getattr(exc, "code", "") != "hook_binding_not_found":
-                _stderr_log(stderr, f"pact-antigravity: board drain skipped: {exc}")
+                    return [], None
+                except (OSError, ValueError) as retry_exc:
+                    _stderr_log(stderr, f"pact-antigravity: board drain skipped: {retry_exc}")
+                    return [], None
+            if exc_code in _QUIET_BOARD_DRAIN_CODES:
+                continue
+            _stderr_log(stderr, f"pact-antigravity: board drain skipped: {exc}")
             return [], None
-    except (OSError, ValueError) as exc:
-        _stderr_log(stderr, f"pact-antigravity: board drain skipped: {exc}")
+        except (OSError, ValueError) as exc:
+            _stderr_log(stderr, f"pact-antigravity: board drain skipped: {exc}")
+            return [], None
+
+    if effective_project_dir is None:
         return [], None
 
     if isinstance(drained, Mapping):
@@ -4698,7 +4863,7 @@ def _drain_board_messages(
         try:
             acknowledge_session(
                 state_root,
-                project_dir,
+                effective_project_dir,
                 board_session_id,
                 actor_profile,
                 ack_ids,
@@ -4809,13 +4974,19 @@ def _handle_hook_with_ack(
             root_role_key = ident.root_role_key or (
                 _role_session_key(raw_root_for_role) if raw_root_for_role else None
             )
-            root_team = resolve_session_team_name(state_root, root_for_team, project_dir)
+            root_team = resolve_session_team_name(
+                state_root,
+                root_for_team,
+                project_dir,
+                fallback_project_dir=ident.project_dir,
+            )
             resolved_ident = _ResolvedIdentity(
                 role="teammate",
                 agent_type=eff_type,
                 agent_name=eff_name,
                 root_session_id=root_for_team,
                 root_role_key=root_role_key,
+                project_dir=ident.project_dir,
                 bootstrapped=False,
                 resolved=ident.resolved or bool(explicit_type or explicit_name),
             )
@@ -4833,7 +5004,17 @@ def _handle_hook_with_ack(
         if _frame_has_explicit_identity(payload):
             # Preserve explicit stdin identity fields without overriding them,
             # while filling in default teamName for teammate frames when omitted (R33-N1).
-            def _payload_with_default_team(team_root: str | None) -> dict[str, Any]:
+            def _explicit_fallback_proj(role_key: str | None) -> str | None:
+                if not role_key:
+                    return None
+                try:
+                    return _lookup_session_project_dir(state_root, role_key)
+                except (OSError, ValueError, PactHarnessError):
+                    return None
+
+            def _payload_with_default_team(
+                team_root: str | None, fallback_proj: str | None = None
+            ) -> dict[str, Any]:
                 updated = dict(payload)
                 if (
                     team_root
@@ -4847,7 +5028,10 @@ def _handle_hook_with_ack(
                     )
                 ):
                     updated["teamName"] = resolve_session_team_name(
-                        state_root, team_root, project_dir
+                        state_root,
+                        team_root,
+                        project_dir,
+                        fallback_project_dir=fallback_proj,
                     )
                 return updated
 
@@ -4861,25 +5045,30 @@ def _handle_hook_with_ack(
             conv_role_key = _role_session_key(raw_conv_for_role or session_id)
             if isinstance(parent_conv, str) and parent_conv.strip():
                 p_root = sanitize_session_id(parent_conv)
+                p_role_key = _role_session_key(parent_conv)
+                p_proj = _explicit_fallback_proj(p_role_key)
                 return (
-                    _payload_with_default_team(p_root),
+                    _payload_with_default_team(p_root, p_proj),
                     _ResolvedIdentity(
                         role="teammate",
                         agent_type=_sanitize_teammate_agent_type(agent_type),
                         agent_name=explicit_name,
                         root_session_id=p_root,
-                        root_role_key=_role_session_key(parent_conv),
+                        root_role_key=p_role_key,
+                        project_dir=p_proj,
                     ),
                 )
             if isinstance(explicit_role, str) and explicit_role.strip() == "teammate":
+                t_proj = _explicit_fallback_proj(explicit_root_role_key)
                 return (
-                    _payload_with_default_team(root_id),
+                    _payload_with_default_team(root_id, t_proj),
                     _ResolvedIdentity(
                         role="teammate",
                         agent_type=_sanitize_teammate_agent_type(agent_type),
                         agent_name=explicit_name,
                         root_session_id=root_id,
                         root_role_key=explicit_root_role_key,
+                        project_dir=t_proj,
                     ),
                 )
             if is_lead_agent_type(agent_type):
@@ -4907,14 +5096,16 @@ def _handle_hook_with_ack(
                     ),
                 )
             if isinstance(agent_type, str) and agent_type.strip():
+                a_proj = _explicit_fallback_proj(explicit_root_role_key)
                 return (
-                    _payload_with_default_team(root_id),
+                    _payload_with_default_team(root_id, a_proj),
                     _ResolvedIdentity(
                         role="teammate",
                         agent_type=_sanitize_teammate_agent_type(agent_type),
                         agent_name=explicit_name,
                         root_session_id=root_id,
                         root_role_key=explicit_root_role_key,
+                        project_dir=a_proj,
                     ),
                 )
             return (
@@ -4953,7 +5144,12 @@ def _handle_hook_with_ack(
             else ident.root_session_id != session_id
         )
         team_hint = (
-            resolve_session_team_name(state_root, ident.root_session_id, project_dir)
+            resolve_session_team_name(
+                state_root,
+                ident.root_session_id,
+                project_dir,
+                fallback_project_dir=ident.project_dir,
+            )
             if ident.role == "teammate"
             and ident.root_session_id is not None
             and is_distinct_root
@@ -5064,6 +5260,7 @@ def _handle_hook_with_ack(
         board_steps, ack_cb = _drain_board_messages(
             state_root,
             project_dir=project_dir,
+            fallback_project_dir=ident.project_dir,
             board_session_id=ident.root_session_id or session_id,
             role=effective_role,
             agent_type=ident.agent_type,
@@ -5142,6 +5339,7 @@ def _handle_hook_with_ack(
         board_steps, ack_cb = _drain_board_messages(
             state_root,
             project_dir=project_dir,
+            fallback_project_dir=ident.project_dir,
             board_session_id=ident.root_session_id or session_id,
             role=ident.role,
             agent_type=ident.agent_type,
@@ -5234,6 +5432,7 @@ def _handle_hook_with_ack(
         board_steps, ack_cb = _drain_board_messages(
             state_root,
             project_dir=project_dir,
+            fallback_project_dir=ident.project_dir,
             board_session_id=ident.root_session_id or session_id,
             role=ident.role,
             agent_type=ident.agent_type,
