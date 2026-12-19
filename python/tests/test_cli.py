@@ -2049,46 +2049,123 @@ def test_cli_uninstall_antigravity_r11_b2_validates_paths_and_refuses_empty_syml
         finally:
             ro_install.chmod(0o700)
             ro_plugin_dir.chmod(0o700)
-    else:
-        from pact_harness.install import antigravity as ag_install_mod
 
-        with monkeypatch.context() as mp_ro:
-            mp_ro.setattr(
-                ag_install_mod,
-                "install_antigravity",
-                lambda *a, **kw: (_ for _ in ()).throw(PermissionError("denied\x1b[31m")),
-            )
-            mp_ro.setattr(
-                ag_install_mod,
-                "uninstall_antigravity",
-                lambda *a, **kw: (_ for _ in ()).throw(PermissionError("denied\x1b[31m")),
-            )
-            rc_ro_in = cli.main(
-                [
-                    "install",
+    # NIT-R40-01: Run ANSI-sanitization check unconditionally under both non-root and root.
+    from pact_harness.install import antigravity as ag_install_mod
+
+    with monkeypatch.context() as mp_ro:
+        mp_ro.setattr(
+            ag_install_mod,
+            "install_antigravity",
+            lambda *a, **kw: (_ for _ in ()).throw(PermissionError("denied\x1b[31m")),
+        )
+        mp_ro.setattr(
+            ag_install_mod,
+            "uninstall_antigravity",
+            lambda *a, **kw: (_ for _ in ()).throw(PermissionError("denied\x1b[31m")),
+        )
+        rc_ansi_in = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(ro_install),
+                "--no-skills",
+                "--no-mcp",
+            ]
+        )
+        cap_ansi_in = capsys.readouterr()
+        assert rc_ansi_in == cli.EXIT_PROBLEM, cap_ansi_in
+        assert "pact:" in cap_ansi_in.err and "denied" in cap_ansi_in.err
+        assert "\x1b" not in cap_ansi_in.err and "Traceback" not in cap_ansi_in.err
+
+        rc_ansi_un = cli.main(
+            [
+                "uninstall",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(ro_uninst),
+            ]
+        )
+        cap_ansi_un = capsys.readouterr()
+        assert rc_ansi_un == cli.EXIT_PROBLEM, cap_ansi_un
+        assert "pact:" in cap_ansi_un.err and "denied" in cap_ansi_un.err
+        assert "\x1b" not in cap_ansi_un.err and "Traceback" not in cap_ansi_un.err
+
+    # R40-C-S3: chmod 0000 directory in _validate_antigravity_cli_path returns EXIT_PROBLEM
+    # with clean sanitized `pact:` stderr (zero unhandled PermissionError traceback).
+    opaque_dir = tmp_path / "chmod-0000-home"
+    opaque_dir.mkdir()
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        opaque_dir.chmod(0o000)
+        try:
+            for verb_000 in ("install", "uninstall"):
+                argv_000 = [
+                    verb_000,
                     "antigravity",
                     "--scope",
                     "global",
                     "--antigravity-home",
-                    str(ro_install),
-                    "--no-skills",
-                    "--no-mcp",
+                    str(opaque_dir),
                 ]
-            )
-            cap_ro_in = capsys.readouterr()
-            assert rc_ro_in == cli.EXIT_PROBLEM and "pact:" in cap_ro_in.err and "\x1b" not in cap_ro_in.err
-            rc_ro_un = cli.main(
-                [
-                    "uninstall",
-                    "antigravity",
-                    "--scope",
-                    "global",
-                    "--antigravity-home",
-                    str(ro_uninst),
-                ]
-            )
-            cap_ro_un = capsys.readouterr()
-            assert rc_ro_un == cli.EXIT_PROBLEM and "pact:" in cap_ro_un.err and "\x1b" not in cap_ro_un.err
+                if verb_000 == "install":
+                    argv_000.extend(["--no-skills", "--no-mcp"])
+                rc_000 = cli.main(argv_000)
+                cap_000 = capsys.readouterr()
+                assert rc_000 == cli.EXIT_PROBLEM, (verb_000, cap_000)
+                assert "pact:" in cap_000.err and "cannot be inspected" in cap_000.err, cap_000.err
+                assert "Traceback" not in cap_000.err, cap_000.err
+        finally:
+            opaque_dir.chmod(0o700)
+
+    # Unconditional PermissionError fallback for _validate_antigravity_cli_path (covers root too)
+    orig_is_symlink = Path.is_symlink
+
+    def _deny_opaque_symlink(self_p: Path) -> bool:
+        if self_p == opaque_dir / "plugins":
+            raise PermissionError("blocked\x1b[31m")
+        return orig_is_symlink(self_p)
+
+    with monkeypatch.context() as mp_000:
+        mp_000.setattr(Path, "is_symlink", _deny_opaque_symlink)
+        for verb_000 in ("install", "uninstall"):
+            argv_000 = [
+                verb_000,
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(opaque_dir),
+            ]
+            if verb_000 == "install":
+                argv_000.extend(["--no-skills", "--no-mcp"])
+            rc_000 = cli.main(argv_000)
+            cap_000 = capsys.readouterr()
+            assert rc_000 == cli.EXIT_PROBLEM, (verb_000, cap_000)
+            assert "pact:" in cap_000.err and "cannot be inspected" in cap_000.err
+            assert "\x1b" not in cap_000.err and "Traceback" not in cap_000.err
+
+    # R40-C-S2: doctor --adapter antigravity --json emits a sanitized diagnostic note when
+    # Path.cwd() / state-contract evaluation raises FileNotFoundError and falls back.
+    with monkeypatch.context() as mp_cwd:
+        mp_cwd.setattr(
+            cli.Path,
+            "cwd",
+            staticmethod(lambda: (_ for _ in ()).throw(FileNotFoundError("cwd gone\x1b[31m"))),
+        )
+        rc_cwd = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_cwd = capsys.readouterr()
+    assert rc_cwd == cli.EXIT_OK, cap_cwd
+    doc_cwd = json.loads(cap_cwd.out)
+    assert doc_cwd["compat_writes"] == {}, doc_cwd
+    assert any(
+        "state contract checks skipped:" in note and "cwd gone" in note and "\x1b" not in note
+        for note in doc_cwd["notes"]
+    ), doc_cwd["notes"]
 
 
 def test_cli_install_antigravity_r11_s1_enforce_summary_text_non_contradictory(

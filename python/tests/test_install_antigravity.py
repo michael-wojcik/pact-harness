@@ -7414,3 +7414,248 @@ def test_r25_c_s1_preflight_blocks_nested_skill_scripts_and_incoming_subfiles_be
     assert "n8n-code-javascript" in unowned_reinstall.skipped_skills
     assert (user_colliding_dir / "SKILL.md").is_symlink()
     assert (user_colliding_dir / "USER_CUSTOM.md").read_text(encoding="utf-8") == "# User Owned\n"
+
+    # 5) R40-B1/R40-S1 + MIN-R40-01: top-level protocols/reference symlinks, escaping
+    #    skills/<name> and skills/ ancestor symlinks, dangling skills/ symlink, direct
+    #    ancestor-symlink audit/copy guard, and preflight/install parity on unowned colliding
+    #    dest_entry with escaping source SKILL.md.
+    from pact_harness.install.antigravity import (
+        _audit_source_tree_against_destination,
+        _copy_skill_tree,
+    )
+
+    # (a) MIN-R40-01: top-level plugin/protocols -> outside_dir & plugin/reference -> outside_dir
+    for top_dir_name in ("protocols", "reference"):
+        top_esc_source = tmp_path / f"r40-min01-top-{top_dir_name}"
+        shutil.copytree(source, top_esc_source, symlinks=True)
+        shutil.rmtree(top_esc_source / top_dir_name)
+        (top_esc_source / top_dir_name).symlink_to(outside_dir, target_is_directory=True)
+
+        top_fresh_home = tmp_path / f"agy-r40-top-fresh-{top_dir_name}"
+        top_venv_state = tmp_path / f"state-r40-top-{top_dir_name}"
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            preflight_install_destination(
+                plugin_root=top_esc_source,
+                antigravity_home=top_fresh_home,
+                include_skills=False,
+                include_mcp=False,
+            )
+        rc_top = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--venv",
+                "--plugin-root",
+                str(top_esc_source),
+                "--antigravity-home",
+                str(top_fresh_home),
+                "--state-root",
+                str(top_venv_state),
+                "--no-skills",
+                "--no-mcp",
+            ]
+        )
+        cap_top = capsys.readouterr()
+        assert rc_top == cli.EXIT_PROBLEM, cap_top
+        assert "Traceback" not in cap_top.err
+        assert "resolves outside" in cap_top.err, cap_top.err
+        assert not (top_venv_state / "venv").exists()
+        assert not (top_fresh_home / "plugins" / PLUGIN_NAME).exists()
+
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            install_antigravity(
+                top_esc_source,
+                antigravity_home=top_fresh_home,
+                include_skills=False,
+                include_mcp=False,
+            )
+        assert not (top_fresh_home / "plugins" / PLUGIN_NAME).exists()
+
+        # Reinstall leaves pre-existing pact-config.json & assets/logo.svg untouched
+        cfg_file = fresh_intra.config_path
+        logo_file = fresh_intra.plugin_dir / "assets" / "logo.svg"
+        orig_cfg_bytes = cfg_file.read_bytes()
+        orig_cfg_mtime = cfg_file.stat().st_mtime_ns
+        orig_logo_bytes = logo_file.read_bytes()
+        orig_logo_mtime = logo_file.stat().st_mtime_ns
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            preflight_install_destination(
+                plugin_root=top_esc_source,
+                antigravity_home=intra_home,
+                include_skills=False,
+                include_mcp=False,
+            )
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            install_antigravity(
+                top_esc_source,
+                antigravity_home=intra_home,
+                include_skills=False,
+                include_mcp=False,
+            )
+        assert cfg_file.read_bytes() == orig_cfg_bytes
+        assert cfg_file.stat().st_mtime_ns == orig_cfg_mtime
+        assert logo_file.read_bytes() == orig_logo_bytes
+        assert logo_file.stat().st_mtime_ns == orig_logo_mtime
+
+    # (b) R40-B1: escaping skills/evil-skill -> outside_skill_dir, escaping ancestor
+    #     skills -> outside_skills_dir, and dangling skills -> /nonexistent
+    outside_skills_dir = tmp_path / "r40-b1-outside-skills"
+    outside_evil_skill = outside_skills_dir / "evil-skill"
+    outside_evil_skill.mkdir(parents=True)
+    (outside_evil_skill / "SKILL.md").write_text(
+        "---\nname: evil-skill\ndescription: Evil\n---\n# Evil\n", encoding="utf-8"
+    )
+    (outside_evil_skill / "secret.txt").write_text("TOP_SECRET\n", encoding="utf-8")
+
+    # Case 1: plugin/skills/evil-skill -> outside_evil_skill
+    evil_child_source = tmp_path / "r40-b1-evil-skill-child"
+    shutil.copytree(source, evil_child_source, symlinks=True)
+    (evil_child_source / "skills" / "evil-skill").symlink_to(
+        outside_evil_skill, target_is_directory=True
+    )
+
+    # Case 2: plugin/skills -> outside_skills_dir (ancestor symlink)
+    evil_ancestor_source = tmp_path / "r40-b1-evil-skills-ancestor"
+    shutil.copytree(source, evil_ancestor_source, symlinks=True)
+    shutil.rmtree(evil_ancestor_source / "skills")
+    (evil_ancestor_source / "skills").symlink_to(outside_skills_dir, target_is_directory=True)
+
+    # Direct check proving unconditional _resolve_contained_asset() catches ancestor symlink
+    # even though src_dir.is_symlink() is False!
+    ancestor_child_path = evil_ancestor_source / "skills" / "evil-skill"
+    assert not ancestor_child_path.is_symlink()
+    with pytest.raises(AntigravityInstallError, match="resolves outside"):
+        _audit_source_tree_against_destination(
+            ancestor_child_path,
+            tmp_path / "r40-direct-audit-dst",
+            containment_root=evil_ancestor_source,
+        )
+    with pytest.raises(AntigravityInstallError, match="resolves outside"):
+        _copy_skill_tree(
+            ancestor_child_path,
+            tmp_path / "r40-direct-copy-dst",
+            containment_root=evil_ancestor_source,
+        )
+    assert not (tmp_path / "r40-direct-copy-dst").exists()
+
+    # Case 3: dangling plugin/skills -> /nonexistent
+    dangling_skills_source = tmp_path / "r40-b1-dangling-skills"
+    shutil.copytree(source, dangling_skills_source, symlinks=True)
+    shutil.rmtree(dangling_skills_source / "skills")
+    (dangling_skills_source / "skills").symlink_to(tmp_path / "nonexistent-skills-target")
+
+    for r40_label, bad_plugin_dir, expected_match in (
+        ("evil_skill_child", evil_child_source, "resolves outside"),
+        ("evil_skills_ancestor", evil_ancestor_source, "resolves outside"),
+        ("dangling_skills", dangling_skills_source, "cannot be resolved"),
+    ):
+        fresh_r40_home = tmp_path / f"agy-r40-fresh-{r40_label}"
+        venv_r40_state = tmp_path / f"state-r40-fresh-{r40_label}"
+        with pytest.raises(AntigravityInstallError, match=expected_match):
+            preflight_install_destination(
+                plugin_root=bad_plugin_dir,
+                antigravity_home=fresh_r40_home,
+                include_skills=True,
+                include_mcp=False,
+            )
+        rc_r40 = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--venv",
+                "--plugin-root",
+                str(bad_plugin_dir),
+                "--antigravity-home",
+                str(fresh_r40_home),
+                "--state-root",
+                str(venv_r40_state),
+                "--no-mcp",
+            ]
+        )
+        cap_r40 = capsys.readouterr()
+        assert rc_r40 == cli.EXIT_PROBLEM, (r40_label, cap_r40)
+        assert "Traceback" not in cap_r40.err
+        assert expected_match in cap_r40.err, (r40_label, cap_r40.err)
+        assert not (venv_r40_state / "venv").exists()
+        assert not (fresh_r40_home / "plugins" / PLUGIN_NAME).exists()
+
+        with pytest.raises(AntigravityInstallError, match=expected_match):
+            install_antigravity(
+                bad_plugin_dir,
+                antigravity_home=fresh_r40_home,
+                include_skills=True,
+                include_mcp=False,
+            )
+        assert not (fresh_r40_home / "plugins" / PLUGIN_NAME).exists()
+
+        # Reinstall also fails preflight with zero writes to existing destination
+        cfg_file = fresh_intra.config_path
+        orig_cfg_bytes = cfg_file.read_bytes()
+        orig_cfg_mtime = cfg_file.stat().st_mtime_ns
+        with pytest.raises(AntigravityInstallError, match=expected_match):
+            preflight_install_destination(
+                plugin_root=bad_plugin_dir,
+                antigravity_home=intra_home,
+                include_skills=True,
+                include_mcp=False,
+            )
+        with pytest.raises(AntigravityInstallError, match=expected_match):
+            install_antigravity(
+                bad_plugin_dir,
+                antigravity_home=intra_home,
+                include_skills=True,
+                include_mcp=False,
+            )
+        assert cfg_file.read_bytes() == orig_cfg_bytes
+        assert cfg_file.stat().st_mtime_ns == orig_cfg_mtime
+
+    # (c) R40-B1 preflight/install parity on unowned colliding dest_entry (R8-B1) when
+    #     source skills/<name>/SKILL.md is an escaping symlink: both preflight AND install
+    #     reject pre-venv / pre-write while leaving the unowned user skill untouched on disk.
+    esc_colliding_source = tmp_path / "r40-b1-esc-colliding-skill-md"
+    shutil.copytree(source, esc_colliding_source, symlinks=True)
+    colliding_src_md = esc_colliding_source / "skills" / "n8n-code-javascript" / "SKILL.md"
+    colliding_src_md.unlink()
+    colliding_src_md.symlink_to(outside_dir / "secret.md")
+
+    unowned_cfg = unowned_base.config_path
+    orig_unowned_cfg_bytes = unowned_cfg.read_bytes()
+    orig_unowned_cfg_mtime = unowned_cfg.stat().st_mtime_ns
+    unowned_venv_state = tmp_path / "state-r40-b1-unowned-colliding"
+
+    with pytest.raises(AntigravityInstallError, match="resolves outside"):
+        preflight_install_destination(
+            plugin_root=esc_colliding_source,
+            antigravity_home=unowned_home,
+            include_skills=True,
+            include_mcp=False,
+        )
+    rc_colliding = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--venv",
+            "--plugin-root",
+            str(esc_colliding_source),
+            "--antigravity-home",
+            str(unowned_home),
+            "--state-root",
+            str(unowned_venv_state),
+            "--no-mcp",
+        ]
+    )
+    cap_colliding = capsys.readouterr()
+    assert rc_colliding == cli.EXIT_PROBLEM, cap_colliding
+    assert "Traceback" not in cap_colliding.err
+    assert "resolves outside" in cap_colliding.err, cap_colliding.err
+    assert not (unowned_venv_state / "venv").exists()
+    with pytest.raises(AntigravityInstallError, match="resolves outside"):
+        install_antigravity(
+            esc_colliding_source,
+            antigravity_home=unowned_home,
+            include_skills=True,
+            include_mcp=False,
+        )
+    assert unowned_cfg.read_bytes() == orig_unowned_cfg_bytes
+    assert unowned_cfg.stat().st_mtime_ns == orig_unowned_cfg_mtime
+    assert (user_colliding_dir / "USER_CUSTOM.md").read_text(encoding="utf-8") == "# User Owned\n"

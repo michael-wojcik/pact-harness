@@ -16291,3 +16291,346 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
                 res_r39_t = handle_hook_payload(r39_benign_frame, cfg_r39_on)
             assert r39_trace_true == ["ensure", "evaluate"], (case_lbl, r39_trace_true)
             assert res_r39_t == {"decision": "allow"}, (case_lbl, res_r39_t)
+
+    # ── 25. R40-C-B1: Validate runtime PACT_HOME/HOME state root & reject symlink/relative BridgeConfig.state_root ──
+    r40_root = r29_root / "r40-b1"
+    r40_root.mkdir(parents=True)
+    r40_real_state = r40_root / "real-state"
+    r40_real_state.mkdir(mode=0o700)
+    r40_sym_state = r40_root / "sym-state"
+    r40_sym_state.symlink_to(r40_real_state)
+    r40_sym_state_space = r40_root / "sym-state-space "
+    r40_sym_state_space.symlink_to(r40_real_state)
+    # >60-byte prefix so derived warm socket exceeds 100-byte AF_UNIX cap even under warm_worker=True
+    r40_long_base = r40_root / ("long-state-dir-" + "x" * 60)
+    r40_long_base.mkdir(parents=True, mode=0o700)
+    r40_long_sym_state = r40_long_base / "sym-state-long"
+    r40_long_sym_state.symlink_to(r40_real_state)
+    r40_sym_mount_real = r40_root / "mount-real"
+    r40_sym_mount_real.mkdir(mode=0o700)
+    r40_sym_mount = r40_root / "mount-sym"
+    r40_sym_mount.symlink_to(r40_sym_mount_real)
+    r40_cwd = r40_root / "clean-cwd"
+    r40_cwd.mkdir()
+
+    r40_pre_frame = _base_frame(
+        "PreToolUse",
+        cwd=str(repo_wt),
+        workspacePaths=[str(repo_wt)],
+        toolCall={"id": "t_r40_b1", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+    )
+    r40_ss_frame = _base_frame(
+        "SessionStart",
+        cwd=str(repo_wt),
+        workspacePaths=[str(repo_wt)],
+    )
+
+    # (a) Explicit BridgeConfig.state_root / load_bridge_config / CLI --state-root reject symlink, relative, ~user, dots, controls
+    for bad_sr_lbl, bad_sr_val in (
+        ("direct_symlink", str(r40_sym_state)),
+        ("direct_symlink_slash", f"{r40_sym_state}/"),
+        ("direct_symlink_trailing_space", str(r40_sym_state_space)),
+        ("dotdot", f"{r40_real_state}/sub/../state"),
+        ("relative", "rel-state-root"),
+        ("unexpandable_tilde", "~no_such_pact_user_9999/state"),
+        ("newline", f"{r40_root}/evil\nstate"),
+        ("bidi", f"{r40_root}/evil\u202estate"),
+    ):
+        with pytest.raises(ValueError):
+            BridgeConfig(state_root=bad_sr_val)
+        assert is_clean_hook_help_request(["--state-root", bad_sr_val, "--help"]) is False, bad_sr_lbl
+        out_sr_dup = io.StringIO()
+        err_sr_dup = io.StringIO()
+        rc_sr_dup = run_cli_hook(
+            [
+                "--config",
+                str(r38_off_cfg),
+                "--event",
+                "PreToolUse",
+                "--state-root",
+                bad_sr_val,
+                "--state-root",
+                str(r40_real_state),
+            ],
+            stdin=io.StringIO(json.dumps(r40_pre_frame)),
+            stdout=out_sr_dup,
+            stderr=err_sr_dup,
+        )
+        assert rc_sr_dup == 0, bad_sr_lbl
+        dec_sr_dup = json.loads(out_sr_dup.getvalue())
+        assert dec_sr_dup["decision"] == "deny", (bad_sr_lbl, dec_sr_dup)
+        assert "PACT harness unavailable" in dec_sr_dup["reason"], (bad_sr_lbl, dec_sr_dup)
+
+    # (b) Default install (config.state_root is None): poisoned PACT_HOME fails closed across BOTH
+    #     warm_worker=False AND warm_worker=True (including >60-byte AF_UNIX-cap overflow paths),
+    #     with ZERO files/dirs created and ZERO warm workers spawned on SessionStart!
+    r40_spawn_attempts: list[Path] = []
+    r40_poisoned_pact_homes = (
+        ("dotdot_long", f"{r40_long_base}/sub/../state"),
+        ("direct_symlink", str(r40_sym_state)),
+        ("direct_symlink_slash", f"{r40_sym_state}/"),
+        ("direct_symlink_long", str(r40_long_sym_state)),
+        ("newline", f"{r40_root}/evil\nstate"),
+        ("bidi", f"{r40_root}/evil\u202estate"),
+        ("control_only_newline", "\n"),
+        ("unexpandable_tilde", "~no_such_pact_user_9999/state"),
+        ("relative_path", "rel-pact-state"),
+    )
+    for ph_lbl, ph_val in r40_poisoned_pact_homes:
+        for warm_flag in (False, True):
+            with monkeypatch.context() as mp_r40:
+                mp_r40.chdir(r40_cwd)
+                mp_r40.setenv("PACT_HOME", ph_val)
+                mp_r40.setenv(WARM_ENV_VAR, "1" if warm_flag else "0")
+                mp_r40.setattr(
+                    bridge_mod,
+                    "_spawn_warm_worker_detached",
+                    lambda **kw: (
+                        r40_spawn_attempts.append(kw["socket_path"]),
+                        (_ for _ in ()).throw(AssertionError("must never spawn warm worker")),
+                    )[1],
+                )
+                cfg_default = BridgeConfig(
+                    mode="shadow",
+                    enforce_gates=("git_commit_check",),
+                    default_role="lead",
+                    plugin_root=plugin_root(),
+                    state_root=None,
+                    python=sys.executable,
+                    warm_worker=warm_flag,
+                )
+                err_ss = io.StringIO()
+                res_ss = handle_hook_payload(r40_ss_frame, cfg_default, stderr=err_ss)
+                assert res_ss == {}, (ph_lbl, warm_flag, res_ss)
+                assert "state root error" in err_ss.getvalue(), (ph_lbl, warm_flag, err_ss.getvalue())
+
+                err_pre = io.StringIO()
+                res_pre = handle_hook_payload(r40_pre_frame, cfg_default, stderr=err_pre)
+                assert res_pre["decision"] == "deny", (ph_lbl, warm_flag, res_pre)
+                assert "PACT harness unavailable" in res_pre["reason"], (ph_lbl, warm_flag, res_pre)
+    assert r40_spawn_attempts == []
+    assert list(r40_real_state.iterdir()) == []
+    assert list(r40_cwd.iterdir()) == []
+    assert not (r40_root / "evil\nstate").exists()
+    assert not (r40_root / "evil\u202estate").exists()
+
+    # (c) Poisoned HOME with PACT_HOME unset (control char, '..', or symlinked $HOME/.pact) fails closed
+    r40_home_with_sym_pact = r40_root / "home-sym-pact"
+    r40_home_with_sym_pact.mkdir(mode=0o700)
+    (r40_home_with_sym_pact / ".pact").symlink_to(r40_real_state)
+    for home_lbl, home_val in (
+        ("home_dotdot", f"{r40_root}/sub/../home"),
+        ("home_newline", f"{r40_root}/bad\nhome"),
+        ("home_symlink_dotpact", str(r40_home_with_sym_pact)),
+    ):
+        with monkeypatch.context() as mp_r40_home:
+            mp_r40_home.delenv("PACT_HOME", raising=False)
+            mp_r40_home.setenv("HOME", home_val)
+            cfg_home_def = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_root(),
+                state_root=None,
+                python=sys.executable,
+                warm_worker=False,
+            )
+            err_h_pre = io.StringIO()
+            res_h_pre = handle_hook_payload(r40_pre_frame, cfg_home_def, stderr=err_h_pre)
+            assert res_h_pre["decision"] == "deny", (home_lbl, res_h_pre)
+            assert "PACT harness unavailable" in res_h_pre["reason"], (home_lbl, res_h_pre)
+    assert list(r40_real_state.iterdir()) == []
+
+    # (d) Positive control: valid PACT_HOME beneath a symlinked parent mount (<sym_mount>/state) SUCCEEDS
+    r40_mount_state = r40_sym_mount / "state"
+    with monkeypatch.context() as mp_r40_ok:
+        mp_r40_ok.setenv("PACT_HOME", str(r40_mount_state))
+        cfg_mount_ok = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=None,
+            python=sys.executable,
+            warm_worker=False,
+        )
+        err_ok_ss = io.StringIO()
+        handle_hook_payload(r40_ss_frame, cfg_mount_ok, stderr=err_ok_ss)
+        assert err_ok_ss.getvalue() == ""
+        assert (r40_sym_mount_real / "state" / "pact-harness" / ACTIVATION_FILENAME).is_file()
+        err_ok_pre = io.StringIO()
+        res_ok_pre = handle_hook_payload(r40_pre_frame, cfg_mount_ok, stderr=err_ok_pre)
+        assert res_ok_pre == {"decision": "allow"}, (res_ok_pre, err_ok_pre.getvalue())
+
+    # ── 26. R40-C-S1: Slot-preserving batch record_spawned_children & end-to-end MCP board isolation ──
+    st_r40_s1 = r29_root / "st-r40-s1"
+    r40_root_sid = "aa400001-1111-4111-8111-000000000001"
+    r40_aud_id = "bb400002-2222-4222-8222-000000000002"
+    r40_aud_id2 = "bb400003-2222-4222-8222-000000000003"
+    r40_aud_id3 = "bb400004-2222-4222-8222-000000000004"
+    r40_ooo_aud = "bb400005-2222-4222-8222-000000000005"
+    r40_ooo_back = "bb400006-2222-4222-8222-000000000006"
+    r40_conflict_id = "bb400007-2222-4222-8222-000000000007"
+    r40_batch_specs = [
+        {"TypeName": "pact-backend-coder", "Name": "backend-coder"},
+        {"TypeName": "pact-auditor", "Name": "auditor"},
+    ]
+
+    # (a) Slot 0 fails (status="error") while slot 1 succeeds -> auditor_id gets auditor, NEVER backend-coder
+    batch_slot0_err = {
+        "subagents": [
+            {"name": "backend-coder", "status": "error", "error": "spawn failed"},
+            {"name": "auditor", "conversationId": r40_aud_id},
+        ]
+    }
+    rec_r40_a = record_spawned_children(
+        st_r40_s1,
+        root_session_id=r40_root_sid,
+        child_specs=r40_batch_specs,
+        result_text=json.dumps(batch_slot0_err),
+        project_dir=str(repo_wt),
+    )
+    assert rec_r40_a == [r40_aud_id]
+
+    # (b) Slot 0 echoes parent root_id (unnamed) -> slot 1 still binds to auditor (index 1), NOT backend-coder
+    rec_r40_b = record_spawned_children(
+        st_r40_s1,
+        root_session_id=r40_root_sid,
+        child_specs=r40_batch_specs,
+        result_text=json.dumps(
+            {"subagents": [{"conversationId": r40_root_sid}, {"conversationId": r40_aud_id2}]}
+        ),
+        project_dir=str(repo_wt),
+    )
+    assert rec_r40_b == [r40_aud_id2]
+
+    # (c) Slot 0 unnamed error -> slot 1 still binds to auditor (index 1)
+    rec_r40_c = record_spawned_children(
+        st_r40_s1,
+        root_session_id=r40_root_sid,
+        child_specs=r40_batch_specs,
+        result_text=json.dumps(
+            {"subagents": [{"status": "error"}, {"conversationId": r40_aud_id3}]}
+        ),
+        project_dir=str(repo_wt),
+    )
+    assert rec_r40_c == [r40_aud_id3]
+
+    # (d) Out-of-order named batch results match specs by explicit name rather than shifting
+    rec_r40_d = record_spawned_children(
+        st_r40_s1,
+        root_session_id=r40_root_sid,
+        child_specs=r40_batch_specs,
+        result_text=json.dumps(
+            {
+                "subagents": [
+                    {"name": "auditor", "conversationId": r40_ooo_aud},
+                    {"name": "backend-coder", "conversationId": r40_ooo_back},
+                ]
+            }
+        ),
+        project_dir=str(repo_wt),
+    )
+    assert rec_r40_d == [r40_ooo_aud, r40_ooo_back]
+
+    # (e) Explicit conflicting name/type on result object NEVER gets misattributed to positional spec
+    rec_r40_e = record_spawned_children(
+        st_r40_s1,
+        root_session_id=r40_root_sid,
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "backend-coder"}],
+        result_text=json.dumps(
+            {
+                "subagents": [
+                    {
+                        "name": "auditor",
+                        "typeName": "pact-auditor",
+                        "conversationId": r40_conflict_id,
+                    }
+                ]
+            }
+        ),
+        project_dir=str(repo_wt),
+    )
+    assert rec_r40_e == [r40_conflict_id]
+
+    roles_r40 = json.loads(roles_state_path(st_r40_s1).read_text(encoding="utf-8"))["sessions"]
+    for cid_aud in (r40_aud_id, r40_aud_id2, r40_aud_id3, r40_ooo_aud, r40_conflict_id):
+        assert roles_r40[cid_aud]["agentType"] == "pact-auditor", (cid_aud, roles_r40[cid_aud])
+        assert roles_r40[cid_aud]["agentName"] == "auditor", (cid_aud, roles_r40[cid_aud])
+    assert roles_r40[r40_ooo_back]["agentType"] == "pact-backend-coder"
+    assert roles_r40[r40_ooo_back]["agentName"] == "backend-coder"
+
+    # (f) End-to-end Board + run_cli_hook(["--event", "PreInvocation"]) isolation:
+    #     auditor drains ONLY auditor's message; backend-coder's private unread message stays untouched (1 unread)!
+    board_r40 = board_r36_mod.Board(st_r40_s1, namespace="antigravity")
+    r40_team = board_r40.create_team(
+        project_dir=str(repo_wt),
+        session_id=r40_root_sid,
+        team="r40-batch-team",
+    )
+    r40_lead_ctx = {
+        "project_dir": str(repo_wt),
+        "session_id": r40_root_sid,
+        "team": r40_team["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": r40_team["token"]},
+    }
+    back_member = board_r40.add_member(
+        r40_lead_ctx, name="backend-coder", agent_type="pact-backend-coder"
+    )
+    board_r40.add_member(r40_lead_ctx, name="auditor", agent_type="pact-auditor")
+    board_r40.send_message(
+        r40_lead_ctx, to="backend-coder", message="PRIVATE-BACKEND-SECRET-R40"
+    )
+    board_r40.send_message(r40_lead_ctx, to="auditor", message="AUDITOR-ONLY-MSG-R40")
+
+    r40_cfg_file = r40_root / "r40-s1-config.json"
+    r40_cfg_file.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "defaultRole": "unknown",
+                "pluginRoot": str(plugin_root()),
+                "stateRoot": str(st_r40_s1),
+                "python": sys.executable,
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    aud_preinv_stdin = json.dumps(
+        _base_frame(
+            "PreInvocation",
+            conversationId=r40_aud_id,
+            rootConversationId=r40_root_sid,
+            lastUserInput="auditor turn 1",
+            cwd=str(repo_wt),
+            workspacePaths=[str(repo_wt)],
+        )
+    )
+    out_r40_aud = io.StringIO()
+    err_r40_aud = io.StringIO()
+    rc_r40_aud = run_cli_hook(
+        ["--config", str(r40_cfg_file), "--event", "PreInvocation"],
+        stdin=io.StringIO(aud_preinv_stdin),
+        stdout=out_r40_aud,
+        stderr=err_r40_aud,
+    )
+    assert rc_r40_aud == 0, err_r40_aud.getvalue()
+    assert err_r40_aud.getvalue() == ""
+    aud_resp = json.loads(out_r40_aud.getvalue())
+    aud_injected = [
+        step["systemMessage"]["systemMessage"] for step in aud_resp.get("injectSteps", [])
+    ]
+    assert any("AUDITOR-ONLY-MSG-R40" in m for m in aud_injected), aud_injected
+    assert not any("PRIVATE-BACKEND-SECRET-R40" in m for m in aud_injected), aud_injected
+
+    backend_ctx = {
+        "project_dir": str(repo_wt),
+        "session_id": r40_root_sid,
+        "team": r40_team["team"]["name"],
+        "actor": {"role": "teammate", "name": "backend-coder", "token": back_member["token"]},
+    }
+    unread_backend_page = board_r40.list_messages(backend_ctx, unread_only=True)
+    assert len(unread_backend_page["messages"]) == 1
+    assert unread_backend_page["messages"][0]["message"] == "PRIVATE-BACKEND-SECRET-R40"

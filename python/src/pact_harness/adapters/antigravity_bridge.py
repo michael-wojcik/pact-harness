@@ -402,6 +402,7 @@ def _optional_path(
     *,
     reject_dot_segments: bool = False,
     reject_symlink: bool = False,
+    require_absolute: bool = False,
 ) -> Path | None:
     if value is None:
         return None
@@ -427,9 +428,15 @@ def _optional_path(
         expanded = Path(stripped).expanduser()
     except (OSError, ValueError, RuntimeError) as exc:
         raise ValueError(f"invalid {name} path: {exc}") from exc
+    if stripped.startswith("~") and (
+        str(expanded).startswith("~") or not expanded.is_absolute()
+    ):
+        raise ValueError(f"invalid {name} path: unexpandable home prefix {stripped!r}")
     _assert_no_control_chars_in_path(str(expanded), name)
     if reject_dot_segments:
         _assert_no_dot_segments(expanded, error_cls=ValueError, label=name)
+    if require_absolute and not expanded.is_absolute():
+        raise ValueError(f"{name} must be an absolute path: {stripped!r}")
     if reject_symlink:
         try:
             expanded_is_symlink = expanded.is_symlink()
@@ -555,7 +562,13 @@ class BridgeConfig:
         object.__setattr__(
             self,
             "state_root",
-            _optional_path(self.state_root, "state_root", reject_dot_segments=True),
+            _optional_path(
+                self.state_root,
+                "state_root",
+                reject_dot_segments=True,
+                reject_symlink=True,
+                require_absolute=True,
+            ),
         )
         object.__setattr__(
             self,
@@ -1841,22 +1854,46 @@ def _sanitize_teammate_agent_name(value: Any) -> str | None:
     return cleaned
 
 
-def _extract_spawned_child_ids(
-    result_value: Any, *, exclude_id: str | None = None, _depth: int = 0
-) -> list[str]:
-    """Extract spawned child conversation IDs from PostToolUse(invoke_subagent|swarm) result.
+@dataclass(frozen=True, slots=True)
+class _SpawnedChildSlot:
+    """One extracted spawn result slot preserving batch list positions (R40-C-S1)."""
 
-    Applies strict 4-tier precedence on string results (R22-C-S1 / R23-C-N1 / R32-S3 / R33-S4):
-    - Tier 1a: whole-string JSON object/array (``parsed_whole``), returning
-      unconditionally (recursing into JSON ``list`` elements like Python ``list``).
-    - Tier 1b: explicit start-of-line host spawn-envelope lines
-      (``Spawned ... conversation/session/agent id: <id>``, ``conversationId: <id>``).
-    - Tier 1c: standalone JSON/NDJSON lines (``parsed_line``); when every
-      non-empty line parses as a JSON object/array, returns unconditionally with
-      zero fallthrough to Tier 2 prose regexes.
-    - Tier 2: embedded prose regex fallback (``_SPAWN_CHILD_JSON_ID_RE`` /
-      ``_SPAWN_CHILD_TEXT_ID_RE``), used only when non-JSON prose is present and
-      Tiers 1a–1c yield no valid IDs.
+    child_id: str | None
+    agent_name: str | None = None
+    agent_type: str | None = None
+    structured: bool = False
+
+
+def _result_type_and_name(mapping: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """Extract sanitized (agent_type, agent_name) from a structured spawn result mapping."""
+    raw_type = _first_nonblank(
+        mapping,
+        ("TypeName", "typeName", "subagent_type", "type_name", "agentType", "agent_type"),
+    )
+    agent_type = _sanitize_teammate_agent_type(raw_type)
+    explicit_name = _sanitize_teammate_agent_name(
+        _first_nonblank(mapping, ("Name", "name", "agentName", "agent_name"))
+    )
+    role_name = _sanitize_teammate_agent_name(_first_nonblank(mapping, ("Role", "role")))
+    agent_name = explicit_name or role_name
+    if (
+        agent_type is not None
+        and _strip_pact_namespace(agent_type).strip().lower() == _SECRETARY_AGENT_TYPE
+        and explicit_name is None
+    ):
+        agent_name = _SECRETARY_MEMBER_NAME
+    return agent_type, agent_name
+
+
+def _extract_spawned_child_slots(
+    result_value: Any, *, exclude_id: str | None = None, _depth: int = 0
+) -> list[_SpawnedChildSlot]:
+    """Extract slot-preserving child spawn records from PostToolUse(invoke_subagent|swarm) result.
+
+    Preserves list-index positions (emitting ``child_id=None`` placeholders for failed,
+    placeholder, or excluded entries in structured batch containers) and carries optional
+    result ``agent_name`` / ``agent_type`` metadata so ``record_spawned_children()`` never
+    shifts a later batch child onto an earlier failed slot (R40-C-S1).
     """
     exclude_key = _role_session_key(exclude_id) if exclude_id else None
 
@@ -1878,37 +1915,45 @@ def _extract_spawned_child_ids(
             return None, True
         return child_key, False
 
-    def _filter_candidates(raw_candidates: Sequence[str]) -> list[str]:
+    def _filter_flat_candidates(raw_candidates: Sequence[str]) -> list[_SpawnedChildSlot]:
         seen: set[str] = set()
-        ordered: list[str] = []
+        ordered: list[_SpawnedChildSlot] = []
         for raw in raw_candidates:
             child_key, _ = _classify_candidate(raw)
             if child_key is None or child_key in seen:
                 continue
             seen.add(child_key)
-            ordered.append(child_key)
+            ordered.append(_SpawnedChildSlot(child_id=child_key, structured=False))
         return ordered
 
     def _collect_from_mapping(
-        obj: Mapping[str, Any], dest: list[str], *, depth: int = 0
+        obj: Mapping[str, Any],
+        dest: list[_SpawnedChildSlot],
+        *,
+        depth: int = 0,
+        emit_empty_slot: bool = False,
     ) -> bool:
-        # Inspect nested child containers first (R36-S1 / R37-S1): align depth
-        # guard (`depth + 1 < 8`) with `_collect_from_json_value`'s `depth < 8`
-        # and only suppress ``obj``'s own top-level ID keys when nested
-        # containers actually carried at least one valid or excluded ID slot.
+        # Inspect nested child containers first (R36-S1 / R37-S1 / R40-C-S1): buffer
+        # nested slots and only commit them (suppressing outer wrapper IDs) when at
+        # least one nested container carried a valid or excluded ID slot.
         nested_saw_id_slot = False
+        nested_slots: list[_SpawnedChildSlot] = []
         if depth + 1 < 8:
             for list_key in ("subagents", "Subagents", "workers", "agents"):
                 nested = obj.get(list_key)
-                if isinstance(nested, list) and _collect_from_json_value(
-                    nested, dest, depth=depth + 1, allow_bare_uuid_str=True
-                ):
-                    nested_saw_id_slot = True
+                if isinstance(nested, list):
+                    key_slots: list[_SpawnedChildSlot] = []
+                    if _collect_from_json_value(
+                        nested, key_slots, depth=depth + 1, allow_bare_uuid_str=True
+                    ):
+                        nested_slots.extend(key_slots)
+                        nested_saw_id_slot = True
         if nested_saw_id_slot:
+            dest.extend(nested_slots)
             return True
-        # On a leaf child object, emit at most ONE valid non-placeholder,
-        # non-excluded ID in priority order so multi-ID dicts never shift slots,
-        # while tracking excluded slots if no later alias key succeeds.
+        # On a leaf child object, emit at most ONE slot in priority order so multi-ID
+        # dicts never shift slots, while tracking excluded/failed slots cleanly.
+        res_type, res_name = _result_type_and_name(obj)
         saw_excluded = False
         for key in (
             "childConversationId",
@@ -1923,42 +1968,66 @@ def _extract_spawned_child_ids(
             if isinstance(val, str):
                 valid_key, is_excluded = _classify_candidate(val)
                 if valid_key is not None:
-                    dest.append(val.strip())
+                    dest.append(
+                        _SpawnedChildSlot(
+                            child_id=valid_key,
+                            agent_name=res_name,
+                            agent_type=res_type,
+                            structured=True,
+                        )
+                    )
                     return True
                 if is_excluded:
                     saw_excluded = True
+        if emit_empty_slot:
+            dest.append(
+                _SpawnedChildSlot(
+                    child_id=None,
+                    agent_name=res_name,
+                    agent_type=res_type,
+                    structured=True,
+                )
+            )
         return saw_excluded
 
     def _collect_from_json_value(
         parsed: Any,
-        dest: list[str],
+        dest: list[_SpawnedChildSlot],
         *,
         depth: int,
         allow_bare_uuid_str: bool = False,
     ) -> bool:
         if isinstance(parsed, Mapping):
-            return _collect_from_mapping(parsed, dest, depth=depth)
+            return _collect_from_mapping(parsed, dest, depth=depth, emit_empty_slot=False)
         if isinstance(parsed, list) and depth < 8:
             saw_slot = False
             for item in parsed:
                 if isinstance(item, Mapping):
-                    if _collect_from_mapping(item, dest, depth=depth + 1):
+                    if _collect_from_mapping(
+                        item, dest, depth=depth + 1, emit_empty_slot=True
+                    ):
                         saw_slot = True
-                elif isinstance(item, str) and item.strip():
+                elif isinstance(item, str):
                     stripped_item = item.strip()
-                    if allow_bare_uuid_str and _CANONICAL_UUID_RE.fullmatch(stripped_item):
+                    if not stripped_item:
+                        dest.append(_SpawnedChildSlot(child_id=None, structured=True))
+                    elif allow_bare_uuid_str and _CANONICAL_UUID_RE.fullmatch(stripped_item):
                         valid_key, is_excluded = _classify_candidate(stripped_item)
                         if valid_key is not None:
-                            dest.append(stripped_item)
+                            dest.append(_SpawnedChildSlot(child_id=valid_key, structured=True))
                             saw_slot = True
-                        elif is_excluded:
-                            saw_slot = True
+                        else:
+                            dest.append(_SpawnedChildSlot(child_id=None, structured=True))
+                            if is_excluded:
+                                saw_slot = True
                     else:
-                        sub_ids, sub_saw_slot = _extract_with_slot(
+                        sub_slots, sub_saw_slot = _extract_with_slot(
                             stripped_item, depth=depth + 1
                         )
-                        if sub_ids:
-                            dest.extend(sub_ids)
+                        if sub_slots:
+                            dest.extend(sub_slots)
+                        else:
+                            dest.append(_SpawnedChildSlot(child_id=None, structured=True))
                         if sub_saw_slot:
                             saw_slot = True
                 elif isinstance(item, list):
@@ -1969,19 +2038,21 @@ def _extract_spawned_child_ids(
                         allow_bare_uuid_str=allow_bare_uuid_str,
                     ):
                         saw_slot = True
+                else:
+                    dest.append(_SpawnedChildSlot(child_id=None, structured=True))
             return saw_slot
         return False
 
-    def _extract_with_slot(val: Any, *, depth: int) -> tuple[list[str], bool]:
-        local_candidates: list[str] = []
+    def _extract_with_slot(val: Any, *, depth: int) -> tuple[list[_SpawnedChildSlot], bool]:
+        local_slots: list[_SpawnedChildSlot] = []
         if isinstance(val, Mapping):
-            saw_slot = _collect_from_mapping(val, local_candidates, depth=depth)
-            ordered = _filter_candidates(local_candidates)
-            return ordered, bool(ordered) or saw_slot
+            saw_slot = _collect_from_mapping(val, local_slots, depth=depth)
+            has_valid = any(slot.child_id is not None for slot in local_slots)
+            return local_slots, has_valid or saw_slot
         if isinstance(val, list):
-            saw_slot = _collect_from_json_value(val, local_candidates, depth=depth)
-            ordered = _filter_candidates(local_candidates)
-            return ordered, bool(ordered) or saw_slot
+            saw_slot = _collect_from_json_value(val, local_slots, depth=depth)
+            has_valid = any(slot.child_id is not None for slot in local_slots)
+            return local_slots, has_valid or saw_slot
         if isinstance(val, str) and val.strip():
             stripped_result = val.strip()
             # Tier 1a: whole-string JSON object or array.
@@ -1992,18 +2063,16 @@ def _extract_spawned_child_ids(
                 except (ValueError, RecursionError):
                     parsed_whole = None
             if isinstance(parsed_whole, (Mapping, list)):
-                whole_candidates: list[str] = []
-                saw_slot = _collect_from_json_value(
-                    parsed_whole, whole_candidates, depth=depth
-                )
-                ordered = _filter_candidates(whole_candidates)
-                return ordered, bool(ordered) or saw_slot
+                whole_slots: list[_SpawnedChildSlot] = []
+                saw_slot = _collect_from_json_value(parsed_whole, whole_slots, depth=depth)
+                has_valid = any(slot.child_id is not None for slot in whole_slots)
+                return whole_slots, has_valid or saw_slot
 
             # Tier 1b (explicit host spawn-envelope lines) strictly precedes
             # Tier 1c (standalone JSON/NDJSON lines) in multiline non-JSON text (R23-C-N1).
             envelope_candidates: list[str] = []
             envelope_saw_excluded = False
-            json_line_candidates: list[str] = []
+            json_line_slots: list[_SpawnedChildSlot] = []
             json_line_saw_slot = False
             saw_non_empty = False
             all_lines_structured_json = True
@@ -2017,9 +2086,18 @@ def _extract_spawned_child_ids(
                         parsed_line = json.loads(stripped_line)
                     except (ValueError, RecursionError):
                         parsed_line = None
-                    if isinstance(parsed_line, (Mapping, list)):
+                    if isinstance(parsed_line, Mapping):
+                        if _collect_from_mapping(
+                            parsed_line,
+                            json_line_slots,
+                            depth=depth,
+                            emit_empty_slot=False,
+                        ):
+                            json_line_saw_slot = True
+                        continue
+                    if isinstance(parsed_line, list):
                         if _collect_from_json_value(
-                            parsed_line, json_line_candidates, depth=depth
+                            parsed_line, json_line_slots, depth=depth
                         ):
                             json_line_saw_slot = True
                         continue
@@ -2034,12 +2112,12 @@ def _extract_spawned_child_ids(
                         elif is_excluded:
                             envelope_saw_excluded = True
 
-            envelope_ordered = _filter_candidates(envelope_candidates)
+            envelope_ordered = _filter_flat_candidates(envelope_candidates)
             if envelope_ordered:
                 return envelope_ordered, True
-            json_line_ordered = _filter_candidates(json_line_candidates)
-            if json_line_ordered or (saw_non_empty and all_lines_structured_json):
-                return json_line_ordered, bool(json_line_ordered) or json_line_saw_slot
+            json_line_has_valid = any(slot.child_id is not None for slot in json_line_slots)
+            if json_line_has_valid or (saw_non_empty and all_lines_structured_json):
+                return json_line_slots, json_line_has_valid or json_line_saw_slot
 
             # Tier 2: embedded prose regex fallback when Tiers 1a-1c yield nothing.
             positioned: list[tuple[int, str]] = []
@@ -2060,8 +2138,7 @@ def _extract_spawned_child_ids(
                     elif is_excluded:
                         tier2_saw_excluded = True
             positioned.sort(key=lambda item: item[0])
-            local_candidates.extend(m_val for _, m_val in positioned)
-            ordered = _filter_candidates(local_candidates)
+            ordered = _filter_flat_candidates([m_val for _, m_val in positioned])
             return ordered, (
                 bool(ordered)
                 or envelope_saw_excluded
@@ -2072,6 +2149,26 @@ def _extract_spawned_child_ids(
         return [], False
 
     return _extract_with_slot(result_value, depth=_depth)[0]
+
+
+def _extract_spawned_child_ids(
+    result_value: Any, *, exclude_id: str | None = None, _depth: int = 0
+) -> list[str]:
+    """Extract deduplicated spawned child conversation IDs from PostToolUse(invoke_subagent|swarm) result.
+
+    Applies strict 4-tier precedence on string results (R22-C-S1 / R23-C-N1 / R32-S3 / R33-S4)
+    backed by :func:`_extract_spawned_child_slots`.
+    """
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for slot in _extract_spawned_child_slots(
+        result_value, exclude_id=exclude_id, _depth=_depth
+    ):
+        if slot.child_id is None or slot.child_id in seen:
+            continue
+        seen.add(slot.child_id)
+        ordered.append(slot.child_id)
+    return ordered
 
 
 def _first_nonblank(mapping: Mapping[str, Any], keys: Sequence[str]) -> str | None:
@@ -2126,10 +2223,119 @@ def record_spawned_children(
     else:
         root_key = raw_root_key
         root_clean = sanitize_session_id(root_session_id)
-    child_ids = _extract_spawned_child_ids(result_text, exclude_id=root_key)
-    if not child_ids:
+    raw_slots = _extract_spawned_child_slots(result_text, exclude_id=root_key)
+    seen_child_keys: set[str] = set()
+    indexed_valid_slots: list[tuple[int, _SpawnedChildSlot]] = []
+    for slot_idx, slot in enumerate(raw_slots):
+        if slot.child_id is None:
+            continue
+        child_key = _role_session_key(slot.child_id)
+        if not child_key or child_key in seen_child_keys:
+            continue
+        seen_child_keys.add(child_key)
+        indexed_valid_slots.append((slot_idx, slot))
+    if not indexed_valid_slots:
         return []
-    effective_child_ids = child_ids[: len(child_specs)] if child_specs else child_ids
+
+    def _type_norm(val: str | None) -> str | None:
+        return _strip_pact_namespace(val).strip().lower() if val else None
+
+    def _names_match_exact(a: str | None, b: str | None) -> bool:
+        return bool(a and b and a.strip().lower() == b.strip().lower())
+
+    def _names_match_slug(a: str | None, b: str | None) -> bool:
+        return bool(a and b and _normalize_member_name(a) == _normalize_member_name(b))
+
+    def _types_conflict(a: str | None, b: str | None) -> bool:
+        na, nb = _type_norm(a), _type_norm(b)
+        return bool(na and nb and na != nb)
+
+    spec_infos: list[tuple[str | None, str | None]] = [
+        _spec_type_and_name(spec) if isinstance(spec, Mapping) else (None, None)
+        for spec in child_specs
+    ]
+
+    resolved_assignments: list[tuple[str, str | None, str | None]] = []
+    if not spec_infos:
+        for _slot_idx, slot in indexed_valid_slots:
+            assert slot.child_id is not None
+            resolved_assignments.append((slot.child_id, slot.agent_type, slot.agent_name))
+    else:
+        claimed_spec_indices: set[int] = set()
+        matched_slot_to_spec: dict[int, int] = {}
+        # Pass 1: explicit name/role matching for structured result slots (handles out-of-order batches).
+        for pos, (slot_idx, slot) in enumerate(indexed_valid_slots):
+            if not slot.structured or not slot.agent_name:
+                continue
+            exact_matches = [
+                s_idx
+                for s_idx, (s_type, s_name) in enumerate(spec_infos)
+                if s_idx not in claimed_spec_indices
+                and _names_match_exact(slot.agent_name, s_name)
+                and not _types_conflict(slot.agent_type, s_type)
+            ]
+            candidates = exact_matches or [
+                s_idx
+                for s_idx, (s_type, s_name) in enumerate(spec_infos)
+                if s_idx not in claimed_spec_indices
+                and _names_match_slug(slot.agent_name, s_name)
+                and not _types_conflict(slot.agent_type, s_type)
+            ]
+            if len(candidates) == 1:
+                matched_slot_to_spec[pos] = candidates[0]
+                claimed_spec_indices.add(candidates[0])
+            elif len(candidates) > 1 and slot_idx in candidates:
+                matched_slot_to_spec[pos] = slot_idx
+                claimed_spec_indices.add(slot_idx)
+
+        # Pass 2: exact slot-index matching without ever shifting across failed/excluded None slots.
+        for pos, (slot_idx, slot) in enumerate(indexed_valid_slots):
+            assert slot.child_id is not None
+            if pos in matched_slot_to_spec:
+                s_type, s_name = spec_infos[matched_slot_to_spec[pos]]
+                resolved_assignments.append(
+                    (slot.child_id, s_type or slot.agent_type, s_name or slot.agent_name)
+                )
+            elif slot.structured:
+                if slot_idx < len(spec_infos) and slot_idx not in claimed_spec_indices:
+                    s_type, s_name = spec_infos[slot_idx]
+                    name_conflict = bool(
+                        slot.agent_name
+                        and s_name
+                        and not _names_match_exact(slot.agent_name, s_name)
+                        and not _names_match_slug(slot.agent_name, s_name)
+                    )
+                    type_conflict = _types_conflict(slot.agent_type, s_type)
+                    if not name_conflict and not type_conflict:
+                        claimed_spec_indices.add(slot_idx)
+                        resolved_assignments.append(
+                            (
+                                slot.child_id,
+                                s_type or slot.agent_type,
+                                s_name or slot.agent_name,
+                            )
+                        )
+                    else:
+                        # Explicit conflict: pin as non-lead under the slot's own sanitized identity,
+                        # NEVER silently misattributing another teammate's spec!
+                        resolved_assignments.append(
+                            (slot.child_id, slot.agent_type, slot.agent_name)
+                        )
+                elif slot.agent_name is not None or slot.agent_type is not None:
+                    resolved_assignments.append(
+                        (slot.child_id, slot.agent_type, slot.agent_name)
+                    )
+                elif slot_idx in claimed_spec_indices:
+                    # Positional spec was already claimed by an out-of-order named result;
+                    # pin as unresolved non-lead teammate rather than misattributing.
+                    resolved_assignments.append((slot.child_id, None, None))
+            else:
+                if slot_idx < len(spec_infos):
+                    s_type, s_name = spec_infos[slot_idx]
+                    resolved_assignments.append((slot.child_id, s_type, s_name))
+
+    if not resolved_assignments:
+        return []
 
     state_dir = harness_state_dir(state_root)
     path = state_dir / ROLES_FILENAME
@@ -2143,7 +2349,7 @@ def record_spawned_children(
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
             sessions = state["sessions"]
-            for idx, child_id in enumerate(effective_child_ids):
+            for child_id, spec_type, spec_name in resolved_assignments:
                 child_key = _role_session_key(child_id)
                 existing = sessions.get(child_key)
                 if isinstance(existing, dict):
@@ -2157,10 +2363,6 @@ def record_spawned_children(
                     ):
                         # Refuse cross-root overwrite of another root session's teammate.
                         continue
-                spec = child_specs[idx] if idx < len(child_specs) else {}
-                spec_type, spec_name = (
-                    _spec_type_and_name(spec) if isinstance(spec, Mapping) else (None, None)
-                )
                 prev_type = (
                     _sanitize_teammate_agent_type(existing.get("agentType"))
                     if isinstance(existing, dict)
@@ -3860,10 +4062,55 @@ def _is_socket_connect_failure(error_msg: str) -> bool:
     return bool(_CONNECT_ERRNO_RE.search(lowered))
 
 
+def _validate_runtime_state_root(value: str | Path, *, label: str) -> Path:
+    """Validate an explicit or env-derived runtime state root (R40-C-B1)."""
+    try:
+        validated = _optional_path(
+            value,
+            label,
+            reject_dot_segments=True,
+            reject_symlink=True,
+            require_absolute=True,
+        )
+    except ValueError as exc:
+        raise UnsafeStatePathError(str(exc)) from exc
+    if validated is None:
+        raise UnsafeStatePathError(f"{label} resolved to an empty path")
+    return validated
+
+
 def _resolve_state_root(config: BridgeConfig) -> Path:
     if config.state_root is not None:
-        return config.state_root
-    return resolve_state_root(adapter="antigravity").path
+        return _validate_runtime_state_root(config.state_root, label="state_root")
+
+    raw_pact_home = os.environ.get("PACT_HOME")
+    if raw_pact_home is not None:
+        try:
+            _assert_no_control_chars_in_path(raw_pact_home, "PACT_HOME")
+        except ValueError as exc:
+            raise UnsafeStatePathError(str(exc)) from exc
+        if raw_pact_home.strip():
+            return _validate_runtime_state_root(raw_pact_home, label="PACT_HOME")
+
+    raw_home = os.environ.get("HOME")
+    if raw_home is not None:
+        try:
+            _assert_no_control_chars_in_path(raw_home, "HOME")
+        except ValueError as exc:
+            raise UnsafeStatePathError(str(exc)) from exc
+        if raw_home.strip():
+            try:
+                _assert_no_dot_segments(
+                    raw_home.strip(), error_cls=ValueError, label="HOME"
+                )
+            except ValueError as exc:
+                raise UnsafeStatePathError(str(exc)) from exc
+
+    try:
+        default_root = resolve_state_root(adapter="antigravity").path
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise UnsafeStatePathError(f"cannot resolve default state root: {exc}") from exc
+    return _validate_runtime_state_root(default_root, label="state_root")
 
 
 def _is_cwd_or_home(directory: Path) -> bool:
@@ -6070,11 +6317,11 @@ _CLI_VALUE_OPTIONS: dict[str, str] = {
 }
 
 
-_CLI_OVERRIDE_SPECS: dict[str, tuple[str, bool, bool]] = {
-    "--state-root": ("state_root", True, False),
-    "--warm-socket": ("warm_socket", True, False),
-    "--plugin-root": ("plugin_root", True, True),
-    "--python": ("python", False, False),
+_CLI_OVERRIDE_SPECS: dict[str, tuple[str, bool, bool, bool]] = {
+    "--state-root": ("state_root", True, True, True),
+    "--warm-socket": ("warm_socket", True, False, False),
+    "--plugin-root": ("plugin_root", True, True, False),
+    "--python": ("python", False, False, False),
 }
 
 
@@ -6083,7 +6330,7 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
     spec = _CLI_OVERRIDE_SPECS.get(flag)
     if spec is None:
         return None
-    label, reject_dots, reject_sym = spec
+    label, reject_dots, reject_sym, require_abs = spec
     try:
         _assert_no_control_chars_in_path(raw_val, label)
         if raw_val.strip() and flag != "--python":
@@ -6092,6 +6339,7 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
                 label,
                 reject_dot_segments=reject_dots,
                 reject_symlink=reject_sym,
+                require_absolute=require_abs,
             )
     except ValueError as exc:
         return str(exc)

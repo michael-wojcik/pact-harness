@@ -1961,11 +1961,7 @@ def _audit_source_tree_against_destination(
     replaced cleanly during upgrade.
     """
     bound_root = (containment_root if containment_root is not None else src_dir).resolve()
-    resolved_src = (
-        _resolve_contained_asset(src_dir, bound_root)
-        if src_dir.is_symlink()
-        else src_dir.resolve()
-    )
+    resolved_src = _resolve_contained_asset(src_dir, bound_root)
     try:
         root_stat = os.stat(resolved_src)
     except OSError as exc:
@@ -2046,6 +2042,37 @@ def _audit_source_tree_against_destination(
     _walk(resolved_src, initial_dst)
 
 
+def _validated_source_vendored_skills(
+    resolved_plugin_root: Path,
+) -> list[tuple[str, Path]]:
+    """Validate and return ``(skill_name, resolved_skill_dir)`` contained inside ``resolved_plugin_root``.
+
+    Rejects escaping or dangling ``skills/`` symlinks, non-directory ``skills``
+    entries, escaping ``skills/<name>`` symlinks, and escaping
+    ``skills/<name>/SKILL.md`` symlinks BEFORE ``compile_playbook()`` or any
+    install write can read through them (R40-B1/R40-S1).
+    """
+    source_skills_dir = resolved_plugin_root / "skills"
+    if not source_skills_dir.is_symlink() and not source_skills_dir.exists():
+        return []
+    resolved_skills_dir = _resolve_contained_asset(source_skills_dir, resolved_plugin_root)
+    if not resolved_skills_dir.is_dir():
+        raise AntigravityInstallError(
+            f"vendored skills path {source_skills_dir} is not a directory"
+        )
+    validated: list[tuple[str, Path]] = []
+    for src_skill_dir in vendored_skills(resolved_plugin_root):
+        skill_name = _validate_safe_entry_name(src_skill_dir.name, "vendored skill")
+        resolved_skill_dir = _resolve_contained_asset(src_skill_dir, resolved_plugin_root)
+        if not resolved_skill_dir.is_dir():
+            raise AntigravityInstallError(
+                f"vendored skill path {src_skill_dir} is not a directory"
+            )
+        _resolve_contained_asset(resolved_skill_dir / "SKILL.md", resolved_skill_dir)
+        validated.append((skill_name, resolved_skill_dir))
+    return validated
+
+
 def _preflight_nested_owned_entries(
     destination: Path,
     *,
@@ -2060,6 +2087,7 @@ def _preflight_nested_owned_entries(
     previous_bundled_references: Sequence[str],
     previous_source_roots: Sequence[Path],
     include_skills: bool,
+    validated_vendored_skills: Sequence[tuple[str, Path]] | None = None,
 ) -> None:
     """Audit installer-owned nested files/dirs under protocols/, reference/, agents/, and skills/ (R24-C-S3/R25-C-S1).
 
@@ -2283,8 +2311,12 @@ def _preflight_nested_owned_entries(
                     )
 
     if resolved_plugin_root is not None and include_skills:
-        for src_skill_dir in vendored_skills(resolved_plugin_root):
-            skill_name = _validate_safe_entry_name(src_skill_dir.name, "vendored skill")
+        skill_entries = (
+            validated_vendored_skills
+            if validated_vendored_skills is not None
+            else _validated_source_vendored_skills(resolved_plugin_root)
+        )
+        for skill_name, resolved_skill_dir in skill_entries:
             dest_entry = skills_dir / skill_name
             if dest_entry.is_symlink():
                 if not _is_owned_skill_link(dest_entry, previous_source_roots):
@@ -2304,9 +2336,9 @@ def _preflight_nested_owned_entries(
                 if not is_owned_dest:
                     continue
             _audit_source_tree_against_destination(
-                src_skill_dir,
+                resolved_skill_dir,
                 dest_entry,
-                containment_root=src_skill_dir,
+                containment_root=resolved_skill_dir,
                 previous_source_roots=previous_source_roots,
                 label="vendored skill file",
             )
@@ -2347,6 +2379,7 @@ def preflight_install_destination(
 
     resolved_plugin_root: Path | None = None
     compiled_playbook: Any | None = None
+    validated_skills: list[tuple[str, Path]] | None = None
     if plugin_root is not None:
         _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
         source = _safe_expanduser(plugin_root, "pluginRoot")
@@ -2357,6 +2390,7 @@ def preflight_install_destination(
             )
         resolved_plugin_root = source.resolve()
         _assert_no_unsafe_path_control(str(resolved_plugin_root), "pluginRoot")
+        validated_skills = _validated_source_vendored_skills(resolved_plugin_root)
         try:
             compiled_playbook = compile_playbook(
                 resolved_plugin_root,
@@ -2438,6 +2472,7 @@ def preflight_install_destination(
         previous_bundled_references=previous_bundled_references,
         previous_source_roots=previous_source_roots,
         include_skills=include_skills,
+        validated_vendored_skills=validated_skills,
     )
 
     config_path = destination / CONFIG_NAME
@@ -2617,11 +2652,7 @@ def _copy_skill_tree(
     ``dst_dir``.
     """
     bound_root = (containment_root if containment_root is not None else src_dir).resolve()
-    resolved_src = (
-        _resolve_contained_asset(src_dir, bound_root)
-        if src_dir.is_symlink()
-        else src_dir.resolve()
-    )
+    resolved_src = _resolve_contained_asset(src_dir, bound_root)
     try:
         root_stat = os.stat(resolved_src)
     except OSError as exc:
@@ -4099,6 +4130,8 @@ def install_antigravity(
         except VendorError:
             pass
 
+    validated_vendored_skills = _validated_source_vendored_skills(resolved_plugin_root)
+
     try:
         playbook = compile_playbook(
             resolved_plugin_root,
@@ -4109,7 +4142,7 @@ def install_antigravity(
     except (PlaybookError, UnicodeDecodeError) as exc:
         raise AntigravityInstallError(f"failed to compile playbook: {exc}") from exc
 
-    source_vendored_skills = vendored_skills(resolved_plugin_root) if include_skills else []
+    source_vendored_skills = validated_vendored_skills if include_skills else []
     coverage_counts = _compute_coverage_counts(resolved_plugin_root)
     command_stem_map: dict[str, str] = {}
     for cmd in playbook.commands:
@@ -4153,6 +4186,7 @@ def install_antigravity(
         previous_bundled_references=previous_bundled_references,
         previous_source_roots=previous_source_roots,
         include_skills=include_skills,
+        validated_vendored_skills=validated_vendored_skills,
     )
     source_protocols_dir = resolved_plugin_root / "protocols"
     source_reference_dir = resolved_plugin_root / "reference"
@@ -4384,22 +4418,9 @@ def install_antigravity(
             _ensure_real_dir(skills_dir)
 
             current_vendored_names: set[str] = set()
-            for skill_dir in source_vendored_skills:
-                skill_name = _validate_safe_entry_name(skill_dir.name, "vendored skill")
+            for skill_name, resolved_skill_dir in source_vendored_skills:
                 current_vendored_names.add(skill_name)
                 dest_entry = skills_dir / skill_name
-                skill_md_path = _resolve_contained_asset(skill_dir / "SKILL.md", skill_dir)
-                skill_md_bytes, _ = _read_regular_file_bytes(
-                    skill_md_path, allow_verified_symlink=False
-                )
-                try:
-                    skill_md_text = skill_md_bytes.decode("utf-8")
-                except UnicodeDecodeError as exc:
-                    raise AntigravityInstallError(
-                        f"vendored skill file {skill_md_path} is not valid UTF-8: {exc}"
-                    ) from exc
-                front, body = split_frontmatter(skill_md_text)
-                needs_wrap = len(skill_md_bytes) > MAX_SKILL_BODY_BYTES
 
                 is_tracked_copied = skill_name in previous_copied_vendored
                 is_legacy_wrapped = _is_owned_wrapped_vendored_dir(
@@ -4433,6 +4454,21 @@ def install_antigravity(
                         )
                         continue
 
+                skill_md_path = _resolve_contained_asset(
+                    resolved_skill_dir / "SKILL.md", resolved_skill_dir
+                )
+                skill_md_bytes, _ = _read_regular_file_bytes(
+                    skill_md_path, allow_verified_symlink=False
+                )
+                try:
+                    skill_md_text = skill_md_bytes.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise AntigravityInstallError(
+                        f"vendored skill file {skill_md_path} is not valid UTF-8: {exc}"
+                    ) from exc
+                front, body = split_frontmatter(skill_md_text)
+                needs_wrap = len(skill_md_bytes) > MAX_SKILL_BODY_BYTES
+
                 prev_files = previous_owned_skill_files.get(skill_name, ())
                 if not needs_wrap:
                     if is_legacy_wrapped:
@@ -4440,9 +4476,9 @@ def install_antigravity(
                             dest_entry, previous_source_roots, notes
                         )
                     written = _copy_skill_tree(
-                        skill_dir,
+                        resolved_skill_dir,
                         dest_entry,
-                        containment_root=skill_dir,
+                        containment_root=resolved_skill_dir,
                         previous_source_roots=previous_source_roots,
                     )
                     if prev_files:
@@ -4451,7 +4487,7 @@ def install_antigravity(
                     owned_skill_files[skill_name] = written
                 else:
                     written = _install_wrapped_vendored_skill(
-                        source_skill_dir=skill_dir,
+                        source_skill_dir=resolved_skill_dir,
                         dest_skill_dir=dest_entry,
                         skill_name=skill_name,
                         frontmatter=front,

@@ -5011,9 +5011,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     home=doctor_home,
                     cwd=Path.cwd(),
                 )
-            except (PactHarnessError, OSError, RuntimeError, ValueError):
+            except (PactHarnessError, OSError, RuntimeError, ValueError) as retry_exc:
                 contract = _fallback_contract()
                 contract_issues = []
+                notes.append(
+                    "state contract checks skipped: "
+                    f"{_forge_display_text(str(retry_exc), bound=240)}"
+                )
+            else:
+                if not isinstance(exc, PactHarnessError):
+                    notes.append(
+                        "state contract checks retried without ANTIGRAVITY_CONFIG_DIR: "
+                        f"{_forge_display_text(str(exc), bound=240)}"
+                    )
     errors.extend(_sanitize_path_display(item, bound=512) for item in contract_issues)
 
     # The lifecycle/wake-ledger/agent-memory block is DSH-specific (its strings
@@ -5579,7 +5589,14 @@ def _validate_antigravity_cli_path(
                 None,
                 f"{field_name} cannot expand home directory: {_forge_display_text(str(exc))}",
             )
-        if raw_expanded.is_symlink():
+        try:
+            raw_is_symlink = raw_expanded.is_symlink()
+        except OSError as exc:
+            return (
+                None,
+                f"{field_name} cannot be inspected: {_forge_display_text(str(exc), bound=1024)}",
+            )
+        if raw_is_symlink:
             return (
                 None,
                 f"{field_name} must not be a symlink: {_forge_display_text(raw_text)}",
@@ -5608,28 +5625,41 @@ def _validate_antigravity_cli_path(
             None,
             f"{field_name} must not contain '..' segments: {_forge_display_text(str(expanded))}",
         )
-    if expanded.is_symlink():
+    try:
+        expanded_is_symlink = expanded.is_symlink()
+    except OSError as exc:
+        return (
+            None,
+            f"{field_name} cannot be inspected: {_forge_display_text(str(exc), bound=1024)}",
+        )
+    if expanded_is_symlink:
         return (
             None,
             f"{field_name} must not be a symlink: {_forge_display_text(str(expanded))}",
         )
     norm_path = Path(os.path.normpath(str(expanded)))
-    if not norm_path.is_absolute():
-        norm_path = Path(os.path.normpath(str(Path.cwd() / norm_path)))
-    if norm_path.is_symlink():
-        return (
-            None,
-            f"{field_name} must not be a symlink: {_forge_display_text(str(norm_path))}",
-        )
-    current = norm_path
-    for part in leaf_parts:
-        current = current / part
-        if current.is_symlink():
+    try:
+        if not norm_path.is_absolute():
+            norm_path = Path(os.path.normpath(str(Path.cwd() / norm_path)))
+        if norm_path.is_symlink():
             return (
                 None,
-                f"{field_name} install path must not be a symlink: "
-                f"{_forge_display_text(str(current))}",
+                f"{field_name} must not be a symlink: {_forge_display_text(str(norm_path))}",
             )
+        current = norm_path
+        for part in leaf_parts:
+            current = current / part
+            if current.is_symlink():
+                return (
+                    None,
+                    f"{field_name} install path must not be a symlink: "
+                    f"{_forge_display_text(str(current))}",
+                )
+    except OSError as exc:
+        return (
+            None,
+            f"{field_name} cannot be inspected: {_forge_display_text(str(exc), bound=1024)}",
+        )
     return norm_path, None
 
 
@@ -5738,10 +5768,21 @@ def _preflight_antigravity_install_args(
         )
         if plugin_err is not None or norm_plugin is None:
             return None, plugin_err or "--plugin-root is invalid"
-        if not norm_plugin.is_dir():
+        try:
+            plugin_is_dir = norm_plugin.is_dir()
+        except OSError as exc:
+            return None, f"--plugin-root cannot be inspected: {_forge_display_text(str(exc), bound=1024)}"
+        if not plugin_is_dir:
             return None, f"--plugin-root {norm_plugin} is not an existing directory"
-        resolved_plugin = _plugin_root_from(str(norm_plugin))
-        if resolved_plugin is None or not (resolved_plugin / "hooks" / "hooks.json").is_file():
+        try:
+            resolved_plugin = _plugin_root_from(str(norm_plugin))
+            has_hooks_json = (
+                resolved_plugin is not None
+                and (resolved_plugin / "hooks" / "hooks.json").is_file()
+            )
+        except OSError as exc:
+            return None, f"--plugin-root cannot be inspected: {_forge_display_text(str(exc), bound=1024)}"
+        if not has_hooks_json:
             return (
                 None,
                 f"--plugin-root {norm_plugin} is not a valid PACT plugin directory (missing hooks/hooks.json)",
@@ -5761,15 +5802,30 @@ def _preflight_antigravity_install_args(
             )
             if plugin_err is not None or norm_plugin is None:
                 return None, plugin_err or "PACT_PLUGIN_ROOT is invalid"
-            if not norm_plugin.is_dir():
+            try:
+                plugin_is_dir = norm_plugin.is_dir()
+            except OSError as exc:
+                return (
+                    None,
+                    f"PACT_PLUGIN_ROOT cannot be inspected: {_forge_display_text(str(exc), bound=1024)}",
+                )
+            if not plugin_is_dir:
                 return (
                     None,
                     f"PACT_PLUGIN_ROOT {norm_plugin} is not an existing directory",
                 )
-            resolved_plugin = _plugin_root_from(str(norm_plugin))
-            if resolved_plugin is None or not (
-                resolved_plugin / "hooks" / "hooks.json"
-            ).is_file():
+            try:
+                resolved_plugin = _plugin_root_from(str(norm_plugin))
+                has_hooks_json = (
+                    resolved_plugin is not None
+                    and (resolved_plugin / "hooks" / "hooks.json").is_file()
+                )
+            except OSError as exc:
+                return (
+                    None,
+                    f"PACT_PLUGIN_ROOT cannot be inspected: {_forge_display_text(str(exc), bound=1024)}",
+                )
+            if not has_hooks_json:
                 return (
                     None,
                     f"PACT_PLUGIN_ROOT {norm_plugin} is not a valid PACT plugin directory (missing hooks/hooks.json)",
@@ -5781,9 +5837,11 @@ def _preflight_antigravity_install_args(
     if raw_state_root is not None:
         try:
             normalized_state_root = _normalize_config_path(raw_state_root, "stateRoot")
-        except AntigravityInstallError as exc:
-            return None, str(exc)
-        if normalized_state_root.exists() and not normalized_state_root.is_dir():
+            state_exists = normalized_state_root.exists()
+            state_is_dir = normalized_state_root.is_dir() if state_exists else True
+        except (AntigravityInstallError, OSError) as exc:
+            return None, _forge_display_text(str(exc), bound=1024)
+        if state_exists and not state_is_dir:
             return (
                 None,
                 f"stateRoot {normalized_state_root} exists and is not a directory",

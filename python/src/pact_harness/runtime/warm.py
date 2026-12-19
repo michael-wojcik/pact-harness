@@ -287,17 +287,20 @@ class ForkTransport:
 
 
 def _normalize_evaluate_timeout(raw: Any) -> float:
-    """Validate and clamp an evaluate timeout_s to ``(0, DEFAULT_EVALUATE_TIMEOUT_S]`` (R39-S1)."""
+    """Validate and clamp an evaluate timeout_s to ``(0, DEFAULT_EVALUATE_TIMEOUT_S]`` (R39-S1/R40-N1)."""
     if raw is None:
         return DEFAULT_EVALUATE_TIMEOUT_S
-    if (
-        isinstance(raw, bool)
-        or not isinstance(raw, (int, float))
-        or not math.isfinite(raw)
-        or raw <= 0
-    ):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise ValueError("timeout_s must be a positive finite number")
-    return min(float(raw), DEFAULT_EVALUATE_TIMEOUT_S)
+    if isinstance(raw, int):
+        if raw <= 0:
+            raise ValueError("timeout_s must be a positive finite number")
+        if raw >= DEFAULT_EVALUATE_TIMEOUT_S:
+            return DEFAULT_EVALUATE_TIMEOUT_S
+        return float(raw)
+    if not math.isfinite(raw) or raw <= 0:
+        raise ValueError("timeout_s must be a positive finite number")
+    return min(raw, DEFAULT_EVALUATE_TIMEOUT_S)
 
 
 @dataclass(frozen=True, slots=True)
