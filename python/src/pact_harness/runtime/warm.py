@@ -448,18 +448,42 @@ def _is_cwd_or_home(directory: Path) -> bool:
 
 
 def _validate_or_prepare_socket_parent(
-    socket_path: Path, *, create_and_unlink: bool
+    socket_path: Path | str, *, create_and_unlink: bool
 ) -> None:
     """Validate (and optionally create/tighten/unlink) ``socket_path`` safely.
 
-    Rejects ``..`` segments, direct symlink parents/targets, non-sockets,
+    Rejects raw ``.``/``..`` segments (before ``Path`` normalization), empty names,
+    NUL bytes, trailing separators, direct symlink parents/targets, non-sockets,
     foreign-owned parents/sockets, sticky/setgid/setuid (``0o7000``) parents,
     pre-existing group/world-writable (``0o022``) dirs, and arbitrary
     pre-existing permissive directories (such as CWD or ``$HOME``) while
     allowing mount-level symlink ancestors (e.g., ``/home -> /var/home`` or
     ``/var/run``) and stripping inherited setgid bits on newly created dirs.
     """
-    socket_path_obj = Path(socket_path)
+    raw_socket_path = os.fspath(socket_path)
+    if not isinstance(raw_socket_path, str):
+        raise PermissionError(
+            f"refusing relative dot segment or empty name in warm socket path: {socket_path!r}"
+        )
+    if (
+        not raw_socket_path
+        or "\x00" in raw_socket_path
+        or raw_socket_path.endswith("/")
+        or (os.altsep is not None and raw_socket_path.endswith(os.altsep))
+    ):
+        raise PermissionError(
+            f"refusing relative dot segment or empty name in warm socket path: {raw_socket_path!r}"
+        )
+    raw_parts = (
+        raw_socket_path.replace(os.altsep, "/").split("/")
+        if os.altsep
+        else raw_socket_path.split("/")
+    )
+    if any(seg in (".", "..") for seg in raw_parts):
+        raise PermissionError(
+            f"refusing relative dot segment or empty name in warm socket path: {raw_socket_path}"
+        )
+    socket_path_obj = Path(raw_socket_path)
     if (
         not socket_path_obj.name
         or socket_path_obj.name in (".", "..")
@@ -604,7 +628,7 @@ def _validate_or_prepare_socket_parent(
 
 
 def serve(
-    socket_path: Path,
+    socket_path: Path | str,
     plugin_root: Path,
     *,
     idle_timeout_s: float | None = None,
@@ -646,6 +670,7 @@ def serve(
 
     # Re-validate via O_NOFOLLOW right before bind() (zero TOCTOU across warm_import).
     _validate_or_prepare_socket_parent(socket_path, create_and_unlink=True)
+    socket_path = Path(socket_path)
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     # Create the socket inode atomically at 0600 (umask 0177) so concurrent
@@ -993,12 +1018,13 @@ def spawn_worker(
     *,
     python: str,
     plugin_root: Path,
-    socket_path: Path,
+    socket_path: Path | str,
     base_env: Mapping[str, str] | None = None,
     start_timeout_s: float = WORKER_START_TIMEOUT_S,
 ) -> WarmWorkerProcess:
     """Start a warm worker and wait until it accepts a connection."""
-    _validate_or_prepare_socket_parent(Path(socket_path), create_and_unlink=True)
+    _validate_or_prepare_socket_parent(socket_path, create_and_unlink=True)
+    socket_path = Path(socket_path)
     env = dict(os.environ if base_env is None else base_env)
     env.setdefault("PYTHONUNBUFFERED", "1")
     # A worker started from a checkout must find the package it is asked to

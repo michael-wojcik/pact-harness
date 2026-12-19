@@ -550,7 +550,7 @@ def _read_regular_file_for_simulation(
     target = _resolve_simulation_target(file_path, base_dir)
     if target.is_symlink() or _has_symlink_ancestor(target, base_dir, extra_base_dirs=extra_base_dirs):
         if raise_on_symlink or strict:
-            raise ValueError(f"refusing simulation on symlinked CLAUDE.md: {target}")
+            raise ClaudeMdSimulationError(f"refusing simulation on symlinked CLAUDE.md: {target}")
         return None
     flags = (
         os.O_RDONLY
@@ -562,14 +562,14 @@ def _read_regular_file_for_simulation(
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             if raise_on_symlink or strict:
-                raise ValueError(
+                raise ClaudeMdSimulationError(
                     f"refusing simulation on symlinked CLAUDE.md: {target}"
                 ) from exc
             return None
         if exc.errno == errno.ENOENT:
             return None
         if strict:
-            raise ValueError(
+            raise ClaudeMdSimulationError(
                 f"refusing simulation on unreadable/non-regular CLAUDE.md: {target}: {exc}"
             ) from exc
         return None
@@ -579,13 +579,13 @@ def _read_regular_file_for_simulation(
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             if strict:
-                raise ValueError(
+                raise ClaudeMdSimulationError(
                     f"refusing simulation on non-regular CLAUDE.md: {target}"
                 )
             return None
         if st.st_size > _MAX_SIMULATION_FILE_BYTES:
             if strict:
-                raise ValueError(
+                raise ClaudeMdSimulationError(
                     f"refusing simulation on CLAUDE.md exceeding "
                     f"{_MAX_SIMULATION_FILE_BYTES} bytes: {target}"
                 )
@@ -597,7 +597,7 @@ def _read_regular_file_for_simulation(
         raise
     except OSError as exc:
         if strict:
-            raise ValueError(
+            raise ClaudeMdSimulationError(
                 f"refusing simulation on unreadable CLAUDE.md: {target}: {exc}"
             ) from exc
         return None
@@ -610,7 +610,7 @@ def _read_regular_file_for_simulation(
 
     if len(raw) > _MAX_SIMULATION_FILE_BYTES:
         if strict:
-            raise ValueError(
+            raise ClaudeMdSimulationError(
                 f"refusing simulation on CLAUDE.md exceeding "
                 f"{_MAX_SIMULATION_FILE_BYTES} bytes: {target}"
             )
@@ -619,7 +619,7 @@ def _read_regular_file_for_simulation(
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         if strict:
-            raise ValueError(
+            raise ClaudeMdSimulationError(
                 f"refusing simulation on invalid UTF-8 CLAUDE.md: {target}"
             ) from exc
         return None
@@ -1228,7 +1228,11 @@ class AntigravityAdapter:
     )
 
     def normalize(
-        self, native: Mapping[str, Any], *, default_role: str = "unknown"
+        self,
+        native: Mapping[str, Any],
+        *,
+        default_role: str = "unknown",
+        simulate_claude_md: bool = True,
     ) -> EventV1:
         """Turn one Antigravity hook stdin payload (or pact.event.v1 dict) into EventV1."""
         frame = dict(native)
@@ -1328,7 +1332,7 @@ class AntigravityAdapter:
                 sanitize_id(tool_call["id"]) if _string(tool_call.get("id")) else None
             )
             normalized_args = normalize_tool_arguments(native_name, raw_args, canonical)
-            if canonical == "Write":
+            if canonical == "Write" and simulate_claude_md:
                 _apply_claude_md_append_simulation(
                     raw_args,
                     normalized_args,
@@ -1416,7 +1420,11 @@ class AntigravityAdapter:
         raise ValueError(f"unsupported Antigravity hookEventName: {hook_event!r}")
 
     def normalize_events(
-        self, native: Mapping[str, Any], *, default_role: str = "unknown"
+        self,
+        native: Mapping[str, Any],
+        *,
+        default_role: str = "unknown",
+        simulate_claude_md: bool = True,
     ) -> list[EventV1]:
         """Normalise one Antigravity hook payload into zero, one, or many EventV1s.
 
@@ -1495,7 +1503,7 @@ class AntigravityAdapter:
                             else raw_args.get("TargetFile")
                         )
                         target_file_str = target_file if isinstance(target_file, str) else None
-                        if _is_claude_md_target(target_file_str):
+                        if simulate_claude_md and _is_claude_md_target(target_file_str):
                             if native_name == "replace_file_content":
                                 sim_hunks: list[Mapping[str, Any]] = (
                                     [raw_args] if _hunk_has_line_range(raw_args) else []
@@ -1643,7 +1651,13 @@ class AntigravityAdapter:
                             )
                         return results
 
-        return [self.normalize(frame, default_role=default_role)]
+        return [
+            self.normalize(
+                frame,
+                default_role=default_role,
+                simulate_claude_md=simulate_claude_md,
+            )
+        ]
 
     def legacy_stdin(self, event: EventV1) -> LegacyFrame:
         """Synthesise the vendored hook stdin frame per docs/architecture/abi.md §4."""
@@ -1782,11 +1796,22 @@ def _walk_strict_from_root(target: Path) -> bool:
     return False
 
 
+class ClaudeMdSimulationError(ValueError):
+    """Raised when pre-tool CLAUDE.md disk simulation refuses a symlink, non-regular, unreadable, or >256 KiB target (R30-S2)."""
+
+
 def normalize_events(
-    native: Mapping[str, Any], *, default_role: str = "unknown"
+    native: Mapping[str, Any],
+    *,
+    default_role: str = "unknown",
+    simulate_claude_md: bool = True,
 ) -> list[EventV1]:
     """Module-level convenience wrapper around AntigravityAdapter.normalize_events."""
-    return AntigravityAdapter().normalize_events(native, default_role=default_role)
+    return AntigravityAdapter().normalize_events(
+        native,
+        default_role=default_role,
+        simulate_claude_md=simulate_claude_md,
+    )
 
 
 __all__ = [
@@ -1800,6 +1825,7 @@ __all__ = [
     "UNSUPPORTED_EVENTS",
     "UNSUPPORTED_TOOLS",
     "AntigravityAdapter",
+    "ClaudeMdSimulationError",
     "canonicalize_tool",
     "conversation_ids_differ",
     "is_child_conversation",

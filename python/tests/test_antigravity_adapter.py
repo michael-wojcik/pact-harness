@@ -12010,7 +12010,7 @@ def test_cycle17_track1_regressions(
     st_r17 = tmp_path / "st-r17"
     cfg_r17 = BridgeConfig(
         mode="shadow",
-        enforce_gates=("git_commit_check",),
+        enforce_gates=("pin_caps_gate",),
         default_role="lead",
         plugin_root=plugin_root(),
         state_root=st_r17,
@@ -14973,3 +14973,187 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
             evaluator=_n1_eval,
         )
         assert sum(1 for kind, _r in seen_events if kind == "session.start") == 1
+
+    # ── 10. R30-S2: CLAUDE.md simulation failures are gate-scoped (pin_caps_gate / pin_staleness_gate) ──
+    r30_root = tmp_path / "r30-s2"
+    repo_r30 = r30_root / "repo"
+    repo_r30.mkdir(parents=True)
+    _init_git_repo(repo_r30)
+    outside_r30 = r30_root / "outside.md"
+    outside_r30.write_text("# Outside\n- Pin 1\n- Pin 2\n", encoding="utf-8")
+    (repo_r30 / ".claude").mkdir()
+    sym_claude_r30 = repo_r30 / ".claude" / "CLAUDE.md"
+    sym_claude_r30.symlink_to(outside_r30)
+
+    r30_append_frame = _base_frame(
+        "PreToolUse",
+        conversationId="r30-s2-conv-1",
+        rootConversationId="r30-s2-conv-1",
+        cwd=str(repo_r30),
+        workspacePaths=[str(repo_r30)],
+        toolCall={
+            "id": "t_r30_app",
+            "name": "write_file",
+            "args": {"Path": str(sym_claude_r30), "Content": "- Pin 3\n", "Append": True},
+        },
+    )
+    r30_edit_frame = _base_frame(
+        "PreToolUse",
+        conversationId="r30-s2-conv-1",
+        rootConversationId="r30-s2-conv-1",
+        cwd=str(repo_r30),
+        workspacePaths=[str(repo_r30)],
+        toolCall={
+            "id": "t_r30_ed",
+            "name": "edit_file",
+            "args": {
+                "Path": str(sym_claude_r30),
+                "Edits": [
+                    {"Target": "- Pin 1", "Replacement": "- Pin 1 (v2)"},
+                    {"Target": "- Pin 2", "Replacement": "- Pin 2 (v2)"},
+                ],
+            },
+        },
+    )
+
+    # Adapter raises ClaudeMdSimulationError (subclass of ValueError) when simulate_claude_md=True,
+    # and skips disk reads when simulate_claude_md=False.
+    for r30_frame in (r30_append_frame, r30_edit_frame):
+        with pytest.raises(ag_mod.ClaudeMdSimulationError, match="symlinked CLAUDE.md"):
+            AntigravityAdapter().normalize_events(r30_frame, default_role="lead")
+        raw_evs = AntigravityAdapter().normalize_events(
+            r30_frame, default_role="lead", simulate_claude_md=False
+        )
+        assert len(raw_evs) == 1 and raw_evs[0].kind == "tool.pre"
+
+    # (a) Default mode="shadow", enforce_gates=("git_commit_check",) allows + records shadow log
+    st_r30_shadow = r30_root / "st-shadow"
+    cfg_r30_shadow = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st_r30_shadow,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    for r30_frame in (r30_append_frame, r30_edit_frame):
+        res_sh = handle_hook_payload(r30_frame, cfg_r30_shadow, evaluator=lambda _ev: [])
+        assert res_sh == {"decision": "allow"}
+    shadow_log_p = bridge_mod.harness_state_dir(st_r30_shadow) / bridge_mod.SHADOW_LOG_FILENAME
+    assert shadow_log_p.is_file()
+    shadow_entries = [
+        json.loads(line)
+        for line in shadow_log_p.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(shadow_entries) == 2
+    assert all(e["gate"] == "pin_caps_gate" for e in shadow_entries)
+    assert all("symlinked CLAUDE.md" in e["reason"] for e in shadow_entries)
+
+    # (b) Explicit pin_caps_gate="off", pin_staleness_gate="off" allows + records ZERO shadow log
+    st_r30_off = r30_root / "st-off"
+    cfg_r30_off = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"pin_caps_gate": "off", "pin_staleness_gate": "off"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st_r30_off,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    for r30_frame in (r30_append_frame, r30_edit_frame):
+        res_off = handle_hook_payload(r30_frame, cfg_r30_off, evaluator=lambda _ev: [])
+        assert res_off == {"decision": "allow"}
+    assert not (bridge_mod.harness_state_dir(st_r30_off) / bridge_mod.SHADOW_LOG_FILENAME).exists()
+
+    # (c) Enforcing pin_caps_gate, pin_staleness_gate, or global mode="enforce" fails closed with deny
+    for enf_label, enf_cfg in (
+        (
+            "pin_caps_gate",
+            BridgeConfig(
+                mode="shadow",
+                enforce_gates=("pin_caps_gate",),
+                default_role="lead",
+                plugin_root=plugin_root(),
+                state_root=r30_root / "st-enf-caps",
+                python=sys.executable,
+                warm_worker=False,
+            ),
+        ),
+        (
+            "pin_staleness_gate",
+            BridgeConfig(
+                mode="shadow",
+                enforce_gates=("pin_staleness_gate",),
+                default_role="lead",
+                plugin_root=plugin_root(),
+                state_root=r30_root / "st-enf-stale",
+                python=sys.executable,
+                warm_worker=False,
+            ),
+        ),
+        (
+            "mode_enforce",
+            BridgeConfig(
+                mode="enforce",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_root(),
+                state_root=r30_root / "st-enf-all",
+                python=sys.executable,
+                warm_worker=False,
+            ),
+        ),
+    ):
+        for r30_frame in (r30_append_frame, r30_edit_frame):
+            res_enf = handle_hook_payload(r30_frame, enf_cfg, evaluator=lambda _ev: [])
+            assert res_enf["decision"] == "deny", (enf_label, res_enf)
+            assert "symlinked CLAUDE.md" in res_enf["reason"], (enf_label, res_enf)
+
+    # (d) Other enforced PreToolUse gates (e.g. bootstrap_gate) STILL evaluate on symlinked CLAUDE.md
+    # when pin gates are "off" OR "shadow" (never bypassed!).
+    for pin_mode_lbl, pin_gates_map in (
+        ("pin_off", {"pin_caps_gate": "off", "pin_staleness_gate": "off"}),
+        ("pin_shadow", {}),
+    ):
+        st_r30_bg = r30_root / f"st-bg-{pin_mode_lbl}"
+        cfg_r30_bg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("bootstrap_gate",),
+            gates=pin_gates_map,
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=st_r30_bg,
+            python=sys.executable,
+            warm_worker=False,
+        )
+        seen_bg: list[str] = []
+
+        def _bg_eval(ev: EventV1, _seen: list[str] = seen_bg) -> list[Directive]:
+            _seen.append(ev.tool.canonical if ev.tool else ev.kind)
+            return [Directive.deny("Bootstrap required before editing.", rule="bootstrap_gate")]
+
+        for r30_frame in (r30_append_frame, r30_edit_frame):
+            res_bg = handle_hook_payload(r30_frame, cfg_r30_bg, evaluator=_bg_eval)
+            assert res_bg["decision"] == "deny", (pin_mode_lbl, res_bg)
+            assert "Bootstrap required" in res_bg["reason"], (pin_mode_lbl, res_bg)
+        assert seen_bg == ["Write", "Edit"], (pin_mode_lbl, seen_bg)
+
+    # ── 11. R30-N2: 64-char leaves starting with non-ASCII-alnum hash instead of dropping char 64 ──
+    st_r30_n2 = r30_root / "st-r30-n2"
+    id_u1 = "_" + "a" * 62 + "1"
+    id_u2 = "_" + "a" * 62 + "2"
+    id_na1 = "\u00e9" + "a" * 62 + "1"
+    id_na2 = "\u00e9" + "a" * 62 + "2"
+    id_alnum64 = "a" * 63 + "1"
+    assert len(id_u1) == len(id_u2) == len(id_na1) == len(id_na2) == len(id_alnum64) == 64
+    k_u1 = bridge_mod._role_session_key(id_u1)
+    k_u2 = bridge_mod._role_session_key(id_u2)
+    assert k_u1 != k_u2 and len(k_u1) <= 64 and len(k_u2) <= 64
+    assert pending_queue_path(st_r30_n2, id_u1) != pending_queue_path(st_r30_n2, id_u2)
+    assert bridge_mod._role_session_key(id_na1) != bridge_mod._role_session_key(id_na2)
+    assert pending_queue_path(st_r30_n2, id_na1) != pending_queue_path(st_r30_n2, id_na2)
+    # Backward compatibility: ASCII-alnum-leading 64-char leaf keeps exact key
+    assert bridge_mod._role_session_key(id_alnum64) == id_alnum64

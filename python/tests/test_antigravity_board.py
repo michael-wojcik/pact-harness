@@ -1698,6 +1698,15 @@ def test_bridge_adoption_refuses_0644_config_json_and_accepts_0600(tmp_path: Pat
         j_sessions.chmod(0o700)
         j_sess = j_sessions / board_journal.session_component("sid-j1")
         j_sess.mkdir(mode=0o700)
+        # MIN-R30-01: pre-existing 0o2700 sessions/<component>/ fails closed untouched.
+        j_sess.chmod(0o2700)
+        assert stat.S_IMODE(j_sess.stat().st_mode) == 0o2700
+        with pytest.raises(OSError, match="journal session directory permissions must be 0700"):
+            board_journal.flush_pending(
+                j_fd,
+                {"pending_journal": [{"session_id": "sid-j1", "event_id": "evt-1"}]},
+            )
+        assert stat.S_IMODE(j_sess.stat().st_mode) == 0o2700
         j_sess.chmod(0o700)
         j_file = j_sess / "session-journal.jsonl"
         j_file.write_text("", encoding="utf-8")
@@ -1711,6 +1720,25 @@ def test_bridge_adoption_refuses_0644_config_json_and_accepts_0600(tmp_path: Pat
         assert stat.S_IMODE(j_file.stat().st_mode) == 0o2600
     finally:
         os.close(j_fd)
+
+    # MIN-R30-01: flushing under a fresh setgid (0o2700) project dir clears inherited setgid to exact 0o700.
+    j_sgid = tmp_path / "journal-sgid-project"
+    j_sgid.mkdir(mode=0o700)
+    j_sgid.chmod(0o2700)
+    assert stat.S_IMODE(j_sgid.stat().st_mode) == 0o2700
+    j_sgid_fd = os.open(j_sgid, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        board_journal.flush_pending(
+            j_sgid_fd,
+            {"pending_journal": [{"session_id": "sid-sgid", "event_id": "evt-sgid"}]},
+        )
+        sgid_sessions = j_sgid / "sessions"
+        sgid_sess = sgid_sessions / board_journal.session_component("sid-sgid")
+        assert stat.S_IMODE(sgid_sessions.stat().st_mode) == 0o700
+        assert stat.S_IMODE(sgid_sess.stat().st_mode) == 0o700
+        assert stat.S_IMODE((sgid_sess / "session-journal.jsonl").stat().st_mode) == 0o600
+    finally:
+        os.close(j_sgid_fd)
 
 
 @pytest.mark.parametrize("namespace", ["kimi-code", "antigravity"])

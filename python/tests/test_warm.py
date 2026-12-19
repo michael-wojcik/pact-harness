@@ -492,6 +492,32 @@ def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_
                 if spawned_handle is not None:
                     spawned_handle.stop()
                 os.chmod(sgid_spawn_home, 0o700)
+
+            # R30-N3: raw string dot segments (/./, /.), trailing slash, empty, and NUL
+            # are rejected BEFORE Path() strips them across _validate_or_prepare_socket_parent,
+            # serve(), and spawn_worker() without creating any directories.
+            r30_dot_base = short_root / "r30-dot"
+            for bad_raw_sock in (
+                f"{r30_dot_base}/./warm.sock",
+                f"{r30_dot_base}/real/.",
+                f"{r30_dot_base}/",
+                f"{r30_dot_base}/w\x00.sock",
+                "",
+            ):
+                with pytest.raises(PermissionError, match="relative dot segment"):
+                    warm._validate_or_prepare_socket_parent(
+                        bad_raw_sock, create_and_unlink=False
+                    )
+                with pytest.raises(PermissionError, match="relative dot segment"):
+                    warm.serve(bad_raw_sock, root, idle_timeout_s=0.2)
+                with pytest.raises(PermissionError, match="relative dot segment"):
+                    warm.spawn_worker(
+                        python=sys.executable,
+                        plugin_root=root,
+                        socket_path=bad_raw_sock,
+                        base_env=package_env(),
+                    )
+            assert not r30_dot_base.exists()
     finally:
         for key in list(sys.modules):
             if key == "shared" or key.startswith("shared."):

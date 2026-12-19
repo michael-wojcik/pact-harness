@@ -72,6 +72,7 @@ from .antigravity import (
     LEAD_AGENT_TYPE,
     TEAMMATE_FALLBACK_AGENT_TYPE,
     AntigravityAdapter,
+    ClaudeMdSimulationError,
     _extract_conversation_leaf,
     _extract_subagent_specs,
     canonicalize_tool,
@@ -1605,14 +1606,18 @@ def _roles_lock_path(state_root: Path) -> Path:
 def _role_session_key(raw_session_id: str) -> str:
     """Return a collision-resistant <=64-char lookup key for ``antigravity-roles.json``.
 
-    Conversation IDs whose hierarchical leaf is <=64 chars map identically to
-    ``sanitize_session_id`` for 100% backward compatibility. Leaves >64 chars
-    append an 8-hex SHA-256 digest of the full leaf so distinct long IDs sharing
-    a 64-char prefix never overwrite one another in ``state["sessions"]``.
+    Conversation IDs whose hierarchical leaf is <=63 chars (or 64 chars starting
+    with an ASCII alphanumeric character) map identically to ``sanitize_session_id``
+    for 100% backward compatibility. Leaves >64 chars — or 64-char leaves starting
+    with a non-ASCII-alphanumeric character where ``sanitize_id`` prepends ``"x"``
+    and truncates the 64th char (R30-N2) — append an 8-hex SHA-256 digest of the
+    full leaf so distinct long IDs sharing a prefix never collide.
     """
     leaf = _extract_conversation_leaf(raw_session_id) if isinstance(raw_session_id, str) else ""
     clean = sanitize_session_id(raw_session_id)
-    if len(leaf) > 64:
+    if len(leaf) > 64 or (
+        len(leaf) == 64 and not (leaf[0].isascii() and leaf[0].isalnum())
+    ):
         digest = hashlib.sha256(leaf.encode("utf-8")).hexdigest()[:8]
         return f"{clean[:55]}-{digest}"
     return clean
@@ -5262,10 +5267,57 @@ def _handle_hook_with_ack(
         if not bootstrap_read_claimed:
             effective_payload, _ident = resolve_effective_payload()
 
+        pin_enforced = should_enforce("pin_caps_gate", config) or should_enforce(
+            "pin_staleness_gate", config
+        )
+        pin_shadowed = (
+            mode_of("pin_caps_gate", config) == "shadow"
+            or mode_of("pin_staleness_gate", config) == "shadow"
+        )
+        want_claude_sim = pin_enforced or pin_shadowed
         try:
-            events = adapter.normalize_events(
-                effective_payload, default_role=config.default_role
-            )
+            try:
+                events = adapter.normalize_events(
+                    effective_payload,
+                    default_role=config.default_role,
+                    simulate_claude_md=want_claude_sim,
+                )
+            except ClaudeMdSimulationError as exc:
+                _stderr_log(
+                    err_stream, f"pact-antigravity: PreToolUse evaluation error: {exc}"
+                )
+                if pin_enforced:
+                    return (
+                        {
+                            "decision": "deny",
+                            "reason": _sanitize_reason(
+                                f"PACT harness unavailable: {exc}",
+                                fallback="PACT harness unavailable.",
+                            ),
+                        },
+                        None,
+                    )
+                if pin_shadowed:
+                    shadow_rule = (
+                        "pin_caps_gate"
+                        if mode_of("pin_caps_gate", config) == "shadow"
+                        else "pin_staleness_gate"
+                    )
+                    _log_shadow_safe(
+                        state_root,
+                        hook_event=hook_event,
+                        session_id=session_id,
+                        directive=Directive.deny(
+                            f"PACT harness unavailable: {exc}", rule=shadow_rule
+                        ),
+                        tool_name=native_tool,
+                        stderr=err_stream,
+                    )
+                events = adapter.normalize_events(
+                    effective_payload,
+                    default_role=config.default_role,
+                    simulate_claude_md=False,
+                )
             directives = []
             for event in events:
                 directives.extend(run_eval(event))

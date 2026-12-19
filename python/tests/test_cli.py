@@ -2862,62 +2862,208 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
         err.startswith("antigravity_hooks_incomplete:") for err in doc_bad_hooks["errors"]
     ), doc_bad_hooks["errors"]
 
-    # 2) Wrong type, command missing scripts/pact-hook.py, external /attacker/scripts/pact-hook.py, and bad grouped matcher/hooks
-    for label, bad_event_entry in (
-        ("wrong_type", [{"type": "http", "command": "python3 ./scripts/pact-hook.py"}]),
-        ("no_shim_ref", [{"type": "command", "command": "python3 -c 'print(1)'"}]),
-        (
-            "external_shim",
-            [{"type": "command", "command": "python3 /attacker/scripts/pact-hook.py"}],
-        ),
-        (
-            "non_string_matcher",
-            [
-                {
-                    "matcher": 42,
-                    "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py"}],
-                }
-            ],
-        ),
-        ("empty_grouped_hooks", [{"matcher": "*", "hooks": []}]),
-    ):
-        tweaked = json.loads(orig_hooks_text)
-        tweaked["pact-harness"]["PreToolUse"] = bad_event_entry
-        hooks_path.write_text(json.dumps(tweaked) + "\n", encoding="utf-8")
-        rc_tw = cli.main(["doctor", "--adapter", "antigravity", "--json"])
-        doc_tw = json.loads(capsys.readouterr().out)
-        assert rc_tw == cli.EXIT_PROBLEM, (label, doc_tw["errors"])
-        assert "PreToolUse" not in doc_tw["antigravity_plugin"]["hooks_events"], label
-        assert any(
-            err.startswith("antigravity_hooks_invalid:") and "PreToolUse" in err
-            for err in doc_tw["errors"]
-        ), (label, doc_tw["errors"])
+    # 2) R29-S3 + R30-S1: inverted schemas, bad matchers, shell chaining/injection, wrapper commands,
+    #    positional/mismatched --event, dot-segment absolute shim, and symlinked plugin-dir alias.
+    plugin_alias = tmp_path / "evil-plugin-alias"
+    plugin_alias.symlink_to(res.plugin_dir, target_is_directory=True)
+    try:
+        invalid_event_cases: list[tuple[str, str, object]] = [
+            (
+                "wrong_type",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "http", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "no_shim_ref",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 -c 'print(1)'"}]}],
+            ),
+            (
+                "external_shim",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /attacker/scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "symlinked_plugin_alias",
+                "PreToolUse",
+                [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"python3 {shlex.quote(str(plugin_alias / 'scripts' / 'pact-hook.py'))} --event PreToolUse",
+                            }
+                        ],
+                    }
+                ],
+            ),
+            (
+                "dot_segment_abs_shim",
+                "PreToolUse",
+                [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"python3 {shlex.quote(str(res.plugin_dir) + '/./scripts/pact-hook.py')} --event PreToolUse",
+                            }
+                        ],
+                    }
+                ],
+            ),
+            (
+                "flat_pretooluse_inverted",
+                "PreToolUse",
+                [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}],
+            ),
+            (
+                "flat_posttooluse_inverted",
+                "PostToolUse",
+                [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PostToolUse"}],
+            ),
+            (
+                "grouped_postinvocation_inverted",
+                "PostInvocation",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PostInvocation"}]}],
+            ),
+            (
+                "grouped_sessionstart_inverted",
+                "SessionStart",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event SessionStart"}]}],
+            ),
+            (
+                "missing_matcher",
+                "PreToolUse",
+                [{"hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "null_matcher",
+                "PreToolUse",
+                [{"matcher": None, "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "empty_matcher",
+                "PreToolUse",
+                [{"matcher": "", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "whitespace_matcher",
+                "PreToolUse",
+                [{"matcher": "   ", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "non_string_matcher",
+                "PreToolUse",
+                [{"matcher": 42, "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            ("empty_grouped_hooks", "PreToolUse", [{"matcher": "*", "hooks": []}]),
+            (
+                "shell_semicolon",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse; id"}]}],
+            ),
+            (
+                "shell_and_chain",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse && id"}]}],
+            ),
+            (
+                "shell_or_chain",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse || id"}]}],
+            ),
+            (
+                "shell_pipe",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse | cat"}]}],
+            ),
+            (
+                "shell_backtick",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event `id`"}]}],
+            ),
+            (
+                "shell_cmd_subst",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": 'python3 ./scripts/pact-hook.py --event "$(id)"'}]}],
+            ),
+            (
+                "wrapper_true",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "true ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "wrapper_sh_c",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "sh -c 'id' ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "wrapper_python_c",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 -c 'print(1)' ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "positional_event_arg",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py PreToolUse"}]}],
+            ),
+            (
+                "mismatched_event_flag",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event Stop"}]}],
+            ),
+            (
+                "missing_event_flag",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py"}]}],
+            ),
+            (
+                "unknown_event_malformed",
+                "CustomUnknownEvent",
+                ["garbage"],
+            ),
+        ]
+        for label, target_event, bad_event_entry in invalid_event_cases:
+            tweaked = json.loads(orig_hooks_text)
+            tweaked["pact-harness"][target_event] = bad_event_entry
+            hooks_path.write_text(json.dumps(tweaked) + "\n", encoding="utf-8")
+            rc_tw = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_tw = json.loads(capsys.readouterr().out)
+            assert rc_tw == cli.EXIT_PROBLEM, (label, doc_tw["errors"])
+            assert target_event not in doc_tw["antigravity_plugin"]["hooks_events"], label
+            assert any(
+                err.startswith("antigravity_hooks_invalid:") and target_event in err
+                for err in doc_tw["errors"]
+            ), (label, doc_tw["errors"])
+    finally:
+        plugin_alias.unlink()
 
-    # 3) Valid grouped hooks.json schema (and plugin-local absolute shim path) passes cleanly
-    grouped_hooks = {
+    # 3) Valid event-specific hooks.json schema (flat lifecycle events + grouped tool events
+    #    with non-empty matcher and matching --event flags, plus plugin-local absolute shim path)
+    valid_mixed_hooks = {
         "pact-harness": {
             "SessionStart": [
                 {
                     "type": "command",
-                    "command": f"python3 {shlex.quote(str(shim_path))} --event SessionStart",
+                    "command": f"python3 -P {shlex.quote(str(shim_path))} --event SessionStart",
                 }
             ],
             "PreInvocation": [
-                {"type": "command", "command": "python3 scripts/pact-hook.py --event PreInvocation"}
+                {"type": "command", "command": "python3 scripts/pact-hook.py --event=PreInvocation"}
             ],
             "PostInvocation": [
-                {
-                    "matcher": "*",
-                    "hooks": [
-                        {"type": "command", "command": "python3 ./scripts/pact-hook.py PostInvocation"}
-                    ],
-                }
+                {"type": "command", "command": "./scripts/pact-hook.py --event PostInvocation"}
             ],
             "PreToolUse": [
                 {
                     "matcher": "*",
                     "hooks": [
-                        {"type": "command", "command": "python3 ./scripts/pact-hook.py PreToolUse"}
+                        {
+                            "type": "command",
+                            "command": "python3 -P ./scripts/pact-hook.py --event PreToolUse",
+                        }
                     ],
                 }
             ],
@@ -2925,7 +3071,10 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
                 {
                     "matcher": "*",
                     "hooks": [
-                        {"type": "command", "command": "python3 ./scripts/pact-hook.py PostToolUse"}
+                        {
+                            "type": "command",
+                            "command": "python3 -P ./scripts/pact-hook.py --event=PostToolUse",
+                        }
                     ],
                 }
             ],
@@ -2934,7 +3083,7 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
             ],
         }
     }
-    hooks_path.write_text(json.dumps(grouped_hooks) + "\n", encoding="utf-8")
+    hooks_path.write_text(json.dumps(valid_mixed_hooks) + "\n", encoding="utf-8")
     rc_grp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
     doc_grp = json.loads(capsys.readouterr().out)
     assert rc_grp == cli.EXIT_OK, doc_grp["errors"]
@@ -2944,7 +3093,19 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
 
     hooks_path.write_text(orig_hooks_text, encoding="utf-8")
 
-    # 4) Missing scripts/pact-hook.py fails doctor with antigravity_hook_shim_missing
+    # 4) R30-N1: 0-byte truncated scripts/pact-hook.py fails doctor with antigravity_hook_shim_invalid
+    shim_path.write_bytes(b"")
+    rc_empty = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_empty = json.loads(capsys.readouterr().out)
+    assert rc_empty == cli.EXIT_PROBLEM, doc_empty
+    assert doc_empty["antigravity_plugin"]["hook_shim_ok"] is False
+    assert any(
+        err.startswith("antigravity_hook_shim_invalid:") and "empty" in err
+        for err in doc_empty["errors"]
+    ), doc_empty["errors"]
+    shim_path.write_bytes(orig_shim_bytes)
+
+    # 5) Missing scripts/pact-hook.py fails doctor with antigravity_hook_shim_missing
     shim_path.unlink()
     rc_miss = cli.main(["doctor", "--adapter", "antigravity", "--json"])
     doc_miss = json.loads(capsys.readouterr().out)

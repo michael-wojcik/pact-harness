@@ -824,6 +824,21 @@ _ANTIGRAVITY_REQUIRED_HOOKS: tuple[str, ...] = (
     "PostToolUse",
     "Stop",
 )
+_ANTIGRAVITY_FLAT_HOOK_EVENTS: frozenset[str] = frozenset(
+    {"SessionStart", "PreInvocation", "PostInvocation", "Stop"}
+)
+_ANTIGRAVITY_GROUPED_HOOK_EVENTS: frozenset[str] = frozenset(
+    {"PreToolUse", "PostToolUse"}
+)
+_ANTIGRAVITY_HOOK_SAFE_PY_FLAGS: frozenset[str] = frozenset(
+    {"-P", "-I", "-s", "-S", "-E", "-B", "-u"}
+)
+_ANTIGRAVITY_HOOK_SHIM_FLAGS: frozenset[str] = frozenset(
+    {"--config", "--plugin-root", "--state-root", "--python", "--warm-socket", "--event"}
+)
+_ANTIGRAVITY_HOOK_SHELL_OPS: frozenset[str] = frozenset(
+    {";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "(", ")"}
+)
 _ANTIGRAVITY_PLUGIN_JSON_MAX_BYTES = 256 * 1024
 _ANTIGRAVITY_VALID_MODES: frozenset[str] = frozenset({"off", "shadow", "enforce"})
 _ANTIGRAVITY_MCP_PROBE_TIMEOUT_S = 15.0
@@ -1584,46 +1599,158 @@ def _read_plugin_json_nofollow(
     return loaded, None, True
 
 
-def _command_references_hook_shim(command: str, plugin_dir: Path) -> bool:
-    """Return True iff ``command`` cleanly invokes this plugin's ``scripts/pact-hook.py`` (R29-S3)."""
+def _has_unsafe_hook_shell_syntax(command: str) -> bool:
+    """Return True if ``command`` contains unquoted shell operators or shell expansions (R30-S1)."""
+    in_single = False
+    in_double = False
+    escaped = False
+    for ch in command:
+        if escaped:
+            escaped = False
+            continue
+        if in_single:
+            if ch == "'":
+                in_single = False
+            continue
+        if in_double:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+            elif ch in ("`", "$"):
+                return True
+            continue
+        if ch == "\\":
+            escaped = True
+        elif ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        elif ch in (";", "&", "|", "<", ">", "(", ")", "`", "$", "#"):
+            return True
+    return in_single or in_double or escaped
+
+
+def _is_plugin_hook_shim_token(tok: str, plugin_dir: Path) -> bool:
+    """Return True iff ``tok`` names this installed plugin's ``scripts/pact-hook.py`` (R29-S3/R30-S1)."""
+    if not tok or _has_unsafe_path_controls(tok):
+        return False
+    norm_tok = tok.replace("\\", "/")
+    raw_parts = [part for part in norm_tok.split("/") if part]
+    if ".." in raw_parts:
+        return False
+    if norm_tok in ("./scripts/pact-hook.py", "scripts/pact-hook.py"):
+        return True
+    tok_path = Path(tok)
+    if not tok_path.is_absolute():
+        return False
+    # Reject raw '.' or '..' segments before symlink/containment checks (R30-S1).
+    if any(part in (".", "..") for part in raw_parts):
+        return False
+    if len(raw_parts) < 2 or raw_parts[-2:] != ["scripts", "pact-hook.py"]:
+        return False
+    # Reject direct symlinks at leaf, scripts/ parent, or plugin-dir grandparent (closes alias bypass).
+    if (
+        tok_path.is_symlink()
+        or tok_path.parent.is_symlink()
+        or tok_path.parent.parent.is_symlink()
+    ):
+        return False
+    expected_raw = Path(os.path.normpath(str(plugin_dir / "scripts" / "pact-hook.py")))
+    norm_path = Path(os.path.normpath(str(tok_path)))
+    if norm_path == expected_raw:
+        return True
+    try:
+        resolved_plugin_dir = plugin_dir.resolve()
+        if norm_path.parent.parent.resolve() == resolved_plugin_dir:
+            return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def _command_references_hook_shim(
+    command: str,
+    plugin_dir: Path,
+    *,
+    event_name: str | None = None,
+) -> bool:
+    """Return True iff ``command`` strictly invokes this plugin's ``scripts/pact-hook.py`` (R29-S3/R30-S1)."""
     if not command.strip() or _has_unsafe_path_controls(command):
         return False
+    if _has_unsafe_hook_shell_syntax(command):
+        return False
     try:
-        tokens = shlex.split(command)
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
     except ValueError:
         return False
     if not tokens:
         return False
-    expected_raw = Path(os.path.normpath(str(plugin_dir / "scripts" / "pact-hook.py")))
-    try:
-        resolved_plugin_dir = plugin_dir.resolve()
-    except (OSError, ValueError):
-        resolved_plugin_dir = None
-    for tok in tokens:
-        if not tok or _has_unsafe_path_controls(tok):
+    if any(tok in _ANTIGRAVITY_HOOK_SHELL_OPS for tok in tokens):
+        return False
+
+    # 1) Strict invocation prefix: either direct shim or Python + safe non-code flags + shim.
+    if _is_plugin_hook_shim_token(tokens[0], plugin_dir):
+        shim_idx = 0
+    else:
+        py_tok = tokens[0]
+        if _has_unsafe_path_controls(py_tok):
+            return False
+        if any(seg in (".", "..") for seg in re.split(r"[/\\]", py_tok)):
+            return False
+        if not _ANTIGRAVITY_PYTHON_BASENAME_RE.match(Path(py_tok).name):
+            return False
+        idx = 1
+        while idx < len(tokens) and tokens[idx] in _ANTIGRAVITY_HOOK_SAFE_PY_FLAGS:
+            idx += 1
+        if idx >= len(tokens) or not _is_plugin_hook_shim_token(tokens[idx], plugin_dir):
+            return False
+        shim_idx = idx
+
+    # 2) Strict shim CLI arguments: only recognized bridge options, zero positional args,
+    #    and matching --event <event_name> required for known Antigravity hook events.
+    seen_events: list[str] = []
+    arg_idx = shim_idx + 1
+    while arg_idx < len(tokens):
+        tok = tokens[arg_idx]
+        if tok in _ANTIGRAVITY_HOOK_SHIM_FLAGS:
+            if arg_idx + 1 >= len(tokens):
+                return False
+            val = tokens[arg_idx + 1]
+            if not val.strip() or _has_unsafe_path_controls(val) or val.startswith("-"):
+                return False
+            if tok == "--event":
+                seen_events.append(val)
+            arg_idx += 2
             continue
-        norm_tok = tok.replace("\\", "/")
-        parts = [part for part in norm_tok.split("/") if part]
-        if ".." in parts:
-            continue
-        if norm_tok in ("./scripts/pact-hook.py", "scripts/pact-hook.py"):
-            return True
-        tok_path = Path(tok)
-        if tok_path.is_absolute() and len(parts) >= 2 and parts[-2:] == ["scripts", "pact-hook.py"]:
-            norm_path = Path(os.path.normpath(str(tok_path)))
-            if norm_path == expected_raw:
-                return True
-            if resolved_plugin_dir is not None:
-                try:
-                    if norm_path.parent.parent.resolve() == resolved_plugin_dir:
-                        return True
-                except (OSError, ValueError):
-                    pass
-    return False
+        if "=" in tok:
+            flag_name, flag_val = tok.split("=", 1)
+            if flag_name in _ANTIGRAVITY_HOOK_SHIM_FLAGS:
+                if not flag_val.strip() or _has_unsafe_path_controls(flag_val):
+                    return False
+                if flag_name == "--event":
+                    seen_events.append(flag_val)
+                arg_idx += 1
+                continue
+        return False
+
+    if event_name in _ANTIGRAVITY_REQUIRED_HOOKS:
+        if not seen_events or any(ev != event_name for ev in seen_events):
+            return False
+    elif seen_events and event_name is not None and any(ev != event_name for ev in seen_events):
+        return False
+    return True
 
 
-def _validate_antigravity_flat_hook_handler(entry: Any, plugin_dir: Path) -> str | None:
-    """Validate one flat ``{"type": "command", "command": "..."}`` hooks.json entry (R29-S3)."""
+def _validate_antigravity_flat_hook_handler(
+    entry: Any,
+    plugin_dir: Path,
+    *,
+    event_name: str | None = None,
+) -> str | None:
+    """Validate one flat ``{"type": "command", "command": "..."}`` hooks.json entry (R29-S3/R30-S1)."""
     if not isinstance(entry, dict):
         return "handler entry must be an object"
     if entry.get("type") != "command":
@@ -1633,34 +1760,83 @@ def _validate_antigravity_flat_hook_handler(entry: Any, plugin_dir: Path) -> str
         return "handler entry missing non-empty command string"
     if _has_unsafe_path_controls(command):
         return "handler command contains unsafe control characters"
-    if not _command_references_hook_shim(command, plugin_dir):
+    if not _command_references_hook_shim(command, plugin_dir, event_name=event_name):
         return (
-            "handler command must invoke this plugin's scripts/pact-hook.py: "
+            "handler command must strictly invoke this plugin's scripts/pact-hook.py: "
             f"{_forge_display_text(command, bound=120)}"
         )
     return None
 
 
-def _validate_antigravity_event_handlers(entries: Any, plugin_dir: Path) -> str | None:
-    """Validate one event's handler list (flat or grouped matcher/hooks schema) in hooks.json (R29-S3)."""
+def _validate_antigravity_grouped_hook_entry(
+    entry: Any,
+    plugin_dir: Path,
+    *,
+    event_name: str,
+) -> str | None:
+    """Validate one grouped ``{"matcher": "...", "hooks": [...]}`` hooks.json entry (R30-S1)."""
+    if not isinstance(entry, dict):
+        return "must be an object"
+    if "hooks" not in entry:
+        return "must use grouped {'matcher': ..., 'hooks': [...]} schema"
+    matcher = entry.get("matcher")
+    if (
+        not isinstance(matcher, str)
+        or not matcher.strip()
+        or _has_unsafe_path_controls(matcher)
+    ):
+        return "matcher must be a non-empty string"
+    sub_hooks = entry.get("hooks")
+    if not isinstance(sub_hooks, list) or not sub_hooks:
+        return "hooks must be a non-empty list of hook handlers"
+    for sub_idx, sub_entry in enumerate(sub_hooks):
+        sub_err = _validate_antigravity_flat_hook_handler(
+            sub_entry, plugin_dir, event_name=event_name
+        )
+        if sub_err is not None:
+            return f"hooks[{sub_idx}] {sub_err}"
+    return None
+
+
+def _validate_antigravity_event_handlers(
+    event_name: str,
+    entries: Any,
+    plugin_dir: Path,
+) -> str | None:
+    """Validate one event's handler list against its event-specific hooks.json schema (R29-S3/R30-S1)."""
     if not isinstance(entries, list) or not entries:
         return "must be a non-empty list of hook handlers"
+    is_grouped_event = event_name in _ANTIGRAVITY_GROUPED_HOOK_EVENTS
+    is_flat_event = event_name in _ANTIGRAVITY_FLAT_HOOK_EVENTS
     for idx, entry in enumerate(entries):
         if not isinstance(entry, dict):
             return f"entry[{idx}] must be an object"
-        if "hooks" in entry:
-            if "matcher" in entry and entry["matcher"] is not None:
-                if not isinstance(entry["matcher"], str):
-                    return f"entry[{idx}] matcher must be a string"
-            sub_hooks = entry.get("hooks")
-            if not isinstance(sub_hooks, list) or not sub_hooks:
-                return f"entry[{idx}].hooks must be a non-empty list of hook handlers"
-            for sub_idx, sub_entry in enumerate(sub_hooks):
-                sub_err = _validate_antigravity_flat_hook_handler(sub_entry, plugin_dir)
-                if sub_err is not None:
-                    return f"entry[{idx}].hooks[{sub_idx}] {sub_err}"
+        if is_grouped_event:
+            grp_err = _validate_antigravity_grouped_hook_entry(
+                entry, plugin_dir, event_name=event_name
+            )
+            if grp_err is not None:
+                return f"entry[{idx}] {grp_err}"
+        elif is_flat_event:
+            if "hooks" in entry:
+                return (
+                    f"entry[{idx}] flat event {event_name} must not use grouped 'hooks' schema"
+                )
+            flat_err = _validate_antigravity_flat_hook_handler(
+                entry, plugin_dir, event_name=event_name
+            )
+            if flat_err is not None:
+                return f"entry[{idx}] {flat_err}"
+        elif "hooks" in entry:
+            grp_err = _validate_antigravity_grouped_hook_entry(
+                entry, plugin_dir, event_name=event_name
+            )
+            if grp_err is not None:
+                return f"entry[{idx}] {grp_err}"
         else:
-            flat_err = _validate_antigravity_flat_hook_handler(entry, plugin_dir)
+            flat_err = _validate_antigravity_flat_hook_handler(
+                entry, plugin_dir, event_name=event_name
+            )
             if flat_err is not None:
                 return f"entry[{idx}] {flat_err}"
     return None
@@ -1727,6 +1903,8 @@ def _verify_antigravity_hook_shim_nofollow(dir_fd: int, plugin_dir: Path) -> str
                 return (
                     "antigravity_hook_shim_invalid: scripts/pact-hook.py is not a regular file"
                 )
+            if shim_st.st_size <= 0:
+                return "antigravity_hook_shim_invalid: scripts/pact-hook.py is empty"
             return None
         finally:
             try:
@@ -1998,7 +2176,7 @@ def _doctor_antigravity_plugin_with_paths(
                         )
                         continue
                     display_key = _forge_display_text(key, bound=80)
-                    entry_err = _validate_antigravity_event_handlers(value, plugin_dir)
+                    entry_err = _validate_antigravity_event_handlers(key, value, plugin_dir)
                     if entry_err is not None:
                         errors.append(
                             f"antigravity_hooks_invalid: event {display_key} {entry_err}"
