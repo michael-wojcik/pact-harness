@@ -354,20 +354,80 @@ function cleanupStaleTemporaries(directory) {
   }
 }
 
-/**
- * Create (if missing) and atomically tighten `<stateRoot>/pact-harness` to 0o700
- * via `O_NOFOLLOW | O_DIRECTORY` + `fchmodSync`, refusing symlinks, non-dirs,
- * foreign ownership, and group/world-writable directories (R24-C-N4 / R25-C-S3).
- */
-function ensurePrivateHarnessDir(directory) {
-  const parent = path.dirname(directory);
-  if (parent && parent !== directory) {
-    fs.mkdirSync(parent, { recursive: true });
+/** True when `directory` resolves to process CWD or user HOME (fail-closed on realpath errors). */
+function isCwdOrHome(directory) {
+  let resolved;
+  try {
+    resolved = fs.realpathSync(directory);
+  } catch {
+    return true;
   }
   try {
+    if (resolved === fs.realpathSync(process.cwd())) return true;
+  } catch {
+    // ignore unreadable cwd
+  }
+  const homeCandidates = [];
+  try {
+    const osHome = os.homedir();
+    if (osHome) homeCandidates.push(osHome);
+  } catch {
+    // ignore homedir lookup errors
+  }
+  if (typeof process.env.HOME === 'string' && process.env.HOME.trim()) {
+    homeCandidates.push(process.env.HOME.trim());
+  }
+  for (const candidate of homeCandidates) {
+    try {
+      if (resolved === fs.realpathSync(candidate)) return true;
+    } catch {
+      // ignore unresolvable home candidate
+    }
+  }
+  return false;
+}
+
+/**
+ * Create (if missing) and atomically validate/tighten a private harness directory
+ * via `O_NOFOLLOW | O_DIRECTORY` + `fstatSync` + `fchmodSync`.
+ *
+ * Kept self-contained in strict sync with
+ * `adapters/dsh/lib/worker.js::ensurePrivateHarnessDir` (and
+ * `python/src/pact_harness/runtime/warm.py::_validate_or_prepare_socket_parent`)
+ * because `W2b` (`adapters/dsh/test/forge_readiness.test.js`) restricts this
+ * module's static imports strictly to `['node:fs', 'node:os', 'node:path']`.
+ */
+function ensurePrivateHarnessDir(directory, { label } = {}) {
+  const dirLabel =
+    label ||
+    (typeof directory === 'string' && path.basename(directory) === 'pact-harness'
+      ? 'pact-harness'
+      : 'socket');
+  if (typeof directory !== 'string' || !directory.trim() || directory.includes('\0')) {
+    throw new Error(`refusing invalid ${dirLabel} directory: ${String(directory)}`);
+  }
+  if (directory.split(/[\\/]+/).includes('..')) {
+    throw new Error(`refusing relative dot segment in ${dirLabel} directory: ${directory}`);
+  }
+  let created = false;
+  try {
     fs.mkdirSync(directory, { mode: 0o700 });
+    created = true;
   } catch (error) {
-    if (error?.code !== 'EEXIST') throw error;
+    if (error?.code === 'ENOENT') {
+      const parent = path.dirname(directory);
+      if (parent && parent !== directory) {
+        fs.mkdirSync(parent, { recursive: true });
+      }
+      try {
+        fs.mkdirSync(directory, { mode: 0o700 });
+        created = true;
+      } catch (retryError) {
+        if (retryError?.code !== 'EEXIST') throw retryError;
+      }
+    } else if (error?.code !== 'EEXIST') {
+      throw error;
+    }
   }
   const flags =
     fs.constants.O_RDONLY |
@@ -379,7 +439,7 @@ function ensurePrivateHarnessDir(directory) {
   } catch (error) {
     if (error && (error.code === 'ELOOP' || error.code === 'ENOTDIR')) {
       throw new Error(
-        `refusing symlinked or non-directory pact-harness path: ${directory}`,
+        `refusing symlinked or non-directory ${dirLabel} path: ${directory}`,
         { cause: error },
       );
     }
@@ -388,16 +448,49 @@ function ensurePrivateHarnessDir(directory) {
   try {
     const st = fs.fstatSync(fd);
     if (!st.isDirectory()) {
-      throw new Error(`refusing non-directory pact-harness path: ${directory}`);
+      throw new Error(`refusing non-directory ${dirLabel} path: ${directory}`);
     }
     if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
-      throw new Error(`refusing pact-harness directory not owned by current user: ${directory}`);
+      throw new Error(`refusing ${dirLabel} directory not owned by current user: ${directory}`);
     }
-    if ((st.mode & 0o022) !== 0) {
-      throw new Error(`refusing group- or world-writable pact-harness directory: ${directory}`);
-    }
-    if ((st.mode & 0o777) !== 0o700) {
+    const mode = st.mode & 0o7777;
+    if (!created) {
+      if ((mode & 0o7000) !== 0) {
+        throw new Error(
+          `refusing ${dirLabel} directory with special mode bits 0o${mode.toString(8)}: ${directory}`,
+        );
+      }
+      if ((mode & 0o022) !== 0) {
+        throw new Error(`refusing group- or world-writable ${dirLabel} directory: ${directory}`);
+      }
+      if ((mode & 0o077) !== 0) {
+        const normalized = path.normalize(directory);
+        const isDedicatedPactDir =
+          path.basename(directory) === 'pact-harness' &&
+          directory !== '.' &&
+          normalized !== '.' &&
+          !isCwdOrHome(directory);
+        if (!isDedicatedPactDir) {
+          throw new Error(
+            `refusing overly permissive ${dirLabel} directory mode 0o${mode.toString(8)}: ${directory}`,
+          );
+        }
+        fs.fchmodSync(fd, 0o700);
+        const verified = fs.fstatSync(fd).mode & 0o7777;
+        if (verified !== 0o700) {
+          throw new Error(
+            `unable to secure ${dirLabel} directory to 0o700 (got 0o${verified.toString(8)}): ${directory}`,
+          );
+        }
+      }
+    } else if (mode !== 0o700) {
       fs.fchmodSync(fd, 0o700);
+      const verified = fs.fstatSync(fd).mode & 0o7777;
+      if (verified !== 0o700) {
+        throw new Error(
+          `unable to secure ${dirLabel} directory to 0o700 (got 0o${verified.toString(8)}): ${directory}`,
+        );
+      }
     }
   } finally {
     fs.closeSync(fd);
@@ -417,7 +510,7 @@ function nextTempToken() {
 /** Atomic temp+rename, mode 0600; a failed write keeps the previous record. */
 export function writeForgeReadinessRecord(stateRoot, record) {
   const directory = path.join(String(stateRoot), 'pact-harness');
-  ensurePrivateHarnessDir(directory);
+  ensurePrivateHarnessDir(directory, { label: 'pact-harness' });
   cleanupStaleTemporaries(directory);
   const target = path.join(directory, RECORD_FILE);
   try {

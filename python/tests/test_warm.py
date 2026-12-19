@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -39,7 +40,7 @@ def package_env() -> dict[str, str]:
 @pytest.fixture(scope="module")
 def worker():
     root = plugin_root()
-    directory = Path(tempfile.mkdtemp())
+    directory = Path(tempfile.mkdtemp(dir="/tmp", prefix="pw-mod-"))
     handle = warm.spawn_worker(
         python=sys.executable,
         plugin_root=root,
@@ -50,6 +51,7 @@ def worker():
         yield handle
     finally:
         handle.stop()
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def edit_frame(tmp_path: Path) -> bytes:
@@ -300,14 +302,17 @@ def test_a_pin_change_alone_is_refused(tmp_path: Path) -> None:
 def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_755(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R25-C-S4: warm.serve refuses pre-existing 0o775/0o777 pact-harness dirs without fchmod, while tightening legacy 0o755 to 0o700."""
+    """R25-C-S4 / R26-S2: warm.serve refuses pre-existing 0o775/0o777 pact-harness dirs without fchmod, while tightening legacy 0o755 to 0o700."""
+    import json
+    import socket
     import stat
     import tempfile
     import threading
+    import time
 
     from pact_harness.runtime import warm
 
-    with tempfile.TemporaryDirectory(prefix="warm-c25-") as short_raw:
+    with tempfile.TemporaryDirectory(prefix="warm-c25-", dir="/tmp") as short_raw:
         short_root = Path(short_raw)
         root = short_root / "tree"
         hooks = root / "hooks"
@@ -338,19 +343,42 @@ def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_
             finally:
                 os.chmod(ph, 0o700)
 
-        # Positive control: legacy user-owned 0o755 pact-harness dir tightens cleanly to 0o700
+        # Positive control: legacy user-owned 0o755 pact-harness dir tightens cleanly to 0o700,
+        # binds the socket, serves a live ping probe, and exits cleanly with zero thread errors.
         ph_755 = short_root / "st-755" / "pact-harness"
         ph_755.mkdir(parents=True, mode=0o700)
         os.chmod(ph_755, 0o755)
         sock_755 = ph_755 / "ok.sock"
-        t = threading.Thread(
-            target=warm.serve,
-            args=(sock_755, root),
-            kwargs={"idle_timeout_s": 0.25},
-            daemon=True,
-        )
+        thread_errors: list[BaseException] = []
+
+        def _run_serve() -> None:
+            try:
+                warm.serve(sock_755, root, idle_timeout_s=0.4)
+            except BaseException as exc:  # noqa: BLE001 -- surface any worker failure to test
+                thread_errors.append(exc)
+
+        t = threading.Thread(target=_run_serve, daemon=True)
         t.start()
+        ping_reply: dict[str, object] | None = None
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if thread_errors or not t.is_alive():
+                break
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(1.0)
+                    client.connect(str(sock_755))
+                    client.sendall(b'{"type":"ping"}\n')
+                    raw = client.recv(4096)
+                if raw:
+                    ping_reply = json.loads(raw.decode("utf-8").splitlines()[0])
+                    break
+            except OSError:
+                time.sleep(0.02)
+
         t.join(timeout=10.0)
         assert not t.is_alive()
+        assert thread_errors == []
+        assert ping_reply is not None and ping_reply.get("status") == "ok"
         assert stat.S_IMODE(ph_755.stat().st_mode) == 0o700
         assert import_calls == 1

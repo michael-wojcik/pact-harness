@@ -225,7 +225,7 @@ CONTRACT: tuple[ContractRow, ...] = (
     ),
     ContractRow(
         path="antigravity bridge state",
-        resolved_under="`PACT_HOME/pact-harness/` (`antigravity-activation.json`, `antigravity-pending-<session>.jsonl`, `antigravity-shadow.jsonl`, `antigravity-roles.json`, `ag-<hash>.sock` / `antigravity.sock`, `*.identity.json`, `.antigravity-worker.start.lock`, `.legacy-projection.lock`)",
+        resolved_under="`PACT_HOME/pact-harness/` (`antigravity-activation.json`, `antigravity-pending-<session>.jsonl`, `antigravity-shadow.jsonl`, `antigravity-shadow.jsonl.1`, `antigravity-roles.json`, `ag-<hash>.sock` / `antigravity.sock`, `*.identity.json`, `.antigravity-pending.lock`, `.antigravity-roles.json.lock`, `.antigravity-shadow.jsonl.lock`, `.antigravity-worker.start.lock`, `.legacy-projection.lock`, transient `.*.tmp` / `*.tmp` / `.antigravity-pending-<session>.jsonl.drain.*`)",
         owner=PACT_HOME,
         mechanism="written by the Antigravity bridge (0600, symlinks refused); pending queue drained atomically on PreInvocation and PostInvocation; warm-worker socket/identity/start-lock and shared legacy-projection lock live here",
         evidence="`adapters/antigravity_bridge.py`; `mcp/board_legacy.py`; `cli.py` doctor reads `antigravity-activation.json` and worker identity",

@@ -216,6 +216,10 @@ def test_antigravity_board_and_journal_resolve_under_the_same_project_root(tmp_p
     assert "PostInvocation" in bridge_row.mechanism
     assert ".legacy-projection.lock" in bridge_row.resolved_under
     assert ".antigravity-worker.start.lock" in bridge_row.resolved_under
+    assert ".antigravity-pending.lock" in bridge_row.resolved_under
+    assert ".antigravity-roles.json.lock" in bridge_row.resolved_under
+    assert ".antigravity-shadow.jsonl.lock" in bridge_row.resolved_under
+    assert "antigravity-shadow.jsonl.1" in bridge_row.resolved_under
     assert "*.identity.json" in bridge_row.resolved_under
     board_row = next(
         row for row in state_contract.CONTRACT if row.path == "Antigravity PACT board"

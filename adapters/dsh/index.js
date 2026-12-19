@@ -16,9 +16,7 @@ import {
   closeSync,
   constants as fsConstants,
   fchmodSync,
-  fstatSync,
   lstatSync,
-  mkdirSync,
   openSync,
   readFileSync,
   renameSync,
@@ -40,7 +38,7 @@ import {
   recordForgeReadinessWhenReady,
   resolveStateRoot,
 } from './lib/forge_readiness.js';
-import { HarnessWorker } from './lib/worker.js';
+import { HarnessWorker, ensurePrivateHarnessDir } from './lib/worker.js';
 
 export const name = 'pact-dsh';
 
@@ -693,61 +691,11 @@ export function registerSkills(ctx, settings, logger) {
   return skills.length + commands.length;
 }
 
-/**
- * Create (if missing) and atomically tighten `<stateRoot>/pact-harness` to 0o700
- * via `O_NOFOLLOW | O_DIRECTORY` + `fchmodSync`, refusing symlinks, non-dirs,
- * foreign ownership, and group/world-writable directories (R24-C-N4 / R25-C-S3).
- */
-function ensurePrivateHarnessDir(directory) {
-  const parent = path.dirname(directory);
-  if (parent && parent !== directory) {
-    mkdirSync(parent, { recursive: true });
-  }
-  try {
-    mkdirSync(directory, { mode: 0o700 });
-  } catch (error) {
-    if (error?.code !== 'EEXIST') throw error;
-  }
-  const flags =
-    fsConstants.O_RDONLY |
-    (fsConstants.O_DIRECTORY || 0) |
-    (fsConstants.O_NOFOLLOW || 0);
-  let fd;
-  try {
-    fd = openSync(directory, flags);
-  } catch (error) {
-    if (error && (error.code === 'ELOOP' || error.code === 'ENOTDIR')) {
-      throw new Error(
-        `refusing symlinked or non-directory pact-harness path: ${directory}`,
-        { cause: error },
-      );
-    }
-    throw error;
-  }
-  try {
-    const st = fstatSync(fd);
-    if (!st.isDirectory()) {
-      throw new Error(`refusing non-directory pact-harness path: ${directory}`);
-    }
-    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
-      throw new Error(`refusing pact-harness directory not owned by current user: ${directory}`);
-    }
-    if ((st.mode & 0o022) !== 0) {
-      throw new Error(`refusing group- or world-writable pact-harness directory: ${directory}`);
-    }
-    if ((st.mode & 0o777) !== 0o700) {
-      fchmodSync(fd, 0o700);
-    }
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /** Write a startup record so a boot can be proven without a model. */
 export function recordActivation(settings, extra = {}) {
   const root = settings.stateRoot ?? path.join(os.homedir(), '.pact');
   const directory = path.join(String(root), 'pact-harness');
-  ensurePrivateHarnessDir(directory);
+  ensurePrivateHarnessDir(directory, { label: 'pact-harness' });
   const record = {
     schemaVersion: 1,
     activatedAt: new Date().toISOString(),
