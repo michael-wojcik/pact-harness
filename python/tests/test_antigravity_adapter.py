@@ -16462,6 +16462,64 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
         res_ok_pre = handle_hook_payload(r40_pre_frame, cfg_mount_ok, stderr=err_ok_pre)
         assert res_ok_pre == {"decision": "allow"}, (res_ok_pre, err_ok_pre.getvalue())
 
+    # (e) Cycle 41 Track 1b: Existing non-directory regular file (or regular-file ancestor) at PACT_HOME
+    #     or explicit config.state_root fails closed on enforced PreToolUse under warm_worker=False/True,
+    #     returns {} on SessionStart with zero warm-worker spawns, and preserves BridgeConfig mode="off" parity.
+    r41_reg_file = r40_root / "not-a-dir-file"
+    r41_reg_file.write_text("regular-file-not-a-dir\n", encoding="utf-8")
+    r41_reg_child = r41_reg_file / "sub"
+    r41_reg_spawns: list[Path] = []
+    # BridgeConfig.__post_init__ stays pure (mode="off" parity preserved); runtime _resolve_state_root rejects it
+    assert BridgeConfig(mode="off", state_root=r41_reg_file).state_root == r41_reg_file
+    for reg_lbl, use_explicit, reg_path in (
+        ("pact_home_regular_file", False, r41_reg_file),
+        ("pact_home_enotdir_ancestor", False, r41_reg_child),
+        ("explicit_state_root_regular_file", True, r41_reg_file),
+        ("explicit_state_root_enotdir_ancestor", True, r41_reg_child),
+    ):
+        for warm_flag in (False, True):
+            with monkeypatch.context() as mp_r41_reg:
+                if use_explicit:
+                    mp_r41_reg.delenv("PACT_HOME", raising=False)
+                else:
+                    mp_r41_reg.setenv("PACT_HOME", str(reg_path))
+                mp_r41_reg.setenv(WARM_ENV_VAR, "1" if warm_flag else "0")
+                mp_r41_reg.setattr(
+                    bridge_mod,
+                    "_spawn_warm_worker_detached",
+                    lambda **kw: (
+                        r41_reg_spawns.append(kw["socket_path"]),
+                        (_ for _ in ()).throw(AssertionError("must never spawn warm worker")),
+                    )[1],
+                )
+                cfg_reg = BridgeConfig(
+                    mode="shadow",
+                    enforce_gates=("git_commit_check",),
+                    default_role="lead",
+                    plugin_root=plugin_root(),
+                    state_root=reg_path if use_explicit else None,
+                    python=sys.executable,
+                    warm_worker=warm_flag,
+                )
+                err_reg_ss = io.StringIO()
+                res_reg_ss = handle_hook_payload(r40_ss_frame, cfg_reg, stderr=err_reg_ss)
+                assert res_reg_ss == {}, (reg_lbl, warm_flag, res_reg_ss)
+                assert "state root error" in err_reg_ss.getvalue(), (
+                    reg_lbl,
+                    warm_flag,
+                    err_reg_ss.getvalue(),
+                )
+                err_reg_pre = io.StringIO()
+                res_reg_pre = handle_hook_payload(r40_pre_frame, cfg_reg, stderr=err_reg_pre)
+                assert res_reg_pre["decision"] == "deny", (reg_lbl, warm_flag, res_reg_pre)
+                assert "PACT harness unavailable" in res_reg_pre["reason"], (
+                    reg_lbl,
+                    warm_flag,
+                    res_reg_pre,
+                )
+    assert r41_reg_spawns == []
+    assert r41_reg_file.read_text(encoding="utf-8") == "regular-file-not-a-dir\n"
+
     # ── 26. R40-C-S1: Slot-preserving batch record_spawned_children & end-to-end MCP board isolation ──
     st_r40_s1 = r29_root / "st-r40-s1"
     r40_root_sid = "aa400001-1111-4111-8111-000000000001"
@@ -16634,3 +16692,59 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     unread_backend_page = board_r40.list_messages(backend_ctx, unread_only=True)
     assert len(unread_backend_page["messages"]) == 1
     assert unread_backend_page["messages"][0]["message"] == "PRIVATE-BACKEND-SECRET-R40"
+
+    # (g) R41-N1: Mixed structured-dict + unstructured flat-envelope batch never double-attributes
+    #     an already-claimed spec to the flat slot (both [flat0, named_spec0_at_1] and [named_spec1_at_0, flat1]).
+    r41_flat_0 = "cc410001-1111-4111-8111-000000000001"
+    r41_named_0 = "cc410002-2222-4222-8222-000000000002"
+    r41_named_1 = "cc410003-3333-4333-8333-000000000003"
+    r41_flat_1 = "cc410004-4444-4444-8444-000000000004"
+
+    rec_r41_a = record_spawned_children(
+        st_r40_s1,
+        root_session_id=r40_root_sid,
+        child_specs=r40_batch_specs,
+        result_text=json.dumps(
+            {
+                "subagents": [
+                    f"Spawned conversation id: {r41_flat_0}",
+                    {"name": "backend-coder", "conversationId": r41_named_0},
+                ]
+            }
+        ),
+        project_dir=str(repo_wt),
+    )
+    assert rec_r41_a == [r41_flat_0, r41_named_0]
+
+    rec_r41_b = record_spawned_children(
+        st_r40_s1,
+        root_session_id=r40_root_sid,
+        child_specs=r40_batch_specs,
+        result_text=json.dumps(
+            {
+                "subagents": [
+                    {"name": "auditor", "conversationId": r41_named_1},
+                    f"Spawned conversation id: {r41_flat_1}",
+                ]
+            }
+        ),
+        project_dir=str(repo_wt),
+    )
+    assert rec_r41_b == [r41_named_1, r41_flat_1]
+
+    roles_r41 = json.loads(roles_state_path(st_r40_s1).read_text(encoding="utf-8"))["sessions"]
+    assert roles_r41[r41_named_0]["agentType"] == "pact-backend-coder"
+    assert roles_r41[r41_named_0]["agentName"] == "backend-coder"
+    assert roles_r41[r41_named_0]["resolved"] is True
+    assert roles_r41[r41_flat_0]["role"] == "teammate"
+    assert roles_r41[r41_flat_0]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+    assert roles_r41[r41_flat_0]["agentName"] is None
+    assert roles_r41[r41_flat_0]["resolved"] is False
+
+    assert roles_r41[r41_named_1]["agentType"] == "pact-auditor"
+    assert roles_r41[r41_named_1]["agentName"] == "auditor"
+    assert roles_r41[r41_named_1]["resolved"] is True
+    assert roles_r41[r41_flat_1]["role"] == "teammate"
+    assert roles_r41[r41_flat_1]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+    assert roles_r41[r41_flat_1]["agentName"] is None
+    assert roles_r41[r41_flat_1]["resolved"] is False

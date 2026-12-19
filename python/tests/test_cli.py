@@ -2984,6 +2984,127 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
 
     mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
 
+    # 6) R41-C-S2(a): pact-config.json with relative stateRoot fails closed with
+    #    antigravity_config_invalid (no duplicate), NEVER adopts <cwd>/<rel>, and emits
+    #    ZERO spurious antigravity_mcp_state_root_mismatch.
+    cfg_path = res.plugin_dir / "pact-config.json"
+    orig_cfg_text = cfg_path.read_text(encoding="utf-8")
+    try:
+        rel_cfg = json.loads(orig_cfg_text)
+        rel_cfg["stateRoot"] = "rel-state-from-config"
+        cfg_path.write_text(json.dumps(rel_cfg, indent=2) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_rel:
+            mp_rel.setattr(
+                cli,
+                "_probe_antigravity_mcp_server",
+                lambda *a, **kw: {"ok": True, "initialized": True, "tools": ["pact_status"]},
+            )
+            rc_rel_cfg = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_rel_cfg = capsys.readouterr()
+        assert rc_rel_cfg == cli.EXIT_PROBLEM, cap_rel_cfg
+        assert "Traceback" not in cap_rel_cfg.err
+        doc_rel_cfg = json.loads(cap_rel_cfg.out)
+        sr_cfg_errs = [
+            err
+            for err in doc_rel_cfg["errors"]
+            if err.startswith("antigravity_config_invalid:")
+            and ("state_root" in err or "stateRoot" in err)
+        ]
+        assert len(sr_cfg_errs) == 1 and "absolute" in sr_cfg_errs[0], doc_rel_cfg["errors"]
+        assert doc_rel_cfg["antigravity_plugin"]["config_state_root"] is None
+        assert "rel-state-from-config" not in doc_rel_cfg["state_root"]["path"]
+        assert (
+            "rel-state-from-config"
+            not in doc_rel_cfg["antigravity_plugin"]["effective_state_root"]
+        )
+        assert not any(
+            err.startswith("antigravity_mcp_state_root_mismatch:")
+            for err in doc_rel_cfg["errors"]
+        ), doc_rel_cfg["errors"]
+    finally:
+        cfg_path.write_text(orig_cfg_text, encoding="utf-8")
+
+    # 7) R41-C-S2(b): default unpinned global install (stateRoot omitted) fails doctor with
+    #    invalid_state_root (1:1 parity with live antigravity_bridge._resolve_state_root)
+    #    for relative PACT_HOME, relative HOME, ~/state under relative HOME, trailing-space
+    #    symlink PACT_HOME, direct symlink PACT_HOME, and symlinked $HOME/.pact.
+    agy_unpinned = tmp_path / "agy-unpinned-r41"
+    agy_unpinned.mkdir()
+    real_sym_target = tmp_path / "real-sym-target-r41"
+    real_sym_target.mkdir()
+    sym_state = tmp_path / "sym-state-r41"
+    sym_state.symlink_to(real_sym_target, target_is_directory=True)
+    sym_state_space = tmp_path / "sym-state-space-r41 "
+    sym_state_space.symlink_to(real_sym_target, target_is_directory=True)
+    sym_dotpact_home = tmp_path / "sym-dotpact-home-r41"
+    sym_dotpact_home.mkdir()
+    (sym_dotpact_home / ".pact").symlink_to(real_sym_target, target_is_directory=True)
+
+    install_antigravity(
+        source_plugin,
+        antigravity_home=agy_unpinned,
+        state_root=None,
+        include_skills=False,
+        include_mcp=False,
+    )
+    unpinned_cases: tuple[tuple[str, str | None, str], ...] = (
+        ("rel_pact_home", "rel-pact-home", str(home)),
+        ("rel_home", None, "relhome"),
+        ("tilde_under_rel_home", "~/state", "relhome"),
+        ("trailing_space_symlink_pact_home", str(sym_state_space), str(home)),
+        ("direct_symlink_pact_home", str(sym_state), str(home)),
+        ("symlink_dot_pact_under_home", None, str(sym_dotpact_home)),
+    )
+    for label, ph_val, home_val in unpinned_cases:
+        with monkeypatch.context() as mp_u:
+            mp_u.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_unpinned))
+            mp_u.setenv("HOME", home_val)
+            if ph_val is None:
+                mp_u.delenv("PACT_HOME", raising=False)
+            else:
+                mp_u.setenv("PACT_HOME", ph_val)
+            rc_u = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_u = capsys.readouterr()
+        assert rc_u == cli.EXIT_PROBLEM, (label, cap_u)
+        assert "Traceback" not in cap_u.err, (label, cap_u.err)
+        doc_u = json.loads(cap_u.out)
+        assert any(err.startswith("invalid_state_root:") for err in doc_u["errors"]), (
+            label,
+            doc_u["errors"],
+        )
+
+    # Doctor explicit --state-root also enforces absolute + non-symlink + trailing-space symlink.
+    for label, sr_arg, home_val in (
+        ("cli_rel_state", "rel-cli-state", str(home)),
+        ("cli_tilde_rel_home", "~/state", "relhome"),
+        ("cli_trailing_space_sym", str(sym_state_space), str(home)),
+        ("cli_direct_sym", str(sym_state), str(home)),
+    ):
+        with monkeypatch.context() as mp_sr:
+            mp_sr.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_unpinned))
+            mp_sr.setenv("HOME", home_val)
+            rc_sr = cli.main(
+                ["doctor", "--adapter", "antigravity", "--state-root", sr_arg, "--json"]
+            )
+            cap_sr = capsys.readouterr()
+        assert rc_sr == cli.EXIT_PROBLEM, (label, cap_sr)
+        assert "Traceback" not in cap_sr.err, (label, cap_sr.err)
+        doc_sr = json.loads(cap_sr.out)
+        assert any(err.startswith("invalid_state_root:") for err in doc_sr["errors"]), (
+            label,
+            doc_sr["errors"],
+        )
+
+    # Positive control: unpinned global install passes doctor cleanly with valid absolute PACT_HOME.
+    with monkeypatch.context() as mp_ok:
+        mp_ok.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_unpinned))
+        mp_ok.setenv("HOME", str(home))
+        mp_ok.setenv("PACT_HOME", str(state))
+        rc_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_ok = capsys.readouterr()
+    assert rc_ok == cli.EXIT_OK, cap_ok
+    assert json.loads(cap_ok.out)["errors"] == []
+
 
 def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
     tmp_path: Path,

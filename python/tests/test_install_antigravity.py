@@ -4789,6 +4789,8 @@ def test_r11_b2_b3_rejects_empty_traversal_symlink_and_nondir_base_while_preserv
 
 def test_r11_s2_preflight_install_destination_is_read_only_and_catches_all_collisions(
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """R11-S2: preflight_install_destination performs zero writes and catches manifest, subdir/file collision, and preserved config errors."""
     import shutil
@@ -4907,6 +4909,112 @@ def test_r11_s2_preflight_install_destination_is_read_only_and_catches_all_colli
             )
             is None
         )
+
+    # 6) R41-C-S1: preserved trailing-space symlinks, relative stateRoot, and HOME=relhome
+    #    tilde paths are refused with --reset hint across preflight, install, and CLI --venv
+    #    without mutating pact-config.json or creating cwd/rel-preserved-state or venv.
+    r41_real_dir = tmp_path / "r41-s1-real-state"
+    r41_real_dir.mkdir()
+    r41_sym_dir_space = tmp_path / "r41-s1-sym-state "
+    r41_sym_dir_space.symlink_to(r41_real_dir, target_is_directory=True)
+    r41_sym_sock_space = tmp_path / "r41-s1-sym-sock "
+    r41_sym_sock_space.symlink_to(tmp_path / "r41-s1-real.sock")
+    r41_cwd = tmp_path / "r41-s1-cwd"
+    r41_cwd.mkdir()
+
+    r41_cases: list[tuple[str, dict[str, object], str, dict[str, str]]] = [
+        (
+            "trailing_space_symlink_state_root",
+            {"stateRoot": str(r41_sym_dir_space)},
+            r"symlink.*--reset",
+            {},
+        ),
+        (
+            "trailing_space_symlink_warm_socket",
+            {"warmSocket": str(r41_sym_sock_space)},
+            r"symlink.*--reset",
+            {},
+        ),
+        (
+            "relative_preserved_state_root",
+            {"stateRoot": "rel-preserved-state"},
+            r"absolute path.*--reset",
+            {},
+        ),
+        (
+            "relhome_tilde_preserved_state_root",
+            {"stateRoot": "~/state"},
+            r"unexpandable home prefix.*--reset",
+            {"HOME": "relhome"},
+        ),
+        (
+            "relhome_tilde_preserved_warm_socket",
+            {"warmSocket": "~/w.sock"},
+            r"unexpandable home prefix.*--reset",
+            {"HOME": "relhome"},
+        ),
+    ]
+    for r41_label, r41_mutation, r41_pattern, r41_env in r41_cases:
+        bad_cfg = dict(cfg)
+        bad_cfg.pop("stateRoot", None)
+        bad_cfg.pop("warmSocket", None)
+        bad_cfg.update(r41_mutation)
+        raw_bad_cfg = (json.dumps(bad_cfg, indent=2) + "\n").encode("utf-8")
+        st_res.config_path.write_bytes(raw_bad_cfg)
+        r41_venv_state = tmp_path / f"r41-s1-venv-{r41_label}"
+
+        with monkeypatch.context() as mp:
+            mp.chdir(r41_cwd)
+            for k, v in r41_env.items():
+                mp.setenv(k, v)
+            with pytest.raises(AntigravityInstallError, match=r41_pattern):
+                preflight_install_destination(scope="global", antigravity_home=state_home)
+            with pytest.raises(AntigravityInstallError, match=r41_pattern):
+                install_antigravity(
+                    source,
+                    scope="global",
+                    antigravity_home=state_home,
+                    include_mcp=False,
+                    include_skills=False,
+                )
+            rc_r41 = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--venv",
+                    "--antigravity-home",
+                    str(state_home),
+                    "--state-root",
+                    str(r41_venv_state),
+                    "--no-mcp",
+                    "--no-skills",
+                ]
+            )
+            cap_r41 = capsys.readouterr()
+            assert rc_r41 == cli.EXIT_PROBLEM, (r41_label, cap_r41)
+            assert "Traceback" not in cap_r41.err
+            assert "--reset" in cap_r41.err, (r41_label, cap_r41.err)
+            assert not (r41_venv_state / "venv").exists()
+            assert not (r41_cwd / "rel-preserved-state").exists()
+            assert st_res.config_path.read_bytes() == raw_bad_cfg
+            assert (
+                preflight_install_destination(
+                    scope="global", antigravity_home=state_home, reset=True
+                )
+                is None
+            )
+
+    # Restore valid config via reset=True
+    reset_after_r41 = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=state_home,
+        reset=True,
+        include_mcp=False,
+        include_skills=False,
+    )
+    assert reset_after_r41.state_root is None
+    assert reset_after_r41.warm_socket is None
 
 
 def test_r11_s1_enforce_mode_prunes_shadowed_and_off_gates_from_enforce_gates(
@@ -6827,6 +6935,118 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
             assert str(payload.get("reason", "")).startswith(
                 "PACT harness unavailable:"
             ), (r38_label, payload)
+
+    # R41-C-B1 / R41-S1: 1:1 healthy-vs-broken-import parity across all 13 reproduced
+    # stateRoot/--state-root relative, direct symlink, trailing-space symlink, and HOME=relhome
+    # tilde expansion cases under BOTH mode="off" AND mode="shadow" (enforceGates=[]).
+    r41_real_state = tmp_path / "r41-b1-real-state"
+    r41_real_state.mkdir()
+    r41_sym_state = tmp_path / "r41-b1-sym-state"
+    r41_sym_state.symlink_to(r41_real_state, target_is_directory=True)
+    r41_sym_state_space = tmp_path / "r41-b1-sym-state-space "
+    r41_sym_state_space.symlink_to(r41_real_state, target_is_directory=True)
+    relhome_env = {"HOME": "relhome"}
+
+    r41_base_configs: dict[str, dict[str, object]] = {
+        "off": {"mode": "off", "enforceGates": [], "warmWorker": False},
+        "shadow_empty": {"mode": "shadow", "enforceGates": [], "warmWorker": False},
+    }
+    r41_parity_cases: list[tuple[str, list[str], dict[str, str], str]] = []
+    for mode_tag, base_cfg_obj in r41_base_configs.items():
+        plain_cfg_path = cfg_dir / f"r41-{mode_tag}-plain.json"
+        plain_cfg_path.write_text(json.dumps(base_cfg_obj) + "\n", encoding="utf-8")
+
+        # Positive control: valid absolute non-symlink stateRoot allows in both healthy & broken
+        valid_cfg_path = cfg_dir / f"r41-{mode_tag}-valid-state.json"
+        valid_cfg_path.write_text(
+            json.dumps({**base_cfg_obj, "stateRoot": str(r41_real_state)}) + "\n",
+            encoding="utf-8",
+        )
+        r41_parity_cases.append(
+            (
+                f"{mode_tag}_cfg_valid_state_root",
+                ["--event", "PreToolUse", "--config", str(valid_cfg_path)],
+                {},
+                "allow",
+            )
+        )
+
+        # Config field deny cases (6 per mode = 12)
+        for field_label, field_patch, extra_env in (
+            ("cfg_state_root_relative", {"stateRoot": "rel/state"}, {}),
+            ("cfg_state_root_symlink", {"stateRoot": str(r41_sym_state)}, {}),
+            ("cfg_state_root_trailing_space_symlink", {"stateRoot": str(r41_sym_state_space)}, {}),
+            ("cfg_state_root_relhome_tilde", {"stateRoot": "~/state"}, relhome_env),
+            ("cfg_plugin_root_relhome_tilde", {"pluginRoot": "~/plugin"}, relhome_env),
+            ("cfg_warm_socket_relhome_tilde", {"warmSocket": "~/w.sock"}, relhome_env),
+        ):
+            bad_path = cfg_dir / f"r41-{mode_tag}-{field_label}.json"
+            bad_path.write_text(
+                json.dumps({**base_cfg_obj, **field_patch}) + "\n", encoding="utf-8"
+            )
+            r41_parity_cases.append(
+                (
+                    f"{mode_tag}_{field_label}",
+                    ["--event", "PreToolUse", "--config", str(bad_path)],
+                    extra_env,
+                    "deny",
+                )
+            )
+
+        # CLI override deny cases (6 per mode = 12)
+        for cli_label, cli_pair, extra_env in (
+            ("cli_state_root_relative", ["--state-root", "rel/state"], {}),
+            ("cli_state_root_symlink", ["--state-root", str(r41_sym_state)], {}),
+            (
+                "cli_state_root_trailing_space_symlink",
+                ["--state-root", str(r41_sym_state_space)],
+                {},
+            ),
+            ("cli_state_root_relhome_tilde", ["--state-root", "~/state"], relhome_env),
+            ("cli_plugin_root_relhome_tilde", ["--plugin-root", "~/plugin"], relhome_env),
+            ("cli_warm_socket_relhome_tilde", ["--warm-socket", "~/w.sock"], relhome_env),
+        ):
+            r41_parity_cases.append(
+                (
+                    f"{mode_tag}_{cli_label}",
+                    ["--event", "PreToolUse", "--config", str(plain_cfg_path), *cli_pair],
+                    extra_env,
+                    "deny",
+                )
+            )
+
+    for r41_label, r41_argv, r41_extra_env, r41_expected in r41_parity_cases:
+        r41_outcomes: dict[str, dict[str, object]] = {}
+        for shim_mode, cwd_dir, env_map in (
+            ("healthy", healthy_dir, {**base_env, "PYTHONPATH": src_root, **r41_extra_env}),
+            ("broken", broken_dir, {**base_env, "PYTHONPATH": "", **r41_extra_env}),
+        ):
+            proc = subprocess.run(
+                [sys.executable, "-P", "./scripts/pact-hook.py", *r41_argv],
+                input=pretool_stdin,
+                capture_output=True,
+                text=True,
+                cwd=str(cwd_dir),
+                env=env_map,
+                timeout=20,
+            )
+            assert proc.returncode == 0, (r41_label, shim_mode, proc.returncode, proc.stderr)
+            payload = json.loads(proc.stdout.strip())
+            r41_outcomes[shim_mode] = payload
+            assert payload.get("decision") == r41_expected, (
+                r41_label,
+                shim_mode,
+                r41_expected,
+                payload,
+            )
+            if r41_expected == "deny":
+                assert str(payload.get("reason", "")).startswith(
+                    "PACT harness unavailable:"
+                ), (r41_label, shim_mode, payload)
+        assert r41_outcomes["healthy"]["decision"] == r41_outcomes["broken"]["decision"], (
+            r41_label,
+            r41_outcomes,
+        )
 
 
 def test_r22_s1_resolve_antigravity_home_lazy_and_validates_home_and_expansion(

@@ -261,13 +261,24 @@ def _safe_home(field_name: str = "home", *, hint: str = "") -> Path:
 
 
 def _safe_expanduser(raw_value: Path | str, field_name: str, *, hint: str = "") -> Path:
-    """Expand ``~`` on ``raw_value``, converting ``(OSError, RuntimeError, ValueError)`` to ``AntigravityInstallError``."""
+    """Expand ``~`` on ``raw_value``, rejecting unexpandable or relative tilde expansion."""
+    raw_text = os.fspath(raw_value)
     try:
-        return Path(raw_value).expanduser()
+        expanded = Path(raw_value).expanduser()
     except (OSError, RuntimeError, ValueError) as exc:
         raise AntigravityInstallError(
             f"cannot expand home directory in {field_name}: {exc}{hint}"
         ) from exc
+    if (
+        isinstance(raw_text, str)
+        and raw_text.startswith("~")
+        and (str(expanded).startswith("~") or not expanded.is_absolute())
+    ):
+        raise AntigravityInstallError(
+            f"cannot expand home directory in {field_name}: "
+            f"unexpandable home prefix {raw_text!r}{hint}"
+        )
+    return expanded
 
 
 def resolve_antigravity_home(
@@ -756,10 +767,10 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "def _validate_cli_overrides(argv: list[str]) -> str | None:\n"
         '    """Validate CLI path/python overrides matching BridgeConfig.__post_init__."""\n'
         "    override_flags = {\n"
-        '        "--state-root": ("state_root", True, False),\n'
-        '        "--warm-socket": ("warm_socket", True, False),\n'
-        '        "--plugin-root": ("plugin_root", True, True),\n'
-        '        "--python": ("python", False, False),\n'
+        '        "--state-root": ("state_root", True, True, True),\n'
+        '        "--warm-socket": ("warm_socket", True, False, False),\n'
+        '        "--plugin-root": ("plugin_root", True, True, False),\n'
+        '        "--python": ("python", False, False, False),\n'
         "    }\n"
         "    index = 0\n"
         "    while index < len(argv):\n"
@@ -785,7 +796,7 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "            index += 1\n"
         "        if flag is None or raw_val is None:\n"
         "            continue\n"
-        "        label, reject_dots, reject_symlink = override_flags[flag]\n"
+        "        label, reject_dots, reject_symlink, require_absolute = override_flags[flag]\n"
         "        if _UNSAFE_PATH_CONTROL_RE.search(raw_val):\n"
         '            return f"{label} contains unsafe control characters"\n'
         "        stripped = raw_val.strip()\n"
@@ -805,10 +816,16 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "                expanded_str = str(expanded)\n"
         "            except (OSError, RuntimeError, ValueError):\n"
         '                return f"invalid {label} path"\n'
+        '            if stripped.startswith("~") and (\n'
+        '                expanded_str.startswith("~") or not expanded.is_absolute()\n'
+        "            ):\n"
+        '                return f"invalid {label} path: unexpandable home prefix"\n'
         "            if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):\n"
         '                return f"refusing unsafe expanded {label} path"\n'
         "            if reject_dots and _has_dot_segments(expanded_str):\n"
         '                return f"refusing relative dot segment in expanded {label}"\n'
+        "            if require_absolute and not expanded.is_absolute():\n"
+        '                return f"{label} must be an absolute path"\n'
         "            if reject_symlink:\n"
         "                try:\n"
         "                    if expanded.is_symlink():\n"
@@ -823,6 +840,7 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    *,\n"
         "    reject_dot_segments: bool,\n"
         "    reject_symlink: bool = False,\n"
+        "    require_absolute: bool = False,\n"
         ") -> bool:\n"
         '    """Mirror antigravity_bridge._optional_path() validation in pure stdlib."""\n'
         "    if value is None:\n"
@@ -847,9 +865,15 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "        expanded_str = str(expanded)\n"
         "    except (OSError, RuntimeError, ValueError):\n"
         "        return False\n"
+        '    if stripped.startswith("~") and (\n'
+        '        expanded_str.startswith("~") or not expanded.is_absolute()\n'
+        "    ):\n"
+        "        return False\n"
         "    if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):\n"
         "        return False\n"
         "    if reject_dot_segments and _has_dot_segments(expanded_str):\n"
+        "        return False\n"
+        "    if require_absolute and not expanded.is_absolute():\n"
         "        return False\n"
         "    if reject_symlink:\n"
         "        try:\n"
@@ -946,7 +970,12 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    ):\n"
         "        return True\n"
         '    raw_state_root = raw["stateRoot"] if "stateRoot" in raw else raw.get("state_root")\n'
-        "    if not _valid_optional_path(raw_state_root, reject_dot_segments=True):\n"
+        "    if not _valid_optional_path(\n"
+        "        raw_state_root,\n"
+        "        reject_dot_segments=True,\n"
+        "        reject_symlink=True,\n"
+        "        require_absolute=True,\n"
+        "    ):\n"
         "        return True\n"
         '    raw_warm_socket = raw["warmSocket"] if "warmSocket" in raw else raw.get("warm_socket")\n'
         "    if not _valid_optional_path(raw_warm_socket, reject_dot_segments=True):\n"
@@ -1762,14 +1791,27 @@ def _assert_non_symlink_config_path(
     ``warmSocket`` additionally refuses a symlinked immediate parent directory
     to match ``warm.serve()`` and ``_validate_warm_socket()``.
     """
-    if path.is_symlink():
+    try:
+        is_leaf_symlink = path.is_symlink()
+    except OSError as exc:
+        raise AntigravityInstallError(
+            f"{field_name} path {path} is invalid ({exc}){hint}"
+        ) from exc
+    if is_leaf_symlink:
         raise AntigravityInstallError(
             f"{field_name} path {path} is a symlink; refusing symlinked path{hint}"
         )
-    if field_name in ("warmSocket", "warm_socket") and path.parent.is_symlink():
-        raise AntigravityInstallError(
-            f"{field_name} parent {path.parent} is a symlink; refusing symlinked path{hint}"
-        )
+    if field_name in ("warmSocket", "warm_socket"):
+        try:
+            is_parent_symlink = path.parent.is_symlink()
+        except OSError as exc:
+            raise AntigravityInstallError(
+                f"{field_name} parent {path.parent} is invalid ({exc}){hint}"
+            ) from exc
+        if is_parent_symlink:
+            raise AntigravityInstallError(
+                f"{field_name} parent {path.parent} is a symlink; refusing symlinked path{hint}"
+            )
 
 
 def _has_unsafe_path_control(value: str) -> bool:
@@ -1807,7 +1849,13 @@ def _normalize_config_path(
         raise AntigravityInstallError(f"{field_name} must not be empty{hint}")
     if raw_text != stripped:
         raw_expanded = _safe_expanduser(raw_text, field_name, hint=hint)
-        if raw_expanded.is_symlink():
+        try:
+            raw_is_symlink = raw_expanded.is_symlink()
+        except OSError as exc:
+            raise AntigravityInstallError(
+                f"{field_name} path {raw_text!r} is invalid ({exc}){hint}"
+            ) from exc
+        if raw_is_symlink:
             raise AntigravityInstallError(
                 f"{field_name} path {raw_text!r} is a symlink; refusing symlinked path{hint}"
             )
@@ -3233,7 +3281,11 @@ def _parse_optional_path_field(
     raw: Mapping[str, Any],
     keys: tuple[str, ...],
     config_path: Path,
+    *,
+    reject_symlink: bool = False,
+    require_absolute: bool = False,
 ) -> Path | None:
+    reset_hint = "; run `pact install antigravity --reset` to restore the defaults"
     for key in keys:
         if key in raw:
             value = raw[key]
@@ -3241,37 +3293,31 @@ def _parse_optional_path_field(
                 return None
             if not isinstance(value, str):
                 raise AntigravityInstallError(
-                    f"preserved {key} in {config_path.name} must be a path string or null; "
-                    "run `pact install antigravity --reset` to restore the defaults"
+                    f"preserved {key} in {config_path.name} must be a path string or null"
+                    f"{reset_hint}"
                 )
-            _assert_no_unsafe_path_control(
-                value,
-                key,
-                hint="; run `pact install antigravity --reset` to restore the defaults",
-            )
+            _assert_no_unsafe_path_control(value, key, hint=reset_hint)
             stripped = value.strip()
             if not stripped:
                 return None
-            _assert_no_dot_segments(
-                stripped,
-                key,
-                hint="; run `pact install antigravity --reset` to restore the defaults",
-            )
-            expanded_preserved = _safe_expanduser(
-                stripped,
-                key,
-                hint="; run `pact install antigravity --reset` to restore the defaults",
-            )
+            if reject_symlink and value != stripped:
+                raw_expanded = _safe_expanduser(value, key, hint=reset_hint)
+                _assert_non_symlink_config_path(raw_expanded, key, hint=reset_hint)
+            _assert_no_dot_segments(stripped, key, hint=reset_hint)
+            expanded_preserved = _safe_expanduser(stripped, key, hint=reset_hint)
             _assert_no_unsafe_path_control(
-                str(expanded_preserved),
-                key,
-                hint="; run `pact install antigravity --reset` to restore the defaults",
+                str(expanded_preserved), key, hint=reset_hint
             )
-            _assert_no_dot_segments(
-                str(expanded_preserved),
-                key,
-                hint="; run `pact install antigravity --reset` to restore the defaults",
-            )
+            _assert_no_dot_segments(str(expanded_preserved), key, hint=reset_hint)
+            if require_absolute and not expanded_preserved.is_absolute():
+                raise AntigravityInstallError(
+                    f"preserved {key} in {config_path.name} must be an absolute path: "
+                    f"{stripped!r}{reset_hint}"
+                )
+            if reject_symlink:
+                _assert_non_symlink_config_path(
+                    expanded_preserved, key, hint=reset_hint
+                )
             return expanded_preserved
     return None
 
@@ -3345,10 +3391,17 @@ def _parse_preserved_config(
         )
 
     preserved_state_root = _parse_optional_path_field(
-        raw, ("stateRoot", "state_root"), config_path
+        raw,
+        ("stateRoot", "state_root"),
+        config_path,
+        reject_symlink=True,
+        require_absolute=True,
     )
     preserved_warm_socket = _parse_optional_path_field(
-        raw, ("warmSocket", "warm_socket"), config_path
+        raw,
+        ("warmSocket", "warm_socket"),
+        config_path,
+        reject_symlink=True,
     )
 
     raw_python = raw.get("python")

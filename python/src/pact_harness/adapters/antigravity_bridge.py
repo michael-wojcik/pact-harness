@@ -2330,9 +2330,15 @@ def record_spawned_children(
                     # pin as unresolved non-lead teammate rather than misattributing.
                     resolved_assignments.append((slot.child_id, None, None))
             else:
-                if slot_idx < len(spec_infos):
+                if slot_idx < len(spec_infos) and slot_idx not in claimed_spec_indices:
+                    claimed_spec_indices.add(slot_idx)
                     s_type, s_name = spec_infos[slot_idx]
                     resolved_assignments.append((slot.child_id, s_type, s_name))
+                elif slot_idx in claimed_spec_indices:
+                    # Positional spec was already claimed by an out-of-order named result
+                    # in a mixed structured+unstructured batch (R41-N1); pin as unresolved
+                    # non-lead teammate rather than double-attributing the claimed spec.
+                    resolved_assignments.append((slot.child_id, None, None))
 
     if not resolved_assignments:
         return []
@@ -4076,6 +4082,14 @@ def _validate_runtime_state_root(value: str | Path, *, label: str) -> Path:
         raise UnsafeStatePathError(str(exc)) from exc
     if validated is None:
         raise UnsafeStatePathError(f"{label} resolved to an empty path")
+    try:
+        st = os.lstat(validated)
+    except FileNotFoundError:
+        return validated
+    except OSError as exc:
+        raise UnsafeStatePathError(f"cannot inspect {label} path {validated}: {exc}") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise UnsafeStatePathError(f"{label} path {validated} exists and is not a directory")
     return validated
 
 

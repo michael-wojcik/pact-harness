@@ -2221,6 +2221,7 @@ def _doctor_antigravity_plugin_with_paths(
     raw_config_state_root: Path | None = None
     raw_config_plugin_root: Path | None = None
     raw_config_warm_socket: Path | None = None
+    config_state_root_invalid = False
 
     raw_env_agy = environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
     try:
@@ -2417,8 +2418,9 @@ def _doctor_antigravity_plugin_with_paths(
             )
         elif cfg_err is not None or cfg_doc is None:
             errors.append(f"antigravity_config_invalid: {cfg_err}")
+            config_state_root_invalid = True
         else:
-            from .adapters.antigravity_bridge import parse_bridge_config
+            from .adapters.antigravity_bridge import _optional_path, parse_bridge_config
             from .install.antigravity import (
                 AntigravityInstallError,
                 _normalize_config_path,
@@ -2452,20 +2454,32 @@ def _doctor_antigravity_plugin_with_paths(
             normalized_cfg_state: Path | None = None
             if raw_cfg_state is not None:
                 if not isinstance(raw_cfg_state, str):
-                    errors.append(
-                        "antigravity_config_invalid: pact-config.json stateRoot must be a string"
-                    )
-                    config_valid = False
-                elif raw_cfg_state.strip():
-                    try:
-                        normalized_cfg_state = _normalize_config_path(
-                            raw_cfg_state, "stateRoot"
-                        )
-                    except AntigravityInstallError as exc:
+                    if not any("state_root" in err or "stateRoot" in err for err in errors):
                         errors.append(
-                            f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
+                            "antigravity_config_invalid: pact-config.json stateRoot must be a string"
                         )
+                    config_valid = False
+                    config_state_root_invalid = True
+                elif raw_cfg_state:
+                    try:
+                        opt_state = _optional_path(
+                            raw_cfg_state,
+                            "stateRoot",
+                            reject_dot_segments=True,
+                            reject_symlink=True,
+                            require_absolute=True,
+                        )
+                        if opt_state is not None:
+                            normalized_cfg_state = _normalize_config_path(
+                                raw_cfg_state, "stateRoot"
+                            )
+                    except (AntigravityInstallError, ValueError, OSError) as exc:
+                        if not any("state_root" in err or "stateRoot" in err for err in errors):
+                            errors.append(
+                                f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
+                            )
                         config_valid = False
+                        config_state_root_invalid = True
 
             raw_cfg_warm_socket = (
                 cfg_doc["warmSocket"]
@@ -2475,19 +2489,28 @@ def _doctor_antigravity_plugin_with_paths(
             normalized_cfg_warm_socket: Path | None = None
             if raw_cfg_warm_socket is not None:
                 if not isinstance(raw_cfg_warm_socket, str):
-                    errors.append(
-                        "antigravity_config_invalid: pact-config.json warmSocket must be a string"
-                    )
-                    config_valid = False
-                elif raw_cfg_warm_socket.strip():
-                    try:
-                        normalized_cfg_warm_socket = _normalize_config_path(
-                            raw_cfg_warm_socket, "warmSocket"
-                        )
-                    except AntigravityInstallError as exc:
+                    if not any("warm_socket" in err or "warmSocket" in err for err in errors):
                         errors.append(
-                            f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
+                            "antigravity_config_invalid: pact-config.json warmSocket must be a string"
                         )
+                    config_valid = False
+                elif raw_cfg_warm_socket:
+                    try:
+                        opt_ws = _optional_path(
+                            raw_cfg_warm_socket,
+                            "warmSocket",
+                            reject_dot_segments=True,
+                            reject_symlink=True,
+                        )
+                        if opt_ws is not None:
+                            normalized_cfg_warm_socket = _normalize_config_path(
+                                raw_cfg_warm_socket, "warmSocket"
+                            )
+                    except (AntigravityInstallError, ValueError, OSError) as exc:
+                        if not any("warm_socket" in err or "warmSocket" in err for err in errors):
+                            errors.append(
+                                f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
+                            )
                         config_valid = False
 
             raw_cfg_plugin = (
@@ -2498,27 +2521,47 @@ def _doctor_antigravity_plugin_with_paths(
             normalized_cfg_plugin: Path | None = None
             if raw_cfg_plugin is not None:
                 if not isinstance(raw_cfg_plugin, str):
-                    errors.append(
-                        "antigravity_config_invalid: pact-config.json pluginRoot must be a string"
-                    )
-                    config_valid = False
-                elif raw_cfg_plugin.strip():
-                    try:
-                        normalized_cfg_plugin = _normalize_config_path(
-                            raw_cfg_plugin, "pluginRoot"
-                        )
-                    except AntigravityInstallError as exc:
+                    if not any("plugin_root" in err or "pluginRoot" in err for err in errors):
                         errors.append(
-                            f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
+                            "antigravity_config_invalid: pact-config.json pluginRoot must be a string"
                         )
+                    config_valid = False
+                elif raw_cfg_plugin:
+                    try:
+                        opt_plugin = _optional_path(
+                            raw_cfg_plugin,
+                            "pluginRoot",
+                            reject_dot_segments=True,
+                            reject_symlink=True,
+                        )
+                        if opt_plugin is not None:
+                            normalized_cfg_plugin = _normalize_config_path(
+                                raw_cfg_plugin, "pluginRoot"
+                            )
+                    except (AntigravityInstallError, ValueError, OSError) as exc:
+                        if not any("plugin_root" in err or "pluginRoot" in err for err in errors):
+                            errors.append(
+                                f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
+                            )
                         config_valid = False
                     else:
-                        if not (normalized_cfg_plugin / "hooks" / "hooks.json").is_file():
-                            errors.append(
-                                "antigravity_plugin_root_missing: pact-config.json pluginRoot "
-                                "is missing hooks/hooks.json: "
-                                f"{_forge_display_text(str(normalized_cfg_plugin))}"
-                            )
+                        if normalized_cfg_plugin is not None:
+                            try:
+                                has_cfg_hooks = (
+                                    normalized_cfg_plugin / "hooks" / "hooks.json"
+                                ).is_file()
+                            except OSError as exc:
+                                errors.append(
+                                    "antigravity_plugin_root_missing: pact-config.json pluginRoot "
+                                    f"cannot be inspected: {_forge_display_text(str(exc))}"
+                                )
+                            else:
+                                if not has_cfg_hooks:
+                                    errors.append(
+                                        "antigravity_plugin_root_missing: pact-config.json pluginRoot "
+                                        "is missing hooks/hooks.json: "
+                                        f"{_forge_display_text(str(normalized_cfg_plugin))}"
+                                    )
 
             if config_valid and bridge_cfg is not None:
                 profile: dict[str, Any] = {
@@ -2686,6 +2729,9 @@ def _doctor_antigravity_plugin_with_paths(
                                     mcp_plugin_root_raw is not None
                                     or mcp_state_root_raw is not None
                                 ):
+                                    from .adapters.antigravity_bridge import (
+                                        _optional_path as _opt_bridge_path,
+                                    )
                                     from .install.antigravity import (
                                         AntigravityInstallError as _AgInstallErr,
                                         _normalize_config_path as _norm_cfg_path,
@@ -2693,19 +2739,26 @@ def _doctor_antigravity_plugin_with_paths(
 
                                     if mcp_plugin_root_raw is not None:
                                         try:
+                                            _opt_bridge_path(
+                                                mcp_plugin_root_raw,
+                                                "--plugin-root",
+                                                reject_dot_segments=True,
+                                                reject_symlink=True,
+                                            )
                                             mcp_plugin_root = _norm_cfg_path(
                                                 mcp_plugin_root_raw, "--plugin-root"
                                             )
-                                        except _AgInstallErr as exc:
+                                            mcp_plugin_ok = mcp_plugin_root.is_dir() and (
+                                                mcp_plugin_root / "hooks" / "hooks.json"
+                                            ).is_file()
+                                        except (_AgInstallErr, ValueError, OSError) as exc:
                                             errors.append(
                                                 "antigravity_mcp_plugin_root_missing: "
                                                 f"{_forge_display_text(str(exc))}"
                                             )
                                             mcp_shape_ok = False
                                         else:
-                                            if not mcp_plugin_root.is_dir() or not (
-                                                mcp_plugin_root / "hooks" / "hooks.json"
-                                            ).is_file():
+                                            if not mcp_plugin_ok:
                                                 errors.append(
                                                     "antigravity_mcp_plugin_root_missing: "
                                                     "mcp_config.json --plugin-root is missing "
@@ -2714,15 +2767,22 @@ def _doctor_antigravity_plugin_with_paths(
                                                 )
                                                 mcp_shape_ok = False
 
-                                    # R8-B2: validate --state-root in mcp_config.json args via
-                                    # _normalize_config_path (rejecting '.', '..', symlinks, controls).
+                                    # R8-B2 / R41-C-S2: validate --state-root in mcp_config.json args
+                                    # with the same absolute/non-symlink/non-dot invariants as BridgeConfig.
                                     if mcp_state_root_raw is not None:
                                         try:
+                                            _opt_bridge_path(
+                                                mcp_state_root_raw,
+                                                "mcp_config.json --state-root",
+                                                reject_dot_segments=True,
+                                                reject_symlink=True,
+                                                require_absolute=True,
+                                            )
                                             mcp_arg_state_root = _norm_cfg_path(
                                                 mcp_state_root_raw,
                                                 "mcp_config.json --state-root",
                                             )
-                                        except _AgInstallErr as exc:
+                                        except (_AgInstallErr, ValueError, OSError) as exc:
                                             errors.append(
                                                 "antigravity_mcp_args_invalid: "
                                                 f"{_forge_display_text(str(exc))}"
@@ -2788,7 +2848,18 @@ def _doctor_antigravity_plugin_with_paths(
                                     mcp_env_paths_unsafe = True
                                     mcp_shape_ok = False
                                 else:
-                                    if _has_unsafe_path_controls(str(expanded_val)):
+                                    if env_val.startswith("~") and (
+                                        str(expanded_val).startswith("~")
+                                        or not expanded_val.is_absolute()
+                                    ):
+                                        errors.append(
+                                            f"antigravity_mcp_env_unsafe: mcp_config.json {env_key} "
+                                            "has unexpandable home prefix: "
+                                            f"{_forge_display_text(env_val)}"
+                                        )
+                                        mcp_env_paths_unsafe = True
+                                        mcp_shape_ok = False
+                                    elif _has_unsafe_path_controls(str(expanded_val)):
                                         errors.append(
                                             f"antigravity_mcp_env_unsafe: mcp_config.json {env_key} "
                                             "expands to unsafe control characters"
@@ -2841,12 +2912,13 @@ def _doctor_antigravity_plugin_with_paths(
                             except (OSError, RuntimeError, ValueError):
                                 resolved_arg_state = mcp_arg_state_root
                             if raw_config_state_root is None:
-                                errors.append(
-                                    "antigravity_mcp_state_root_mismatch: mcp_config.json "
-                                    "--state-root is set while pact-config.json stateRoot is unpinned: "
-                                    f"{_forge_display_text(str(mcp_arg_state_root))}"
-                                )
-                                mcp_shape_ok = False
+                                if not config_state_root_invalid:
+                                    errors.append(
+                                        "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                        "--state-root is set while pact-config.json stateRoot is unpinned: "
+                                        f"{_forge_display_text(str(mcp_arg_state_root))}"
+                                    )
+                                    mcp_shape_ok = False
                             else:
                                 try:
                                     resolved_cfg_state = raw_config_state_root.expanduser().resolve()
@@ -4121,7 +4193,7 @@ def _has_dot_segments(raw_text: str) -> bool:
 def _validate_pact_home_env(
     env: Mapping[str, str] | None = None,
 ) -> tuple[StateRoot | None, str | None, str]:
-    """Validate raw ``PACT_HOME`` env (controls, ``.``/``..``, ``~user`` expansion) (R22-S2).
+    """Validate raw ``PACT_HOME`` env (controls, ``.``/``..``, ``~user``, absolute, leaf symlink) (R22-S2/R41-C-S2).
 
     Returns ``(StateRoot_or_None, error_detail_or_None, raw_or_expanded_display)``.
     Returns ``(None, None, "")`` when ``PACT_HOME`` is unset or whitespace-only.
@@ -4140,6 +4212,21 @@ def _validate_pact_home_env(
     stripped_ph = raw_pact_home.strip()
     if not stripped_ph:
         return None, None, ""
+    if raw_pact_home != stripped_ph:
+        try:
+            raw_is_symlink = Path(raw_pact_home).expanduser().is_symlink()
+        except (OSError, RuntimeError, ValueError) as exc:
+            return (
+                None,
+                f"PACT_HOME cannot be inspected: {_forge_display_text(str(exc))}",
+                raw_pact_home,
+            )
+        if raw_is_symlink:
+            return (
+                None,
+                f"PACT_HOME must not be a symlink: {_forge_display_text(raw_pact_home)}",
+                raw_pact_home,
+            )
     if _has_dot_segments(stripped_ph):
         return (
             None,
@@ -4156,6 +4243,14 @@ def _validate_pact_home_env(
             stripped_ph,
         )
     expanded_text = str(expanded_ph)
+    if stripped_ph.startswith("~") and (
+        expanded_text.startswith("~") or not expanded_ph.is_absolute()
+    ):
+        return (
+            None,
+            f"PACT_HOME has unexpandable home prefix: {_forge_display_text(stripped_ph)}",
+            stripped_ph,
+        )
     if _has_unsafe_path_controls(expanded_text):
         return (
             None,
@@ -4170,6 +4265,26 @@ def _validate_pact_home_env(
             f"{_forge_display_text(expanded_text)}",
             expanded_text,
         )
+    if not expanded_ph.is_absolute():
+        return (
+            None,
+            f"PACT_HOME must be an absolute path: {_forge_display_text(stripped_ph)}",
+            stripped_ph,
+        )
+    try:
+        expanded_is_symlink = expanded_ph.is_symlink()
+    except OSError as exc:
+        return (
+            None,
+            f"PACT_HOME cannot be inspected: {_forge_display_text(str(exc))}",
+            expanded_text,
+        )
+    if expanded_is_symlink:
+        return (
+            None,
+            f"PACT_HOME must not be a symlink: {_forge_display_text(expanded_text)}",
+            expanded_text,
+        )
     return StateRoot(path=expanded_ph, source="PACT_HOME"), None, expanded_text
 
 
@@ -4177,18 +4292,39 @@ def _resolve_validated_state_root(
     adapter: str,
     env: Mapping[str, str] | None = None,
 ) -> tuple[StateRoot | None, str | None, str, str]:
-    """Resolve and validate the default/env state root for ``adapter`` (R22-S2).
+    """Resolve and validate the default/env state root for ``adapter`` (R22-S2/R41-C-S2).
 
     Returns ``(StateRoot_or_None, error_detail_or_None, display_path, source_label)``.
     """
-    env_state, env_err, env_display = _validate_pact_home_env(env)
+    environ = os.environ if env is None else env
+    env_state, env_err, env_display = _validate_pact_home_env(environ)
     if env_err is not None:
         return None, env_err, env_display, "PACT_HOME"
     if env_state is not None:
         return env_state, None, env_display, "PACT_HOME"
 
+    raw_home = environ.get("HOME")
+    if raw_home is not None:
+        if _has_unsafe_path_controls(raw_home):
+            return (
+                None,
+                "HOME must not contain NUL or control/bidi characters: "
+                f"{_forge_display_text(raw_home)}",
+                raw_home,
+                "default",
+            )
+        stripped_home = raw_home.strip()
+        if stripped_home and _has_dot_segments(stripped_home):
+            return (
+                None,
+                "HOME must not contain '.' or '..' segments: "
+                f"{_forge_display_text(stripped_home)}",
+                stripped_home,
+                "default",
+            )
+
     try:
-        resolved = resolve_state_root(adapter=adapter, env=env)
+        resolved = resolve_state_root(adapter=adapter, env=environ)
     except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,
@@ -4210,6 +4346,30 @@ def _resolve_validated_state_root(
             None,
             "resolved state root must not contain '.' or '..' segments: "
             f"{_forge_display_text(resolved_text)}",
+            resolved_text,
+            resolved.source,
+        )
+    if not resolved.path.is_absolute():
+        return (
+            None,
+            "resolved state root must be an absolute path: "
+            f"{_forge_display_text(resolved_text)}",
+            resolved_text,
+            resolved.source,
+        )
+    try:
+        resolved_is_symlink = resolved.path.is_symlink()
+    except OSError as exc:
+        return (
+            None,
+            f"resolved state root cannot be inspected: {_forge_display_text(str(exc))}",
+            resolved_text,
+            resolved.source,
+        )
+    if resolved_is_symlink:
+        return (
+            None,
+            f"resolved state root must not be a symlink: {_forge_display_text(resolved_text)}",
             resolved_text,
             resolved.source,
         )
@@ -4309,37 +4469,80 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             invalid_state_root_err = (
                 "invalid_state_root: --state-root must be a non-empty path"
             )
-        elif any(seg in (".", "..") for seg in re.split(r"[/\\]", stripped_sr)) or any(
-            part in (".", "..") for part in Path(stripped_sr).parts
-        ):
-            invalid_state_root_err = (
-                "invalid_state_root: --state-root must not contain '.' or '..' "
-                f"segments: {_forge_display_text(stripped_sr)}"
-            )
         else:
-            try:
-                expanded_sr = Path(stripped_sr).expanduser()
-            except (OSError, RuntimeError, ValueError) as exc:
+            raw_sr_is_symlink = False
+            if raw_sr_text != stripped_sr:
+                try:
+                    raw_sr_is_symlink = Path(raw_sr_text).expanduser().is_symlink()
+                except (OSError, RuntimeError, ValueError) as exc:
+                    invalid_state_root_err = (
+                        "invalid_state_root: --state-root cannot be inspected: "
+                        f"{_forge_display_text(str(exc))}"
+                    )
+            if invalid_state_root_err is not None:
+                pass
+            elif raw_sr_is_symlink:
                 invalid_state_root_err = (
-                    "invalid_state_root: --state-root cannot expand home directory: "
-                    f"{_forge_display_text(str(exc))}"
+                    "invalid_state_root: --state-root must not be a symlink: "
+                    f"{_forge_display_text(raw_sr_text)}"
+                )
+            elif any(seg in (".", "..") for seg in re.split(r"[/\\]", stripped_sr)) or any(
+                part in (".", "..") for part in Path(stripped_sr).parts
+            ):
+                invalid_state_root_err = (
+                    "invalid_state_root: --state-root must not contain '.' or '..' "
+                    f"segments: {_forge_display_text(stripped_sr)}"
                 )
             else:
-                expanded_sr_text = str(expanded_sr)
-                if _has_unsafe_path_controls(expanded_sr_text):
+                try:
+                    expanded_sr = Path(stripped_sr).expanduser()
+                except (OSError, RuntimeError, ValueError) as exc:
                     invalid_state_root_err = (
-                        "invalid_state_root: expanded --state-root must not contain NUL "
-                        f"or control/bidi characters: {_forge_display_text(expanded_sr_text)}"
-                    )
-                elif any(
-                    seg in (".", "..") for seg in re.split(r"[/\\]", expanded_sr_text)
-                ) or any(part in (".", "..") for part in expanded_sr.parts):
-                    invalid_state_root_err = (
-                        "invalid_state_root: expanded --state-root must not contain '.' "
-                        f"or '..' segments: {_forge_display_text(expanded_sr_text)}"
+                        "invalid_state_root: --state-root cannot expand home directory: "
+                        f"{_forge_display_text(str(exc))}"
                     )
                 else:
-                    cli_state_root = expanded_sr
+                    expanded_sr_text = str(expanded_sr)
+                    if stripped_sr.startswith("~") and (
+                        expanded_sr_text.startswith("~") or not expanded_sr.is_absolute()
+                    ):
+                        invalid_state_root_err = (
+                            "invalid_state_root: --state-root has unexpandable home prefix: "
+                            f"{_forge_display_text(stripped_sr)}"
+                        )
+                    elif _has_unsafe_path_controls(expanded_sr_text):
+                        invalid_state_root_err = (
+                            "invalid_state_root: expanded --state-root must not contain NUL "
+                            f"or control/bidi characters: {_forge_display_text(expanded_sr_text)}"
+                        )
+                    elif any(
+                        seg in (".", "..") for seg in re.split(r"[/\\]", expanded_sr_text)
+                    ) or any(part in (".", "..") for part in expanded_sr.parts):
+                        invalid_state_root_err = (
+                            "invalid_state_root: expanded --state-root must not contain '.' "
+                            f"or '..' segments: {_forge_display_text(expanded_sr_text)}"
+                        )
+                    elif not expanded_sr.is_absolute():
+                        invalid_state_root_err = (
+                            "invalid_state_root: --state-root must be an absolute path: "
+                            f"{_forge_display_text(stripped_sr)}"
+                        )
+                    else:
+                        try:
+                            sr_is_symlink = expanded_sr.is_symlink()
+                        except OSError as exc:
+                            invalid_state_root_err = (
+                                "invalid_state_root: --state-root cannot be inspected: "
+                                f"{_forge_display_text(str(exc))}"
+                            )
+                        else:
+                            if sr_is_symlink:
+                                invalid_state_root_err = (
+                                    "invalid_state_root: --state-root must not be a symlink: "
+                                    f"{_forge_display_text(expanded_sr_text)}"
+                                )
+                            else:
+                                cli_state_root = expanded_sr
 
     effective_state: StateRoot | None = None
     if invalid_state_root_err is None:
@@ -5858,10 +6061,16 @@ def _preflight_antigravity_install_args(
                     "HOME must not contain NUL or control/bidi characters: "
                     f"{_forge_display_text(raw_home_env)}",
                 )
-            if raw_home_env and ".." in re.split(r"[/\\]", raw_home_env):
+            if raw_home_env and _has_dot_segments(raw_home_env.strip()):
                 return (
                     None,
-                    "HOME must not contain '..' segments: "
+                    "HOME must not contain '.' or '..' segments: "
+                    f"{_forge_display_text(raw_home_env)}",
+                )
+            if raw_home_env.strip() and not Path(raw_home_env.strip()).is_absolute():
+                return (
+                    None,
+                    "HOME must be an absolute path: "
                     f"{_forge_display_text(raw_home_env)}",
                 )
 
