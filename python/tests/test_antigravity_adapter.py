@@ -15692,3 +15692,221 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     )
     assert fb_steps == [] and fb_ack is None
     assert "board drain skipped" in err_fb_corrupt.getvalue()
+
+    # ── 19. R37-S1: Slot-aware wrapper suppression, bare UUID child lists, and depth-7 alignment ──
+    u1_r37 = "11111111-1111-4111-8111-111111111111"
+    u2_r37 = "22222222-2222-4222-8222-222222222222"
+    root_u_r37 = "99999999-9999-4999-8999-999999999999"
+
+    # Metadata string lists & metadata dicts without ID keys do NOT suppress outer ID
+    assert bridge_mod._extract_spawned_child_ids(
+        {"conversationId": u1_r37, "agents": ["pact-backend-coder"]},
+        exclude_id=root_u_r37,
+    ) == [u1_r37]
+    assert bridge_mod._extract_spawned_child_ids(
+        {"childConversationId": u1_r37, "workers": ["backend-coder"]},
+        exclude_id=root_u_r37,
+    ) == [u1_r37]
+    assert bridge_mod._extract_spawned_child_ids(
+        {"conversationId": u1_r37, "subagents": [{"name": "coder", "status": "running"}]},
+        exclude_id=root_u_r37,
+    ) == [u1_r37]
+
+    # Bare canonical RFC-4122 UUIDs inside explicit child lists ARE extracted (nested too),
+    # while non-UUID hyphenated words like "pact-backend-coder" are NOT.
+    assert bridge_mod._extract_spawned_child_ids(
+        {"subagents": [u1_r37, u2_r37]}, exclude_id=root_u_r37
+    ) == [u1_r37, u2_r37]
+    assert bridge_mod._extract_spawned_child_ids(
+        {"subagents": [[u1_r37], [u2_r37]]}, exclude_id=root_u_r37
+    ) == [u1_r37, u2_r37]
+    assert bridge_mod._extract_spawned_child_ids(
+        json.dumps({"subagents": [u1_r37, u2_r37]}), exclude_id=root_u_r37
+    ) == [u1_r37, u2_r37]
+    assert (
+        bridge_mod._extract_spawned_child_ids(
+            {"subagents": ["pact-backend-coder"]}, exclude_id=root_u_r37
+        )
+        == []
+    )
+
+    # Wrapper IDs stay suppressed when nested children carry recognized excluded ID slots
+    assert (
+        bridge_mod._extract_spawned_child_ids(
+            {"conversationId": "wrapper-sess", "subagents": [{"conversationId": root_u_r37}]},
+            exclude_id=root_u_r37,
+        )
+        == []
+    )
+    assert (
+        bridge_mod._extract_spawned_child_ids(
+            {"conversationId": "wrapper-sess", "subagents": [root_u_r37]},
+            exclude_id=root_u_r37,
+        )
+        == []
+    )
+    assert (
+        bridge_mod._extract_spawned_child_ids(
+            {
+                "conversationId": "wrapper-sess",
+                "subagents": [f"Spawned conversation id: {root_u_r37}"],
+            },
+            exclude_id=root_u_r37,
+        )
+        == []
+    )
+    assert (
+        bridge_mod._extract_spawned_child_ids(
+            {
+                "conversationId": "wrapper-sess",
+                "subagents": [json.dumps({"conversationId": root_u_r37})],
+            },
+            exclude_id=root_u_r37,
+        )
+        == []
+    )
+
+    # Depth-7 wrapper: mapping at depth==7 does NOT enter untraversable depth==8 list and extracts u1
+    depth7_wrapper = [
+        {
+            "subagents": [
+                {
+                    "subagents": [
+                        {
+                            "subagents": [
+                                {
+                                    "conversationId": u1_r37,
+                                    "subagents": [{"conversationId": u2_r37}],
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+    assert bridge_mod._extract_spawned_child_ids(depth7_wrapper, exclude_id=root_u_r37) == [
+        u1_r37
+    ]
+
+    # ── 20. R37-N1: Whitespace-aware _spec_type_and_name (preserves lead-persona filtering) ──
+    assert bridge_mod._spec_type_and_name(
+        {
+            "TypeName": "   ",
+            "subagent_type": "pact-backend-coder",
+            "Name": "   ",
+            "name": "coder-1",
+        }
+    ) == ("pact-backend-coder", "coder-1")
+    assert bridge_mod._spec_type_and_name(
+        {"TypeName": "pact-orchestrator", "subagent_type": "pact-backend-coder"}
+    ) == (None, None)
+    assert bridge_mod._spec_type_and_name(
+        {"TypeName": "\t\n", "agent_type": "pact-architect", "Role": "  ", "role": "arch-1"}
+    ) == ("pact-architect", "arch-1")
+
+    # ── 21. MIN-R37-01 & R37-N2: Explicit-identity worktree teammate & deleted-worktree fallback ──
+    board_wt.add_member(wt_lead_ctx, name="coder-exp", agent_type="pact-backend-coder")
+    board_wt.send_message(wt_lead_ctx, to="coder-exp", message="Explicit worktree msg 1")
+    child_exp_sid = "ee370004-4444-4444-8444-000000000004"
+
+    # Explicit-identity teammate with parentConversationId, NO record_spawned_children entry,
+    # NO teamName -> resolves parent's custom team & drains/acks board message via _lookup_session_project_dir
+    seen_exp_events: list[EventV1] = []
+    err_exp_1 = io.StringIO()
+    res_exp_1 = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_exp_sid,
+            parentConversationId=root_sid_wt,
+            agentType="pact-backend-coder",
+            agentName="coder-exp",
+            lastUserInput="explicit worktree turn 1",
+            cwd=str(wt_dir),
+            workspacePaths=[str(wt_dir)],
+        ),
+        cfg_wt,
+        evaluator=lambda ev: (seen_exp_events.append(ev), [])[1],
+        stderr=err_exp_1,
+    )
+    assert err_exp_1.getvalue() == ""
+    assert seen_exp_events[-1].team is not None
+    assert seen_exp_events[-1].team.name == "custom-parent-team"
+    exp_msgs_1 = [s["systemMessage"]["systemMessage"] for s in res_exp_1.get("injectSteps", [])]
+    assert any("Explicit worktree msg 1" in m for m in exp_msgs_1)
+
+    err_exp_2 = io.StringIO()
+    res_exp_2 = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_exp_sid,
+            parentConversationId=root_sid_wt,
+            agentType="pact-backend-coder",
+            agentName="coder-exp",
+            lastUserInput="explicit worktree turn 2",
+            cwd=str(wt_dir),
+            workspacePaths=[str(wt_dir)],
+        ),
+        cfg_wt,
+        evaluator=lambda _ev: [],
+        stderr=err_exp_2,
+    )
+    assert err_exp_2.getvalue() == ""
+    assert res_exp_2.get("injectSteps", []) == []
+
+    # R37-N2: Deleted worktree cwd (invalid_project) falls back silently to persisted projectDir
+    wt_deleted = repo_wt / ".worktrees" / "cleaned-up-wt"
+    wt_deleted.mkdir(parents=True)
+    wt_deleted.rmdir()
+    assert not wt_deleted.exists()
+    board_wt.send_message(wt_lead_ctx, to="coder-wt", message="Post-cleanup msg")
+
+    err_del_1 = io.StringIO()
+    res_del_1 = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_wt_sid,
+            rootConversationId=root_sid_wt,
+            lastUserInput="after worktree cleanup",
+            cwd=str(wt_deleted),
+            workspacePaths=[str(wt_deleted)],
+        ),
+        cfg_wt,
+        evaluator=lambda _ev: [],
+        stderr=err_del_1,
+    )
+    assert err_del_1.getvalue() == ""
+    del_msgs_1 = [s["systemMessage"]["systemMessage"] for s in res_del_1.get("injectSteps", [])]
+    assert any("Post-cleanup msg" in m for m in del_msgs_1)
+
+    err_del_2 = io.StringIO()
+    res_del_2 = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_wt_sid,
+            rootConversationId=root_sid_wt,
+            lastUserInput="after cleanup turn 2",
+            cwd=str(wt_deleted),
+            workspacePaths=[str(wt_deleted)],
+        ),
+        cfg_wt,
+        evaluator=lambda _ev: [],
+        stderr=err_del_2,
+    )
+    assert err_del_2.getvalue() == ""
+    assert res_del_2.get("injectSteps", []) == []
+
+    # Non-existent dir with NO fallback still logs invalid_project to stderr
+    err_no_fb = io.StringIO()
+    no_fb_steps, no_fb_ack = bridge_mod._drain_board_messages(
+        st_r36_s2,
+        project_dir=str(wt_deleted),
+        fallback_project_dir=None,
+        board_session_id=root_sid_wt,
+        role="teammate",
+        agent_type="pact-backend-coder",
+        agent_name="coder-wt",
+        stderr=err_no_fb,
+    )
+    assert no_fb_steps == [] and no_fb_ack is None
+    assert "board drain skipped" in err_no_fb.getvalue()

@@ -448,6 +448,7 @@ sandbox_env() {
   export HOME="$PACT_HOME/claude-compat/home"
   export CLAUDE_CONFIG_DIR="$PACT_HOME"
   export KIMI_CODE_HOME="$WORK/kimi-code-home"
+  export ANTIGRAVITY_CONFIG_DIR="$WORK/antigravity-config"
   export DSH_HOME="$PACT_HOME/dsh"
   export XDG_CACHE_HOME="$PACT_HOME/cache/xdg"
   export XDG_CONFIG_HOME="$PACT_HOME/config/xdg"
@@ -462,6 +463,7 @@ sandbox_env() {
   export XDG_DATA_HOME="$PACT_HOME/cache/xdg-data"
   export CLAUDE_PROJECT_DIR="$WORK/project"
   export PACT_TEST_MEMORY_DIR=""
+  unset PACT_ADAPTER ANTIGRAVITY_PLUGIN_ROOT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_SESSION_ID AGY_SESSION_ID ANTIGRAVITY_APP_DATA_DIR ANTIGRAVITY_AGENT DSH_SESSION_ID DSH_PROFILE KIMI_CODE_SESSION_ID KIMI_PLUGIN_ROOT CLAUDE_PLUGIN_ROOT 2>/dev/null || true
   mkdir -p "$PACT_HOME" "$HOME" "$DSH_HOME" "$WORK/project"
 }
 
@@ -859,11 +861,12 @@ migration_phase() (
   export CLAUDE_CONFIG_DIR="$PACT_HOME"
   export CLAUDE_PROJECT_DIR="$mig/project"
   export KIMI_CODE_HOME="$mig/kimi-code-home"
+  export ANTIGRAVITY_CONFIG_DIR="$mig/antigravity-config"
   export DSH_HOME="$mig/dsh"
   export XDG_CACHE_HOME="$PACT_HOME/cache/xdg"
   export XDG_CONFIG_HOME="$PACT_HOME/config/xdg"
   export HF_HOME="$PACT_HOME/cache/huggingface"
-  unset PACT_TEST_MEMORY_DIR 2>/dev/null || true
+  unset PACT_TEST_MEMORY_DIR PACT_ADAPTER ANTIGRAVITY_PLUGIN_ROOT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_SESSION_ID AGY_SESSION_ID ANTIGRAVITY_APP_DATA_DIR ANTIGRAVITY_AGENT DSH_SESSION_ID DSH_PROFILE KIMI_CODE_SESSION_ID KIMI_PLUGIN_ROOT CLAUDE_PLUGIN_ROOT 2>/dev/null || true
   mkdir -p "$HOME/.claude/pact-memory" "$PACT_HOME" "$mig/project"
   local source_db="$HOME/.claude/pact-memory/memory.db"
 

@@ -477,6 +477,128 @@ def test_doctor_reports_the_contract_payload(
     assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 27
     assert payload["contract_artifact"] == "docs/state-contract.md"
 
+    # R37-S2: tools/state-contract-lane.sh sandbox_env() and migration_phase() must pin
+    # ANTIGRAVITY_CONFIG_DIR under $WORK (outside $PACT_HOME) and unset host adapter/session
+    # auto-detection env vars so `pact doctor --json` never escapes to the caller's live plugin.
+    repo_root = Path(__file__).resolve().parents[2]
+    lane_lines = (repo_root / "tools" / "state-contract-lane.sh").read_text(encoding="utf-8").splitlines()
+
+    sb_start = lane_lines.index("sandbox_env() {")
+    sb_end = lane_lines.index("}", sb_start)
+    sandbox_fn_src = "\n".join(lane_lines[sb_start : sb_end + 1])
+
+    mig_start = lane_lines.index("migration_phase() (")
+    mig_mkdir_idx = next(
+        idx for idx in range(mig_start + 1, len(lane_lines))
+        if lane_lines[idx].strip().startswith('mkdir -p "$HOME/.claude/pact-memory"')
+    )
+    mig_preamble_src = "\n".join(lane_lines[mig_start + 1 : mig_mkdir_idx + 1])
+
+    poisoned_agy = tmp_path / "poisoned-agy"
+    broken_plugin = poisoned_agy / "plugins" / "pact"
+    broken_plugin.mkdir(parents=True)
+    (broken_plugin / "plugin.json").write_text("{broken\n", encoding="utf-8")
+    (broken_plugin / "hooks.json").write_text("{broken\n", encoding="utf-8")
+    (broken_plugin / "pact-config.json").write_text("{broken\n", encoding="utf-8")
+
+    host_adapter_vars = (
+        "PACT_ADAPTER",
+        "ANTIGRAVITY_PLUGIN_ROOT",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_SESSION_ID",
+        "AGY_SESSION_ID",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_AGENT",
+        "DSH_SESSION_ID",
+        "DSH_PROFILE",
+        "KIMI_CODE_SESSION_ID",
+        "KIMI_PLUGIN_ROOT",
+        "CLAUDE_PLUGIN_ROOT",
+    )
+    poisoned_env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PYTHONPATH": str(repo_root / "python" / "src"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "ANTIGRAVITY_CONFIG_DIR": str(poisoned_agy),
+        "PACT_ADAPTER": "antigravity",
+        "ANTIGRAVITY_PLUGIN_ROOT": str(broken_plugin),
+        "ANTIGRAVITY_CONVERSATION_ID": "host-conv",
+        "ANTIGRAVITY_SESSION_ID": "host-sess",
+        "AGY_SESSION_ID": "host-agy",
+        "ANTIGRAVITY_APP_DATA_DIR": str(tmp_path / "host-app-data"),
+        "ANTIGRAVITY_AGENT": "pact-orchestrator",
+        "DSH_SESSION_ID": "host-dsh",
+        "DSH_PROFILE": "host-prof",
+        "KIMI_CODE_SESSION_ID": "host-kimi",
+        "KIMI_PLUGIN_ROOT": str(tmp_path / "host-kimi-plugin"),
+        "CLAUDE_PLUGIN_ROOT": str(tmp_path / "host-claude-plugin"),
+        "PACT_TEST_MEMORY_DIR": str(tmp_path / "host-test-mem"),
+    }
+
+    sb_work = tmp_path / "lane-sandbox-work"
+    sb_work.mkdir()
+    sb_script = (
+        "set -euo pipefail\n"
+        f"{sandbox_fn_src}\n"
+        "sandbox_env\n"
+        '"$PYTHON" -c "import json, os, sys; '
+        'open(sys.argv[1], \'w\').write(json.dumps(dict(os.environ)))" "$WORK/env.json"\n'
+        '"$PYTHON" -m pact_harness doctor --json > "$WORK/doctor.json"\n'
+    )
+    sb_res = subprocess.run(
+        ["bash", "-c", sb_script],
+        cwd=str(repo_root),
+        env={**poisoned_env, "WORK": str(sb_work), "PYTHON": sys.executable},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sb_res.returncode == 0, (sb_res.stdout, sb_res.stderr)
+    sb_env = json.loads((sb_work / "env.json").read_text(encoding="utf-8"))
+    assert sb_env["ANTIGRAVITY_CONFIG_DIR"] == str(sb_work / "antigravity-config")
+    assert not Path(sb_env["ANTIGRAVITY_CONFIG_DIR"]).is_relative_to(Path(sb_env["PACT_HOME"]))
+    for key in host_adapter_vars:
+        assert key not in sb_env, (key, sb_env.get(key))
+    sb_doc_text = (sb_work / "doctor.json").read_text(encoding="utf-8")
+    sb_doc = json.loads(sb_doc_text)
+    assert sb_doc["adapter"] == "mcp", sb_doc
+    assert sb_doc.get("antigravity_plugin") is None, sb_doc
+    assert sb_doc["errors"] == [], sb_doc
+    assert str(poisoned_agy) not in sb_doc_text and str(poisoned_agy) not in sb_res.stderr
+
+    mig_work = tmp_path / "lane-migration-work"
+    mig_work.mkdir()
+    mig_script = (
+        "set -euo pipefail\n"
+        "_run_mig_env() {\n"
+        f"{mig_preamble_src}\n"
+        '  "$PYTHON" -c "import json, os, sys; '
+        'open(sys.argv[1], \'w\').write(json.dumps(dict(os.environ)))" "$WORK/mig-env.json"\n'
+        '  "$PYTHON" -m pact_harness doctor --json > "$WORK/mig-doctor.json"\n'
+        "}\n"
+        "_run_mig_env\n"
+    )
+    mig_res = subprocess.run(
+        ["bash", "-c", mig_script],
+        cwd=str(repo_root),
+        env={**poisoned_env, "WORK": str(mig_work), "PYTHON": sys.executable},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert mig_res.returncode == 0, (mig_res.stdout, mig_res.stderr)
+    mig_env = json.loads((mig_work / "mig-env.json").read_text(encoding="utf-8"))
+    assert mig_env["ANTIGRAVITY_CONFIG_DIR"] == str(mig_work / "migration" / "antigravity-config")
+    assert not Path(mig_env["ANTIGRAVITY_CONFIG_DIR"]).is_relative_to(Path(mig_env["PACT_HOME"]))
+    for key in (*host_adapter_vars, "PACT_TEST_MEMORY_DIR"):
+        assert key not in mig_env, (key, mig_env.get(key))
+    mig_doc_text = (mig_work / "mig-doctor.json").read_text(encoding="utf-8")
+    mig_doc = json.loads(mig_doc_text)
+    assert mig_doc["adapter"] == "mcp", mig_doc
+    assert mig_doc.get("antigravity_plugin") is None, mig_doc
+    assert mig_doc["errors"] == [], mig_doc
+    assert str(poisoned_agy) not in mig_doc_text and str(poisoned_agy) not in mig_res.stderr
+
 
 def test_r23_c_s1_resolve_row_is_lazy_for_antigravity_config_dir(tmp_path: Path) -> None:
     """R23-C-S1: malformed ANTIGRAVITY_CONFIG_DIR must not break unrelated rows or unknown-row KeyError."""

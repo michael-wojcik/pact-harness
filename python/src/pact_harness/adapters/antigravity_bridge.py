@@ -278,6 +278,9 @@ _SPAWN_ENVELOPE_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _TEXT_CHILD_ID_SHAPE_RE = re.compile(r"[0-9/_-]")
+_CANONICAL_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 _NON_CHILD_ID_PLACEHOLDERS: frozenset[str] = frozenset(
     {
         "none",
@@ -1826,28 +1829,29 @@ def _extract_spawned_child_ids(
     """
     exclude_key = _role_session_key(exclude_id) if exclude_id else None
 
-    def _valid_candidate_key(raw: str) -> str | None:
+    def _classify_candidate(raw: str) -> tuple[str | None, bool]:
+        """Return ``(valid_child_key, is_excluded_slot)`` for one raw ID string (R37-S1)."""
         raw_clean = raw.strip()
         if not raw_clean:
-            return None
+            return None, False
         raw_leaf = _extract_conversation_leaf(raw_clean)
         if (
             raw_clean.lower() in _NON_CHILD_ID_PLACEHOLDERS
             or raw_leaf.lower() in _NON_CHILD_ID_PLACEHOLDERS
         ):
-            return None
+            return None, False
         child_key = _role_session_key(raw_clean)
         if not child_key or child_key.lower() in _NON_CHILD_ID_PLACEHOLDERS:
-            return None
+            return None, False
         if exclude_key is not None and child_key == exclude_key:
-            return None
-        return child_key
+            return None, True
+        return child_key, False
 
     def _filter_candidates(raw_candidates: Sequence[str]) -> list[str]:
         seen: set[str] = set()
         ordered: list[str] = []
         for raw in raw_candidates:
-            child_key = _valid_candidate_key(raw)
+            child_key, _ = _classify_candidate(raw)
             if child_key is None or child_key in seen:
                 continue
             seen.add(child_key)
@@ -1856,23 +1860,25 @@ def _extract_spawned_child_ids(
 
     def _collect_from_mapping(
         obj: Mapping[str, Any], dest: list[str], *, depth: int = 0
-    ) -> None:
-        # Inspect nested child containers first (R36-S1): if present and non-empty
-        # with child entries, treat ``obj`` as a wrapper and ignore wrapper IDs.
-        nested_has_children = False
-        if depth < 8:
+    ) -> bool:
+        # Inspect nested child containers first (R36-S1 / R37-S1): align depth
+        # guard (`depth + 1 < 8`) with `_collect_from_json_value`'s `depth < 8`
+        # and only suppress ``obj``'s own top-level ID keys when nested
+        # containers actually carried at least one valid or excluded ID slot.
+        nested_saw_id_slot = False
+        if depth + 1 < 8:
             for list_key in ("subagents", "Subagents", "workers", "agents"):
                 nested = obj.get(list_key)
-                if isinstance(nested, list) and any(
-                    isinstance(item, Mapping) or (isinstance(item, str) and item.strip())
-                    for item in nested
+                if isinstance(nested, list) and _collect_from_json_value(
+                    nested, dest, depth=depth + 1, allow_bare_uuid_str=True
                 ):
-                    nested_has_children = True
-                    _collect_from_json_value(nested, dest, depth=depth + 1)
-        if nested_has_children:
-            return
+                    nested_saw_id_slot = True
+        if nested_saw_id_slot:
+            return True
         # On a leaf child object, emit at most ONE valid non-placeholder,
-        # non-excluded ID in priority order so multi-ID dicts never shift slots.
+        # non-excluded ID in priority order so multi-ID dicts never shift slots,
+        # while tracking excluded slots if no later alias key succeeds.
+        saw_excluded = False
         for key in (
             "childConversationId",
             "child_conversation_id",
@@ -1883,54 +1889,94 @@ def _extract_spawned_child_ids(
             "agent_id",
         ):
             val = obj.get(key)
-            if isinstance(val, str) and _valid_candidate_key(val) is not None:
-                dest.append(val.strip())
-                break
+            if isinstance(val, str):
+                valid_key, is_excluded = _classify_candidate(val)
+                if valid_key is not None:
+                    dest.append(val.strip())
+                    return True
+                if is_excluded:
+                    saw_excluded = True
+        return saw_excluded
 
-    def _collect_from_json_value(parsed: Any, dest: list[str], *, depth: int) -> None:
+    def _collect_from_json_value(
+        parsed: Any,
+        dest: list[str],
+        *,
+        depth: int,
+        allow_bare_uuid_str: bool = False,
+    ) -> bool:
         if isinstance(parsed, Mapping):
-            _collect_from_mapping(parsed, dest, depth=depth)
-        elif isinstance(parsed, list) and depth < 8:
+            return _collect_from_mapping(parsed, dest, depth=depth)
+        if isinstance(parsed, list) and depth < 8:
+            saw_slot = False
             for item in parsed:
                 if isinstance(item, Mapping):
-                    _collect_from_mapping(item, dest, depth=depth + 1)
+                    if _collect_from_mapping(item, dest, depth=depth + 1):
+                        saw_slot = True
                 elif isinstance(item, str) and item.strip():
-                    dest.extend(
-                        _extract_spawned_child_ids(
-                            item, exclude_id=exclude_id, _depth=depth + 1
+                    stripped_item = item.strip()
+                    if allow_bare_uuid_str and _CANONICAL_UUID_RE.fullmatch(stripped_item):
+                        valid_key, is_excluded = _classify_candidate(stripped_item)
+                        if valid_key is not None:
+                            dest.append(stripped_item)
+                            saw_slot = True
+                        elif is_excluded:
+                            saw_slot = True
+                    else:
+                        sub_ids, sub_saw_slot = _extract_with_slot(
+                            stripped_item, depth=depth + 1
                         )
-                    )
+                        if sub_ids:
+                            dest.extend(sub_ids)
+                        if sub_saw_slot:
+                            saw_slot = True
                 elif isinstance(item, list):
-                    _collect_from_json_value(item, dest, depth=depth + 1)
+                    if _collect_from_json_value(
+                        item,
+                        dest,
+                        depth=depth + 1,
+                        allow_bare_uuid_str=allow_bare_uuid_str,
+                    ):
+                        saw_slot = True
+            return saw_slot
+        return False
 
-    candidates: list[str] = []
-    if isinstance(result_value, Mapping):
-        _collect_from_mapping(result_value, candidates, depth=_depth)
-        return _filter_candidates(candidates)
-    if isinstance(result_value, list):
-        _collect_from_json_value(result_value, candidates, depth=_depth)
-        return _filter_candidates(candidates)
-    if isinstance(result_value, str) and result_value.strip():
-        stripped_result = result_value.strip()
-        # Tier 1a: whole-string JSON object or array.
-        parsed_whole: Any = None
-        if stripped_result[:1] in ("{", "["):
-            try:
-                parsed_whole = json.loads(stripped_result)
-            except (ValueError, RecursionError):
-                parsed_whole = None
-        if isinstance(parsed_whole, (Mapping, list)):
-            whole_candidates: list[str] = []
-            _collect_from_json_value(parsed_whole, whole_candidates, depth=_depth)
-            return _filter_candidates(whole_candidates)
-        else:
+    def _extract_with_slot(val: Any, *, depth: int) -> tuple[list[str], bool]:
+        local_candidates: list[str] = []
+        if isinstance(val, Mapping):
+            saw_slot = _collect_from_mapping(val, local_candidates, depth=depth)
+            ordered = _filter_candidates(local_candidates)
+            return ordered, bool(ordered) or saw_slot
+        if isinstance(val, list):
+            saw_slot = _collect_from_json_value(val, local_candidates, depth=depth)
+            ordered = _filter_candidates(local_candidates)
+            return ordered, bool(ordered) or saw_slot
+        if isinstance(val, str) and val.strip():
+            stripped_result = val.strip()
+            # Tier 1a: whole-string JSON object or array.
+            parsed_whole: Any = None
+            if stripped_result[:1] in ("{", "["):
+                try:
+                    parsed_whole = json.loads(stripped_result)
+                except (ValueError, RecursionError):
+                    parsed_whole = None
+            if isinstance(parsed_whole, (Mapping, list)):
+                whole_candidates: list[str] = []
+                saw_slot = _collect_from_json_value(
+                    parsed_whole, whole_candidates, depth=depth
+                )
+                ordered = _filter_candidates(whole_candidates)
+                return ordered, bool(ordered) or saw_slot
+
             # Tier 1b (explicit host spawn-envelope lines) strictly precedes
             # Tier 1c (standalone JSON/NDJSON lines) in multiline non-JSON text (R23-C-N1).
             envelope_candidates: list[str] = []
+            envelope_saw_excluded = False
             json_line_candidates: list[str] = []
+            json_line_saw_slot = False
             saw_non_empty = False
             all_lines_structured_json = True
-            for line in result_value.splitlines():
+            for line in val.splitlines():
                 stripped_line = line.strip()
                 if not stripped_line:
                     continue
@@ -1941,57 +1987,81 @@ def _extract_spawned_child_ids(
                     except (ValueError, RecursionError):
                         parsed_line = None
                     if isinstance(parsed_line, (Mapping, list)):
-                        _collect_from_json_value(
-                            parsed_line, json_line_candidates, depth=_depth
-                        )
+                        if _collect_from_json_value(
+                            parsed_line, json_line_candidates, depth=depth
+                        ):
+                            json_line_saw_slot = True
                         continue
                 all_lines_structured_json = False
                 env_match = _SPAWN_ENVELOPE_LINE_RE.match(stripped_line)
                 if env_match is not None:
-                    val = env_match.group(1)
-                    if _TEXT_CHILD_ID_SHAPE_RE.search(val):
-                        envelope_candidates.append(val)
+                    env_val = env_match.group(1)
+                    if _TEXT_CHILD_ID_SHAPE_RE.search(env_val):
+                        valid_key, is_excluded = _classify_candidate(env_val)
+                        if valid_key is not None:
+                            envelope_candidates.append(env_val)
+                        elif is_excluded:
+                            envelope_saw_excluded = True
 
             envelope_ordered = _filter_candidates(envelope_candidates)
             if envelope_ordered:
-                return envelope_ordered
+                return envelope_ordered, True
             json_line_ordered = _filter_candidates(json_line_candidates)
             if json_line_ordered or (saw_non_empty and all_lines_structured_json):
-                return json_line_ordered
+                return json_line_ordered, bool(json_line_ordered) or json_line_saw_slot
 
-        # Tier 2: embedded prose regex fallback when Tiers 1a-1c yield nothing.
-        positioned: list[tuple[int, str]] = []
-        for match in _SPAWN_CHILD_JSON_ID_RE.finditer(result_value):
-            positioned.append((match.start(), match.group(1)))
-        for match in _SPAWN_CHILD_TEXT_ID_RE.finditer(result_value):
-            val = match.group(1)
-            if _TEXT_CHILD_ID_SHAPE_RE.search(val):
-                positioned.append((match.start(), val))
-        positioned.sort(key=lambda item: item[0])
-        candidates.extend(val for _, val in positioned)
+            # Tier 2: embedded prose regex fallback when Tiers 1a-1c yield nothing.
+            positioned: list[tuple[int, str]] = []
+            tier2_saw_excluded = False
+            for match in _SPAWN_CHILD_JSON_ID_RE.finditer(val):
+                m_val = match.group(1)
+                valid_key, is_excluded = _classify_candidate(m_val)
+                if valid_key is not None:
+                    positioned.append((match.start(), m_val))
+                elif is_excluded:
+                    tier2_saw_excluded = True
+            for match in _SPAWN_CHILD_TEXT_ID_RE.finditer(val):
+                m_val = match.group(1)
+                if _TEXT_CHILD_ID_SHAPE_RE.search(m_val):
+                    valid_key, is_excluded = _classify_candidate(m_val)
+                    if valid_key is not None:
+                        positioned.append((match.start(), m_val))
+                    elif is_excluded:
+                        tier2_saw_excluded = True
+            positioned.sort(key=lambda item: item[0])
+            local_candidates.extend(m_val for _, m_val in positioned)
+            ordered = _filter_candidates(local_candidates)
+            return ordered, (
+                bool(ordered)
+                or envelope_saw_excluded
+                or json_line_saw_slot
+                or tier2_saw_excluded
+            )
 
-    return _filter_candidates(candidates)
+        return [], False
+
+    return _extract_with_slot(result_value, depth=_depth)[0]
+
+
+def _first_nonblank(mapping: Mapping[str, Any], keys: Sequence[str]) -> str | None:
+    """Return the first non-blank string value for ``keys`` in ``mapping`` (R37-N1)."""
+    for key in keys:
+        val = mapping.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+    return None
 
 
 def _spec_type_and_name(spec: Mapping[str, Any]) -> tuple[str | None, str | None]:
     """Extract sanitized (agent_type, agent_name) from one spawn spec."""
-    raw_type = (
-        spec.get("TypeName")
-        or spec.get("subagent_type")
-        or spec.get("type_name")
-        or spec.get("agentType")
-        or spec.get("agent_type")
+    raw_type = _first_nonblank(
+        spec, ("TypeName", "subagent_type", "type_name", "agentType", "agent_type")
     )
     agent_type = _sanitize_teammate_agent_type(raw_type)
     explicit_name = _sanitize_teammate_agent_name(
-        spec.get("Name")
-        or spec.get("name")
-        or spec.get("agentName")
-        or spec.get("agent_name")
+        _first_nonblank(spec, ("Name", "name", "agentName", "agent_name"))
     )
-    role_name = _sanitize_teammate_agent_name(
-        spec.get("Role") or spec.get("role")
-    )
+    role_name = _sanitize_teammate_agent_name(_first_nonblank(spec, ("Role", "role")))
     agent_name = explicit_name or role_name
     if (
         agent_type is not None
@@ -4739,7 +4809,8 @@ def _drain_board_messages(
     drained: Any = None
     effective_project_dir: str | None = None
     effective_member_name: str | None = member_name
-    for cand_dir in candidate_dirs:
+    for idx, cand_dir in enumerate(candidate_dirs):
+        has_fallback = idx + 1 < len(candidate_dirs)
         attempt_member = member_name
         try:
             drained = drain_session(
@@ -4773,14 +4844,19 @@ def _drain_board_messages(
                     effective_member_name = None
                     break
                 except BoardError as retry_exc:
-                    if getattr(retry_exc, "code", "") in _QUIET_BOARD_DRAIN_CODES:
+                    retry_code = getattr(retry_exc, "code", "")
+                    if retry_code in _QUIET_BOARD_DRAIN_CODES or (
+                        retry_code == "invalid_project" and has_fallback
+                    ):
                         continue
                     _stderr_log(stderr, f"pact-antigravity: board drain skipped: {retry_exc}")
                     return [], None
                 except (OSError, ValueError) as retry_exc:
                     _stderr_log(stderr, f"pact-antigravity: board drain skipped: {retry_exc}")
                     return [], None
-            if exc_code in _QUIET_BOARD_DRAIN_CODES:
+            if exc_code in _QUIET_BOARD_DRAIN_CODES or (
+                exc_code == "invalid_project" and has_fallback
+            ):
                 continue
             _stderr_log(stderr, f"pact-antigravity: board drain skipped: {exc}")
             return [], None
