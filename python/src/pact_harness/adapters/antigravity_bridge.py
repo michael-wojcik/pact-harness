@@ -1667,18 +1667,16 @@ def _roles_lock_path(state_root: Path) -> Path:
 def _role_session_key(raw_session_id: str) -> str:
     """Return a collision-resistant <=64-char lookup key for ``antigravity-roles.json``.
 
-    Conversation IDs whose hierarchical leaf is <=63 chars (or 64 chars starting
-    with an ASCII alphanumeric character) map identically to ``sanitize_session_id``
-    for 100% backward compatibility. Leaves >64 chars — or 64-char leaves starting
-    with a non-ASCII-alphanumeric character where ``sanitize_id`` prepends ``"x"``
-    and truncates the 64th char (R30-N2) — append an 8-hex SHA-256 digest of the
-    full leaf so distinct long IDs sharing a prefix never collide.
+    Standard ASCII ``[A-Za-z0-9][A-Za-z0-9_-]{0,63}`` leaves (including UUIDs)
+    satisfy ``clean == leaf`` and ``len(leaf) <= 64``, mapping identically to
+    ``sanitize_session_id`` for 100% backward compatibility. Leaves >64 chars
+    or leaves modified by sanitization (e.g. punctuation such as ``"conv.1"``
+    vs ``"conv:1"`` or leading underscore ``"_abc"`` vs ``"x_abc"``) append an
+    8-hex SHA-256 digest of the raw leaf so distinct IDs never collide (R30-N2 / R42-C-S1).
     """
     leaf = _extract_conversation_leaf(raw_session_id) if isinstance(raw_session_id, str) else ""
     clean = sanitize_session_id(raw_session_id)
-    if len(leaf) > 64 or (
-        len(leaf) == 64 and not (leaf[0].isascii() and leaf[0].isalnum())
-    ):
+    if leaf and (clean != leaf or len(leaf) > 64):
         digest = hashlib.sha256(leaf.encode("utf-8")).hexdigest()[:8]
         return f"{clean[:55]}-{digest}"
     return clean
@@ -1856,12 +1854,14 @@ def _sanitize_teammate_agent_name(value: Any) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class _SpawnedChildSlot:
-    """One extracted spawn result slot preserving batch list positions (R40-C-S1)."""
+    """One extracted spawn result slot preserving batch list positions (R40-C-S1 / R42-C-B1)."""
 
     child_id: str | None
     agent_name: str | None = None
     agent_type: str | None = None
     structured: bool = False
+    positional_safe: bool = True
+    from_prose_fallback: bool = False
 
 
 def _result_type_and_name(mapping: Mapping[str, Any]) -> tuple[str | None, str | None]:
@@ -1915,7 +1915,9 @@ def _extract_spawned_child_slots(
             return None, True
         return child_key, False
 
-    def _filter_flat_candidates(raw_candidates: Sequence[str]) -> list[_SpawnedChildSlot]:
+    def _filter_flat_candidates(
+        raw_candidates: Sequence[str], *, from_prose_fallback: bool = False
+    ) -> list[_SpawnedChildSlot]:
         seen: set[str] = set()
         ordered: list[_SpawnedChildSlot] = []
         for raw in raw_candidates:
@@ -1923,7 +1925,14 @@ def _extract_spawned_child_slots(
             if child_key is None or child_key in seen:
                 continue
             seen.add(child_key)
-            ordered.append(_SpawnedChildSlot(child_id=child_key, structured=False))
+            ordered.append(
+                _SpawnedChildSlot(
+                    child_id=child_key,
+                    structured=False,
+                    positional_safe=False,
+                    from_prose_fallback=from_prose_fallback,
+                )
+            )
         return ordered
 
     def _collect_from_mapping(
@@ -2021,11 +2030,36 @@ def _extract_spawned_child_slots(
                             if is_excluded:
                                 saw_slot = True
                     else:
+                        # Inside a JSON array, a non-list string element represents AT MOST ONE
+                        # batch slot (R42-C-B1(b)) so multiple IDs inside one string never shift
+                        # subsequent array elements out of their slot indices.
+                        parsed_nested_list = False
+                        if stripped_item[:1] == "[":
+                            try:
+                                parsed_nested_list = isinstance(json.loads(stripped_item), list)
+                            except (ValueError, RecursionError):
+                                parsed_nested_list = False
                         sub_slots, sub_saw_slot = _extract_with_slot(
                             stripped_item, depth=depth + 1
                         )
                         if sub_slots:
-                            dest.extend(sub_slots)
+                            if parsed_nested_list:
+                                dest.extend(sub_slots)
+                            else:
+                                first_slot = next(
+                                    (s for s in sub_slots if s.child_id is not None),
+                                    sub_slots[0],
+                                )
+                                dest.append(
+                                    _SpawnedChildSlot(
+                                        child_id=first_slot.child_id,
+                                        agent_name=first_slot.agent_name,
+                                        agent_type=first_slot.agent_type,
+                                        structured=first_slot.structured,
+                                        positional_safe=True,
+                                        from_prose_fallback=False,
+                                    )
+                                )
                         else:
                             dest.append(_SpawnedChildSlot(child_id=None, structured=True))
                         if sub_saw_slot:
@@ -2091,7 +2125,7 @@ def _extract_spawned_child_slots(
                             parsed_line,
                             json_line_slots,
                             depth=depth,
-                            emit_empty_slot=False,
+                            emit_empty_slot=True,
                         ):
                             json_line_saw_slot = True
                         continue
@@ -2112,11 +2146,29 @@ def _extract_spawned_child_slots(
                         elif is_excluded:
                             envelope_saw_excluded = True
 
-            envelope_ordered = _filter_flat_candidates(envelope_candidates)
+            envelope_ordered = _filter_flat_candidates(
+                envelope_candidates, from_prose_fallback=False
+            )
             if envelope_ordered:
                 return envelope_ordered, True
             json_line_has_valid = any(slot.child_id is not None for slot in json_line_slots)
             if json_line_has_valid or (saw_non_empty and all_lines_structured_json):
+                # Mark ALL Tier 1c NDJSON slots positional_safe=False (R42-C-B1 rev 2):
+                # exact-length NDJSON batches (len == len(spec_infos)) and single-spec
+                # spawns still bind via allow_unstructured_positional, while omitted-line
+                # or parent-prefixed mismatched-length NDJSON streams safely pin unnamed
+                # survivors as (child_id, None, None) without shifting sibling slots.
+                json_line_slots = [
+                    _SpawnedChildSlot(
+                        child_id=slot.child_id,
+                        agent_name=slot.agent_name,
+                        agent_type=slot.agent_type,
+                        structured=slot.structured,
+                        positional_safe=False,
+                        from_prose_fallback=slot.from_prose_fallback,
+                    )
+                    for slot in json_line_slots
+                ]
                 return json_line_slots, json_line_has_valid or json_line_saw_slot
 
             # Tier 2: embedded prose regex fallback when Tiers 1a-1c yield nothing.
@@ -2138,7 +2190,9 @@ def _extract_spawned_child_slots(
                     elif is_excluded:
                         tier2_saw_excluded = True
             positioned.sort(key=lambda item: item[0])
-            ordered = _filter_flat_candidates([m_val for _, m_val in positioned])
+            ordered = _filter_flat_candidates(
+                [m_val for _, m_val in positioned], from_prose_fallback=True
+            )
             return ordered, (
                 bool(ordered)
                 or envelope_saw_excluded
@@ -2288,6 +2342,9 @@ def record_spawned_children(
                 matched_slot_to_spec[pos] = slot_idx
                 claimed_spec_indices.add(slot_idx)
 
+        homogeneous_specs = len(spec_infos) <= 1 or len(set(spec_infos)) == 1
+        allow_unstructured_positional = homogeneous_specs or len(raw_slots) == len(spec_infos)
+
         # Pass 2: exact slot-index matching without ever shifting across failed/excluded None slots.
         for pos, (slot_idx, slot) in enumerate(indexed_valid_slots):
             assert slot.child_id is not None
@@ -2296,9 +2353,27 @@ def record_spawned_children(
                 resolved_assignments.append(
                     (slot.child_id, s_type or slot.agent_type, s_name or slot.agent_name)
                 )
-            elif slot.structured:
-                if slot_idx < len(spec_infos) and slot_idx not in claimed_spec_indices:
-                    s_type, s_name = spec_infos[slot_idx]
+                continue
+
+            can_bind_positionally = (
+                slot.positional_safe
+                and (homogeneous_specs or len(raw_slots) >= len(spec_infos))
+            ) or allow_unstructured_positional
+            # On a single-spec spawn that yielded exactly one valid child ID (e.g., an NDJSON
+            # stream with a leading echoed parent-envelope line before the sole child), there
+            # is no sibling spec to misattribute — target spec 0 (subject to explicit conflict checks).
+            target_idx = (
+                0
+                if (len(spec_infos) == 1 and len(indexed_valid_slots) == 1)
+                else slot_idx
+            )
+            if slot.structured:
+                if (
+                    can_bind_positionally
+                    and target_idx < len(spec_infos)
+                    and target_idx not in claimed_spec_indices
+                ):
+                    s_type, s_name = spec_infos[target_idx]
                     name_conflict = bool(
                         slot.agent_name
                         and s_name
@@ -2307,7 +2382,7 @@ def record_spawned_children(
                     )
                     type_conflict = _types_conflict(slot.agent_type, s_type)
                     if not name_conflict and not type_conflict:
-                        claimed_spec_indices.add(slot_idx)
+                        claimed_spec_indices.add(target_idx)
                         resolved_assignments.append(
                             (
                                 slot.child_id,
@@ -2325,19 +2400,25 @@ def record_spawned_children(
                     resolved_assignments.append(
                         (slot.child_id, slot.agent_type, slot.agent_name)
                     )
-                elif slot_idx in claimed_spec_indices:
-                    # Positional spec was already claimed by an out-of-order named result;
-                    # pin as unresolved non-lead teammate rather than misattributing.
+                else:
+                    # Positional spec was already claimed, positional binding is unsafe
+                    # (mixed non-JSON + NDJSON partial batch), or slot_idx >= len(spec_infos)
+                    # (excess valid spawned child): pin as unresolved non-lead teammate (R42-C-B1).
                     resolved_assignments.append((slot.child_id, None, None))
             else:
-                if slot_idx < len(spec_infos) and slot_idx not in claimed_spec_indices:
-                    claimed_spec_indices.add(slot_idx)
-                    s_type, s_name = spec_infos[slot_idx]
+                if (
+                    can_bind_positionally
+                    and target_idx < len(spec_infos)
+                    and target_idx not in claimed_spec_indices
+                ):
+                    claimed_spec_indices.add(target_idx)
+                    s_type, s_name = spec_infos[target_idx]
                     resolved_assignments.append((slot.child_id, s_type, s_name))
-                elif slot_idx in claimed_spec_indices:
-                    # Positional spec was already claimed by an out-of-order named result
-                    # in a mixed structured+unstructured batch (R41-N1); pin as unresolved
-                    # non-lead teammate rather than double-attributing the claimed spec.
+                elif not slot.from_prose_fallback or target_idx < len(spec_infos):
+                    # Either positional binding is unsafe (heterogeneous partial flat batch),
+                    # positional spec was already claimed (R41-N1), or slot_idx >= len(spec_infos)
+                    # on an explicit Tier 1a/1b/1c slot (R42-C-B1(d)): pin as unresolved non-lead
+                    # teammate while keeping Tier 2 prose regex fallback bounded to len(spec_infos).
                     resolved_assignments.append((slot.child_id, None, None))
 
     if not resolved_assignments:
@@ -2576,6 +2657,18 @@ def _resolve_conversation_identity(
                         )
 
                 placeholder_proj = root_proj or _sanitize_project_dir(proj_key)
+                if isinstance(existing, dict) and existing.get("role") == "lead":
+                    # Defense-in-depth (R42-C-S1): never overwrite or demote a pinned lead record.
+                    return _ResolvedIdentity(
+                        role="teammate",
+                        agent_type=TEAMMATE_FALLBACK_AGENT_TYPE,
+                        agent_name=None,
+                        root_session_id=root_clean,
+                        root_role_key=root_key,
+                        project_dir=placeholder_proj,
+                        bootstrapped=False,
+                        resolved=False,
+                    )
                 sessions[session_key] = {
                     "role": "teammate",
                     "agentType": TEAMMATE_FALLBACK_AGENT_TYPE,

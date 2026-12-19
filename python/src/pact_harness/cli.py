@@ -4912,6 +4912,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         emitted_kinds: list[str] | None = None
         emitted_hooks: dict[str, str] | None = None
         unsupported_manifest_events: list[str] | None = None
+        unsupported_tool_names: list[str] | None = None
         if event_coverage_payload:
             emitted_value = event_coverage_payload.get("emitted")
             if isinstance(emitted_value, list):
@@ -4931,6 +4932,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     str(item.get("manifest"))
                     for item in unsupported_value
                     if isinstance(item, dict) and isinstance(item.get("manifest"), str)
+                ]
+            unsupported_tools_value = event_coverage_payload.get("unsupported_tools")
+            if isinstance(unsupported_tools_value, list):
+                unsupported_tool_names = [
+                    str(item.get("tool"))
+                    for item in unsupported_tools_value
+                    if isinstance(item, dict) and isinstance(item.get("tool"), str)
                 ]
         matrix_registry: HookRegistry | None = None
         if effective_plugin_root is not None:
@@ -4959,6 +4967,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             env=gate_env,
             adapter_id=adapter,
             unsupported_events=unsupported_manifest_events,
+            unsupported_tools=unsupported_tool_names,
         )
         gates_payload = summarize_gates(gates_report)
         errors.extend(gates_report.failures)

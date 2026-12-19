@@ -132,6 +132,35 @@ def _run_shim(
     return completed.returncode, parsed, stderr_text
 
 
+def _make_broken_pact_harness_src(base_dir: Path, name: str = "broken-src") -> Path:
+    """Create a shadowing ``pact_harness`` package that deterministically raises ImportError.
+
+    Ensures broken-import stdlib shim tests ALWAYS execute the fallback path even
+    when ``pact_harness`` is installed in ``site-packages`` (R42-C-S3).
+    """
+    broken_pkg_root = base_dir / name
+    pkg_dir = broken_pkg_root / "pact_harness"
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "__init__.py").write_text(
+        'raise ImportError("simulated broken pact_harness")\n',
+        encoding="utf-8",
+    )
+    return broken_pkg_root
+
+
+def _assert_broken_pact_harness_shadows(broken_env: dict[str, str]) -> None:
+    """Prove ``broken_env`` deterministically shadows ``pact_harness`` under ``python -P``."""
+    probe = subprocess.run(
+        [sys.executable, "-P", "-c", "import pact_harness.adapters.antigravity_bridge"],
+        capture_output=True,
+        text=True,
+        env=broken_env,
+        timeout=10,
+    )
+    assert probe.returncode != 0, f"broken_env failed to shadow pact_harness: {probe.stdout}"
+    assert "simulated broken pact_harness" in probe.stderr, probe.stderr
+
+
 # ---------------------------------------------------------------------------
 # Path resolution
 # ---------------------------------------------------------------------------
@@ -4789,8 +4818,6 @@ def test_r11_b2_b3_rejects_empty_traversal_symlink_and_nondir_base_while_preserv
 
 def test_r11_s2_preflight_install_destination_is_read_only_and_catches_all_collisions(
     tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """R11-S2: preflight_install_destination performs zero writes and catches manifest, subdir/file collision, and preserved config errors."""
     import shutil
@@ -4910,9 +4937,27 @@ def test_r11_s2_preflight_install_destination_is_read_only_and_catches_all_colli
             is None
         )
 
-    # 6) R41-C-S1: preserved trailing-space symlinks, relative stateRoot, and HOME=relhome
-    #    tilde paths are refused with --reset hint across preflight, install, and CLI --venv
-    #    without mutating pact-config.json or creating cwd/rel-preserved-state or venv.
+
+def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_state_root_and_relhome(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R41-C-S1: preserved trailing-space symlinks, relative stateRoot, and HOME=relhome tilde paths fail preflight, install, and CLI --venv with --reset hint."""
+    source = pin_plugin_root()
+    pinned_state = tmp_path / "r41-s1-pinned-state"
+    pinned_state.mkdir()
+    state_home = tmp_path / "r41-s1-home"
+    st_res = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=state_home,
+        state_root=pinned_state,
+        include_mcp=False,
+        include_skills=False,
+    )
+    cfg = json.loads(st_res.config_path.read_text(encoding="utf-8"))
+
     r41_real_dir = tmp_path / "r41-s1-real-state"
     r41_real_dir.mkdir()
     r41_sym_dir_space = tmp_path / "r41-s1-sym-state "
@@ -6273,11 +6318,13 @@ def test_r18_n2_r19_s2_and_r19_n1_shim_jwt_redaction_and_broken_import_cli_overr
         json.dumps({"mode": "off", "enforceGates": []}) + "\n",
         encoding="utf-8",
     )
+    broken_pkg_root = _make_broken_pact_harness_src(tmp_path, "broken-src-r19-n1")
     broken_env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(tmp_path),
-        "PYTHONPATH": "",
+        "PYTHONPATH": str(broken_pkg_root),
     }
+    _assert_broken_pact_harness_shadows(broken_env)
     valid_override_dir = tmp_path / "valid-override-r19"
     valid_override_dir.mkdir()
 
@@ -6305,6 +6352,7 @@ def test_r18_n2_r19_s2_and_r19_n1_shim_jwt_redaction_and_broken_import_cli_overr
             timeout=20,
         )
         assert proc.returncode == 0, (argv, proc.stderr)
+        assert "simulated broken pact_harness" in proc.stderr, (argv, proc.stderr)
         payload = json.loads(proc.stdout.strip())
         assert payload["decision"] == "deny", (argv, payload)
         assert payload["reason"].startswith("PACT harness unavailable:"), (argv, payload)
@@ -6332,6 +6380,7 @@ def test_r18_n2_r19_s2_and_r19_n1_shim_jwt_redaction_and_broken_import_cli_overr
             timeout=20,
         )
         assert proc.returncode == 0, (argv, proc.stderr)
+        assert "simulated broken pact_harness" in proc.stderr, (argv, proc.stderr)
         payload = json.loads(proc.stdout.strip())
         assert payload == {"decision": "allow"}, (argv, payload)
 
@@ -6587,10 +6636,13 @@ def test_r21_b1_shim_unexpandable_config_path_fails_closed_across_healthy_and_br
         ),
     ]
 
+    broken_pkg_root = _make_broken_pact_harness_src(tmp_path, "broken-src-r21-b1")
+    _assert_broken_pact_harness_shadows({**base_env, "PYTHONPATH": str(broken_pkg_root)})
+
     for label, argv, extra_env in cases:
         for mode_label, cwd_dir, env_map in (
             ("healthy", healthy_dir, {**base_env, "PYTHONPATH": src_root, **extra_env}),
-            ("broken", broken_dir, {**base_env, "PYTHONPATH": "", **extra_env}),
+            ("broken", broken_dir, {**base_env, "PYTHONPATH": str(broken_pkg_root), **extra_env}),
         ):
             proc = subprocess.run(
                 [sys.executable, "-P", "./scripts/pact-hook.py", *argv],
@@ -6603,6 +6655,10 @@ def test_r21_b1_shim_unexpandable_config_path_fails_closed_across_healthy_and_br
             )
             assert proc.returncode == 0, (label, mode_label, proc.returncode, proc.stderr)
             assert "Traceback" not in proc.stderr, (label, mode_label, proc.stderr)
+            if mode_label == "broken":
+                assert "simulated broken pact_harness" in proc.stderr, (label, proc.stderr)
+            else:
+                assert "simulated broken pact_harness" not in proc.stderr, (label, proc.stderr)
             line = proc.stdout.strip()
             assert "\n" not in line, (label, mode_label, proc.stdout)
             payload = json.loads(line)
@@ -6750,11 +6806,14 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
         ),
     ]
 
+    broken_pkg_root = _make_broken_pact_harness_src(tmp_path, "broken-src-r21-s1")
+    _assert_broken_pact_harness_shadows({**base_env, "PYTHONPATH": str(broken_pkg_root)})
+
     for label, argv, extra_env, expected_decision in parity_cases:
         outcomes: dict[str, dict[str, object]] = {}
         for mode_label, cwd_dir, env_map in (
             ("healthy", healthy_dir, {**base_env, "PYTHONPATH": src_root, **extra_env}),
-            ("broken", broken_dir, {**base_env, "PYTHONPATH": "", **extra_env}),
+            ("broken", broken_dir, {**base_env, "PYTHONPATH": str(broken_pkg_root), **extra_env}),
         ):
             proc = subprocess.run(
                 [sys.executable, "-P", "./scripts/pact-hook.py", *argv],
@@ -6766,6 +6825,10 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
                 timeout=20,
             )
             assert proc.returncode == 0, (label, mode_label, proc.returncode, proc.stderr)
+            if mode_label == "broken":
+                assert "simulated broken pact_harness" in proc.stderr, (label, proc.stderr)
+            else:
+                assert "simulated broken pact_harness" not in proc.stderr, (label, proc.stderr)
             payload = json.loads(proc.stdout.strip())
             outcomes[mode_label] = payload
             assert payload.get("decision") == expected_decision, (
@@ -6844,7 +6907,7 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
         encoding="utf-8",
     )
 
-    r38_broken_env = {**base_env, "PYTHONPATH": "/nonexistent"}
+    r38_broken_env = {**base_env, "PYTHONPATH": str(broken_pkg_root)}
     r38_cases: list[tuple[str, list[str], str]] = [
         ("cfg_dot_segments", ["--event", "PreToolUse", "--config", str(r38_cfg_dot)], "deny"),
         ("cfg_direct_symlink", ["--event", "PreToolUse", "--config", str(r38_cfg_sym)], "deny"),
@@ -6929,6 +6992,7 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
             timeout=20,
         )
         assert proc.returncode == 0, (r38_label, proc.returncode, proc.stderr)
+        assert "simulated broken pact_harness" in proc.stderr, (r38_label, proc.stderr)
         payload = json.loads(proc.stdout.strip())
         assert payload.get("decision") == r38_expected, (r38_label, r38_expected, payload)
         if r38_expected == "deny":
@@ -6936,9 +7000,48 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
                 "PACT harness unavailable:"
             ), (r38_label, payload)
 
-    # R41-C-B1 / R41-S1: 1:1 healthy-vs-broken-import parity across all 13 reproduced
-    # stateRoot/--state-root relative, direct symlink, trailing-space symlink, and HOME=relhome
-    # tilde expansion cases under BOTH mode="off" AND mode="shadow" (enforceGates=[]).
+
+def test_r41_c_b1_shim_healthy_and_broken_import_state_root_and_relhome_parity(
+    tmp_path: Path,
+) -> None:
+    """R41-C-B1 / R41-S1 / R42-C-S3: 1:1 healthy-vs-broken-import shim parity across all stateRoot/--state-root and HOME=relhome cases using a shadowing broken pact_harness package."""
+    source = pin_plugin_root()
+    src_root = str((paths.find_harness_root() / "python" / "src").resolve())
+
+    agy_home = tmp_path / "agy-r41-b1"
+    res = install_antigravity(
+        source,
+        antigravity_home=agy_home,
+        mode="off",
+        include_mcp=False,
+        include_skills=False,
+    )
+    healthy_dir = res.plugin_dir
+
+    broken_dir = tmp_path / "broken-r41-b1"
+    (broken_dir / "scripts").mkdir(parents=True)
+    broken_shim = broken_dir / "scripts" / "pact-hook.py"
+    broken_shim.write_text(_render_hook_shim(checkout_src=None), encoding="utf-8")
+    broken_shim.chmod(0o755)
+    (broken_dir / "pact-config.json").write_text(
+        json.dumps({"mode": "off", "enforceGates": []}) + "\n",
+        encoding="utf-8",
+    )
+
+    broken_pkg_root = _make_broken_pact_harness_src(tmp_path, "broken-src-r41-b1")
+    base_env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
+    _assert_broken_pact_harness_shadows({**base_env, "PYTHONPATH": str(broken_pkg_root)})
+
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r41-b1",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+        }
+    )
+
+    cfg_dir = tmp_path / "r41-b1-configs"
+    cfg_dir.mkdir()
     r41_real_state = tmp_path / "r41-b1-real-state"
     r41_real_state.mkdir()
     r41_sym_state = tmp_path / "r41-b1-sym-state"
@@ -7019,7 +7122,11 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
         r41_outcomes: dict[str, dict[str, object]] = {}
         for shim_mode, cwd_dir, env_map in (
             ("healthy", healthy_dir, {**base_env, "PYTHONPATH": src_root, **r41_extra_env}),
-            ("broken", broken_dir, {**base_env, "PYTHONPATH": "", **r41_extra_env}),
+            (
+                "broken",
+                broken_dir,
+                {**base_env, "PYTHONPATH": str(broken_pkg_root), **r41_extra_env},
+            ),
         ):
             proc = subprocess.run(
                 [sys.executable, "-P", "./scripts/pact-hook.py", *r41_argv],
@@ -7031,6 +7138,10 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
                 timeout=20,
             )
             assert proc.returncode == 0, (r41_label, shim_mode, proc.returncode, proc.stderr)
+            if shim_mode == "broken":
+                assert "simulated broken pact_harness" in proc.stderr, (r41_label, proc.stderr)
+            else:
+                assert "simulated broken pact_harness" not in proc.stderr, (r41_label, proc.stderr)
             payload = json.loads(proc.stdout.strip())
             r41_outcomes[shim_mode] = payload
             assert payload.get("decision") == r41_expected, (

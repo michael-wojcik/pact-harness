@@ -131,6 +131,7 @@ def test_antigravity_gate_matrix_evaluates_clean_against_registry_and_default_co
         activation=default_profile,
         adapter_id="antigravity",
         unsupported_events=[item.manifest for item in inventory.unsupported],
+        unsupported_tools=[item.tool for item in inventory.unsupported_tools],
     )
     assert report.failures == (), report.failures
     assert report.warnings == (), report.warnings
@@ -465,6 +466,7 @@ def test_antigravity_conformance_mutations_fail_loudly() -> None:
         emitted_hooks={item.kind: item.dsh_hook for item in inventory.emitted},
         adapter_id="antigravity",
         unsupported_events=[item.manifest for item in inventory.unsupported],
+        unsupported_tools=[item.tool for item in inventory.unsupported_tools],
     )
     assert "gate_enforced_without_parity: merge_guard_pre" in forged_report.failures
 
@@ -480,6 +482,7 @@ def test_antigravity_conformance_mutations_fail_loudly() -> None:
         emitted_hooks={item.kind: item.dsh_hook for item in inventory.emitted},
         adapter_id="antigravity",
         unsupported_events=[item.manifest for item in inventory.unsupported],
+        unsupported_tools=[item.tool for item in inventory.unsupported_tools],
     )
     assert "gate_unsupported_event_claimed: validate_handoff" in unsupported_report.failures
 
@@ -497,6 +500,7 @@ def test_antigravity_conformance_mutations_fail_loudly() -> None:
         emitted_hooks={item.kind: item.dsh_hook for item in inventory.emitted},
         adapter_id="antigravity",
         unsupported_events=[item.manifest for item in inventory.unsupported],
+        unsupported_tools=[item.tool for item in inventory.unsupported_tools],
     )
     assert "gate_unsupported_event_claimed: validate_handoff" in proven_unsupported_report.failures
     assert any(
@@ -2496,3 +2500,109 @@ def test_doctor_antigravity_r12_b2_refuses_symlinked_and_invalid_config_dir_with
             err.startswith("antigravity_home_invalid:") for err in doc_bad["errors"]
         ), (label, doc_bad["errors"])
         assert probe_calls == [], label
+
+
+def test_r42_c_s2_evaluate_matrix_rejects_unsupported_tool_claims(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R42-C-S2: evaluate_matrix() and `pact doctor --adapter antigravity` reject unsupported-tool enforce/unblocked claims while allowing partial matchers."""
+    root = _harness_root()
+    plugin = _plugin_root()
+    inventory = coverage.read_antigravity_inventory()
+    matrix = gates.load_matrix(gates.harness_matrix_path(root, "antigravity"))
+    registry = HookRegistry.from_plugin_root(plugin)
+    unsupported_events = [item.manifest for item in inventory.unsupported]
+    unsupported_tools = [item.tool for item in inventory.unsupported_tools]
+    emitted_kinds = [item.kind for item in inventory.emitted]
+    emitted_hooks = {item.kind: item.dsh_hook for item in inventory.emitted}
+
+    assert "TaskUpdate" in unsupported_tools
+
+    # (a) Mutating handoff_ordering_gate (matcher: "TaskUpdate") to enforce/proven/eligible fails.
+    forged_enforce = copy.deepcopy(matrix.to_dict())
+    for row in forged_enforce["rows"]:  # type: ignore[index]
+        if row["gate"] == "handoff_ordering_gate":
+            row["mode"] = "enforce"
+            row["parity"] = "proven"
+            row["witness"] = ["fake-witness"]
+            row["promotion"] = {"eligible": True, "blockedBy": []}
+    forged_enforce_matrix = gates.matrix_from_dict(forged_enforce)
+    enforce_report = gates.evaluate_matrix(
+        forged_enforce_matrix,
+        registry=registry,
+        emitted_kinds=emitted_kinds,
+        emitted_hooks=emitted_hooks,
+        adapter_id="antigravity",
+        unsupported_events=unsupported_events,
+        unsupported_tools=unsupported_tools,
+    )
+    assert "gate_unsupported_tool_claimed: handoff_ordering_gate" in enforce_report.failures
+
+    # (b) Mutating handoff_ordering_gate to shadow/absent (unblocked) also fails,
+    # including anchored multi-tool matchers where every alternative is unsupported.
+    for matcher_override, check_registry in (
+        ("TaskUpdate", registry),
+        ("^(TaskCreate|TaskUpdate)$", None),
+    ):
+        forged_absent = copy.deepcopy(matrix.to_dict())
+        for row in forged_absent["rows"]:  # type: ignore[index]
+            if row["gate"] == "handoff_ordering_gate":
+                row["matcher"] = matcher_override
+                row["mode"] = "shadow"
+                row["parity"] = "absent"
+        absent_report = gates.evaluate_matrix(
+            gates.matrix_from_dict(forged_absent),
+            registry=check_registry,
+            emitted_kinds=emitted_kinds,
+            emitted_hooks=emitted_hooks,
+            adapter_id="antigravity",
+            unsupported_events=unsupported_events,
+            unsupported_tools=unsupported_tools,
+        )
+        assert (
+            "gate_unsupported_tool_claimed: handoff_ordering_gate" in absent_report.failures
+        ), (matcher_override, absent_report.failures)
+
+    # (c) Partial matcher "Bash|TaskUpdate" (Bash IS supported) must NOT be falsely flagged.
+    partial_matcher = copy.deepcopy(matrix.to_dict())
+    for row in partial_matcher["rows"]:  # type: ignore[index]
+        if row["gate"] == "handoff_ordering_gate":
+            row["matcher"] = "Bash|TaskUpdate"
+            row["mode"] = "shadow"
+            row["parity"] = "absent"
+    partial_report = gates.evaluate_matrix(
+        gates.matrix_from_dict(partial_matcher),
+        registry=None,
+        emitted_kinds=emitted_kinds,
+        emitted_hooks=emitted_hooks,
+        adapter_id="antigravity",
+        unsupported_events=unsupported_events,
+        unsupported_tools=unsupported_tools,
+    )
+    assert not any(
+        err.startswith("gate_unsupported_tool_claimed:") for err in partial_report.failures
+    ), partial_report.failures
+
+    # (d) Live `pact doctor --adapter antigravity --json` enforces unsupported_tools end-to-end.
+    home = tmp_path / "home-r42-s2"
+    state = tmp_path / "state-r42-s2"
+    agy_cfg = tmp_path / "agy-r42-s2"
+    for directory in (home, state, agy_cfg):
+        directory.mkdir()
+    with monkeypatch.context() as mp_doc:
+        for var in list(os.environ):
+            if var == "PACT_GH":
+                continue
+            if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+                mp_doc.delenv(var, raising=False)
+        mp_doc.setenv("HOME", str(home))
+        mp_doc.setenv("PACT_HOME", str(state))
+        mp_doc.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+        mp_doc.setattr(gates, "load_matrix", lambda _path: forged_enforce_matrix)
+        rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        captured = capsys.readouterr()
+    assert rc == cli.EXIT_PROBLEM, captured
+    doc = json.loads(captured.out)
+    assert "gate_unsupported_tool_claimed: handoff_ordering_gate" in doc["errors"], doc["errors"]

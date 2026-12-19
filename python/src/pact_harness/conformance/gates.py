@@ -27,7 +27,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from ..errors import PactHarnessError
 from ..runtime.manifest import MANIFEST_BY_KIND
-from ..runtime.matchers import MatcherSyntaxError, parse_matcher
+from ..runtime.matchers import MatcherSyntaxError, matcher_tokens, parse_matcher
 from ..runtime.registry import HookRegistry
 
 #: Where the SSOT lives, relative to a harness checkout.
@@ -643,6 +643,7 @@ def evaluate_matrix(
     env: Mapping[str, str] | None = None,
     adapter_id: str = "dsh",
     unsupported_events: Iterable[str] | None = None,
+    unsupported_tools: Iterable[str] | None = None,
 ) -> GateReport:
     """Check the matrix's claims against the registry, the bridge and the runtime.
 
@@ -658,6 +659,11 @@ def evaluate_matrix(
         str(event)
         for event in (unsupported_events or ())
         if isinstance(event, str) and event.strip()
+    )
+    unsupported_tools_set = frozenset(
+        str(tool).strip()
+        for tool in (unsupported_tools or ())
+        if isinstance(tool, str) and tool.strip()
     )
     activation_modes = _flatten_modes(activation)
     profile_table = _profile_table(profile)
@@ -730,6 +736,18 @@ def evaluate_matrix(
             row.mode == "enforce" or row.parity != "blocked" or row.promotion.eligible
         ):
             failures.append(f"gate_unsupported_event_claimed: {row.gate}")
+        row_unsupported_tool = False
+        if row.kind == "hook" and row.matcher and unsupported_tools_set:
+            try:
+                row_tokens = matcher_tokens(row.matcher)
+            except MatcherSyntaxError:
+                row_tokens = ()
+            if row_tokens and all(token in unsupported_tools_set for token in row_tokens):
+                row_unsupported_tool = True
+        if row_unsupported_tool and (
+            row.mode == "enforce" or row.parity != "blocked" or row.promotion.eligible
+        ):
+            failures.append(f"gate_unsupported_tool_claimed: {row.gate}")
         exempt_unsupported_emitter = row_unsupported and row.parity == "blocked"
         if kinds:
             for emitter in row.emitters:

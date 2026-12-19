@@ -8495,10 +8495,23 @@ def test_cycle4_track2_regressions(tmp_path: Path) -> None:
 
     # Claim lead first so we also prove echoed >64-char root is never overwritten or included
     assert claim_lead_role(st_c7b, session_id=root_long, root_session_id=root_long) == ("lead", True)
-    mixed_result = (
+    mixed_ndjson = (
         f'{{"conversationId": "{root_long}"}}\n'
         f'{{"conversationId": "v1/default/org/{child_a}"}}\n'
         f'{{"conversationId": "{child_b}"}}'
+    )
+    assert bridge_mod._extract_spawned_child_ids(mixed_ndjson, exclude_id=root_long) == [
+        key_a,
+        key_b,
+    ]
+    mixed_result = json.dumps(
+        {
+            "conversationId": root_long,
+            "subagents": [
+                {"conversationId": f"v1/default/org/{child_a}"},
+                {"conversationId": child_b},
+            ],
+        }
     )
     recorded = record_spawned_children(
         st_c7b,
@@ -14384,6 +14397,19 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
             _stop_worker_from_identity(sock_custom_sgid)
             os.chmod(sgid_custom_root, 0o700)
 
+
+# ─── Cycle 27–28 Regressions (R27-N1, R28-B1, R28-S2, R28-N3) ────────────────
+
+
+def test_cycle27_and_cycle28_warm_parent_dir_and_truncation_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R27-N1, R28-B1, R28-S2, and R28-N3 regressions (split from monolithic test_cycle25)."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    repo = tmp_path / "repo-c28"
+    _init_git_repo(repo)
+
     # ── 3. R27-N1: visible_directives docstring reflects F-15 mode="off" short-circuit ──
     vd_doc = bridge_mod.visible_directives.__doc__ or ""
     assert 'mode="off"`` + per-gate overrides' not in vd_doc
@@ -14607,6 +14633,16 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     assert ev_blank_trunc[0].kind == "tool.fail"
     assert ev_blank_trunc[0].tool is not None and ev_blank_trunc[0].tool.error is not None
     assert ev_blank_trunc[0].tool.error["exit_code"] == 2
+
+
+# ─── Cycle 29 Regressions (R29-B1, NIT-R29-01, R29-S1, R29-N1) ──────────────
+
+
+def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R29-B1, NIT-R29-01, R29-S1, and R29-N1 regressions."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
 
     # ── 7. R29-B1 & NIT-R29-01: anchored create=False, not rel_parts, allow_tighten_preexisting=False,
     #       file-level checks inside legacy 0o755 pact-harness/, 0o7077 board check, and atomic record_team_member ──
@@ -15064,6 +15100,15 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
         )
         assert sum(1 for kind, _r in seen_events if kind == "session.start") == 1
 
+
+# ─── Cycle 30 Regressions (R30-S2, R30-N2) ──────────────────────────────────
+
+
+def test_cycle30_claude_md_gate_scoping_and_64char_key_hashing(tmp_path: Path) -> None:
+    """R30-S2 gate-scoped CLAUDE.md simulation failures & R30-N2 64-char non-alnum key hashing."""
+    from pact_harness.adapters import antigravity as ag_mod
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
     # ── 10. R30-S2: CLAUDE.md simulation failures are gate-scoped (pin_caps_gate / pin_staleness_gate) ──
     r30_root = tmp_path / "r30-s2"
     repo_r30 = r30_root / "repo"
@@ -15248,6 +15293,20 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     # Backward compatibility: ASCII-alnum-leading 64-char leaf keeps exact key
     assert bridge_mod._role_session_key(id_alnum64) == id_alnum64
 
+
+# ─── Cycle 32–33 Regressions (R32-S3, R33-S4, R33-S5, R33-N1) ───────────────
+
+
+def test_cycle32_and_cycle33_spawn_extraction_inbox_mode_and_teammate_identity(
+    tmp_path: Path,
+) -> None:
+    """R32-S3, R33-S4, R33-S5, and R33-N1 regressions."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    r29_root = tmp_path
+    repo_r29 = tmp_path / "repo-r33"
+    repo_r29.mkdir()
+
     # ── 12. R32-S3: Whole-JSON string result in _extract_spawned_child_ids returns [] immediately (no Tier-2 regex bleed) ──
     r32_parent = "aa320001-1111-4111-8111-000000000001"
     r32_err_obj = {
@@ -15415,6 +15474,89 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     assert seen_r33_events[-1].team is not None
     assert seen_r33_events[-1].team.name == expected_parent_team
 
+
+# ─── Cycle 36–37 Regressions (R36-S1, R36-S2, R36-N1, R37-S1, R37-N1/N2) ────
+
+
+def _setup_worktree_board_fixture(base: Path) -> dict[str, Any]:
+    """Create an isolated worktree repo + Antigravity MCP board fixture for drain tests."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.mcp import board as board_r36_mod
+
+    st_r36_s2 = base / "st-r36-s2"
+    repo_wt = base / "repo-r36-wt"
+    wt_dir = repo_wt / ".worktrees" / "feat-sub"
+    wt_dir.mkdir(parents=True)
+    root_sid_wt = "bb360001-1111-4111-8111-000000000001"
+    child_wt_sid = "cc360002-2222-4222-8222-000000000002"
+
+    parent_ctx_dir = (
+        st_r36_s2
+        / "pact-sessions"
+        / bridge_mod._project_slug(str(repo_wt))
+        / root_sid_wt
+    )
+    parent_ctx_dir.mkdir(parents=True)
+    (parent_ctx_dir / "pact-session-context.json").write_text(
+        json.dumps({"team_name": "custom-parent-team"}), encoding="utf-8"
+    )
+
+    board_wt = board_r36_mod.Board(st_r36_s2, namespace="antigravity")
+    wt_team = board_wt.create_team(
+        project_dir=str(repo_wt),
+        session_id=root_sid_wt,
+        team="custom-parent-team",
+    )
+    wt_lead_ctx = {
+        "project_dir": str(repo_wt),
+        "session_id": root_sid_wt,
+        "team": wt_team["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": wt_team["token"]},
+    }
+    board_wt.add_member(wt_lead_ctx, name="coder-wt", agent_type="pact-backend-coder")
+    claim_lead_role(
+        st_r36_s2,
+        session_id=root_sid_wt,
+        project_dir=str(repo_wt),
+        mark_session_init=True,
+        root_session_id=root_sid_wt,
+    )
+    record_spawned_children(
+        st_r36_s2,
+        root_session_id=root_sid_wt,
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "coder-wt"}],
+        result_text=json.dumps({"conversationId": child_wt_sid}),
+        project_dir=str(repo_wt),
+    )
+    cfg_wt = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        default_role="unknown",
+        state_root=st_r36_s2,
+        warm_worker=False,
+    )
+    return {
+        "st_r36_s2": st_r36_s2,
+        "repo_wt": repo_wt,
+        "wt_dir": wt_dir,
+        "root_sid_wt": root_sid_wt,
+        "child_wt_sid": child_wt_sid,
+        "board_wt": board_wt,
+        "wt_lead_ctx": wt_lead_ctx,
+        "cfg_wt": cfg_wt,
+    }
+
+
+def test_cycle36_s1_spawn_extraction_multi_id_and_wrapper_fallthrough(
+    tmp_path: Path,
+) -> None:
+    """R36-S1: multi-ID child dicts, wrapper IDs, and alias fallthrough."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    r29_root = tmp_path
+    repo_r29 = tmp_path / "repo-r36-s1"
+    repo_r29.mkdir()
+
     # ── 16. R36-S1: Multi-ID child dicts, wrapper IDs, and alias fallthrough in _extract_spawned_child_ids ──
     r36_lead = "aa360000-1111-4111-8111-000000000000"
     multi_id_payload = {
@@ -15475,6 +15617,13 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     assert bridge_mod._extract_spawned_child_ids(
         {"conversationId": "unknown", "agent_id": "child-real-2"}, exclude_id=r36_lead
     ) == ["child-real-2"]
+
+
+def test_cycle36_worktree_board_drain_roundtrip_and_missing_board(tmp_path: Path) -> None:
+    """R36-S2 persisted projectDir round-trip & R36-N1 silent state_not_found vs malformed board."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    r29_root = tmp_path
 
     # ── 17. R36-S2: Persisted projectDir round-trip for worktree teammates (board drain + ack + session context) ──
     from pact_harness.mcp import board as board_r36_mod
@@ -15709,6 +15858,11 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     assert fb_steps == [] and fb_ack is None
     assert "board drain skipped" in err_fb_corrupt.getvalue()
 
+
+def test_cycle37_spawn_extraction_wrapper_suppression_and_spec_normalization() -> None:
+    """R37-S1 slot-aware wrapper suppression/bare UUIDs/depth-7 & R37-N1 whitespace-aware _spec_type_and_name."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
     # ── 19. R37-S1: Slot-aware wrapper suppression, bare UUID child lists, and depth-7 alignment ──
     u1_r37 = "11111111-1111-4111-8111-111111111111"
     u2_r37 = "22222222-2222-4222-8222-222222222222"
@@ -15821,6 +15975,23 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
         {"TypeName": "\t\n", "agent_type": "pact-architect", "Role": "  ", "role": "arch-1"}
     ) == ("pact-architect", "arch-1")
 
+
+def test_cycle37_explicit_identity_worktree_teammate_and_deleted_worktree_fallback(
+    tmp_path: Path,
+) -> None:
+    """MIN-R37-01 & R37-N2: explicit-identity worktree teammate & deleted-worktree fallback."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    fx = _setup_worktree_board_fixture(tmp_path)
+    st_r36_s2 = fx["st_r36_s2"]
+    repo_wt = fx["repo_wt"]
+    wt_dir = fx["wt_dir"]
+    root_sid_wt = fx["root_sid_wt"]
+    child_wt_sid = fx["child_wt_sid"]
+    board_wt = fx["board_wt"]
+    wt_lead_ctx = fx["wt_lead_ctx"]
+    cfg_wt = fx["cfg_wt"]
+
     # ── 21. MIN-R37-01 & R37-N2: Explicit-identity worktree teammate & deleted-worktree fallback ──
     board_wt.add_member(wt_lead_ctx, name="coder-exp", agent_type="pact-backend-coder")
     board_wt.send_message(wt_lead_ctx, to="coder-exp", message="Explicit worktree msg 1")
@@ -15927,6 +16098,16 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     assert no_fb_steps == [] and no_fb_ack is None
     assert "board drain skipped" in err_no_fb.getvalue()
 
+
+# ─── Cycle 38–39 Regressions (R38-S2, R38-N1, R39-C-N2, R39-C-S2) ───────────
+
+
+def test_cycle38_r38_s2_plugin_root_validation_and_cli_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """R38-S2 & MIN-R39-01: plugin_root / pluginRoot / --plugin-root dot-segment & direct-symlink parity."""
+    r29_root = tmp_path
+
     # ── 22. R38-S2: Bridge plugin_root / pluginRoot / --plugin-root parity (dot segments & direct symlinks) ──
     r38_root = r29_root / "r38-s2"
     r38_mount_real = r38_root / "mount-real"
@@ -16027,6 +16208,22 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
         assert rc_r38_cfg == 0, bad_lbl
         decision_r38_cfg = json.loads(out_r38_cfg.getvalue())
         assert decision_r38_cfg["decision"] == "deny", (bad_lbl, decision_r38_cfg)
+
+
+def test_cycle38_r38_n1_and_cycle39_r39_c_n2_board_drain_candidate_dedup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R38-N1 strict candidate-dir deduplication & R39-C-N2 whitespace-padded direct _drain_board_messages."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    fx = _setup_worktree_board_fixture(tmp_path)
+    st_r36_s2 = fx["st_r36_s2"]
+    repo_wt = fx["repo_wt"]
+    root_sid_wt = fx["root_sid_wt"]
+    child_wt_sid = fx["child_wt_sid"]
+    board_wt = fx["board_wt"]
+    wt_lead_ctx = fx["wt_lead_ctx"]
+    cfg_wt = fx["cfg_wt"]
 
     # ── 23. R38-N1: Strict candidate-dir deduplication in _drain_board_messages ──
     # Non-existent /repo/missing/.. and relative "./" (when process CWD == repo) must NOT
@@ -16157,6 +16354,17 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     )
     assert err_r39_pad2.getvalue() == ""
     assert pad_steps2 == [] and pad_ack2 is None
+
+
+def test_cycle39_r39_c_s2_unverified_warm_socket_never_calls_evaluate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R39-C-S2: match is None never falls through directly to _call_warm()."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    r38_root = tmp_path
+    repo_wt = tmp_path / "repo-r39"
+    repo_wt.mkdir()
 
     # ── 24. R39-C-S2: match is None never falls through directly to _call_warm() ──
     with tempfile.TemporaryDirectory(prefix="pact-r39s2-", dir="/tmp") as r39_sock_root_str:
@@ -16291,6 +16499,25 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
                 res_r39_t = handle_hook_payload(r39_benign_frame, cfg_r39_on)
             assert r39_trace_true == ["ensure", "evaluate"], (case_lbl, r39_trace_true)
             assert res_r39_t == {"decision": "allow"}, (case_lbl, res_r39_t)
+
+
+# ─── Cycle 40–41 Regressions (R40-C-B1, R40-C-S1, R41-N1, Track 1b) ─────────
+
+
+def test_cycle40_r40_c_b1_runtime_state_root_and_non_directory_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R40-C-B1 & Cycle 41 Track 1b: runtime PACT_HOME/HOME/stateRoot & non-directory fail-closed."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    r29_root = tmp_path
+    repo_wt = tmp_path / "repo-r40"
+    repo_wt.mkdir()
+    r38_off_cfg = tmp_path / "off-config.json"
+    r38_off_cfg.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}),
+        encoding="utf-8",
+    )
 
     # ── 25. R40-C-B1: Validate runtime PACT_HOME/HOME state root & reject symlink/relative BridgeConfig.state_root ──
     r40_root = r29_root / "r40-b1"
@@ -16520,6 +16747,19 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     assert r41_reg_spawns == []
     assert r41_reg_file.read_text(encoding="utf-8") == "regular-file-not-a-dir\n"
 
+
+def test_cycle40_r40_c_s1_and_cycle41_r41_n1_batch_spawn_slot_isolation(
+    tmp_path: Path,
+) -> None:
+    """R40-C-S1 & R41-N1: slot-preserving batch record_spawned_children & MCP board isolation."""
+    from pact_harness.mcp import board as board_r36_mod
+
+    r29_root = tmp_path
+    r40_root = tmp_path / "r40-s1-cfg"
+    r40_root.mkdir()
+    repo_wt = tmp_path / "repo-r40-s1"
+    repo_wt.mkdir()
+
     # ── 26. R40-C-S1: Slot-preserving batch record_spawned_children & end-to-end MCP board isolation ──
     st_r40_s1 = r29_root / "st-r40-s1"
     r40_root_sid = "aa400001-1111-4111-8111-000000000001"
@@ -16748,3 +16988,563 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     assert roles_r41[r41_flat_1]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
     assert roles_r41[r41_flat_1]["agentName"] is None
     assert roles_r41[r41_flat_1]["resolved"] is False
+
+
+# ─── Cycle 42 Regressions (R42-C-B1, R42-C-S1) ──────────────────────────────
+
+
+def test_cycle42_r42_c_b1_cross_tier_batch_slot_safety_and_excess_slots(
+    tmp_path: Path,
+) -> None:
+    """R42-C-B1: NDJSON slot preservation, 1-slot JSON string arrays, heterogeneous flat partial batches, and excess-slot pinning."""
+    from pact_harness.mcp import board as board_mod
+
+    repo = tmp_path / "repo-r42-b1"
+    repo.mkdir()
+    batch_specs = [
+        {"TypeName": "pact-backend-coder", "Name": "backend-coder"},
+        {"TypeName": "pact-auditor", "Name": "auditor"},
+    ]
+
+    def _make_board_env(label: str, root_sid: str) -> tuple[Path, Any, dict[str, Any], dict[str, Any], Path]:
+        st = tmp_path / f"st-{label}"
+        board = board_mod.Board(st, namespace="antigravity")
+        team = board.create_team(project_dir=str(repo), session_id=root_sid, team=f"team-{label}")
+        lead_ctx = {
+            "project_dir": str(repo),
+            "session_id": root_sid,
+            "team": team["team"]["name"],
+            "actor": {"role": "lead", "name": "team-lead", "token": team["token"]},
+        }
+        back_member = board.add_member(lead_ctx, name="backend-coder", agent_type="pact-backend-coder")
+        board.add_member(lead_ctx, name="auditor", agent_type="pact-auditor")
+        board.send_message(lead_ctx, to="backend-coder", message=f"PRIVATE-BACKEND-{label}")
+        board.send_message(lead_ctx, to="auditor", message=f"AUDITOR-ONLY-{label}")
+        back_ctx = {
+            "project_dir": str(repo),
+            "session_id": root_sid,
+            "team": team["team"]["name"],
+            "actor": {"role": "teammate", "name": "backend-coder", "token": back_member["token"]},
+        }
+        cfg_file = tmp_path / f"cfg-{label}.json"
+        cfg_file.write_text(
+            json.dumps(
+                {
+                    "mode": "shadow",
+                    "enforceGates": ["git_commit_check"],
+                    "defaultRole": "unknown",
+                    "pluginRoot": str(plugin_root()),
+                    "stateRoot": str(st),
+                    "python": sys.executable,
+                    "warmWorker": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return st, board, lead_ctx, back_ctx, cfg_file
+
+    def _run_preinvocation(cfg_file: Path, conv_id: str, root_sid: str) -> list[str]:
+        stdin_text = json.dumps(
+            _base_frame(
+                "PreInvocation",
+                conversationId=conv_id,
+                rootConversationId=root_sid,
+                lastUserInput="turn 1",
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+            )
+        )
+        out = io.StringIO()
+        err = io.StringIO()
+        rc = run_cli_hook(
+            ["--config", str(cfg_file), "--event", "PreInvocation"],
+            stdin=io.StringIO(stdin_text),
+            stdout=out,
+            stderr=err,
+        )
+        assert rc == 0, err.getvalue()
+        assert err.getvalue() == ""
+        resp = json.loads(out.getvalue())
+        return [s["systemMessage"]["systemMessage"] for s in resp.get("injectSteps", [])]
+
+    # (a) Tier 1c NDJSON: slot-0 error + slot-1 UUID binds slot-1 to auditor (NOT backend-coder),
+    #     keeps backend-coder's unread private board message untouched (1 unread), and delivers auditor's!
+    root_nd = "aa420001-1111-4111-8111-000000000001"
+    aud_nd = "bb420002-2222-4222-8222-000000000002"
+    st_nd, board_nd, _lead_nd, back_nd_ctx, cfg_nd = _make_board_env("ndjson", root_nd)
+    ndjson_partial = (
+        json.dumps({"status": "error", "error": "backend-coder spawn failed"})
+        + "\n"
+        + json.dumps({"conversationId": aud_nd})
+    )
+    assert (
+        record_spawned_children(
+            st_nd,
+            root_session_id=root_nd,
+            child_specs=batch_specs,
+            result_text=ndjson_partial,
+            project_dir=str(repo),
+        )
+        == [aud_nd]
+    )
+    roles_nd = json.loads(roles_state_path(st_nd).read_text(encoding="utf-8"))["sessions"]
+    assert roles_nd[aud_nd]["agentType"] == "pact-auditor"
+    assert roles_nd[aud_nd]["agentName"] == "auditor"
+    assert roles_nd[aud_nd]["resolved"] is True
+
+    aud_nd_msgs = _run_preinvocation(cfg_nd, aud_nd, root_nd)
+    assert any("AUDITOR-ONLY-ndjson" in m for m in aud_nd_msgs), aud_nd_msgs
+    assert not any("PRIVATE-BACKEND-ndjson" in m for m in aud_nd_msgs), aud_nd_msgs
+    unread_nd = board_nd.list_messages(back_nd_ctx, unread_only=True)["messages"]
+    assert len(unread_nd) == 1 and unread_nd[0]["message"] == "PRIVATE-BACKEND-ndjson"
+
+    # Mixed non-JSON line + NDJSON partial batch: unnamed JSON line pinned unresolved (no shift!),
+    # while explicitly named JSON line STILL binds via Pass 1!
+    mixed_unnamed = "bb420003-2222-4222-8222-000000000003"
+    mixed_named = "bb420004-2222-4222-8222-000000000004"
+    st_mix = tmp_path / "st-mixed-nd"
+    assert (
+        record_spawned_children(
+            st_mix,
+            root_session_id=root_nd,
+            child_specs=batch_specs,
+            result_text=f'Failed to spawn backend-coder\n{{"conversationId": "{mixed_unnamed}"}}',
+            project_dir=str(repo),
+        )
+        == [mixed_unnamed]
+    )
+    assert (
+        record_spawned_children(
+            st_mix,
+            root_session_id=root_nd,
+            child_specs=batch_specs,
+            result_text=f'Failed to spawn backend-coder\n{{"name": "auditor", "conversationId": "{mixed_named}"}}',
+            project_dir=str(repo),
+        )
+        == [mixed_named]
+    )
+    roles_mix = json.loads(roles_state_path(st_mix).read_text(encoding="utf-8"))["sessions"]
+    assert roles_mix[mixed_unnamed]["role"] == "teammate"
+    assert roles_mix[mixed_unnamed]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+    assert roles_mix[mixed_unnamed]["agentName"] is None
+    assert roles_mix[mixed_unnamed]["resolved"] is False
+    assert roles_mix[mixed_named]["agentType"] == "pact-auditor"
+    assert roles_mix[mixed_named]["agentName"] == "auditor"
+
+    # (a1) Pure NDJSON with omitted failed slot-0 line ('{"conversationId": "<id>"}\n', len=1 != 2)
+    #      pins safely as unresolved non-lead with ZERO private backend inbox theft!
+    root_nd_omit = "aa420101-1111-4111-8111-000000000101"
+    nd_omitted_id = "bb420102-2222-4222-8222-000000000102"
+    st_nd_omit, board_nd_omit, _lead_nd_omit, back_nd_omit_ctx, cfg_nd_omit = _make_board_env(
+        "ndjson-omit", root_nd_omit
+    )
+    assert (
+        record_spawned_children(
+            st_nd_omit,
+            root_session_id=root_nd_omit,
+            child_specs=batch_specs,
+            result_text=f'{{"conversationId": "{nd_omitted_id}"}}\n',
+            project_dir=str(repo),
+        )
+        == [nd_omitted_id]
+    )
+    roles_nd_omit = json.loads(roles_state_path(st_nd_omit).read_text(encoding="utf-8"))["sessions"]
+    assert roles_nd_omit[nd_omitted_id]["role"] == "teammate"
+    assert roles_nd_omit[nd_omitted_id]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+    assert roles_nd_omit[nd_omitted_id]["agentName"] is None
+    assert roles_nd_omit[nd_omitted_id]["resolved"] is False
+    omit_msgs = _run_preinvocation(cfg_nd_omit, nd_omitted_id, root_nd_omit)
+    assert not any("PRIVATE-BACKEND-ndjson-omit" in m for m in omit_msgs), omit_msgs
+    unread_nd_omit = board_nd_omit.list_messages(back_nd_omit_ctx, unread_only=True)["messages"]
+    assert len(unread_nd_omit) == 1 and unread_nd_omit[0]["message"] == "PRIVATE-BACKEND-ndjson-omit"
+
+    # (a2) Pure NDJSON with leading echoed parent line + 2 children (len=3 != 2 on heterogeneous batch)
+    #      pins BOTH children safely as unresolved non-lead (NEVER shifts child_a onto auditor!)
+    root_nd_echo = "aa420103-1111-4111-8111-000000000103"
+    nd_echo_c1 = "bb420104-2222-4222-8222-000000000104"
+    nd_echo_c2 = "bb420105-2222-4222-8222-000000000105"
+    st_nd_echo, board_nd_echo, _lead_nd_echo, back_nd_echo_ctx, cfg_nd_echo = _make_board_env(
+        "ndjson-echo", root_nd_echo
+    )
+    assert (
+        record_spawned_children(
+            st_nd_echo,
+            root_session_id=root_nd_echo,
+            child_specs=batch_specs,
+            result_text=(
+                f'{{"conversationId": "{root_nd_echo}"}}\n'
+                f'{{"conversationId": "{nd_echo_c1}"}}\n'
+                f'{{"conversationId": "{nd_echo_c2}"}}\n'
+            ),
+            project_dir=str(repo),
+        )
+        == [nd_echo_c1, nd_echo_c2]
+    )
+    roles_nd_echo = json.loads(roles_state_path(st_nd_echo).read_text(encoding="utf-8"))["sessions"]
+    for cid_echo in (nd_echo_c1, nd_echo_c2):
+        assert roles_nd_echo[cid_echo]["role"] == "teammate", cid_echo
+        assert roles_nd_echo[cid_echo]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE, cid_echo
+        assert roles_nd_echo[cid_echo]["agentName"] is None, cid_echo
+        assert roles_nd_echo[cid_echo]["resolved"] is False, cid_echo
+        echo_msgs = _run_preinvocation(cfg_nd_echo, cid_echo, root_nd_echo)
+        assert not any("PRIVATE-BACKEND-ndjson-echo" in m for m in echo_msgs), echo_msgs
+        assert not any("AUDITOR-ONLY-ndjson-echo" in m for m in echo_msgs), echo_msgs
+    unread_nd_echo = board_nd_echo.list_messages(back_nd_echo_ctx, unread_only=True)["messages"]
+    assert len(unread_nd_echo) == 1 and unread_nd_echo[0]["message"] == "PRIVATE-BACKEND-ndjson-echo"
+
+    # (b) JSON array of strings: 2 IDs inside element 0 must NOT shift element 1 out of slot_idx=1!
+    arr_id0 = "aa421111-1111-4111-8111-000000000001"
+    arr_handoff = "bb421111-1111-4111-8111-000000000002"
+    arr_id1 = "cc421111-1111-4111-8111-000000000003"
+    arr_fail_id1 = "dd421111-1111-4111-8111-000000000004"
+    st_arr = tmp_path / "st-arr-str"
+    arr_two_in_elem0 = json.dumps(
+        [
+            f"Started agent (conversation_id: {arr_id0}, handoff session_id: {arr_handoff})",
+            f"Started agent (conversation_id: {arr_id1})",
+        ]
+    )
+    assert (
+        record_spawned_children(
+            st_arr,
+            root_session_id=root_nd,
+            child_specs=batch_specs,
+            result_text=arr_two_in_elem0,
+            project_dir=str(repo),
+        )
+        == [arr_id0, arr_id1]
+    )
+    assert (
+        record_spawned_children(
+            st_arr,
+            root_session_id=root_nd,
+            child_specs=batch_specs,
+            result_text=json.dumps(
+                ["Failed to spawn backend-coder", f"Started agent (conversation_id: {arr_fail_id1})"]
+            ),
+            project_dir=str(repo),
+        )
+        == [arr_fail_id1]
+    )
+    roles_arr = json.loads(roles_state_path(st_arr).read_text(encoding="utf-8"))["sessions"]
+    assert roles_arr[arr_id0]["agentType"] == "pact-backend-coder"
+    assert roles_arr[arr_id0]["agentName"] == "backend-coder"
+    assert roles_arr[arr_id1]["agentType"] == "pact-auditor"
+    assert roles_arr[arr_id1]["agentName"] == "auditor"
+    assert arr_handoff not in roles_arr
+    assert roles_arr[arr_fail_id1]["agentType"] == "pact-auditor"
+    assert roles_arr[arr_fail_id1]["agentName"] == "auditor"
+
+    # (b2) Excluded-prefixed NDJSON string inside a JSON array element preserves its valid child ID
+    #      at that element's exact slot (never emits None when a valid child follows the excluded line)
+    arr_ep_0 = "ee421111-1111-4111-8111-000000000005"
+    arr_ep_1 = "ff421111-1111-4111-8111-000000000006"
+    assert (
+        record_spawned_children(
+            st_arr,
+            root_session_id=root_nd,
+            child_specs=batch_specs,
+            result_text=json.dumps(
+                [
+                    f'{{"conversationId": "{root_nd}"}}\n{{"conversationId": "{arr_ep_0}"}}',
+                    f'{{"conversationId": "{arr_ep_1}"}}',
+                ]
+            ),
+            project_dir=str(repo),
+        )
+        == [arr_ep_0, arr_ep_1]
+    )
+    roles_arr2 = json.loads(roles_state_path(st_arr).read_text(encoding="utf-8"))["sessions"]
+    assert roles_arr2[arr_ep_0]["agentType"] == "pact-backend-coder"
+    assert roles_arr2[arr_ep_0]["agentName"] == "backend-coder"
+    assert roles_arr2[arr_ep_1]["agentType"] == "pact-auditor"
+    assert roles_arr2[arr_ep_1]["agentName"] == "auditor"
+
+    # (b3) Truncated 1-element unnamed JSON array [{"conversationId": "<id>"}] on a 2-spec
+    #      heterogeneous batch pins safely as unresolved non-lead with ZERO private inbox theft
+    #      (while an explicitly named 1-element array still binds via Pass 1).
+    root_trunc = "aa420106-1111-4111-8111-000000000106"
+    trunc_unnamed = "bb420107-2222-4222-8222-000000000107"
+    trunc_named = "bb420108-2222-4222-8222-000000000108"
+    st_trunc, board_trunc, _lead_trunc, back_trunc_ctx, cfg_trunc = _make_board_env(
+        "trunc-arr", root_trunc
+    )
+    assert (
+        record_spawned_children(
+            st_trunc,
+            root_session_id=root_trunc,
+            child_specs=batch_specs,
+            result_text=json.dumps([{"conversationId": trunc_unnamed}]),
+            project_dir=str(repo),
+        )
+        == [trunc_unnamed]
+    )
+    assert (
+        record_spawned_children(
+            st_trunc,
+            root_session_id=root_trunc,
+            child_specs=batch_specs,
+            result_text=json.dumps([{"name": "auditor", "conversationId": trunc_named}]),
+            project_dir=str(repo),
+        )
+        == [trunc_named]
+    )
+    roles_trunc = json.loads(roles_state_path(st_trunc).read_text(encoding="utf-8"))["sessions"]
+    assert roles_trunc[trunc_unnamed]["role"] == "teammate"
+    assert roles_trunc[trunc_unnamed]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+    assert roles_trunc[trunc_unnamed]["agentName"] is None
+    assert roles_trunc[trunc_unnamed]["resolved"] is False
+    assert roles_trunc[trunc_named]["agentType"] == "pact-auditor"
+    assert roles_trunc[trunc_named]["agentName"] == "auditor"
+    trunc_msgs = _run_preinvocation(cfg_trunc, trunc_unnamed, root_trunc)
+    assert not any("PRIVATE-BACKEND-trunc-arr" in m for m in trunc_msgs), trunc_msgs
+    unread_trunc = board_trunc.list_messages(back_trunc_ctx, unread_only=True)["messages"]
+    assert len(unread_trunc) == 1 and unread_trunc[0]["message"] == "PRIVATE-BACKEND-trunc-arr"
+
+    # (c) Flat-text partial failure on heterogeneous 2-spec batch pins surviving UUID as unresolved
+    #     non-lead teammate (leaving backend-coder's unread private board message untouched at 1 unread!)
+    root_flat = "aa420010-1111-4111-8111-000000000010"
+    flat_surv = "bb420011-2222-4222-8222-000000000011"
+    st_flat, board_flat, _lead_flat, back_flat_ctx, cfg_flat = _make_board_env("flat", root_flat)
+    flat_partial = f"Failed to spawn backend-coder: timeout\nSpawned conversation id: {flat_surv}"
+    assert (
+        record_spawned_children(
+            st_flat,
+            root_session_id=root_flat,
+            child_specs=batch_specs,
+            result_text=flat_partial,
+            project_dir=str(repo),
+        )
+        == [flat_surv]
+    )
+    roles_flat = json.loads(roles_state_path(st_flat).read_text(encoding="utf-8"))["sessions"]
+    assert roles_flat[flat_surv]["role"] == "teammate"
+    assert roles_flat[flat_surv]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+    assert roles_flat[flat_surv]["agentName"] is None
+    assert roles_flat[flat_surv]["resolved"] is False
+
+    surv_msgs = _run_preinvocation(cfg_flat, flat_surv, root_flat)
+    assert not any("PRIVATE-BACKEND-flat" in m for m in surv_msgs), surv_msgs
+    unread_flat = board_flat.list_messages(back_flat_ctx, unread_only=True)["messages"]
+    assert len(unread_flat) == 1 and unread_flat[0]["message"] == "PRIVATE-BACKEND-flat"
+
+    # Positive controls for flat text: homogeneous 2-spec partial batch & matching-count 2-spec batch bind cleanly
+    flat_hom = "bb420012-2222-4222-8222-000000000012"
+    flat_match_0 = "bb420013-2222-4222-8222-000000000013"
+    flat_match_1 = "bb420014-2222-4222-8222-000000000014"
+    st_flat_ok = tmp_path / "st-flat-ok"
+    assert (
+        record_spawned_children(
+            st_flat_ok,
+            root_session_id=root_flat,
+            child_specs=[
+                {"TypeName": "pact-backend-coder"},
+                {"TypeName": "pact-backend-coder"},
+            ],
+            result_text=f"Spawned conversation id: {flat_hom}",
+            project_dir=str(repo),
+        )
+        == [flat_hom]
+    )
+    assert (
+        record_spawned_children(
+            st_flat_ok,
+            root_session_id=root_flat,
+            child_specs=batch_specs,
+            result_text=f"Spawned conversation id: {flat_match_0}\nSpawned conversation id: {flat_match_1}",
+            project_dir=str(repo),
+        )
+        == [flat_match_0, flat_match_1]
+    )
+    roles_flat_ok = json.loads(roles_state_path(st_flat_ok).read_text(encoding="utf-8"))["sessions"]
+    assert roles_flat_ok[flat_hom]["agentType"] == "pact-backend-coder"
+    assert roles_flat_ok[flat_match_0]["agentName"] == "backend-coder"
+    assert roles_flat_ok[flat_match_1]["agentName"] == "auditor"
+
+    # (d) Excess valid child IDs (slot_idx >= len(spec_infos)) across Tier 1a/1b/1c are pinned as
+    #     unresolved non-lead teammates (never dropped to role="unknown"!), while Tier 2 prose stays bounded.
+    ex_s0 = "cc420020-3333-4333-8333-000000000020"
+    ex_s1 = "cc420021-3333-4333-8333-000000000021"
+    ex_s2 = "cc420022-3333-4333-8333-000000000022"
+    ex_a0 = "cc420023-3333-4333-8333-000000000023"
+    ex_a1 = "cc420024-3333-4333-8333-000000000024"
+    ex_a2 = "cc420025-3333-4333-8333-000000000025"
+    ex_e0 = "cc420026-3333-4333-8333-000000000026"
+    ex_e1 = "cc420027-3333-4333-8333-000000000027"
+    ex_n0 = "cc420028-3333-4333-8333-000000000028"
+    ex_n1 = "cc420029-3333-4333-8333-000000000029"
+    ex_n2 = "cc420030-3333-4333-8333-000000000030"
+    st_ex = tmp_path / "st-excess"
+
+    # Tier 1a structured dict list (3 children for 2 specs)
+    assert (
+        record_spawned_children(
+            st_ex,
+            root_session_id=root_nd,
+            child_specs=batch_specs,
+            result_text=json.dumps(
+                {"subagents": [{"conversationId": ex_s0}, {"conversationId": ex_s1}, {"conversationId": ex_s2}]}
+            ),
+            project_dir=str(repo),
+        )
+        == [ex_s0, ex_s1, ex_s2]
+    )
+    # Tier 1a JSON array of strings (3 children for 2 specs)
+    assert (
+        record_spawned_children(
+            st_ex,
+            root_session_id=root_nd,
+            child_specs=batch_specs,
+            result_text=json.dumps(
+                [
+                    f"Started agent (conversation_id: {ex_a0})",
+                    f"Started agent (conversation_id: {ex_a1})",
+                    f"Started agent (conversation_id: {ex_a2})",
+                ]
+            ),
+            project_dir=str(repo),
+        )
+        == [ex_a0, ex_a1, ex_a2]
+    )
+    # Tier 1b explicit spawn-envelope lines (2 children for 1 spec)
+    assert (
+        record_spawned_children(
+            st_ex,
+            root_session_id=root_nd,
+            child_specs=[batch_specs[0]],
+            result_text=f"Spawned conversation id: {ex_e0}\nSpawned conversation id: {ex_e1}",
+            project_dir=str(repo),
+        )
+        == [ex_e0, ex_e1]
+    )
+    # Tier 1c NDJSON: single-spec 2-line NDJSON binds slot 0 & pins excess slot 1;
+    # 2-spec heterogeneous 3-line NDJSON pins all 3 safely as unresolved non-lead (zero drops, zero shifts).
+    ex_n_single0 = "cc420031-3333-4333-8333-000000000031"
+    ex_n_single1 = "cc420032-3333-4333-8333-000000000032"
+    assert (
+        record_spawned_children(
+            st_ex,
+            root_session_id=root_nd,
+            child_specs=[batch_specs[0]],
+            result_text=f'{{"conversationId": "{ex_n_single0}"}}\n{{"conversationId": "{ex_n_single1}"}}',
+            project_dir=str(repo),
+        )
+        == [ex_n_single0, ex_n_single1]
+    )
+    assert (
+        record_spawned_children(
+            st_ex,
+            root_session_id=root_nd,
+            child_specs=batch_specs,
+            result_text=(
+                f'{{"conversationId": "{ex_n0}"}}\n'
+                f'{{"conversationId": "{ex_n1}"}}\n'
+                f'{{"conversationId": "{ex_n2}"}}'
+            ),
+            project_dir=str(repo),
+        )
+        == [ex_n0, ex_n1, ex_n2]
+    )
+    roles_ex = json.loads(roles_state_path(st_ex).read_text(encoding="utf-8"))["sessions"]
+    for matched_back in (ex_s0, ex_a0, ex_e0, ex_n_single0):
+        assert roles_ex[matched_back]["agentType"] == "pact-backend-coder"
+        assert roles_ex[matched_back]["agentName"] == "backend-coder"
+    for matched_aud in (ex_s1, ex_a1):
+        assert roles_ex[matched_aud]["agentType"] == "pact-auditor"
+        assert roles_ex[matched_aud]["agentName"] == "auditor"
+    for excess_id in (ex_s2, ex_a2, ex_e1, ex_n_single1, ex_n0, ex_n1, ex_n2):
+        assert roles_ex[excess_id]["role"] == "teammate", excess_id
+        assert roles_ex[excess_id]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE, excess_id
+        assert roles_ex[excess_id]["agentName"] is None, excess_id
+        assert roles_ex[excess_id]["resolved"] is False, excess_id
+
+
+def test_cycle42_r42_c_s1_role_session_key_collision_and_lead_protection(
+    tmp_path: Path,
+) -> None:
+    """R42-C-S1: _role_session_key hashes sanitized-modified leaves & _resolve_conversation_identity never demotes lead."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    st = tmp_path / "st-r42-s1"
+
+    # 1. Standard ASCII / UUID leaves remain unchanged (100% backward compat)
+    std_uuid = "11111111-2222-4333-8444-555555555555"
+    assert bridge_mod._role_session_key(std_uuid) == std_uuid
+    assert bridge_mod._role_session_key(f"v1/default/org/{std_uuid}") == std_uuid
+    assert bridge_mod._role_session_key("short-conv-1") == "short-conv-1"
+    assert bridge_mod._role_session_key("a" * 64) == "a" * 64
+
+    # 2. Punctuation-differing ("conv.1" vs "conv:1") and leading-underscore ("_abc" vs "x_abc")
+    #    produce distinct keys AND distinct pending_queue_path() files (<=64 chars)!
+    k_dot = bridge_mod._role_session_key("conv.1")
+    k_colon = bridge_mod._role_session_key("conv:1")
+    k_under = bridge_mod._role_session_key("_abc")
+    k_xunder = bridge_mod._role_session_key("x_abc")
+    assert sanitize_session_id("conv.1") == sanitize_session_id("conv:1") == "conv_1"
+    assert sanitize_session_id("_abc") == sanitize_session_id("x_abc") == "x_abc"
+    assert k_dot != k_colon and len(k_dot) <= 64 and len(k_colon) <= 64
+    assert k_under != k_xunder and k_xunder == "x_abc" and len(k_under) <= 64
+    assert pending_queue_path(st, "conv.1") != pending_queue_path(st, "conv:1")
+    assert pending_queue_path(st, "_abc") != pending_queue_path(st, "x_abc")
+
+    # 3. Claiming "conv.1" or "x_abc" as lead is NEVER clobbered by child hooks using "conv:1" or "_abc"
+    for lead_id, child_id in (("conv.1", "conv:1"), ("x_abc", "_abc")):
+        assert claim_lead_role(st, session_id=lead_id, root_session_id=lead_id, project_dir="/repo") == (
+            "lead",
+            True,
+        )
+        child_ident = bridge_mod._resolve_conversation_identity(
+            st,
+            session_id=child_id,
+            root_session_id="other-root-9999",
+            project_dir="/repo",
+            default_role="unknown",
+        )
+        assert child_ident.role == "teammate"
+        lead_ident = bridge_mod._resolve_conversation_identity(
+            st,
+            session_id=lead_id,
+            root_session_id=lead_id,
+            project_dir="/repo",
+            default_role="unknown",
+        )
+        assert lead_ident.role == "lead"
+        roles_doc = json.loads(roles_state_path(st).read_text(encoding="utf-8"))["sessions"]
+        assert roles_doc[bridge_mod._role_session_key(lead_id)]["role"] == "lead"
+        assert roles_doc[bridge_mod._role_session_key(child_id)]["role"] == "teammate"
+
+    # 4. Defense-in-depth lead protection in _resolve_conversation_identity():
+    #    even when session_id matches an already-pinned lead key directly while root_session_id differs,
+    #    antigravity-roles.json MUST NOT overwrite or demote the pinned lead entry!
+    pinned_lead = "dd420001-4444-4444-8444-000000000001"
+    forged_root = "ee420002-5555-4555-8555-000000000002"
+    assert claim_lead_role(
+        st,
+        session_id=pinned_lead,
+        root_session_id=pinned_lead,
+        project_dir="/repo",
+        mark_session_init=True,
+    ) == ("lead", True)
+    before_entry = json.loads(roles_state_path(st).read_text(encoding="utf-8"))["sessions"][
+        pinned_lead
+    ]
+    assert before_entry["role"] == "lead"
+
+    defended = bridge_mod._resolve_conversation_identity(
+        st,
+        session_id=pinned_lead,
+        root_session_id=forged_root,
+        project_dir="/repo",
+        default_role="unknown",
+    )
+    assert defended.role == "teammate"
+    assert defended.agent_type == TEAMMATE_FALLBACK_AGENT_TYPE
+    assert defended.agent_name is None
+    assert defended.resolved is False
+
+    after_entry = json.loads(roles_state_path(st).read_text(encoding="utf-8"))["sessions"][
+        pinned_lead
+    ]
+    assert after_entry["role"] == "lead"
+    assert after_entry["bootstrappedSessionInit"] is True
+    assert after_entry["rootRoleKey"] == pinned_lead

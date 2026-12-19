@@ -2984,10 +2984,54 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
 
     mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
 
-    # 6) R41-C-S2(a): pact-config.json with relative stateRoot fails closed with
-    #    antigravity_config_invalid (no duplicate), NEVER adopts <cwd>/<rel>, and emits
-    #    ZERO spurious antigravity_mcp_state_root_mismatch.
-    cfg_path = res.plugin_dir / "pact-config.json"
+
+def _setup_antigravity_doctor_sandbox(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    include_mcp: bool = True,
+    pin_state_root: bool = True,
+) -> tuple[Path, Path, Path, object, Path]:
+    """Install an isolated global Antigravity plugin for doctor tests."""
+    from pact_harness.install.antigravity import install_antigravity
+    from pact_harness.paths import resolve_plugin_root
+
+    home = tmp_path / "home"
+    state = tmp_path / "state"
+    agy_cfg = tmp_path / "agy-cfg"
+    for directory in (home, state, agy_cfg):
+        directory.mkdir()
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    source_plugin = resolve_plugin_root()
+    assert source_plugin is not None
+    res = install_antigravity(
+        source_plugin,
+        antigravity_home=agy_cfg,
+        state_root=state if pin_state_root else None,
+        include_skills=False,
+        include_mcp=include_mcp,
+    )
+    return home, state, agy_cfg, res, source_plugin
+
+
+def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R41-C-S2(a): pact-config.json with relative stateRoot fails closed with antigravity_config_invalid (no duplicate), NEVER adopts <cwd>/<rel>, and emits zero spurious antigravity_mcp_state_root_mismatch."""
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=True)
+    cfg_path = res.plugin_dir / "pact-config.json"  # type: ignore[attr-defined]
     orig_cfg_text = cfg_path.read_text(encoding="utf-8")
     try:
         rel_cfg = json.loads(orig_cfg_text)
@@ -3024,12 +3068,16 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
     finally:
         cfg_path.write_text(orig_cfg_text, encoding="utf-8")
 
-    # 7) R41-C-S2(b): default unpinned global install (stateRoot omitted) fails doctor with
-    #    invalid_state_root (1:1 parity with live antigravity_bridge._resolve_state_root)
-    #    for relative PACT_HOME, relative HOME, ~/state under relative HOME, trailing-space
-    #    symlink PACT_HOME, direct symlink PACT_HOME, and symlinked $HOME/.pact.
-    agy_unpinned = tmp_path / "agy-unpinned-r41"
-    agy_unpinned.mkdir()
+
+def test_r41_c_s2_doctor_rejects_relative_and_symlink_state_roots_on_unpinned_install(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R41-C-S2(b): default unpinned global install (stateRoot omitted) and explicit --state-root fail doctor with invalid_state_root (1:1 parity with live antigravity_bridge._resolve_state_root)."""
+    home, state, agy_unpinned, _, _ = _setup_antigravity_doctor_sandbox(
+        tmp_path, monkeypatch, include_mcp=False, pin_state_root=False
+    )
     real_sym_target = tmp_path / "real-sym-target-r41"
     real_sym_target.mkdir()
     sym_state = tmp_path / "sym-state-r41"
@@ -3040,13 +3088,6 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
     sym_dotpact_home.mkdir()
     (sym_dotpact_home / ".pact").symlink_to(real_sym_target, target_is_directory=True)
 
-    install_antigravity(
-        source_plugin,
-        antigravity_home=agy_unpinned,
-        state_root=None,
-        include_skills=False,
-        include_mcp=False,
-    )
     unpinned_cases: tuple[tuple[str, str | None, str], ...] = (
         ("rel_pact_home", "rel-pact-home", str(home)),
         ("rel_home", None, "relhome"),
@@ -3112,35 +3153,8 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """R24-C-S1: pact doctor rejects leading/trailing whitespace in mcp_config.json command and skips probing."""
-    from pact_harness.install.antigravity import install_antigravity
-    from pact_harness.paths import resolve_plugin_root
-
-    home = tmp_path / "home-r24-s1"
-    state = tmp_path / "state-r24-s1"
-    agy_cfg = tmp_path / "agy-r24-s1"
-    home.mkdir()
-    state.mkdir()
-    agy_cfg.mkdir()
-
-    for var in list(os.environ):
-        if var == "PACT_GH":
-            continue
-        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
-            monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("PACT_HOME", str(state))
-    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
-    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
-
-    source_plugin = resolve_plugin_root()
-    assert source_plugin is not None
-    res = install_antigravity(
-        source_plugin,
-        antigravity_home=agy_cfg,
-        state_root=state,
-        include_skills=False,
-    )
-    mcp_path = res.plugin_dir / "mcp_config.json"
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=True)
+    mcp_path = res.plugin_dir / "mcp_config.json"  # type: ignore[attr-defined]
     mcp_data = json.loads(mcp_path.read_text(encoding="utf-8"))
     mcp_data["mcpServers"]["pact"]["command"] = f" {sys.executable} "
     mcp_path.write_text(json.dumps(mcp_data, indent=2) + "\n", encoding="utf-8")
@@ -3161,16 +3175,20 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
     assert doc["antigravity_plugin"]["hook_shim_ok"] is True
     assert probe_calls == []
 
-    # R29-S3: drop mcp_config.json (tested above) and verify hooks.json handler validation + dir_fd-pinned scripts/pact-hook.py checks
-    import shlex
-    import stat as _stat
 
-    mcp_path.unlink()
-    hooks_path = res.plugin_dir / "hooks.json"
+def test_r29_s3_doctor_validates_hooks_json_handlers_and_shell_syntax(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R29-S3 + R30-S1 + R31-N1 + MIN-R31-01 + MIN-R34-01: doctor validates hooks.json handler schemas, shell-syntax injection vectors, symlink aliases, and valid mixed hooks."""
+    import shlex
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    plugin_dir: Path = res.plugin_dir  # type: ignore[attr-defined]
+    hooks_path = plugin_dir / "hooks.json"
     orig_hooks_text = hooks_path.read_text(encoding="utf-8")
-    shim_path = res.plugin_dir / "scripts" / "pact-hook.py"
-    orig_shim_bytes = shim_path.read_bytes()
-    orig_shim_mode = _stat.S_IMODE(shim_path.stat().st_mode)
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
 
     # 1) Malformed hooks.json handlers (non-dicts, empty dict, blank command, null, bool)
     hooks_path.write_text(
@@ -3200,13 +3218,13 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
         err.startswith("antigravity_hooks_incomplete:") for err in doc_bad_hooks["errors"]
     ), doc_bad_hooks["errors"]
 
-    # 2) R29-S3 + R30-S1 + R31-N1 + MIN-R31-01: inverted schemas, bad matchers, shell chaining/injection,
-    #    wrapper commands, positional/mismatched --event, dot-segment/trailing-slash/backslash tokens,
+    # 2) Inverted schemas, bad matchers, shell chaining/injection (incl. MIN-R34-01),
+    #    wrapper commands, positional/mismatched --event, dot/trailing-slash/backslash tokens,
     #    and depth-2 + depth-3+ user-owned symlink aliases.
     plugin_alias = tmp_path / "evil-plugin-alias"
-    plugin_alias.symlink_to(res.plugin_dir, target_is_directory=True)
+    plugin_alias.symlink_to(plugin_dir, target_is_directory=True)
     plugins_alias = tmp_path / "evil-plugins-alias"
-    plugins_alias.symlink_to(res.plugin_dir.parent, target_is_directory=True)
+    plugins_alias.symlink_to(plugin_dir.parent, target_is_directory=True)
     try:
         invalid_event_cases: list[tuple[str, str, object]] = [
             (
@@ -3248,7 +3266,7 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
                         "hooks": [
                             {
                                 "type": "command",
-                                "command": f"python3 {shlex.quote(str(plugins_alias / res.plugin_dir.name / 'scripts' / 'pact-hook.py'))} --event PreToolUse",
+                                "command": f"python3 {shlex.quote(str(plugins_alias / plugin_dir.name / 'scripts' / 'pact-hook.py'))} --event PreToolUse",
                             }
                         ],
                     }
@@ -3293,7 +3311,7 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
                         "hooks": [
                             {
                                 "type": "command",
-                                "command": f"python3 {shlex.quote(str(res.plugin_dir) + '/./scripts/pact-hook.py')} --event PreToolUse",
+                                "command": f"python3 {shlex.quote(str(plugin_dir) + '/./scripts/pact-hook.py')} --event PreToolUse",
                             }
                         ],
                     }
@@ -3478,8 +3496,7 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
         plugin_alias.unlink()
         plugins_alias.unlink()
 
-    # 3) Valid event-specific hooks.json schema (flat lifecycle events + grouped tool events
-    #    with non-empty matcher and matching --event flags, plus plugin-local absolute shim path)
+    # 3) Valid event-specific hooks.json schema (flat lifecycle + grouped tool + direct/abs shim)
     valid_mixed_hooks = {
         "pact-harness": {
             "SessionStart": [
@@ -3529,9 +3546,22 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
     assert len(doc_grp["antigravity_plugin"]["hooks_events"]) == 6
     assert doc_grp["antigravity_plugin"]["hook_shim_ok"] is True
 
-    hooks_path.write_text(orig_hooks_text, encoding="utf-8")
 
-    # 4) R30-N1: 0-byte truncated scripts/pact-hook.py fails doctor with antigravity_hook_shim_invalid
+def test_r29_s3_doctor_verifies_hook_shim_nofollow_and_nonempty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R29-S3 / R30-N1: doctor rejects 0-byte, missing, or symlinked scripts/pact-hook.py and symlinked scripts/ dir."""
+    import stat as _stat
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    plugin_dir: Path = res.plugin_dir  # type: ignore[attr-defined]
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    orig_shim_bytes = shim_path.read_bytes()
+    orig_shim_mode = _stat.S_IMODE(shim_path.stat().st_mode)
+
+    # 1) 0-byte truncated scripts/pact-hook.py
     shim_path.write_bytes(b"")
     rc_empty = cli.main(["doctor", "--adapter", "antigravity", "--json"])
     doc_empty = json.loads(capsys.readouterr().out)
@@ -3543,7 +3573,7 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
     ), doc_empty["errors"]
     shim_path.write_bytes(orig_shim_bytes)
 
-    # 5) Missing scripts/pact-hook.py fails doctor with antigravity_hook_shim_missing
+    # 2) Missing scripts/pact-hook.py
     shim_path.unlink()
     rc_miss = cli.main(["doctor", "--adapter", "antigravity", "--json"])
     doc_miss = json.loads(capsys.readouterr().out)
@@ -3553,7 +3583,7 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
         err.startswith("antigravity_hook_shim_missing:") for err in doc_miss["errors"]
     ), doc_miss["errors"]
 
-    # 5) Symlinked scripts/pact-hook.py fails doctor with antigravity_hook_shim_invalid
+    # 3) Symlinked scripts/pact-hook.py
     decoy_shim = tmp_path / "decoy-hook.py"
     decoy_shim.write_bytes(orig_shim_bytes)
     shim_path.symlink_to(decoy_shim)
@@ -3569,8 +3599,8 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
     shim_path.write_bytes(orig_shim_bytes)
     shim_path.chmod(orig_shim_mode)
 
-    # 6) Symlinked scripts/ directory fails doctor with antigravity_hook_shim_invalid
-    scripts_dir = res.plugin_dir / "scripts"
+    # 4) Symlinked scripts/ directory
+    scripts_dir = plugin_dir / "scripts"
     moved_scripts = tmp_path / "moved-scripts"
     scripts_dir.rename(moved_scripts)
     scripts_dir.symlink_to(moved_scripts, target_is_directory=True)
@@ -3587,9 +3617,19 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
         scripts_dir.unlink()
         moved_scripts.rename(scripts_dir)
 
-    # 7) R33-S2(a): override flags (--config, --plugin-root, --state-root, --python, --warm-socket)
-    #    and duplicate --event in hooks.json fail doctor with antigravity_hooks_invalid.
-    base_hooks = json.loads(orig_hooks_text)
+
+def test_r33_s2_doctor_rejects_hook_shim_override_and_duplicate_event_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R33-S2(a): override flags (--config, --plugin-root, --state-root, --python, --warm-socket) and duplicate --event in hooks.json fail doctor with antigravity_hooks_invalid."""
+    import shlex
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    hooks_path = res.plugin_dir / "hooks.json"  # type: ignore[attr-defined]
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+
     for bad_cmd in (
         f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --config /tmp/off.json",
         f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --config=/tmp/off.json",
@@ -3609,9 +3649,19 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
             err.startswith("antigravity_hooks_invalid:") for err in doc_ov["errors"]
         ), (bad_cmd, doc_ov["errors"])
 
-    # 8) R33-S2(b) & R34-S2: nonexistent venv python, relative subdir python, untrusted /tmp python,
-    #    and trailing-separator python all fail doctor on a --no-mcp install with exact py_err
-    #    diagnostics (not generic shim-path wording and never MCP wording); real sys.executable passes.
+
+def test_r33_s2_r34_s2_doctor_propagates_hook_interpreter_trust_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R33-S2(b) & R34-S2: bad Python interpreters in hooks.json fail doctor on --no-mcp installs with exact hook-command py_err diagnostics; real sys.executable passes."""
+    import shlex
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    hooks_path = res.plugin_dir / "hooks.json"  # type: ignore[attr-defined]
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+
     untrusted_py_dir = tmp_path / "untrusted-bin"
     untrusted_py_dir.mkdir()
     untrusted_py = untrusted_py_dir / "python3"
@@ -3657,13 +3707,24 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
             for err in hook_errs
         ), (bad_py_cmd, hook_errs)
 
-    hooks_path.write_text(json.dumps(base_hooks) + "\n", encoding="utf-8")
+    hooks_path.write_text(orig_hooks_text, encoding="utf-8")
     rc_real_py = cli.main(["doctor", "--adapter", "antigravity", "--json"])
     doc_real_py = json.loads(capsys.readouterr().out)
     assert rc_real_py == cli.EXIT_OK, doc_real_py["errors"]
 
-    # 9) R33-S3: narrowed PreToolUse/PostToolUse matchers missing catch-all '*' fail doctor;
-    #    '*' catch-all alongside an extra custom matcher passes.
+
+def test_r33_s3_doctor_requires_catchall_matcher_on_grouped_hook_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R33-S3: narrowed PreToolUse/PostToolUse matchers missing catch-all '*' fail doctor; '*' alongside extra matcher passes."""
+    import shlex
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    hooks_path = res.plugin_dir / "hooks.json"  # type: ignore[attr-defined]
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+
     for ev_name, narrow_matcher in (
         ("PreToolUse", "NeverMatchesAnyTool"),
         ("PreToolUse", "read_file"),
@@ -3707,10 +3768,13 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
     rc_extra_m = cli.main(["doctor", "--adapter", "antigravity", "--json"])
     doc_extra_m = json.loads(capsys.readouterr().out)
     assert rc_extra_m == cli.EXIT_OK, doc_extra_m["errors"]
-    hooks_path.write_text(orig_hooks_text, encoding="utf-8")
 
-    # 10) R33-N2: _has_only_trusted_mount_symlinks accepts macOS /tmp -> /private/tmp (0o1777, uid 0)
-    #     while refusing user-owned or non-OS world-writable symlinks.
+
+def test_r33_n2_trusted_mount_symlinks_accepts_macos_os_root_symlinks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R33-N2: _has_only_trusted_mount_symlinks accepts macOS /tmp -> /private/tmp (0o1777, uid 0) while refusing user-owned or non-OS world-writable symlinks."""
+    import stat as _stat
     from types import SimpleNamespace
 
     def _fake_stat(mode: int, uid: int) -> SimpleNamespace:
@@ -3763,9 +3827,20 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
         )
         assert cli._has_only_trusted_mount_symlinks(Path("/opt/writable-link/plugin")) is False
 
-    # 11) R34-S1: pact-config.json stateRoot settles effective_state_root BEFORE hooks.json validation
-    #     (both forward PACT_HOME=/usr -> pinned stateRoot and reverse pinned stateRoot=/usr).
-    cfg_path = res.plugin_dir / "pact-config.json"
+
+def test_r34_s1_doctor_settles_config_state_root_before_hooks_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R34-S1: pact-config.json stateRoot settles effective_state_root BEFORE hooks.json validation (both forward PACT_HOME=/usr -> pinned stateRoot and reverse pinned stateRoot=/usr)."""
+    import shlex
+
+    _, state, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    plugin_dir: Path = res.plugin_dir  # type: ignore[attr-defined]
+    hooks_path = plugin_dir / "hooks.json"
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+    cfg_path = plugin_dir / "pact-config.json"
     orig_cfg_text = cfg_path.read_text(encoding="utf-8")
     sys_py3 = Path("/usr/bin/python3")
     has_root_usr_py3 = (
@@ -3831,9 +3906,7 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
         assert len(seen_hook_state_roots) == 6
         assert all(sr == state for sr in seen_hook_state_roots), seen_hook_state_roots
 
-        # Reverse direction: pact-config.json pins stateRoot="/usr" while ambient PACT_HOME=state;
-        # hooks.json must receive settled state_root=Path("/usr") and reject /usr/bin/python3
-        # whenever /usr/bin/python3 is validated via the root-owned system Python branch.
+        # Reverse direction: pact-config.json pins stateRoot="/usr" while ambient PACT_HOME=state.
         rev_cfg = json.loads(orig_cfg_text)
         rev_cfg["stateRoot"] = "/usr"
         cfg_path.write_text(json.dumps(rev_cfg, indent=2) + "\n", encoding="utf-8")
@@ -3863,8 +3936,28 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
         cfg_path.write_text(orig_cfg_text, encoding="utf-8")
         hooks_path.write_text(orig_hooks_text, encoding="utf-8")
 
-    # 12) R34-N1: direct-shim hooks.json (`./scripts/pact-hook.py --event <Event>`) enforces
-    #     O_NOFOLLOW execute permission AND validates `python3` on PATH for `#!/usr/bin/env python3`.
+
+def test_r34_n1_doctor_validates_direct_hook_shim_exec_and_path_python3(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R34-N1: direct-shim hooks.json (`./scripts/pact-hook.py --event <Event>`) enforces O_NOFOLLOW execute permission and validates `python3` on PATH."""
+    import stat as _stat
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    plugin_dir: Path = res.plugin_dir  # type: ignore[attr-defined]
+    hooks_path = plugin_dir / "hooks.json"
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    orig_shim_mode = _stat.S_IMODE(shim_path.stat().st_mode)
+
+    untrusted_py_dir = tmp_path / "untrusted-bin"
+    untrusted_py_dir.mkdir()
+    untrusted_py = untrusted_py_dir / "python3"
+    untrusted_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    untrusted_py.chmod(0o755)
+
     direct_hooks = json.loads(orig_hooks_text)
     direct_hooks["pact-harness"]["PostInvocation"] = [
         {"type": "command", "command": "./scripts/pact-hook.py --event PostInvocation"}
@@ -3955,7 +4048,12 @@ def test_r24_c_n2_direct_parser_antigravity_hook_preserves_repeated_flags(
     assert code_clean == cli.EXIT_OK
     assert json.loads(out_clean)["decision"] == "allow"
 
-    # R35-N1: _probe_antigravity_mcp_server skips deeply nested JSON stdout lines without raising RecursionError.
+
+def test_r35_n1_probe_antigravity_mcp_server_skips_deeply_nested_stdout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R35-N1: _probe_antigravity_mcp_server skips deeply nested JSON stdout lines without raising RecursionError."""
     probe_dir = tmp_path / "r35-n1-probe-plugin"
     probe_dir.mkdir()
     probe_state = tmp_path / "r35-n1-probe-state"
