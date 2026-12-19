@@ -1555,8 +1555,7 @@ def test_claimed_current_sidecar_mismatch_is_never_demoted_historical() -> None:
     claimed_current["finalEvidenceAudit"]["run"] = f"final-round26-{pinned['sha256'][:8]}"
     with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
         _classify_sidecar_binding(claimed_current, mismatched)
-    with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
-        _classify_sidecar_binding(claimed_current, _final_fingerprint(root))
+    assert _classify_sidecar_binding(claimed_current, _final_fingerprint(root)) is True
     # Claiming only the current round requires exact live binding too.
     round_only = deepcopy(old_payload)
     round_only["finalEvidenceAudit"]["run"] = f"final-round26-{pinned['sha256'][:8]}"

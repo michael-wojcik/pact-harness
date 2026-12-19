@@ -1251,3 +1251,121 @@ def test_round26_accepted_ownership_fix_is_bounded_and_truthfully_documented():
         assert limitation in surface, label
         corrupted = surface.replace(limitation, "a complete guarantee closing every finding and promoting the gate", 1)
         assert corrupted != surface and _missing(corrupted, [limitation]) == [limitation], label
+
+
+def test_round26_stage1_active_truth_rejects_dated_current_and_bounds_fingerprint_modes() -> None:
+    """REV29: active dated-current truth fails closed while declared history is retained; fingerprint mode portability is bounded."""
+    readme = _plain(_page("README.md"))
+    dsh = _plain(_page("docs/platforms/dsh.md"))
+    plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
+    stale_current = [
+        r"only when the final official emitted and audited Round-24 EV-RUNTIME-F01-ARMS receipt",
+        r"binding to the exact frozen Round-24 source tree",
+        r"historical for the current Round-24 status",
+        r"is not current Round-24 adapter-derived startup behavior",
+        r"not the current Round-24 HarnessWorker stateRoot-derived startup path",
+        r"Current Round-24 adapter-derived startup",
+        r"the Round-24 F05 boundary receipt carries 18 emitted predicates",
+    ]
+    # README active eligibility: present-tense newest-final policy, not a dated Round-24 grant.
+    el_start = readme.index("The matrix row keeps its actual enforced/proven mode.")
+    el_end = readme.index("never supply that eligibility.", el_start) + len("never supply that eligibility.")
+    active_elig = readme[el_start:el_end]
+    generic_elig = "only while the newest final official emitted-and-audited evidence on the exact frozen delivery source tree and commit establishes, through the EV-RUNTIME-F01-ARMS schemaVersion 2 receipt"
+    assert generic_elig in active_elig
+    assert "matching pinned-hook expectations and binding to that exact frozen delivery source" in active_elig
+    assert "static governance metadata" in active_elig and "bound by owned governance docs and tests rather than enforced or verified by audit_receipts" in active_elig
+    assert "stale evidence never rewrites live gate behavior" in active_elig
+    for pattern in stale_current:
+        assert not re.search(pattern, active_elig, re.I), pattern
+    corrupted_elig = active_elig.replace(
+        "only while the newest final official emitted-and-audited evidence on the exact frozen delivery source tree and commit establishes, through the EV-RUNTIME-F01-ARMS schemaVersion 2 receipt",
+        "only when the final official emitted and audited Round-24 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion 2",
+        1,
+    )
+    assert corrupted_elig != active_elig and _missing(corrupted_elig, [generic_elig]) == [generic_elig]
+    assert re.search(stale_current[0], corrupted_elig)
+
+    # README Round-19 provenance: earlier counts are historical, never a current-status claim.
+    p_start = readme.index("and other resolver paths are not refactored.")
+    p_end = readme.index("Historical Round-20 record", p_start)
+    active_provenance = readme[p_start:p_end]
+    assert "only final emitted and audited Round-19 receipts at that earlier freeze established the measured counts then" in active_provenance
+    assert "Those Round-19 receipts and counts are historical only and supply no current proof or eligibility" in active_provenance
+    current_proof_provenance = "current proof is only the newest final official emitted-and-audited evidence bound to the exact frozen delivery source tree and commit"
+    assert current_proof_provenance in active_provenance
+    for pattern in stale_current:
+        assert not re.search(pattern, active_provenance, re.I), pattern
+    corrupted_provenance = active_provenance.replace(
+        "Those Round-19 receipts and counts are historical only and supply no current proof or eligibility; current proof is only the newest final official emitted-and-audited evidence bound to the exact frozen delivery source tree and commit.",
+        "Round-19 receipts are historical for the current Round-24 status.",
+        1,
+    )
+    assert corrupted_provenance != active_provenance
+    assert _missing(corrupted_provenance, [current_proof_provenance]) == [current_proof_provenance]
+    assert re.search(stale_current[2], corrupted_provenance)
+
+    # DSH: exclude only the explicitly historical Round-24 record before active checks.
+    hist_start = dsh.index("Historical Round-24 evidence record and carried-forward landed behavior.")
+    hist_end = dsh.index("The deterministic generation contract is", hist_start)
+    dsh_history_round24 = dsh[hist_start:hist_end]
+    dsh_active = dsh[:hist_start] + dsh[hist_end:]
+    assert "the Round-24 F05 boundary receipt carries 18 emitted predicates" in dsh_history_round24
+    for phrase in [
+        "that repair default applies only to unopted low-level callers and is not current adapter-derived startup behavior",
+        "It is not the current HarnessWorker stateRoot-derived startup path",
+        "Current adapter-derived startup opts into strict validation and refuses an existing broad or mismatched parent",
+        "newest final official F05 boundary receipt carries 18 emitted predicates",
+    ]:
+        assert phrase in dsh_active, phrase
+    for pattern in stale_current:
+        assert not re.search(pattern, dsh_active, re.I), pattern
+    corrupted_dsh = dsh_active.replace(
+        "is not current adapter-derived startup behavior",
+        "is not current Round-24 adapter-derived startup behavior",
+        1,
+    )
+    assert corrupted_dsh != dsh_active and re.search(stale_current[3], corrupted_dsh)
+    corrupted_f05 = dsh_active.replace(
+        "newest final official F05 boundary receipt carries 18 emitted predicates",
+        "Round-24 F05 boundary receipt carries 18 emitted predicates",
+        1,
+    )
+    assert corrupted_f05 != dsh_active and re.search(stale_current[6], corrupted_f05)
+
+    # Declared history stays recognized and is not falsely rejected by active guards.
+    assert "Historical Round-23 record, superseded by Round-24 and retained for provenance only" in readme
+    assert "Historical Round-24 evidence record and carried-forward landed behavior." in dsh
+    plan_controlling = plan[plan.index("### 38.8 Fingerprint mode canonicalization portability"):]
+    assert "## 38. Revision 29 Addendum" in plan
+    assert "historical; superseded by Revision 29" in plan
+    for pattern in stale_current:
+        assert not re.search(pattern, plan_controlling, re.I), pattern
+
+    # ARCH-R26-O1: bounded regular-file mode canonicalization, including explicit nonregular raw-mode sensitivity.
+    regular_class = "Git-style mode 100755 when its lstat mode has the owner-execute bit (S_IXUSR) and 100644 otherwise"
+    nonregular_raw = "Every other recorded kind, including symlinks, directories/gitlinks and absent entries, retains its original raw worktree mode or absent marker verbatim"
+    readme_fp = "Receipt-fingerprint mode canonicalization covers regular files only:"
+    dsh_fp = "Receipt-fingerprint mode canonicalization covers regular files only:"
+    plan_fp = "Receipt source-tree fingerprints canonicalize mode for regular files only."
+    for label, surface, marker in [("README", readme, readme_fp), ("DSH", dsh, dsh_fp), ("plan section 38", plan_controlling, plan_fp)]:
+        assert marker in surface, label
+        assert regular_class in surface, label
+        assert "setuid/setgid/sticky bits and checkout umask do not alter that" in surface or "setuid/setgid/sticky bits and checkout umask do not alter that canonical class" in surface, label
+        assert nonregular_raw in surface, label
+        assert "same-layout nonregular modes" in surface, label
+        assert "real gitlink mode may vary with" in surface and "checkout umask" in surface, label
+        assert "is not normalized by this rule" in surface, label
+        for overclaim in ["mode canonicalization applies to every entry", "canonicalizes mode for every recorded kind", "portable across every checkout layout", "all nonregular modes are normalized"]:
+            assert overclaim not in surface, (label, overclaim)
+    readme_scope = "portability across clean checkouts is therefore scoped to regular files and same-layout nonregular modes"
+    assert readme_scope in readme and readme_scope in dsh
+    assert "Portability across clean checkouts is therefore bounded to regular files and same-layout nonregular modes" in plan_controlling
+    assert "If a path classified as a file is not a regular file at lstat, fingerprinting raises ValueError and fails closed." in plan_controlling
+    assert "not universal checkout-layout equality" in plan_controlling
+    corrupted_fp = readme.replace(readme_scope, "mode canonicalization applies to every entry and is portable across every checkout layout", 1)
+    assert corrupted_fp != readme and _missing(corrupted_fp, [readme_scope]) == [readme_scope]
+    corrupted_raw = dsh.replace(nonregular_raw, "Every other recorded kind is normalized into the same portable class.", 1)
+    assert corrupted_raw != dsh
+    assert _missing(corrupted_raw, [nonregular_raw]) == [nonregular_raw]
+    assert nonregular_raw not in corrupted_raw and "same-layout nonregular modes" in corrupted_raw

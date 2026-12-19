@@ -186,3 +186,148 @@ test('legitimate_remove_updates_only_intended', (t) => {
   assert.deepEqual(readTeam(state, TEAM), config);
   assert.equal(fs.statSync(path.join(teamDir(state), 'config.json')).mode & 0o777, 0o600);
 });
+
+function isUnsafeIdentifier(error, label) {
+  return error instanceof TypeError
+    && error.code === STATE_PATH_UNSAFE_NAME
+    && error.message.includes('unsafe ' + label + ':');
+}
+function isMemberNameRefusal(error) {
+  return isUnsafeIdentifier(error, 'member name');
+}
+function treeEntries(dir, base = dir) {
+  const rows = [];
+  const entries = fs.readdirSync(dir, { withFileTypes: true })
+    .sort((left, right) => left.name.localeCompare(right.name));
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    const relative = path.relative(base, full);
+    if (entry.isDirectory()) {
+      rows.push('dir:' + relative, ...treeEntries(full, base));
+    } else if (entry.isSymbolicLink()) {
+      rows.push('link:' + relative);
+    } else {
+      rows.push('file:' + relative);
+    }
+  }
+  return rows;
+}
+
+test('member_name_250_boundary_roundtrips_inbox_and_remove', (t) => {
+  const root = scratch(t);
+  const state = path.join(root, 'state');
+  const member = 'm'.repeat(250);
+  const inboxLeaf = member + '.json';
+  assert.equal(inboxLeaf.length, 255);
+  const recorded = recordMember(state, {
+    teamName: TEAM,
+    sessionId: 'sess-boundary',
+    cwd: '/tmp/project',
+    name: member,
+    agentType: 'pact-backend-coder',
+  });
+  assert.deepEqual(recorded.members.map((m) => m.name), ['team-lead', member]);
+  const rerecorded = recordMember(state, {
+    teamName: TEAM,
+    sessionId: 'sess-boundary',
+    cwd: '/tmp/project',
+    name: member,
+    agentType: 'pact-backend-coder',
+  });
+  assert.deepEqual(rerecorded.members.map((m) => m.name), ['team-lead', member]);
+  const inboxDir = path.join(teamDir(state), 'inboxes');
+  const inbox = path.join(inboxDir, inboxLeaf);
+  assert.deepEqual(readTeam(state, TEAM), rerecorded);
+  assert.deepEqual(fs.readdirSync(inboxDir), [inboxLeaf]);
+  assert.equal(fs.readdirSync(inboxDir).some((name) => name.startsWith('.')), false);
+  assert.equal(fs.statSync(inbox).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(fs.readFileSync(inbox, 'utf8')), { name: member, team: TEAM, messages: [] });
+  const removed = removeMember(state, TEAM, member, { at: 2468, reason: 'stop_agent' });
+  assert.deepEqual(removed.members.map((m) => m.name), ['team-lead']);
+  assert.deepEqual(removed.stopped, [{ name: member, at: 2468, reason: 'stop_agent' }]);
+  assert.equal(fs.existsSync(inbox), false);
+  assert.deepEqual(fs.readdirSync(inboxDir), []);
+  assert.deepEqual(readTeam(state, TEAM), removed);
+});
+
+test('member_name_251_255_and_overlong_refused_before_fs_setup', (t) => {
+  const root = scratch(t);
+  for (const length of [251, 255, 256, 511]) {
+    const name = 'm'.repeat(length);
+    const freshRecord = path.join(root, 'never-record-' + length);
+    assert.throws(() => recordMember(freshRecord, {
+      teamName: TEAM,
+      sessionId: 'sess-refused',
+      cwd: '/tmp/project',
+      name,
+      agentType: 'pact-backend-coder',
+    }), isMemberNameRefusal, 'recordMember length ' + length);
+    assert.equal(fs.existsSync(freshRecord), false, 'recordMember layout must not be created at length ' + length);
+    const freshRemove = path.join(root, 'never-remove-' + length);
+    assert.throws(() => removeMember(freshRemove, TEAM, name), isMemberNameRefusal, 'removeMember length ' + length);
+    assert.equal(fs.existsSync(freshRemove), false, 'removeMember must not create state at length ' + length);
+  }
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('overlong_member_name_refusal_on_existing_state_is_non_destructive', (t) => {
+  const root = scratch(t);
+  const state = path.join(root, 'state');
+  setupTeam(state);
+  const inboxDir = path.join(teamDir(state), 'inboxes');
+  const configFile = path.join(teamDir(state), 'config.json');
+  const existingInbox = path.join(inboxDir, 'secretary.json');
+  const victim = path.join(root, 'victim.json');
+  fs.writeFileSync(victim, 'VICTIM-UNCHANGED');
+  const beforeTree = treeEntries(root);
+  const beforeConfig = fs.readFileSync(configFile);
+  const beforeInbox = fs.readFileSync(existingInbox);
+  const beforeVictim = fs.readFileSync(victim);
+  for (const length of [251, 255, 256]) {
+    const name = 'm'.repeat(length);
+    assert.throws(() => recordMember(state, {
+      teamName: TEAM,
+      sessionId: 'sess-existing',
+      cwd: '/tmp/project',
+      name,
+      agentType: 'pact-backend-coder',
+    }), isMemberNameRefusal, 'recordMember existing length ' + length);
+    assert.throws(() => removeMember(state, TEAM, name), isMemberNameRefusal, 'removeMember existing length ' + length);
+  }
+  assert.deepEqual(fs.readFileSync(configFile), beforeConfig);
+  assert.deepEqual(fs.readFileSync(existingInbox), beforeInbox);
+  assert.deepEqual(fs.readFileSync(victim), beforeVictim);
+  assert.deepEqual(treeEntries(root), beforeTree);
+  assert.equal(fs.existsSync(path.join(root, 'teams')), false);
+  const config = readTeam(state, TEAM);
+  assert.deepEqual(config.members.map((m) => m.name), ['team-lead', 'secretary']);
+  assert.equal(Array.isArray(config.stopped) && config.stopped.length > 0, false);
+});
+
+test('member_name_cap_leaves_team_and_agent_type_bounds_unchanged', (t) => {
+  const root = scratch(t);
+  const state = path.join(root, 'state');
+  const team255 = 't'.repeat(255);
+  assert.equal(teamDirectory(state, team255), path.join(state, 'teams', team255));
+  assert.throws(() => teamDirectory(state, 't'.repeat(256)), (error) => isUnsafeIdentifier(error, 'team name'));
+  const agentType255 = 'a'.repeat(255);
+  const recorded = recordMember(state, {
+    teamName: TEAM,
+    sessionId: 'sess-bounds',
+    cwd: '/tmp/project',
+    name: 'bounded',
+    agentType: agentType255,
+  });
+  assert.equal(recorded.members.find((member) => member.name === 'bounded').agentType, agentType255);
+  const agentType256 = 'a'.repeat(256);
+  const beforeConfig = fs.readFileSync(path.join(teamDir(state), 'config.json'));
+  assert.throws(() => recordMember(state, {
+    teamName: TEAM,
+    sessionId: 'sess-bounds',
+    cwd: '/tmp/project',
+    name: 'other',
+    agentType: agentType256,
+  }), (error) => isUnsafeIdentifier(error, 'agent type'));
+  assert.deepEqual(fs.readFileSync(path.join(teamDir(state), 'config.json')), beforeConfig);
+  assert.equal(readTeam(state, TEAM).members.some((member) => member.name === 'other'), false);
+});

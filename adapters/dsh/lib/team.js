@@ -46,9 +46,16 @@ function unsafeIdentifier(label, value) {
   return error;
 }
 
+const MAX_IDENTIFIER_LENGTH = 255;
+const INBOX_LEAF_EXTENSION = '.json';
+// A member name is the stem of its inbox witness <name>.json. state_paths.js
+// caps one leaf component at 255 characters, so preflight the derived filename
+// before any filesystem or layout mutation.
+const MAX_MEMBER_NAME_LENGTH = MAX_IDENTIFIER_LENGTH - INBOX_LEAF_EXTENSION.length;
+
 /** Strict identifier policy: letters/digits/hyphen/underscore only, no trimming. */
-function identifier(value, label) {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 255 || !/^[A-Za-z0-9_-]+$/.test(value)) {
+function identifier(value, label, maxLength = MAX_IDENTIFIER_LENGTH) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength || !/^[A-Za-z0-9_-]+$/.test(value)) {
     throw unsafeIdentifier(label, value);
   }
   return value;
@@ -153,13 +160,13 @@ export function ensureTeam(stateRoot, { teamName, sessionId, cwd } = {}) {
 export function recordMember(stateRoot, { teamName, sessionId, cwd, name, agentType } = {}) {
   const team = validateTeam(stateRoot, teamName);
   if (team === undefined) return undefined;
-  const memberName = identifier(name, 'member name');
+  const memberName = identifier(name, 'member name', MAX_MEMBER_NAME_LENGTH);
   if (agentType !== undefined && agentType !== null) identifier(agentType, 'agent type');
   // Preflight the inbox leaf BEFORE ensureTeam/writeJson can create or modify
   // config: a planted symlink must cause neither an outside write nor a roster
   // entry for a member whose witness cannot be safely published.
   ensureTeamLayout(stateRoot, team);
-  const inboxSegments = teamSegments(team, 'inboxes', memberName + '.json');
+  const inboxSegments = teamSegments(team, 'inboxes', memberName + INBOX_LEAF_EXTENSION);
   const inboxExists = stateEntryExists(stateRoot, inboxSegments);
   const config = ensureTeam(stateRoot, { teamName: team, sessionId, cwd });
   if (!config) return undefined;
@@ -207,14 +214,14 @@ export function removeMember(
 ) {
   const team = validateTeam(stateRoot, teamName);
   if (team === undefined) return undefined;
-  const memberName = identifier(name, 'member name');
+  const memberName = identifier(name, 'member name', MAX_MEMBER_NAME_LENGTH);
   const config = readConfig(stateRoot, team);
   if (!config) return undefined;
   // Validate the confined inbox directory/leaf BEFORE updating config: a
   // symlinked inbox component refuses the whole removal, leaves the roster and
   // victim bytes unchanged, and never falls through to an unlink.
   ensureTeamLayout(stateRoot, team);
-  const inboxSegments = teamSegments(team, 'inboxes', memberName + '.json');
+  const inboxSegments = teamSegments(team, 'inboxes', memberName + INBOX_LEAF_EXTENSION);
   const inboxExists = stateEntryExists(stateRoot, inboxSegments);
   config.members = Array.isArray(config.members)
     ? config.members.filter((member) => !member || member.name !== memberName)
