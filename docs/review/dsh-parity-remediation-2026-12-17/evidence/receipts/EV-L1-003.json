@@ -13,11 +13,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-19T21:29:10Z",
-  "endedAtUtc": "2026-12-19T21:29:10Z",
+  "startedAtUtc": "2026-12-19T23:03:43Z",
+  "endedAtUtc": "2026-12-19T23:03:43Z",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
-    "head": "b6b52d430fda21a0fcbde13481690c3dbe997460",
+    "head": "01f1c1a55d35e8e68996e702cb4f10a0668d0ca9",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -45,8 +45,8 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 182,
-    "sourceTreeSha256": "abbb91f3adf774cfbc407b5bd55532da0e74931005be0e1f555c0b9a36f67002",
+    "sourceTreeStatusEntryCount": 157,
+    "sourceTreeSha256": "ca643ec9b02d7d6ea7b02904d3b84a5627c3afe1d0ae425b8722084e1c8789ef",
     "sourceTreeFileCount": 346,
     "sourceTreeScope": {
       "trackedAndUntrackedNonIgnoredPaths": 347,
@@ -60,7 +60,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -109,8 +109,8 @@
         "dsh",
         "--json"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/project",
-      "durationMs": 75,
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/project",
+      "durationMs": 82,
       "exitCode": 0
     }
   ],
@@ -121,40 +121,40 @@
   "observed": {
     "paths": {
       "adapter": "dsh",
-      "backlog_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/home/.claude/pact-backlog",
-      "compat_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/pact-home/claude-compat",
+      "backlog_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/home/.claude/pact-backlog",
+      "compat_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/pact-home/claude-compat",
       "compat_writes": {
         "agent-memory": {
           "exists": false,
           "id": "agent-memory",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/home/.claude/agent-memory"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/home/.claude/agent-memory"
         },
         "backlog": {
           "exists": false,
           "id": "backlog",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/home/.claude/pact-backlog"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/home/.claude/pact-backlog"
         },
         "memory-db": {
           "exists": false,
           "id": "memory-db",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/home/.claude/pact-memory/memory.db"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/home/.claude/pact-memory/memory.db"
         },
         "project-memory": {
           "exists": false,
           "id": "project-memory",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/project/.claude/CLAUDE.md"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/project/.claude/CLAUDE.md"
         }
       },
       "contract_artifact": "docs/state-contract.md",
       "harness_root": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
-      "memory_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/home/.claude/pact-memory",
+      "memory_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/home/.claude/pact-memory",
       "plugin_root": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin",
       "plugin_source": "env",
-      "project_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/project",
+      "project_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/project",
       "state_contract": [
         {
           "evidence": "`adapters/dsh/index.js:665-683`; `tools/memory-lane.sh` 23/23 (G-38); `docs/platforms/dsh.md:142-146`",
@@ -297,11 +297,11 @@
           "resolved_under": "`$DSH_HOME/profiles/{profile}`"
         }
       ],
-      "state_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/pact-home",
+      "state_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/pact-home",
       "state_root_source": "PACT_HOME"
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6j9lbvhg/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-yhg0o9a7/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -340,7 +340,7 @@
     {
       "path": "raw/EV-L1-003/runner-stdout.txt",
       "bytes": 18829,
-      "sha256": "a0de61b41e8b6e4c3127e4106e85d9d6ce1a463de78e8ec890b7678769f1ffe5"
+      "sha256": "a5d2689734415db4fb4dd411dbee026a3b5dc920d4592a5ddd6b3aa9cd2d7ed8"
     }
   ],
   "controls": {
