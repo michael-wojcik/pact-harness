@@ -1562,8 +1562,11 @@ def append_shadow_log(state_root: Path, entry: Mapping[str, Any]) -> Path:
                 rot_st = os.stat(rotated.name, dir_fd=dir_fd, follow_symlinks=False)
             except FileNotFoundError:
                 rot_st = None
-            if rot_st is not None and stat.S_ISLNK(rot_st.st_mode):
-                raise UnsafeStatePathError(f"refusing symlinked rotated shadow log: {rotated}")
+            if rot_st is not None:
+                if stat.S_ISLNK(rot_st.st_mode):
+                    raise UnsafeStatePathError(f"refusing symlinked rotated shadow log: {rotated}")
+                if not stat.S_ISREG(rot_st.st_mode):
+                    raise UnsafeStatePathError(f"refusing non-regular rotated shadow log: {rotated}")
             try:
                 st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
             except FileNotFoundError:

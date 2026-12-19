@@ -375,9 +375,11 @@ Mode resolution matches DSH and `conformance/gates.py`:
 
 Because `agy 1.6.0` plugin `sidecars` are not launched in `--no-server` mode
 (`Probe E1/E2`), the bridge uses a lazy detached warm worker by default
-(`warmWorker: true`; override via `"warmWorker": false`,
-`PACT_ANTIGRAVITY_WARM=0` to force cold evaluation, or `PACT_ANTIGRAVITY_WARM=1`
-to force warm-worker auto-spawn even when `warmWorker: false`) bound to a
+(`warmWorker: true`; setting `"warmWorker": false` or `PACT_ANTIGRAVITY_WARM=0`
+disables warm-worker auto-spawning and default-socket routing — an explicitly
+configured live `"warmSocket"` / `--warm-socket` still routes to that worker
+until stopped or unset — while `PACT_ANTIGRAVITY_WARM=1` forces warm-worker
+auto-spawn even when `warmWorker: false`) bound to a
 per-plugin Unix socket
 `<state_root>/pact-harness/ag-<sha256(resolved_plugin_root)[:12]>.sock`
 (or legacy `<state_root>/pact-harness/antigravity.sock` when no `pluginRoot`

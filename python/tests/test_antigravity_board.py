@@ -2280,11 +2280,23 @@ def test_r13_s3_order1_and_order2_bridge_member_preservation_lifecycle_and_tampe
         )
         assert bmw_spec is not None and bmw_spec.loader is not None
         bmw_mod = importlib.util.module_from_spec(bmw_spec)
+        saved_shared = {
+            key: mod
+            for key, mod in sys.modules.items()
+            if key == "shared" or key.startswith("shared.")
+        }
         try:
+            for key in list(sys.modules):
+                if key == "shared" or key.startswith("shared."):
+                    sys.modules.pop(key, None)
             bmw_spec.loader.exec_module(bmw_mod)
             assert bmw_mod._team_has_secretary("session-ord1") is True
         finally:
             sys.modules.pop("pact_r13_s3_bootstrap_marker_writer", None)
+            for key in list(sys.modules):
+                if key == "shared" or key.startswith("shared."):
+                    sys.modules.pop(key, None)
+            sys.modules.update(saved_shared)
 
     # --- Order 2: board-owned config.json with per-member mirroredBy lifecycle ---
     state_ord2 = tmp_path / "state-ord2"

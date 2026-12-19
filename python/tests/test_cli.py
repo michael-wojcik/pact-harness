@@ -780,10 +780,10 @@ def test_cli_serve_idle_timeout_validation_and_forwarding(
     """REM-17: `pact serve --idle-timeout` rejects non-positive/non-finite floats and forwards valid values."""
     from pact_harness.runtime import warm as warm_mod
 
-    recorded: list[tuple[Path, Path, float | None]] = []
+    recorded: list[tuple[Path | str, Path, float | None]] = []
 
     def fake_serve(
-        socket_path: Path, plugin_root: Path, *, idle_timeout_s: float | None = None
+        socket_path: Path | str, plugin_root: Path, *, idle_timeout_s: float | None = None
     ) -> None:
         recorded.append((socket_path, plugin_root, idle_timeout_s))
 
@@ -798,7 +798,7 @@ def test_cli_serve_idle_timeout_validation_and_forwarding(
     code_ok = cli.main(["serve", "--socket", str(sock), "--idle-timeout", "42.5"])
     assert code_ok == cli.EXIT_OK
     assert len(recorded) == 1
-    assert recorded[0][0] == sock
+    assert recorded[0][0] == str(sock)
     assert recorded[0][2] == 42.5
 
 
@@ -2281,6 +2281,33 @@ def test_cli_serve_r16_s2_catches_permission_and_os_errors_cleanly(
         assert cap_err.err.startswith("pact: "), cap_err.err
         assert "\x1b" not in cap_err.err, cap_err.err
 
+    # 3) R31-N4: raw-string socket paths with '/./', '/.', or trailing '/' are rejected via CLI
+    private_sock_dir = tmp_path / "r31-n4-sockdir"
+    private_sock_dir.mkdir(mode=0o700)
+    (private_sock_dir / "notadir").mkdir(mode=0o700)
+    for bad_raw_sock in (
+        f"{private_sock_dir}/./cli_w.sock",
+        f"{private_sock_dir}/notadir/.",
+        f"{private_sock_dir}/trail.sock/",
+    ):
+        rc_raw = cli.main(
+            [
+                "serve",
+                "--socket",
+                bad_raw_sock,
+                "--plugin-root",
+                str(plugin_root),
+            ]
+        )
+        cap_raw = capsys.readouterr()
+        assert rc_raw == cli.EXIT_PROBLEM, (bad_raw_sock, cap_raw)
+        assert cap_raw.err.startswith("pact: "), (bad_raw_sock, cap_raw.err)
+        assert "Traceback" not in cap_raw.err, (bad_raw_sock, cap_raw.err)
+        assert "refus" in cap_raw.err.lower() or "dot" in cap_raw.err.lower() or "trailing" in cap_raw.err.lower() or "segment" in cap_raw.err.lower() or "separator" in cap_raw.err.lower(), (
+            bad_raw_sock,
+            cap_raw.err,
+        )
+
 
 def test_r19_s1_symlinked_parent_mount_allows_venv_state_root_doctor_and_omits_reset_hint_on_cli(
     tmp_path: Path,
@@ -2862,10 +2889,13 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
         err.startswith("antigravity_hooks_incomplete:") for err in doc_bad_hooks["errors"]
     ), doc_bad_hooks["errors"]
 
-    # 2) R29-S3 + R30-S1: inverted schemas, bad matchers, shell chaining/injection, wrapper commands,
-    #    positional/mismatched --event, dot-segment absolute shim, and symlinked plugin-dir alias.
+    # 2) R29-S3 + R30-S1 + R31-N1 + MIN-R31-01: inverted schemas, bad matchers, shell chaining/injection,
+    #    wrapper commands, positional/mismatched --event, dot-segment/trailing-slash/backslash tokens,
+    #    and depth-2 + depth-3+ user-owned symlink aliases.
     plugin_alias = tmp_path / "evil-plugin-alias"
     plugin_alias.symlink_to(res.plugin_dir, target_is_directory=True)
+    plugins_alias = tmp_path / "evil-plugins-alias"
+    plugins_alias.symlink_to(res.plugin_dir.parent, target_is_directory=True)
     try:
         invalid_event_cases: list[tuple[str, str, object]] = [
             (
@@ -2897,6 +2927,51 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
                         ],
                     }
                 ],
+            ),
+            (
+                "depth3_symlinked_plugins_alias",
+                "PreToolUse",
+                [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"python3 {shlex.quote(str(plugins_alias / res.plugin_dir.name / 'scripts' / 'pact-hook.py'))} --event PreToolUse",
+                            }
+                        ],
+                    }
+                ],
+            ),
+            (
+                "posix_backslash_shim",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 './scripts\\pact-hook.py' --event PreToolUse"}]}],
+            ),
+            (
+                "trailing_slash_rel_shim",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py/ --event PreToolUse"}]}],
+            ),
+            (
+                "trailing_slash_abs_shim",
+                "PreToolUse",
+                [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"python3 {shlex.quote(str(shim_path) + '/')} --event PreToolUse",
+                            }
+                        ],
+                    }
+                ],
+            ),
+            (
+                "trailing_slash_py_tok",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "/usr/bin/python3/ ./scripts/pact-hook.py --event PreToolUse"}]}],
             ),
             (
                 "dot_segment_abs_shim",
@@ -2982,12 +3057,17 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
             (
                 "shell_backtick",
                 "PreToolUse",
-                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event `id`"}]}],
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse --config `id`"}]}],
             ),
             (
                 "shell_cmd_subst",
                 "PreToolUse",
-                [{"matcher": "*", "hooks": [{"type": "command", "command": 'python3 ./scripts/pact-hook.py --event "$(id)"'}]}],
+                [{"matcher": "*", "hooks": [{"type": "command", "command": 'python3 ./scripts/pact-hook.py --event PreToolUse --config "$(id)"'}]}],
+            ),
+            (
+                "shell_var_subst",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": 'python3 ./scripts/pact-hook.py --event PreToolUse --state-root "$HOME/evil"'}]}],
             ),
             (
                 "wrapper_true",
@@ -3039,6 +3119,7 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
             ), (label, doc_tw["errors"])
     finally:
         plugin_alias.unlink()
+        plugins_alias.unlink()
 
     # 3) Valid event-specific hooks.json schema (flat lifecycle events + grouped tool events
     #    with non-empty matcher and matching --event flags, plus plugin-local absolute shim path)

@@ -291,14 +291,14 @@ def root_conversation_id(frame: Mapping[str, Any]) -> str | None:
 
 
 def conversation_ids_differ(conv_id: Any, root_id: Any) -> bool:
-    """True only when both IDs have non-empty leaves and their leaf or sanitized forms differ."""
+    """True only when both IDs have non-empty leaves that differ."""
     raw_conv = _string(conv_id)
     raw_root = _string(root_id)
     conv_leaf = _extract_conversation_leaf(raw_conv) if raw_conv is not None else ""
     root_leaf = _extract_conversation_leaf(raw_root) if raw_root is not None else ""
     if not conv_leaf or not root_leaf:
         return False
-    return conv_leaf != root_leaf or sanitize_id(conv_leaf, fallback="session") != sanitize_id(root_leaf, fallback="session")
+    return conv_leaf != root_leaf
 
 
 def is_child_conversation(frame: Mapping[str, Any]) -> bool:

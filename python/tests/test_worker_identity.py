@@ -438,6 +438,8 @@ def test_a_huge_pid_record_does_not_crash_the_doctor(
 def test_a_record_write_failure_cleans_up_the_socket(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import shutil
+    import sys
     import tempfile
     from pact_harness.runtime import warm
 
@@ -449,12 +451,25 @@ def test_a_record_write_failure_cleans_up_the_socket(
         raise worker_identity.TreeUnstableError("moved between identity and record")
 
     monkeypatch.setattr(warm, "write_identity_record", unstable)
+    saved_sys_path = list(sys.path)
+    saved_shared = {
+        key: mod
+        for key, mod in sys.modules.items()
+        if key == "shared" or key.startswith("shared.")
+    }
     try:
+        for key in list(sys.modules):
+            if key == "shared" or key.startswith("shared."):
+                sys.modules.pop(key, None)
         with pytest.raises(warm.WarmTransportError):
             warm.serve(socket_path, root)
         assert not socket_path.exists()
     finally:
-        import shutil
+        sys.path[:] = saved_sys_path
+        for key in list(sys.modules):
+            if key == "shared" or key.startswith("shared."):
+                sys.modules.pop(key, None)
+        sys.modules.update(saved_shared)
         shutil.rmtree(short_root, ignore_errors=True)
 
 

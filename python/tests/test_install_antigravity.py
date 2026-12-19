@@ -656,6 +656,9 @@ def test_mode_off_clears_enforce_gates_and_no_skills_skips_skills(tmp_path: Path
     assert result.command_skills == ()
     assert not (result.plugin_dir / "skills").exists()
     assert any("skills skipped" in note for note in result.notes)
+    # R31-S3: --no-skills omits suggestedPrompts from plugin.json
+    plugin_json = json.loads((result.plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+    assert "suggestedPrompts" not in plugin_json
 
 
 def test_reinstall_no_skills_cleans_owned_skills_and_preserves_user_entries(tmp_path: Path) -> None:
@@ -874,6 +877,64 @@ def test_refuses_invalid_inputs_and_missing_uninstall_target(tmp_path: Path) -> 
 
     with pytest.raises(AntigravityInstallError, match="does not exist"):
         uninstall_antigravity(antigravity_home=agy_home)
+
+    # R31-S1: tampered/malformed manifest entry in any of the 5 lists raises BEFORE any unlink/rmdir.
+    tampered_home = tmp_path / "agy-r31-s1"
+    installed = install_antigravity(
+        source, antigravity_home=tampered_home, include_skills=True, include_mcp=True
+    )
+    plugin_dir = installed.plugin_dir
+    manifest_path = plugin_dir / MANIFEST_NAME
+    original_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    preserved_files = {
+        rel: (plugin_dir / rel).read_bytes()
+        for rel in (
+            "plugin.json",
+            "hooks.json",
+            "pact-config.json",
+            "mcp_config.json",
+            "assets/logo.svg",
+            "scripts/pact-hook.py",
+            "rules/AGENTS.md",
+        )
+    }
+    preserved_tree_counts = {
+        subdir: sorted(p.relative_to(plugin_dir / subdir).as_posix() for p in (plugin_dir / subdir).rglob("*"))
+        for subdir in ("protocols", "reference", "agents", "skills")
+    }
+    for bad_key, bad_val in (
+        ("ownedAssets", ["assets/.."]),
+        ("ownedAssets", ["../escape"]),
+        ("ownedAssets", "not-a-list"),
+        ("agentNames", ["../escape"]),
+        ("agentNames", [123]),
+        ("copiedVendoredSkills", ["../escape"]),
+        ("copiedVendoredSkills", "not-a-list"),
+        ("wrappedVendoredSkillNames", ["../escape"]),
+        ("wrappedVendoredSkillNames", [None]),
+        ("commandSkillNames", ["../escape"]),
+        ("commandSkillNames", "not-a-list"),
+    ):
+        tampered_manifest = dict(original_manifest)
+        tampered_manifest[bad_key] = bad_val
+        tampered_text = json.dumps(tampered_manifest, indent=2) + "\n"
+        manifest_path.write_text(tampered_text, encoding="utf-8")
+        with pytest.raises(AntigravityInstallError):
+            uninstall_antigravity(antigravity_home=tampered_home)
+        for rel, expected_bytes in preserved_files.items():
+            assert (plugin_dir / rel).read_bytes() == expected_bytes, (bad_key, bad_val, rel)
+        for subdir, expected_entries in preserved_tree_counts.items():
+            actual_entries = sorted(
+                p.relative_to(plugin_dir / subdir).as_posix() for p in (plugin_dir / subdir).rglob("*")
+            )
+            assert actual_entries == expected_entries, (bad_key, bad_val, subdir)
+        assert manifest_path.read_text(encoding="utf-8") == tampered_text
+
+    # Restoring the valid manifest allows clean uninstall.
+    manifest_path.write_text(json.dumps(original_manifest, indent=2) + "\n", encoding="utf-8")
+    clean_un = uninstall_antigravity(antigravity_home=tampered_home)
+    assert clean_un.removed is True
+    assert not plugin_dir.exists()
 
 
 def test_corrupt_existing_config_refuses_reinstall_until_reset(tmp_path: Path) -> None:
@@ -3792,6 +3853,9 @@ def test_r8_b1_command_skill_ownership_preserves_user_dirs_across_no_skills_and_
     # (a) Install --no-skills, then user creates skills/pact-next/ (SKILL.md + references/full.md)
     #     plus a foreign symlink at skills/pact-pause
     first = install_antigravity(source, antigravity_home=agy_home, include_skills=False)
+    assert "suggestedPrompts" not in json.loads(
+        (first.plugin_dir / "plugin.json").read_text(encoding="utf-8")
+    )
     skills_dir = first.plugin_dir / "skills"
     user_next = skills_dir / "pact-next"
     (user_next / "references").mkdir(parents=True)
@@ -3827,6 +3891,12 @@ def test_r8_b1_command_skill_ownership_preserves_user_dirs_across_no_skills_and_
     assert "pact-next" not in manifest_third["commandSkillNames"]
     assert "pact-pause" not in manifest_third["commandSkillNames"]
     assert "pact-bootstrap" in manifest_third["commandSkillNames"]
+    # R31-S3(b): partial user-owned collision omits only skipped command prompt (/pact-next).
+    plugin_third = json.loads((third.plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+    assert plugin_third["suggestedPrompts"] == [
+        "/pact-bootstrap",
+        "/pact-orchestrate <describe feature or bug>",
+    ]
     assert (user_next / "SKILL.md").read_text(encoding="utf-8") == user_skill_body
     assert (user_next / "references" / "full.md").read_text(encoding="utf-8") == user_ref_body
     assert foreign_pause_link.is_symlink()
@@ -3843,6 +3913,25 @@ def test_r8_b1_command_skill_ownership_preserves_user_dirs_across_no_skills_and_
 
     # (d) Reinstall --no-skills cleans owned command skills while leaving user's pact-next & pact-pause intact
     fifth = install_antigravity(source, antigravity_home=agy_home, include_skills=False)
+    assert "suggestedPrompts" not in json.loads(
+        (fifth.plugin_dir / "plugin.json").read_text(encoding="utf-8")
+    )
+
+    # (e) R31-S3(c): full user-owned collision of all 3 suggested commands omits suggestedPrompts entirely.
+    agy_all_collided = tmp_path / "agy-r31-s3-all-collided"
+    install_antigravity(source, antigravity_home=agy_all_collided, include_skills=False)
+    all_skills_dir = agy_all_collided / "plugins" / "pact" / "skills"
+    for cmd_name in ("pact-bootstrap", "pact-orchestrate", "pact-next"):
+        user_cmd_dir = all_skills_dir / cmd_name
+        user_cmd_dir.mkdir(parents=True, exist_ok=True)
+        (user_cmd_dir / "SKILL.md").write_text(f"USER {cmd_name}\n", encoding="utf-8")
+    res_all = install_antigravity(source, antigravity_home=agy_all_collided, include_skills=True)
+    for cmd_name in ("pact-bootstrap", "pact-orchestrate", "pact-next"):
+        assert cmd_name in res_all.skipped_skills
+        assert cmd_name not in res_all.command_skills
+    assert "suggestedPrompts" not in json.loads(
+        (res_all.plugin_dir / "plugin.json").read_text(encoding="utf-8")
+    )
     assert fifth.command_skills == ()
     assert not (skills_dir / "pact-bootstrap").exists()
     assert (user_next / "SKILL.md").read_text(encoding="utf-8") == user_skill_body

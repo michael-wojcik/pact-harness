@@ -3143,6 +3143,22 @@ def test_minor_regressions_subagent_filtering_cwd_shadow_log_stop_off_and_manage
     with pytest.raises(UnsafeStatePathError):
         append_shadow_log(sh_state, {"gate": "sym_rot", "reason": "bad"})
     rotated.unlink()
+
+    # R31-N3: Non-regular (directory & FIFO) rotated shadow log fails closed immediately
+    # before reaching the 2 MiB rotation threshold.
+    assert log_path.stat().st_size < MAX_SHADOW_LOG_BYTES
+    rotated.mkdir(mode=0o700)
+    with pytest.raises(UnsafeStatePathError, match="non-regular rotated shadow log"):
+        append_shadow_log(sh_state, {"gate": "dir_rot", "reason": "bad"})
+    assert rotated.is_dir()
+    rotated.rmdir()
+
+    os.mkfifo(rotated)
+    with pytest.raises(UnsafeStatePathError, match="non-regular rotated shadow log"):
+        append_shadow_log(sh_state, {"gate": "fifo_rot", "reason": "bad"})
+    assert stat.S_ISFIFO(os.lstat(rotated).st_mode)
+    rotated.unlink()
+
     log_path.unlink()
     log_path.symlink_to(victim)
     with pytest.raises(UnsafeStatePathError):

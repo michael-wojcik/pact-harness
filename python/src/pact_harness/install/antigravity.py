@@ -474,8 +474,17 @@ def _yaml_field(key: str, value: str) -> str:
     return f"{key}: {json.dumps(normalized.strip(), ensure_ascii=False)}"
 
 
-def _render_plugin_json() -> dict[str, Any]:
-    return {
+_SUGGESTED_COMMAND_PROMPTS: tuple[tuple[str, str], ...] = (
+    ("pact-bootstrap", "/pact-bootstrap"),
+    ("pact-orchestrate", "/pact-orchestrate <describe feature or bug>"),
+    ("pact-next", "/pact-next"),
+)
+
+
+def _render_plugin_json(
+    installed_commands: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "name": PLUGIN_NAME,
         "displayName": "PACT",
         "version": __version__,
@@ -487,12 +496,19 @@ def _render_plugin_json() -> dict[str, Any]:
         "homepage": "https://github.com/michael-wojcik/pact-harness",
         "repository": "https://github.com/michael-wojcik/pact-harness",
         "logo": LOGO_REL_PATH,
-        "suggestedPrompts": [
-            "/pact-bootstrap",
-            "/pact-orchestrate <describe feature or bug>",
-            "/pact-next",
-        ],
     }
+    if installed_commands is None:
+        prompts = [prompt for _, prompt in _SUGGESTED_COMMAND_PROMPTS]
+    else:
+        installed_set = set(installed_commands)
+        prompts = [
+            prompt
+            for cmd_name, prompt in _SUGGESTED_COMMAND_PROMPTS
+            if cmd_name in installed_set
+        ]
+    if prompts:
+        payload["suggestedPrompts"] = prompts
+    return payload
 
 
 def _render_hooks_json(
@@ -4155,11 +4171,7 @@ def install_antigravity(
                 json.dumps(initial_manifest, indent=2, sort_keys=True) + "\n",
             )
 
-        # 1) plugin.json + assets/logo.svg
-        _write_text_nofollow(
-            plugin_json_path,
-            json.dumps(_render_plugin_json(), indent=2) + "\n",
-        )
+        # 1) assets/logo.svg (plugin.json is written at 8a after skills/ populates generated_commands)
         _ensure_real_dir(assets_dir)
         _write_text_nofollow(logo_path, _PACT_LOGO_SVG)
 
@@ -4566,6 +4578,16 @@ def install_antigravity(
         for warning in playbook.warnings:
             notes.append(f"playbook warning: {warning}")
 
+        # 8a) plugin.json (rendered after skills/ so suggestedPrompts only lists installed commands)
+        _write_text_nofollow(
+            plugin_json_path,
+            json.dumps(
+                _render_plugin_json(installed_commands=generated_commands),
+                indent=2,
+            )
+            + "\n",
+        )
+
         # 8b) rules/AGENTS.md (rendered after skills/ so packaged counts reflect actual installed skills)
         rules_text = _render_rules_md(
             mode=effective_mode,
@@ -4651,6 +4673,58 @@ def install_antigravity(
     )
 
 
+def _validate_uninstall_manifest_entries(
+    loaded: Mapping[str, Any],
+) -> tuple[list[str], list[str], list[str], set[str], list[str]]:
+    """Pre-validate all uninstall manifest entry lists before any filesystem mutation (R31-S1)."""
+    validated_assets: list[str] = []
+    if "ownedAssets" in loaded:
+        raw_assets = loaded["ownedAssets"]
+        if not isinstance(raw_assets, list):
+            raise AntigravityInstallError("manifest ownedAssets must be a list")
+        for entry in raw_assets:
+            if not isinstance(entry, str) or not entry or "\\" in entry or "\x00" in entry:
+                raise AntigravityInstallError(
+                    f"manifest ownedAssets contains invalid asset path: {entry!r}"
+                )
+            asset_parts = Path(entry).parts
+            if len(asset_parts) != 2 or asset_parts[0] != "assets":
+                raise AntigravityInstallError(
+                    f"manifest ownedAssets contains invalid asset path: {entry!r}"
+                )
+            validated_assets.append(_validate_safe_entry_name(asset_parts[1], "asset"))
+    if not validated_assets:
+        validated_assets = [_validate_safe_entry_name(Path(LOGO_REL_PATH).parts[1], "asset")]
+
+    validated_agents: list[str] = []
+    if "agentNames" in loaded:
+        raw_agents = loaded["agentNames"]
+        # R16-S4: non-list agentNames fails safe by preserving user-owned agents/*.md;
+        # list entries are strictly validated before any file is unlinked (R31-S1).
+        if isinstance(raw_agents, list):
+            for entry in raw_agents:
+                validated_agents.append(_validate_safe_entry_name(entry, "agent"))
+
+    def _validate_name_list(key: str, label: str) -> list[str]:
+        if key not in loaded:
+            return []
+        raw_items = loaded[key]
+        if not isinstance(raw_items, list):
+            raise AntigravityInstallError(f"manifest {key} must be a list")
+        return [_validate_safe_entry_name(entry, label) for entry in raw_items]
+
+    validated_copied = _validate_name_list("copiedVendoredSkills", "vendored skill")
+    validated_wrapped = set(_validate_name_list("wrappedVendoredSkillNames", "vendored skill"))
+    validated_commands = _validate_name_list("commandSkillNames", "command skill")
+    return (
+        validated_assets,
+        validated_agents,
+        validated_copied,
+        validated_wrapped,
+        validated_commands,
+    )
+
+
 def uninstall_antigravity(
     *,
     scope: str = "global",
@@ -4704,12 +4778,13 @@ def uninstall_antigravity(
         source_roots.append(Path(prev_source))
 
     has_agent_names_field = "agentNames" in loaded
-    owned_agents = _extract_manifest_str_list(loaded, "agentNames")
-    owned_commands = _extract_manifest_str_list(loaded, "commandSkillNames")
-    owned_wrapped_vendored = set(
-        _extract_manifest_str_list(loaded, "wrappedVendoredSkillNames")
-    )
-    owned_copied_vendored = _extract_manifest_str_list(loaded, "copiedVendoredSkills")
+    (
+        owned_asset_names,
+        owned_agents,
+        owned_copied_vendored,
+        owned_wrapped_vendored,
+        owned_commands,
+    ) = _validate_uninstall_manifest_entries(loaded)
     owned_skill_files = _extract_manifest_file_map(loaded, "ownedSkillFiles")
     owned_protocols = _extract_manifest_str_list(loaded, "bundledProtocols")
     owned_references = _extract_manifest_str_list(loaded, "bundledReferences")
@@ -4721,15 +4796,9 @@ def uninstall_antigravity(
             file_path.unlink()
 
     # FUT-04: remove installer-owned assets (assets/logo.svg) while preserving user files.
-    owned_assets = _extract_manifest_str_list(loaded, "ownedAssets")
     assets_dir = destination / "assets"
     if assets_dir.is_dir() and not assets_dir.is_symlink():
-        asset_rel_paths = owned_assets if owned_assets else [LOGO_REL_PATH]
-        for rel_asset in asset_rel_paths:
-            asset_parts = Path(rel_asset).parts
-            if len(asset_parts) != 2 or asset_parts[0] != "assets":
-                continue
-            safe_asset = _validate_safe_entry_name(asset_parts[1], "asset")
+        for safe_asset in owned_asset_names:
             asset_file = assets_dir / safe_asset
             if asset_file.is_file() and not asset_file.is_symlink():
                 asset_file.unlink()
@@ -4758,8 +4827,7 @@ def uninstall_antigravity(
     agents_dir = destination / "agents"
     if agents_dir.is_dir() and not agents_dir.is_symlink():
         if has_agent_names_field:
-            for agent_name in owned_agents:
-                safe_name = _validate_safe_entry_name(agent_name, "agent")
+            for safe_name in owned_agents:
                 agent_file = agents_dir / f"{safe_name}.md"
                 if agent_file.is_file() and not agent_file.is_symlink():
                     agent_file.unlink()
@@ -4795,23 +4863,20 @@ def uninstall_antigravity(
         for entry in sorted(skills_dir.iterdir(), key=lambda p: p.name):
             if _is_owned_skill_link(entry, source_roots):
                 entry.unlink()
-        for copied_name in sorted(set(owned_copied_vendored)):
-            safe_name = _validate_safe_entry_name(copied_name, "vendored skill")
+        for safe_name in sorted(set(owned_copied_vendored)):
             _remove_owned_copied_tree(
                 skills_dir / safe_name,
-                owned_skill_files.get(copied_name, ()),
+                owned_skill_files.get(safe_name, ()),
                 source_roots=source_roots,
                 notes=notes,
             )
-        for wrapped_name in sorted(owned_wrapped_vendored):
-            safe_name = _validate_safe_entry_name(wrapped_name, "vendored skill")
+        for safe_name in sorted(owned_wrapped_vendored):
             wrapped_dir = skills_dir / safe_name
             if _is_owned_wrapped_vendored_dir(
                 wrapped_dir, safe_name, owned_wrapped_vendored, source_roots
             ):
                 _remove_owned_wrapped_vendored_skill(wrapped_dir, source_roots, notes)
-        for cmd_name in owned_commands:
-            safe_name = _validate_safe_entry_name(cmd_name, "command skill")
+        for safe_name in owned_commands:
             _remove_owned_command_skill(skills_dir / safe_name, notes)
         remaining_skills = sorted(entry.name for entry in skills_dir.iterdir())
         if not remaining_skills:

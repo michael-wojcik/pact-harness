@@ -1631,11 +1631,40 @@ def _has_unsafe_hook_shell_syntax(command: str) -> bool:
     return in_single or in_double or escaped
 
 
+def _has_only_trusted_mount_symlinks(base: Path) -> bool:
+    """Return True iff every symlink component in ``(base, *base.parents)`` is a root-owned OS mount alias (R31-N1)."""
+    for comp in (base, *base.parents):
+        try:
+            lst = os.lstat(comp)
+        except OSError:
+            return False
+        if stat.S_ISLNK(lst.st_mode):
+            if lst.st_uid != 0 or not _ancestors_root_owned_and_unwritable(comp):
+                return False
+            try:
+                target_st = os.stat(comp)
+            except OSError:
+                return False
+            if (
+                not stat.S_ISDIR(target_st.st_mode)
+                or target_st.st_uid != 0
+                or (target_st.st_mode & 0o022) != 0
+            ):
+                return False
+    return True
+
+
 def _is_plugin_hook_shim_token(tok: str, plugin_dir: Path) -> bool:
-    """Return True iff ``tok`` names this installed plugin's ``scripts/pact-hook.py`` (R29-S3/R30-S1)."""
+    """Return True iff ``tok`` names this installed plugin's ``scripts/pact-hook.py`` (R29-S3/R30-S1/R31-N1)."""
     if not tok or _has_unsafe_path_controls(tok):
         return False
-    norm_tok = tok.replace("\\", "/")
+    sep_suffixes = ("/", os.altsep) if os.altsep else ("/",)
+    if tok.endswith(sep_suffixes):
+        return False
+    allow_backslash = os.sep == "\\" or os.altsep == "\\"
+    if not allow_backslash and "\\" in tok:
+        return False
+    norm_tok = tok.replace("\\", "/") if allow_backslash else tok
     raw_parts = [part for part in norm_tok.split("/") if part]
     if ".." in raw_parts:
         return False
@@ -1662,7 +1691,13 @@ def _is_plugin_hook_shim_token(tok: str, plugin_dir: Path) -> bool:
         return True
     try:
         resolved_plugin_dir = plugin_dir.resolve()
-        if norm_path.parent.parent.resolve() == resolved_plugin_dir:
+        candidate_plugin_dir = norm_path.parent.parent
+        if candidate_plugin_dir == resolved_plugin_dir:
+            return True
+        if (
+            candidate_plugin_dir.resolve() == resolved_plugin_dir
+            and _has_only_trusted_mount_symlinks(candidate_plugin_dir)
+        ):
             return True
     except (OSError, ValueError):
         pass
@@ -1697,6 +1732,9 @@ def _command_references_hook_shim(
     else:
         py_tok = tokens[0]
         if _has_unsafe_path_controls(py_tok):
+            return False
+        sep_suffixes = ("/", os.altsep) if os.altsep else ("/",)
+        if py_tok.endswith(sep_suffixes):
             return False
         if any(seg in (".", "..") for seg in re.split(r"[/\\]", py_tok)):
             return False
@@ -7134,7 +7172,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         )
         return EXIT_PROBLEM
     try:
-        serve(Path(args.socket), plugin_root, idle_timeout_s=idle_timeout)
+        serve(args.socket, plugin_root, idle_timeout_s=idle_timeout)
     except (WarmTransportError, PermissionError, OSError) as exc:
         print(f"pact: {_forge_display_text(str(exc), bound=240)}", file=sys.stderr)
         return EXIT_PROBLEM
