@@ -237,6 +237,49 @@ test('running_stopping_mapped_unknown_active_terminal_excluded_and_scoped', asyn
   assert.deepEqual(rawJobs, rawSnapshot);
 });
 
+test('bounded_task_fields_never_split_an_astral_surrogate_at_the_ellipsis_boundary', async (t) => {
+  const emoji = '\u{1F600}';
+  const rawJobs = [
+    { id: 'boundary-high', kind: 'bash', label: 'a'.repeat(510) + emoji + 'tail', owner: RAW_SID, status: 'running' },
+    { id: 'boundary-pair', kind: 'bash', label: 'a'.repeat(509) + emoji + 'tail', owner: RAW_SID, status: 'running' },
+    { id: 'all-astral', kind: 'bash', label: emoji.repeat(257), owner: RAW_SID, status: 'running' },
+    { id: 'i'.repeat(510) + emoji + 'tail', kind: 'bash', label: 'long id', owner: RAW_SID, status: 'running' },
+    { id: 'long-status', kind: 'bash', label: 'long status', owner: RAW_SID, status: 's'.repeat(510) + emoji + 'tail' },
+  ];
+  const h = makeHarness(t, { services: { jobs: { list: async () => rawJobs } }, envelope: empty() });
+  await h.stop();
+  const mapped = h.seen[0].payload.background_tasks;
+  assert.equal(mapped.length, 5);
+  assert.equal(mapped[0].command, 'a'.repeat(510) + '…');
+  assert.equal(mapped[0].command.length, 511, 'dangling high surrogate is dropped, not replaced or counted as a character');
+  assert.equal(mapped[1].command, 'a'.repeat(509) + emoji + '…');
+  assert.equal(mapped[1].command.length, 512, 'a complete astral pair fits before the ellipsis');
+  assert.equal(mapped[2].command, emoji.repeat(255) + '…');
+  assert.equal(mapped[2].command.length, 511);
+  assert.equal(mapped[3].id, 'i'.repeat(510) + '…');
+  assert.equal(mapped[4].status, 's'.repeat(510) + '…');
+  const loneSurrogate = (text) => {
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = text.charCodeAt(i + 1);
+        if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+        i += 1;
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const job of mapped) {
+    for (const key of ['id', 'type', 'status', 'command']) {
+      assert.equal(typeof job[key], 'string');
+      assert.ok(job[key].length <= 512, key + ' preserves the 512-code-unit bound');
+      assert.equal(loneSurrogate(job[key]), false, key + ' has no lone surrogate: ' + JSON.stringify(job[key].slice(-8)));
+    }
+  }
+});
+
 test('installed_stopping_maps_to_pinned_running_only_for_installed_kinds', async (t) => {
   const rawJobs = [
     { id: 'bash-stopping', kind: 'bash', label: 'bash stopping', owner: RAW_SID, status: 'stopping', output: 'SECRET' },

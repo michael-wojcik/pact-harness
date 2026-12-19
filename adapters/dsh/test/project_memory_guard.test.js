@@ -10,6 +10,7 @@ import {
   SESSION_START_MARKER, SESSION_END_MARKER, PINNED_START_MARKER, PINNED_END_MARKER,
   parseManagedOwnership, verifyLiveForeignOwner, ensureSafeTarget, acquireOwnershipLock,
   deriveTrustedProjectScope, bestEffortPinState, mergeOwnership, computeBaseline, readBaseline, sha256Hex,
+  observeProcessStartToken, parseRecordedProcessKey, verifyRecordedProcessStart,
 } from '../lib/project-memory-guard.js';
 import { HarnessWorker } from '../lib/worker.js';
 
@@ -21,6 +22,12 @@ const PACT_MANAGED_END = '<!-- PACT_MANAGED_END -->';
 const guardPath = fileURLToPath(new URL('../lib/project-memory-guard.js', import.meta.url));
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
 const RESOLVER = { module: 'shared.claude_md_manager', function: 'resolve_managed_document', pluginRoot: '/plugin' };
+
+function liveProcessKey(pid = process.pid) {
+  const observed = observeProcessStartToken(pid);
+  assert.equal(observed.ok, true, 'real process start observation for fixture: ' + JSON.stringify(observed));
+  return pid + ':' + observed.startText;
+}
 
 function runPinnedPinStateOracle(cases) {
   const hooksPath = path.join(REPO_ROOT, 'vendor', 'pact-plugin', 'pact-plugin', 'hooks');
@@ -220,15 +227,16 @@ test('ended_or_dead_owner_allows_takeover only on readable session_end or defini
 });
 
 test('unknown_pid_or_unreadable_preserves: live and uncertain owners are never stolen', (t) => {
+  const liveKey = liveProcessKey();
   const scenarios = [
-    { name: 'live-open', team: 'team-owner', sessionId: 'session-live', processKey: process.pid + ':live', journal: '{"type":"session_start"}\n', expected: 'live' },
-    { name: 'missing-journal', team: 'team-owner', sessionId: 'session-missing', processKey: process.pid + ':live', journal: undefined, expected: 'unknown' },
-    { name: 'unreadable-journal', team: 'team-owner', sessionId: 'session-unreadable', processKey: process.pid + ':live', journal: 'DIRECTORY', expected: 'unknown' },
+    { name: 'live-open', team: 'team-owner', sessionId: 'session-live', processKey: liveKey, journal: '{"type":"session_start"}\n', expected: 'live' },
+    { name: 'missing-journal', team: 'team-owner', sessionId: 'session-missing', processKey: liveKey, journal: undefined, expected: 'unknown' },
+    { name: 'unreadable-journal', team: 'team-owner', sessionId: 'session-unreadable', processKey: liveKey, journal: 'DIRECTORY', expected: 'unknown' },
     { name: 'unknown-pid', team: 'team-owner', sessionId: 'session-unknownpid', processKey: 'not-a-pid', journal: '{"type":"session_start"}\n', expected: 'unknown' },
     { name: 'missing-pid', team: 'team-owner', sessionId: 'session-nopid', processKey: undefined, journal: '{"type":"session_start"}\n', expected: 'unknown' },
-    { name: 'identity-team-mismatch', team: 'team-different', sessionId: 'session-mismatch', processKey: process.pid + ':live', journal: '{"type":"session_end"}\n', expected: 'unknown' },
-    { name: 'identity-session-mismatch', team: 'team-owner', sessionId: 'session-mismatch', processKey: process.pid + ':live', journal: '{"type":"session_end"}\n', expected: 'unknown' },
-    { name: 'missing-context', noContext: true, team: 'team-owner', sessionId: 'session-missing', processKey: process.pid + ':live', journal: '{"type":"session_start"}\n', expected: 'unknown' },
+    { name: 'identity-team-mismatch', team: 'team-different', sessionId: 'session-mismatch', processKey: liveKey, journal: '{"type":"session_end"}\n', expected: 'unknown' },
+    { name: 'identity-session-mismatch', team: 'team-owner', sessionId: 'session-mismatch', processKey: liveKey, journal: '{"type":"session_end"}\n', expected: 'unknown' },
+    { name: 'missing-context', noContext: true, team: 'team-owner', sessionId: 'session-missing', processKey: liveKey, journal: '{"type":"session_start"}\n', expected: 'unknown' },
   ];
   for (const scenario of scenarios) {
     const fx = verifyFixture(t, scenario.name);
@@ -269,10 +277,11 @@ test('resumed_live_owner_counted_live_and_confined_or_unreadable_journal_preserv
   const ctx = { teamName: 'team-other', sessionId: 'session-other' };
   const ownerBlock = (dirName, sessionId = 'session-owner') => makeBlock({ team: 'team-owner', sessionId, sessionDir: path.join(sessionsRoot, dirName) });
   const check = (dirName, sessionId = 'session-owner') => verifyLiveForeignOwner({ block: ownerBlock(dirName, sessionId), sessionsRoot, projectSlug: slug, ctx });
+  const liveKey = liveProcessKey();
   // S1: a resumed session journal is [session_start, session_end, session_start].
   // The final lifecycle event wins: the alive resumed owner is live, never 'ended'.
   writeSession(sessionsRoot, 'owner-resumed', {
-    team: 'team-owner', sessionId: 'session-owner', processKey: process.pid + ':1',
+    team: 'team-owner', sessionId: 'session-owner', processKey: liveKey,
     journal: ['session_start', 'session_end', 'session_start'].map((type) => JSON.stringify({ type })).join('\n') + '\n',
   });
   const resumed = check('owner-resumed');
@@ -286,7 +295,7 @@ test('resumed_live_owner_counted_live_and_confined_or_unreadable_journal_preserv
   assert.equal(resumed.diagnostics.journal.startCount, 2);
   // Genuine final session_end for the still-existing pid remains an ended takeover.
   writeSession(sessionsRoot, 'owner-resumed', {
-    team: 'team-owner', sessionId: 'session-owner', processKey: process.pid + ':1',
+    team: 'team-owner', sessionId: 'session-owner', processKey: liveKey,
     journal: ['session_start', 'session_end'].map((type) => JSON.stringify({ type })).join('\n') + '\n',
   });
   const ended = check('owner-resumed');
@@ -1871,13 +1880,14 @@ test('cross_slug_owner_liveness_detects_ended_dead_live_and_resumed_owner', (t) 
   const worktreeRoot = fx.slugRoot('linked-worktree');
   const nestedRoot = fx.slugRoot('nested-subdir');
   const ctx = { teamName: 'team-current', sessionId: 'session-current' };
+  const liveKey = liveProcessKey();
   writeSession(mainRoot, 'session-current', {
-    team: ctx.teamName, sessionId: ctx.sessionId, processKey: process.pid + ':current',
+    team: ctx.teamName, sessionId: ctx.sessionId, processKey: liveKey,
     journal: '{"type":"session_start"}\n',
   });
   // A foreign owner in another slug ended its session (final terminal event).
   const endedDir = writeSession(worktreeRoot, 'session-ended', {
-    team: 'team-ended', sessionId: 'session-ended', processKey: process.pid + ':ended',
+    team: 'team-ended', sessionId: 'session-ended', processKey: liveKey,
     journal: '{"type":"session_start"}\n{"type":"session_end"}\n',
   });
   const endedBlock = makeBlock({ team: 'team-ended', sessionId: 'session-ended', sessionDir: endedDir });
@@ -1913,7 +1923,7 @@ test('cross_slug_owner_liveness_detects_ended_dead_live_and_resumed_owner', (t) 
   assert.equal(dead.diagnostics.pidAlive, false);
   // A live foreign owner with an open journal in another slug preserves.
   const liveDir = writeSession(worktreeRoot, 'session-live', {
-    team: 'team-live', sessionId: 'session-live', processKey: process.pid + ':live',
+    team: 'team-live', sessionId: 'session-live', processKey: liveKey,
     journal: '{"type":"session_start"}\n',
   });
   const live = verifyLiveForeignOwner({
@@ -1928,7 +1938,7 @@ test('cross_slug_owner_liveness_detects_ended_dead_live_and_resumed_owner', (t) 
   assert.equal(live.diagnostics.slugName, 'linked-worktree');
   // A resumed live session in a nested/new slug ends with a later session_start.
   const resumedDir = writeSession(nestedRoot, 'session-resumed', {
-    team: 'team-resumed', sessionId: 'session-resumed', processKey: process.pid + ':resumed',
+    team: 'team-resumed', sessionId: 'session-resumed', processKey: liveKey,
     journal: '{"type":"session_start"}\n{"type":"session_end"}\n{"type":"session_start"}\n',
   });
   const resumed = verifyLiveForeignOwner({
@@ -2216,4 +2226,432 @@ test('unsafe_container_or_session_entries_and_unreadable_contexts_refuse_takeove
   assert.equal(verdict.takeoverAllowed, false);
   assert.equal(verdict.diagnostics.slugName, 'linked-worktree');
   assert.equal(verdict.diagnostics.dirName, 'invalid-context');
+});
+
+
+test('recorded_process_start_matches_pinned_producer_and_pid_reuse_is_proven_dead', (t) => {
+  const hooksPath = path.join(REPO_ROOT, 'vendor', 'pact-plugin', 'pact-plugin', 'hooks');
+  const observed = observeProcessStartToken(process.pid);
+  assert.equal(observed.ok, true, JSON.stringify(observed));
+  assert.equal(observed.reason, 'ok');
+  assert.match(observed.startText, /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/);
+  // Real pinned producer oracle: current_process_key runs ps with LC_ALL=C,
+  // TZ=UTC and collapses whitespace. The outer process environment chooses a
+  // non-UTC zone/locale to prove neither leaks into the recorded token.
+  const producer = spawnSync('python3', ['-c', 'from shared.pact_context import current_process_key; print(current_process_key())'], {
+    encoding: 'utf8', cwd: hooksPath, timeout: 10000,
+    env: { ...process.env, PYTHONPATH: hooksPath, PYTHONDONTWRITEBYTECODE: '1', CLAUDE_PID: String(process.pid), TZ: 'Pacific/Honolulu', LC_ALL: 'en_US.UTF-8' },
+  });
+  assert.equal(producer.status, 0, 'real pinned current_process_key oracle: ' + String(producer.stderr || producer.error));
+  const pinnedKey = producer.stdout.trim();
+  assert.equal(pinnedKey, process.pid + ':' + observed.startText);
+  const parsedPinned = parseRecordedProcessKey(pinnedKey);
+  assert.deepEqual(parsedPinned, { ok: true, pid: process.pid, startText: observed.startText, reason: 'ok' });
+  const hostZoneObserved = observeProcessStartToken(process.pid, { env: { ...process.env, TZ: 'America/New_York', LC_ALL: 'en_US.UTF-8' } });
+  assert.equal(hostZoneObserved.ok, true);
+  assert.equal(hostZoneObserved.startText, observed.startText);
+  const verifiedPinned = verifyRecordedProcessStart(pinnedKey);
+  assert.equal(verifiedPinned.alive, true);
+  assert.equal(verifiedPinned.status, 'match');
+  assert.equal(verifiedPinned.reason, 'start_match');
+  assert.equal(verifiedPinned.recordedStart, observed.startText);
+  assert.equal(verifiedPinned.observedStart, observed.startText);
+
+  // ps lstart has a space-padded single-digit day; pinned whitespace
+  // collapsing and our parser canonicalize it without changing its instant.
+  const pad2 = (value) => String(value).padStart(2, '0');
+  const utcPsToken = (date) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getUTCDay()]
+    + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][date.getUTCMonth()]
+    + ' ' + date.getUTCDate() + ' ' + pad2(date.getUTCHours()) + ':' + pad2(date.getUTCMinutes()) + ':' + pad2(date.getUTCSeconds())
+    + ' ' + date.getUTCFullYear();
+  const sampleDate = new Date(Date.UTC(2026, 11, 6, 7, 49, 19));
+  const sample = utcPsToken(sampleDate);
+  assert.notEqual(sample, observed.startText);
+  const sampleParts = sample.split(' ');
+  assert.equal(sampleParts[2], '6');
+  const padded = sampleParts.map((part, index) => index === 2 ? '0' + part : part).join('   ');
+  const normalized = parseRecordedProcessKey(process.pid + ':   ' + padded + '  ');
+  assert.deepEqual(normalized, { ok: true, pid: process.pid, startText: sample, reason: 'ok' });
+  const sampleKey = process.pid + ':' + sample;
+  const injectedMatch = verifyRecordedProcessStart(sampleKey, {
+    isPidAlive: () => true,
+    observeStart: () => ({ ok: true, startText: padded, reason: 'ok' }),
+  });
+  assert.equal(injectedMatch.status, 'match');
+  assert.equal(injectedMatch.observedStart, sample);
+  const injectedMismatch = verifyRecordedProcessStart(sampleKey, {
+    isPidAlive: () => true,
+    observeStart: () => ({ ok: true, startText: observed.startText, reason: 'ok' }),
+  });
+  assert.equal(injectedMismatch.alive, true);
+  assert.equal(injectedMismatch.status, 'mismatch');
+  assert.equal(injectedMismatch.reason, 'start_mismatch');
+  assert.equal(injectedMismatch.recordedStart, sample);
+  assert.equal(injectedMismatch.observedStart, observed.startText);
+
+  const malformedKeys = [
+    '', 'not-a-key', '0:' + observed.startText, '-3:' + observed.startText, '12x:' + observed.startText,
+    process.pid + ':', process.pid + ':   ', process.pid + ':live', process.pid + ':1',
+    process.pid + ':legacy-start', process.pid + ':' + observed.startText + ' UTC',
+    process.pid + ':' + observed.startText + ' extra', process.pid + ':Sat Feb 30 08:00:00 2026',
+    process.pid + ':Sat Feb 29 08:00:00 2025', process.pid + ':' + samplePartWithWrongYear(sample),
+  ];
+  for (const key of malformedKeys) {
+    const parsed = parseRecordedProcessKey(key);
+    assert.equal(parsed.ok, false, 'must reject synthetic/malformed key: ' + key);
+    assert.equal(parsed.startText, null, key);
+    const verdict = verifyRecordedProcessStart(key, { isPidAlive: () => true, observeStart: () => { throw new Error('must not probe malformed token'); } });
+    assert.equal(verdict.status, 'unknown', key);
+    assert.equal(verdict.alive, parsed.pid === null ? null : true, key);
+    assert.equal(verdict.observedStart, null, key);
+    assert.equal(verdict.recordedStart, null, key);
+  }
+  const unknownObservers = [
+    { observeStart: () => ({ ok: false, startText: null, reason: 'ps_unreadable' }), reason: 'ps_unreadable' },
+    { observeStart: () => ({ ok: true, startText: 'not a start token' }), reason: 'observed_start_malformed' },
+    { observeStart: () => { throw new Error('probe exploded'); }, reason: 'process_start_unobservable' },
+    { observeStart: () => null, reason: 'process_start_unobservable' },
+  ];
+  for (const scenario of unknownObservers) {
+    const verdict = verifyRecordedProcessStart(sampleKey, { isPidAlive: () => true, observeStart: scenario.observeStart });
+    assert.equal(verdict.alive, true);
+    assert.equal(verdict.status, 'unknown', scenario.reason);
+    assert.equal(verdict.reason, scenario.reason);
+    assert.equal(verdict.recordedStart, sample);
+    assert.equal(verdict.observedStart, null);
+  }
+  assert.equal(verifyRecordedProcessStart(sampleKey, { isPidAlive: () => null }).reason, 'pid_liveness_unknown');
+  assert.equal(verifyRecordedProcessStart(sampleKey, { isPidAlive: () => undefined }).alive, null);
+  assert.equal(verifyRecordedProcessStart(sampleKey, { isPidAlive: () => { throw new Error('no probe'); } }).status, 'unknown');
+  const observedDead = verifyRecordedProcessStart(sampleKey + '-unparseable-suffix', { isPidAlive: () => false });
+  assert.equal(observedDead.alive, false);
+  assert.equal(observedDead.status, 'dead');
+  assert.equal(observedDead.reason, 'pid-esrch');
+
+  // Pin the actual ps argv and exact C/UTC child environment. The fake result
+  // carries a space-padded single-digit day to exercise normalization.
+  const fakeGoodToken = sampleParts.map((part, index) => index === 2 ? ' ' + part : part).join(' ');
+  let psCall = null;
+  const fakeSpawn = (command, args, options) => {
+    psCall = { command, args, options };
+    return { status: 0, stdout: '  ' + fakeGoodToken + '  \n' };
+  };
+  const fakeObserved = observeProcessStartToken(4242, {
+    spawn: fakeSpawn, platform: 'darwin', env: { PATH: '/bin', TZ: 'Pacific/Auckland', LC_ALL: 'en_US.UTF-8' },
+  });
+  assert.deepEqual(fakeObserved, { ok: true, startText: sample, reason: 'ok' });
+  assert.equal(psCall.command, 'ps');
+  assert.deepEqual(psCall.args, ['-o', 'lstart=', '-p', '4242']);
+  assert.equal(psCall.options.encoding, 'utf8');
+  assert.equal(psCall.options.timeout, 1500);
+  assert.equal(psCall.options.maxBuffer, 4096);
+  assert.equal(psCall.options.env.TZ, 'UTC');
+  assert.equal(psCall.options.env.LC_ALL, 'C');
+  assert.equal(psCall.options.env.PATH, '/bin');
+  assert.equal(observeProcessStartToken(0, { spawn: fakeSpawn }).ok, false);
+  assert.equal(observeProcessStartToken(4242, { spawn: fakeSpawn, platform: 'win32' }).ok, false);
+  assert.equal(observeProcessStartToken(4242, { spawn: () => { throw new Error('ENOENT'); }, platform: 'linux' }).ok, false);
+  const unreadableOutputs = [
+    { error: Object.assign(new Error('spawn ps ENOENT'), { code: 'ENOENT' }) },
+    { status: 1, stdout: sample + '\n' },
+    { status: 0, signal: 'SIGTERM', stdout: sample + '\n' },
+    { status: null, stdout: sample + '\n' },
+    { status: 0, stdout: '' },
+    { status: 0, stdout: 'garbage\n' },
+    { status: 0, stdout: sample + '\n' + sample + '\n' },
+    { status: 0, stdout: 'x'.repeat(513) },
+    { status: 0, stdout: null },
+  ];
+  for (const result of unreadableOutputs) {
+    const probe = observeProcessStartToken(4242, { spawn: () => result, platform: 'darwin', env: {} });
+    assert.equal(probe.ok, false, JSON.stringify(result));
+    assert.equal(probe.startText, null);
+  }
+
+  const ctx = { teamName: 'team-current', sessionId: 'session-current' };
+  const fx = verifyFixture(t, 'owner-session');
+  const dir = writeSession(fx.sessionsRoot, fx.dirName, {
+    team: 'team-owner', sessionId: 'owner-session', processKey: pinnedKey, journal: '{"type":"session_start"}\n',
+  });
+  const block = makeBlock({ team: 'team-owner', sessionId: 'owner-session', sessionDir: dir });
+  const verify = (extra = {}) => verifyLiveForeignOwner({ block, sessionsRoot: fx.sessionsRoot, projectSlug: fx.slug, ctx, ...extra });
+  let verdict = verify();
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.verdict, 'live', JSON.stringify(verdict));
+  assert.equal(verdict.reason, 'identity_match_pid_alive_journal_open');
+  assert.equal(verdict.foreign, true);
+  assert.equal(verdict.preserve, true);
+  assert.equal(verdict.takeoverAllowed, false);
+  assert.equal(verdict.diagnostics.pidAlive, true);
+  assert.equal(verdict.diagnostics.processStart.status, 'match');
+  assert.equal(verdict.diagnostics.processStart.reason, 'start_match');
+  assert.equal(verdict.diagnostics.processStart.recordedStart, observed.startText);
+  assert.equal(verdict.diagnostics.processStart.observedStart, observed.startText);
+
+  // Recycled PID: the recorded start is a well-formed distinct instant while
+  // the live PID is this process. This is positive evidence of reuse, not an
+  // observation failure, so takeover is permitted with the stale-owner reason.
+  const staleText = utcPsToken(new Date(Date.UTC(2025, 11, 14, 8, 21, 3)));
+  assert.equal(staleText, 'Sun Dec 14 08:21:03 2025');
+  assert.notEqual(staleText, observed.startText);
+  const staleKey = process.pid + ':' + staleText;
+  writeSession(fx.sessionsRoot, fx.dirName, { team: 'team-owner', sessionId: 'owner-session', processKey: staleKey, journal: '{"type":"session_start"}\n' });
+  verdict = verify();
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.verdict, 'dead', JSON.stringify(verdict));
+  assert.equal(verdict.reason, 'identity_match_pid_reused');
+  assert.equal(verdict.foreign, true);
+  assert.equal(verdict.preserve, false);
+  assert.equal(verdict.takeoverAllowed, true);
+  assert.equal(verdict.diagnostics.pidAlive, true);
+  assert.equal(verdict.diagnostics.journal.readable, true);
+  assert.equal(verdict.diagnostics.journal.lastLifecycle, 'session_start');
+  assert.equal(verdict.diagnostics.processStart.status, 'mismatch');
+  assert.equal(verdict.diagnostics.processStart.reason, 'start_mismatch');
+  assert.equal(verdict.diagnostics.pidAlive, true);
+  assert.equal(verdict.diagnostics.processStart.recordedStart, staleText);
+  assert.equal(verdict.diagnostics.processStart.observedStart, observed.startText);
+  // An appended resumed-lifecycle marker cannot turn a proven-reused PID live.
+  writeSession(fx.sessionsRoot, fx.dirName, { team: 'team-owner', sessionId: 'owner-session', processKey: staleKey, journal: '{"type":"session_start"}\n{"type":"session_end"}\n{"type":"session_start"}\n' });
+  verdict = verify();
+  assert.equal(verdict.verdict, 'dead');
+  assert.equal(verdict.reason, 'identity_match_pid_reused');
+  assert.equal(verdict.diagnostics.journal.lastLifecycle, 'session_start');
+  // A genuine final session_end remains ended regardless of the stale token.
+  writeSession(fx.sessionsRoot, fx.dirName, { team: 'team-owner', sessionId: 'owner-session', processKey: staleKey, journal: '{"type":"session_start"}\n{"type":"session_end"}\n' });
+  verdict = verify();
+  assert.equal(verdict.verdict, 'ended');
+  assert.equal(verdict.reason, 'identity_match_journal_session_end');
+  assert.equal(verdict.preserve, false);
+  assert.equal(verdict.takeoverAllowed, true);
+
+  // Alive PID with synthetic/legacy/corrupt recorded suffix or unobservable
+  // probe: unknown + preserve; never inferred dead from failed tools.
+  for (const key of [
+    process.pid + ':live-start', process.pid + ':1', process.pid + ':' + sample + ' UTC', process.pid + ':Sat Feb 30 08:00:00 2026',
+  ]) {
+    writeSession(fx.sessionsRoot, fx.dirName, { team: 'team-owner', sessionId: 'owner-session', processKey: key, journal: '{"type":"session_start"}\n' });
+    verdict = verify();
+    assert.equal(verdict.verdict, 'unknown', key);
+    assert.equal(verdict.reason, 'identity_match_insufficient_liveness_evidence', key);
+    assert.equal(verdict.preserve, true, key);
+    assert.equal(verdict.takeoverAllowed, false, key);
+    assert.equal(verdict.diagnostics.pidAlive, true, key);
+    assert.equal(verdict.diagnostics.processStart.status, 'unknown', key);
+  }
+  writeSession(fx.sessionsRoot, fx.dirName, { team: 'team-owner', sessionId: 'owner-session', processKey: pinnedKey, journal: '{"type":"session_start"}\n' });
+  verdict = verify({ isPidAlive: () => true, observeStart: () => ({ ok: false, startText: null, reason: 'ps_probe_timeout' }) });
+  assert.equal(verdict.verdict, 'unknown');
+  assert.equal(verdict.reason, 'identity_match_insufficient_liveness_evidence');
+  assert.equal(verdict.preserve, true);
+  assert.equal(verdict.takeoverAllowed, false);
+  assert.equal(verdict.diagnostics.pidAlive, true);
+  assert.equal(verdict.diagnostics.processStart.status, 'unknown');
+  assert.equal(verdict.diagnostics.processStart.reason, 'ps_probe_timeout');
+  verdict = verify({ isPidAlive: () => null });
+  assert.equal(verdict.verdict, 'unknown');
+  assert.equal(verdict.diagnostics.processStart.status, 'unknown');
+  assert.equal(verdict.diagnostics.processStart.reason, 'pid_liveness_unknown');
+  assert.equal(verdict.diagnostics.pidAlive, null);
+  assert.equal(verdict.preserve, true);
+
+  const dpid = deadPid();
+  writeSession(fx.sessionsRoot, fx.dirName, { team: 'team-owner', sessionId: 'owner-session', processKey: dpid + ':legacy-suffix', journal: '{"type":"session_start"}\n' });
+  verdict = verify();
+  assert.equal(verdict.verdict, 'dead');
+  assert.equal(verdict.reason, 'identity_match_pid_esrch');
+  assert.equal(verdict.preserve, false);
+  assert.equal(verdict.takeoverAllowed, true);
+  assert.equal(verdict.diagnostics.pidAlive, false);
+  assert.equal(verdict.diagnostics.processStart.status, 'dead');
+  assert.equal(verdict.diagnostics.processStart.reason, 'pid-esrch');
+});
+
+function samplePartWithWrongYear(sample) {
+  return sample.replace(/ 2026$/, ' 2025');
+}
+
+test('managed_ownership_markers_follow_pinned_html_fence_and_inline_grammar', () => {
+  const good = makeBlock();
+  const goodLineCount = good.split('\n').length;
+  const T3 = T + T + T;
+  const host = '# Host notes\n\n';
+  const vectors = [
+    { id: 'normal-host-preface-tail', document: host + good + '\n\n# Tail\n', state: 'FOUND', cause: null, spans: [[2, 2 + goodLineCount - 1]], guard: { ok: true, state: 'found', reason: 'ok', block: good } },
+    { id: 'normal-root', document: good, state: 'FOUND', cause: null, spans: [[0, goodLineCount - 1]], guard: { ok: true, state: 'found', reason: 'ok', block: good } },
+    { id: 'commented-example', document: '# Host notes\n\n<!-- example\n' + good + '\n-->\n', state: 'UNKNOWN', cause: 'COMMENT_BOUNDARY', spans: [], guard: { ok: false, state: 'unknown', reason: 'uncertain-markdown-boundary:COMMENT_BOUNDARY' } },
+    { id: 'plain-unclosed-comment-around', document: '# Host\n\n<!--\n' + good + '\n-->', state: 'UNKNOWN', cause: 'COMMENT_BOUNDARY', spans: [], guard: { ok: false, state: 'unknown', reason: 'uncertain-markdown-boundary:COMMENT_BOUNDARY' } },
+    { id: 'backtick-fenced-example', document: T3 + '\n' + good + '\n' + T3 + '\n', state: 'ABSENT', cause: null, spans: [], guard: { ok: false, state: 'absent', reason: 'no-session-markers' } },
+    { id: 'tilde-fenced-example', document: '~~~text\n' + good + '\n~~~\n', state: 'ABSENT', cause: null, spans: [], guard: { ok: false, state: 'absent', reason: 'no-session-markers' } },
+    { id: 'inline-code-marker-copy', document: '# Host\n\n' + T + SESSION_START_MARKER + T + '\n## Current Session\n' + T + SESSION_END_MARKER + T + '\n', state: 'ABSENT', cause: null, spans: [], guard: { ok: false, state: 'absent', reason: 'no-session-markers' } },
+    { id: 'prose-inline-code-copy', document: '# Host\n\nExample ' + T + SESSION_START_MARKER + T + ' and ' + T + SESSION_END_MARKER + T + '\n', state: 'ABSENT', cause: null, spans: [], guard: { ok: false, state: 'absent', reason: 'no-session-markers' } },
+    { id: 'unclosed-fence-before-block', document: '# Host\n\n' + T3 + '\nunclosed\n' + good + '\n', state: 'UNKNOWN', cause: 'UNCLOSED_FENCE', spans: [], guard: { ok: false, state: 'unknown', reason: 'uncertain-markdown-boundary:UNCLOSED_FENCE' } },
+    { id: 'unclosed-comment-before-block', document: '# Host\n\n<!-- unclosed\n' + good + '\n', state: 'UNKNOWN', cause: 'COMMENT_BOUNDARY', spans: [], guard: { ok: false, state: 'unknown', reason: 'uncertain-markdown-boundary:COMMENT_BOUNDARY' } },
+    // Pinned parser finds rows inside <script>, but guard is deliberately
+    // narrower: a marker in an HTML block is ambiguous and never rewritten.
+    { id: 'script-html-block-conservative', document: '# Host\n\n<script>\n' + good + '\n</script>\n', state: 'FOUND', cause: null, spans: [[3, 3 + goodLineCount - 1]], guard: { ok: false, state: 'unknown', reason: 'markers-inside-html-block' } },
+    // Pinned locator accepts an already complete leading block before a later
+    // unclosed fence; guard keeps the block readonly-conservative instead.
+    { id: 'good-block-then-unclosed-fence-conservative', document: good + '\n' + T3 + '\nunclosed\n', state: 'FOUND', cause: null, spans: [[0, goodLineCount - 1]], guard: { ok: false, state: 'unknown', reason: 'uncertain-markdown-boundary:UNCLOSED_FENCE' } },
+    { id: 'good-block-then-closed-html-comment', document: good + '\n<!-- trailing host comment\n-->\n', state: 'FOUND', cause: null, spans: [[0, goodLineCount - 1]], guard: { ok: true, state: 'found', reason: 'ok', block: good } },
+  ];
+  const hooksPath = path.join(REPO_ROOT, 'vendor', 'pact-plugin', 'pact-plugin', 'hooks');
+  const oracleScript = [
+    'import json, sys',
+    'from shared.claude_md_markers import parse',
+    'S = "<!-- SESSION_START -->"',
+    'E = "<!-- SESSION_END -->"',
+    'documents = json.load(sys.stdin)',
+    'results = []',
+    'for document in documents:',
+    '    found = parse(document).find_block(S, E)',
+    '    results.append({"state": str(found.state).split(".")[-1], "cause": (str(found.cause).split(".")[-1] if found.cause is not None else None), "spans": [list(span) for span in found.spans]})',
+    'print(json.dumps(results))',
+  ].join('\n');
+  const oracle = spawnSync('python3', ['-c', oracleScript], {
+    input: JSON.stringify(vectors.map((vector) => vector.document)), encoding: 'utf8', cwd: hooksPath, maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, PYTHONPATH: hooksPath, PYTHONDONTWRITEBYTECODE: '1' },
+  });
+  assert.equal(oracle.status, 0, 'real pinned marker oracle failed: ' + String(oracle.stderr || oracle.error));
+  const pinned = JSON.parse(oracle.stdout);
+  assert.equal(pinned.length, vectors.length);
+  for (let index = 0; index < vectors.length; index += 1) {
+    const vector = vectors[index];
+    assert.equal(pinned[index].state, vector.state, vector.id + ' pinned state');
+    assert.equal(pinned[index].cause, vector.cause, vector.id + ' pinned cause');
+    assert.deepEqual(pinned[index].spans, vector.spans, vector.id + ' pinned spans');
+    const parsed = parseManagedOwnership(vector.document);
+    assert.equal(parsed.ok, vector.guard.ok, vector.id + ' guard ok');
+    assert.equal(parsed.state, vector.guard.state, vector.id + ' guard state');
+    assert.equal(parsed.reason, vector.guard.reason, vector.id + ' guard reason');
+    if (vector.guard.block) assert.equal(parsed.block, vector.guard.block, vector.id + ' exact guard block');
+    else assert.equal(parsed.block, null, vector.id + ' refused block is null');
+  }
+
+  // Hidden markers can never authorize ownership, become a foreign block, or
+  // be rewritten by a merge. Invalid/absent inputs remain byte-unchanged.
+  const real = makeBlock({ team: 'team-a', sessionId: 'session-a' });
+  const commented = '# Host notes\n\n<!-- example\n' + real + '\n-->\n';
+  const foreign = makeBlock({ team: 'team-b', sessionId: 'session-b' });
+  const prior = { base: '/proj', path: '/proj/CLAUDE.md', hash: 'a'.repeat(64), count: null, state: 'not_found' };
+  let merged = mergeOwnership({ currentDocument: commented, foreignBlock: foreign, bBaseline: prior });
+  assert.equal(merged.ok, false);
+  assert.equal(merged.changed, false);
+  assert.equal(merged.document, null);
+  assert.equal(merged.reason, 'current_document_uncertain-markdown-boundary:COMMENT_BOUNDARY');
+  const validCurrent = '# Host\n\n' + foreign + '\nHost tail\n';
+  merged = mergeOwnership({ currentDocument: validCurrent, foreignBlock: commented, bBaseline: prior });
+  assert.equal(merged.ok, false);
+  assert.equal(merged.document, null);
+  assert.equal(merged.reason, 'foreign_block_malformed:uncertain-markdown-boundary:COMMENT_BOUNDARY');
+  for (const hidden of [
+    T3 + '\n' + real + '\n' + T3 + '\n',
+    '# Host\n\n' + T + SESSION_START_MARKER + T + '\n' + T + SESSION_END_MARKER + T + '\n',
+    '# Host\n\n<script>\n' + real + '\n</script>\n',
+  ]) {
+    const parsed = parseManagedOwnership(hidden);
+    assert.equal(parsed.ok, false, parsed.reason);
+    merged = mergeOwnership({ currentDocument: hidden, foreignBlock: foreign, bBaseline: prior });
+    assert.equal(merged.ok, false, parsed.reason);
+    assert.equal(merged.document, null);
+    merged = mergeOwnership({ currentDocument: validCurrent, foreignBlock: hidden, bBaseline: prior });
+    assert.equal(merged.ok, false, parsed.reason);
+    assert.equal(merged.document, null);
+    assert.equal(merged.reason, 'foreign_block_malformed:' + parsed.reason);
+  }
+  const hiddenVerdict = verifyLiveForeignOwner({ block: '<!-- example\n' + real + '\n-->', sessionsRoot: '/definitely/not/present', ctx: { teamName: 'team-current', sessionId: 'session-current' } });
+  assert.equal(hiddenVerdict.ok, true);
+  assert.equal(hiddenVerdict.verdict, 'unknown');
+  assert.equal(hiddenVerdict.preserve, true);
+  assert.equal(hiddenVerdict.takeoverAllowed, false);
+  assert.equal(hiddenVerdict.owner, null);
+  assert.equal(hiddenVerdict.reason, 'managed-block-malformed-or-absent');
+  for (const scripted of ['# Host\n\n<script>\n' + real + '\n</script>\n', good + '\n' + T3 + '\nunclosed\n']) {
+    const verdict = verifyLiveForeignOwner({ block: scripted, sessionsRoot: '/definitely/not/present', ctx: { teamName: 'team-current', sessionId: 'session-current' } });
+    assert.equal(verdict.verdict, 'unknown');
+    assert.equal(verdict.preserve, true);
+    assert.equal(verdict.takeoverAllowed, false);
+  }
+  const safeMerged = mergeOwnership({ currentDocument: host + real + '\nHost tail\n', foreignBlock: foreign, bBaseline: prior });
+  assert.equal(safeMerged.ok, true);
+  assert.equal(safeMerged.document, host + foreign + '\nHost tail\n');
+  assert.equal(safeMerged.baseline.hash, sha256Hex(host + foreign + '\nHost tail\n'));
+});
+
+test('mergeOwnership_rejects_noncanonical_foreign_block_bytes_before_splice', () => {
+  const prefix = '# Host title\n\nhost bytes\n';
+  const suffix = '\n## Host tail\nlatest\n';
+  const current = prefix + makeBlock({ team: 'team-a', sessionId: 'session-a' }) + suffix;
+  const blockB = makeBlock({ team: 'team-b', sessionId: 'session-b' });
+  const prior = { base: '/proj', path: '/proj/CLAUDE.md', hash: 'h'.repeat(64), count: 7, state: 'found' };
+  const snapshot = { base: '/proj', path: '/proj/CLAUDE.md', mode: 0o600 };
+  const exactInjectedForeign = [
+    blockB + '\nEXTRA trailing junk\n',
+    blockB + '\ntrailing',
+    blockB + '\n',
+    '\n' + blockB,
+    'leading junk\n' + blockB,
+    '\uFEFF' + blockB,
+  ];
+  for (const candidate of exactInjectedForeign) {
+    const viaString = mergeOwnership({ currentDocument: current, foreignBlock: candidate, bBaseline: prior, snapshot });
+    assert.equal(viaString.ok, false);
+    assert.equal(viaString.changed, false);
+    assert.equal(viaString.document, null);
+    assert.equal(viaString.block, null);
+    assert.equal(viaString.baseline, null);
+    assert.equal(viaString.reason, 'foreign_block_not_canonical_exact', JSON.stringify(candidate.slice(-30)));
+    const viaObject = mergeOwnership({ currentDocument: current, foreignBlock: { block: candidate }, bBaseline: prior, snapshot });
+    assert.equal(viaObject.ok, false);
+    assert.equal(viaObject.document, null);
+    assert.equal(viaObject.reason, viaString.reason);
+  }
+  const malformedForeign = [
+    'x' + blockB,
+    blockB + '\n' + blockB,
+    blockB.replace('## Current Session', '## Current Session\n- Extra: injected'),
+    blockB.replace(SESSION_END_MARKER, ''),
+  ];
+  for (const candidate of malformedForeign) {
+    const parsed = parseManagedOwnership(candidate);
+    assert.equal(parsed.ok, false, JSON.stringify(candidate.slice(-30)));
+    const viaString = mergeOwnership({ currentDocument: current, foreignBlock: candidate, bBaseline: prior, snapshot });
+    assert.equal(viaString.ok, false);
+    assert.equal(viaString.document, null);
+    assert.equal(viaString.reason, 'foreign_block_malformed:' + parsed.reason);
+    const viaObject = mergeOwnership({ currentDocument: current, foreignBlock: { exact: candidate }, bBaseline: prior, snapshot });
+    assert.equal(viaObject.ok, false);
+    assert.equal(viaObject.document, null);
+    assert.equal(viaObject.reason, viaString.reason);
+  }
+  for (const objectForm of [{ exact: blockB + '\nINJECTED' }, { block: '\n' + blockB }, { exact: blockB, block: blockB + 'junk' }]) {
+    const result = mergeOwnership({ currentDocument: current, foreignBlock: objectForm, bBaseline: prior, snapshot });
+    assert.equal(result.ok, false, JSON.stringify(objectForm));
+    assert.equal(result.document, null);
+  }
+  // A canonical validated block is accepted as a string, parsed object or
+  // exact-only object, and only its exact bytes replace A's span.
+  const direct = mergeOwnership({ currentDocument: current, foreignBlock: blockB, bBaseline: prior, snapshot });
+  assert.equal(direct.ok, true);
+  assert.equal(direct.changed, true);
+  assert.equal(direct.block, blockB);
+  assert.equal(direct.document, prefix + blockB + suffix);
+  assert.equal(direct.baseline.base, '/proj');
+  assert.equal(direct.baseline.path, '/proj/CLAUDE.md');
+  assert.equal(direct.baseline.hash, sha256Hex(prefix + blockB + suffix));
+  assert.equal(direct.baseline.count, null);
+  assert.equal(direct.baseline.state, 'not_found');
+  const parsedForeign = parseManagedOwnership(blockB);
+  assert.equal(parsedForeign.ok, true);
+  const fromParsed = mergeOwnership({ currentDocument: current, foreignBlock: parsedForeign, bBaseline: prior, snapshot });
+  assert.equal(fromParsed.ok, true);
+  assert.equal(fromParsed.document, direct.document);
+  const fromExact = mergeOwnership({ currentDocument: current, foreignBlock: { exact: blockB }, bBaseline: prior, snapshot });
+  assert.equal(fromExact.ok, true);
+  assert.equal(fromExact.document, direct.document);
+  const already = mergeOwnership({ currentDocument: direct.document, foreignBlock: blockB, bBaseline: direct.baseline, snapshot });
+  assert.equal(already.ok, true);
+  assert.equal(already.changed, false);
+  assert.equal(already.document, direct.document);
+  assert.equal(already.baseline.hash, direct.baseline.hash);
 });

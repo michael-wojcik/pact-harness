@@ -62,6 +62,27 @@ export class WorkerSocketPathError extends Error {
   }
 }
 
+/** A stable failure when the configured worker executable cannot be spawned. */
+export class WorkerSpawnError extends Error {
+  constructor(message, { cause, code } = {}) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = 'WorkerSpawnError';
+    this.reasonCode = 'worker_spawn_failed';
+    const effectiveCode = code ?? cause?.code;
+    this.code = typeof effectiveCode === 'string' && effectiveCode ? effectiveCode : 'WORKER_SPAWN_FAILED';
+    if (cause?.errno !== undefined) this.errno = cause.errno;
+    if (cause?.syscall !== undefined) this.syscall = cause.syscall;
+    if (cause?.path !== undefined) this.path = cause.path;
+  }
+}
+
+function workerSpawnFailure(error) {
+  if (error instanceof WorkerSpawnError) return error;
+  return new WorkerSpawnError(`pact-dsh: worker process failed to spawn: ${error?.message ?? error}`, {
+    cause: error,
+  });
+}
+
 //: How many tree moves one evaluation may absorb. The worker refuses a stale
 //: request BEFORE it dispatches any hook, so a retry cannot double-apply a
 //: gate; the bound only stops a pathological tree that keeps changing.
@@ -296,6 +317,9 @@ export function staleTreeError(message) {
 
 function workerStartFailure(error) {
   const message = `worker failed to start: ${error?.message ?? error}`;
+  if (error instanceof WorkerSpawnError) {
+    return new WorkerSpawnError(message, { cause: error, code: error.code });
+  }
   if (error instanceof WorkerSocketPathError) {
     return new WorkerSocketPathError(message, {
       path: error.path,
@@ -418,24 +442,62 @@ export class HarnessWorker {
     const args = ['-m', 'pact_harness', 'serve', '--socket', this.socketPath];
     if (adapterOwned) args.push('--adapter-state-root', path.resolve(String(this.stateRoot)));
     if (this.pluginRoot) args.push('--plugin-root', String(this.pluginRoot));
-    const child = spawn(this.python, args, {
-      env: { ...this.env },
-      stdio: ['ignore', 'ignore', 'pipe'],
-    });
+    let child;
+    try {
+      child = spawn(this.python, args, {
+        env: { ...this.env },
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+    } catch (error) {
+      throw workerSpawnFailure(error);
+    }
     this.child = child;
     let stderr = '';
-    child.stderr?.setEncoding?.('utf8');
-    child.stderr?.on?.('data', (chunk) => {
-      stderr += String(chunk);
-    });
     let exited = false;
-    child.once('exit', (code, signal) => {
-      exited = true;
+    let running = false;
+    let spawnError = null;
+    let resolveTerminal;
+    const terminal = new Promise((resolve) => { resolveTerminal = resolve; });
+    let terminalSettled = false;
+    const signalTerminal = () => {
+      if (terminalSettled) return;
+      terminalSettled = true;
+      resolveTerminal();
+    };
+    const clearOwnedChild = () => {
+      // Only ever clear the attempt this child belongs to; a later retry owns
+      // its own starting/child state.
       if (this.child === child) {
         this.starting = null;
         this.child = null;
       }
-      if (!this.stopping && (code !== 0 || signal !== null) && this.logger?.warn) {
+    };
+    // Attach the error listener immediately after spawn. A missing or invalid
+    // executable emits 'error' asynchronously (often with no 'exit' at all);
+    // leaving it unhandled would crash the host. During startup the first
+    // process error is a stable spawn rejection; once warm, the listener stays
+    // installed and only diagnoses concurrent process errors.
+    child.on('error', (error) => {
+      if (!running) {
+        if (!spawnError) spawnError = workerSpawnFailure(error);
+        exited = true;
+        clearOwnedChild();
+        signalTerminal();
+        return;
+      }
+      if (!this.stopping && this.logger?.warn) {
+        this.logger.warn(`pact-dsh: worker process error: ${error?.message ?? error}`);
+      }
+    });
+    child.stderr?.setEncoding?.('utf8');
+    child.stderr?.on?.('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.once('exit', (code, signal) => {
+      exited = true;
+      clearOwnedChild();
+      signalTerminal();
+      if (!this.stopping && !spawnError && (code !== 0 || signal !== null) && this.logger?.warn) {
         const reason = code === null ? signal : code;
         this.logger.warn(`pact-dsh: worker exited with ${reason}: ${stderr.trim()}`);
       }
@@ -443,25 +505,53 @@ export class HarnessWorker {
 
     const deadline = Date.now() + this.startTimeoutMs;
     while (Date.now() < deadline) {
+      if (spawnError) throw spawnError;
       if (exited) throw staleTreeError(`worker exited during startup: ${stderr.trim()}`);
       try {
-        const reply = await requestOverSocket(this.socketPath, { type: 'ping' }, 500);
+        // Wake immediately on a startup error/exit instead of waiting for the
+        // socket probe to time out. Promise.race handles the losing probe's
+        // eventual rejection, so it cannot become an unhandled rejection.
+        const outcome = await Promise.race([
+          requestOverSocket(this.socketPath, { type: 'ping' }, 500)
+            .then((value) => ({ type: 'reply', value })),
+          terminal.then(() => ({ type: 'terminal' })),
+        ]);
+        if (outcome.type !== 'reply') {
+          if (spawnError) throw spawnError;
+          throw staleTreeError(`worker exited during startup: ${stderr.trim()}`);
+        }
+        const reply = outcome.value;
+        if (spawnError) throw spawnError;
+        if (exited) throw staleTreeError(`worker exited during startup: ${stderr.trim()}`);
         if (reply?.status === 'stale-tree') {
           // The tree moved between spawn and handshake; let the caller retry.
-          await this.#stopChild(child);
-          // #stopChild marks the kill as intentional; the next attempt is not a
-          // user stop, so clear the warning-suppression flag before unwinding.
-          this.stopping = false;
+          try {
+            await this.#stopChild(child);
+          } finally {
+            // #stopChild marks the kill as intentional; the next attempt is not
+            // a user stop, so clear the warning-suppression flag before unwinding.
+            this.stopping = false;
+            clearOwnedChild();
+          }
           throw staleTreeError('worker tree changed during startup');
         }
+        running = true;
         return this;
       } catch (error) {
+        if (spawnError) throw spawnError;
         if (error?.staleTree) throw error;
+        if (exited) throw staleTreeError(`worker exited during startup: ${stderr.trim()}`);
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
     }
-    await this.#stopChild(child);
-    this.stopping = false;
+    if (spawnError) throw spawnError;
+    if (exited) throw staleTreeError(`worker exited during startup: ${stderr.trim()}`);
+    try {
+      await this.#stopChild(child);
+    } finally {
+      this.stopping = false;
+      clearOwnedChild();
+    }
     throw new Error('worker did not accept a connection in time');
   }
 
@@ -469,16 +559,17 @@ export class HarnessWorker {
   async #stopChild(child) {
     if (!child || childIsDead(child)) return;
     this.stopping = true;
-    child.kill();
     await new Promise((resolve) => {
       let settled = false;
+      let timer = null;
       const finish = () => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         resolve();
       };
-      const timer = setTimeout(() => {
+      child.once('exit', finish);
+      timer = setTimeout(() => {
         try {
           child.kill('SIGKILL');
         } catch {
@@ -486,7 +577,13 @@ export class HarnessWorker {
         }
         finish();
       }, CHILD_EXIT_TIMEOUT_MS);
-      child.once('exit', finish);
+      try {
+        const signalled = child.kill();
+        if (signalled === false && childIsDead(child)) finish();
+      } catch {
+        // The process was already gone or could not be signalled.
+        finish();
+      }
     });
   }
 

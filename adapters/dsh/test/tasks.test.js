@@ -372,6 +372,48 @@ test('mergeMetadata keeps dangerous keys as own data and never pollutes prototyp
   assert.equal(cleared.handoff.produced, 'x');
 });
 
+test('mergeOnWrite preserves a hook-added own __proto__ data property from disk metadata', () => {
+  const stateRoot = fixture();
+  try {
+    const initialMetadata = JSON.parse(
+      '{"__proto__":{"polluted":true},"ordinary":1}',
+    );
+    tasks.writeTaskFile(stateRoot, TEAM, {
+      id: 'task-proto', subject: 'seed hook metadata', status: 'in_progress',
+      metadata: initialMetadata,
+    });
+    const file = path.join(teamDirectory(stateRoot), 'task-proto.json');
+    const seeded = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(Object.prototype.hasOwnProperty.call(seeded.metadata, '__proto__'), true);
+    assert.equal(Object.getPrototypeOf(seeded.metadata), Object.prototype);
+    // The hook added __proto__ after the caller's prior snapshot (which only
+    // had ordinary). The second mirror write must carry the own data property
+    // forward instead of assigning it through the prototype setter and losing
+    // it. Constructor and prototype are preserved as own data too.
+    tasks.writeTaskFile(stateRoot, TEAM, {
+      id: 'task-proto', subject: 'updated board revision', status: 'in_progress',
+      metadata: { ordinary: 2, constructor: { x: 1 }, prototype: { y: 2 }, handoff: { produced: 'bridge' } },
+    }, { priorMetadata: { ordinary: 1 } });
+    const raw = fs.readFileSync(file, 'utf8');
+    const written = JSON.parse(raw);
+    assert.equal(Object.prototype.polluted, undefined, 'Object.prototype is never polluted');
+    assert.equal(Object.getPrototypeOf(written.metadata), Object.prototype);
+    assert.equal(Object.prototype.hasOwnProperty.call(written.metadata, '__proto__'), true);
+    assert.equal(written.metadata.__proto__.polluted, true);
+    assert.equal(written.metadata.ordinary, 2, 'caller metadata wins conflicts');
+    assert.equal(written.metadata.handoff.produced, 'bridge');
+    assert.equal(Object.prototype.hasOwnProperty.call(written.metadata, 'constructor'), true);
+    assert.equal(Object.prototype.hasOwnProperty.call(written.metadata, 'prototype'), true);
+    assert.equal(Object.getPrototypeOf(written.metadata.constructor), Object.prototype);
+    assert.equal(Object.getPrototypeOf(written.metadata.prototype), Object.prototype);
+    const mirrored = tasks.readTaskFile(stateRoot, TEAM, 'task-proto');
+    assert.equal(mirrored.metadata.__proto__.polluted, true);
+    assert.equal(Object.prototype.polluted, undefined);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
 // --- G-35: negative tests reproducing the P1 review probes ---
 
 test('writeTaskFile refuses a symlinked tasks component and never touches the victim directory', () => {

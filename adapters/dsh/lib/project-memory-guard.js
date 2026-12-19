@@ -210,30 +210,34 @@ function baseParse(document) {
     team: null, sessionId: null, sessionDir: null, pluginRoot: null, resumeCommand: null, started: null,
   };
   if (typeof document !== 'string') return { ...base, reason: 'document-not-string' };
+  // Recognition uses the same pinned Markdown boundary grammar as pin-state
+  // counting: top-level fences and HTML block types 1-5 can hide or make
+  // marker rows uncertain. The guard is deliberately narrower than the
+  // pinned locator when a boundary is uncertain: it never writes through it.
+  const doc = parsePinnedMarkdown(document);
+  if (doc.boundary !== null) {
+    return { ...base, state: 'unknown', reason: 'uncertain-markdown-boundary:' + (doc.boundaryCause || 'UNKNOWN') };
+  }
+  for (const line of doc.lines) {
+    if (line.kind !== MD_PROSE || !line.inHtml) continue;
+    if (markdownHasStray(line.content, SESSION_START_MARKER) || markdownHasStray(line.content, SESSION_END_MARKER)) {
+      return { ...base, state: 'unknown', reason: 'markers-inside-html-block' };
+    }
+  }
+  const located = findMarkdownBlock(doc, SESSION_START_MARKER, SESSION_END_MARKER);
+  if (located.state !== 'FOUND') {
+    if (located.state === 'ABSENT') return { ...base, state: 'absent', reason: 'no-session-markers' };
+    if (located.state === 'DUPLICATE') return { ...base, state: 'duplicate', reason: 'multiple-session-markers' };
+    if (located.state === 'MALFORMED') {
+      return { ...base, state: 'malformed', reason: located.cause === 'STRAY' ? 'stray-session-marker' : 'unpaired-or-nested-session-markers' };
+    }
+    return { ...base, state: 'unknown', reason: 'uncertain-session-marker-location' };
+  }
   const rows = scanRows(document);
-  const fences = classifyFences(rows);
-  if (fences.unknown) return { ...base, state: 'unknown', reason: 'unclosed-fence-boundary' };
-  const starts = [];
-  const ends = [];
-  let stray = false;
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index];
-    if (row.kind !== 'prose') continue;
-    if (START_LINE.test(row.content)) { starts.push(index); continue; }
-    if (END_LINE.test(row.content)) { ends.push(index); continue; }
-    const prose = stripInlineCode(row.content);
-    if (prose.includes(SESSION_START_MARKER) || prose.includes(SESSION_END_MARKER)) stray = true;
-  }
-  if (stray) return { ...base, state: 'malformed', reason: 'stray-session-marker' };
-  if (starts.length === 0 && ends.length === 0) return { ...base, state: 'absent', reason: 'no-session-markers' };
-  if (starts.length > 1 || ends.length > 1) return { ...base, state: 'duplicate', reason: 'multiple-session-markers' };
-  if (starts.length !== 1 || ends.length !== 1 || starts[0] >= ends[0]) {
-    return { ...base, state: 'malformed', reason: 'unpaired-or-nested-session-markers' };
-  }
-  const first = starts[0];
-  const last = ends[0];
-  const startOffset = rows[first].start;
-  const endOffset = rows[last].start + rows[last].content.length;
+  const first = located.spans[0][0];
+  const last = located.spans[0][1];
+  const startOffset = rows[first].start + (rows[first].hasBom ? 1 : 0);
+  const endOffset = rows[last].start + (rows[last].hasBom ? 1 : 0) + rows[last].content.length;
   const block = document.slice(startOffset, endOffset);
   const parsed = parseSessionBlockRows(rows.slice(first, last + 1).map((row) => row.content));
   if (!parsed.ok) return { ...base, state: 'malformed', reason: parsed.reason, start: startOffset, end: endOffset, block };
@@ -541,7 +545,7 @@ function discoverConfinedOwnerCandidates({ container, rawContainer, hint, hintPr
  * live; everything else unknown/preserve. Duplicate identity matches are
  * ambiguous and preserve.
  */
-export function verifyLiveForeignOwner({ block, sessionsRoot, projectSlug, ctx } = {}) {
+export function verifyLiveForeignOwner({ block, sessionsRoot, projectSlug, ctx, isPidAlive = pidAlive, observeStart = observeProcessStartToken } = {}) {
   const base = { sessionDir: null, owner: null };
   let parsed;
   if (typeof block === 'string') parsed = baseParse(block);
@@ -654,10 +658,17 @@ export function verifyLiveForeignOwner({ block, sessionsRoot, projectSlug, ctx }
     });
   }
   const { candidate, record } = matches[0];
-  const pid = processKeyPid(record.processKey);
-  const alive = pid === null ? null : pidAlive(pid);
+  const processStart = verifyRecordedProcessStart(record.processKey, { isPidAlive, observeStart });
+  const pid = processStart.pid;
+  const alive = processStart.alive;
   const journal = readConfinedFinalLifecycle(container, [candidate.slugName, candidate.dirName]);
-  const diagnostics = { identityMatch: true, pid, pidAlive: alive, journal, dirName: candidate.dirName, slugName: candidate.slugName };
+  const diagnostics = {
+    identityMatch: true, pid, pidAlive: alive, journal, dirName: candidate.dirName, slugName: candidate.slugName,
+    processStart: {
+      status: processStart.status, reason: processStart.reason,
+      recordedStart: processStart.recordedStart, observedStart: processStart.observedStart,
+    },
+  };
   base.sessionDir = candidate.path;
   if (journal.confinementRefused === true) {
     return verdictResult(base, 'unknown', 'journal_confinement_refused', owner, diagnostics);
@@ -671,7 +682,10 @@ export function verifyLiveForeignOwner({ block, sessionsRoot, projectSlug, ctx }
   if (alive === false) {
     return verdictResult(base, 'dead', 'identity_match_pid_esrch', owner, diagnostics);
   }
-  if (alive === true && journal.readable === true && journal.lastLifecycle === 'session_start') {
+  if (processStart.status === 'mismatch') {
+    return verdictResult(base, 'dead', 'identity_match_pid_reused', owner, diagnostics);
+  }
+  if (alive === true && processStart.status === 'match' && journal.readable === true && journal.lastLifecycle === 'session_start') {
     return verdictResult(base, 'live', 'identity_match_pid_alive_journal_open', owner, diagnostics);
   }
   return verdictResult(base, 'unknown', 'identity_match_insufficient_liveness_evidence', owner, diagnostics);
@@ -1102,6 +1116,114 @@ function processStartIdentity(pid) {
     }
   } catch { return null; }
   return null;
+}
+
+const PROCESS_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const PROCESS_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const PROCESS_START_PATTERN = /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ([0-9]{1,2}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) ([0-9]{4})$/;
+const PROCESS_START_MAX_TEXT = 128;
+
+function normalizeProcessStartText(value) {
+  if (typeof value !== 'string' || value.length > 512) return null;
+  const normalized = value.trim().replace(/\s+/g, ' ');
+  return normalized.length > 0 && normalized.length <= PROCESS_START_MAX_TEXT ? normalized : null;
+}
+
+// Parse the UTC C-locale 'ps -o lstart=' shape used by the pinned
+// current_process_key producer. Whitespace is normalized; a token is accepted
+// only when its weekday, calendar date and clock fields are self-consistent.
+// Anything else is unknown evidence, never a positive PID-reuse mismatch.
+function parseProcessStartToken(value) {
+  const normalized = normalizeProcessStartText(value);
+  if (normalized === null) return null;
+  const match = PROCESS_START_PATTERN.exec(normalized);
+  if (match === null) return null;
+  const [, weekday, month, dayText, hourText, minuteText, secondText, yearText] = match;
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+  const year = Number(yearText);
+  if (year < 1970 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+  const monthIndex = PROCESS_MONTHS.indexOf(month);
+  if (monthIndex < 0) return null;
+  const date = new Date(Date.UTC(year, monthIndex, day, hour, minute, second));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== monthIndex || date.getUTCDate() !== day
+      || date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second) return null;
+  if (PROCESS_WEEKDAYS[date.getUTCDay()] !== weekday) return null;
+  return weekday + ' ' + month + ' ' + day + ' ' + hourText + ':' + minuteText + ':' + secondText + ' ' + yearText;
+}
+
+/** Parse '<pid>:<start>' without loosening the pinned processKeyPid pid rule. */
+export function parseRecordedProcessKey(processKey) {
+  if (typeof processKey !== 'string') return { ok: false, pid: null, startText: null, reason: 'process_key_missing' };
+  const pid = processKeyPid(processKey);
+  if (pid === null) return { ok: false, pid: null, startText: null, reason: 'process_key_pid_invalid' };
+  const colon = processKey.indexOf(':');
+  if (colon === -1) return { ok: false, pid, startText: null, reason: 'process_key_start_missing' };
+  const rawStart = processKey.slice(colon + 1);
+  if (rawStart.length === 0) return { ok: false, pid, startText: null, reason: 'process_key_start_missing' };
+  const startText = parseProcessStartToken(rawStart);
+  if (startText === null) return { ok: false, pid, startText: null, reason: 'process_key_start_malformed' };
+  return { ok: true, pid, startText, reason: 'ok' };
+}
+
+/**
+ * Observe a live process start through the pinned producer's UTC C-locale ps
+ * invocation. A spawn error, timeout, unsupported platform, ambiguous output
+ * or unrecognized format is unobservable evidence (ok:false), never death.
+ */
+export function observeProcessStartToken(pid, { spawn = spawnSync, env = process.env, platform = process.platform } = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return { ok: false, startText: null, reason: 'pid_invalid' };
+  if (platform !== 'darwin' && platform !== 'linux' && platform !== 'freebsd') {
+    return { ok: false, startText: null, reason: 'platform_unsupported' };
+  }
+  if (typeof spawn !== 'function' || env === null || typeof env !== 'object') return { ok: false, startText: null, reason: 'observer_unavailable' };
+  let result;
+  try {
+    result = spawn('ps', ['-o', 'lstart=', '-p', String(pid)], {
+      encoding: 'utf8', timeout: 1500, maxBuffer: 4096,
+      env: { ...env, LC_ALL: 'C', TZ: 'UTC' },
+    });
+  } catch { return { ok: false, startText: null, reason: 'ps_invocation_failed' }; }
+  if (!result || result.error || result.signal || result.status !== 0 || typeof result.stdout !== 'string') {
+    return { ok: false, startText: null, reason: 'ps_unobservable' };
+  }
+  if (result.stdout.length > 512) return { ok: false, startText: null, reason: 'ps_output_unbounded' };
+  const lines = result.stdout.split(/\r\n|\n|\r/).filter((line) => line.trim() !== '');
+  if (lines.length !== 1) return { ok: false, startText: null, reason: 'ps_output_unexpected' };
+  const startText = parseProcessStartToken(lines[0]);
+  if (startText === null) return { ok: false, startText: null, reason: 'ps_output_unrecognized' };
+  return { ok: true, startText, reason: 'ok' };
+}
+
+/**
+ * Verify a recorded context process_key start against a live PID. ESRCH is
+ * dead regardless of the token; an alive PID with a malformed or unobservable
+ * token is unknown/preserve; only two valid distinct start instants are a
+ * positive PID-reuse mismatch. Diagnostic callers may inject the clock-free
+ * liveness/observer seams; production uses the real OS probes.
+ */
+export function verifyRecordedProcessStart(processKey, { isPidAlive = pidAlive, observeStart = observeProcessStartToken } = {}) {
+  const parsed = parseRecordedProcessKey(processKey);
+  const base = { pid: parsed.pid, alive: null, status: 'unknown', reason: parsed.reason, recordedStart: parsed.startText, observedStart: null };
+  if (parsed.pid === null) return base;
+  let alive;
+  try { alive = isPidAlive(parsed.pid); } catch { alive = null; }
+  if (alive === false) return { ...base, alive: false, status: 'dead', reason: 'pid-esrch' };
+  if (alive !== true) return { ...base, alive: alive === undefined ? null : alive, status: 'unknown', reason: 'pid_liveness_unknown' };
+  if (!parsed.ok) return { ...base, alive: true, status: 'unknown' };
+  let observed;
+  try { observed = observeStart(parsed.pid); } catch { observed = null; }
+  if (!observed || observed.ok !== true || typeof observed.startText !== 'string') {
+    return { ...base, alive: true, status: 'unknown', reason: (observed && observed.reason) || 'process_start_unobservable' };
+  }
+  const observedStart = parseProcessStartToken(observed.startText);
+  if (observedStart === null) return { ...base, alive: true, status: 'unknown', reason: 'observed_start_malformed' };
+  if (observedStart !== parsed.startText) {
+    return { ...base, alive: true, status: 'mismatch', reason: 'start_mismatch', observedStart };
+  }
+  return { ...base, alive: true, status: 'match', reason: 'start_match', observedStart };
 }
 
 function lockNameFor(canonicalTarget) {
@@ -1827,6 +1949,9 @@ export function mergeOwnership({ currentDocument, foreignBlock, bBaseline, snaps
   if (typeof foreignExact !== 'string') return fail('foreign_block_missing');
   const foreign = baseParse(foreignExact);
   if (!foreign.ok) return fail('foreign_block_malformed:' + foreign.reason);
+  // Only one validated canonical block may be spliced. This rejects valid markers
+  // with trailing/leading injected bytes that the locator would skip over.
+  if (foreign.block !== foreignExact) return fail('foreign_block_not_canonical_exact');
   const nextDocument = current.before + foreignExact + current.after;
   const changed = nextDocument !== currentDocument;
   const snap = isPlainObject(snapshot) ? snapshot : {};

@@ -804,18 +804,21 @@ export function normalizeToolResult(canonical, input, value, native) {
     //   1. the installed host's nested foreground DTO
     //      {kind:'foreground', cwd, exitCode:0, signal:null, timedOut:false,
     //       aborted:false, timeoutMs, stdout:{text,truncated[,spillPath]},
-    //       stderr:{text,truncated[,spillPath]}[,stopped][,sandbox]}
+    //       stderr:{text,truncated[,spillPath]}[,sandbox]}
     //   2. the closed legacy synthetic flat success
     //      {stdout:string, stderr:string, exitCode:0[, interrupted:false]} —
     //      only those own data fields, for native bash only. Any other key,
     //      including a reported error or genuine interruption, is not an
-    //      affirmative success and stays honestly wrapped.
+    //      affirmative success and stays honestly wrapped. Any own 'stopped'
+    //      field on the rich DTO (even a string such as 'user' or
+    //      'tool call aborted') is a non-affirmative outcome and stays raw.
     // Installed pwsh emits the same strict foreground DTO (with its sandbox
     // projection, which has no remote field), so native pwsh admits only that
     // closed installed form. Inherited, accessor, symbol-keyed, non-enumerable,
     // exotic-prototype or malformed records never flatten and never execute a
     // getter; uncertain results keep the raw { value } wrapper so approval
-    // tokens are not retired.
+    // tokens are not retired. terminal_send has its own closed five-field
+    // foreground schema, which rejects a 'stopped' field as an unknown key.
     if (canonical === 'Bash' && (native === 'bash' || native === 'pwsh')) {
       const normalized = normalizeNativeShellSuccess(value, native);
       if (normalized) return normalized;
@@ -878,7 +881,10 @@ function installedForegroundShellSuccess(fields, native) {
   const stdout = installedOutputStream(fields.get('stdout'));
   const stderr = installedOutputStream(fields.get('stderr'));
   if (!stdout || !stderr) return null;
-  if (fields.has('stopped') && typeof fields.get('stopped') !== 'string') return null;
+  // 'stopped' is only emitted when the host stopped the foreground command
+  // (user stop, tool-call abort). Its presence is never affirmative success,
+  // regardless of value or type, so fail closed to the raw result wrapper.
+  if (fields.has('stopped')) return null;
   if (fields.has('sandbox') && !isInstalledSandbox(fields.get('sandbox'), sandboxKeys)) return null;
   return { stdout: stdout.get('text'), stderr: stderr.get('text'), interrupted: false };
 }

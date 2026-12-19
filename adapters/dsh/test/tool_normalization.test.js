@@ -150,10 +150,11 @@ test('installed_foreground_bash_dto_normalizes_flat_with_strict_boundary', () =>
   const event = pre(execFor('bash', { command: 'gh pr merge 123' }), { isError: false, value: dto });
   assert.deepEqual(event.tool.result, flat, 'events.toolEvent retires the merge token through the flat success shape');
   assert.deepEqual(dto, snapshot);
-  // Truncated streams are still a completed foreground success; optional installed fields are validated too.
+  // Truncated streams are still a completed foreground success; stopped-free
+  // optional installed fields are validated too.
   const rich = {
     kind: 'foreground', cwd: '/work', exitCode: 0, signal: null, timedOut: false, aborted: false,
-    timeoutMs: 0, stopped: 'user',
+    timeoutMs: 0,
     stdout: { text: 'stream tail', truncated: true, spillPath: '/tmp/out.log' },
     stderr: { text: 'warnings', truncated: true, spillPath: '/tmp/err.log' },
     sandbox: { mode: 'workspace-write', denied: false, enforcement: 'landlock', runnerFailed: false, remote: false },
@@ -186,10 +187,10 @@ test('installed_foreground_pwsh_dto_uses_strict_closed_foreground_normalization'
   assert.equal(event.tool.input.command, 'gh pr merge 321');
   assert.deepEqual(event.tool.result, flat);
   assert.deepEqual(dto, snapshot);
-  // Optional pwsh fields admitted by the installed producer: truncated/spilled
-  // streams, stopped outcome string, and a strict sandbox without remote.
+  // Optional stopped-free pwsh fields admitted by the installed producer:
+  // truncated/spilled streams and a strict sandbox without remote.
   const rich = {
-    ...structuredClone(dto), stopped: 'user',
+    ...structuredClone(dto),
     stdout: { text: 'stream tail', truncated: true, spillPath: '/tmp/out.log' },
     stderr: { text: 'warnings', truncated: true, spillPath: '/tmp/err.log' },
     sandbox: { mode: 'workspace-write', denied: false, enforcement: 'sandbox', runnerFailed: false },
@@ -238,6 +239,9 @@ test('installed_pwsh_malformed_uncertain_and_nonforeground_results_stay_wrapped'
     ['nonstring spillPath', mutate((v) => { v.stdout.spillPath = 7; })],
     ['malformed stderr', mutate((v) => { v.stderr = { text: '' }; })],
     ['missing stderr', mutate((v) => { delete v.stderr; })],
+    ['stopped user outcome string', mutate((v) => { v.stopped = 'user'; })],
+    ['stopped tool-call-aborted outcome string', mutate((v) => { v.stopped = 'tool call aborted'; })],
+    ['stopped empty string', mutate((v) => { v.stopped = ''; })],
     ['nonstring stopped', mutate((v) => { v.stopped = false; })],
     ['unknown top-level field', mutate((v) => { v.extra = true; })],
     ['legacy interrupted field', mutate((v) => { v.interrupted = false; })],
@@ -294,6 +298,9 @@ test('installed_dto_negatives_never_flatten', () => {
     ['missing stderr', mutate((v) => { delete v.stderr; })],
     ['nonstring stopped', mutate((v) => { v.stopped = 42; })],
     ['null stopped', mutate((v) => { v.stopped = null; })],
+    ['stopped user outcome string', mutate((v) => { v.stopped = 'user'; })],
+    ['stopped tool-call-aborted outcome string', mutate((v) => { v.stopped = 'tool call aborted'; })],
+    ['stopped empty string', mutate((v) => { v.stopped = ''; })],
     ['unknown top-level field', mutate((v) => { v.extra = true; })],
     ['legacy interruption flag on DTO', mutate((v) => { v.interrupted = false; })],
     ['sandbox missing denied', mutate((v) => { v.sandbox = { mode: 'workspace-write' }; })],
@@ -311,6 +318,16 @@ test('installed_dto_negatives_never_flatten', () => {
     assert.deepEqual(event.tool.result, { value }, label + ' through events.toolEvent');
     assert.deepEqual(value, snapshot, label + ' untouched');
   }
+  // An exotic own 'stopped' accessor must also fail closed without being
+  // invoked by the strict descriptor inspection.
+  const accessorStopped = structuredClone(base);
+  let stoppedGetterCalls = 0;
+  Object.defineProperty(accessorStopped, 'stopped', {
+    enumerable: true, configurable: true,
+    get() { stoppedGetterCalls += 1; throw new Error('stopped getter must not run'); },
+  });
+  assert.deepEqual(normalizeToolResult('Bash', {}, accessorStopped, 'bash'), { value: accessorStopped });
+  assert.equal(stoppedGetterCalls, 0, 'normalization reads descriptors, never invokes a stopped getter');
 });
 
 test('native_value_untouched', () => {
@@ -818,6 +835,8 @@ test('real_pinned_merge_guard_retires_pwsh_success_but_keeps_uncertain_tokens_ac
     ['nonzero exit', mutate((v) => { v.exitCode = 1; })],
     ['timed out', mutate((v) => { v.timedOut = true; })],
     ['aborted', mutate((v) => { v.aborted = true; })],
+    ['stopped user outcome string', mutate((v) => { v.stopped = 'user'; })],
+    ['stopped tool-call-aborted outcome string', mutate((v) => { v.stopped = 'tool call aborted'; })],
     ['terminated signal', mutate((v) => { v.signal = 'SIGTERM'; })],
     ['promoted job', { kind: 'promoted', jobId: 'job-42', stdout: { text: 'Merged pull request #42', truncated: false } }],
     ['background job', { kind: 'background', jobId: 'job-43', stdout: { text: 'Merged pull request #42', truncated: false } }],
@@ -852,6 +871,31 @@ test('real_pinned_merge_guard_retires_pwsh_success_but_keeps_uncertain_tokens_ac
   for (let index = 1; index < runs.length; index++) {
     assert.equal(runs[index][1].activeTokens.length, 1, labels[index] + ' must keep the approval token active');
     assert.equal(runs[index][1].consumedTokens.length, 0, labels[index] + ' must not consume the token');
+  }
+});
+
+test('real_pinned_merge_guard_keeps_tokens_active_for_stopped_bash_foreground_outcomes', () => {
+  const command = 'gh pr merge 42';
+  const mintFrame = pinnedMergeApprovalFrame({ id: MERGE_APPROVAL_QUESTION.id, selected: ['Yes, merge'] });
+  const dto = {
+    kind: 'foreground', cwd: '/tmp/project', exitCode: 0, signal: null, timedOut: false,
+    aborted: false, timeoutMs: 120000,
+    stdout: { text: 'Merged pull request #42', truncated: false },
+    stderr: { text: '', truncated: false },
+  };
+  for (const stopped of ['user', 'tool call aborted']) {
+    const value = { ...structuredClone(dto), stopped };
+    const event = pre(execFor('bash', { command }), { isError: false, value });
+    assert.equal(event.tool.canonical, 'Bash');
+    assert.equal(event.tool.native, 'bash');
+    assert.deepEqual(Object.keys(event.tool.result), ['value'], stopped + ' remains wrapped');
+    assert.equal(event.tool.result.value, value);
+    const runs = runPinnedMergeGuardPost([[mintFrame, pinnedBashPostFrame(command, event.tool.result)]]);
+    assert.equal(runs[0][0].code, 0, stopped + ' mint: ' + runs[0][0].stderr);
+    assert.equal(runs[0][0].activeTokens.length, 1, stopped + ' starts with one approval token');
+    assert.equal(runs[0][1].code, 0, stopped + ' post: ' + runs[0][1].stderr);
+    assert.equal(runs[0][1].activeTokens.length, 1, stopped + ' must keep the approval token active');
+    assert.equal(runs[0][1].consumedTokens.length, 0, stopped + ' must not consume a stopped outcome as success');
   }
 });
 

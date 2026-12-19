@@ -61,7 +61,13 @@ function makeBlock({ owner = OWNER_A, sessionDir = path.join('/state/pact-sessio
   ].join('\n');
 }
 
-function writeSession(fx, owner, { journal = '{"type":"session_start"}\n', processKey = process.pid + ':fixture' } = {}) {
+function liveProcessKey(pid = process.pid) {
+  const observed = guard.observeProcessStartToken(pid);
+  assert.equal(observed.ok, true, 'real process start observation for fixture: ' + JSON.stringify(observed));
+  return pid + ':' + observed.startText;
+}
+
+function writeSession(fx, owner, { journal = '{"type":"session_start"}\n', processKey = liveProcessKey() } = {}) {
   const dir = path.join(fx.sessionsRoot, owner.sid);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(dir, 'pact-session-context.json'), JSON.stringify({
@@ -508,7 +514,8 @@ test('real_two_process_startups_one_coherent_owner', async (t) => {
     '  const evaluate = async () => {',
     '    upstreamCalls += 1;',
     '    fs.mkdirSync(sessionDir, { recursive: true, mode: 0o700 });',
-    '    fs.writeFileSync(path.join(sessionDir, "pact-session-context.json"), JSON.stringify({ team_name: cfg.owner.team, session_id: sessionId, project_dir: cfg.project, process_key: process.pid + ":child" }));',
+    '    const observed = guard.observeProcessStartToken(process.pid); if (!observed.ok) throw new Error("child start observation failed: " + JSON.stringify(observed));',
+    '    fs.writeFileSync(path.join(sessionDir, "pact-session-context.json"), JSON.stringify({ team_name: cfg.owner.team, session_id: sessionId, project_dir: cfg.project, process_key: process.pid + ":" + observed.startText }));',
     '    fs.writeFileSync(path.join(sessionDir, "session-journal.jsonl"), JSON.stringify({ type: "session_start" }) + NL);',
     '    const existing = fs.existsSync(rpc.target.path) ? fs.readFileSync(rpc.target.path, "utf8") : "";',
     '    const parsed = guard.parseManagedOwnership(existing);',
@@ -617,7 +624,7 @@ test('real_pinned_resolver_paired_checkouts_share_foreign_owner_evidence', async
       fs.mkdirSync(sessionDirA, { recursive: true, mode: 0o700 });
       fs.writeFileSync(path.join(sessionDirA, 'pact-session-context.json'), JSON.stringify({
         team_name: OWNER_A.team, session_id: OWNER_A.sid, project_dir: fs.realpathSync(fx.project),
-        started_at: '2026-12-17T00:00:00Z', process_key: process.pid + ':fixture',
+        started_at: '2026-12-17T00:00:00Z', process_key: liveProcessKey(),
       }));
       fs.writeFileSync(path.join(sessionDirA, 'session-journal.jsonl'), mode === 'ended'
         ? '{"type":"session_start"}\n{"type":"session_end"}\n'

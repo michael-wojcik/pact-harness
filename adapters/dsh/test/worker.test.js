@@ -14,6 +14,7 @@ import {
   WORKER_CAPABILITY_MISSING,
   WORKER_CAPABILITY_MALFORMED,
   WorkerCapabilityError,
+  WorkerSpawnError,
   requestOverSocket,
   socketPathFor,
 } from '../lib/worker.js';
@@ -529,6 +530,256 @@ test('worker_start_rejection_is_cleared_and_repaired_retry_spawns', { skip: !pyt
   assert.equal(worker.socketPath, path.join(stateRoot, 'worker.sock'));
   const pong = await requestOverSocket(worker.socketPath, { type: 'ping' }, 5000);
   assert.equal(pong.status, 'ok');
+});
+
+function shortTempDir(prefix) {
+  const candidates = process.platform === 'darwin' ? ['/private/tmp', '/tmp'] : ['/tmp', '/private/tmp'];
+  for (const base of candidates) {
+    try {
+      fs.accessSync(base, fs.constants.W_OK | fs.constants.X_OK);
+      if (fs.statSync(base).isDirectory()) return fs.mkdtempSync(path.join(base, prefix));
+    } catch { /* try the next short root */ }
+  }
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function cleanWorkerEnv() {
+  const env = { ...process.env, PYTHONPATH: SRC };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('PACT_')) delete env[key];
+  }
+  return env;
+}
+
+function collectProcessErrors(t) {
+  const errors = [];
+  const onUnhandled = (reason) => { errors.push({ type: 'unhandledRejection', detail: String(reason?.stack ?? reason) }); };
+  const onUncaught = (error) => { errors.push({ type: 'uncaughtException', detail: String(error?.stack ?? error) }); };
+  process.on('unhandledRejection', onUnhandled);
+  process.on('uncaughtException', onUncaught);
+  t.after(() => {
+    process.off('unhandledRejection', onUnhandled);
+    process.off('uncaughtException', onUncaught);
+  });
+  return errors;
+}
+
+function writeExecutableScript(root, name, content) {
+  const script = path.join(root, name);
+  fs.writeFileSync(script, content, { mode: 0o700 });
+  fs.chmodSync(script, 0o700);
+  return script;
+}
+
+async function flushProcessEvents() {
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setTimeout(resolve, 35));
+}
+
+test('worker_spawn_error_rejects_cleanly_without_unhandled_and_retry_recovers', { skip: !pythonAvailable() }, async (t) => {
+  const root = shortTempDir('pact-dsh-spawn-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const processErrors = collectProcessErrors(t);
+  const nonExecutable = path.join(root, 'not-executable-python');
+  fs.writeFileSync(nonExecutable, '#!/bin/sh\nexit 0\n', { mode: 0o600 });
+  fs.chmodSync(nonExecutable, 0o600);
+  const cases = [
+    ['missing executable', path.join(root, 'missing-python'), 'ENOENT'],
+    ['existing non-executable file', nonExecutable, 'EACCES'],
+  ];
+  for (const [label, badPython, expectedCode] of cases) {
+    const stateRoot = fs.mkdtempSync(path.join(root, 's-'));
+    const worker = new HarnessWorker({
+      python: badPython, pluginRoot: PLUGIN, stateRoot, env: cleanWorkerEnv(),
+      timeoutMs: 5000, startTimeoutMs: 10000,
+    });
+    t.after(() => worker.stop());
+    const started = Date.now();
+    const first = worker.start();
+    const second = worker.start();
+    assert.strictEqual(first, second, label + ': concurrent callers share the failing attempt');
+    const settled = await Promise.allSettled([first, second]);
+    assert.equal(settled[0].status, 'rejected', label + ': start rejects');
+    assert.equal(settled[1].reason, settled[0].reason, label + ': both callers see the same stable failure');
+    const failure = settled[0].reason;
+    assert.ok(failure instanceof WorkerSpawnError, label + ': stable WorkerSpawnError, got ' + (failure?.stack ?? failure));
+    assert.equal(failure.code, expectedCode, label + ': preserves the OS spawn error code');
+    assert.equal(failure.cause?.code, expectedCode, label + ': retains the original spawn error as cause');
+    assert.match(failure.message, /failed to spawn/i);
+    assert.equal(failure.staleTree, undefined, label + ': a spawn failure is not a stale-tree retry error');
+    assert.ok(Date.now() - started < 5000, label + ': rejects on error instead of waiting for the start timeout');
+    await flushProcessEvents();
+    assert.equal(worker.starting, null, label + ': rejected attempt is not cached');
+    assert.equal(worker.child, null, label + ': no failed child remains attached');
+    assert.equal(worker.stopping, false);
+    assert.equal(worker.generation, 1);
+    assert.deepEqual(processErrors, [], label + ': the unhandled error event never reaches the process');
+    // Correcting the configured executable retries on the same client.
+    worker.python = 'python3';
+    const retry = await worker.start();
+    assert.equal(retry, worker, label + ': repaired retry starts');
+    assert.equal(worker.generation, 2);
+    assert.equal(worker.respawns, 0);
+    assert.ok(worker.child && worker.child.exitCode === null && worker.child.signalCode === null);
+    const pong = await requestOverSocket(worker.socketPath, { type: 'ping' }, 5000);
+    assert.equal(pong.status, 'ok');
+    worker.stop();
+  }
+  await flushProcessEvents();
+  assert.deepEqual(processErrors, [], 'no unhandled rejection or uncaught process error');
+});
+
+test('worker_evaluate_spawn_failure_is_typed_non_retryable_and_recovers_after_repair', { skip: !pythonAvailable() }, async (t) => {
+  const root = shortTempDir('pact-dsh-eval-spawn-');
+  const stateRoot = fs.mkdtempSync(path.join(root, 's-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const processErrors = collectProcessErrors(t);
+  const worker = new HarnessWorker({
+    python: path.join(root, 'missing-python-for-evaluate'), pluginRoot: PLUGIN, stateRoot,
+    env: cleanWorkerEnv(), timeoutMs: 5000, startTimeoutMs: 10000,
+  });
+  t.after(() => worker.stop());
+  const event = {
+    v: 1, id: 'evt_spawn_1', kind: 'tool.pre', at: new Date().toISOString(), adapter: 'dsh',
+    session: { id: 'sess-spawn-repair', cwd: REPO_ROOT, project_dir: REPO_ROOT },
+    actor: { role: 'lead', name: 'lead', type: 'pact-orchestrator' },
+    tool: { canonical: 'Edit', native: 'edit', input: { file_path: path.join(REPO_ROOT, 'README.md') } },
+  };
+  const started = Date.now();
+  let failure;
+  try {
+    await worker.evaluate(event);
+  } catch (error) {
+    failure = error;
+  }
+  assert.ok(failure instanceof WorkerSpawnError, 'evaluate surfaces a stable spawn failure: ' + (failure?.stack ?? failure));
+  assert.equal(failure.code, 'ENOENT');
+  assert.equal(failure.cause?.code, 'ENOENT');
+  assert.ok(Date.now() - started < 5000, 'a spawn error fails immediately, not after retry backoff or request timeout');
+  assert.equal(worker.generation, 1);
+  assert.equal(worker.respawns, 0, 'a missing executable is not retried as a stale worker tree');
+  assert.equal(worker.starting, null);
+  assert.equal(worker.child, null);
+  assert.equal(worker.stopping, false);
+  await flushProcessEvents();
+  assert.deepEqual(processErrors, []);
+  worker.python = 'python3';
+  const envelope = await worker.evaluate(event);
+  assert.equal(envelope.v, 1);
+  assert.ok(Array.isArray(envelope.directives));
+  assert.equal(worker.generation, 2, 'the repaired evaluation starts one new worker');
+  assert.equal(worker.respawns, 0);
+  assert.ok(worker.child && worker.child.exitCode === null);
+  await flushProcessEvents();
+  assert.deepEqual(processErrors, [], 'no unhandled rejection escaped either attempt');
+});
+
+test('worker_start_exit_race_rejects_quickly_clears_state_and_retry_recovers', { skip: !pythonAvailable() }, async (t) => {
+  const root = shortTempDir('pact-dsh-exit-');
+  const stateRoot = fs.mkdtempSync(path.join(root, 's-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const processErrors = collectProcessErrors(t);
+  const exitsEarly = writeExecutableScript(root, 'exits-early', '#!/bin/sh\necho "boom exit marker" >&2\nexit 7\n');
+  const worker = new HarnessWorker({
+    python: exitsEarly, pluginRoot: PLUGIN, stateRoot, env: cleanWorkerEnv(),
+    timeoutMs: 5000, startTimeoutMs: 10000,
+  });
+  t.after(() => worker.stop());
+  const started = Date.now();
+  let failure;
+  try {
+    await worker.start();
+  } catch (error) {
+    failure = error;
+  }
+  assert.ok(failure, 'a child exiting before handshake rejects start');
+  assert.equal(failure.staleTree, true, 'startup exit remains a retryable stale-tree condition');
+  assert.match(failure.message, /worker exited during startup/);
+  assert.match(failure.message, /boom exit marker/);
+  assert.ok(Date.now() - started < 5000, 'exit is observed without waiting for the configured start timeout');
+  await flushProcessEvents();
+  assert.equal(worker.starting, null);
+  assert.equal(worker.child, null);
+  assert.equal(worker.stopping, false);
+  assert.equal(worker.generation, 1);
+  assert.deepEqual(processErrors, [], 'exit during startup produces no unhandled rejection');
+  worker.python = 'python3';
+  assert.equal(await worker.start(), worker);
+  assert.equal(worker.generation, 2);
+  assert.equal(worker.respawns, 0);
+  assert.ok(worker.child && worker.child.exitCode === null);
+  const pong = await requestOverSocket(worker.socketPath, { type: 'ping' }, 5000);
+  assert.equal(pong.status, 'ok');
+  await flushProcessEvents();
+  assert.deepEqual(processErrors, []);
+});
+
+test('worker_start_timeout_race_is_bounded_clears_state_and_retry_recovers', { skip: !pythonAvailable() }, async (t) => {
+  const root = shortTempDir('pact-dsh-timeout-');
+  const stateRoot = fs.mkdtempSync(path.join(root, 's-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const processErrors = collectProcessErrors(t);
+  const hangs = writeExecutableScript(root, 'hangs-without-socket', '#!/bin/sh\nexec sleep 30\n');
+  const worker = new HarnessWorker({
+    python: hangs, pluginRoot: PLUGIN, stateRoot, env: cleanWorkerEnv(),
+    timeoutMs: 5000, startTimeoutMs: 180,
+  });
+  t.after(() => worker.stop());
+  const started = Date.now();
+  let failure;
+  try {
+    await worker.start();
+  } catch (error) {
+    failure = error;
+  }
+  const elapsed = Date.now() - started;
+  assert.ok(failure, 'a child that never opens the socket rejects at the deadline');
+  assert.match(failure.message, /did not accept a connection in time/);
+  assert.notEqual(failure.staleTree, true, 'a timeout stays distinct from the stale-tree retry class');
+  assert.ok(elapsed < 3000, 'the timeout rejection is bounded and the hung child was stopped, elapsed=' + elapsed);
+  await flushProcessEvents();
+  assert.equal(worker.starting, null, 'the timed-out attempt is cleared');
+  assert.equal(worker.child, null, 'the stopped child is detached');
+  assert.equal(worker.stopping, false);
+  assert.equal(worker.generation, 1);
+  assert.deepEqual(processErrors, [], 'the startup timeout race produces no unhandled rejection');
+  worker.python = 'python3';
+  worker.startTimeoutMs = 10000;
+  assert.equal(await worker.start(), worker, 'repairing the executable recovers on the next generation');
+  assert.equal(worker.generation, 2);
+  assert.equal(worker.respawns, 0);
+  assert.ok(worker.child && worker.child.exitCode === null && worker.child.signalCode === null);
+  const pong = await requestOverSocket(worker.socketPath, { type: 'ping' }, 5000);
+  assert.equal(pong.status, 'ok');
+  await flushProcessEvents();
+  assert.deepEqual(processErrors, []);
+});
+
+test('warm_worker_keeps_error_listener_and_diagnoses_process_errors_without_poisoning', { skip: !pythonAvailable() }, async (t) => {
+  const root = shortTempDir('pact-dsh-warm-error-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const processErrors = collectProcessErrors(t);
+  const warnings = [];
+  const worker = new HarnessWorker({
+    python: 'python3', pluginRoot: PLUGIN, stateRoot: root, env: cleanWorkerEnv(),
+    timeoutMs: 5000, logger: { warn(message) { warnings.push(String(message)); }, info() {}, error() {} },
+  });
+  t.after(() => worker.stop());
+  assert.equal(await worker.start(), worker);
+  const generation = worker.generation;
+  const child = worker.child;
+  assert.ok(child && child.exitCode === null);
+  child.emit('error', new Error('synthetic runtime error'));
+  await flushProcessEvents();
+  assert.ok(warnings.some((line) => line === 'pact-dsh: worker process error: synthetic runtime error'), warnings.join(' | '));
+  assert.equal(worker.child, child, 'a concurrent process error does not discard the warm child');
+  assert.equal(worker.generation, generation);
+  const pong = await requestOverSocket(worker.socketPath, { type: 'ping' }, 5000);
+  assert.equal(pong.status, 'ok', 'the worker still serves after the diagnosed process error');
+  child.emit('error', new Error('second synthetic runtime error'));
+  await flushProcessEvents();
+  assert.equal(warnings.filter((line) => line === 'pact-dsh: worker process error: second synthetic runtime error').length, 1);
+  assert.deepEqual(processErrors, [], 'the permanent error listener prevents uncaught process errors');
 });
 
 test('worker_start_concurrent_callers_share_and_success_is_cached', { skip: !pythonAvailable() }, async (t) => {

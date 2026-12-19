@@ -1621,7 +1621,15 @@ function boundedTaskField(value, fallback = 'unknown') {
   if (value === undefined || value === null) return fallback;
   let text = String(value).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
   if (!text) return fallback;
-  if (text.length > BACKGROUND_TASK_FIELD_MAX) text = text.slice(0, BACKGROUND_TASK_FIELD_MAX - 1) + '…';
+  if (text.length > BACKGROUND_TASK_FIELD_MAX) {
+    // Reserve one UTF-16 code unit for the ellipsis. If that boundary falls
+    // between a high and low surrogate of one astral character, exclude the
+    // dangling high surrogate instead of emitting a lone one.
+    let end = BACKGROUND_TASK_FIELD_MAX - 1;
+    const boundaryCode = text.charCodeAt(end - 1);
+    if (boundaryCode >= 0xd800 && boundaryCode <= 0xdbff) end -= 1;
+    text = text.slice(0, end) + '…';
+  }
   return text;
 }
 

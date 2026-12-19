@@ -290,7 +290,23 @@ function mergeOnWrite(current, task, options) {
       const prior = metadataObject(options.priorMetadata);
       const onDisk = metadataObject(base.metadata);
       for (const [key, value] of Object.entries(onDisk)) {
-        if (!Object.prototype.hasOwnProperty.call(prior, key)) hookAdded[key] = value;
+        if (!Object.prototype.hasOwnProperty.call(prior, key)) {
+          // Preserve a vendored hook addition even when its key is
+          // '__proto__': assignment would hit the prototype setter and
+          // silently drop the data. Define an own enumerable data property
+          // instead; object spread below then carries it into base.metadata
+          // without changing either object's prototype.
+          if (DANGEROUS_KEYS.has(key)) {
+            Object.defineProperty(hookAdded, key, {
+              value,
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+          } else {
+            hookAdded[key] = value;
+          }
+        }
       }
     }
     base.metadata = { ...hookAdded, ...metadataObject(board.metadata) };
