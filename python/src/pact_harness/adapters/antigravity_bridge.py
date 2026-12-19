@@ -806,6 +806,7 @@ def _open_safe_dir_fd(
     anchor: Path | None = None,
     create: bool,
     created_leaf: list[bool] | None = None,
+    allow_tighten_preexisting: bool = True,
 ) -> int | None:
     """Open (and optionally create) ``directory`` via component-by-component O_DIRECTORY|O_NOFOLLOW walk.
 
@@ -878,13 +879,44 @@ def _open_safe_dir_fd(
                 f"state path is not a directory: {start if anchored else target}"
             )
         leaf_created = created_start
-        if anchored and create and not rel_parts and created_start:
-            os.fchmod(cur_fd, 0o700)
-            if stat.S_IMODE(os.fstat(cur_fd).st_mode) != 0o700:
-                raise UnsafeStatePathError(
-                    f"unable to secure state directory to 0700: {start}"
-                )
+        if anchored and create and not rel_parts:
+            if created_start:
+                os.fchmod(cur_fd, 0o700)
+                if stat.S_IMODE(os.fstat(cur_fd).st_mode) != 0o700:
+                    raise UnsafeStatePathError(
+                        f"unable to secure state directory to 0700: {start}"
+                    )
+            else:
+                start_mode = stat.S_IMODE(start_st.st_mode)
+                if hasattr(os, "getuid") and start_st.st_uid != os.getuid():
+                    raise UnsafeStatePathError(
+                        f"refusing state directory owned by uid {start_st.st_uid}: {start}"
+                    )
+                _assert_no_special_mode_bits(start_mode, "state directory", start)
+                if (start_mode & 0o022) != 0:
+                    raise UnsafeStatePathError(
+                        f"refusing overly permissive group/world-writable state directory mode {oct(start_mode)}: {start}"
+                    )
+                if (start_mode & 0o077) != 0:
+                    if _is_cwd_or_home(start):
+                        raise UnsafeStatePathError(
+                            f"refusing overly permissive state directory (CWD or HOME) mode {oct(start_mode)}: {start}"
+                        )
+                    if not (
+                        allow_tighten_preexisting
+                        and start.name == "pact-harness"
+                        and start != Path(".")
+                    ):
+                        raise UnsafeStatePathError(
+                            f"refusing overly permissive state directory mode {oct(start_mode)}: {start}"
+                        )
+                    os.fchmod(cur_fd, 0o700)
+                    if stat.S_IMODE(os.fstat(cur_fd).st_mode) != 0o700:
+                        raise UnsafeStatePathError(
+                            f"unable to secure state directory to 0700: {start}"
+                        )
 
+        cur_path = start
         for part in rel_parts:
             created = False
             if create and anchored:
@@ -944,28 +976,46 @@ def _open_safe_dir_fd(
 
             os.close(cur_fd)
             cur_fd = next_fd
+            cur_path = cur_path / part
             leaf_created = created
             cur_st = os.fstat(cur_fd)
             if not stat.S_ISDIR(cur_st.st_mode):
-                raise UnsafeStatePathError(f"state path is not a directory: {target}")
+                raise UnsafeStatePathError(f"state path is not a directory: {cur_path}")
             cur_mode = stat.S_IMODE(cur_st.st_mode)
-            if create and anchored and not created and part == "pact-harness":
+            if create and created:
+                os.fchmod(cur_fd, 0o700)
+                post_st = os.fstat(cur_fd)
+                if stat.S_IMODE(post_st.st_mode) != 0o700:
+                    raise UnsafeStatePathError(
+                        f"unable to secure state directory to 0700: {cur_path}"
+                    )
+            elif create and anchored:
                 if hasattr(os, "getuid") and cur_st.st_uid != os.getuid():
                     raise UnsafeStatePathError(
-                        f"refusing state directory owned by uid {cur_st.st_uid}: {target}"
+                        f"refusing state directory owned by uid {cur_st.st_uid}: {cur_path}"
                     )
-                _assert_no_special_mode_bits(cur_mode, "state directory", target)
+                _assert_no_special_mode_bits(cur_mode, "state directory", cur_path)
                 if (cur_mode & 0o022) != 0:
                     raise UnsafeStatePathError(
-                        f"refusing overly permissive group/world-writable state directory mode {oct(cur_mode)}: {target}"
+                        f"refusing overly permissive group/world-writable state directory mode {oct(cur_mode)}: {cur_path}"
                     )
-            if create and (anchored or created):
-                os.fchmod(cur_fd, 0o700)
-                if created or part == "pact-harness":
+                if (cur_mode & 0o077) != 0:
+                    if _is_cwd_or_home(cur_path):
+                        raise UnsafeStatePathError(
+                            f"refusing overly permissive state directory (CWD or HOME) mode {oct(cur_mode)}: {cur_path}"
+                        )
+                    is_dedicated = bool(
+                        rel_parts and rel_parts[0] in ("pact-harness", "teams")
+                    )
+                    if not (allow_tighten_preexisting and is_dedicated):
+                        raise UnsafeStatePathError(
+                            f"refusing overly permissive state directory mode {oct(cur_mode)}: {cur_path}"
+                        )
+                    os.fchmod(cur_fd, 0o700)
                     post_st = os.fstat(cur_fd)
                     if stat.S_IMODE(post_st.st_mode) != 0o700:
                         raise UnsafeStatePathError(
-                            f"unable to secure state directory to 0700: {target}"
+                            f"unable to secure state directory to 0700: {cur_path}"
                         )
 
         if created_leaf is not None:
@@ -988,10 +1038,15 @@ def _safe_dir_fd(
     anchor: Path | None = None,
     create: bool,
     created_leaf: list[bool] | None = None,
+    allow_tighten_preexisting: bool = True,
 ) -> Iterator[int | None]:
     """Context manager yielding an open safe ``dir_fd`` (or ``None`` when absent and ``create=False``)."""
     dir_fd = _open_safe_dir_fd(
-        directory, anchor=anchor, create=create, created_leaf=created_leaf
+        directory,
+        anchor=anchor,
+        create=create,
+        created_leaf=created_leaf,
+        allow_tighten_preexisting=allow_tighten_preexisting,
     )
     try:
         yield dir_fd
@@ -3531,6 +3586,19 @@ def _is_tightenable_warm_parent(
     )
 
 
+def _is_missing_or_legacy_private_socket(dir_fd: int, socket_name: str) -> bool:
+    """True when ``socket_name`` is absent OR is a real user-owned private (0600) socket (R28-S2)."""
+    try:
+        st = os.stat(socket_name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISSOCK(st.st_mode):
+        return False
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        return False
+    return (stat.S_IMODE(st.st_mode) & 0o077) == 0
+
+
 def _validate_warm_socket(
     socket_path: Path,
     *,
@@ -3572,18 +3640,17 @@ def _validate_warm_socket(
             parent_mode, "warm socket parent directory", socket_path.parent
         )
         if parent_mode & 0o077 != 0:
-            if allow_missing_permissive_owned_parent and _is_tightenable_warm_parent(
-                socket_path.parent,
-                same_parent=same_parent,
-                created_parent=False,
-                parent_mode=parent_mode,
+            if (
+                allow_missing_permissive_owned_parent
+                and _is_tightenable_warm_parent(
+                    socket_path.parent,
+                    same_parent=same_parent,
+                    created_parent=False,
+                    parent_mode=parent_mode,
+                )
+                and _is_missing_or_legacy_private_socket(parent_fd, socket_path.name)
             ):
-                try:
-                    os.stat(
-                        socket_path.name, dir_fd=parent_fd, follow_symlinks=False
-                    )
-                except FileNotFoundError:
-                    return False
+                return False
             raise UnsafeStatePathError(
                 f"refusing overly permissive warm socket parent mode {oct(parent_mode)}: {socket_path.parent}"
             )
@@ -3909,15 +3976,12 @@ def _ensure_warm_worker(
                     raise UnsafeStatePathError(
                         f"refusing overly permissive warm socket parent mode {oct(pre_mode)}: {state_dir}"
                     )
-                if same_parent:
-                    try:
-                        os.stat(socket_path.name, dir_fd=state_fd, follow_symlinks=False)
-                    except FileNotFoundError:
-                        pass
-                    else:
-                        raise UnsafeStatePathError(
-                            f"refusing overly permissive warm socket parent mode {oct(pre_mode)}: {state_dir}"
-                        )
+                if same_parent and not _is_missing_or_legacy_private_socket(
+                    state_fd, socket_path.name
+                ):
+                    raise UnsafeStatePathError(
+                        f"refusing overly permissive warm socket parent mode {oct(pre_mode)}: {state_dir}"
+                    )
                 os.fchmod(state_fd, 0o700)
                 pre_st = os.fstat(state_fd)
                 if stat.S_IMODE(pre_st.st_mode) != 0o700:
@@ -3970,11 +4034,9 @@ def _ensure_warm_worker(
                     f"unable to secure warm socket parent directory to 0700: {socket_path.parent}"
                 )
         if (parent_mode & 0o077) != 0:
-            try:
-                os.stat(socket_path.name, dir_fd=sock_parent_fd, follow_symlinks=False)
-            except FileNotFoundError:
-                pass
-            else:
+            if not _is_missing_or_legacy_private_socket(
+                sock_parent_fd, socket_path.name
+            ):
                 raise UnsafeStatePathError(
                     f"refusing overly permissive warm socket parent mode {oct(parent_mode)}: {socket_path.parent}"
                 )

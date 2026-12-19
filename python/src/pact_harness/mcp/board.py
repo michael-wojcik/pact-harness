@@ -482,9 +482,11 @@ def _project_directory(
     try:
         fd = root_fd
         for part in (validated, "board", "projects", project_id):
+            created_part = False
             if create:
                 try:
                     os.mkdir(part, DIR_MODE, dir_fd=fd)
+                    created_part = True
                 except FileExistsError:
                     pass
             try:
@@ -492,11 +494,27 @@ def _project_directory(
             except OSError as exc:
                 code = "state_not_found" if exc.errno == errno.ENOENT and not create else "unsafe_state"
                 raise BoardError(code, f"board directory component is unavailable: {part}") from exc
-            info = os.fstat(next_fd)
-            if not stat.S_ISDIR(info.st_mode):
-                raise BoardError("unsafe_state", f"board component is not a directory: {part}")
-            if stat.S_IMODE(info.st_mode) & 0o077:
-                raise BoardError("unsafe_state", f"board directory permissions must be 0700: {part}")
+            try:
+                info = os.fstat(next_fd)
+                if not stat.S_ISDIR(info.st_mode):
+                    raise BoardError("unsafe_state", f"board component is not a directory: {part}")
+                if created_part and stat.S_IMODE(info.st_mode) != DIR_MODE:
+                    try:
+                        os.fchmod(next_fd, DIR_MODE)
+                        info = os.fstat(next_fd)
+                    except OSError as exc:
+                        raise BoardError(
+                            "unsafe_state", f"board directory permissions must be 0700: {part}"
+                        ) from exc
+                if (
+                    stat.S_IMODE(info.st_mode) != DIR_MODE
+                    if created_part
+                    else bool(stat.S_IMODE(info.st_mode) & 0o7077)
+                ):
+                    raise BoardError("unsafe_state", f"board directory permissions must be 0700: {part}")
+            except BaseException:
+                os.close(next_fd)
+                raise
             fds.append(next_fd)
             fd = next_fd
         yield fd

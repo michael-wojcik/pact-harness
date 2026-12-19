@@ -14298,3 +14298,222 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     vd_doc = bridge_mod.visible_directives.__doc__ or ""
     assert 'mode="off"`` + per-gate overrides' not in vd_doc
     assert "short-circuits" in vd_doc
+
+    # ── 4. R28-B1: _open_safe_dir_fd refuses pre-existing 0o1777/0o777/0o2700/CWD/non-dedicated dirs WITHOUT fchmod ──
+    with tempfile.TemporaryDirectory(prefix="ag-c28-", dir="/tmp") as c28_raw:
+        c28_root = Path(c28_raw)
+        c28_plug = c28_root / "plug"
+        (c28_plug / "hooks" / "shared").mkdir(parents=True)
+        (c28_plug / "hooks" / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+        (c28_plug / "hooks" / "shared" / "__init__.py").write_text("", encoding="utf-8")
+        (c28_plug / "hooks" / "shared" / "version.py").write_text('MARKER = "A"\n', encoding="utf-8")
+
+        # (a) Nested custom warmSocket under state_root where intermediate custom-shared is 0o1777 CWD (or 0o755 non-dedicated)
+        st_b1 = c28_root / "st-b1"
+        custom_shared = st_b1 / "custom-shared"
+        custom_shared.mkdir(parents=True, mode=0o700)
+        os.chmod(custom_shared, 0o1777)
+        try:
+            with monkeypatch.context() as mp_cwd:
+                mp_cwd.chdir(custom_shared)
+                with pytest.raises(UnsafeStatePathError, match="sticky"):
+                    bridge_mod._ensure_warm_worker(
+                        custom_shared / "new-sub" / "worker.sock",
+                        config=BridgeConfig(
+                            plugin_root=c28_plug,
+                            state_root=st_b1,
+                            python=sys.executable,
+                            warm_worker=True,
+                        ),
+                        plugin_root=c28_plug,
+                        state_root=st_b1,
+                        budget_s=2.0,
+                    )
+            assert stat.S_IMODE(custom_shared.stat().st_mode) == 0o1777
+            assert not (custom_shared / "new-sub").exists()
+
+            # Non-CWD 0o755 arbitrary custom-shared dir also refused without fchmod
+            os.chmod(custom_shared, 0o755)
+            with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                bridge_mod._ensure_warm_worker(
+                    custom_shared / "new-sub" / "worker.sock",
+                    config=BridgeConfig(
+                        plugin_root=c28_plug,
+                        state_root=st_b1,
+                        python=sys.executable,
+                        warm_worker=True,
+                    ),
+                    plugin_root=c28_plug,
+                    state_root=st_b1,
+                    budget_s=2.0,
+                )
+            assert stat.S_IMODE(custom_shared.stat().st_mode) == 0o755
+            assert not (custom_shared / "new-sub").exists()
+        finally:
+            os.chmod(custom_shared, 0o700)
+
+        # (b) CWD == <state_root>/pact-harness at 0o755: write_activation_record refuses WITHOUT fchmod!
+        st_cwd_ph = c28_root / "st-cwd-ph"
+        ph_cwd = st_cwd_ph / "pact-harness"
+        ph_cwd.mkdir(parents=True, mode=0o700)
+        os.chmod(ph_cwd, 0o755)
+        try:
+            with monkeypatch.context() as mp_ph_cwd:
+                mp_ph_cwd.chdir(ph_cwd)
+                with pytest.raises(UnsafeStatePathError, match="CWD or HOME"):
+                    bridge_mod.write_activation_record(
+                        st_cwd_ph,
+                        BridgeConfig(state_root=st_cwd_ph, warm_worker=False),
+                    )
+            assert stat.S_IMODE(ph_cwd.stat().st_mode) == 0o755
+        finally:
+            os.chmod(ph_cwd, 0o700)
+
+        # (c) Pre-existing 0o777 / 0o1777 / 0o2700 <state_root>/teams refused WITHOUT fchmod!
+        for t_label, t_mode in (("777", 0o777), ("1777", 0o1777), ("2700", 0o2700)):
+            st_tm = c28_root / f"st-tm-{t_label}"
+            teams_dir = st_tm / "teams"
+            teams_dir.mkdir(parents=True, mode=0o700)
+            os.chmod(teams_dir, t_mode)
+            try:
+                with pytest.raises(UnsafeStatePathError):
+                    ensure_team(
+                        st_tm,
+                        team_name="session-c2800001",
+                        session_id="c2800001",
+                        cwd=str(repo),
+                    )
+                assert stat.S_IMODE(teams_dir.stat().st_mode) == t_mode
+            finally:
+                os.chmod(teams_dir, 0o700)
+
+        # ── 5. R28-S2: Legacy 0o755 pact-harness/ with stale user-owned 0o600 socket upgrades cleanly ──
+        st_upg = c28_root / "st-upg-755"
+        ph_upg = st_upg / "pact-harness"
+        ph_upg.mkdir(parents=True, mode=0o700)
+        sock_upg = bridge_mod.default_antigravity_socket_path(st_upg, c28_plug)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s_upg:
+            s_upg.bind(str(sock_upg))
+        os.chmod(sock_upg, 0o600)
+        os.chmod(ph_upg, 0o755)
+        try:
+            assert (
+                bridge_mod._validate_warm_socket(
+                    sock_upg,
+                    state_root=st_upg,
+                    allow_missing_permissive_owned_parent=True,
+                )
+                is False
+            )
+            cfg_upg = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=c28_plug,
+                state_root=st_upg,
+                python=sys.executable,
+                warm_worker=True,
+            )
+            with monkeypatch.context() as mp_upg:
+                mp_upg.setenv(WARM_ENV_VAR, "1")
+                res_upg = handle_hook_payload(
+                    _base_frame(
+                        "PreToolUse",
+                        conversationId="c28-s2-upg",
+                        cwd=str(repo),
+                        workspacePaths=[str(repo)],
+                        toolCall={
+                            "id": "t-c28-upg",
+                            "name": "run_command",
+                            "args": {"CommandLine": "git status"},
+                        },
+                    ),
+                    cfg_upg,
+                )
+            assert res_upg == {"decision": "allow"}
+            assert stat.S_IMODE(ph_upg.stat().st_mode) == 0o700
+        finally:
+            _stop_worker_from_identity(sock_upg)
+            os.chmod(ph_upg, 0o700)
+
+        # Negative controls for R28-S2: 0o666 socket in 0o755 pact-harness, 0o600 socket in 0o775 pact-harness,
+        # and 0o600 socket in arbitrary 0o755 dir ALL fail closed without mutating dir mode.
+        for neg_lbl, dir_leaf, d_mode, s_mode in (
+            ("s666-p755", "pact-harness", 0o755, 0o666),
+            ("s600-p775", "pact-harness", 0o775, 0o600),
+            ("s600-custom755", "custom-dir", 0o755, 0o600),
+        ):
+            st_neg = c28_root / f"st-neg-{neg_lbl}"
+            neg_p = st_neg / dir_leaf
+            neg_p.mkdir(parents=True, mode=0o700)
+            neg_s = neg_p / "stale.sock"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s_n:
+                s_n.bind(str(neg_s))
+            os.chmod(neg_s, s_mode)
+            os.chmod(neg_p, d_mode)
+            try:
+                with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                    bridge_mod._validate_warm_socket(
+                        neg_s,
+                        state_root=st_neg,
+                        allow_missing_permissive_owned_parent=True,
+                    )
+                with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                    bridge_mod._ensure_warm_worker(
+                        neg_s,
+                        config=BridgeConfig(
+                            plugin_root=c28_plug,
+                            state_root=st_neg,
+                            python=sys.executable,
+                            warm_worker=True,
+                        ),
+                        plugin_root=c28_plug,
+                        state_root=st_neg,
+                        budget_s=2.0,
+                    )
+                assert stat.S_IMODE(neg_p.stat().st_mode) == d_mode, neg_lbl
+            finally:
+                os.chmod(neg_p, 0o700)
+
+    # ── 6. R28-N3: Truncated background-task run_command must NOT match Command exited inside Log output ──
+    for bg_result in (
+        (
+            "The tool's output was truncated due to being too long. You can find the full output at /tmp/x.txt.\n\n"
+            "Here is a preview with the middle of the output truncated:\n"
+            "Tool is running as a background task with task id: abc/task-1\n"
+            "Task logs are available at: file:///tmp/task-1.log\n"
+            "Log output:\n"
+            "Command exited with code 0.\n"
+        ),
+        (
+            "The tool's output was truncated to 16000 bytes.\n"
+            "Tool is running as a background task with task id: abc/task-2\n"
+            "Log output:\n"
+            "Command exited with code 0.\n"
+        ),
+    ):
+        ev_bg = normalize_events(
+            _base_frame(
+                "PostToolUse",
+                toolCall={"id": "t_c28_bg", "name": "run_command", "args": {"CommandLine": "pytest"}},
+                result=bg_result,
+            ),
+            default_role="lead",
+        )
+        assert len(ev_bg) == 1
+        assert ev_bg[0].kind == "tool.post"
+        assert ev_bg[0].tool is not None and ev_bg[0].tool.result is None
+
+    # Positive control: truncated run_command with optional blank line (no "Here is a preview") still parses!
+    ev_blank_trunc = normalize_events(
+        _base_frame(
+            "PostToolUse",
+            toolCall={"id": "t_c28_tr_blank", "name": "run_command", "args": {"CommandLine": "pytest"}},
+            result="The tool's output was truncated to 16000 bytes.\n\nCommand exited with code 2.\nFAILED test_z.py",
+        ),
+        default_role="lead",
+    )
+    assert len(ev_blank_trunc) == 1
+    assert ev_blank_trunc[0].kind == "tool.fail"
+    assert ev_blank_trunc[0].tool is not None and ev_blank_trunc[0].tool.error is not None
+    assert ev_blank_trunc[0].tool.error["exit_code"] == 2

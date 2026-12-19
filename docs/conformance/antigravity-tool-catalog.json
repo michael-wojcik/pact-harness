@@ -54,7 +54,7 @@
     {
       "canonical": "TaskStop",
       "appliesTo": ["antigravity"],
-      "reason": "No standalone native TaskStop tool; manage_task(Action='kill') and swarm(action='kill') conditionally canonicalize to TaskStop in adapters/antigravity.py while their catalog rows track their primary Bash/Agent channels."
+      "reason": "No standalone native TaskStop tool; manage_task(Action='kill') and swarm(action='kill') conditionally canonicalize to TaskStop in python/src/pact_harness/adapters/antigravity.py while their catalog rows track their primary Bash/Agent channels."
     }
   ],
   "tools": [

@@ -543,6 +543,11 @@ def _validate_or_prepare_socket_parent(
             )
         except FileNotFoundError:
             existing_st = None
+        is_dedicated_pact_dir = (
+            socket_parent.name == "pact-harness"
+            and socket_parent != Path(".")
+            and not _is_cwd_or_home(socket_parent)
+        )
         if existing_st is not None:
             if stat.S_ISLNK(existing_st.st_mode):
                 raise PermissionError(
@@ -557,9 +562,25 @@ def _validate_or_prepare_socket_parent(
                     f"refusing warm socket owned by uid {existing_st.st_uid}: {socket_path_obj}"
                 )
             if (parent_mode & 0o077) != 0:
-                raise PermissionError(
-                    f"refusing existing warm socket in overly permissive parent mode {oct(parent_mode)}: {socket_parent}"
+                existing_mode = stat.S_IMODE(existing_st.st_mode)
+                is_legacy_private_socket_upgrade = (
+                    not created_parent
+                    and is_dedicated_pact_dir
+                    and (parent_mode & 0o7000) == 0
+                    and (parent_mode & 0o022) == 0
+                    and (existing_mode & 0o077) == 0
                 )
+                if not is_legacy_private_socket_upgrade:
+                    raise PermissionError(
+                        f"refusing existing warm socket in overly permissive parent mode {oct(parent_mode)}: {socket_parent}"
+                    )
+                if create_and_unlink:
+                    os.fchmod(parent_fd, 0o700)
+                    parent_st = os.fstat(parent_fd)
+                    if stat.S_IMODE(parent_st.st_mode) != 0o700:
+                        raise PermissionError(
+                            f"unable to secure warm socket parent directory to 0700: {socket_parent}"
+                        )
             if create_and_unlink:
                 os.unlink(socket_path_obj.name, dir_fd=parent_fd)
         elif (parent_mode & 0o077) != 0:
@@ -567,11 +588,6 @@ def _validate_or_prepare_socket_parent(
                 raise PermissionError(
                     f"refusing overly permissive group/world-writable warm socket parent mode {oct(parent_mode)}: {socket_parent}"
                 )
-            is_dedicated_pact_dir = (
-                socket_parent.name == "pact-harness"
-                and socket_parent != Path(".")
-                and not _is_cwd_or_home(socket_parent)
-            )
             if not (created_parent or is_dedicated_pact_dir):
                 raise PermissionError(
                     f"refusing overly permissive warm socket parent mode {oct(parent_mode)}: {socket_parent}"
@@ -982,7 +998,7 @@ def spawn_worker(
     start_timeout_s: float = WORKER_START_TIMEOUT_S,
 ) -> WarmWorkerProcess:
     """Start a warm worker and wait until it accepts a connection."""
-    socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _validate_or_prepare_socket_parent(Path(socket_path), create_and_unlink=True)
     env = dict(os.environ if base_env is None else base_env)
     env.setdefault("PYTHONUNBUFFERED", "1")
     # A worker started from a checkout must find the package it is asked to

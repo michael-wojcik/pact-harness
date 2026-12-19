@@ -1461,6 +1461,7 @@ def test_shared_lock_dir_tightens_preexisting_0755_for_both_namespaces(
     )
     assert sgid_created["team"]["name"] == "pact-sgid"
     assert stat.S_IMODE((sgid_root / "pact-harness").stat().st_mode) == 0o700
+    assert stat.S_IMODE((sgid_root / namespace).stat().st_mode) == 0o700
     assert stat.S_IMODE((sgid_root / "teams").stat().st_mode) == 0o700
     assert stat.S_IMODE((sgid_root / "teams" / "pact-sgid").stat().st_mode) == 0o700
 
@@ -1477,6 +1478,57 @@ def test_shared_lock_dir_tightens_preexisting_0755_for_both_namespaces(
             )
         assert exc_special.value.code == "unsafe_state"
         assert stat.S_IMODE(special_dir.stat().st_mode) == special_mode
+
+    # R28-S1(1): when CWD or $HOME is <state_root>/pact-harness at 0o755, fail closed without fchmod.
+    cwd_root = tmp_path / f"state-cwd-{namespace}"
+    cwd_pact_dir = cwd_root / "pact-harness"
+    cwd_pact_dir.mkdir(parents=True)
+    cwd_pact_dir.chmod(0o755)
+    prev_cwd = os.getcwd()
+    try:
+        os.chdir(cwd_pact_dir)
+        with pytest.raises(BoardError) as exc_cwd:
+            Board(cwd_root, namespace=namespace).create_team(
+                project, f"session-cwd-{namespace}", "pact-cwd"
+            )
+        assert exc_cwd.value.code == "unsafe_state"
+        assert stat.S_IMODE(cwd_pact_dir.stat().st_mode) == 0o755
+    finally:
+        os.chdir(prev_cwd)
+
+    home_root = tmp_path / f"state-home-{namespace}"
+    home_pact_dir = home_root / "pact-harness"
+    home_pact_dir.mkdir(parents=True)
+    home_pact_dir.chmod(0o755)
+    prev_home = os.environ.get("HOME")
+    try:
+        os.environ["HOME"] = str(home_pact_dir)
+        with pytest.raises(BoardError) as exc_home:
+            Board(home_root, namespace=namespace).create_team(
+                project, f"session-home-{namespace}", "pact-home"
+            )
+        assert exc_home.value.code == "unsafe_state"
+        assert stat.S_IMODE(home_pact_dir.stat().st_mode) == 0o755
+    finally:
+        if prev_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = prev_home
+
+    # R28-S1(2): pre-existing 0o2700 / 0o1700 on teams/ or <namespace>/ fail closed untouched.
+    for target_sub in ("teams", namespace):
+        for bad_special in (0o2700, 0o1700):
+            sub_root = tmp_path / f"state-sub-{namespace}-{target_sub}-{oct(bad_special)}"
+            sub_dir = sub_root / target_sub
+            sub_dir.mkdir(parents=True)
+            sub_dir.chmod(bad_special)
+            assert stat.S_IMODE(sub_dir.stat().st_mode) == bad_special
+            with pytest.raises(BoardError) as exc_sub:
+                Board(sub_root, namespace=namespace).create_team(
+                    project, f"session-sub-{namespace}", "pact-sub"
+                )
+            assert exc_sub.value.code == "unsafe_state"
+            assert stat.S_IMODE(sub_dir.stat().st_mode) == bad_special
 
 
 @pytest.mark.parametrize("bad_mode", [0o775, 0o777])

@@ -422,6 +422,76 @@ def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_
                 assert import_calls == 2
             finally:
                 os.chmod(sgid_home, 0o700)
+
+            # R28-S2: Legacy 0o755 dedicated pact-harness/ with stale user-owned 0o600 socket
+            # tightens cleanly to 0o700 and serves; 0o666 socket, 0o775 dir, and custom 0o755 dir stay refused.
+            leg_ph = short_root / "st-leg-755" / "pact-harness"
+            leg_ph.mkdir(parents=True, mode=0o700)
+            leg_sock = leg_ph / "stale.sock"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s_leg:
+                s_leg.bind(str(leg_sock))
+            os.chmod(leg_sock, 0o600)
+            os.chmod(leg_ph, 0o755)
+            try:
+                _serve_and_ping(leg_sock, root)
+                assert stat.S_IMODE(leg_ph.stat().st_mode) == 0o700
+                assert import_calls == 3
+            finally:
+                os.chmod(leg_ph, 0o700)
+
+            for neg_name, neg_dir_name, neg_dir_mode, neg_sock_mode in (
+                ("wide-sock-666", "pact-harness", 0o755, 0o666),
+                ("dir-775-sock-600", "pact-harness", 0o775, 0o600),
+                ("custom-dir-755", "custom-sock-dir", 0o755, 0o600),
+            ):
+                neg_dir = short_root / neg_name / neg_dir_name
+                neg_dir.mkdir(parents=True, mode=0o700)
+                neg_sock = neg_dir / "s.sock"
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s_neg:
+                    s_neg.bind(str(neg_sock))
+                os.chmod(neg_sock, neg_sock_mode)
+                os.chmod(neg_dir, neg_dir_mode)
+                try:
+                    with pytest.raises(PermissionError, match="overly permissive"):
+                        warm.serve(neg_sock, root, idle_timeout_s=0.2)
+                    assert stat.S_IMODE(neg_dir.stat().st_mode) == neg_dir_mode
+                    assert neg_sock.exists()
+                    assert import_calls == 3
+                finally:
+                    os.chmod(neg_dir, 0o700)
+
+            # R28-B2: spawn_worker validates parent BEFORE creating dirs (rejects .. without creating dirs,
+            # and strips inherited setgid on fresh pact-harness/ under 0o2700 parent before spawning serve).
+            dotdot_sock = short_root / "sub-dd" / ".." / "dotdot-created" / "worker.sock"
+            with pytest.raises(PermissionError, match="dot segment"):
+                warm.spawn_worker(
+                    python=sys.executable,
+                    plugin_root=root,
+                    socket_path=dotdot_sock,
+                    base_env=package_env(),
+                )
+            assert not (short_root / "sub-dd").exists()
+            assert not (short_root / "dotdot-created").exists()
+
+            sgid_spawn_home = short_root / "sgid-spawn"
+            sgid_spawn_home.mkdir(mode=0o700)
+            os.chmod(sgid_spawn_home, 0o2700)
+            spawn_sock = sgid_spawn_home / "pact-harness" / "worker.sock"
+            spawned_handle = None
+            try:
+                assert stat.S_IMODE(sgid_spawn_home.stat().st_mode) == 0o2700
+                spawned_handle = warm.spawn_worker(
+                    python=sys.executable,
+                    plugin_root=root,
+                    socket_path=spawn_sock,
+                    base_env=package_env(),
+                )
+                assert stat.S_IMODE(spawn_sock.parent.stat().st_mode) == 0o700
+                assert spawned_handle.process.poll() is None
+            finally:
+                if spawned_handle is not None:
+                    spawned_handle.stop()
+                os.chmod(sgid_spawn_home, 0o700)
     finally:
         for key in list(sys.modules):
             if key == "shared" or key.startswith("shared."):

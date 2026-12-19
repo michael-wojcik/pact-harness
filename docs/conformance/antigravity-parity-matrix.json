@@ -215,7 +215,7 @@
     },
     {
       "vendoredHook": "agent_handoff_emitter",
-      "replacement": "mcp/board_journal.py canonical agent_handoff emission on pact_task_update",
+      "replacement": "python/src/pact_harness/mcp/board_journal.py canonical agent_handoff emission on pact_task_update",
       "witness": "python/tests/test_antigravity_board.py"
     },
     {

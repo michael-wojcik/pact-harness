@@ -61,6 +61,34 @@ def _safe_component(value: Any, label: str) -> str:
     return value
 
 
+def _is_cwd_or_home(directory: Path) -> bool:
+    """True when ``directory`` resolves to the process CWD or user home directory."""
+    try:
+        resolved = directory.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return True
+    try:
+        if resolved == Path.cwd().resolve():
+            return True
+    except (OSError, ValueError, RuntimeError):
+        pass
+    candidates: list[Path] = []
+    try:
+        candidates.append(Path.home())
+    except (OSError, ValueError, RuntimeError):
+        pass
+    raw_home = os.environ.get("HOME", "").strip()
+    if raw_home:
+        candidates.append(Path(raw_home))
+    for candidate in candidates:
+        try:
+            if resolved == candidate.resolve():
+                return True
+        except (OSError, ValueError, RuntimeError):
+            pass
+    return False
+
+
 def _encoded(value: Any) -> bytes:
     return (json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
 
@@ -412,6 +440,12 @@ class LegacyTransaction:
                         f"legacy directory must not be group- or world-writable: {SHARED_LOCK_DIR}",
                     )
                 if mode & 0o077:
+                    assert self.root is not None
+                    if _is_cwd_or_home(self.root / SHARED_LOCK_DIR):
+                        raise BoardError(
+                            "unsafe_state",
+                            f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
+                        )
                     try:
                         os.fchmod(descriptor, DIR_MODE)
                         info = os.fstat(descriptor)
@@ -486,7 +520,7 @@ class LegacyTransaction:
                 if not stat.S_ISDIR(info.st_mode) or (
                     stat.S_IMODE(info.st_mode) != DIR_MODE
                     if created_part
-                    else bool(stat.S_IMODE(info.st_mode) & 0o077)
+                    else bool(stat.S_IMODE(info.st_mode) & 0o7077)
                 ):
                     os.close(next_descriptor)
                     raise BoardError(

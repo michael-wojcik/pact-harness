@@ -132,8 +132,10 @@ pact doctor --adapter antigravity
       system Python outside temp/plugin/state directories (with every ancestor
       directory up to `/` root-owned and non-writable and no `pyvenv.cfg`). On
       user-owned Python installs (Apple Silicon `/opt/homebrew`, `pyenv`,
-      `uv python`, `conda`, or `pact install --venv`), run `pact doctor` using
-      the same Python interpreter pinned in `mcp_config.json`.
+      `uv python`, or `conda`), run `pact doctor` using the same Python
+      interpreter pinned in `mcp_config.json` (`pact install antigravity --venv`
+      provisions `<state-root>/venv` solely for the vendored `pact-memory` CLI,
+      not for `pact_harness` or `mcp_config.json`).
   - warm worker tree-identity staleness (`worker_identity`);
   - `antigravity-activation.json` opened via `O_DIRECTORY | O_NOFOLLOW` and
     `O_NOFOLLOW | O_NONBLOCK` (`S_ISREG`, 64 KiB cap, allowlisted field

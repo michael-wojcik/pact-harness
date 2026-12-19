@@ -247,7 +247,7 @@ CANONICAL_TOOL_NAMES: frozenset[str] = frozenset(ANTIGRAVITY_TOOLS.values()) | {
 #: Verified agy 1.6.0 PostToolUse result format for run_command (Probe C),
 #: tolerating truncation banners and negative signal exit codes (e.g. -1).
 _RUN_COMMAND_RESULT_RE = re.compile(
-    r"^(?:The tool's output was truncated[\s\S]{0,600}?\n)?(?:Duration:[^\n]*\n)?"
+    r"^(?:The tool's output was truncated[^\n]{0,400}\n(?:\n?Here is a preview[^\n]{0,200}\n)?\n?)?(?:Duration:[^\n]*\n)?"
     r"Command exited with code (-?\d+)\.(?:\n(?:\n?Command output:\n)?([\s\S]*))?$"
 )
 
