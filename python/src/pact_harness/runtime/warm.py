@@ -453,9 +453,11 @@ def _validate_or_prepare_socket_parent(
     """Validate (and optionally create/tighten/unlink) ``socket_path`` safely.
 
     Rejects ``..`` segments, direct symlink parents/targets, non-sockets,
-    foreign-owned parents/sockets, sticky parents, and arbitrary pre-existing
-    permissive directories (such as CWD or ``$HOME``) while allowing mount-level
-    symlink ancestors (e.g., ``/home -> /var/home`` or ``/var/run``).
+    foreign-owned parents/sockets, sticky/setgid/setuid (``0o7000``) parents,
+    pre-existing group/world-writable (``0o022``) dirs, and arbitrary
+    pre-existing permissive directories (such as CWD or ``$HOME``) while
+    allowing mount-level symlink ancestors (e.g., ``/home -> /var/home`` or
+    ``/var/run``) and stripping inherited setgid bits on newly created dirs.
     """
     socket_path_obj = Path(socket_path)
     if (
@@ -472,11 +474,23 @@ def _validate_or_prepare_socket_parent(
             f"refusing symlinked warm socket parent directory: {socket_parent}"
         )
 
-    created_parent = not os.path.lexists(str(socket_parent))
-    if created_parent:
-        if not create_and_unlink:
+    created_parent = False
+    if not create_and_unlink:
+        if not os.path.lexists(str(socket_parent)):
             return
-        socket_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    else:
+        try:
+            os.mkdir(str(socket_parent), 0o700)
+            created_parent = True
+        except FileExistsError:
+            created_parent = False
+        except FileNotFoundError:
+            socket_parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            try:
+                os.mkdir(str(socket_parent), 0o700)
+                created_parent = True
+            except FileExistsError:
+                created_parent = False
         if socket_parent.is_symlink():
             raise PermissionError(
                 f"refusing symlinked warm socket parent directory: {socket_parent}"
@@ -506,11 +520,23 @@ def _validate_or_prepare_socket_parent(
             raise PermissionError(
                 f"refusing warm socket parent owned by uid {parent_st.st_uid}: {socket_parent}"
             )
-        if bool(parent_st.st_mode & stat.S_ISVTX):
-            raise PermissionError(
-                f"refusing sticky warm socket parent directory: {socket_parent}"
-            )
         parent_mode = stat.S_IMODE(parent_st.st_mode)
+        if not created_parent and (parent_mode & 0o7000) != 0:
+            if parent_mode & stat.S_ISVTX:
+                raise PermissionError(
+                    f"refusing sticky warm socket parent directory mode {oct(parent_mode)}: {socket_parent}"
+                )
+            raise PermissionError(
+                f"refusing warm socket parent directory with special mode bits {oct(parent_mode)}: {socket_parent}"
+            )
+        if created_parent and parent_mode != 0o700:
+            os.fchmod(parent_fd, 0o700)
+            parent_st = os.fstat(parent_fd)
+            parent_mode = stat.S_IMODE(parent_st.st_mode)
+            if parent_mode != 0o700:
+                raise PermissionError(
+                    f"unable to secure warm socket parent directory to 0700: {socket_parent}"
+                )
         try:
             existing_st = os.stat(
                 socket_path_obj.name, dir_fd=parent_fd, follow_symlinks=False
@@ -553,7 +579,7 @@ def _validate_or_prepare_socket_parent(
             if create_and_unlink:
                 os.fchmod(parent_fd, 0o700)
                 parent_st = os.fstat(parent_fd)
-                if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
+                if stat.S_IMODE(parent_st.st_mode) != 0o700:
                     raise PermissionError(
                         f"unable to secure warm socket parent directory to 0700: {socket_parent}"
                     )

@@ -1451,6 +1451,33 @@ def test_shared_lock_dir_tightens_preexisting_0755_for_both_namespaces(
     assert shared_lock.is_file()
     assert stat.S_IMODE(shared_lock.stat().st_mode) == 0o600
 
+    # R27-S2: creating pact-harness/ under a setgid (0o2700) state_root clears inherited setgid to exact 0o700.
+    sgid_root = tmp_path / f"state-sgid-{namespace}"
+    sgid_root.mkdir()
+    sgid_root.chmod(0o2700)
+    assert stat.S_IMODE(sgid_root.stat().st_mode) == 0o2700
+    sgid_created = Board(sgid_root, namespace=namespace).create_team(
+        project, f"session-sgid-{namespace}", "pact-sgid"
+    )
+    assert sgid_created["team"]["name"] == "pact-sgid"
+    assert stat.S_IMODE((sgid_root / "pact-harness").stat().st_mode) == 0o700
+    assert stat.S_IMODE((sgid_root / "teams").stat().st_mode) == 0o700
+    assert stat.S_IMODE((sgid_root / "teams" / "pact-sgid").stat().st_mode) == 0o700
+
+    # R27-S2: pre-existing special mode bits (0o1700, 0o1755, 0o2700) on pact-harness/ fail closed untouched.
+    for special_mode in (0o1700, 0o1755, 0o2700):
+        special_root = tmp_path / f"state-special-{namespace}-{oct(special_mode)}"
+        special_dir = special_root / "pact-harness"
+        special_dir.mkdir(parents=True)
+        special_dir.chmod(special_mode)
+        assert stat.S_IMODE(special_dir.stat().st_mode) == special_mode
+        with pytest.raises(BoardError) as exc_special:
+            Board(special_root, namespace=namespace).create_team(
+                project, f"session-special-{namespace}", "pact-special"
+            )
+        assert exc_special.value.code == "unsafe_state"
+        assert stat.S_IMODE(special_dir.stat().st_mode) == special_mode
+
 
 @pytest.mark.parametrize("bad_mode", [0o775, 0o777])
 @pytest.mark.parametrize("namespace", ["kimi-code", "antigravity"])
@@ -2940,10 +2967,10 @@ def test_r25_b1_trailing_hyphen_sibling_bridge_mirror_coexists_while_foreign_and
     # Directly verify require_same_project=True still rejects trailing-hyphen adoption.
     sr_adopt = tmp_path / "state-adopt"
     ensure_team(sr_adopt, team_name=sibling_team, session_id="my-test-1", cwd=str(project_b))
-    canonical_b = _canonical_project(project_b)
+    canonical_b, project_id_b = _canonical_project(project_b, namespace="antigravity")
     txn = LegacyTransaction(
         sr_adopt,
-        {"project": {"id": "p", "canonical_path": str(canonical_b)}, "teams": {}},
+        {"project": {"id": project_id_b, "canonical_path": str(canonical_b)}, "teams": {}},
         str(sr_adopt),
         namespace="antigravity",
     )

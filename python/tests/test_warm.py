@@ -302,7 +302,7 @@ def test_a_pin_change_alone_is_refused(tmp_path: Path) -> None:
 def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_755(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R25-C-S4 / R26-S2: warm.serve refuses pre-existing 0o775/0o777 pact-harness dirs without fchmod, while tightening legacy 0o755 to 0o700."""
+    """R25-C-S4 / R26-S2 / R27-S2 / R27-S4: warm.serve refuses 0o022 and 0o7000 dirs, strips setgid on create, tightens legacy 0o755, and isolates sys.path/sys.modules."""
     import json
     import socket
     import stat
@@ -312,48 +312,12 @@ def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_
 
     from pact_harness.runtime import warm
 
-    with tempfile.TemporaryDirectory(prefix="warm-c25-", dir="/tmp") as short_raw:
-        short_root = Path(short_raw)
-        root = short_root / "tree"
-        hooks = root / "hooks"
-        (hooks / "shared").mkdir(parents=True)
-        (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
-        (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
-        (hooks / "shared" / "version.py").write_text('MARKER = "A"\n', encoding="utf-8")
-
-        import_calls = 0
-        orig_warm_import = warm.warm_import
-
-        def _counting_import(hooks_dir: Path) -> int:
-            nonlocal import_calls
-            import_calls += 1
-            return orig_warm_import(hooks_dir)
-
-        monkeypatch.setattr(warm, "warm_import", _counting_import)
-
-        for bad_mode in (0o775, 0o777):
-            ph = short_root / f"st-{oct(bad_mode)}" / "pact-harness"
-            ph.mkdir(parents=True, mode=0o700)
-            os.chmod(ph, bad_mode)
-            try:
-                with pytest.raises(PermissionError, match="group/world-writable"):
-                    warm.serve(ph / "w.sock", root, idle_timeout_s=0.2)
-                assert stat.S_IMODE(ph.stat().st_mode) == bad_mode
-                assert import_calls == 0
-            finally:
-                os.chmod(ph, 0o700)
-
-        # Positive control: legacy user-owned 0o755 pact-harness dir tightens cleanly to 0o700,
-        # binds the socket, serves a live ping probe, and exits cleanly with zero thread errors.
-        ph_755 = short_root / "st-755" / "pact-harness"
-        ph_755.mkdir(parents=True, mode=0o700)
-        os.chmod(ph_755, 0o755)
-        sock_755 = ph_755 / "ok.sock"
+    def _serve_and_ping(sock_path: Path, tree_root: Path) -> None:
         thread_errors: list[BaseException] = []
 
         def _run_serve() -> None:
             try:
-                warm.serve(sock_755, root, idle_timeout_s=0.4)
+                warm.serve(sock_path, tree_root, idle_timeout_s=0.4)
             except BaseException as exc:  # noqa: BLE001 -- surface any worker failure to test
                 thread_errors.append(exc)
 
@@ -367,7 +331,7 @@ def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
                     client.settimeout(1.0)
-                    client.connect(str(sock_755))
+                    client.connect(str(sock_path))
                     client.sendall(b'{"type":"ping"}\n')
                     raw = client.recv(4096)
                 if raw:
@@ -380,5 +344,86 @@ def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_
         assert not t.is_alive()
         assert thread_errors == []
         assert ping_reply is not None and ping_reply.get("status") == "ok"
-        assert stat.S_IMODE(ph_755.stat().st_mode) == 0o700
-        assert import_calls == 1
+
+    # R27-S4 (MIN-R27-01): Isolate sys.path and sys.modules["shared*"] around in-process
+    # warm_import on synthetic temp plugin trees so subsequent test modules stay clean.
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    saved_shared = {
+        key: mod
+        for key, mod in sys.modules.items()
+        if key == "shared" or key.startswith("shared.")
+    }
+    try:
+        with tempfile.TemporaryDirectory(prefix="warm-c25-", dir="/tmp") as short_raw:
+            short_root = Path(short_raw)
+            root = short_root / "tree"
+            hooks = root / "hooks"
+            (hooks / "shared").mkdir(parents=True)
+            (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+            (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+            (hooks / "shared" / "version.py").write_text('MARKER = "A"\n', encoding="utf-8")
+
+            import_calls = 0
+            orig_warm_import = warm.warm_import
+
+            def _counting_import(hooks_dir: Path) -> int:
+                nonlocal import_calls
+                import_calls += 1
+                return orig_warm_import(hooks_dir)
+
+            monkeypatch.setattr(warm, "warm_import", _counting_import)
+
+            for bad_mode in (0o775, 0o777):
+                ph = short_root / f"st-{oct(bad_mode)}" / "pact-harness"
+                ph.mkdir(parents=True, mode=0o700)
+                os.chmod(ph, bad_mode)
+                try:
+                    with pytest.raises(PermissionError, match="group/world-writable"):
+                        warm.serve(ph / "w.sock", root, idle_timeout_s=0.2)
+                    assert stat.S_IMODE(ph.stat().st_mode) == bad_mode
+                    assert import_calls == 0
+                finally:
+                    os.chmod(ph, 0o700)
+
+            # R27-S2: Pre-existing 0o2700 (setgid) and 0o1700 (sticky) pact-harness dirs
+            # are refused BEFORE warm_import and without mutating their mode.
+            for sp_mode, sp_match in ((0o2700, "special mode bits"), (0o1700, "sticky")):
+                ph_sp = short_root / f"st-{oct(sp_mode)}" / "pact-harness"
+                ph_sp.mkdir(parents=True, mode=0o700)
+                os.chmod(ph_sp, sp_mode)
+                try:
+                    assert stat.S_IMODE(ph_sp.stat().st_mode) == sp_mode
+                    with pytest.raises(PermissionError, match=sp_match):
+                        warm.serve(ph_sp / "w.sock", root, idle_timeout_s=0.2)
+                    assert stat.S_IMODE(ph_sp.stat().st_mode) == sp_mode
+                    assert import_calls == 0
+                finally:
+                    os.chmod(ph_sp, 0o700)
+
+            # Positive control 1: legacy user-owned 0o755 pact-harness dir tightens cleanly to 0o700,
+            # binds the socket, serves a live ping probe, and exits cleanly with zero thread errors.
+            ph_755 = short_root / "st-755" / "pact-harness"
+            ph_755.mkdir(parents=True, mode=0o700)
+            os.chmod(ph_755, 0o755)
+            _serve_and_ping(ph_755 / "ok.sock", root)
+            assert stat.S_IMODE(ph_755.stat().st_mode) == 0o700
+            assert import_calls == 1
+
+            # Positive control 2 (R27-S2): creating pact-harness/ fresh under a setgid (0o2700)
+            # PACT_HOME strips the inherited setgid bit to exact 0o700.
+            sgid_home = short_root / "sgid-home"
+            sgid_home.mkdir(mode=0o700)
+            os.chmod(sgid_home, 0o2700)
+            try:
+                assert stat.S_IMODE(sgid_home.stat().st_mode) == 0o2700
+                sgid_ph = sgid_home / "pact-harness"
+                _serve_and_ping(sgid_ph / "ok.sock", root)
+                assert stat.S_IMODE(sgid_ph.stat().st_mode) == 0o700
+                assert import_calls == 2
+            finally:
+                os.chmod(sgid_home, 0o700)
+    finally:
+        for key in list(sys.modules):
+            if key == "shared" or key.startswith("shared."):
+                sys.modules.pop(key, None)
+        sys.modules.update(saved_shared)

@@ -134,12 +134,15 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "pact_harness"
 @pytest.fixture(autouse=True)
 def _isolate_home_and_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> Any:
     """Keep real vendored hooks from touching the user's real $HOME or ambient env.
 
     Sets ``PACT_ANTIGRAVITY_WARM=0`` so normal unit tests run fast and leave zero
     background warm workers; dedicated warm-worker tests explicitly opt in with
-    ``PACT_ANTIGRAVITY_WARM=1`` and clean up spawned PIDs in ``finally``.
+    ``PACT_ANTIGRAVITY_WARM=1`` and clean up spawned PIDs in ``finally``. Also
+    snapshots/restores ``sys.path`` and ``sys.modules["shared*"]`` so in-process
+    ``warm.serve`` calls on temporary plugin copies cannot poison later test
+    modules (R27-S4 / MIN-R27-01).
     """
     fake_home = tmp_path / "_isolated_home"
     fake_home.mkdir(exist_ok=True)
@@ -150,6 +153,19 @@ def _isolate_home_and_env(
         ):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv(WARM_ENV_VAR, "0")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    saved_shared = {
+        key: mod
+        for key, mod in sys.modules.items()
+        if key == "shared" or key.startswith("shared.")
+    }
+    try:
+        yield
+    finally:
+        for key in list(sys.modules):
+            if key == "shared" or key.startswith("shared."):
+                sys.modules.pop(key, None)
+        sys.modules.update(saved_shared)
 
 
 def plugin_root() -> Path:
@@ -14171,3 +14187,114 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
             assert events_755.index("fchmod_state_dir") < events_755.index("lock_enter")
         finally:
             _stop_worker_from_identity(sock_755)
+
+        # (g) R27-S2: Pre-existing 0o2700 (setgid) and 0o1700 (sticky) pact-harness dirs
+        #     are refused across _validate_warm_socket, _ensure_warm_worker, and _safe_dir_fd
+        #     WITHOUT mutating mode or creating lock files.
+        for sp_label, sp_mode, sp_match in (
+            ("sgid2700", 0o2700, "special mode bits"),
+            ("sticky1700", 0o1700, "sticky"),
+        ):
+            st_sp = short_root / f"st-{sp_label}"
+            hdir_sp = st_sp / "pact-harness"
+            hdir_sp.mkdir(parents=True, mode=0o700)
+            os.chmod(hdir_sp, sp_mode)
+            sock_sp = hdir_sp / "ag.sock"
+            lock_sp = hdir_sp / bridge_mod.WARM_START_LOCK_FILENAME
+            try:
+                assert stat.S_IMODE(hdir_sp.stat().st_mode) == sp_mode
+                with pytest.raises(UnsafeStatePathError, match=sp_match):
+                    bridge_mod._validate_warm_socket(
+                        sock_sp,
+                        state_root=st_sp,
+                        allow_missing_permissive_owned_parent=True,
+                    )
+                assert stat.S_IMODE(hdir_sp.stat().st_mode) == sp_mode
+                with pytest.raises(UnsafeStatePathError, match=sp_match):
+                    bridge_mod._ensure_warm_worker(
+                        sock_sp,
+                        config=BridgeConfig(
+                            plugin_root=plugin_copy,
+                            state_root=st_sp,
+                            python=sys.executable,
+                            warm_worker=True,
+                        ),
+                        plugin_root=plugin_copy,
+                        state_root=st_sp,
+                        budget_s=2.0,
+                    )
+                assert stat.S_IMODE(hdir_sp.stat().st_mode) == sp_mode
+                assert not lock_sp.exists()
+                with pytest.raises(UnsafeStatePathError, match=sp_match):
+                    with bridge_mod._safe_dir_fd(hdir_sp, anchor=st_sp, create=True):
+                        pass
+                assert stat.S_IMODE(hdir_sp.stat().st_mode) == sp_mode
+            finally:
+                os.chmod(hdir_sp, 0o700)
+
+        # (h) R27-S2: Creating pact-harness/ fresh under a setgid (0o2700) PACT_HOME via
+        #     _safe_dir_fd AND via _ensure_warm_worker strips inherited setgid to exact 0o700,
+        #     and creating a fresh custom warmSocket parent under a setgid dir also strips it.
+        sgid_st_fd = short_root / "sgid-st-fd"
+        sgid_st_fd.mkdir(mode=0o700)
+        os.chmod(sgid_st_fd, 0o2700)
+        try:
+            assert stat.S_IMODE(sgid_st_fd.stat().st_mode) == 0o2700
+            sgid_ph_fd = sgid_st_fd / "pact-harness"
+            with bridge_mod._safe_dir_fd(sgid_ph_fd, anchor=sgid_st_fd, create=True):
+                pass
+            assert stat.S_IMODE(sgid_ph_fd.stat().st_mode) == 0o700
+        finally:
+            os.chmod(sgid_st_fd, 0o700)
+
+        sgid_st_w = short_root / "sgid-st-w"
+        sgid_st_w.mkdir(mode=0o700)
+        os.chmod(sgid_st_w, 0o2700)
+        sock_sgid = sgid_st_w / "pact-harness" / "ok.sock"
+        try:
+            ok_sgid = bridge_mod._ensure_warm_worker(
+                sock_sgid,
+                config=BridgeConfig(
+                    plugin_root=plugin_copy,
+                    state_root=sgid_st_w,
+                    python=sys.executable,
+                    warm_worker=True,
+                ),
+                plugin_root=plugin_copy,
+                state_root=sgid_st_w,
+                budget_s=8.0,
+            )
+            assert ok_sgid is True
+            assert stat.S_IMODE(sock_sgid.parent.stat().st_mode) == 0o700
+        finally:
+            _stop_worker_from_identity(sock_sgid)
+            os.chmod(sgid_st_w, 0o700)
+
+        sgid_custom_root = short_root / "sgid-custom-root"
+        sgid_custom_root.mkdir(mode=0o700)
+        os.chmod(sgid_custom_root, 0o2700)
+        st_custom_sgid = short_root / "st-custom-sgid"
+        sock_custom_sgid = sgid_custom_root / "fresh-sock-dir" / "ok.sock"
+        try:
+            ok_custom_sgid = bridge_mod._ensure_warm_worker(
+                sock_custom_sgid,
+                config=BridgeConfig(
+                    plugin_root=plugin_copy,
+                    state_root=st_custom_sgid,
+                    python=sys.executable,
+                    warm_worker=True,
+                ),
+                plugin_root=plugin_copy,
+                state_root=st_custom_sgid,
+                budget_s=8.0,
+            )
+            assert ok_custom_sgid is True
+            assert stat.S_IMODE(sock_custom_sgid.parent.stat().st_mode) == 0o700
+        finally:
+            _stop_worker_from_identity(sock_custom_sgid)
+            os.chmod(sgid_custom_root, 0o700)
+
+    # ── 3. R27-N1: visible_directives docstring reflects F-15 mode="off" short-circuit ──
+    vd_doc = bridge_mod.visible_directives.__doc__ or ""
+    assert 'mode="off"`` + per-gate overrides' not in vd_doc
+    assert "short-circuits" in vd_doc

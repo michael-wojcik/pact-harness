@@ -733,8 +733,10 @@ def visible_directives(
     """Drop directives whose governing gate is 'off'.
 
     ``Directive(kind="ask")`` carries no gate/rule in ``pact.directive.v1``, so
-    a gate-less ``ask`` remains visible whenever any gate is active (preventing
-    ``mode="off"`` + per-gate overrides from silently dropping approval prompts).
+    a gate-less ``ask`` remains visible whenever any gate is active (i.e., when
+    ``mode`` is ``"shadow"`` or ``"enforce"`` with individual gates set to
+    ``"off"``, while global ``mode="off"`` short-circuits hooks before
+    evaluation).
     """
     active = _any_gate_active(config)
     result: list[Directive] = []
@@ -786,11 +788,24 @@ def _resolve_os_root_prefix(target: Path) -> tuple[Path, tuple[str, ...]]:
     return Path(target.anchor), target.parts[1:]
 
 
+def _assert_no_special_mode_bits(mode: int, label: str, path: Path) -> None:
+    """Refuse sticky/setgid/setuid (``0o7000``) bits on pre-existing private dirs (R27-S2)."""
+    if (mode & 0o7000) != 0:
+        if mode & stat.S_ISVTX:
+            raise UnsafeStatePathError(
+                f"refusing sticky {label} mode {oct(mode)}: {path}"
+            )
+        raise UnsafeStatePathError(
+            f"refusing {label} with special mode bits {oct(mode)}: {path}"
+        )
+
+
 def _open_safe_dir_fd(
     directory: Path,
     *,
     anchor: Path | None = None,
     create: bool,
+    created_leaf: list[bool] | None = None,
 ) -> int | None:
     """Open (and optionally create) ``directory`` via component-by-component O_DIRECTORY|O_NOFOLLOW walk.
 
@@ -827,9 +842,20 @@ def _open_safe_dir_fd(
     else:
         start, rel_parts = _resolve_os_root_prefix(target)
 
+    created_start = False
     if anchored and create:
-        if not start.exists():
-            start.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.mkdir(str(start), 0o700)
+            created_start = True
+        except FileExistsError:
+            created_start = False
+        except FileNotFoundError:
+            start.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            try:
+                os.mkdir(str(start), 0o700)
+                created_start = True
+            except FileExistsError:
+                created_start = False
         if start.is_symlink():
             raise UnsafeStatePathError(f"refusing symlinked state root: {start}")
 
@@ -846,12 +872,18 @@ def _open_safe_dir_fd(
         raise
 
     try:
-        if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
+        start_st = os.fstat(cur_fd)
+        if not stat.S_ISDIR(start_st.st_mode):
             raise UnsafeStatePathError(
                 f"state path is not a directory: {start if anchored else target}"
             )
-        if anchored and create and not rel_parts:
+        leaf_created = created_start
+        if anchored and create and not rel_parts and created_start:
             os.fchmod(cur_fd, 0o700)
+            if stat.S_IMODE(os.fstat(cur_fd).st_mode) != 0o700:
+                raise UnsafeStatePathError(
+                    f"unable to secure state directory to 0700: {start}"
+                )
 
         for part in rel_parts:
             created = False
@@ -912,26 +944,32 @@ def _open_safe_dir_fd(
 
             os.close(cur_fd)
             cur_fd = next_fd
+            leaf_created = created
             cur_st = os.fstat(cur_fd)
             if not stat.S_ISDIR(cur_st.st_mode):
                 raise UnsafeStatePathError(f"state path is not a directory: {target}")
+            cur_mode = stat.S_IMODE(cur_st.st_mode)
             if create and anchored and not created and part == "pact-harness":
                 if hasattr(os, "getuid") and cur_st.st_uid != os.getuid():
                     raise UnsafeStatePathError(
                         f"refusing state directory owned by uid {cur_st.st_uid}: {target}"
                     )
-                if bool(cur_st.st_mode & stat.S_ISVTX):
-                    raise UnsafeStatePathError(
-                        f"refusing sticky state directory: {target}"
-                    )
-                cur_mode = stat.S_IMODE(cur_st.st_mode)
+                _assert_no_special_mode_bits(cur_mode, "state directory", target)
                 if (cur_mode & 0o022) != 0:
                     raise UnsafeStatePathError(
                         f"refusing overly permissive group/world-writable state directory mode {oct(cur_mode)}: {target}"
                     )
             if create and (anchored or created):
                 os.fchmod(cur_fd, 0o700)
+                if created or part == "pact-harness":
+                    post_st = os.fstat(cur_fd)
+                    if stat.S_IMODE(post_st.st_mode) != 0o700:
+                        raise UnsafeStatePathError(
+                            f"unable to secure state directory to 0700: {target}"
+                        )
 
+        if created_leaf is not None:
+            created_leaf.append(leaf_created)
         fd_to_return = cur_fd
         cur_fd = -1
         return fd_to_return
@@ -949,9 +987,12 @@ def _safe_dir_fd(
     *,
     anchor: Path | None = None,
     create: bool,
+    created_leaf: list[bool] | None = None,
 ) -> Iterator[int | None]:
     """Context manager yielding an open safe ``dir_fd`` (or ``None`` when absent and ``create=False``)."""
-    dir_fd = _open_safe_dir_fd(directory, anchor=anchor, create=create)
+    dir_fd = _open_safe_dir_fd(
+        directory, anchor=anchor, create=create, created_leaf=created_leaf
+    )
     try:
         yield dir_fd
     finally:
@@ -3526,11 +3567,10 @@ def _validate_warm_socket(
             raise UnsafeStatePathError(
                 f"refusing warm socket parent owned by uid {parent_st.st_uid}: {socket_path.parent}"
             )
-        if bool(parent_st.st_mode & stat.S_ISVTX):
-            raise UnsafeStatePathError(
-                f"refusing sticky warm socket parent directory: {socket_path.parent}"
-            )
         parent_mode = stat.S_IMODE(parent_st.st_mode)
+        _assert_no_special_mode_bits(
+            parent_mode, "warm socket parent directory", socket_path.parent
+        )
         if parent_mode & 0o077 != 0:
             if allow_missing_permissive_owned_parent and _is_tightenable_warm_parent(
                 socket_path.parent,
@@ -3834,11 +3874,17 @@ def _ensure_warm_worker(
             _safe_dir_fd(state_dir, anchor=Path(state_root), create=False)
         )
         if state_fd is None:
-            created_parent = same_parent
+            state_created: list[bool] = []
             state_fd = stack.enter_context(
-                _safe_dir_fd(state_dir, anchor=Path(state_root), create=True)
+                _safe_dir_fd(
+                    state_dir,
+                    anchor=Path(state_root),
+                    create=True,
+                    created_leaf=state_created,
+                )
             )
             assert state_fd is not None
+            created_parent = same_parent and bool(state_created and state_created[0])
         else:
             pre_st = os.fstat(state_fd)
             if not stat.S_ISDIR(pre_st.st_mode):
@@ -3849,11 +3895,10 @@ def _ensure_warm_worker(
                 raise UnsafeStatePathError(
                     f"refusing warm socket parent owned by uid {pre_st.st_uid}: {state_dir}"
                 )
-            if bool(pre_st.st_mode & stat.S_ISVTX):
-                raise UnsafeStatePathError(
-                    f"refusing sticky warm socket parent directory: {state_dir}"
-                )
             pre_mode = stat.S_IMODE(pre_st.st_mode)
+            _assert_no_special_mode_bits(
+                pre_mode, "warm socket parent directory", state_dir
+            )
             if (pre_mode & 0o077) != 0:
                 if not _is_tightenable_warm_parent(
                     state_dir,
@@ -3875,7 +3920,7 @@ def _ensure_warm_worker(
                         )
                 os.fchmod(state_fd, 0o700)
                 pre_st = os.fstat(state_fd)
-                if (stat.S_IMODE(pre_st.st_mode) & 0o077) != 0:
+                if stat.S_IMODE(pre_st.st_mode) != 0o700:
                     raise UnsafeStatePathError(
                         f"unable to secure warm socket parent directory to 0700: {state_dir}"
                     )
@@ -3890,11 +3935,17 @@ def _ensure_warm_worker(
                 _safe_dir_fd(socket_path.parent, anchor=sock_anchor, create=False)
             )
             if sock_parent_fd is None:
-                created_parent = True
+                sock_created: list[bool] = []
                 sock_parent_fd = stack.enter_context(
-                    _safe_dir_fd(socket_path.parent, anchor=sock_anchor, create=True)
+                    _safe_dir_fd(
+                        socket_path.parent,
+                        anchor=sock_anchor,
+                        create=True,
+                        created_leaf=sock_created,
+                    )
                 )
-            assert sock_parent_fd is not None
+                assert sock_parent_fd is not None
+                created_parent = bool(sock_created and sock_created[0])
 
         parent_st = os.fstat(sock_parent_fd)
         if not stat.S_ISDIR(parent_st.st_mode):
@@ -3905,11 +3956,19 @@ def _ensure_warm_worker(
             raise UnsafeStatePathError(
                 f"refusing warm socket parent owned by uid {parent_st.st_uid}: {socket_path.parent}"
             )
-        if bool(parent_st.st_mode & stat.S_ISVTX):
-            raise UnsafeStatePathError(
-                f"refusing sticky warm socket parent directory: {socket_path.parent}"
-            )
         parent_mode = stat.S_IMODE(parent_st.st_mode)
+        if not created_parent:
+            _assert_no_special_mode_bits(
+                parent_mode, "warm socket parent directory", socket_path.parent
+            )
+        elif parent_mode != 0o700:
+            os.fchmod(sock_parent_fd, 0o700)
+            parent_st = os.fstat(sock_parent_fd)
+            parent_mode = stat.S_IMODE(parent_st.st_mode)
+            if parent_mode != 0o700:
+                raise UnsafeStatePathError(
+                    f"unable to secure warm socket parent directory to 0700: {socket_path.parent}"
+                )
         if (parent_mode & 0o077) != 0:
             try:
                 os.stat(socket_path.name, dir_fd=sock_parent_fd, follow_symlinks=False)
@@ -3930,7 +3989,7 @@ def _ensure_warm_worker(
                 )
             os.fchmod(sock_parent_fd, 0o700)
             parent_st = os.fstat(sock_parent_fd)
-            if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
+            if stat.S_IMODE(parent_st.st_mode) != 0o700:
                 raise UnsafeStatePathError(
                     f"unable to secure warm socket parent directory to 0700: {socket_path.parent}"
                 )

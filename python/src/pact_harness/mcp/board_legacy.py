@@ -368,9 +368,11 @@ class LegacyTransaction:
     def _open_shared_lock_directory(self) -> int:
         """Open or create SHARED_LOCK_DIR safely, tightening owner-only 0755 to 0700."""
         _safe_component(SHARED_LOCK_DIR, "legacy directory")
+        created = False
         try:
             os.mkdir(SHARED_LOCK_DIR, DIR_MODE, dir_fd=self.root_fd)
             self.created_directories.add(SHARED_LOCK_DIR)
+            created = True
         except FileExistsError:
             pass
         except OSError as exc:
@@ -398,12 +400,32 @@ class LegacyTransaction:
                     f"legacy directory must be owned by the current user: {SHARED_LOCK_DIR}",
                 )
             mode = stat.S_IMODE(info.st_mode)
-            if mode & 0o022:
-                raise BoardError(
-                    "unsafe_state",
-                    f"legacy directory must not be group- or world-writable: {SHARED_LOCK_DIR}",
-                )
-            if mode & 0o077:
+            if not created:
+                if mode & 0o7000:
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy directory must not have special mode bits: {SHARED_LOCK_DIR}",
+                    )
+                if mode & 0o022:
+                    raise BoardError(
+                        "unsafe_state",
+                        f"legacy directory must not be group- or world-writable: {SHARED_LOCK_DIR}",
+                    )
+                if mode & 0o077:
+                    try:
+                        os.fchmod(descriptor, DIR_MODE)
+                        info = os.fstat(descriptor)
+                    except OSError as exc:
+                        raise BoardError(
+                            "unsafe_state",
+                            f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
+                        ) from exc
+                    if stat.S_IMODE(info.st_mode) != DIR_MODE:
+                        raise BoardError(
+                            "unsafe_state",
+                            f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
+                        )
+            elif mode != DIR_MODE:
                 try:
                     os.fchmod(descriptor, DIR_MODE)
                     info = os.fstat(descriptor)
@@ -412,7 +434,7 @@ class LegacyTransaction:
                         "unsafe_state",
                         f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
                     ) from exc
-                if stat.S_IMODE(info.st_mode) & 0o077:
+                if stat.S_IMODE(info.st_mode) != DIR_MODE:
                     raise BoardError(
                         "unsafe_state",
                         f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
@@ -429,10 +451,12 @@ class LegacyTransaction:
             for part in parts:
                 _safe_component(part, "legacy directory")
                 walked.append(part)
+                created_part = False
                 if create:
                     try:
                         os.mkdir(part, DIR_MODE, dir_fd=descriptor)
                         self.created_directories.add("/".join(walked))
+                        created_part = True
                     except FileExistsError:
                         pass
                 try:
@@ -445,7 +469,25 @@ class LegacyTransaction:
                         f"legacy directory must be a real non-symlink directory: {'/'.join(walked)}",
                     ) from exc
                 info = os.fstat(next_descriptor)
-                if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+                if (
+                    created_part
+                    and stat.S_ISDIR(info.st_mode)
+                    and stat.S_IMODE(info.st_mode) != DIR_MODE
+                ):
+                    try:
+                        os.fchmod(next_descriptor, DIR_MODE)
+                        info = os.fstat(next_descriptor)
+                    except OSError as exc:
+                        os.close(next_descriptor)
+                        raise BoardError(
+                            "unsafe_state",
+                            f"legacy directory must be a real 0700 directory: {'/'.join(walked)}",
+                        ) from exc
+                if not stat.S_ISDIR(info.st_mode) or (
+                    stat.S_IMODE(info.st_mode) != DIR_MODE
+                    if created_part
+                    else bool(stat.S_IMODE(info.st_mode) & 0o077)
+                ):
                     os.close(next_descriptor)
                     raise BoardError(
                         "unsafe_state",

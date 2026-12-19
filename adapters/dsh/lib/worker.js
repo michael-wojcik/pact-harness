@@ -86,29 +86,30 @@ function isCwdOrHome(directory) {
  * (e.g. `0o755`) is tightened to `0o700`.
  */
 export function ensurePrivateHarnessDir(directory, { label } = {}) {
-  const dirLabel =
-    label ||
-    (typeof directory === 'string' && path.basename(directory) === 'pact-harness'
-      ? 'pact-harness'
-      : 'socket');
   if (typeof directory !== 'string' || !directory.trim() || directory.includes('\0')) {
-    throw new Error(`refusing invalid ${dirLabel} directory: ${String(directory)}`);
+    const fallbackLabel = label || 'pact-harness';
+    throw new Error(`refusing invalid ${fallbackLabel} directory: ${String(directory)}`);
   }
-  if (directory.split(/[\\/]+/).includes('..')) {
+  const nonEmptySegs = directory.split(/[\\/]+/).filter(Boolean);
+  const targetDir =
+    directory.replace(/[\\/]+$/, '') || (directory.startsWith('/') ? '/' : directory);
+  const dirLabel =
+    label || (path.basename(targetDir) === 'pact-harness' ? 'pact-harness' : 'socket');
+  if (nonEmptySegs.includes('..') || (directory !== '.' && nonEmptySegs.includes('.'))) {
     throw new Error(`refusing relative dot segment in ${dirLabel} directory: ${directory}`);
   }
   let created = false;
   try {
-    mkdirSync(directory, { mode: 0o700 });
+    mkdirSync(targetDir, { mode: 0o700 });
     created = true;
   } catch (error) {
     if (error?.code === 'ENOENT') {
-      const parent = path.dirname(directory);
-      if (parent && parent !== directory) {
+      const parent = path.dirname(targetDir);
+      if (parent && parent !== targetDir) {
         mkdirSync(parent, { recursive: true });
       }
       try {
-        mkdirSync(directory, { mode: 0o700 });
+        mkdirSync(targetDir, { mode: 0o700 });
         created = true;
       } catch (retryError) {
         if (retryError?.code !== 'EEXIST') throw retryError;
@@ -123,7 +124,7 @@ export function ensurePrivateHarnessDir(directory, { label } = {}) {
     (fsConstants.O_NOFOLLOW || 0);
   let fd;
   try {
-    fd = openSync(directory, flags);
+    fd = openSync(targetDir, flags);
   } catch (error) {
     if (error && (error.code === 'ELOOP' || error.code === 'ENOTDIR')) {
       throw new Error(
@@ -152,12 +153,12 @@ export function ensurePrivateHarnessDir(directory, { label } = {}) {
         throw new Error(`refusing group- or world-writable ${dirLabel} directory: ${directory}`);
       }
       if ((mode & 0o077) !== 0) {
-        const normalized = path.normalize(directory);
+        const normalized = path.normalize(targetDir);
         const isDedicatedPactDir =
-          path.basename(directory) === 'pact-harness' &&
-          directory !== '.' &&
+          path.basename(targetDir) === 'pact-harness' &&
+          targetDir !== '.' &&
           normalized !== '.' &&
-          !isCwdOrHome(directory);
+          !isCwdOrHome(targetDir);
         if (!isDedicatedPactDir) {
           throw new Error(
             `refusing overly permissive ${dirLabel} directory mode 0o${mode.toString(8)}: ${directory}`,
@@ -346,7 +347,7 @@ export class HarnessWorker {
       !socketBase ||
       socketBase === '.' ||
       socketBase === '..' ||
-      rawSocketPath.split(/[\\/]+/).includes('..')
+      rawSocketPath.split(/[\\/]+/).some((seg) => seg === '.' || seg === '..')
     ) {
       throw new Error(`refusing invalid warm socket path: ${rawSocketPath}`);
     }

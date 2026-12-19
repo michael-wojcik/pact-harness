@@ -29,7 +29,7 @@ import * as tasks from '../lib/tasks.js';
 import * as team from '../lib/team.js';
 import { sessionsRootFor } from '../lib/reconcile.js';
 import { writeForgeReadinessRecord } from '../lib/forge_readiness.js';
-import { HarnessWorker } from '../lib/worker.js';
+import { HarnessWorker, ensurePrivateHarnessDir } from '../lib/worker.js';
 
 export function fakeCtx(services = {}) {
   const listeners = new Map();
@@ -2360,9 +2360,11 @@ test('R25-C-S3/R26-B1/R26-B2/R26-S1: ensurePrivateHarnessDir refuses writable/sp
       /refusing symlinked or non-directory socket path/,
     );
 
-    // 4) Invalid socketPath with literal ".." segments, "."/".." basename, or trailing slash is refused before spawn.
+    // 4) Invalid socketPath with literal ".." / "." segments, "."/".." basename, or trailing slash is refused before spawn,
+    //    and R27-S1 embedded "/." and trailing "/" on symlinks are refused without touching symlink targets.
     for (const badSocket of [
       `${scratch}/../escape.sock`,
+      `${symlinkSockDir}/./custom.sock`,
       `${scratch}/.`,
       `${scratch}/..`,
       `${scratch}/trailing-dir/`,
@@ -2376,6 +2378,27 @@ test('R25-C-S3/R26-B1/R26-B2/R26-S1: ensurePrivateHarnessDir refuses writable/sp
       workers.push(badSockWorker);
       await assert.rejects(() => badSockWorker.start(), /refusing invalid warm socket path/);
     }
+    assert.equal(fs.statSync(symlinkTarget).mode & 0o777, 0o755);
+
+    const pactLinkTarget = path.join(scratch, 'pact-link-target');
+    const pactLinkParent = path.join(scratch, 'pact-link-parent');
+    const symlinkPactHarness = path.join(pactLinkParent, 'pact-harness');
+    fs.mkdirSync(pactLinkTarget, { recursive: true });
+    fs.chmodSync(pactLinkTarget, 0o755);
+    fs.mkdirSync(pactLinkParent, { recursive: true });
+    fs.symlinkSync(pactLinkTarget, symlinkPactHarness, 'dir');
+    assert.throws(
+      () => ensurePrivateHarnessDir(`${symlinkPactHarness}/`),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
+    assert.equal(fs.statSync(pactLinkTarget).mode & 0o777, 0o755);
+    for (const dotBypass of [`${symlinkPactHarness}/.`, `${symlinkPactHarness}/./`, '/.', './']) {
+      assert.throws(
+        () => ensurePrivateHarnessDir(dotBypass),
+        /refusing relative dot segment/,
+      );
+    }
+    assert.equal(fs.statSync(pactLinkTarget).mode & 0o777, 0o755);
 
     // 5) R26-B1: Pre-existing 0o775/0o777 and 0o755 custom non-pact-harness socketDirs are
     //    refused before spawn WITHOUT destructive fchmodSync.
