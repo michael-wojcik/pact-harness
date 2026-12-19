@@ -1,0 +1,12 @@
+{
+  "controlledEvidence": true,
+  "correctedExplicitAbsent": true,
+  "fixtureArchiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+  "forkVersion": "af-01-probe-fork-v2",
+  "frozenScenariosSha256": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+  "originalErrorType": "AttributeError",
+  "predecessorReceiptId": "EV-AF01-ORIGINAL",
+  "predecessorReceiptRelativePath": "receipts/EV-AF01-ORIGINAL.json",
+  "predecessorReceiptSha256": "3d730f28d66c4e067a808e0be7a3622d8a098123235d0bd817befe1c1cafeb94",
+  "successorReceiptId": "EV-AF01-RETRY"
+}

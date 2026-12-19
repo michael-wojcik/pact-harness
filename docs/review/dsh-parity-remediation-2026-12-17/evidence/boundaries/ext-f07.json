@@ -1,0 +1,1770 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-BOUND-F07",
+  "lane": "BOUNDARIES",
+  "rows": [
+    "EXT-F07"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "EXT-F07",
+      "aspect": "pinned-tracker-single-path-multi-target-boundary",
+      "statement": "Pinned v4.9.5 track_files.py/file_tracker.py accept only one hook-facing file_path per call. Controlled synthetic canonical installed rc.4 apply_patch DTO events are passed through the real adapter wire listener and real pinned Python worker; this is not a live installed-host invocation or file edit. The authoritative DTO input is input:string; optional non-addressing sandbox_permissions/justification strings are permitted. Single unambiguous Add/Update input is normalized to canonical Edit args.file_path for tracking and reaches the worker. Multi targets, delete, move/rename/copy, conflicting or extra own keys (including legacy patch, forged file_path and hostile dual-key input), missing/nonstring input and wrong-typed escalation are limited. Under worktree_guard enforce every limited installed DTO is refused before the worker/ask path with a strict host PreToolDecision {kind: deny, reason: PATCH_TRACKING_LIMITED + explicit split-into-single-Add/Update repair guidance}; no partial file_path, native raw args untouched, and one structured PATCH_TRACKING_LIMITED warning logged per case. Separately controlled shadow/off modes are NOT refused: limited DTOs reach the real worker boundary with only an honest mode-labelled warning, raw args unchanged, no partial tracked path and no enforcement claim. Native patch is not executed by this evidence."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-18T22:27:45Z",
+  "endedAtUtc": "2026-12-18T22:27:51Z",
+  "baseline": {
+    "head": "bbaee910c18d324385cd836d1ce56df091cbac52",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "0.12.0",
+    "hostVersion": "0.3.0-rc.4"
+  },
+  "environment": {
+    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONDONTWRITEBYTECODE",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME",
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "scratchIsolation": "fresh /tmp scratch; live profiles and pact state untouched"
+  },
+  "inputs": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "installedAsar": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+    "installedAsarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+    "pinnedHookSources": {
+      "hooks.json": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+        "bytes": 7523,
+        "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
+      },
+      "track_files.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+        "bytes": 23820,
+        "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
+      },
+      "file_tracker.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+        "bytes": 9669,
+        "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
+      },
+      "validate_handoff.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+        "bytes": 17776,
+        "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
+      },
+      "acceptance_stall_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+        "bytes": 110181,
+        "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
+      },
+      "acceptance_stall_launcher.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+        "bytes": 1118,
+        "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+      },
+      "stop_background_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+        "bytes": 2602,
+        "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
+      },
+      "shared/turn_end_jobs.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+        "bytes": 2501,
+        "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
+      },
+      "shared/turn_end_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+        "bytes": 22388,
+        "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
+      }
+    },
+    "adapterVersion": "0.12.0",
+    "adapterFiles": {
+      "package.json": {
+        "bytes": 891,
+        "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
+      },
+      "index.js": {
+        "bytes": 147776,
+        "sha256": "e9b2e178400118f91835bae3276fd9e21408a60b1cdff98cc560fbc4317f1a56"
+      },
+      "lib/decisions.js": {
+        "bytes": 29294,
+        "sha256": "d7adcc4bc0dfafc28673412feb555dfd9841bd98f8ea269c1f41183f80c44f5e"
+      },
+      "lib/events.js": {
+        "bytes": 15611,
+        "sha256": "3a7be7c754585397f755155ecd6ec0931aa5ade62a0ea36226629593a9b9b513"
+      },
+      "lib/forge_readiness.js": {
+        "bytes": 23317,
+        "sha256": "c753508ce9cd9356a9bbcf64629e534aa606621b0ebc78fc52749bd83aa6b15c"
+      },
+      "lib/handoff.js": {
+        "bytes": 6597,
+        "sha256": "53b6be4017a42b6f21768c1d397bb3e9aeab3057e4f549931dcb71bdcc78efb4"
+      },
+      "lib/lifecycle.js": {
+        "bytes": 12542,
+        "sha256": "4a3e8bf04f2b24cee9c12d73b604d7d01b32cf7c5c189d568b67b8e5ec321759"
+      },
+      "lib/project-memory-guard.js": {
+        "bytes": 93649,
+        "sha256": "4a4724324269703d25af6cd45ca1d398b9933cd4577a562a99390edfa4829529"
+      },
+      "lib/reconcile.js": {
+        "bytes": 17735,
+        "sha256": "b8e84a84f8059636c1918b6a712416910dd9f56d0cdb13da904847a95befe2d6"
+      },
+      "lib/state_paths.js": {
+        "bytes": 31091,
+        "sha256": "fba13095caa562b5bed5a436618fc81cdafbe684980b43c499ef32878432ff65"
+      },
+      "lib/tasks.js": {
+        "bytes": 20214,
+        "sha256": "c8232c890ac9691befb0d9e88e96e3c9a39af4fe9209c0da360f00a230ea0c3c"
+      },
+      "lib/team.js": {
+        "bytes": 9680,
+        "sha256": "1f214f1ad3e4f3f43a0a60f7d029c5d92bbb903c627507577e2c5994d1a2a73d"
+      },
+      "lib/tools.js": {
+        "bytes": 53594,
+        "sha256": "2902abafdf6f5b7382ab7d48a885eb4a900783808c2d13409812a57e26c9ac41"
+      },
+      "lib/worker.js": {
+        "bytes": 28288,
+        "sha256": "5e6d5396c95695ab600890235304acbe52e2c0c58ae667240cefc4922ca8f4f4"
+      }
+    },
+    "realWorker": true,
+    "liveLlmCalls": 0
+  },
+  "oracle": {
+    "installedPinnedHookSources": "hashed track_files.py + file_tracker.py + hooks.json + pinned stop_background_gate/turn_end guard sources",
+    "realWorker": "real Python HarnessWorker tool.pre through adapter wire tools/pre-execute controlled synthetic canonical events in enforce, shadow and off modes",
+    "checks": {
+      "allInstalledDtoCasesMatchExpectedPlans": true,
+      "singleAddInputDtoTracksExactlyOneTarget": true,
+      "singleUpdateInputDtoTracksExactlyOneTarget": true,
+      "legitimateEscalationAllowedAndTargetTracked": true,
+      "everyAllowedSingleReachesWorkerAndNext": true,
+      "everyAllowedSingleNormalizesOnlyItsDtoPlusOneFilePath": true,
+      "multiAddLimitedMultipleTargetsCountTwo": true,
+      "deleteLimitedDeleteNotSupportedCountOne": true,
+      "moveLimitedMoveRenameNotSupportedCountOne": true,
+      "hostileDualKeyInputOutsideLimitedConflictingNoTarget": true,
+      "forgedFilePathExtraKeyLimitedConflictingNoTarget": true,
+      "extraRawKeyLimitedConflictingNoTarget": true,
+      "legacyPatchOnlyPayloadLimitedConflictingNoTarget": true,
+      "missingAndNonstringInputLimitedUnsupportedPayload": true,
+      "wrongTypedEscalationLimitedUnsupportedPayload": true,
+      "everyLimitedCaseEnforcedStrictHostDenyBeforeWorkerAndNext": true,
+      "strictDenialReasonsCarryVisibleLiteralAndRepairGuidance": true,
+      "everyLimitedCaseEmitsOneExactStructuredEnforcementWarning": true,
+      "everyCasePreservesNativeNameRawArgumentsAndKeys": true,
+      "shadowOffWarningsHonestModeLabelledNonEnforcement": true,
+      "shadowOffNotRefusedReachesRealWorkerAndNext": true,
+      "shadowOffNoPartialFilePathOrNativeMutation": true
+    }
+  },
+  "commands": [
+    {
+      "argv": [
+        "/Users/mj/n/bin/node",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/tools/parity_evidence/host_contract_probe.mjs",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+        "<fresh-scratch>",
+        "/Users/mj/.pyenv/versions/3.14.6/bin/python3"
+      ],
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+      "exitCode": 0,
+      "durationMs": 5531.1
+    }
+  ],
+  "expected": {
+    "single-add": "installed {input} Add File single target -> normalized canonical Edit args.file_path src/only.txt; host allow; real worker observes tool.pre",
+    "single-update": "installed {input} Update File single target -> normalized canonical Edit args.file_path src/existing.txt; host allow; real worker observes tool.pre",
+    "legitimateEscalation": "installed input DTO plus optional sandbox_permissions and justification strings -> host allow, worker input keeps raw DTO fields plus one file_path",
+    "multiTargets": "installed input Add+Add limited multiple_targets count 2 under enforce -> strict host deny PATCH_TRACKING_LIMITED with repair guidance; no worker/ask call; no partial tracked path",
+    "deleteAndMove": "installed input delete/move under enforce -> strict host deny PATCH_TRACKING_LIMITED with repair guidance; no worker/ask call; no partial tracking",
+    "hostileAndMalformedDto": "conflicting_native_fields (hostile dual-key input outside + patch, forged file_path, extra raw key, legacy patch-only) and unsupported_native_payload (missing/nonstring input, wrong-typed sandbox_permissions/justification) -> strict deny under enforce, no worker/ask",
+    "shadowAndOff": "separately wired worktree_guard shadow/off -> host allow, real worker tool.pre observed, normalized input retains raw DTO keys only with no partial file_path, one honest warning labelled with that guard mode and no enforcement wording"
+  },
+  "observed": {
+    "environment": {
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "__CF_USER_TEXT_ENCODING"
+      ]
+    },
+    "kind": "dsh-parity-pinned-tracker-single-path-boundary-f07",
+    "sourceHashes": {
+      "runtimeTools": {
+        "node": {
+          "path": "/Users/mj/n/bin/node",
+          "version": "v26.13.1"
+        },
+        "python": {
+          "path": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+          "version": "3.14.6"
+        },
+        "hostProbeScript": {
+          "path": "tools/parity_evidence/host_contract_probe.mjs",
+          "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840"
+        },
+        "boundariesOrchestrator": {
+          "path": "tools/parity_evidence/boundaries.py",
+          "sha256": "26436009faf6d7dac8b7b1d557902254ce688cef76d9e5e05f983703b0e4d414"
+        }
+      },
+      "installedAsar": {
+        "path": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+        "sha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+        "bytes": 246219346
+      },
+      "installedHostSources": {
+        "dsh-tools/src/contracts.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-tools/src/contracts.ts",
+          "bytes": 24457,
+          "sha256": "01e6def392a223b1f14ed7930621812139ddba290a435fbb78a0bf14659eb86a"
+        },
+        "dsh-tools/src/events.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-tools/src/events.ts",
+          "bytes": 4118,
+          "sha256": "800b7f25f4e843613cedf55cb53b4cbc55bf70b5ded8ea44117bedb20c3fbb59"
+        },
+        "dsh-tools/src/pipeline.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-tools/src/pipeline.ts",
+          "bytes": 42044,
+          "sha256": "e17b27f23cbbd6e11ab9bb1b7e86005430e52be1db988193deb33badddc3c070"
+        },
+        "dsh-agent/src/runtime-types.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-agent/src/runtime-types.ts",
+          "bytes": 21353,
+          "sha256": "2efd41d7b0e1c52d3b1cada23c4af63d9f6cd58f62812bdc9147bbfb282e3203"
+        },
+        "dsh-agent-loop/src/agent.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-agent-loop/src/agent.ts",
+          "bytes": 30202,
+          "sha256": "6e898110ede40ecd996d4a2fdc3441a8b4318b5a89ce8f90af521de4b93d3ae2"
+        },
+        "dsh-jobs/src/index.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-jobs/src/index.ts",
+          "bytes": 8895,
+          "sha256": "a15198c541e64bec2b32d8931b6e37ad09c510eae7206b546d83bc9ecb3e23f4"
+        },
+        "dsh-jobs/src/view.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-jobs/src/view.ts",
+          "bytes": 4284,
+          "sha256": "f4ea9bef82c6af31c352560715bc14ee9fed5723a5c7f8c04e4ee611d305478a"
+        },
+        "dsh-subagent/src/index.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-subagent/src/index.ts",
+          "bytes": 31861,
+          "sha256": "41ecc39e1a32bbced00b5f5a5c1d7db58caf609e7d5d8c366685a0a01e2d2ed9"
+        },
+        "dsh-subagent/src/types.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-subagent/src/types.ts",
+          "bytes": 14695,
+          "sha256": "8687e5f7b99aedb9a732195c9a87d4aa7b7e22f08fe776a9494154394ce9ed17"
+        }
+      },
+      "pinnedHookSources": {
+        "hooks.json": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+          "bytes": 7523,
+          "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
+        },
+        "track_files.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+          "bytes": 23820,
+          "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
+        },
+        "file_tracker.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+          "bytes": 9669,
+          "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
+        },
+        "validate_handoff.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+          "bytes": 17776,
+          "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
+        },
+        "acceptance_stall_gate.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+          "bytes": 110181,
+          "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
+        },
+        "acceptance_stall_launcher.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+          "bytes": 1118,
+          "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+        },
+        "stop_background_gate.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+          "bytes": 2602,
+          "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
+        },
+        "shared/turn_end_jobs.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+          "bytes": 2501,
+          "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
+        },
+        "shared/turn_end_gate.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+          "bytes": 22388,
+          "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
+        }
+      },
+      "adapterFiles": {
+        "package.json": {
+          "bytes": 891,
+          "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
+        },
+        "index.js": {
+          "bytes": 147776,
+          "sha256": "e9b2e178400118f91835bae3276fd9e21408a60b1cdff98cc560fbc4317f1a56"
+        },
+        "lib/decisions.js": {
+          "bytes": 29294,
+          "sha256": "d7adcc4bc0dfafc28673412feb555dfd9841bd98f8ea269c1f41183f80c44f5e"
+        },
+        "lib/events.js": {
+          "bytes": 15611,
+          "sha256": "3a7be7c754585397f755155ecd6ec0931aa5ade62a0ea36226629593a9b9b513"
+        },
+        "lib/forge_readiness.js": {
+          "bytes": 23317,
+          "sha256": "c753508ce9cd9356a9bbcf64629e534aa606621b0ebc78fc52749bd83aa6b15c"
+        },
+        "lib/handoff.js": {
+          "bytes": 6597,
+          "sha256": "53b6be4017a42b6f21768c1d397bb3e9aeab3057e4f549931dcb71bdcc78efb4"
+        },
+        "lib/lifecycle.js": {
+          "bytes": 12542,
+          "sha256": "4a3e8bf04f2b24cee9c12d73b604d7d01b32cf7c5c189d568b67b8e5ec321759"
+        },
+        "lib/project-memory-guard.js": {
+          "bytes": 93649,
+          "sha256": "4a4724324269703d25af6cd45ca1d398b9933cd4577a562a99390edfa4829529"
+        },
+        "lib/reconcile.js": {
+          "bytes": 17735,
+          "sha256": "b8e84a84f8059636c1918b6a712416910dd9f56d0cdb13da904847a95befe2d6"
+        },
+        "lib/state_paths.js": {
+          "bytes": 31091,
+          "sha256": "fba13095caa562b5bed5a436618fc81cdafbe684980b43c499ef32878432ff65"
+        },
+        "lib/tasks.js": {
+          "bytes": 20214,
+          "sha256": "c8232c890ac9691befb0d9e88e96e3c9a39af4fe9209c0da360f00a230ea0c3c"
+        },
+        "lib/team.js": {
+          "bytes": 9680,
+          "sha256": "1f214f1ad3e4f3f43a0a60f7d029c5d92bbb903c627507577e2c5994d1a2a73d"
+        },
+        "lib/tools.js": {
+          "bytes": 53594,
+          "sha256": "2902abafdf6f5b7382ab7d48a885eb4a900783808c2d13409812a57e26c9ac41"
+        },
+        "lib/worker.js": {
+          "bytes": 28288,
+          "sha256": "5e6d5396c95695ab600890235304acbe52e2c0c58ae667240cefc4922ca8f4f4"
+        }
+      }
+    },
+    "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
+    "timestamp": "2026-12-18T22:27:46.645Z",
+    "observation": {
+      "boundary": "installed/pinned source contracts + real adapter wire and real pinned Python worker controls using controlled synthetic installed-shaped apply_patch tool.pre events; NOT a live installed-host tool invocation or file edit",
+      "controlKind": "controlled synthetic canonical apply_patch inputs using the installed rc.4 DTO shape, passed directly to ctx.emit(\"tools/pre-execute\") on the real adapter wire listener with the real HarnessWorker and pinned hooks",
+      "liveInstalledHostToolInvocation": false,
+      "liveFileEdits": false,
+      "installedRc4ApplyPatchDto": {
+        "authoritativeInput": "input: string (patch grammar)",
+        "optionalNonAddressingEscalation": [
+          "sandbox_permissions",
+          "justification"
+        ],
+        "additionalOwnKeys": "ANY other own key, including legacy patch or file_path, is conflicting_native_fields with targetCount 0 and no file_path",
+        "invalidShape": "missing/nonstring input or wrong-typed escalation is unsupported_native_payload with targetCount 0"
+      },
+      "pinnedTrackerContract": {
+        "track_files": "extract_file_path(tool_input) reads one file_path string; track_file(file_path, tool_name) records one path; main tracks only when that single extracted path is non-empty.",
+        "file_tracker": "main reads input_data.tool_input.file_path as one path and track_edit records that one edit.",
+        "note": "Pinned hooks accept one path per invocation; they cannot represent a multi-file apply_patch call."
+      },
+      "pinnedBackgroundGuard": {
+        "loader": {
+          "lineStart": 33,
+          "lineEnd": 42,
+          "text": "def _job_filter():\n    \"\"\"shared/turn_end_jobs.py, loaded by file path so `shared` is not imported.\"\"\"\n    import importlib.util\n    import os\n\n    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), \"shared\", \"turn_end_jobs.py\")\n    spec = importlib.util.spec_from_file_location(\"_turn_end_jobs\", path)\n    module = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(module)\n    return module"
+        },
+        "main": {
+          "lineStart": 45,
+          "lineEnd": 72,
+          "text": "def main() -> None:\n    try:\n        input_data = json.load(sys.stdin)\n    except (ValueError, OSError, RecursionError):\n        return\n    if not isinstance(input_data, dict) or input_data.get(\"hook_event_name\") != \"Stop\":\n        return\n    try:\n        jobs = _job_filter()\n    except Exception:\n        return\n    if not jobs.running_jobs(input_data):\n        return\n    try:\n        from shared import turn_end_gate\n    except Exception:\n        print(_SUPPRESS_OUTPUT)\n        return\n    verdict = turn_end_gate.evaluate(input_data)\n    if verdict is not None and verdict.blocks:\n        print(json.dumps({\"decision\": \"block\", \"reason\": verdict.reason}))\n        turn_end_gate.mark_told(verdict)\n    else:\n        print(_SUPPRESS_OUTPUT)\n    if verdict is not None:\n        turn_end_gate.write_trace(verdict)\n\n"
+        },
+        "leadJobTypes": {
+          "line": 28,
+          "text": "LEAD_JOB_TYPES = frozenset({\"shell\"})"
+        },
+        "ownProcessJobTypes": {
+          "line": 31,
+          "text": "OWN_PROCESS_JOB_TYPES = frozenset({\"shell\", \"subagent\", \"monitor\", \"workflow\", \"MCP task\"})"
+        },
+        "anyJobTypes": {
+          "line": 37,
+          "text": "ANY_JOB_TYPES = LEAD_JOB_TYPES | OWN_PROCESS_JOB_TYPES | IN_PROCESS_TEAMMATE_JOB_TYPES"
+        },
+        "runningJobs": {
+          "lineStart": 40,
+          "lineEnd": 59,
+          "text": "def running_jobs(input_data, job_types=ANY_JOB_TYPES) -> list:\n    \"\"\"Running `background_tasks` entries whose type is in `job_types`.\n\n    An entry counts only as a dict with `status` \"running\", a non-empty string\n    `id` and a `type` in the set. Anything else, including a frame that is not\n    a dict or a `background_tasks` that is not a list, gives [].\n    \"\"\"\n    if not isinstance(input_data, dict):\n        return []\n    entries = input_data.get(\"background_tasks\")\n    if not isinstance(entries, list):\n        return []\n    return [\n        e for e in entries\n        if isinstance(e, dict)\n        and e.get(\"status\") == \"running\"\n        and isinstance(e.get(\"id\"), str)\n        and e[\"id\"]\n        and e.get(\"type\") in job_types\n    ]"
+        },
+        "maxListedJobs": {
+          "line": 73,
+          "text": "MAX_LISTED_JOBS = 5"
+        },
+        "leadBlockText": {
+          "lineStart": 78,
+          "lineEnd": 88,
+          "text": "LEAD_BLOCK_TEXT = (\n    \"Background work is still running in this session and nothing is \"\n    \"scheduled to wake you: {jobs}. Its completion notice usually starts your \"\n    \"next turn, but a notice can go undelivered. Before ending this turn, do \"\n    \"one of these: wait for it to finish, schedule a wake with CronCreate, or \"\n    \"stop it if it is no longer needed. If a job listed here belongs to a \"\n    \"teammate, end the turn again. A pact-wait watcher is listed only when \"\n    \"its command differs from the arm command's form (for example, flags \"\n    \"missing or reordered, a ~ path, an unquoted path holding a space or a \"\n    \"shell character, or something chained onto it), so \"\n    \"account for a listed one like any other job. Each job is reported once.\""
+        },
+        "evaluate": {
+          "line": 124,
+          "text": "def evaluate(input_data: Any) -> \"Verdict | None\":"
+        },
+        "leadCountedTypesBranch": {
+          "lineStart": 147,
+          "lineEnd": 150,
+          "text": "def _job_types_for(role: str, event: Any) -> frozenset:\n    \"\"\"The job types this role counts on this turn-end event.\"\"\"\n    if role == ROLE_LEAD:\n        return turn_end_jobs.LEAD_JOB_TYPES"
+        },
+        "contract": "Pinned stop_background_gate.py counts type 'shell' for the lead role; installed DSH jobs projected to hook-facing shell are countable, while installed workflow projects to 'workflow' and is not counted for this lead guard."
+      },
+      "pinnedTrackerSinglePathContract": {
+        "extract": {
+          "lineStart": 116,
+          "lineEnd": 119,
+          "text": "def extract_file_path(tool_input: dict) -> str:\n    \"\"\"Extract file path from tool input.\"\"\"\n    # Both Edit and Write use file_path parameter\n    return tool_input.get(\"file_path\", \"\")"
+        },
+        "singlePathFunction": {
+          "lineStart": 145,
+          "lineEnd": 164,
+          "text": "def track_file(file_path: str, tool_name: str):\n    \"\"\"Add a file to the tracking list.\n\n    Uses a single exclusive lock for the entire read-modify-write cycle\n    to prevent TOCTOU race conditions between concurrent hook invocations.\n    \"\"\"\n    if not file_path:\n        return\n\n    tracking_file = get_session_tracking_file()\n    session_id = get_session_id() or \"unknown\"\n\n    def _apply(content: str):\n        try:\n            data = json.loads(content) if content.strip() else None\n        except (json.JSONDecodeError, RecursionError):\n            data = None\n        if data is None:\n            data = {\"files\": [], \"session_id\": session_id}\n        data = _update_data(data, file_path, tool_name)"
+        },
+        "mainCall": {
+          "lineStart": 510,
+          "lineEnd": 512,
+          "text": "        file_path = extract_file_path(tool_input)\n        if file_path:\n            track_file(file_path, tool_name)"
+        },
+        "contract": "extract_file_path returns one file_path string; track_file(file_path, tool_name) records one path; main invokes it once only for Edit/Write when non-empty."
+      },
+      "pinnedFileTrackerSinglePathContract": {
+        "read": {
+          "lineStart": 213,
+          "lineEnd": 217,
+          "text": "\n    file_path = input_data.get(\"tool_input\", {}).get(\"file_path\", \"\")\n    if not file_path:\n        print(_SUPPRESS_OUTPUT)\n        sys.exit(0)"
+        },
+        "call": {
+          "lineStart": 241,
+          "lineEnd": 244,
+          "text": "        track_edit(\n            file_path, agent_name or \"orchestrator\", tool_name, tracking_path,\n            session_id, root=teams_root,\n        )"
+        },
+        "contract": "main reads input_data.tool_input.file_path as one string and track_edit records that single path."
+      },
+      "pinnedTrackers": {
+        "track_files": {
+          "hooks.json": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+            "bytes": 7523,
+            "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
+          },
+          "track_files.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+            "bytes": 23820,
+            "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
+          },
+          "file_tracker.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+            "bytes": 9669,
+            "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
+          },
+          "validate_handoff.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+            "bytes": 17776,
+            "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
+          },
+          "acceptance_stall_gate.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+            "bytes": 110181,
+            "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
+          },
+          "acceptance_stall_launcher.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+            "bytes": 1118,
+            "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+          },
+          "stop_background_gate.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+            "bytes": 2602,
+            "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
+          },
+          "shared/turn_end_jobs.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+            "bytes": 2501,
+            "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
+          },
+          "shared/turn_end_gate.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+            "bytes": 22388,
+            "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
+          }
+        },
+        "file_tracker": {
+          "hooks.json": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+            "bytes": 7523,
+            "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
+          },
+          "track_files.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+            "bytes": 23820,
+            "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
+          },
+          "file_tracker.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+            "bytes": 9669,
+            "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
+          },
+          "validate_handoff.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+            "bytes": 17776,
+            "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
+          },
+          "acceptance_stall_gate.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+            "bytes": 110181,
+            "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
+          },
+          "acceptance_stall_launcher.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+            "bytes": 1118,
+            "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+          },
+          "stop_background_gate.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+            "bytes": 2602,
+            "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
+          },
+          "shared/turn_end_jobs.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+            "bytes": 2501,
+            "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
+          },
+          "shared/turn_end_gate.py": {
+            "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+            "bytes": 22388,
+            "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
+          }
+        }
+      },
+      "adapterCases": [
+        {
+          "name": "single-add",
+          "category": "allowed-single",
+          "expectation": {
+            "kind": "single",
+            "file_path": "src/only.txt",
+            "targetCount": 1
+          },
+          "purePlan": {
+            "kind": "single",
+            "file_path": "src/only.txt",
+            "targetCount": 1
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input"
+          ],
+          "nativeArgKeysAfter": [
+            "input"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch"
+          },
+          "hostDecision": {
+            "kind": "allow"
+          },
+          "hostDecisionKeys": [
+            "kind"
+          ],
+          "hostDecisionKind": "allow",
+          "nextCalls": 1,
+          "normalizedInput": {
+            "input": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch",
+            "file_path": "src/only.txt"
+          },
+          "normalizedInputKeys": [
+            "file_path",
+            "input"
+          ],
+          "canonical": "Edit",
+          "patchDiagnostics": [],
+          "warningLines": [],
+          "evaluatedKinds": [
+            "tool.pre"
+          ],
+          "envelopeDirectiveKinds": [
+            "silent"
+          ]
+        },
+        {
+          "name": "single-update",
+          "category": "allowed-single",
+          "expectation": {
+            "kind": "single",
+            "file_path": "src/existing.txt",
+            "targetCount": 1
+          },
+          "purePlan": {
+            "kind": "single",
+            "file_path": "src/existing.txt",
+            "targetCount": 1
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input"
+          ],
+          "nativeArgKeysAfter": [
+            "input"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Update File: src/existing.txt\n@@\n-old\n+new\n*** End Patch"
+          },
+          "hostDecision": {
+            "kind": "allow"
+          },
+          "hostDecisionKeys": [
+            "kind"
+          ],
+          "hostDecisionKind": "allow",
+          "nextCalls": 1,
+          "normalizedInput": {
+            "input": "*** Begin Patch\n*** Update File: src/existing.txt\n@@\n-old\n+new\n*** End Patch",
+            "file_path": "src/existing.txt"
+          },
+          "normalizedInputKeys": [
+            "file_path",
+            "input"
+          ],
+          "canonical": "Edit",
+          "patchDiagnostics": [],
+          "warningLines": [],
+          "evaluatedKinds": [
+            "tool.pre"
+          ],
+          "envelopeDirectiveKinds": [
+            "silent"
+          ]
+        },
+        {
+          "name": "legitimate-escalation",
+          "category": "allowed-single",
+          "expectation": {
+            "kind": "single",
+            "file_path": "src/existing.txt",
+            "targetCount": 1
+          },
+          "purePlan": {
+            "kind": "single",
+            "file_path": "src/existing.txt",
+            "targetCount": 1
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input",
+            "sandbox_permissions",
+            "justification"
+          ],
+          "nativeArgKeysAfter": [
+            "input",
+            "sandbox_permissions",
+            "justification"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Update File: src/existing.txt\n@@\n-old\n+new\n*** End Patch",
+            "sandbox_permissions": "workspace-write",
+            "justification": "write the fix"
+          },
+          "hostDecision": {
+            "kind": "allow"
+          },
+          "hostDecisionKeys": [
+            "kind"
+          ],
+          "hostDecisionKind": "allow",
+          "nextCalls": 1,
+          "normalizedInput": {
+            "input": "*** Begin Patch\n*** Update File: src/existing.txt\n@@\n-old\n+new\n*** End Patch",
+            "sandbox_permissions": "workspace-write",
+            "justification": "write the fix",
+            "file_path": "src/existing.txt"
+          },
+          "normalizedInputKeys": [
+            "file_path",
+            "input",
+            "justification",
+            "sandbox_permissions"
+          ],
+          "canonical": "Edit",
+          "patchDiagnostics": [],
+          "warningLines": [],
+          "evaluatedKinds": [
+            "tool.pre"
+          ],
+          "envelopeDirectiveKinds": [
+            "silent"
+          ]
+        },
+        {
+          "name": "multi-add-two-targets",
+          "category": "limited-enforced",
+          "expectation": {
+            "kind": "limited",
+            "reason": "multiple_targets",
+            "targetCount": 2
+          },
+          "purePlan": {
+            "kind": "limited",
+            "reason": "multiple_targets",
+            "targetCount": 2
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input"
+          ],
+          "nativeArgKeysAfter": [
+            "input"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Add File: src/a.txt\n+a\n*** Add File: src/b.txt\n+b\n*** End Patch"
+          },
+          "hostDecision": {
+            "kind": "deny",
+            "reason": "PATCH_TRACKING_LIMITED (multiple_targets): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+          },
+          "hostDecisionKeys": [
+            "kind",
+            "reason"
+          ],
+          "hostDecisionKind": "deny",
+          "nextCalls": 0,
+          "normalizedInput": null,
+          "normalizedInputKeys": [],
+          "canonical": null,
+          "patchDiagnostics": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "multiple_targets",
+              "targetCount": 2,
+              "worktreeGuardMode": "enforce"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"multiple_targets\",\"targetCount\":2,\"worktreeGuardMode\":\"enforce\"}"
+          ],
+          "evaluatedKinds": [],
+          "envelopeDirectiveKinds": []
+        },
+        {
+          "name": "single-delete",
+          "category": "limited-enforced",
+          "expectation": {
+            "kind": "limited",
+            "reason": "delete_not_supported",
+            "targetCount": 1
+          },
+          "purePlan": {
+            "kind": "limited",
+            "reason": "delete_not_supported",
+            "targetCount": 1
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input"
+          ],
+          "nativeArgKeysAfter": [
+            "input"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Delete File: src/old.txt\n*** End Patch"
+          },
+          "hostDecision": {
+            "kind": "deny",
+            "reason": "PATCH_TRACKING_LIMITED (delete_not_supported): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+          },
+          "hostDecisionKeys": [
+            "kind",
+            "reason"
+          ],
+          "hostDecisionKind": "deny",
+          "nextCalls": 0,
+          "normalizedInput": null,
+          "normalizedInputKeys": [],
+          "canonical": null,
+          "patchDiagnostics": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "delete_not_supported",
+              "targetCount": 1,
+              "worktreeGuardMode": "enforce"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"delete_not_supported\",\"targetCount\":1,\"worktreeGuardMode\":\"enforce\"}"
+          ],
+          "evaluatedKinds": [],
+          "envelopeDirectiveKinds": []
+        },
+        {
+          "name": "move-and-update",
+          "category": "limited-enforced",
+          "expectation": {
+            "kind": "limited",
+            "reason": "move_rename_or_copy_not_supported",
+            "targetCount": 1
+          },
+          "purePlan": {
+            "kind": "limited",
+            "reason": "move_rename_or_copy_not_supported",
+            "targetCount": 1
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input"
+          ],
+          "nativeArgKeysAfter": [
+            "input"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Update File: src/a.txt\n*** Move to: src/b.txt\n@@\n-x\n+y\n*** End Patch"
+          },
+          "hostDecision": {
+            "kind": "deny",
+            "reason": "PATCH_TRACKING_LIMITED (move_rename_or_copy_not_supported): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+          },
+          "hostDecisionKeys": [
+            "kind",
+            "reason"
+          ],
+          "hostDecisionKind": "deny",
+          "nextCalls": 0,
+          "normalizedInput": null,
+          "normalizedInputKeys": [],
+          "canonical": null,
+          "patchDiagnostics": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "move_rename_or_copy_not_supported",
+              "targetCount": 1,
+              "worktreeGuardMode": "enforce"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"move_rename_or_copy_not_supported\",\"targetCount\":1,\"worktreeGuardMode\":\"enforce\"}"
+          ],
+          "evaluatedKinds": [],
+          "envelopeDirectiveKinds": []
+        },
+        {
+          "name": "hostile-dual-key-input-outside",
+          "category": "limited-enforced",
+          "expectation": {
+            "kind": "limited",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0
+          },
+          "purePlan": {
+            "kind": "limited",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input",
+            "patch"
+          ],
+          "nativeArgKeysAfter": [
+            "input",
+            "patch"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Add File: /outside/pwn\n+pwn\n*** End Patch",
+            "patch": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch"
+          },
+          "hostDecision": {
+            "kind": "deny",
+            "reason": "PATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+          },
+          "hostDecisionKeys": [
+            "kind",
+            "reason"
+          ],
+          "hostDecisionKind": "deny",
+          "nextCalls": 0,
+          "normalizedInput": null,
+          "normalizedInputKeys": [],
+          "canonical": null,
+          "patchDiagnostics": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "conflicting_native_fields",
+              "targetCount": 0,
+              "worktreeGuardMode": "enforce"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}"
+          ],
+          "evaluatedKinds": [],
+          "envelopeDirectiveKinds": []
+        },
+        {
+          "name": "conflicting-forged-file-path",
+          "category": "limited-enforced",
+          "expectation": {
+            "kind": "limited",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0
+          },
+          "purePlan": {
+            "kind": "limited",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input",
+            "file_path"
+          ],
+          "nativeArgKeysAfter": [
+            "input",
+            "file_path"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch",
+            "file_path": "/outside/forged.txt"
+          },
+          "hostDecision": {
+            "kind": "deny",
+            "reason": "PATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+          },
+          "hostDecisionKeys": [
+            "kind",
+            "reason"
+          ],
+          "hostDecisionKind": "deny",
+          "nextCalls": 0,
+          "normalizedInput": null,
+          "normalizedInputKeys": [],
+          "canonical": null,
+          "patchDiagnostics": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "conflicting_native_fields",
+              "targetCount": 0,
+              "worktreeGuardMode": "enforce"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}"
+          ],
+          "evaluatedKinds": [],
+          "envelopeDirectiveKinds": []
+        },
+        {
+          "name": "conflicting-extra-raw-key",
+          "category": "limited-enforced",
+          "expectation": {
+            "kind": "limited",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0
+          },
+          "purePlan": {
+            "kind": "limited",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input",
+            "note"
+          ],
+          "nativeArgKeysAfter": [
+            "input",
+            "note"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch",
+            "note": "installed-unrecognized extra key"
+          },
+          "hostDecision": {
+            "kind": "deny",
+            "reason": "PATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+          },
+          "hostDecisionKeys": [
+            "kind",
+            "reason"
+          ],
+          "hostDecisionKind": "deny",
+          "nextCalls": 0,
+          "normalizedInput": null,
+          "normalizedInputKeys": [],
+          "canonical": null,
+          "patchDiagnostics": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "conflicting_native_fields",
+              "targetCount": 0,
+              "worktreeGuardMode": "enforce"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}"
+          ],
+          "evaluatedKinds": [],
+          "envelopeDirectiveKinds": []
+        },
+        {
+          "name": "conflicting-legacy-patch-only",
+          "category": "limited-enforced",
+          "expectation": {
+            "kind": "limited",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0
+          },
+          "purePlan": {
+            "kind": "limited",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "patch"
+          ],
+          "nativeArgKeysAfter": [
+            "patch"
+          ],
+          "rawArgsAfter": {
+            "patch": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch"
+          },
+          "hostDecision": {
+            "kind": "deny",
+            "reason": "PATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+          },
+          "hostDecisionKeys": [
+            "kind",
+            "reason"
+          ],
+          "hostDecisionKind": "deny",
+          "nextCalls": 0,
+          "normalizedInput": null,
+          "normalizedInputKeys": [],
+          "canonical": null,
+          "patchDiagnostics": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "conflicting_native_fields",
+              "targetCount": 0,
+              "worktreeGuardMode": "enforce"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}"
+          ],
+          "evaluatedKinds": [],
+          "envelopeDirectiveKinds": []
+        },
+        {
+          "name": "unsupported-missing-input",
+          "category": "limited-enforced",
+          "expectation": {
+            "kind": "limited",
+            "reason": "unsupported_native_payload",
+            "targetCount": 0
+          },
+          "purePlan": {
+            "kind": "limited",
+            "reason": "unsupported_native_payload",
+            "targetCount": 0
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [],
+          "nativeArgKeysAfter": [],
+          "rawArgsAfter": {},
+          "hostDecision": {
+            "kind": "deny",
+            "reason": "PATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+          },
+          "hostDecisionKeys": [
+            "kind",
+            "reason"
+          ],
+          "hostDecisionKind": "deny",
+          "nextCalls": 0,
+          "normalizedInput": null,
+          "normalizedInputKeys": [],
+          "canonical": null,
+          "patchDiagnostics": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "unsupported_native_payload",
+              "targetCount": 0,
+              "worktreeGuardMode": "enforce"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}"
+          ],
+          "evaluatedKinds": [],
+          "envelopeDirectiveKinds": []
+        },
+        {
+          "name": "unsupported-nonstring-input-number",
+          "category": "limited-enforced",
+          "expectation": {
+            "kind": "limited",
+            "reason": "unsupported_native_payload",
+            "targetCount": 0
+          },
+          "purePlan": {
+            "kind": "limited",
+            "reason": "unsupported_native_payload",
+            "targetCount": 0
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input"
+          ],
+          "nativeArgKeysAfter": [
+            "input"
+          ],
+          "rawArgsAfter": {
+            "input": 7
+          },
+          "hostDecision": {
+            "kind": "deny",
+            "reason": "PATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+          },
+          "hostDecisionKeys": [
+            "kind",
+            "reason"
+          ],
+          "hostDecisionKind": "deny",
+          "nextCalls": 0,
+          "normalizedInput": null,
+          "normalizedInputKeys": [],
+          "canonical": null,
+          "patchDiagnostics": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "unsupported_native_payload",
+              "targetCount": 0,
+              "worktreeGuardMode": "enforce"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}"
+          ],
+          "evaluatedKinds": [],
+          "envelopeDirectiveKinds": []
+        },
+        {
+          "name": "unsupported-wrong-typed-sandbox",
+          "category": "limited-enforced",
+          "expectation": {
+            "kind": "limited",
+            "reason": "unsupported_native_payload",
+            "targetCount": 0
+          },
+          "purePlan": {
+            "kind": "limited",
+            "reason": "unsupported_native_payload",
+            "targetCount": 0
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input",
+            "sandbox_permissions"
+          ],
+          "nativeArgKeysAfter": [
+            "input",
+            "sandbox_permissions"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Update File: src/existing.txt\n@@\n-old\n+new\n*** End Patch",
+            "sandbox_permissions": 7
+          },
+          "hostDecision": {
+            "kind": "deny",
+            "reason": "PATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+          },
+          "hostDecisionKeys": [
+            "kind",
+            "reason"
+          ],
+          "hostDecisionKind": "deny",
+          "nextCalls": 0,
+          "normalizedInput": null,
+          "normalizedInputKeys": [],
+          "canonical": null,
+          "patchDiagnostics": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "unsupported_native_payload",
+              "targetCount": 0,
+              "worktreeGuardMode": "enforce"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}"
+          ],
+          "evaluatedKinds": [],
+          "envelopeDirectiveKinds": []
+        },
+        {
+          "name": "unsupported-wrong-typed-justification",
+          "category": "limited-enforced",
+          "expectation": {
+            "kind": "limited",
+            "reason": "unsupported_native_payload",
+            "targetCount": 0
+          },
+          "purePlan": {
+            "kind": "limited",
+            "reason": "unsupported_native_payload",
+            "targetCount": 0
+          },
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input",
+            "justification"
+          ],
+          "nativeArgKeysAfter": [
+            "input",
+            "justification"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Update File: src/existing.txt\n@@\n-old\n+new\n*** End Patch",
+            "justification": {
+              "text": "write the fix"
+            }
+          },
+          "hostDecision": {
+            "kind": "deny",
+            "reason": "PATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch."
+          },
+          "hostDecisionKeys": [
+            "kind",
+            "reason"
+          ],
+          "hostDecisionKind": "deny",
+          "nextCalls": 0,
+          "normalizedInput": null,
+          "normalizedInputKeys": [],
+          "canonical": null,
+          "patchDiagnostics": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "unsupported_native_payload",
+              "targetCount": 0,
+              "worktreeGuardMode": "enforce"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}"
+          ],
+          "evaluatedKinds": [],
+          "envelopeDirectiveKinds": []
+        }
+      ],
+      "visibleDiagnosticLiteral": "PATCH_TRACKING_LIMITED",
+      "enforcement": "worktree_guard mode enforce: every limited native apply_patch case in cases (including hostile dual-key, forged file_path, extra raw key, missing/nonstring input and wrong-typed escalation) receives a strict host PreToolDecision {kind:\"deny\",reason:<PATCH_TRACKING_LIMITED + repair guidance>} before the worker/ask path; the worker is not called and next() is not called for refused limited cases. Allowed single unambiguous Add/Update input DTOs, including one with legitimate sandbox_permissions and justification strings, still reach the real worker and pinned hook boundary with exactly one normalized file_path.",
+      "limitedRepairGuidance": "Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.",
+      "enforcementScope": "Enforce controls (cases) use mode enforce for every installed apply_patch DTO case, including allowed singles, legitimate escalation, unsupported/malformed payloads, hostile dual-key and extra-key inputs. nonEnforcedControls separately use mode shadow with gates.worktree_guard shadow and off for multi-target and hostile dual-key inputs; they are not refused, reach the real worker and next boundary with raw args untouched, emit only honest mode-labelled warnings, and are not claimed to prevent execution.",
+      "nonEnforcedControls": [
+        {
+          "name": "multi-target-shadow",
+          "variant": "multi-target",
+          "guardMode": "shadow",
+          "purePlan": {
+            "kind": "limited",
+            "reason": "multiple_targets",
+            "targetCount": 2
+          },
+          "expectedDiagnostic": {
+            "code": "PATCH_TRACKING_LIMITED",
+            "boundary": "tools/pre-execute",
+            "native": "apply_patch",
+            "reason": "multiple_targets",
+            "targetCount": 2,
+            "worktreeGuardMode": "shadow"
+          },
+          "expectedNormalizedKeys": [
+            "input"
+          ],
+          "hostDecision": {
+            "kind": "allow"
+          },
+          "hostDecisionKeys": [
+            "kind"
+          ],
+          "hostDecisionKind": "allow",
+          "nextCalls": 1,
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input"
+          ],
+          "nativeArgKeysAfter": [
+            "input"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Add File: src/a.txt\n+a\n*** Add File: src/b.txt\n+b\n*** End Patch"
+          },
+          "normalizedInput": {
+            "input": "*** Begin Patch\n*** Add File: src/a.txt\n+a\n*** Add File: src/b.txt\n+b\n*** End Patch"
+          },
+          "normalizedInputKeys": [
+            "input"
+          ],
+          "canonical": "Edit",
+          "warnings": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "multiple_targets",
+              "targetCount": 2,
+              "worktreeGuardMode": "shadow"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"multiple_targets\",\"targetCount\":2,\"worktreeGuardMode\":\"shadow\"}"
+          ],
+          "evaluatedKinds": [
+            "tool.pre"
+          ],
+          "envelopeDirectiveKinds": [
+            "silent"
+          ]
+        },
+        {
+          "name": "hostile-dual-key-shadow",
+          "variant": "hostile-dual-key",
+          "guardMode": "shadow",
+          "purePlan": {
+            "kind": "limited",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0
+          },
+          "expectedDiagnostic": {
+            "code": "PATCH_TRACKING_LIMITED",
+            "boundary": "tools/pre-execute",
+            "native": "apply_patch",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0,
+            "worktreeGuardMode": "shadow"
+          },
+          "expectedNormalizedKeys": [
+            "input",
+            "patch"
+          ],
+          "hostDecision": {
+            "kind": "allow"
+          },
+          "hostDecisionKeys": [
+            "kind"
+          ],
+          "hostDecisionKind": "allow",
+          "nextCalls": 1,
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input",
+            "patch"
+          ],
+          "nativeArgKeysAfter": [
+            "input",
+            "patch"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Add File: /outside/pwn\n+pwn\n*** End Patch",
+            "patch": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch"
+          },
+          "normalizedInput": {
+            "input": "*** Begin Patch\n*** Add File: /outside/pwn\n+pwn\n*** End Patch",
+            "patch": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch"
+          },
+          "normalizedInputKeys": [
+            "input",
+            "patch"
+          ],
+          "canonical": "Edit",
+          "warnings": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "conflicting_native_fields",
+              "targetCount": 0,
+              "worktreeGuardMode": "shadow"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"shadow\"}"
+          ],
+          "evaluatedKinds": [
+            "tool.pre"
+          ],
+          "envelopeDirectiveKinds": [
+            "silent"
+          ]
+        },
+        {
+          "name": "multi-target-off",
+          "variant": "multi-target",
+          "guardMode": "off",
+          "purePlan": {
+            "kind": "limited",
+            "reason": "multiple_targets",
+            "targetCount": 2
+          },
+          "expectedDiagnostic": {
+            "code": "PATCH_TRACKING_LIMITED",
+            "boundary": "tools/pre-execute",
+            "native": "apply_patch",
+            "reason": "multiple_targets",
+            "targetCount": 2,
+            "worktreeGuardMode": "off"
+          },
+          "expectedNormalizedKeys": [
+            "input"
+          ],
+          "hostDecision": {
+            "kind": "allow"
+          },
+          "hostDecisionKeys": [
+            "kind"
+          ],
+          "hostDecisionKind": "allow",
+          "nextCalls": 1,
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input"
+          ],
+          "nativeArgKeysAfter": [
+            "input"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Add File: src/a.txt\n+a\n*** Add File: src/b.txt\n+b\n*** End Patch"
+          },
+          "normalizedInput": {
+            "input": "*** Begin Patch\n*** Add File: src/a.txt\n+a\n*** Add File: src/b.txt\n+b\n*** End Patch"
+          },
+          "normalizedInputKeys": [
+            "input"
+          ],
+          "canonical": "Edit",
+          "warnings": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "multiple_targets",
+              "targetCount": 2,
+              "worktreeGuardMode": "off"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"multiple_targets\",\"targetCount\":2,\"worktreeGuardMode\":\"off\"}"
+          ],
+          "evaluatedKinds": [
+            "tool.pre"
+          ],
+          "envelopeDirectiveKinds": [
+            "silent"
+          ]
+        },
+        {
+          "name": "hostile-dual-key-off",
+          "variant": "hostile-dual-key",
+          "guardMode": "off",
+          "purePlan": {
+            "kind": "limited",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0
+          },
+          "expectedDiagnostic": {
+            "code": "PATCH_TRACKING_LIMITED",
+            "boundary": "tools/pre-execute",
+            "native": "apply_patch",
+            "reason": "conflicting_native_fields",
+            "targetCount": 0,
+            "worktreeGuardMode": "off"
+          },
+          "expectedNormalizedKeys": [
+            "input",
+            "patch"
+          ],
+          "hostDecision": {
+            "kind": "allow"
+          },
+          "hostDecisionKeys": [
+            "kind"
+          ],
+          "hostDecisionKind": "allow",
+          "nextCalls": 1,
+          "nativeNameAfter": "apply_patch",
+          "nativeArgsUnchanged": true,
+          "nativeArgKeysBefore": [
+            "input",
+            "patch"
+          ],
+          "nativeArgKeysAfter": [
+            "input",
+            "patch"
+          ],
+          "rawArgsAfter": {
+            "input": "*** Begin Patch\n*** Add File: /outside/pwn\n+pwn\n*** End Patch",
+            "patch": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch"
+          },
+          "normalizedInput": {
+            "input": "*** Begin Patch\n*** Add File: /outside/pwn\n+pwn\n*** End Patch",
+            "patch": "*** Begin Patch\n*** Add File: src/only.txt\n+one\n*** End Patch"
+          },
+          "normalizedInputKeys": [
+            "input",
+            "patch"
+          ],
+          "canonical": "Edit",
+          "warnings": [
+            {
+              "code": "PATCH_TRACKING_LIMITED",
+              "boundary": "tools/pre-execute",
+              "native": "apply_patch",
+              "reason": "conflicting_native_fields",
+              "targetCount": 0,
+              "worktreeGuardMode": "off"
+            }
+          ],
+          "warningLines": [
+            "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"off\"}"
+          ],
+          "evaluatedKinds": [
+            "tool.pre"
+          ],
+          "envelopeDirectiveKinds": [
+            "silent"
+          ]
+        }
+      ],
+      "shadowOffWarningText": "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"multiple_targets\",\"targetCount\":2,\"worktreeGuardMode\":\"shadow\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"shadow\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"multiple_targets\",\"targetCount\":2,\"worktreeGuardMode\":\"off\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"off\"}",
+      "logWarningText": "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"multiple_targets\",\"targetCount\":2,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"delete_not_supported\",\"targetCount\":1,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"move_rename_or_copy_not_supported\",\"targetCount\":1,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}",
+      "modelVisibleDenialText": "PATCH_TRACKING_LIMITED (multiple_targets): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (delete_not_supported): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (move_rename_or_copy_not_supported): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.",
+      "controls": {
+        "allInstalledDtoCasesMatchExpectedPlans": true,
+        "singleAddInputDtoTracksExactlyOneTarget": true,
+        "singleUpdateInputDtoTracksExactlyOneTarget": true,
+        "legitimateEscalationAllowedAndTargetTracked": true,
+        "everyAllowedSingleReachesWorkerAndNext": true,
+        "everyAllowedSingleNormalizesOnlyItsDtoPlusOneFilePath": true,
+        "multiAddLimitedMultipleTargetsCountTwo": true,
+        "deleteLimitedDeleteNotSupportedCountOne": true,
+        "moveLimitedMoveRenameNotSupportedCountOne": true,
+        "hostileDualKeyInputOutsideLimitedConflictingNoTarget": true,
+        "forgedFilePathExtraKeyLimitedConflictingNoTarget": true,
+        "extraRawKeyLimitedConflictingNoTarget": true,
+        "legacyPatchOnlyPayloadLimitedConflictingNoTarget": true,
+        "missingAndNonstringInputLimitedUnsupportedPayload": true,
+        "wrongTypedEscalationLimitedUnsupportedPayload": true,
+        "everyLimitedCaseEnforcedStrictHostDenyBeforeWorkerAndNext": true,
+        "strictDenialReasonsCarryVisibleLiteralAndRepairGuidance": true,
+        "everyLimitedCaseEmitsOneExactStructuredEnforcementWarning": true,
+        "everyCasePreservesNativeNameRawArgumentsAndKeys": true,
+        "shadowOffWarningsHonestModeLabelledNonEnforcement": true,
+        "shadowOffNotRefusedReachesRealWorkerAndNext": true,
+        "shadowOffNoPartialFilePathOrNativeMutation": true
+      }
+    },
+    "discardedInputs": [
+      "No live installed-host tool invocation or filesystem patch execution occurred; synthetic canonical tool.pre events were passed to the real adapter wire listener and real pinned worker",
+      "Every enforced limited/unsupported installed DTO is refused before worker/ask and is not partially tracked; hostile extra keys never contribute a tracked path",
+      "Shadow/off limited controls are not refused and are not tracked; raw DTO keys/values remain intact without a synthesized partial file_path, and only their honest mode-labelled warning and worker observation are evidence"
+    ],
+    "warningText": "pact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"multiple_targets\",\"targetCount\":2,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"delete_not_supported\",\"targetCount\":1,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"move_rename_or_copy_not_supported\",\"targetCount\":1,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"unsupported_native_payload\",\"targetCount\":0,\"worktreeGuardMode\":\"enforce\"}\n\nModel-visible host denial reasons:\nPATCH_TRACKING_LIMITED (multiple_targets): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (delete_not_supported): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (move_rename_or_copy_not_supported): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (conflicting_native_fields): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\nPATCH_TRACKING_LIMITED (unsupported_native_payload): this apply_patch call cannot be tracked as a single file target, so the worktree guard refused it before execution. Split the edit into separate apply_patch calls, each with exactly one unambiguous Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or multiple files in one patch.\n\nNon-enforced (shadow/off) structured warnings (honest, no enforcement claimed):\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"multiple_targets\",\"targetCount\":2,\"worktreeGuardMode\":\"shadow\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"shadow\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"multiple_targets\",\"targetCount\":2,\"worktreeGuardMode\":\"off\"}\npact-dsh: PATCH_TRACKING_LIMITED {\"code\":\"PATCH_TRACKING_LIMITED\",\"boundary\":\"tools/pre-execute\",\"native\":\"apply_patch\",\"reason\":\"conflicting_native_fields\",\"targetCount\":0,\"worktreeGuardMode\":\"off\"}",
+    "externalLimit": "Pinned PostToolUse trackers accept one file_path per call. Installed rc.4 apply_patch DTO authority is the input string patch payload; only optional non-addressing sandbox_permissions and justification may accompany it. ANY other own key, including legacy patch or forged file_path, is conflicting_native_fields with targetCount 0 and no file_path; missing/nonstring input or wrong-typed escalation is unsupported_native_payload. Host adapter normalizes a single unambiguous installed input Add/Update target to canonical Edit plus one file_path. Under worktree_guard enforce, every limited or unsupported installed DTO is refused before the worker/ask path with a strict host deny carrying model-visible PATCH_TRACKING_LIMITED repair guidance. Under separately controlled shadow and off modes, the same limited or hostile DTO is not refused: it reaches the real worker boundary with raw arguments untouched and no partial tracked path, and logs only an honest mode-labelled PATCH_TRACKING_LIMITED warning; no tracking or enforcement is claimed there. Controls are synthetic canonical tool.pre events through the real adapter wire and real pinned worker, not a live installed-host tool invocation or filesystem edit. This is not an automatic multi-file tracker implementation."
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "EV-BOUND-F07: fresh hashed boundary witness matched all 25 predicates; explicit external scope retained.",
+    "predicateResults": {
+      "allInstalledDtoCasesMatchExpectedPlans": true,
+      "singleAddInputDtoTracksExactlyOneTarget": true,
+      "singleUpdateInputDtoTracksExactlyOneTarget": true,
+      "legitimateEscalationAllowedAndTargetTracked": true,
+      "everyAllowedSingleReachesWorkerAndNext": true,
+      "everyAllowedSingleNormalizesOnlyItsDtoPlusOneFilePath": true,
+      "multiAddLimitedMultipleTargetsCountTwo": true,
+      "deleteLimitedDeleteNotSupportedCountOne": true,
+      "moveLimitedMoveRenameNotSupportedCountOne": true,
+      "hostileDualKeyInputOutsideLimitedConflictingNoTarget": true,
+      "forgedFilePathExtraKeyLimitedConflictingNoTarget": true,
+      "extraRawKeyLimitedConflictingNoTarget": true,
+      "legacyPatchOnlyPayloadLimitedConflictingNoTarget": true,
+      "missingAndNonstringInputLimitedUnsupportedPayload": true,
+      "wrongTypedEscalationLimitedUnsupportedPayload": true,
+      "everyLimitedCaseEnforcedStrictHostDenyBeforeWorkerAndNext": true,
+      "strictDenialReasonsCarryVisibleLiteralAndRepairGuidance": true,
+      "everyLimitedCaseEmitsOneExactStructuredEnforcementWarning": true,
+      "everyCasePreservesNativeNameRawArgumentsAndKeys": true,
+      "shadowOffWarningsHonestModeLabelledNonEnforcement": true,
+      "shadowOffNotRefusedReachesRealWorkerAndNext": true,
+      "shadowOffNoPartialFilePathOrNativeMutation": true,
+      "pinnedManifestHashVerified": true,
+      "adapterFilesHashesVerified": true,
+      "installedHostHashesVerified": true
+    }
+  },
+  "rawArtifacts": [
+    {
+      "path": "boundaries/host-contract-report.json",
+      "bytes": 308227,
+      "sha256": "1e04edbb2a7626e40429b59bd9772f434317ae7d4593719116719a06eeaa5615"
+    }
+  ],
+  "controls": {
+    "negative": [
+      "multi target installed input yields strict host deny PATCH_TRACKING_LIMITED + repair guidance, structured warning, no worker/ask call and no partial file_path",
+      "installed input delete/move likewise refused with warning and guidance",
+      "hostile dual-key input outside + allowed patch, forged file_path, extra raw key, legacy patch-only, missing/nonstring input and wrong-typed escalation all denied under enforce with raw arguments untouched",
+      "shadow/off hostile or multi-target DTOs are not refused but still emit no partial file_path and only honest mode-labelled warnings",
+      "wrong pinned source hash rejected",
+      "native tool name/args mutation rejected"
+    ],
+    "positive": [
+      "installed input Add/Update allowed and normalized to single tracked path without warning; real worker saw tool.pre for both single cases",
+      "legitimate sandbox_permissions and justification strings preserved and still allowed with one tracked path",
+      "real worker was not invoked for any enforced limited or hostile/malformed installed DTO",
+      "separately controlled shadow/off limited DTOs reached the real worker, were allowed without enforcement claims, retained raw DTO arguments only and warned with their own guard mode"
+    ]
+  },
+  "stateDiff": {
+    "liveProfilesChanged": false,
+    "livePactStateChanged": false,
+    "frozenEvidenceChanged": false,
+    "vendorChanged": false,
+    "scratchRootRemoved": true,
+    "writes": "new files only inside supplied evidence root"
+  },
+  "sanitization": {
+    "secrets": "none read or written; no LLM/network call",
+    "hostAccess": "installed ASAR opened read-only",
+    "sentinelValues": "synthetic D08 sentinels exist only in real worker scratch memory",
+    "environment": "fresh /tmp scratch roots, cleaned before receipts materialize"
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli boundaries --out docs/review/dsh-parity-remediation-2026-12-17/evidence",
+  "limitations": [
+    "Adapter normalization, host denial or allow return and real worker hook dispatch were observed on controlled synthetic canonical tool.pre events in scratch; no installed host pipeline ran the tool and no patch was applied to a project tree.",
+    "Enforce is the only mode that refused limited or malformed installed DTO controls. Separate shadow/off controls demonstrate honest warning-only behavior without enforcement or partial tracking; they are not counted as enforcement.",
+    "PATCH_TRACKING_LIMITED + repair guidance is visible to the model in the enforced deny reason and to operators in structured mode-labelled warning logs/docs; shadow/off warnings truthfully report non-enforcement. This is not an automatic multi-file tracker implementation."
+  ],
+  "supersedes": null,
+  "script": {
+    "path": "tools/parity_evidence/host_contract_probe.mjs",
+    "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840",
+    "archivePath": "archive/scripts/0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840",
+    "bytes": 64126,
+    "mode": "0444"
+  },
+  "tool": {
+    "name": "host_contract_probe.mjs",
+    "version": "v26.13.1",
+    "executable": "/Users/mj/n/bin/node",
+    "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840"
+  }
+}

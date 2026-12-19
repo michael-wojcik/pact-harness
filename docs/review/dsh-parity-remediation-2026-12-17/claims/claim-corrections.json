@@ -1,0 +1,700 @@
+{
+  "schemaVersion": 1,
+  "namespace": "docs/review/dsh-parity-remediation-2026-12-17/claims",
+  "generatedAtUtc": "2026-12-18T22:43:51.357Z",
+  "completeness": "complete",
+  "plan": {
+    "path": "docs/plans/dsh-behavioral-parity-remediation.md",
+    "revision": 27
+  },
+  "baseline": {
+    "worktree": "dsh-parity-remediation-2026-12-16",
+    "branch": "fix/dsh-parity-remediation-2026-12-16",
+    "commit": "b8c3f2776ec7ab99988923bef028779da4bc566f"
+  },
+  "frozenOracle": {
+    "frozenWorktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16",
+    "reportMarkdown": {
+      "path": "docs/review/dsh-behavioral-parity-2026-12-16.md",
+      "sha256": "47197b71130cf7f1ff3e64db7dd66afdbcbf60c6bc028b2566aa7630f400e8d7"
+    },
+    "reportJson": {
+      "path": "docs/review/dsh-behavioral-parity-2026-12-16.json",
+      "sha256": "9f225323efa7fda8860a8c994d3d8fa3c8c8ae4d97e1bbaddf1977e3434bc878"
+    },
+    "verdictTotals": {
+      "EQUIVALENT": 92,
+      "EQUIVALENT_BY_DIFFERENT_MECHANISM": 14,
+      "DIFFERENT_ACTIONABLE": 15,
+      "UNSUPPORTED_VERIFIED": 1,
+      "UNKNOWN": 58
+    },
+    "nonUnknownVerdicts": 122,
+    "findingsBySeverity": {
+      "P0": 0,
+      "P1": 1,
+      "P2": 8,
+      "P3": 1
+    },
+    "verdictsUpgraded": 0
+  },
+  "closureVocabulary": [
+    "closed_fixed",
+    "closed_verified_not_a_defect",
+    "closed_documented_external_limit"
+  ],
+  "corrections": [
+    {
+      "id": "D1",
+      "status": "closed_fixed",
+      "finding": "F-D1 / drift #01: event.tool.fail honestLimit described only an isError boolean and said no finer failure taxonomy was available; it did not describe the actual structured DSH failure mapping or the legacy typed-is_interrupt frame.",
+      "frozenRows": [
+        {
+          "id": "EVT-tool.fail",
+          "verdict": "DIFFERENT_ACTIONABLE",
+          "claimDriftStatus": "DRIFT_CONFIRMED"
+        }
+      ],
+      "frozenVerdict": "DIFFERENT_ACTIONABLE",
+      "verdictChanged": false,
+      "changedFiles": [
+        "docs/conformance/claim-matrix.json",
+        "python/tests/test_claim_matrix.py"
+      ],
+      "codeRefs": [
+        "adapters/dsh/lib/events.js:172-256,236-256",
+        "python/src/pact_harness/adapters/dsh.py:127-137"
+      ],
+      "tests": [
+        "python/tests/test_claim_matrix.py::test_d1_tool_fail_honest_limit_matches_the_actual_frame_and_frozen_verdict"
+      ],
+      "receipts": [],
+      "historicalReceipts": [],
+      "honestScope": "Failure remains the host's isError boolean, not a finer taxonomy. events.js toolEvent maps an isError result to tool.error {message, is_interrupt}. classifyToolFailureInterrupt uses host truth only: exec.signal?.aborted === true, structured error.info.name === 'AbortError', or the installed bare error.info.code 'ABORTED' or 'ABORTED_BEFORE_DISPATCH' (the installed values of the TOOL_ABORTED and TOOL_ABORTED_BEFORE_DISPATCH contracts, without the invented TOOL_ prefix). Unrelated typed failures and invented TOOL_ABORTED_* string codes classify as non-interrupt false; error prose is never inspected. Unknown or non-string shapes return null, and the legacy DSH adapter frame emits the error string only when the message is a string plus a typed is_interrupt boolean, failing closed to True for unknown/missing interruption. The frozen row stays DIFFERENT_ACTIONABLE; this is a documentation correction, not parity."
+    },
+    {
+      "id": "D2",
+      "status": "closed_fixed",
+      "finding": "F-01 / drift #02: the merge_guard_pre and merge_guard_post lifecycle description was incomplete; the old enforcement prose inferred safety from both gates reading the same tool_input.command key instead of documenting the one-use approval token and its fresh final-code retirement proof.",
+      "frozenRows": [
+        {
+          "id": "GATE-merge_guard_pre",
+          "verdict": "DIFFERENT_ACTIONABLE",
+          "severity": "P1",
+          "claimDriftStatus": "UNASSESSED"
+        },
+        {
+          "id": "HOOK-merge_guard_post",
+          "verdict": "DIFFERENT_ACTIONABLE",
+          "severity": "P1",
+          "claimDriftStatus": "DRIFT_CONFIRMED"
+        }
+      ],
+      "frozenVerdict": "DIFFERENT_ACTIONABLE",
+      "verdictChanged": false,
+      "changedFiles": [
+        "README.md",
+        "docs/platforms/dsh.md",
+        "docs/plans/dsh-behavioral-parity-remediation.md",
+        "docs/conformance/gate-matrix.json",
+        "docs/conformance/claim-matrix.json",
+        "docs/conformance/witness-bindings.json",
+        "python/tests/test_gate_matrix.py",
+        "python/tests/test_claim_matrix.py",
+        "python/tests/test_docs_claims.py"
+      ],
+      "codeRefs": [
+        "adapters/dsh/lib/events.js:172-256",
+        "adapters/dsh/lib/tools.js",
+        "adapters/dsh/lib/worker.js",
+        "adapters/dsh/index.js",
+        "vendor/pact-plugin/pact-plugin/hooks/merge_guard_pre.py:281",
+        "vendor/pact-plugin/pact-plugin/hooks/merge_guard_post.py"
+      ],
+      "tests": [
+        "python/tests/test_gate_matrix.py::test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt",
+        "python/tests/test_gate_matrix.py::test_d2_enforcement_docs_state_the_retirement_lifecycle_truthfully",
+        "python/tests/test_claim_matrix.py::test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts",
+        "python/tests/test_claim_matrix.py::test_stale_receipt_or_code_hash_cannot_keep_eligibility",
+        "python/tests/test_docs_claims.py::test_round1_review_corrections_are_documented_truthfully"
+      ],
+      "receipts": [
+        {
+          "id": "EV-RUNTIME-F01-ARMS",
+          "path": "docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json",
+          "fresh": true,
+          "finalCodeBound": true,
+          "sha256": "fba7c7cdca52d825162da095bce015055ceb76a60a488857d01d25654179193e",
+          "predicates": 801,
+          "armCount": 27,
+          "baselineSourceTreeSha256": "a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2",
+          "role": "Primary final-code-bound Round-23 runtime witness cited by the human-maintained governance declaration for merge_guard_pre eligible:true. The final official emitted-and-audited Round-23 EV-RUNTIME-F01-ARMS receipt on committed frozen tracked HEAD bbaee910c18d324385cd836d1ce56df091cbac52, canonical frozen source fingerprint a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2/345, installed host 0.3.0-rc.4 and plan Revision 27 is schemaVersion 2 with comparison.result match across 801/801 true predicates and the full emitted arm matrix of 27 unique arms matched pinned-hook expectations. The real exported adapter wire -> HarnessWorker -> Python worker -> pinned merge_guard_pre/merge_guard_post matrix proves immediate retirement after verified strict nested installed rc.4 foreground Bash guarded-merge success, after compound merge-success then typed is_interrupt:false post-success notify failure, and after truthful strict affirmative foreground terminal_send completion; it retains the token on conflict, unrelated typed failure, known or unknown interruption, background or promoted terminals, uncertain terminal arms and DTO negative mutants, with AskUserQuestion approval mint and Cancel controls. Round-23 corrects the inaccurate Round-22 pinned-session resolver documentation truth: the pinned-session resolver tests were always correct and the earlier Round-22 universal statement that all new resolver tests were pathless typed errors is withdrawn. Round-23 changes no resolver production code. Round-23 separately lands the measured S1 JavaScript product fix in adapters/dsh/lib/project-memory-guard.js: bestEffortPinState previously used ECMAScript /iu against pinned Python shared.claude_md_markers._HTML_BLOCKS re.I literal folds, so opening <scrİpt> (U+0130) yielded pinned pin-state found/count 2 but old JS count 1, with closing and no_markers variants also diverging. The fix changes only MARKDOWN_HTML_BLOCKS type-1 start/end recognition for script, pre, style and textarea using explicit flag-free character classes derived from Python re.I literal folds: i/I plus U+0130 and U+0131, s/S plus U+017F; the generic helper also encodes k/K plus U+212A although those four type-1 tokens do not use k. Other Markdown parsing, pin counting, types 2-5, exports and dependencies are unchanged. This is bounded measured type-1 HTML token literal scope and claims no universal or full Python-versus-JavaScript regex or Unicode parity. Round-23 tests are added only in adapters/dsh/test/project_memory_guard.test.js: the existing pinned-oracle differential gains 10 named Unicode cases; the new type-1 matrix has 228 documents consisting of 60 distinct positive variants and 168 negative fold controls with fixed independently derived verdicts cross-checked against the real pinned Python oracle; and a deterministic corpus has 180 seeded mixed Unicode documents plus 2 structured positive found cases verified against that oracle. Dated pre-freeze owner-reported candidate observations of 43 passed for the targeted two-file Node run project_memory_guard.test.js plus project_memory_integration.test.js and 524 passed, 0 failed, 0 skipped, 0 cancelled for the full adapters/dsh tests/*.test.js suite, with the lead independently re-running the focused matrix green, are scoped nonofficial observations only; they add no runtime-witness arm or predicate. The emitted Round-23 receipts on final frozen source establish F01 801 predicates across 27 arms, D7 209 predicates, F05 18 predicates and D08 11 predicates. Round-23 changes no receipts-production behavior or installed-host code, patches no installed host, and changes no gate verdict, parity verdict or promotion. Round-22 product behavior and the F-ARCH-R21-01 verified-not-defect record remain landed and govern current socket-parent and pinned-session-leaf classification. Round-23 changes no F01 matrix arm or predicate and is not claimed as direct measured coverage of the S1 type-1 pin-state seam; its owning deterministic JS tests are separate. Retained landed behavior includes identity-anchored non-reaping owned-process-group receipt supervision, raw-policy versus sanitized bounded diagnostic attribution, independent per-origin turn-stopping handling separate from enforced-first block/refusal selection, bounded canonical task identities and dependencies, descriptor-only admission, strict tool normalization, native-recipient projections, whole-bundle raw-answer validation and earlier landed hardening. Only final emitted-and-audited Round-23 receipts at the exact frozen final Round-23 source tree supply current proof; the Round-22 official generation, Round-21 and earlier official generations and superseded receipts are historical evidence and cannot retain eligibility. Promotion eligibility itself is a human-maintained static matrix declaration bound by governance docs/tests, not enforced or verified by the evidence audit."
+        }
+      ],
+      "historicalReceipts": [],
+      "honestScope": "Receipt command cleanup is identity-anchored non-reaping supervision of the fresh owned session/process group. The leader is anchored only while unreaped (live or zombie) by C-locale ps pid==pgid==leader plus its start token; its exit is observed with os.waitid WEXITED|WNOHANG|WNOWAIT without reaping. Numeric os.killpg TERM or KILL is sent only after positive fresh ps snapshot revalidation while Popen.returncode is still None. An exited zombie leader is retained until a fresh snapshot proves it exited or is a zombie and no live non-zombie same-group members remain; only then does Popen.wait reap it. Unanchored, unverifiable, missing or malformed ps, already-reaped or mismatched leaders raise ProcessCleanupError without numeric signalling and preserve producer scratch/stage; the embedded runner reports cleanup failure as structured JSON with reserved exit 86, including handled catchable interruption, and it installs no SIGTERM handler on module import. There is no numeric PGID liveness check or signalling after reaping and no fallback. Descendants that call setsid or start_new_session remain unobserved and outside receipt cleanup; a detached pipe holder surfaces OwnedProcessTimeout rather than false success. Binary reader threads drain stdout/stderr, preserving large output, invalid UTF-8 by replacement and partial timeout output. Receipts disclose processGroupSupervised:true, processGroupAnchoring:identity_anchored_non_reaping_unreaped_leader and processGroupScope for that verified fresh group only, with no broader process-tree guarantee. ps lstart is a coarse textual start marker, not pidfd or cgroup ownership; if verification is unavailable, cleanup may need operator action from the preserved scratch. The figure '2 of 14' was the position at the dated 2026-12-02 profile capture (14 gate/policy rows then), not a present-tense count: the current matrix has 15 rows (13 gates + 2 policies) and records each row's own mode, parity and promotion eligibility. Rows that are not parity-proven are gaps, not evidence of parity, and shadow mode never denies. The claim is the capability, not per-gate parity. The c9 waterfall is a test-local replica, not a class-A witness: a PACT deny survives a reviewer allow, approval=never short-circuits before the bridge, and the real listener ordering is the class-B lane c9-b1..b3. Only the final official emitted-and-audited Round-23 EV-RUNTIME-F01-ARMS receipt on the exact frozen Round-23 source tree establishes the current condition: schemaVersion 2, comparison.result: match, all emitted predicates true and its full emitted arm matrix matched pinned-hook expectations, bound to that final source. Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts. The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility. gates.py checks static parity/blocker consistency only, not measured evidence coverage. Audit success therefore says nothing about whether eligible:true is justified; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligible:true, and stale evidence never rewrites live gate behavior. The runtime-witness deterministic suite exercises its full emitted arm set: the affirmative installed terminal arm plus exactly seven uncertain terminal arms (nonzero exitCode 1; still-running inferred_idle; timeout while running; timeout with exited status and exitCode 0 under a non-session_exit waitReason; exited with non-null signal SIGTERM; explicit submit:false; contradictory session_exit with exited running status), each carrying a success-looking viewport and preserving the wrapped raw DTO and active real token, with broader direct-test negatives covered separately; these are the deterministic measures the official final receipt verifies. Native pwsh foreground success, landed in Round 7 and retained through Round-23, follows the same strict closed descriptor-only contract and retires the pinned token; malformed, uncertain or disallowed results, including pwsh remote sandbox fields, remain wrapped and active, and Historical earlier-round record, superseded by Round-21 and later Round-22 and retained for provenance only: the legacy flat bash success compatibility fixture is only a closed affirmative native-bash-only shape: a plain own-data record with no own kind, keys restricted to stdout and stderr strings, exitCode a finite number exactly equal to 0, and optional own interrupted exactly false; missing interrupted is allowed, and the normalized success sets interrupted:false. Any other, unknown or extra key (including error, isError, errorMessage, interruption or signal), wrong type, nonzero or non-finite exitCode, truthy or nonboolean interrupted, accessor, exotic or proxy value, or native pwsh remains the untouched raw value; strict installed foreground DTO normalization and descriptor-only JSON argument admission are unchanged. Round-19 project-memory pinned baseline containment requires both a normalized lexical strict-descendant check of baselinePath under raw request stateRoot and a canonical resolved(strict=False) strict-descendant check under the canonical stateRoot; only after both pass does the resolver return the canonical resolved baselinePath. A symlink-alias stateRoot is accepted while raw request.stateRoot echo, pinned sessionDir spelling and target are preserved. Equality or escape in either check, or canonicalization OSError, RuntimeError or ValueError, fails as typed ERROR_MISMATCH resolver_mismatch before returning any baselinePath; these are point-in-time checks without openat2, TOCTOU-free, existence or creation guarantees. Round-20 tightens adapter-support confinement without an installed-host patch or any parity verdict or promotion change. After normalized lexical strict-descendant checks and before lenient resolve(strict=False), project-memory pinned-baseline resolution probes raw stateRoot and baselinePath with os.path.realpath(strict=True) solely to detect an OS-reported symlink loop (ELOOP), raising typed ERROR_MISMATCH resolver_mismatch before any baselinePath is returned. Exact state-root message: cannot canonicalise state root: symlink loop detected while resolving state root. Exact baseline message: cannot canonicalise pinned baseline path: symlink loop detected while resolving baseline or its parent components. State-root ELOOP rejection runs before the public isdir availability gate; a cyclic pinned session-directory RuntimeError containing symlink loop maps to the baseline mismatch while other RuntimeErrors keep their distinct pinned-derivation diagnostic. Non-loop canonicalization OSError, RuntimeError or ValueError retains the existing typed mismatch; contained symlink-alias roots and contained leaf symlinks to existing targets remain accepted where the existing checks allow them, raw echoes and pinned sessionDir spelling remain untouched, and the same pathless error keys apply with no baselinePath and no mutation. Checks are point-in-time only, with no pinned handle or openat2, no TOCTOU-free, existence or creation guarantee, and no other resolver paths refactored. For adapter atomic state publication, both the existing-leaf preflight before temporary creation and the second leaf check after fsync and close require a regular file after symlink refusal. An existing directory or other non-regular leaf is rejected as typed STATE_PATH_UNSAFE with exact message pact-dsh: state leaf is not a regular file: <canonical target>, without chmod, replacement or a new persistent directory, with only the owned temporary cleaned up. At rename only a native error whose code is EISDIR is normalized to typed StatePathError STATE_PATH_UNSAFE with the same exact canonical-target message and original native Error preserved as cause; every other rename error is rethrown as the identical original object without guessed errno mapping. Existing compact temporary names, collision refusal, O_EXCL|O_NOFOLLOW, owned same-UID regular leaf, mode 0600, fsync, cleanup and explicit suffix behavior remain retained. These are point-in-time path guards without a pinned directory handle: same-UID substitution can still make publication fail typed on the host, but it is neither prevented nor rolled back. EISDIR mapping was directly observed only on the macOS host; other errnos are synthetic injected objects only, and deterministic instrumentation at the fsync or rename seam is not a scheduler or multiprocess race proof. Those Round-20 product corrections changed no installed host, parity verdict or promotion. Dated owner and lead candidate observations were not official evidence. Only a final emitted and audited Round-20 receipt at that earlier exact frozen source established the then-current measured counts; that Round-20 authority statement and its receipts are historical only and superseded by Round-21. Round-21 supersedes the earlier Round-20 default derived adapter socket-parent repair description and its session-leaf loop classification; those earlier statements were later superseded or refined and do not describe the then-current Round-22 startup or resolver classification; Round-22 further refines ancestor ownership and records F-ARCH-R21-01 as verified not a defect. Historical Round-21 record, retained as accepted at that earlier freeze for provenance only; its product behavior remains landed except where Round-22 ownership qualifications refine it, and its official proof authority is superseded by Round-22. Round-21 adds a narrow adapter-owned socket-parent mode for HarnessWorker's default derived path with stateRoot. preparePrivateSocketPath(socketPath, stateRoot, {configured, adapterOwned}) requires mutually exclusive booleans; explicit configured socketPath, direct/default CLI without opt-in and unopted helpers retain prior strict or legacy contracts without this alias allowance. adapterOwned requires string/String stateRoot, raw absolute parent equal to path.resolve(String(stateRoot))/pact-harness and a derived dsh-<pid>-<counter>.sock leaf. It resolves the operator state-root alias to its physical root, refuses the filesystem anchor, requires the canonical pact-harness parent to already be a real same-UID exact-0700 directory or creates only missing directories 0700 beneath the resolved prefix, never chmods or repairs an existing broad, foreign, symlinked or mismatched leaf, requires canonical parent equality with expected parent and observed raw-parent realpath, and returns raw absolute alias spelling so a short operator symlink alias can start a real worker within AF_UNIX limits. Existing below-root symlinked parents are refused with typed StatePathError MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves are refused with typed StatePathError STATE_PATH_UNSAFE without victim mutation. HarnessWorker passes hidden optional --adapter-state-root only for this opt-in default. warm.serve(strict_parent=True, adapter_state_root=...) validates before hooks import, revalidates after tree pin before unlink/bind requiring the same canonical parent path, and write_identity_record(adapter_state_root=..., expected_parent=validated_parent) revalidates before payload and again before dead-record pruning or temp creation. Raw spelling is kept for bind, identity and cleanup. These point-in-time same-UID cooperating-agent pathname checks compare canonical paths, not inodes or directory-handle identities; they give no openat2 atomicity or privilege separation and cannot prevent concurrent same-UID rename between validation and bind/write. Round-21 also extends project-memory symlink-loop refusal to the pinned session-directory leaf under <stateRoot>/pact-sessions/<safe_slug>/<safe_session>. A self or multi-step cyclic session leaf is refused deterministically as typed ERROR_MISMATCH resolver_mismatch with the stable message cannot canonicalise pinned session directory: symlink loop detected while resolving the pinned session directory on supported Python versions. The earlier baseline/parent and state-root cyclic messages remain retained. On the pinned derivation RuntimeError path the adapter classifies a real loop by probing the operands baseline/parent first and then the pinned session candidate, mirroring pinned slug/session sanitization only to identify which component loops and never matching exception text; a baseline or parent loop keeps its stable baseline diagnosis, a cyclic session leaf reports the session message, and a valid sibling baseline still resolves when only the session leaf loops. A non-loop pinned-derivation RuntimeError, and the Python 3.12-style loop normalization that is not attributable to a real loop by operand probing, keeps the distinct generic typed diagnosis pinned session directory derivation failed: RuntimeError: ... rather than the cyclic session message; other canonicalization errors retain their prior handling. The failure is typed and pathless with no baselinePath, no tree or state mutation, and existing point-in-time metadata-only reading without openat2, pinned directory handles or path-absence guarantees remains unchanged. The earlier Round-19 and Round-20 proof-authority sentences and Round-20 default-socket-repair or session-leaf classifications are historical records of superseded generations only. At that earlier Round-21 freeze, proof authority was only the final official emitted-and-audited Round-21 receipts on the exact frozen Round-21 source tree. Those Round-21 product corrections changed no installed host, parity verdict or promotion. Dated owner candidate observations are not official evidence and establish no measured count or eligibility; at that earlier freeze only final emitted and audited Round-21 receipts at the exact frozen Round-21 source tree established the then-current measured counts. Round-22 superseded that Round-21 official proof authority and its earlier ancestor-ownership wording at that earlier freeze; those Round-22 rules no longer govern current proof. Historical Round-22 record, accepted at that earlier freeze and retained for provenance only: its product behavior remains landed, while its inaccurate universal description of all new resolver tests is withdrawn and corrected by the Round-23 authority below. Round-22 refines ownership checks for the Round-21 adapter-owned strict socket-parent mode without adding an installed-host patch or widening legacy helpers. In JS strict existing-state validation, existing non-final ancestors may be owned by the current uid or root uid 0 (for example root-owned /private/tmp platform aliases); foreign-owned ancestors are refused before creating state or private directories or repairing them, while the final existing adapter-owned state root must be owned by the current uid and newly created directories are owned by the current user with mode 0700. A missing canonical root beneath a root-owned platform prefix is supported; root-owned existing final state roots and foreign roots or ancestors are refused. Python _canonical_adapter_root refuses the filesystem root, requires an existing physical canonical root to be a real directory owned by the current effective uid, and for a missing root requires its nearest existing physical ancestor to be owned by the current effective uid or root; foreign ancestors are refused before creation. The retained Round-21 guarantees remain: adapter-owned mode requires the exact raw derived parent and dsh-<pid>-<counter>.sock leaf shape; explicit configured paths, direct/default CLI without opt-in and unopted helpers retain prior contracts; raw alias spelling is returned for bind, identity and cleanup; JS and Python validations occur before hooks import, after tree pin before unlink/bind, and before identity payload, dead-record pruning or temp creation. Existing below-root symlinked parents remain typed MIRROR_SYMLINKED_COMPONENT, while existing broad, foreign-owned, non-directory or bad-shape leaves remain typed STATE_PATH_UNSAFE without victim mutation. These remain point-in-time cooperating same-UID pathname checks, not inode or directory-handle identity, openat2 atomicity, privilege separation, or TOCTOU immunity. Round-22 retains Round-21's dedicated cyclic pinned-session-leaf rejection and records architectural concern F-ARCH-R21-01 as verified not a defect, with no production resolver change. The pinned PACT v4.9.5 session-directory derivation sanitizes every character outside [A-Za-z0-9_-] to underscore, including dots; a raw public session id claude-md-baseline.json therefore maps to the distinct underscore leaf claude-md-baseline_json and cannot name the dotted baseline leaf claude-md-baseline.json. A cycle at the actual dotted baseline with a reserved-looking raw id truthfully reports the baseline message; a cycle at the actual sanitized underscore session leaf reports the dedicated message cannot canonicalise pinned session directory: symlink loop detected while resolving the pinned session directory, even when the raw id contains dots. New Round-22 tests cover cyclic dotted baseline self and multi-step cases with a reserved-looking raw id, cyclic sanitized underscore session-leaf self and multi-step cases with that raw dotted id, and valid baseline resolution with the session id landing at its distinct sanitized leaf. The cyclic negative cases return typed pathless ERROR_MISMATCH resolver_mismatch with no baselinePath and no tree or state mutation. The separate valid non-cyclic baseline-resolution case returns status ok and ok true with baselinePath present at the resolved existing dotted baseline claude-md-baseline.json and sessionDir at the distinct sanitized underscore leaf claude-md-baseline_json; it does not create that sanitized leaf and leaves the tree and state unchanged. Earlier R21 behavior remains landed: baseline/parent and state-root cyclic messages are retained; RuntimeError classification probes operands rather than matching exception text, keeps a distinct generic pinned-derivation diagnostic for non-loop or unattributable failures, and reads metadata only point-in-time without openat2, pinned handles or path-absence guarantees. The earlier Round-21 official proof authority and its dated ownership wording are historical after Round-22 source changes; Round-22's ancestor-ownership refinement and verified-not-defect correction governed the then-current Round-22 socket-parent and pinned-session-leaf classification. At that earlier freeze, Round-22 proof authority was only the final official emitted-and-audited Round-22 receipts on the exact frozen Round-22 source tree. These corrections change no installed host, parity verdict or promotion. Dated owner candidate observations are not official evidence and establish no measured count or eligibility; only final emitted and audited Round-22 receipts at the exact frozen Round-22 source tree established that freeze measured counts. Round-9 hook-facing task and recipient projections leave model-facing data untouched. Canonical TaskCreate from native team_task_create accepts only a strict descriptor-only closed plain installed flat task view with the required and optional TaskView fields exactly typed and returns a fresh {task: {...}} without invented metadata, updatedFields or statusChange; anything malformed or exotic stays wrapped as {value}. Canonical TaskUpdate is deliberately not projected and stays the honest raw {value} wrapper so pinned task_lifecycle_gate still reads disk metadata rather than a shadowed empty surface; Round-10 does not claim universal deep cloning, and normalizeTaskArguments passes nested blocked_by and write_scopes arrays by reference while shallow snapshots retain other nested references. SendMessage native send_message deletes forged raw to and exposes a nonblank string native agent as that exact to; TaskStop native stop_agent deletes forged raw task_id and shell_id and exposes a nonblank native agent's trimmed identity as task_id; native fields stay untouched and malformed raw args or a blank native agent project no forged recipient. Hook-facing AskUserQuestion projection leaves model-facing data untouched. Round-10 snapshots descriptor-only, once, every nested structure consumed by this projection: questions array, each question's optional options array and option records, answers array, each raw answer record and optional selected array. Consumed nested records must be ordinary or null-prototype plain records with only own enumerable string-key data descriptors (no accessors, proxies, exotic prototypes, symbols or non-enumerable properties), while consumed nested arrays must be dense strict plain arrays with exact index keys, no sparse slots, accessors, proxies, exotic prototypes, symbols or extra properties. Extra own enumerable string-key data fields on records are allowed: question records and option records retain them as copied own data properties in the hook-facing projection (with options snapshotted and multiSelect projected), while raw-answer fields beyond id, selected and custom are ignored for projection. Any failure returns the whole original result as {value}, with no partial dictionary, mint or consumption. This scoped guarantee is not a universal deep clone; normalizeTaskArguments still passes nested blocked_by and write_scopes arrays by reference and shallow snapshots retain other nested references. Questions and answers must be nonempty plain arrays and every question must have a strict plain own nonempty string id and own nonempty string question text; any malformed/nonplain/empty identity or any duplicate id or duplicate exact question text in the whole bundle returns raw {value} with no partial projection, mint or consumption. Each raw answer must be a strict plain record with an own nonempty string id; any malformed answer record, missing, blank, non-string, duplicate or unknown answer id fails the whole bundle closed to raw {value}, with no partial mapping, mint or consumption. Raw selected is read from its strict snapshot once and filtered to truthy strings. Tagged/custom outputs are collision-safe against the global union of offered string labels from all plain questions including unanswered. Ordinary raw selected-only answers remain plain submitted labels only for proven single-select questions with no duplicate offered labels and exactly one nonempty string element: an exact offered label wins, or unambiguous installed Recommended-suffix restoration back to the original offered label may proceed; that ordinary click can mint and a successful guarded Bash merge consumes it. Multi-select in either mode spelling, multi-element/mixed/malformed/unoffered/ambiguous or duplicate-label answers, and custom-only or mixed answers use exact PACT selected/custom tags with collision suffix space [collision N] from 2 avoiding the global offered union; tagged outputs never equal an offered label and such answers cannot mint or consume. Blank-only selected entries are filtered; whitespace-only custom is absent and fully empty answers skip. Any true, nonboolean, conflicting or malformed mode value fails closed as multi-select; a valid installed snake_case multi_select projects to camelCase multiSelect without mutating native values. These are real pinned-hook and pinned-worker test facts, not live UI claims. Round-12 makes root-group verification explicit in runtime-witness termination diagnostics: root identity is captured only while proc.poll() is None from a successful snapshot with pid==pgid==root_pid and a ps-start; rootAnchorState is never_verified, anchored, verified_empty or revoked, rootIdentityVerified and rootAnchorCaptured report the condition, and rootUnverifiedReason is transientSnapshotOrFastExit or rootIdentityMismatchRevoked. A normal exit whose root was never verified or was revoked is non-ok root_group_unverified with groupGone:false even if observed residual targets disappear. Verified anchored PGIDs are intentionally cleaned with killpg, including unsampled surviving same-group members after an observed detached leader exits; only verified anchors authorize numeric-group targeting and unverified numeric PGIDs are never signalled. termination.treeSnapshot.groups is candidate pre-signal inventory, not verified anchors or proof of signalling. Forced inactivity, hard-ceiling or output-limit fallback directly signals only the live unreaped root's individual PID; a forced run that never verifies root remains non-ok, root_group_unverified when gone and reaped is confirmed and otherwise termination_failed. External limits remain, including transient first-sample or early-exit quiet same-root-group survivors and bounded PGID-reuse TOCTOU. Round-17 initially updated receipt report authority and ownership-proof propagation while retaining identity-anchored, non-reaping cleanup and the Round-16 interruption lifecycle. The embedded runner uses one reporting classification and emission authority: ordinary stdout is staged in memory, SIGTERM is masked for emission, handled or pending OS signals and ownership proof are checked, and handled or deferred SIGTERM dominates ordinary success or errors including the emit step; ordinary output is withheld whenever termination was observed or proof is unavailable. Cleanup-failure reporting masks SIGTERM, retries structured JSON serialization and uses a failsafe when retries exhaust. The prior broad RuntimeError pass-through is narrowed to cleanup-classified ProcessCleanupError only; raw RuntimeError or other unexpected BaseException at wait, finalization or reporting checkpoints enters bounded anchored cleanup and produces a truthful ProcessCleanupError or embedded reserved exit 86. Active-child and sticky-unverified accounting is retained. A public ProcessCleanupError has owned_group_verified True only from a fresh verified drain, actual reap, or an early ordinary failure before the child started; wrappers copy or conservatively downgrade that proof, the producer propagates verified versus unconfirmed diagnostics and always preserves scratch, and exit 86 stays reserved. Only catchable handled SIGTERM and injected BaseException at controlled checkpoints are covered; SIGKILL, os._exit, native crash, direct file-descriptor writes and hard termination remain outside it. A narrow final ordinary-stdout underlying-delivery race remains inherent, and Python handlers are not universal asynchronous-signal safety. Round-17c/d introduced a bounded embedded reporting stdout delivery observer at that active Python-level reporting seam; Round-18 documentation-only corrections state its lifecycle and character-count semantics accurately without changing receipts-production behavior. In owned evidence tooling, payload serialization and the literal cleanup failsafe are bounded in memory before attaching the embedded reporting stdout delivery observer, which wraps only the active Python-level stdout text seam. It records Python-level write and flush outcomes, counts Python str characters returned by strict built-in int counts against the staged text length, and confirms delivery only after at least one write, exact complete character counts, and a clean unambiguous flush. These are character counts, not byte measurements: the active json.dumps default ASCII escaping makes them coincide with UTF-8 byte counts for that active serialized payload only, and this fact does not generalize to arbitrary Unicode text or native streams. After attachment, failed attempts retry only while the observer reports the stream untouched, with zero characters forwarded and no ambiguity; only a rejected write returning strict integer zero can leave it untouched for bounded retry, whereas an exception, non-integer, None, out-of-range or short positive count, or non-None flush result is ambiguous and suppresses any further write. Complete confirmed delivery returns immediately and is never retried. A writer seam claiming success without observer confirmation while untouched breaks to a single checked direct cleanup failsafe, or fails the ordinary commit; bounded retry exhaustion also fails closed. Once any positive character count was forwarded or an attempt is ambiguous, cleanup append is suppressed and cleanup failure is reported at reserved exit 86. Partial or ambiguous ordinary delivery raises delivery_error ProcessCleanupError mapped to reserved exit 86 without a cleanup suffix even if complete-looking characters were forwarded; partial cleanup JSON may leave only a prefix and still exits 86. Direct file-descriptor, pre-bound native or external writes, SIGKILL, os._exit, native crash and hard termination are outside the observer; it is not transactional and gives no exactly-once guarantee on a broken stream. Earlier Round-17 staged stdout, SIGTERM masking, termination dominance, cleanup-reporting masks and failsafe, narrow RuntimeError pass-through, accurate owned_group_verified proof propagation and preserved scratch remain retained. Retained Round-14 to Round-16 boundaries: cleanup attempts use anchored TERM, grace and KILL under fixed absolute deadlines never reset, finite interruption budgets fail closed as unverified ProcessCleanupError with preserved scratch beside possibly live owned processes that may need external operator cleanup, and interrupted verified drain or reap reports failure with verified proof rather than success. Process snapshots decode strictly as UTF-8 and fail closed; a racing PermissionError permits drained success only after a fresh anchored snapshot shows an exited or zombie leader with zero live non-zombie same-group members; other signal errors fail closed; unverified PGIDs are never numeric-signalled and there is no numeric liveness or signal after leader reaping and no fallback. Internal retry bounds and deadlines are implementation limits, not public timing guarantees, and this is not universal process-tree containment. Round-17c/d refines the product and Python-contract side of turn_stop origin-gate admission and selection. A present gate must be a string of at most 200 Unicode code points with at least one code point outside the shared 30-code-point blank set U+0009 through U+000D, U+001C through U+0020, U+0085, U+00A0, U+1680, U+2000 through U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF. U+200B is nonblank and host trim or strip is not the contract. A non-string, overlong or raw-blank gate rejects the whole envelope. The raw validated gate is preserved unchanged for policy and provenance even when a pure control such as U+0001 is admitted raw, drives policy and is omitted by separate diagnostic rendering sanitization; rendered attribution is not a claim of visual gate exactness. The optional additive gate exists only on validated v2 turn_stop; absent or null legacy wire stays wire-valid but unattributed with no authority, guidance or steering suppression. turnStopOf returns only {continue:false, stopReason, gate:string|null}; turnStopAttribution uses only the validated stop directive's own gate and never meta.hook, a deny or block rule/gate, fallback metadata or stop text. The mirrored Python contract uses the same raw blank set and optional gate; the current decoder stamps the actual registered emitting hook including missing-reason fallback, and the fold preserves the first authored winning directive and its own gate while a later authored stop replacing an earlier fallback carries its own gate. Version-1 wire bytes are unchanged and cannot carry turn_stop; legacy unattributed v2 wire bytes remain unchanged while current output emits the additive gate, and older strict readers reject the field fail-closed without a new handshake. Block and refusal selection is enforced-first, while agent/turn-stopping turn_stop origin handling is independent of and evaluated before block selection. At tools/pre-execute the raw validated gate selects origin policy and is preserved for provenance while emitted turn_stop_requested and turn_stop_unattributed hook, gate and reason fields are sanitized, bounded renderings rather than raw values; rendering may omit control characters, normalize line endings, truncate overlong fields or show a pure-control raw gate as empty without replacing or changing the raw gate used for policy. An enforced origin appends bounded visible guidance once only to an existing enforced strict deny and logs turn_stop_requested with shadowed:false carrying sanitized, bounded attribution hook and gate fields and a sanitized, bounded reason, never the raw gate or necessarily the verbatim actual hook; it never fabricates a deny or guidance when none exists. A shadow origin logs turn_stop_requested with shadowed:true and those same rendered attribution and reason fields as diagnostic only without guidance or altering unrelated enforced decisions; off is silent and inert; missing or null origin logs distinct bounded turn_stop_unattributed with gate:null and rendered attribution hook and sanitized, bounded reason and no guidance or suppression. At agent/turn-stopping, when a validated turn_stop exists the adapter first evaluates its own stop origin gate independently of any block directives: an enforce origin logs turn_stop_requested with hostAlreadyStopping:true, omits the shadowed field entirely and returns immediately suppressing steering regardless of whether any enforced block exists, using sanitized, bounded turn_stop attribution hook and gate fields and a sanitized, bounded reason rather than any block; the raw validated gate still drives policy and provenance even when its rendered form is empty; a shadow origin always logs turn_stop_requested carrying those same sanitized, bounded attribution and reason fields with shadowed:true and hostAlreadyStopping:true and continues regardless of any enforced block, without suppressing that block steering; off is silent and continues; missing or null origin logs turn_stop_unattributed gate:null carrying rendered attribution hook and a sanitized, bounded reason and continues. A legacy, off or unattributed stop does not itself suppress later block policy. After those origin decisions, the separate block branch selects the first visible enforced block even after an earlier shadow or off entry and that block alone steers using its own gate and sanitized bounded reason unless loop guard or an unavailable or failing sink prevents it; with no visible enforced block, a visible shadow block yields only the existing would-have-refused-turn-end diagnostic and never steers. The same block branch applies when no turn_stop is present. Post-execute selects the first visible enforced block even after an earlier shadow or off entry and uses the first visible shadow only as fallback diagnostic; pre-step rejects on the first visible enforced deny and logs a shadow only when none is enforced. The agent/turn-stopping origin log is either shadowed:true or omits shadowed and never reports shadowed:false, and a block gate or reason is never the source of an origin log. Existing block, loop and sink behavior is otherwise preserved, and no graceful host turn end, steering capability or enforcement promotion is claimed. Fresh D7 validation requires the real additive gate naming acceptance_stall_launcher and rejects missing, null, raw-blank, overlong, non-string, wrong-origin and cross-mode-differing gates while retaining its deterministic 209 emitted predicates and controlled calls 1–6 shadow-never-steering evidence. Fresh F05 boundary validation likewise requires that real gate; the fresh controlled rc4 probe exercises 14 checks and the fresh Round-23 F05 boundary receipt carries 18 emitted predicates, adding two positive attribution controls beyond the historical 16, which remains 16 and is never substituted. This remains structured intent and diagnostic guidance only: no installed live host or model turn is ended gracefully, D7 stays shadow, blocked and ineligible, and EXT-F05 remains a documented external limit. These turn-stop and policy corrections are product/contract changes separate from owned receipts observation tooling and change no installed host, gate verdict, parity verdict or promotion status. Round-17 also extended the separate adapter-support hardening with no gate verdict, parity claim or promotion change. Confined atomic state writes retain predictable normal temporary names only while the component fits, and otherwise shorten only the temporary name to a hidden compact 128-bit-random same-directory name while leaving target and returned paths unchanged; the same O_EXCL|O_NOFOLLOW, owned regular same-UID leaf, mode 0600, fsync and rename checks apply, automatic compact-name collision fails closed as typed STATE_PATH_UNSAFE without replacing or deleting the existing entry, and explicit legacy temporarySuffix behavior is unchanged. For adapter atomic state publication, both the existing-leaf preflight before temporary creation and the second leaf check after fsync and close require a regular file after symlink refusal. An existing directory or other non-regular leaf is rejected as typed STATE_PATH_UNSAFE with exact message pact-dsh: state leaf is not a regular file: <canonical target>, without chmod, replacement or a new persistent directory, with only the owned temporary cleaned up. At rename only a native error whose code is EISDIR is normalized to typed StatePathError STATE_PATH_UNSAFE with the same exact canonical-target message and original native Error preserved as cause; every other rename error is rethrown as the identical original object without guessed errno mapping. Existing compact temporary names, collision refusal, O_EXCL|O_NOFOLLOW, owned same-UID regular leaf, mode 0600, fsync, cleanup and explicit suffix behavior remain retained. These are point-in-time path guards without a pinned directory handle: same-UID substitution can still make publication fail typed on the host, but it is neither prevented nor rolled back. EISDIR mapping was directly observed only on the macOS host; other errnos are synthetic injected objects only, and deterministic instrumentation at the fsync or rename seam is not a scheduler or multiprocess race proof. Task-mirror ids are bounded to at most 250 trimmed safe characters; dependency references retain only valid canonical ids in original order including duplicates and drop invalid, non-string or overlong entries without coercion, inverse blocks derive only from valid sibling references, and canonical writes normalize id, blockedBy and blocks while leaving writeScopes untouched. Earlier Round-16 forge-readiness private-directory repair, unpredictable atomic write, symlink and foreign-entry refusal, one-hour stale-temp cleanup restricted to regular same-UID files, nonfatal readiness warning, legacy returned-path alias and case-insensitive Git remote section/key parsing with exact remote-name fallback remain retained, as do canonical padded-id task operations, quiet invalid reads and removals, absent-claim no-ops and fail-closed invalid nonempty claims. For audit provenance, provenance/ext-evidence.json is a Phase-A generation-time snapshot: its archiveVerification.objectCount is computed at generatedAtUtc before the boundary lane later archives its scripts, so that snapshot count can be lower than the final manifest and audit archive count. The final accepted manifest and audit are authoritative for the delivered evidence bundle, closure is assessed separately, and no fixed future object count is claimed in advance. Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set, enforced-first block/refusal selection and independent per-origin turn-stopping policy with truthful host-enforcement logging, and bounded embedded stdout delivery observation with partial or ambiguous delivery reported as cleanup failure at reserved exit 86 in owned evidence tooling, with no installed-host patch, no graceful-turn-end claim and no gate verdict or promotion changes; Round-17 adds strict optional origin-gate attribution on v2 turn_stop with per-origin policy handling in the adapter/Python contract and runtime, bounds and canonicalizes task-mirror ids and dependency references while making overlong atomic temporary names compact and fail-closed in adapter support code, and centralizes receipt report classification with accurate ownership-proof propagation and strict fresh D7/F05 validator gates in owned evidence tooling, with no installed host patch, no graceful-turn-end claim and no gate verdict or promotion changes; Round-16 adds record-only receipt interruption checkpoints with accurate owned-group proof propagation in owned evidence tooling and hardens confined atomic forge-readiness persistence and canonical task-mirror path handling in adapter support code, with no installed host patch and no gate verdict or promotion changes;  Round-15 adds receipt process-group cleanup interruption-boundedness, strict process-snapshot decoding and reserved cleanup-failure exit handling corrections with no installed-host adapter or runtime behavior change; Round-14 adds identity-anchored non-reaping receipt process-group supervision corrections with no installed-host adapter or runtime behavior change; Round-13 test-only evidence-fixture startup-readiness robustness corrections with no product, receipts/runtime-production or behavior change, Round-12 root-anchor verification, root_group_unverified fail-closed reporting and candidate-inventory corrections, Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections, Round-10 descriptor-only nested AskUserQuestion input snapshots, strict raw-answer identity validation, owned process-group supervision scope and observed-descendant runtime cleanup corrections, Round-9 task lifecycle result/recipient projection corrections, whole-bundle AskUserQuestion duplicate/malformed identity fail-closed handling and global offered-label collision boundary, and Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-22 official generation, the Round-21 official generation, the Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official generation, the Round-16 official generation, the Round-15 official generation, the Round-14 official generation, the Round-13 official generation, the Round-12 official generation, the Round-11 official generation, the Round-10 official generation, the Round-9 official generation, the Round-8 official generation, the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final, flat-only and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility. merge_guard_pre keeps its actual enforced/proven mode, and its human-maintained static eligible:true declaration is justified only when the final official emitted-and-audited Round-23 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion 2, comparison.result: match, every emitted predicate true, the full emitted arm matrix matched and binding to the exact frozen Round-23 source tree. It is static governance metadata, not a dynamically computed result, and stale evidence leaves it unjustified without rewriting it; missing, stale, unaudited or mismatching evidence, any schema, predicate or missing-arm mismatch supplies no current proof and cannot support or justify eligible:true. Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts. The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads gate-matrix.json or checks per-receipt gate coverage or promotion eligibility. gates.py checks static parity/blocker consistency only, not measured evidence coverage. Audit success therefore says nothing about whether eligible:true is justified; missing, stale, unaudited or mismatching evidence supplies no current proof and cannot justify eligible:true, and stale evidence never rewrites live gate behavior. Owned tests, local candidate counts and superseded receipts never supply that eligibility. The earlier Round-22 official proof authority is historical and superseded by Round-23; the current Round-23 two-part scope rules that follow govern. Round-23 comprises two changes on the same tracked source: first, correction of the inaccurate Round-22 pinned-session resolver documentation truth, withdrawing the universal statement that all new resolver tests were pathless typed errors; second, the S1 JavaScript pin-state classifier Unicode parity fix for type-1 HTML block tokens. The pinned-session resolver tests were always correct; Round-23 does not change resolver production code, receipts-production behavior or installed-host code, patches no installed host, and changes no gate verdict, parity verdict or promotion. The resolver documentation correction retains the accurate cyclic pathless typed-error description and the valid positive baseline-resolution description recorded above. The S1 defect was in adapters/dsh/lib/project-memory-guard.js: bestEffortPinState matched type-1 HTML block tokens with ECMAScript /iu rather than following pinned Python shared.claude_md_markers._HTML_BLOCKS re.I literal folds. The opening <scrİpt> (U+0130) counterexample drove pinned pin-state found with count 2 while the old JS classifier returned found with count 1; closing and no_markers variants also diverged, risking a wrong stored pin state or count. The Round-23 S1 fix changes only MARKDOWN_HTML_BLOCKS type-1 start and end recognition for the four tokens script, pre, style and textarea in adapters/dsh/lib/project-memory-guard.js, replacing /iu with explicit flag-free character classes built from Python re.I literal folds: i/I with U+0130 and U+0131, s/S with U+017F, and the internal helper also encodes k/K with U+212A although the four type-1 tokens do not use k. The generic helper and tokens list are internal; other Markdown parsing, pin counting, types 2-5, exports and dependencies are unchanged. The fix makes no claim of universal or full Python-versus-JavaScript regex or Unicode parity beyond these measured type-1 HTML token literals. No installed host is patched. Round-23 adds JavaScript tests only in adapters/dsh/test/project_memory_guard.test.js: the existing real pinned-oracle differential gains 10 named Unicode type-1 cases; a type-1 token matrix covers 228 documents, comprising 60 distinct positive variants plus 168 negative fold controls with fixed independently derived verdicts cross-checked against the real pinned Python oracle; and a deterministic corpus covers 180 seeded Unicode mixed documents plus two structured positive found cases verified against the real pinned oracle. As dated, scoped pre-freeze owner and lead candidate observations only, the owning product owner reported the targeted two-file Node run at 43 passed for project_memory_guard.test.js and project_memory_integration.test.js, and the full Node tests/*.test.js suite at 524 passed, 0 failed, 0 skipped and 0 cancelled; the lead independently re-ran the focused matrix green. Those candidate results are not official Round-23 evidence, receipt predicates, eligibility or final frozen-suite results, and they add no predicates or arms to the deterministic runtime-witness contract. Current proof authority is only the final official emitted-and-audited Round-23 receipts on the exact frozen Round-23 source tree. Dated owner candidate observations are not official evidence and establish no measured count or eligibility; only final emitted and audited Round-23 receipts at the exact frozen Round-23 source tree establish current measured counts."
+    },
+    {
+      "id": "D3",
+      "status": "closed_fixed",
+      "finding": "F-D2 / drift #03: wait_filler_gate was described as parity absent while frozen RCPT-L3-006 actually shows scoped deterministic core parity for probed commands; blockers also needed the genuine remaining P1/P4/P5/P6 and independent-verification evidence separated from low-value prioritization.",
+      "frozenRows": [
+        {
+          "id": "GATE-wait_filler_gate",
+          "verdict": "EQUIVALENT"
+        }
+      ],
+      "frozenVerdict": "EQUIVALENT",
+      "verdictChanged": false,
+      "changedFiles": [
+        "docs/conformance/gate-matrix.json",
+        "docs/conformance/claim-matrix.json",
+        "python/tests/test_gate_matrix.py"
+      ],
+      "codeRefs": [
+        "adapters/dsh/test/approval.test.js"
+      ],
+      "tests": [
+        "python/tests/test_gate_matrix.py::test_d3_wait_filler_gate_scopes_deterministic_parity_to_probed_commands"
+      ],
+      "receipts": [],
+      "historicalReceipts": [
+        {
+          "id": "RCPT-L3-006",
+          "path": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l3-gates-file-shell/lane-findings.json",
+          "fresh": false,
+          "finalCodeBound": false,
+          "role": "Historical frozen deterministic probe corroboration only; GATE-wait_filler_gate proposed scoped EQUIVALENT for probed filler/safe variants."
+        }
+      ],
+      "honestScope": "Scoped deterministic core parity only for probed native bash tool_input.command and native terminal_send canonicalized to Bash command; matched direct-oracle filler denies, tier-3 FILLER-LOCK wording and safe controls, with shadow/enforce/off decisions.js behavior. No blanket P2/P3 parity claim. P1 genuine host tool-call emission, P4 genuine host rendering/policy, P5 fail direction and P6 doctor visibility remain UNKNOWN/not exercised by a fresh witness; independent verification as a promotion witness is outstanding; low value is prioritization only. Row stays shadow, parity blocked, promotion eligible false."
+    },
+    {
+      "id": "D4",
+      "status": "closed_fixed",
+      "finding": "F-D3 / drift #04: worktree_guard did not distinguish conditional deterministic hook parity under harness-injected PACT_WORKTREE_PATH from whether the real DSH host supplies that environment.",
+      "frozenRows": [
+        {
+          "id": "GATE-worktree_guard",
+          "verdict": "UNKNOWN"
+        }
+      ],
+      "frozenVerdict": "UNKNOWN",
+      "verdictChanged": false,
+      "changedFiles": [
+        "docs/conformance/gate-matrix.json",
+        "docs/conformance/claim-matrix.json",
+        "python/tests/test_gate_matrix.py"
+      ],
+      "codeRefs": [
+        "adapters/dsh/test/approval.test.js"
+      ],
+      "tests": [
+        "python/tests/test_gate_matrix.py::test_d4_worktree_guard_separates_conditional_hook_parity_from_host_activation"
+      ],
+      "receipts": [],
+      "historicalReceipts": [
+        {
+          "id": "RCPT-L3-007",
+          "path": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l3-gates-file-shell/lane-findings.json",
+          "fresh": false,
+          "finalCodeBound": false,
+          "role": "Historical frozen conditional deterministic hook probe only; GATE-worktree_guard remained UNKNOWN."
+        }
+      ],
+      "honestScope": "Conditional deterministic hook parity only when the probe harness supplies PACT_WORKTREE_PATH to the worker: probed native edit/write and str_replace_editor alias canonicalized to file_path matched oracle allow/deny actions and reasons, raw and enforce; without injected env both are a silent no-op. UNVERIFIED-1 actual DSH host activation supplying and propagating PACT_WORKTREE_PATH to hook children remains UNKNOWN; P1/P4/P5/P6 and independent verification remain outstanding. Row stays shadow, parity blocked, promotion eligible false."
+    },
+    {
+      "id": "D5",
+      "status": "closed_fixed",
+      "finding": "F-D8 / drift #08: dispatch_gate reads wrongly listed team_name from the actual agent.spawn.pre payload and under-described pinned v4.9.5 resolution and advisory routing.",
+      "frozenRows": [
+        {
+          "id": "GATE-dispatch_gate",
+          "verdict": "DIFFERENT_ACTIONABLE",
+          "severity": "P2"
+        }
+      ],
+      "frozenVerdict": "DIFFERENT_ACTIONABLE",
+      "verdictChanged": false,
+      "changedFiles": [
+        "docs/conformance/gate-matrix.json",
+        "docs/conformance/claim-matrix.json",
+        "python/tests/test_gate_matrix.py"
+      ],
+      "codeRefs": [
+        "vendor/pact-plugin/pact-plugin/hooks/dispatch_gate.py:365-371,483-519",
+        "adapters/dsh/test/approval.test.js"
+      ],
+      "tests": [
+        "python/tests/test_gate_matrix.py::test_d5_dispatch_gate_lists_actual_payload_reads_and_pinned_resolution"
+      ],
+      "receipts": [],
+      "historicalReceipts": [
+        {
+          "id": "RCPT-L4-002",
+          "path": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l4-gates-coordination/receipts/RCPT-L4-002.json",
+          "fresh": false,
+          "finalCodeBound": false,
+          "role": "Historical frozen deterministic bridge probe; observed agent.spawn.pre payload carried native, subagent_type, name, prompt and description but no team_name."
+        }
+      ],
+      "honestScope": "Actual matrix reads are subagent_type, name and prompt only. Pinned hook reads subagent_type/name for deny legality and prompt only for the inline-mission advisory; it never binds spawn-arg team_name. Session team resolves from scratch pact-session-context.json via get_team_name(); team config member names and has_task_assigned are checked against that resolved team. The long-inline-mission WARN was an upstream inject advisory lost by the baseline renderer, reconciled under F-02/A11-A12. Core deny legality matched only probed frames; P2 input parity beyond them is unproven, P3 has no complete DSH-frame witness, P4-P6 promotion evidence is not established. Row stays shadow, parity absent, promotion eligible false."
+    },
+    {
+      "id": "D6",
+      "status": "closed_fixed",
+      "finding": "F-D9 / drift #09: handoff_ordering_gate blocked on stale G-39/G-40/G-41 tracker descriptions and did not record the normalized team_task_update representability limit or the reconciled advisory rendering gap.",
+      "frozenRows": [
+        {
+          "id": "GATE-handoff_ordering_gate",
+          "verdict": "DIFFERENT_ACTIONABLE",
+          "severity": "P2"
+        }
+      ],
+      "frozenVerdict": "DIFFERENT_ACTIONABLE",
+      "verdictChanged": false,
+      "changedFiles": [
+        "docs/conformance/gate-matrix.json",
+        "docs/platforms/dsh.md",
+        "python/tests/test_gate_matrix.py",
+        "docs/conformance/witness-bindings.json"
+      ],
+      "codeRefs": [
+        "adapters/dsh/index.js:1594-1650,2539-2680",
+        "adapters/dsh/test/pre_advisories.test.js",
+        "docs/roadmap.md"
+      ],
+      "tests": [
+        "python/tests/test_gate_matrix.py::test_handoff_ordering_gate_records_the_normalized_limit_and_reconciled_advisories"
+      ],
+      "receipts": [],
+      "historicalReceipts": [
+        {
+          "id": "RCPT-L4-004",
+          "path": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l4-gates-coordination/receipts/RCPT-L4-004.json",
+          "fresh": false,
+          "finalCodeBound": false,
+          "role": "Historical frozen deterministic coordination probe: raw composite owner-plus-dependency write reached the hook and denied; normalized real-worker frame was silent and could not express the composite."
+        }
+      ],
+      "honestScope": "Normalized team_task_update cannot express a composite owner change plus addBlockedBy dependency mutation; the bridge refuses that composite mode-independently before evaluation with COMPOSITE_TASK_WRITE_UNREPRESENTABLE, so the shipped raw variety-deny branch cannot fire from normalized frames. Single-field owner-only and dependency-only writes proceed. Roadmap tracker states are historical facts, not parity proof: G-39 DONE, G-40 DONE, G-41 DECLARED + WITNESSED. F-02 advisory gap is reconciled at the pre-execute sink under A12: only a call with no pre-execute decision, no shadowed refusal and no policy-shadow refusal reaches additive advisories; admitted inject directives render once in order via the bridge message sink; notify only logs a warning; missing sink emits structured INJECT_SINK_UNAVAILABLE once with delivery not_delivered; a failing sink emits INJECT_SINK_FAILED per failed attempt with delivery not_delivered and keeps the allow decision; a policy-shadow refusal suppresses every additive inject and notify advisory. Landed pre_advisories.test.js covers inject_once_on_allowed, notify_logged_not_injected, absent_sink_warns_once, failed_sink_warns_not_delivered_and_keeps_allow, refusal_suppresses_inject_and_keeps_deny, off_emits_nothing, composite_warns_and_mutates_nothing and policy_shadow_refusal_suppresses_additive_advisories. Reconciliation is not full verdict parity: P2 input parity and P3 complete verdict parity beyond probed normalized frames are unproven, P5/P6 and independent verification as a promotion witness remain outstanding. Row stays shadow, parity blocked, promotion eligible false."
+    },
+    {
+      "id": "D7",
+      "status": "closed_fixed",
+      "finding": "F-05 / drift #10: acceptance_stall_launcher carried a stale v4.9.4 Claude-Code-shaped matcher_bridge witness and a parity-absent/low-value description that omitted measured threshold/reason behavior, structured turn_stop intent and the honest DSH host limit.",
+      "frozenRows": [
+        {
+          "id": "GATE-acceptance_stall_launcher",
+          "verdict": "DIFFERENT_ACTIONABLE",
+          "severity": "P2",
+          "claimDriftStatus": "UNASSESSED"
+        }
+      ],
+      "frozenVerdict": "DIFFERENT_ACTIONABLE",
+      "verdictChanged": false,
+      "changedFiles": [
+        "docs/conformance/gate-matrix.json",
+        "docs/conformance/claim-matrix.json",
+        "docs/conformance/witness-bindings.json",
+        "docs/platforms/dsh.md",
+        "python/tests/test_gate_matrix.py",
+        "docs/plans/dsh-behavioral-parity-remediation.md",
+        "python/tests/test_claim_matrix.py",
+        "python/tests/test_docs_claims.py"
+      ],
+      "codeRefs": [
+        "vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+        "adapters/dsh/lib/decisions.js:224-230,247-267,319-456,462-527",
+        "adapters/dsh/index.js:1000-1050,1594-1650,2522-2680,3055",
+        "python/src/pact_harness/contract/directives.py:89,182-185,525-549",
+        "python/src/pact_harness/runtime/decode.py:100-104,332-362"
+      ],
+      "tests": [
+        "python/tests/test_gate_matrix.py::test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts",
+        "python/tests/test_claim_matrix.py::test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts"
+      ],
+      "receipts": [
+        {
+          "id": "EV-RUNTIME-D7-CALLS",
+          "path": "docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json",
+          "fresh": true,
+          "finalCodeBound": true,
+          "sha256": "934e74e6e38c9c80b8865cf9e35614dcb1a767d9a62ec3bf833c9ee968a3440a",
+          "predicates": 209,
+          "baselineSourceTreeSha256": "a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2",
+          "role": "Primary final-code-bound deterministic runtime witness for acceptance_stall_launcher. The final official emitted-and-audited Round-23 EV-RUNTIME-D7-CALLS receipt on committed frozen tracked HEAD bbaee910c18d324385cd836d1ce56df091cbac52, canonical frozen source fingerprint a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2/345, installed host 0.3.0-rc.4 and plan Revision 27 is schemaVersion 2 with comparison.result match across 209/209 true predicates. It proves pinned threshold and reasons, strictly validated single v2 turn_stop intent with optional additive gate attribution, strict deny plus guidance under enforce for calls 5-6, deny without guidance on calls 3-4 and allow on calls 1-2, and shadow observing all next with attributed intent and structured diagnostics only; it claims no host graceful end. The fresh validator requires actual requiredTurnStopGate acceptance_stall_launcher and rejects missing, null, blank, overlong, non-string, wrong-origin and cross-mode attributions under shared raw code-point admission. Raw validated attribution drives origin policy and provenance, while emitted hook/gate/reason diagnostics are sanitized bounded renderings that can omit controls or render pure-control gate empty. Round-23 corrects the inaccurate Round-22 pinned-session resolver documentation truth: the pinned-session resolver tests were always correct and the earlier Round-22 universal statement that all new resolver tests were pathless typed errors is withdrawn. Round-23 changes no resolver production code. Round-23 separately lands the measured S1 JavaScript product fix in adapters/dsh/lib/project-memory-guard.js: bestEffortPinState previously used ECMAScript /iu against pinned Python shared.claude_md_markers._HTML_BLOCKS re.I literal folds, so opening <scrİpt> (U+0130) yielded pinned pin-state found/count 2 but old JS count 1, with closing and no_markers variants also diverging. The fix changes only MARKDOWN_HTML_BLOCKS type-1 start/end recognition for script, pre, style and textarea using explicit flag-free character classes derived from Python re.I literal folds: i/I plus U+0130 and U+0131, s/S plus U+017F; the generic helper also encodes k/K plus U+212A although those four type-1 tokens do not use k. Other Markdown parsing, pin counting, types 2-5, exports and dependencies are unchanged. This is bounded measured type-1 HTML token literal scope and claims no universal or full Python-versus-JavaScript regex or Unicode parity. Round-23 changes no receipts-production behavior or installed-host code, patches no installed host, and changes no gate verdict, parity verdict or promotion. Round-22 product behavior and the F-ARCH-R21-01 verified-not-defect record remain landed and govern current socket-parent and pinned-session-leaf classification. Round-23 changes no D7 threshold, call 1-6 decision, turn_stop origin policy, diagnostic rendering, runtime-witness behavior or installed-host API and adds no arm or predicate. Retained landed behavior includes identity-anchored non-reaping receipt supervision, raw validated policy versus rendered diagnostics, independent per-origin turn-stopping handling, enforced-first block/refusal selection and earlier task, admission and normalization hardening. The deterministic contract remains 209 predicates and the F01 matrix remains 801 predicates across 27 arms. The row stays shadow, parity blocked and ineligible on the independent external host limit regardless of matching deterministic evidence; no graceful host/model turn ending is claimed and structured intent, truthful guidance and warning diagnostics are not graceful end. Only final emitted-and-audited Round-23 receipts at the exact frozen final Round-23 source tree supply current deterministic proof; the Round-22 official generation, earlier official generations and superseded receipts cannot retain eligibility."
+        },
+        {
+          "id": "EV-BOUND-F05",
+          "path": "docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-F05.json",
+          "fresh": true,
+          "finalCodeBound": true,
+          "sha256": "bf3d85674bf96d62edc6eb76e017a0c7eb7a884ecbcae0b6c163098ec523b08f",
+          "predicates": 18,
+          "role": "Final official emitted-and-audited Round-23 boundary EXT-F05 proof on the exact frozen final Round-23 tree against the audited installed rc.4 host, schemaVersion 2, comparison.result match across 18/18 true predicates with explicit external scope retained. The fresh controlled rc.4 F05 boundary probe exercises 14 checks, and this receipt carries 18 predicates including two positive origin-attribution controls beyond historical Round-16 receipt 16, which is never substituted for fresh count. The real pinned worker and adapter host-listener witness exercises launcher guidance on pinned call 5 with strict v2 deny plus turn_stop envelope carrying gate attribution acceptance_stall_launcher and an unshadowed warning for that same gate; earlier calls carry no turn_stop before pinned call 5. Fresh negative controls retain strict unsupported host keys, earlier absent turn_stop, missing/malformed/mismatched stop gate attribution, shadowed/unparsed/missing/mismatched warning attribution and mutated installed-type fixture. It confirms strict host decision shape and explicit structured guidance attribution without measuring a live LLM, live installed host turn or graceful host turn termination. Calls 1-4 have incidental bootstrap_gate co-denials in synthetic fixture, so witness binds call 5 guidance and straight host shape rather than claiming earlier incidental decisions measure launcher attribution. Installed DSH PreToolDecision/turn-ending API offers only allow/deny/cancel/ask; denied pre-execute cannot gracefully end host turn and adapter surfaces only pinned deny plus truthful stop-now semantic guidance. EXT-F05 is a closed documented external host limit, not evidence of graceful host termination or parity promotion. Round-23 corrects the inaccurate Round-22 pinned-session resolver documentation truth: the pinned-session resolver tests were always correct and the earlier Round-22 universal statement that all new resolver tests were pathless typed errors is withdrawn. Round-23 changes no resolver production code. Round-23 separately lands the measured S1 JavaScript product fix in adapters/dsh/lib/project-memory-guard.js: bestEffortPinState previously used ECMAScript /iu against pinned Python shared.claude_md_markers._HTML_BLOCKS re.I literal folds, so opening <scrİpt> (U+0130) yielded pinned pin-state found/count 2 but old JS count 1, with closing and no_markers variants also diverging. The fix changes only MARKDOWN_HTML_BLOCKS type-1 start/end recognition for script, pre, style and textarea using explicit flag-free character classes derived from Python re.I literal folds: i/I plus U+0130 and U+0131, s/S plus U+017F; the generic helper also encodes k/K plus U+212A although those four type-1 tokens do not use k. Other Markdown parsing, pin counting, types 2-5, exports and dependencies are unchanged. This is bounded measured type-1 HTML token literal scope and claims no universal or full Python-versus-JavaScript regex or Unicode parity. Round-23 changes no receipts-production behavior or installed-host code, patches no installed host, and changes no gate verdict, parity verdict or promotion. Round-22 product behavior and the F-ARCH-R21-01 verified-not-defect record remain landed and govern current socket-parent and pinned-session-leaf classification. Round-23 changes no F05 protocol, boundary-witness outcome, installed-host behavior or graceful-turn-end capability, and earlier landed protocol, task, admission, normalization and observer behavior remains. acceptance_stall_launcher remains shadow, parity blocked and ineligible. Only final emitted-and-audited Round-23 receipts at the exact frozen final Round-23 source tree supply current boundary proof; the Round-22 official generation, earlier official generations and superseded receipts cannot retain eligibility."
+        }
+      ],
+      "historicalReceipts": [],
+      "honestScope": "validate_handoff cannot enforce on DSH (no control channel at 'subagent/end'); block feedback is text, not a turn-level veto for every path. For acceptance_stall_launcher, protocol envelopes are strictly validated before any consumer: at most one turn_stop per v2 envelope (a second stop is rejected at construction and decode); authored stop_reason validation accepts up to 2000 Unicode code points in both runtimes, while decoder sanitization reserves its visible marker inside that wire budget — up to 1952 code points unchanged and longer reasons cut to 1952 plus the marker at exactly 2000 code points without splitting astral characters; invalid envelopes discarded as a whole with no embedded deny/block/steer/inject/notify action (adapter-authored ENVELOPE_REJECTED diagnostic at enforced prevent boundaries; valid empty envelope for observe/post-hoc). Multiple hook stops fold to one additive slot in hook order and keep the first authored reason in decoded hook order. Authored provenance comes from the raw payload: a non-empty string that survives sanitization counts as authored even if its text literally equals the fixed fallback; missing, non-string or sanitized-empty reasons get the generated fallback for that hook, and the folded placeholder is used only when no hook authored any reason. Current deterministic runtime evidence is the final official Round-23 EV-RUNTIME-D7-CALLS only when emitted and audited on the exact frozen Round-23 source tree: schemaVersion 2, comparison.result: match, all 209 emitted predicates true and bound to that final source; missing, stale, unaudited or mismatching evidence supplies no current proof. A matching receipt confirms the deterministic pinned threshold and validated v2 turn_stop intent behavior: enforced calls 3–4 are strict deny without turn_stop, calls 5–6 are strict deny {kind, reason} only with bounded PACT_TURN_STOP_GUIDANCE appended and a structured warning, and shadow never enforces, steers or ends the turn; these are the deterministic measures a matching official receipt verifies. A matching deterministic receipt cannot witness a live installed host/model turn actually ending after guidance; that external host limit keeps the gate shadow, blocked and ineligible regardless. The EXT-F05 external limit remains closed_documented_external_limit; current boundary evidence is the final official Round-23 EV-BOUND-F05 only when emitted and audited on the exact frozen Round-23 source tree (schemaVersion 2, comparison.result: match, all 18 emitted predicates true and bound to that final source), and missing, stale or mismatching evidence leaves that limit in force. Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set, enforced-first block/refusal selection and independent per-origin turn-stopping policy with truthful host-enforcement logging, and bounded embedded stdout delivery observation with partial or ambiguous delivery reported as cleanup failure at reserved exit 86 in owned evidence tooling, with no installed-host patch, no graceful-turn-end claim and no gate verdict or promotion changes; Round-17 adds strict optional origin-gate attribution on v2 turn_stop with per-origin policy handling in the adapter/Python contract and runtime, bounds and canonicalizes task-mirror ids and dependency references while making overlong atomic temporary names compact and fail-closed in adapter support code, and centralizes receipt report classification with accurate ownership-proof propagation and strict fresh D7/F05 validator gates in owned evidence tooling, with no installed host patch, no graceful-turn-end claim and no gate verdict or promotion changes; Round-16 adds record-only receipt interruption checkpoints with accurate owned-group proof propagation in owned evidence tooling and hardens confined atomic forge-readiness persistence and canonical task-mirror path handling in adapter support code, with no installed host patch and no gate verdict or promotion changes;  Round-15 adds receipt process-group cleanup interruption-boundedness, strict process-snapshot decoding and reserved cleanup-failure exit handling corrections with no installed-host adapter or runtime behavior change; Round-14 adds identity-anchored non-reaping receipt process-group supervision corrections with no installed-host adapter or runtime behavior change; Round-13 test-only evidence-fixture startup-readiness robustness corrections with no product, receipts/runtime-production or behavior change, Round-12 root-anchor verification, root_group_unverified fail-closed reporting and candidate-inventory corrections, Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections, Round-10 descriptor-only nested AskUserQuestion input snapshots, strict raw-answer identity validation, owned process-group supervision scope and observed-descendant runtime cleanup corrections, Round-9 task lifecycle result/recipient projection corrections, whole-bundle AskUserQuestion duplicate/malformed identity fail-closed handling and global offered-label collision boundary, and Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-22 official generation, the Round-21 official generation, the Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official generation, the Round-16 official generation, the Round-15 official generation, the Round-14 official generation, the Round-13 official generation, the Round-12 official generation, the Round-11 official generation, the Round-10 official generation, the Round-9 official generation, the Round-8 official generation, the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 receipts are superseded historical evidence and cannot retain eligibility. Installed DSH cannot gracefully end a turn from denied pre-execute (only allow/deny/cancel/ask; deny materializes a failed canonical result; concludeTurn only on ToolExecutionSuccess), so the stop is explicit truthful diagnostic guidance for the model/user to stop — not a host-managed graceful ending, not injected continue/concludeTurn fields, and not parity promotion. That gate stays shadow, parity blocked and ineligible; no installed live host/model turn-end claim is made, and deterministic guidance cannot remove the external host limit."
+    },
+    {
+      "id": "D8",
+      "status": "closed_fixed",
+      "finding": "drift #39: the SubagentStop validate_handoff boundary was not declared as an explicit product-scope unsupported surface with literal citations and honest disclosure that DSH has no SubagentStop control channel and discards the hook inputs before validation.",
+      "frozenRows": [
+        {
+          "id": "GATE-validate_handoff",
+          "verdict": "UNSUPPORTED_VERIFIED",
+          "severity": null,
+          "claimDriftStatus": "UNASSESSED"
+        }
+      ],
+      "frozenVerdict": "UNSUPPORTED_VERIFIED",
+      "verdictChanged": false,
+      "changedFiles": [
+        "docs/platforms/unsupported.md",
+        "docs/platforms/dsh.md",
+        "docs/conformance/claim-matrix.json",
+        "docs/conformance/gate-matrix.json",
+        "docs/conformance/witness-bindings.json",
+        "python/tests/test_docs_unsupported.py",
+        "python/tests/test_gate_matrix.py",
+        "python/tests/test_claim_matrix.py"
+      ],
+      "codeRefs": [
+        "adapters/dsh/lib/events.js",
+        "adapters/dsh/lib/worker.js",
+        "vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py:349-373"
+      ],
+      "tests": [
+        "python/tests/test_docs_unsupported.py::test_d8_product_scope_row_cites_literals",
+        "python/tests/test_docs_unsupported.py::test_d8_product_scope_label_is_rejected_on_the_wrong_kind",
+        "python/tests/test_gate_matrix.py::test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scope",
+        "python/tests/test_claim_matrix.py::test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts"
+      ],
+      "receipts": [
+        {
+          "id": "EV-BOUND-D08",
+          "path": "docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json",
+          "fresh": true,
+          "finalCodeBound": true,
+          "sha256": "b29b8fbb898707753004680c905464ae3eebee7606bbfe7f12fc3408accf7aae",
+          "predicates": 11,
+          "role": "Final official emitted-and-audited Round-23 boundary EXT-D08 proof on exact frozen final Round-23 tree against audited installed rc.4 host, schemaVersion 2, comparison.result match across 11/11 true predicates with explicit external scope retained. Installed DSH provides no SubagentStop hook-control channel and observe-only subagent/end supplies none of transcript, last_assistant_message, background_tasks, session_crons, stop_hook_active, hook_event_name or agent_type inputs validate_handoff needs. The real worker adapter forwards only provider and stopReason and discards all other fields before validate_handoff; optional installed camelCase lastAssistantMessage exists observation-only and is not forwarded either, and no claim is made that it is absent from installed ASAR. Fresh negative controls confirm a mutated installed-type fixture fails parser, token scan is zero, adapter forwarding of discarded sentinel is rejected, and installed camelCase field is acknowledged as not forwarded without overclaiming absence. Adapter deliberately emits no runtime warning; visibility is documentation/product-scope only and external boundary is closed_documented_external_limit, not semantic HANDOFF parity. Witness binds declaration boundary and observer visibility, not general semantic validation of HANDOFF. Round-23 corrects the inaccurate Round-22 pinned-session resolver documentation truth: the pinned-session resolver tests were always correct and the earlier Round-22 universal statement that all new resolver tests were pathless typed errors is withdrawn. Round-23 changes no resolver production code. Round-23 separately lands the measured S1 JavaScript product fix in adapters/dsh/lib/project-memory-guard.js: bestEffortPinState previously used ECMAScript /iu against pinned Python shared.claude_md_markers._HTML_BLOCKS re.I literal folds, so opening <scrİpt> (U+0130) yielded pinned pin-state found/count 2 but old JS count 1, with closing and no_markers variants also diverging. The fix changes only MARKDOWN_HTML_BLOCKS type-1 start/end recognition for script, pre, style and textarea using explicit flag-free character classes derived from Python re.I literal folds: i/I plus U+0130 and U+0131, s/S plus U+017F; the generic helper also encodes k/K plus U+212A although those four type-1 tokens do not use k. Other Markdown parsing, pin counting, types 2-5, exports and dependencies are unchanged. This is bounded measured type-1 HTML token literal scope and claims no universal or full Python-versus-JavaScript regex or Unicode parity. Round-23 changes no receipts-production behavior or installed-host code, patches no installed host, and changes no gate verdict, parity verdict or promotion. Round-22 product behavior and the F-ARCH-R21-01 verified-not-defect record remain landed and govern current socket-parent and pinned-session-leaf classification. Round-23 changes no D08 boundary outcome, installed-host behavior, SubagentStop absence or validate_handoff observer visibility, and earlier landed behavior remains. D8 remains shadow, parity blocked and ineligible. Only final emitted-and-audited Round-23 receipts at the exact frozen final Round-23 source tree supply current boundary proof; the Round-22 official generation, earlier official generations and superseded receipts cannot retain eligibility."
+        }
+      ],
+      "historicalReceipts": [],
+      "honestScope": "DSH has no SubagentStop control channel; subagent/end discards transcript, last_assistant_message, background_tasks and stop_hook_active before validate_handoff. The pinned upstream v4.9.5 SubagentStop hook inputs therefore never reach validate_handoff on DSH, so a SubagentStop block cannot render and validate_handoff parity is blocked (gate matrix). Current boundary evidence for the separate product-scope external limit is the final official Round-23 EV-BOUND-D08 only when emitted and audited on the exact frozen Round-23 source tree (docs/review/dsh-parity-remediation-2026-12-17/evidence/receipts/EV-BOUND-D08.json: schemaVersion 2, comparison.result: match, all 11 emitted predicates true and bound to that final source); missing, stale, unaudited or mismatching evidence supplies no current boundary and this external limit persists regardless; it stays shadow, blocked and ineligible and is not promoted by evidence. Round-17c/d refines Round-17 with the shared raw blank turn_stop gate admission code-point set, enforced-first block/refusal selection and independent per-origin turn-stopping policy with truthful host-enforcement logging, and bounded embedded stdout delivery observation with partial or ambiguous delivery reported as cleanup failure at reserved exit 86 in owned evidence tooling, with no installed-host patch, no graceful-turn-end claim and no gate verdict or promotion changes; Round-17 adds strict optional origin-gate attribution on v2 turn_stop with per-origin policy handling in the adapter/Python contract and runtime, bounds and canonicalizes task-mirror ids and dependency references while making overlong atomic temporary names compact and fail-closed in adapter support code, and centralizes receipt report classification with accurate ownership-proof propagation and strict fresh D7/F05 validator gates in owned evidence tooling, with no installed host patch, no graceful-turn-end claim and no gate verdict or promotion changes; Round-16 adds record-only receipt interruption checkpoints with accurate owned-group proof propagation in owned evidence tooling and hardens confined atomic forge-readiness persistence and canonical task-mirror path handling in adapter support code, with no installed host patch and no gate verdict or promotion changes;  Round-15 adds receipt process-group cleanup interruption-boundedness, strict process-snapshot decoding and reserved cleanup-failure exit handling corrections with no installed-host adapter or runtime behavior change; Round-14 adds identity-anchored non-reaping receipt process-group supervision corrections with no installed-host adapter or runtime behavior change; Round-13 test-only evidence-fixture startup-readiness robustness corrections with no product, receipts/runtime-production or behavior change, Round-12 root-anchor verification, root_group_unverified fail-closed reporting and candidate-inventory corrections, Round-11 identity-anchored runtime supervision and timeout live-root fallback corrections, Round-10 descriptor-only nested AskUserQuestion input snapshots, strict raw-answer identity validation, owned process-group supervision scope and observed-descendant runtime cleanup corrections, Round-9 task lifecycle result/recipient projection corrections, whole-bundle AskUserQuestion duplicate/malformed identity fail-closed handling and global offered-label collision boundary, and Round-8 hook-facing AskUserQuestion consent-projection corrections and deterministic refusal of overlong worker AF_UNIX socket paths, Round-7 parser, native pwsh normalization and answer-projection corrections, the Round-6 external installed-host rc.3 to rc.4 re-baseline without a worktree host patch, and Round-5 descriptor-only argument admission, owned-process cleanup, progress-aware runtime supervision and reclaim-guard safety changes invalidated earlier official receipts; the Round-22 official generation, the Round-21 official generation, the Round-20 official generation, the Round-19 official generation, the Round-18 official generation, the Round-17c/d official generation, the Round-17 initial official generation, the Round-16 official generation, the Round-15 official generation, the Round-14 official generation, the Round-13 official generation, the Round-12 official generation, the Round-11 official generation, the Round-10 official generation, the Round-9 official generation, the Round-8 official generation, the Round-7 official generation, Round-6 official generation, Round-5 staged generation (never official), Round-4 official, Round-3 official, Round-2 final and Round-1 rc.3 boundary receipts are superseded historical evidence and cannot retain eligibility. The host-boundary facts remain: installed observe-only subagent/end is not a Claude-Code SubagentStop hook-control channel, forwards no transcript/validation inputs (including hook_event_name, agent_type or transcript_path), and the adapter emits no runtime warning. This row claims only the event.agent.stop lifecycle emission; the validation surface is product-scope unsupported (docs/platforms/dsh.md, docs/platforms/unsupported.md), and the frozen verdict remains the scoped UNSUPPORTED_VERIFIED."
+    }
+  ],
+  "codeBinding": {
+    "receiptId": "EV-RUNTIME-F01-ARMS",
+    "path": "docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json",
+    "receiptSha256": "fba7c7cdca52d825162da095bce015055ceb76a60a488857d01d25654179193e",
+    "sourceTreeSha256": "a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2",
+    "fileCount": 345,
+    "head": "bbaee910c18d324385cd836d1ce56df091cbac52",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "frameworkVersion": "pact_harness 0.11.1",
+    "hostVersion": "0.3.0-rc.4",
+    "hostArtifact": {
+      "command": "/usr/local/bin/dsh",
+      "executable": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+      "version": "0.3.0-rc.4",
+      "cliSha256": "40b68f325593278f02a6e8192a2426636fe71123e4baf531daa6cedcfc5979cb",
+      "cliBytes": 699,
+      "asarPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+      "asarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+      "asarBytes": 246219346
+    },
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "scope": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records for tracked+untracked non-ignored paths excluding docs/review/dsh-parity-remediation-2026-12-17/",
+    "verifiedAgainstCurrentFingerprint": true,
+    "note": "Final official Round-23 binding to committed frozen tracked HEAD bbaee910c18d324385cd836d1ce56df091cbac52, canonical frozen source fingerprint a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2/345, plan Revision 27, installed host 0.3.0-rc.4, and the fresh emitted-and-audited Round-23 EV-RUNTIME-F01-ARMS receipt on that exact final source tree. Round-23 corrects the inaccurate Round-22 pinned-session resolver documentation truth: the pinned-session resolver tests were always correct and the earlier Round-22 universal statement that all new resolver tests were pathless typed errors is withdrawn. Round-23 changes no resolver production code. Round-23 separately lands the measured S1 JavaScript product fix in adapters/dsh/lib/project-memory-guard.js: bestEffortPinState previously used ECMAScript /iu against pinned Python shared.claude_md_markers._HTML_BLOCKS re.I literal folds, so opening <scrİpt> (U+0130) yielded pinned pin-state found/count 2 but old JS count 1, with closing and no_markers variants also diverging. The fix changes only MARKDOWN_HTML_BLOCKS type-1 start/end recognition for script, pre, style and textarea using explicit flag-free character classes derived from Python re.I literal folds: i/I plus U+0130 and U+0131, s/S plus U+017F; the generic helper also encodes k/K plus U+212A although those four type-1 tokens do not use k. Other Markdown parsing, pin counting, types 2-5, exports and dependencies are unchanged. This is bounded measured type-1 HTML token literal scope and claims no universal or full Python-versus-JavaScript regex or Unicode parity. Round-23 tests are added only in adapters/dsh/test/project_memory_guard.test.js: the existing pinned-oracle differential gains 10 named Unicode cases; the new type-1 matrix has 228 documents consisting of 60 distinct positive variants and 168 negative fold controls with fixed independently derived verdicts cross-checked against the real pinned Python oracle; and a deterministic corpus has 180 seeded mixed Unicode documents plus 2 structured positive found cases verified against that oracle. Dated pre-freeze owner-reported candidate observations of 43 passed for the targeted two-file Node run project_memory_guard.test.js plus project_memory_integration.test.js and 524 passed, 0 failed, 0 skipped, 0 cancelled for the full adapters/dsh tests/*.test.js suite, with the lead independently re-running the focused matrix green, are scoped nonofficial observations only; they add no runtime-witness arm or predicate. The emitted Round-23 receipts on final frozen source establish F01 801 predicates across 27 arms, D7 209 predicates, F05 18 predicates and D08 11 predicates. Round-23 changes no receipts-production behavior or installed-host code, patches no installed host, and changes no gate verdict, parity verdict or promotion. Round-22 product behavior and the F-ARCH-R21-01 verified-not-defect record remain landed and govern current socket-parent and pinned-session-leaf classification. Earlier landed behavior including identity-anchored non-reaping receipt supervision of the owned process group, raw validated policy versus sanitized bounded diagnostics with enforced-first and independent per-origin turn-stopping handling, bounded canonical task identities, descriptor-only admission and strict tool normalization remains landed as governed by current tracked truth. Only final emitted-and-audited Round-23 receipts on the exact frozen final source tree supply current proof; the Round-22 official generation and earlier official generations and superseded receipts are historical evidence and cannot retain eligibility. This excluded sidecar is supplementary provenance bound to the final audited emission, never the evidence oracle, tracked truth or closure decision; it cannot change any verdict, eligibility rule or F-TR-01 static governance."
+  },
+  "finalEvidenceAudit": {
+    "evidenceRoot": "docs/review/dsh-parity-remediation-2026-12-17/evidence",
+    "run": "final-round23-a249f99e",
+    "planRevision": 27,
+    "installedHostVersion": "0.3.0-rc.4",
+    "canonicalSourceTreeSha256": "a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2",
+    "manifest": {
+      "path": "docs/review/dsh-parity-remediation-2026-12-17/evidence/manifest.json",
+      "sha256": "edace40b588fe9b736872d768d2beb3382f67344a556d0762ad291c31715526c",
+      "bytes": 174878,
+      "generatedAtUtc": "2026-12-18T22:24:42Z",
+      "inventoryUpdatedAtUtc": "2026-12-18T22:32:31Z",
+      "head": "bbaee910c18d324385cd836d1ce56df091cbac52",
+      "sourceTreeFileCount": 345,
+      "ownedReceiptCount": 68,
+      "additiveReceiptCount": 7,
+      "totalReceiptCount": 75,
+      "receiptInventoryDigest": "5e00c4124f0c25c01b86f61e48b2b917e7782d0be8d78e777bb5ce4bfe0169da"
+    },
+    "audit": {
+      "path": "docs/review/dsh-parity-remediation-2026-12-17/evidence/audit.json",
+      "sha256": "b85a418db202986526125a81b402ceb0122366db6526a5405605dc03928ebe82",
+      "bytes": 47717,
+      "generatedAtUtc": "2026-12-18T22:32:31Z",
+      "pass": true,
+      "audit_pass": true,
+      "receiptsAudited": 75,
+      "comparisonResults": {
+        "divergence": 1,
+        "match": 74
+      },
+      "schema_errors": 0
+    },
+    "runtimeWitnessAudit": {
+      "path": "docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/audit.json",
+      "sha256": "25111ae9e1af69b85d066ba3067ed788083a691cd92ba9bae06270ceb33f5da2",
+      "bytes": 3384,
+      "generatedAtUtc": "2026-12-18T22:27:31Z",
+      "pass": true,
+      "receiptsAudited": 2,
+      "comparisonResults": {
+        "match": 2
+      },
+      "schemaErrors": 0,
+      "nestedInventory": {
+        "fileCount": 10,
+        "totalBytes": 1398069,
+        "digest": "329b235e7b24d3747aac96a34843a7c97dfac227c82ae8ca1c8e32eb12162559"
+      },
+      "archiveObjectCount": 3,
+      "archiveReceiptReferenceCount": 2
+    },
+    "dispositions": {
+      "path": "docs/review/dsh-parity-remediation-2026-12-17/evidence/dispositions.json",
+      "sha256": "dfc55ed1d1f9202a1f1f74112ff1e3c3970dec632ffb5ee9e2c71208bacf1a17",
+      "bytes": 23765,
+      "generatedAtUtc": "2026-12-18T22:32:31Z",
+      "allClosed": true,
+      "closedVerifiedNotADefect": 4,
+      "verdictChanges": 0,
+      "verdictDependencyCount": 0
+    },
+    "provenance": {
+      "path": "docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
+      "sha256": "80f332c78a381f20e8dc98f4ba2b21ce8c40c9a99d72dd3a6d5ddbcc3105df4f",
+      "bytes": 21968,
+      "generatedAtUtc": "2026-12-18T22:24:42Z",
+      "frozenCommit": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+      "oldReceiptCount": 9,
+      "affectedOldRowCount": 5,
+      "oldVerdictsUpgraded": 0,
+      "externalEvidenceClosure": "closed_documented_external_limit",
+      "frozenUnchanged": true
+    }
+  },
+  "historicalPinClarification": {
+    "status": "contains_superseded_historical_snapshots_not_current_pin",
+    "earlierGeneratedAtUtc": "2026-12-17T12:53:53.824Z",
+    "earlierPlanRevision": 2,
+    "earlierBinding": {
+      "generation": "Round-1 rc.3 final-tree generation",
+      "head": "91cbe322274d59a582b444271b2a26bb2f96cabf",
+      "sourceTreeSha256": "4d8296f9586097fa9850bf85b8d5bff6593b56fa64b595bc45392afbd38471c9",
+      "receiptSha256": "11b1f632b5e0ad0faeef976e81b2693da3e2f3237ed780f97e7c03c493fb4ccd"
+    },
+    "statement": "Historical snapshot record, not current pin. Historical snapshot record, not current pin. The Revision 2 plan pin and Round-1 rc.3 receipt binding in this excluded sidecar were historical snapshots only and are superseded. The Round-2 snapshots bound to HEAD aaa711595da2c30b570a01a72682fc19cb1fe93f with source fingerprint d36caabc887eb82ab332c1e1adaa9be6b36d29d24e33f0f94b057384f18ff704/342, then HEAD dfaeb5a13a557dc3f2dc3891806387d738d8fc5b with source fingerprint 37e2ba1d86ff792fd7474d6fae5aca7c2e7f4ccc3bc1d18744e5aa5a11eaedd7/342, the pre-final Round-3 snapshot bound to HEAD 78f95893c0ed2b4ca8ef637b60e72a195ab74694 with source fingerprint e1c1195ab8da2664953f48162d24305f07f8142ec2be9a300cbbc48d440053aa/343, the final Round-3 pin bound to HEAD 9239397f9ca6d4c50a446585b4c6c3b0d4c3322e with source fingerprint 1a79c658c9d1e0eb73ad2ae440a2b91859cae63661b553b87724039a8a384780/343, an interim Round-4 pin bound to HEAD 43973b7ad8661f1b662a2f8d7a8a334c99f5accb with source fingerprint 6da6557bef2801e7ce4ece6ebd87cd06db7d67d6b5e9bee056e8a8c8fc0b9522/344, and the final Round-4 pin bound to HEAD 5df37a7d3b43f7e8bea456cbbef905787031c74b with source fingerprint 11a62af88b6fc4ede376812d1868ff42cb5bbcfb3ff18842bb46fa739bcafaaa/344 were all superseded when later tracked corrections changed the tree and final evidence was re-emitted. None of those earlier snapshots is a current pin, binds the final tree, or can retain eligibility. Round-5 landed behavior and truth updates remain part of the final code, but its staged generation was never official final emission and has no current evidence binding. The Round-6 official pin at HEAD 5b6f7ef80771f262ea1085c3b223728a21c441cc / fingerprint ddd25dc391c8ce16573542b2ae1ff1a0a852fced66820cc51839a607ac897a2a/344 under plan Revision 8 was itself superseded by the Round-7 parser, native pwsh normalization, AskUserQuestion projection, declarative eligibility wording and truth updates; it is retained below as previousRound6OfficialBinding for history only and cannot retain eligibility. The preserved baseline.commit b8c3f2776ec7ab99988923bef028779da4bc566f records the original starting baseline of this workstream, not the final HEAD. The Round-7 official generation at HEAD 758f0a2b47072c0df20acb6617bd82e69062cc8a / fingerprint 9331d344321b3e83359b81a45515fbddbde82257fa41232edfc11239b1c9d249/344 under plan Revision 9 was itself superseded by Round-8 hook-facing AskUserQuestion consent-projection corrections, the deterministic overlong worker AF_UNIX socket-path refusal before filesystem mutation, the truthful human-maintained static promotion-eligibility wording, and the associated tracked truth updates; it is retained below as previousRound7OfficialBinding for history only and cannot retain eligibility. The Round-8 official generation at HEAD 29424780291cb2d26542666238d84fc4c55ea199 / fingerprint 80e9f967720f95c7048faa6363c026047ff999f4274a34826c29b050d545ec36/345 under plan Revision 10 was itself superseded by Round-9 task lifecycle result and native-recipient projections, whole-bundle AskUserQuestion identity fail-closed validation, the global offered-label collision boundary, and the associated tracked truth updates; it is retained below as previousRound8OfficialBinding for history only and cannot retain eligibility. That Round-9 snapshot was itself superseded by later tracked Round-10 through Round-15 corrections, governance truth reconciliation and official re-emissions; it is retained below as previousRound9OfficialBinding for history only and cannot retain eligibility. That Round-15 snapshot was itself superseded by later tracked Round-16 receipt-tooling and adapter-support hardening, governance truth reconciliation and official re-emission; it is retained below as previousRound15OfficialBinding for history only and cannot retain eligibility. That Round-16 snapshot was itself superseded by later tracked Round-17 receipt reporting-authority and proof-propagation corrections, strict optional turn-stop origin-gate attribution and per-origin policy handling, bounded canonical task-mirror identities and dependency references, compact fail-closed overlong atomic temporary names, fresh D7/F05 validator gates, governance truth reconciliation and official re-emission; it is retained below as previousRound16OfficialBinding for history only and cannot retain eligibility. The only current binding is to committed final Round-17 HEAD a332d471b72632b86fb6194ff570dbe1eaff770f, canonical frozen source fingerprint 8e33939e8a6fa238bbc58e677b7d8e398ed5cb2cac961fde5974c40df6c56ab6/345, plan Revision 19, audited installed host 0.3.0-rc.4, and the final official Round-17 evidence receipts emitted and audited on that exact final tree. The historical progression continued after those preserved earlier snapshots: the accepted Round-17c/d tracked corrections superseded the initial Round-17 snapshot; the excluded sidecar was not rebound to that intervening Round-17c/d generation and no Round-17c/d sidecar pin is claimed here. The final official Round-18 generation on the frozen tree at HEAD 5dbdd85e92a553ff08c8b4ce3ec0311ca9b068f3 with canonical source fingerprint 921f6de7eeb849d9c6724b06b3bb6060346088ab45f28971d0d4bdfed6443c46/345 under plan Revision 21 supersedes both. The initial Round-17 sidecar binding is preserved below as previousRound17InitialOfficialBinding for history only; it is not current, cannot retain eligibility and supplies no current proof. The historical progression continued: the accepted Round-19 landed product corrections and tracked truth/test reconciliation superseded that Round-18 snapshot. The final official Round-19 generation on the frozen tree at HEAD dff930cd27a2931b0be12a5f16c04b240465f0f9 with canonical source fingerprint 27b5300c30ab6f4e0390480dfbd7c998125e87ae2f9d94019fd1d21deb597b72/345 under plan Revision 22 supersedes it. The Round-18 sidecar binding is preserved below as previousRound18OfficialBinding for history only; it is not current, cannot retain eligibility and supplies no current proof. The historical progression continued: the accepted Round-20 landed product corrections and tracked truth/test reconciliation superseded that Round-19 snapshot. The final official Round-20 generation on the frozen tree at HEAD a6e11169cac305dede364cd345ed0f851198aac1 with canonical source fingerprint c6c8af0db40fc4aaf655bd192740ccbf0693dd0c5d11e6d59c14a85488c23113/345 under plan Revision 23 supersedes it. The Round-19 sidecar binding is preserved below as previousRound19OfficialBinding for history only; it is not current, cannot retain eligibility and supplies no current proof. The historical progression continued: the accepted Round-21 landed adapter-owned derived worker socket-parent confinement and cyclic pinned session-directory leaf rejection, with tracked truth/test reconciliation, superseded that Round-20 snapshot. The final official Round-21 generation on the frozen tree at HEAD 4fc201d9a475d5c34dc06f23f62d8a8aa890ce9d with canonical source fingerprint bca79c29934db379c05a929cac2e6cc7b2aed3bcf3160b2c68a3ee5e83bb4c6a/345 under plan Revision 24 supersedes it. The Round-20 sidecar binding is preserved below as previousRound20OfficialBinding for history only; it is not current, cannot retain eligibility and supplies no current proof. The historical progression continued: the accepted Round-22 landed adapter-owned strict socket-parent ancestor-ownership hardening and recorded F-ARCH-R21-01 as verified not a defect, with tracked truth/test reconciliation, superseded that Round-21 snapshot. The final official Round-22 generation on the frozen tree at HEAD b813470bff8c8064d83efb4ec5cd2b125d69a15c with canonical source fingerprint 0aef631b29a1dd7894ab3af9177cb09192499c1845f7481a367aecf012896428/345 under plan Revision 25 supersedes it. The Round-21 sidecar binding is preserved below as previousRound21OfficialBinding for history only; it is not current, cannot retain eligibility and supplies no current proof. The historical progression continued: the accepted Round-23 landed two changes on the same tracked source, namely correction of the inaccurate Round-22 pinned-session resolver documentation truth (the pinned-session resolver tests were always correct and the earlier Round-22 universal statement that all new resolver tests were pathless typed errors is withdrawn, with no Round-23 resolver production-code change) and the measured S1 JavaScript pin-state type-1 HTML block Unicode literal-fold parity fix with its owning deterministic tests; tracked truth, matrices and tests were reconciled accordingly. Round-23 changes no receipts-production behavior or installed-host code, patches no installed host, and changes no gate verdict, parity verdict or promotion. The final official Round-23 generation on the frozen tree at HEAD bbaee910c18d324385cd836d1ce56df091cbac52 with canonical source fingerprint a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2/345 under plan Revision 27 supersedes the Round-22 sidecar snapshot. The Round-22 sidecar binding is preserved below as previousRound22OfficialBinding for history only; it is not current, cannot retain eligibility and supplies no current proof.",
+    "currentPlanRevision": 27,
+    "currentHead": "bbaee910c18d324385cd836d1ce56df091cbac52",
+    "currentSourceTreeSha256": "a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2",
+    "currentSourceTreeFileCount": 345,
+    "originalStartingBaseline": {
+      "commit": "b8c3f2776ec7ab99988923bef028779da4bc566f",
+      "meaning": "original starting baseline preserved for history; not the current or final HEAD"
+    },
+    "frozenOracle": "The immutable read-only historical oracle hashes, verdict totals and non-upgraded verdicts are preserved unchanged; no frozen verdict is rewritten by this post-freeze evidence binding.",
+    "authority": "This excluded sidecar is rebound to the final official Round-23 evidence on the frozen tree at HEAD bbaee910c18d324385cd836d1ce56df091cbac52 with canonical frozen source fingerprint a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2/345, plan Revision 27, and audited installed host rc.4. It is outside the tracked source fingerprint and is not the evidence oracle, tracked truth, a closure decision, or a tracked closure artifact; it is supplementary provenance only and cannot change verdicts or F-TR-01 static governance. All earlier snapshots retained above, including the Round-22 snapshot now preserved as previousRound22OfficialBinding, the Round-21 snapshot preserved as previousRound21OfficialBinding, the Round-20 snapshot preserved as previousRound20OfficialBinding, the Round-19 snapshot preserved as previousRound19OfficialBinding, the Round-18 snapshot preserved as previousRound18OfficialBinding, the initial Round-17 snapshot preserved as previousRound17InitialOfficialBinding and the Round-16 snapshot preserved as previousRound16OfficialBinding, are historical only and cannot retain eligibility.",
+    "earlierIntermediateRound2Binding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-17T04:31:53.809Z",
+      "planRevision": 4,
+      "head": "aaa711595da2c30b570a01a72682fc19cb1fe93f",
+      "sourceTreeSha256": "d36caabc887eb82ab332c1e1adaa9be6b36d29d24e33f0f94b057384f18ff704",
+      "fileCount": 342,
+      "receiptSha256": "1a1396a78c23fbee0abe410dc8c2f4f0ea7ffa66445be5e58da0c18deb80d010",
+      "reason": "Prior Round-2 snapshot before the isolated P8 collection count was corrected from 1317 to 1318. Its fingerprint and receipts are historical only and are not current or final."
+    },
+    "previousRound2Binding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-17T04:50:24.458Z",
+      "planRevision": 4,
+      "head": "dfaeb5a13a557dc3f2dc3891806387d738d8fc5b",
+      "sourceTreeSha256": "37e2ba1d86ff792fd7474d6fae5aca7c2e7f4ccc3bc1d18744e5aa5a11eaedd7",
+      "fileCount": 342,
+      "receiptSha256": "a82982853df115ba3f7bf503596bb85d310609c425d55980ac08465b98ebad78",
+      "reason": "Round-2 final pin after the isolated P8 collection count correction to 1318. Round-3 installed-authoritative/state corrections subsequently changed the tracked tree and invalidated its receipts for current eligibility; this snapshot is historical only."
+    },
+    "previousRound3Binding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-17T05:51:01.383Z",
+      "planRevision": 5,
+      "head": "78f95893c0ed2b4ca8ef637b60e72a195ab74694",
+      "sourceTreeSha256": "e1c1195ab8da2664953f48162d24305f07f8142ec2be9a300cbbc48d440053aa",
+      "fileCount": 343,
+      "receiptSha256": "f9cc53234a4ae6248509d20fd4d8110c6d051cbbee0a740ca3d03947642711dd",
+      "reason": "Pre-final Round-3 snapshot bound to HEAD 78f95893c0ed2b4ca8ef637b60e72a195ab74694 / fingerprint e1c1195ab8da2664953f48162d24305f07f8142ec2be9a300cbbc48d440053aa/343. Finalizing the tracked docs, matrices and evidence-bound tests changed the tree; official final Round-3 evidence was re-emitted and audited on the corrected committed tree. This snapshot is superseded historical evidence only and cannot retain current eligibility."
+    },
+    "previousRound3FinalBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-17T06:11:27.892Z",
+      "planRevision": 5,
+      "head": "9239397f9ca6d4c50a446585b4c6c3b0d4c3322e",
+      "sourceTreeSha256": "1a79c658c9d1e0eb73ad2ae440a2b91859cae63661b553b87724039a8a384780",
+      "fileCount": 343,
+      "receiptSha256": "92de8b7406fa7b0c5afb134bc681114c53ae076e06f9fdc06c4da48178bb85a9",
+      "reason": "Final Round-3 pin bound to HEAD 9239397f9ca6d4c50a446585b4c6c3b0d4c3322e / fingerprint 1a79c658c9d1e0eb73ad2ae440a2b91859cae63661b553b87724039a8a384780/343. The Round-4 terminal-result normalization and evidence/test-isolation changes plus final Round-4 tracked truth updates changed the tree; official Round-4 evidence was emitted and audited on the corrected committed tree. This snapshot is superseded historical evidence only and cannot retain current eligibility."
+    },
+    "previousRound4Binding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-17T08:39:18.243Z",
+      "planRevision": 6,
+      "head": "43973b7ad8661f1b662a2f8d7a8a334c99f5accb",
+      "sourceTreeSha256": "6da6557bef2801e7ce4ece6ebd87cd06db7d67d6b5e9bee056e8a8c8fc0b9522",
+      "fileCount": 344,
+      "receiptSha256": "544d0d5402b71a36dd186dfe95601d4c6ad41a66bfe94b521d1d174c00c14a98",
+      "reason": "Interim Round-4 pin bound to HEAD 43973b7ad8661f1b662a2f8d7a8a334c99f5accb / fingerprint 6da6557bef2801e7ce4ece6ebd87cd06db7d67d6b5e9bee056e8a8c8fc0b9522/344 before the final docs-truth test-only corrections to python/tests/test_gate_matrix.py were committed at HEAD 5df37a7d3b43f7e8bea456cbbef905787031c74b. Those tracked corrections changed the frozen tree; official Round-4 evidence was re-emitted and audited on the corrected committed tree. This snapshot is superseded historical evidence only and cannot retain current eligibility."
+    },
+    "previousRound4FinalBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-17T12:53:53.824Z",
+      "planRevision": 6,
+      "head": "5df37a7d3b43f7e8bea456cbbef905787031c74b",
+      "sourceTreeSha256": "11a62af88b6fc4ede376812d1868ff42cb5bbcfb3ff18842bb46fa739bcafaaa",
+      "fileCount": 344,
+      "receiptSha256": "77184defe9b3bca35e5eded0bdbbb49bef7194e6c4ea375fa4f494d1b3eeeb60",
+      "reason": "Final Round-4 pin bound to HEAD 5df37a7d3b43f7e8bea456cbbef905787031c74b / fingerprint 11a62af88b6fc4ede376812d1868ff42cb5bbcfb3ff18842bb46fa739bcafaaa/344 and plan Revision 6. Round-5 landed descriptor-only admission, process cleanup, supervision and reclaim-guard behavior plus truth updates changed the final tree; the Round-5 staged generation never became official final emission. The installed DSH host was then externally updated from rc.3 to rc.4 and Round-6 fresh evidence was emitted and audited on the final Round-6 tree. This snapshot is superseded historical provenance only and cannot retain current eligibility. The subsequent Round-6 official generation was itself superseded by Round-7 changes and re-emission."
+    },
+    "previousRound5StagedGeneration": {
+      "status": "superseded_staged_not_official",
+      "officialFinalEmitted": false,
+      "description": "Round-5 landed behavior and truth updates are retained in the final software contract, but its staged evidence generation was never emitted/accepted as an official final generation and is superseded by the later official Round-6, Round-7, Round-8 and Round-9 generations. No Round-5 staged receipt or sidecar binding is current evidence or eligibility proof."
+    },
+    "previousRound6OfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-17T18:40:53.135Z",
+      "planRevision": 8,
+      "head": "5b6f7ef80771f262ea1085c3b223728a21c441cc",
+      "sourceTreeSha256": "ddd25dc391c8ce16573542b2ae1ff1a0a852fced66820cc51839a607ac897a2a",
+      "fileCount": 344,
+      "receiptSha256": "d8a01ec28110cd5293157b34d718452768159e1d36371325d262204ec0cbfe1c",
+      "reason": "Final Round-6 official pin bound to HEAD 5b6f7ef80771f262ea1085c3b223728a21c441cc, fingerprint ddd25dc391c8ce16573542b2ae1ff1a0a852fced66820cc51839a607ac897a2a/344 and plan Revision 8. Round-7 repeated-EOF parser refusal, native pwsh strict foreground normalization/token retirement, AskUserQuestion custom/mixed answer projection, declarative eligibility wording and tracked truth updates changed the tree; official Round-7 evidence was emitted and audited on the corrected committed tree. This snapshot is superseded historical provenance only and cannot retain current eligibility."
+    },
+    "previousRound7OfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-17T19:52:57.788Z",
+      "planRevision": 9,
+      "head": "758f0a2b47072c0df20acb6617bd82e69062cc8a",
+      "sourceTreeSha256": "9331d344321b3e83359b81a45515fbddbde82257fa41232edfc11239b1c9d249",
+      "fileCount": 344,
+      "receiptSha256": "7f54c161f895907312a4e54694830691079f059717c2daaa57df7223a4e7dbca",
+      "reason": "Round-7 final official pin bound to HEAD 758f0a2b47072c0df20acb6617bd82e69062cc8a, fingerprint 9331d344321b3e83359b81a45515fbddbde82257fa41232edfc11239b1c9d249/344 and plan Revision 9. Round-8 single-select/multi-select, duplicate-offered-label and Recommended-suffix consent-projection corrections, deterministic overlong worker AF_UNIX socket-path refusal before filesystem mutation, truthful human-maintained static eligibility wording and tracked truth/test updates changed the tree; official Round-8 evidence was emitted and audited on the corrected committed tree. This snapshot is superseded historical provenance only and cannot retain current eligibility."
+    },
+    "previousRound8OfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-17T20:45:46.669Z",
+      "planRevision": 10,
+      "head": "29424780291cb2d26542666238d84fc4c55ea199",
+      "sourceTreeSha256": "80e9f967720f95c7048faa6363c026047ff999f4274a34826c29b050d545ec36",
+      "fileCount": 345,
+      "receiptSha256": "065762b797b5ac56807c14e1de8758bae2aea038245831a92049bacb01664411",
+      "reason": "Round-8 final official pin bound to HEAD 29424780291cb2d26542666238d84fc4c55ea199, fingerprint 80e9f967720f95c7048faa6363c026047ff999f4274a34826c29b050d545ec36/345 and plan Revision 10. Round-9 task lifecycle result/recipient projections, whole-bundle AskUserQuestion duplicate/malformed identity fail-closed behavior, global offered-label collision boundary and tracked truth/test updates changed the tree; official Round-9 evidence was emitted and audited on the corrected committed tree. This snapshot is superseded historical provenance only and cannot retain current eligibility."
+    },
+    "previousRound9OfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-17T21:42:55.671Z",
+      "planRevision": 11,
+      "head": "e6ca96a9701d8df6b51b1e23f300234e403c8419",
+      "sourceTreeSha256": "987cdd6fd31bffee54b77e5c58eb47f9ccf72b5ab12f4c50bd6b17ffa7a59d52",
+      "fileCount": 345,
+      "receiptSha256": "a5b63d491cc2e1d77c801cb446ad571fbb807ba8efcf6fefce8f643bf99e39c8",
+      "reason": "This was the then-current excluded claims sidecar binding to the Round-9 official evidence on HEAD e6ca96a9701d8df6b51b1e23f300234e403c8419 under plan Revision 11. Subsequent tracked Round-10 through Round-15 corrections changed the source tree and later final evidence was re-emitted and audited; this snapshot is historical only, never current evidence or tracked truth, and cannot retain eligibility."
+    },
+    "previousRound15OfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-18T07:43:11.790Z",
+      "planRevision": 17,
+      "head": "8148c037506dbd892247945851dd95745ce23f4f",
+      "sourceTreeSha256": "4560e2739564042ee4397e1620d114bd6dd1842eaccb4811512d665f3e91dd99",
+      "fileCount": 345,
+      "receiptSha256": "61d655a0019908a488a8a90c5bb99bb1b5118e36138997aa9fc474360c86a489",
+      "reason": "This was the then-current excluded claims sidecar binding to the Round-15 official evidence on HEAD 8148c037506dbd892247945851dd95745ce23f4f under plan Revision 17. Subsequent tracked Round-16 receipt-tooling and adapter-support hardening, governance truth reconciliation and final official re-emission changed the source tree; this snapshot is historical only, never current evidence or tracked truth, and cannot retain eligibility."
+    },
+    "previousRound16OfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-18T09:32:10.621Z",
+      "planRevision": 18,
+      "head": "c185e35a3bde3b0bc6e2dcfc924dc01d2829b6e1",
+      "sourceTreeSha256": "8558e920249b4500a4362514f929df1a0881a2250dd9099c5f93b1dc5d1f8991",
+      "fileCount": 345,
+      "receiptSha256": "b40d11f5d9a93a2f3cb45f082382ec07e5dba274e2ba93e859703c7165797fbb",
+      "reason": "This was the then-current excluded claims sidecar binding to the Round-16 official evidence on HEAD c185e35a3bde3b0bc6e2dcfc924dc01d2829b6e1 under plan Revision 18. Subsequent tracked Round-17 receipt reporting-authority and proof-propagation corrections, strict optional turn-stop origin-gate attribution and per-origin policy handling, bounded canonical task-mirror identities and dependency references, compact fail-closed overlong atomic temporary names, fresh D7/F05 validator gates, governance truth reconciliation and final official re-emission changed the source tree; this snapshot is historical only, never current evidence or tracked truth, and cannot retain eligibility."
+    },
+    "previousRound17InitialOfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-18T11:29:29.538Z",
+      "planRevision": 19,
+      "head": "a332d471b72632b86fb6194ff570dbe1eaff770f",
+      "sourceTreeSha256": "8e33939e8a6fa238bbc58e677b7d8e398ed5cb2cac961fde5974c40df6c56ab6",
+      "fileCount": 345,
+      "receiptSha256": "d1084a3a22da99c11418248d9459701a79411e1caafc7561017028063666376b",
+      "reason": "This was the then-current excluded claims sidecar binding to the initial Round-17 official evidence on HEAD a332d471b72632b86fb6194ff570dbe1eaff770f, fingerprint 8e33939e8a6fa238bbc58e677b7d8e398ed5cb2cac961fde5974c40df6c56ab6/345, plan Revision 19, audit run final-round17-8e33939e and EV-RUNTIME-F01-ARMS receipt d1084a3a22da99c11418248d9459701a79411e1caafc7561017028063666376b. Subsequent tracked Round-17c/d corrections and the Round-18 documentation-only delivery-observer lifecycle/character-count corrections, obsolete-paragraph removal, proof-label/governance truth reconciliation and final official re-emission changed the tree and evidence. This snapshot is historical only, never current evidence or tracked truth, and cannot retain eligibility."
+    },
+    "previousRound18OfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-18T14:38:28.948Z",
+      "planRevision": 21,
+      "head": "5dbdd85e92a553ff08c8b4ce3ec0311ca9b068f3",
+      "sourceTreeSha256": "921f6de7eeb849d9c6724b06b3bb6060346088ab45f28971d0d4bdfed6443c46",
+      "fileCount": 345,
+      "receiptSha256": "4e5018845410f9aaec020ca18e12a077cc9ccf8e4288f8f3c3179467be1c498b",
+      "reason": "This was the then-current excluded claims sidecar binding to the final official Round-18 evidence on HEAD 5dbdd85e92a553ff08c8b4ce3ec0311ca9b068f3, fingerprint 921f6de7eeb849d9c6724b06b3bb6060346088ab45f28971d0d4bdfed6443c46/345, plan Revision 21, audit run final-round18-921f6de7 and EV-RUNTIME-F01-ARMS receipt 4e5018845410f9aaec020ca18e12a077cc9ccf8e4288f8f3c3179467be1c498b. Round 19 landed strict closed affirmative legacy flat native-bash success admission and dual lexical-plus-canonical project-memory pinned baseline confinement, with tracked truth/test reconciliation and final official re-emission on a changed tree. This snapshot is historical only, never current evidence or tracked truth, and cannot retain eligibility."
+    },
+    "previousRound19OfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-18T16:09:25.131Z",
+      "planRevision": 22,
+      "head": "dff930cd27a2931b0be12a5f16c04b240465f0f9",
+      "sourceTreeSha256": "27b5300c30ab6f4e0390480dfbd7c998125e87ae2f9d94019fd1d21deb597b72",
+      "fileCount": 345,
+      "receiptSha256": "38980f4222653844e49ee9420e9529fe7ecb4f4d89d1b9524e29c866dac07f8c",
+      "reason": "This was the then-current excluded claims sidecar binding to the final official Round-19 evidence on HEAD dff930cd27a2931b0be12a5f16c04b240465f0f9, fingerprint 27b5300c30ab6f4e0390480dfbd7c998125e87ae2f9d94019fd1d21deb597b72/345, plan Revision 22, audit run final-round19-27b5300c and EV-RUNTIME-F01-ARMS receipt 38980f4222653844e49ee9420e9529fe7ecb4f4d89d1b9524e29c866dac07f8c. Round 20 landed typed symlink-loop rejection in Python project-memory pinned-baseline confinement and regular-file preflight/post-close leaf checks with narrow native EISDIR normalization in adapter atomic state publication, with tracked truth/test reconciliation and final official re-emission on a changed tree. This snapshot is historical only, never current evidence or tracked truth, and cannot retain eligibility."
+    },
+    "previousRound20OfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-18T17:35:44.468Z",
+      "planRevision": 23,
+      "head": "a6e11169cac305dede364cd345ed0f851198aac1",
+      "sourceTreeSha256": "c6c8af0db40fc4aaf655bd192740ccbf0693dd0c5d11e6d59c14a85488c23113",
+      "fileCount": 345,
+      "receiptSha256": "a7c9bea6bfb8724c3117b94848d0f7815b8de93ffdacd19fcc3fd24b8b746c41",
+      "reason": "This was the then-current excluded claims sidecar binding to the final official Round-20 evidence on HEAD a6e11169cac305dede364cd345ed0f851198aac1, fingerprint c6c8af0db40fc4aaf655bd192740ccbf0693dd0c5d11e6d59c14a85488c23113/345, plan Revision 23, audit run final-round20-c6c8af0d and EV-RUNTIME-F01-ARMS receipt a7c9bea6bfb8724c3117b94848d0f7815b8de93ffdacd19fcc3fd24b8b746c41. Round 21 landed strict adapter-owned derived worker socket-parent confinement and dedicated typed cyclic pinned session-directory leaf rejection, with tracked truth/test reconciliation and final official re-emission on a changed tree. This snapshot is historical only, never current evidence or tracked truth, and cannot retain eligibility."
+    },
+    "previousRound21OfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-18T19:18:10.174Z",
+      "planRevision": 24,
+      "head": "4fc201d9a475d5c34dc06f23f62d8a8aa890ce9d",
+      "sourceTreeSha256": "bca79c29934db379c05a929cac2e6cc7b2aed3bcf3160b2c68a3ee5e83bb4c6a",
+      "fileCount": 345,
+      "receiptSha256": "33f8080072f1bc8fb0b134c1a72bf3e6b4a895e7b680159ca80879490a803001",
+      "reason": "This was the then-current excluded claims sidecar binding to the final official Round-21 evidence on HEAD 4fc201d9a475d5c34dc06f23f62d8a8aa890ce9d, fingerprint bca79c29934db379c05a929cac2e6cc7b2aed3bcf3160b2c68a3ee5e83bb4c6a/345, plan Revision 24, audit run final-round21-bca79c29 and EV-RUNTIME-F01-ARMS receipt 33f8080072f1bc8fb0b134c1a72bf3e6b4a895e7b680159ca80879490a803001. Round 22 landed adapter-owned strict socket-parent ancestor-ownership hardening and accepted the F-ARCH-R21-01 verified-not-defect record, with tracked truth/test reconciliation and final official re-emission on a changed tree. This snapshot is historical only, never current evidence or tracked truth, and cannot retain eligibility."
+    },
+    "previousRound22OfficialBinding": {
+      "status": "superseded_historical_snapshot_not_current_pin",
+      "generatedAtUtc": "2026-12-18T20:55:09.978Z",
+      "planRevision": 25,
+      "head": "b813470bff8c8064d83efb4ec5cd2b125d69a15c",
+      "sourceTreeSha256": "0aef631b29a1dd7894ab3af9177cb09192499c1845f7481a367aecf012896428",
+      "fileCount": 345,
+      "receiptSha256": "3a8e5ba647032b17dd2081b06345560405fe9b89c7e2e9cfe48a46689b3479b2",
+      "reason": "This was the then-current excluded claims sidecar binding to the final official Round-22 evidence on HEAD b813470bff8c8064d83efb4ec5cd2b125d69a15c, fingerprint 0aef631b29a1dd7894ab3af9177cb09192499c1845f7481a367aecf012896428/345, plan Revision 25, audit run final-round22-0aef631b and EV-RUNTIME-F01-ARMS receipt 3a8e5ba647032b17dd2081b06345560405fe9b89c7e2e9cfe48a46689b3479b2. Round 23 corrected the pinned-session resolver documentation truth and landed the measured S1 JavaScript pin-state type-1 HTML literal parity fix with tracked truth/test reconciliation and final official re-emission on a changed tree. This snapshot is historical only, never current evidence or tracked truth, and cannot retain eligibility."
+    }
+  }
+}

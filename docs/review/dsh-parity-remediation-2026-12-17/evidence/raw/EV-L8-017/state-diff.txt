@@ -1,0 +1,34 @@
+D pact-home/denied 755
+D pact-home/denied/teams 700
+D pact-home/denied/teams/session-a1b2c3d4 700
+F pact-home/denied/teams/session-a1b2c3d4/config.json 600 950 b893b5b458f187d23ce9dfadaf22283deed76b6cf015b823dfe9e10ab62115e8
+D pact-home/denied/teams/session-a1b2c3d4/inboxes 700
+F pact-home/denied/teams/session-a1b2c3d4/inboxes/designer.json 600 73 cfa676df2c9a0c253ae1edbcebc8520be96eadc5afe2fee66d57b8144e7b9de3
+D pact-home/gone 755
+D pact-home/gone/teams 700
+D pact-home/gone/teams/session-a1b2c3d4 700
+F pact-home/gone/teams/session-a1b2c3d4/config.json 600 735 64b459b7e55cb610338da7665a3a3dde8f65c80a68c029a317f3365e76577c92
+D pact-home/gone/teams/session-a1b2c3d4/inboxes 700
+D pact-home/live 755
+D pact-home/live/teams 700
+D pact-home/live/teams/session-a1b2c3d4 700
+F pact-home/live/teams/session-a1b2c3d4/config.json 600 736 47eeefc0f3f6c16671878a3bffb7df364823b6a6c4cc76d246522e907acbe38b
+D pact-home/live/teams/session-a1b2c3d4/inboxes 700
+D pact-home/nonlead 755
+D pact-home/nonlead/teams 700
+D pact-home/nonlead/teams/session-a1b2c3d4 700
+F pact-home/nonlead/teams/session-a1b2c3d4/config.json 600 941 07b61893613034442ca6ecd4de69bf5874d19a2dd1c8b8b40ef3fdc8179b0bca
+D pact-home/nonlead/teams/session-a1b2c3d4/inboxes 700
+F pact-home/nonlead/teams/session-a1b2c3d4/inboxes/coder.json 600 70 96e42e554a282fff50613e2cd1dfacf2e37fa2a45a3035013501f886cdf20ba9
+D pact-home/nonlead2 755
+D pact-home/nonlead2/teams 700
+D pact-home/nonlead2/teams/session-a1b2c3d4 700
+F pact-home/nonlead2/teams/session-a1b2c3d4/config.json 600 941 f634d0d0a9662b4205b95e78d030f800ccd0d72df3db9f8fa6db9e7c2aaf3050
+D pact-home/nonlead2/teams/session-a1b2c3d4/inboxes 700
+F pact-home/nonlead2/teams/session-a1b2c3d4/inboxes/coder.json 600 70 96e42e554a282fff50613e2cd1dfacf2e37fa2a45a3035013501f886cdf20ba9
+D pact-home/transient 755
+D pact-home/transient/teams 700
+D pact-home/transient/teams/session-a1b2c3d4 700
+F pact-home/transient/teams/session-a1b2c3d4/config.json 600 935 3a9299f465cdadb158fb382b655400840814def6a77568f138bdeca4e80cdf16
+D pact-home/transient/teams/session-a1b2c3d4/inboxes 700
+F pact-home/transient/teams/session-a1b2c3d4/inboxes/ops.json 600 68 f7c71fe36fe2b1acc6f7cd8fda29bda01f953a632bca9b0051b0e46f90199ac2

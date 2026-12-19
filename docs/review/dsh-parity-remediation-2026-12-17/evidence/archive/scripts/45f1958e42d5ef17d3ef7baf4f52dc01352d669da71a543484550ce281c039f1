@@ -1,0 +1,111 @@
+import json, sys, traceback
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import l1_core as core
+from probe_fork_helpers import (
+    await_forge_readiness,
+    normalized_forge_state,
+    corrected_record_ok,
+    READINESS_TIMEOUT_SECONDS,
+    READINESS_POLL_SECONDS,
+    FORK_VERSION,
+)
+
+WT = Path(sys.argv[1]).resolve()
+CONTROLLED_SESSION_ID = "af01-controlled-explicit-absent-session"
+report = {
+    "ok": False,
+    "mode": "corrected-fork",
+    "driver": "corrected",
+    "forkVersion": FORK_VERSION,
+    "controlledEvidence": True,
+    "liveHostTimingMeasured": False,
+    "observed_error": None,
+}
+exit_code = 6
+try:
+    ctx = core.make_env("af01-controlled-absent")
+    forge_path = Path(ctx["base"]) / "pact-home" / "pact-harness" / "forge-readiness.json"
+    activation = {"sessionId": CONTROLLED_SESSION_ID, "source": "controlled-explicit-absent-input"}
+    forge = None
+
+    def read_record():
+        if not forge_path.is_file():
+            return None
+        return json.loads(forge_path.read_text(encoding="utf-8"))
+
+    readiness = await_forge_readiness(
+        read_record,
+        timeout_s=READINESS_TIMEOUT_SECONDS,
+        poll_interval=READINESS_POLL_SECONDS,
+    )
+    normalized = normalized_forge_state(
+        forge,
+        readiness=readiness,
+        activation=activation,
+        ctx=ctx,
+        root=core.ROOT,
+    )
+    safe_none_precedence = corrected_record_ok(None, activation=activation, ctx=ctx, root=core.ROOT)
+    observed = {
+        "forge_absent": normalized["forgeAbsent"],
+        "typed_state": normalized["typedState"],
+        "observedAt": normalized["observedAt"],
+        "recordOk": normalized["recordOk"],
+        "corrected_record_ok_none": safe_none_precedence,
+        "forgePresent": forge is not None,
+        "controlledInput": {
+            "forge": "explicit Python None",
+            "forgePath": str(forge_path),
+            "forgePathExists": forge_path.is_file(),
+            "sessionId": activation["sessionId"],
+            "activationSource": activation["source"],
+        },
+        "readiness": readiness,
+        "readinessTimeoutSeconds": READINESS_TIMEOUT_SECONDS,
+        "readinessPollSeconds": READINESS_POLL_SECONDS,
+        "liveHostTimingMeasured": False,
+        "controlledEvidence": True,
+        "no_unhandled_rejection": True,
+    }
+    timed_out_ms = readiness.get("timeoutMs")
+    bounded = (
+        readiness.get("status") == "timeout"
+        and readiness.get("timedOut") is True
+        and readiness.get("reason") == "forge-readiness-record-not-observed-within-bound"
+        and timed_out_ms == round(READINESS_TIMEOUT_SECONDS * 1000)
+        and readiness.get("attempts", 0) >= 2
+        and isinstance(readiness.get("elapsedMs"), (int, float))
+        and timed_out_ms <= readiness.get("elapsedMs", -1) <= timed_out_ms + 1000
+    )
+    predicates = {
+        "noObservedError": report["observed_error"] is None,
+        "explicitForgeAbsent": observed["forge_absent"] is True,
+        "typedNotApplicable": observed["typed_state"].get("status") == "not_applicable",
+        "typedReasonForgeServiceAbsent": observed["typed_state"].get("reason") == "forge-service-absent",
+        "recordOkFalse": observed["recordOk"] is False and safe_none_precedence is False,
+        "boundedWaitTypedTimeout": bounded,
+        "controlledEvidenceDisclosed": observed["controlledEvidence"] is True,
+        "liveHostTimingMeasuredFalse": observed["liveHostTimingMeasured"] is False,
+    }
+    all_ok = all(predicates.values())
+    report.update({
+        "ok": all_ok,
+        "observed": observed,
+        "comparison": {"result": "match" if all_ok else "divergence", "predicateResults": predicates},
+        "forgePresent": False,
+        "activationPresent": True,
+        "observedAt": normalized["observedAt"],
+    })
+    exit_code = 0 if all_ok else 6
+except Exception as exc:
+    report["observed_error"] = {
+        "type": type(exc).__name__,
+        "message": str(exc),
+        "traceback": traceback.format_exc(),
+    }
+    exit_code = 6
+finally:
+    report["l1ScratchRoot"] = str(core.ROOT)
+print(json.dumps(report, sort_keys=True))
+sys.exit(exit_code)

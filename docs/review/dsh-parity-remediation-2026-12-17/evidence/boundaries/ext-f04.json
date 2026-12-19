@@ -1,0 +1,1443 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-BOUND-F04",
+  "lane": "BOUNDARIES",
+  "rows": [
+    "EXT-F04"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "EXT-F04",
+      "aspect": "optional-jobs-service-boundary",
+      "statement": "Installed host exposes optional ctx.jobs JobRegistry.list(caller) with JobView fields id/kind/label/owner/status/output and built-in producer kinds bash, pwsh, pty-send and workflow. In controlled real-adapter-wire plus real pinned-HookWorker fixtures, only active caller-owned jobs map to canonical background_tasks with id/type/status/command; terminal completed/killed/failed, foreign-owned and unowned jobs are excluded. Installed bash, pwsh and pty-send map to pinned hook type shell and installed workflow maps to workflow; upstream types shell/subagent/monitor/MCP task are preserved; unknown kinds stay raw. For installed owned active stopping jobs, the adapter normalizes only the hook-facing status to running without mutating the raw host JobView: stopping bash/pwsh/pty-send become hook-facing shell/running and reach the pinned lead guard, which triggers exactly one steer and blocks once (the capped list names five countable jobs plus and 1 more); stopping workflow maps to workflow/running but type workflow remains uncounted and silent. Upstream shell stopping, queued or other unknown statuses, and unknown kinds remain raw and uncounted. Pinned lead turn-end guard LEAD_JOB_TYPES counts only shell. Absent, rejecting, invalid or hanging service yields visible JOBS_SERVICE_UNAVAILABLE and no fabricated empty success. Each control explicitly awaits worker.start() before measuring only the single emit with monotonic performance.now(); cold worker spawn/readiness is reported separately as workerStartupMs, and the hanging lower bound reflects the adapter 1000 ms jobs-list timeout. Live PACT plugin context reachability and live LLM steering are not observed."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-18T22:27:45Z",
+  "endedAtUtc": "2026-12-18T22:27:51Z",
+  "baseline": {
+    "head": "bbaee910c18d324385cd836d1ce56df091cbac52",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "0.12.0",
+    "hostVersion": "0.3.0-rc.4"
+  },
+  "environment": {
+    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONDONTWRITEBYTECODE",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME",
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "scratchIsolation": "fresh /tmp scratch; live profiles and pact state untouched"
+  },
+  "inputs": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "installedAsar": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+    "installedAsarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+    "pinnedHookSources": {
+      "hooks.json": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+        "bytes": 7523,
+        "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
+      },
+      "track_files.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+        "bytes": 23820,
+        "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
+      },
+      "file_tracker.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+        "bytes": 9669,
+        "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
+      },
+      "validate_handoff.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+        "bytes": 17776,
+        "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
+      },
+      "acceptance_stall_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+        "bytes": 110181,
+        "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
+      },
+      "acceptance_stall_launcher.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+        "bytes": 1118,
+        "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+      },
+      "stop_background_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+        "bytes": 2602,
+        "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
+      },
+      "shared/turn_end_jobs.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+        "bytes": 2501,
+        "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
+      },
+      "shared/turn_end_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+        "bytes": 22388,
+        "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
+      }
+    },
+    "adapterVersion": "0.12.0",
+    "adapterFiles": {
+      "package.json": {
+        "bytes": 891,
+        "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
+      },
+      "index.js": {
+        "bytes": 147776,
+        "sha256": "e9b2e178400118f91835bae3276fd9e21408a60b1cdff98cc560fbc4317f1a56"
+      },
+      "lib/decisions.js": {
+        "bytes": 29294,
+        "sha256": "d7adcc4bc0dfafc28673412feb555dfd9841bd98f8ea269c1f41183f80c44f5e"
+      },
+      "lib/events.js": {
+        "bytes": 15611,
+        "sha256": "3a7be7c754585397f755155ecd6ec0931aa5ade62a0ea36226629593a9b9b513"
+      },
+      "lib/forge_readiness.js": {
+        "bytes": 23317,
+        "sha256": "c753508ce9cd9356a9bbcf64629e534aa606621b0ebc78fc52749bd83aa6b15c"
+      },
+      "lib/handoff.js": {
+        "bytes": 6597,
+        "sha256": "53b6be4017a42b6f21768c1d397bb3e9aeab3057e4f549931dcb71bdcc78efb4"
+      },
+      "lib/lifecycle.js": {
+        "bytes": 12542,
+        "sha256": "4a3e8bf04f2b24cee9c12d73b604d7d01b32cf7c5c189d568b67b8e5ec321759"
+      },
+      "lib/project-memory-guard.js": {
+        "bytes": 93649,
+        "sha256": "4a4724324269703d25af6cd45ca1d398b9933cd4577a562a99390edfa4829529"
+      },
+      "lib/reconcile.js": {
+        "bytes": 17735,
+        "sha256": "b8e84a84f8059636c1918b6a712416910dd9f56d0cdb13da904847a95befe2d6"
+      },
+      "lib/state_paths.js": {
+        "bytes": 31091,
+        "sha256": "fba13095caa562b5bed5a436618fc81cdafbe684980b43c499ef32878432ff65"
+      },
+      "lib/tasks.js": {
+        "bytes": 20214,
+        "sha256": "c8232c890ac9691befb0d9e88e96e3c9a39af4fe9209c0da360f00a230ea0c3c"
+      },
+      "lib/team.js": {
+        "bytes": 9680,
+        "sha256": "1f214f1ad3e4f3f43a0a60f7d029c5d92bbb903c627507577e2c5994d1a2a73d"
+      },
+      "lib/tools.js": {
+        "bytes": 53594,
+        "sha256": "2902abafdf6f5b7382ab7d48a885eb4a900783808c2d13409812a57e26c9ac41"
+      },
+      "lib/worker.js": {
+        "bytes": 28288,
+        "sha256": "5e6d5396c95695ab600890235304acbe52e2c0c58ae667240cefc4922ca8f4f4"
+      }
+    },
+    "realWorker": true,
+    "liveLlmCalls": 0
+  },
+  "oracle": {
+    "installedJobsTypes": [
+      "dsh-jobs/src/index.ts",
+      "dsh-jobs/src/view.ts"
+    ],
+    "realWorker": "real Python HarnessWorker turn.stop events + adapter wire agent/turn-stopping listener",
+    "jobsService": "controlled installed-shaped JobView fixtures injected as plain ctx.get('jobs') fixture services in isolated scratch through the real adapter wire and real pinned-hook worker; not live host injection",
+    "checks": {
+      "presentListsCallerSessionExactly": true,
+      "presentMapsInstalledAndUpstreamKindsExactly": true,
+      "installedBashMapsToPinnedShell": true,
+      "installedPwshMapsToPinnedShell": true,
+      "installedPtySendMapsToPinnedShell": true,
+      "installedWorkflowMapsToWorkflowPreserved": true,
+      "upstreamVocabularyPreservedUnchanged": true,
+      "unknownKindKeptRawNoFabricatedCountableKind": true,
+      "installedStoppingShellKindsNormalizeToPinnedShellRunning": true,
+      "installedWorkflowStoppingNormalizesRunningAndKeepsWorkflowType": true,
+      "upstreamUnknownAndQueuedStatusesRemainRaw": true,
+      "rawServiceFixturesRemainUnchanged": true,
+      "terminalForeignAndUnownedExcluded": true,
+      "mappedEntriesOnlyFourCanonicalKeysAndNoOutputLeak": true,
+      "noSessionCronsSynthesized": true,
+      "presentEnvelopeCarriesPinnedBlockDirective": true,
+      "realPinnedWorkerSteersOnceForMappedShellKinds": true,
+      "pinnedSteerNamesCountableMappedShellLabels": true,
+      "installedWorkflowOnlyMapsButNotCountedByLeadPinnedGuard": true,
+      "unknownOnlyStaysRawButUncountedByPinnedGuard": true,
+      "absentHasVisibleWarningAndNoEmptySuccess": true,
+      "rejectingFailsVisible": true,
+      "invalidShapeFailsVisible": true,
+      "hangingIsBoundedTimeoutWarning": true,
+      "realWorkerSawTurnStopForEveryCase": true,
+      "everyCaseSteeredAtMostOnce": true
+    }
+  },
+  "commands": [
+    {
+      "argv": [
+        "/Users/mj/n/bin/node",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/tools/parity_evidence/host_contract_probe.mjs",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+        "<fresh-scratch>",
+        "/Users/mj/.pyenv/versions/3.14.6/bin/python3"
+      ],
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+      "exitCode": 0,
+      "durationMs": 5531.1
+    }
+  ],
+  "expected": {
+    "activeOwnedOnly": [
+      {
+        "id": "bash-running",
+        "type": "shell",
+        "status": "running",
+        "command": "npm test --watch"
+      },
+      {
+        "id": "bash-stopping",
+        "type": "shell",
+        "status": "running",
+        "command": "stopping shell job"
+      },
+      {
+        "id": "pwsh-stopping",
+        "type": "shell",
+        "status": "running",
+        "command": "stopping pwsh build"
+      },
+      {
+        "id": "pty-send-stopping",
+        "type": "shell",
+        "status": "running",
+        "command": "stopping interactive pty session"
+      },
+      {
+        "id": "pwsh-running",
+        "type": "shell",
+        "status": "running",
+        "command": "pwsh -File build.ps1"
+      },
+      {
+        "id": "pty-send-running",
+        "type": "shell",
+        "status": "running",
+        "command": "interactive pty session"
+      },
+      {
+        "id": "workflow-running",
+        "type": "workflow",
+        "status": "running",
+        "command": "release workflow"
+      },
+      {
+        "id": "workflow-stopping",
+        "type": "workflow",
+        "status": "running",
+        "command": "stopping workflow job"
+      },
+      {
+        "id": "upstream-shell",
+        "type": "shell",
+        "status": "stopping",
+        "command": "upstream shell command"
+      },
+      {
+        "id": "upstream-subagent",
+        "type": "subagent",
+        "status": "running",
+        "command": "upstream subagent job"
+      },
+      {
+        "id": "upstream-monitor",
+        "type": "monitor",
+        "status": "running",
+        "command": "upstream monitor job"
+      },
+      {
+        "id": "upstream-mcp-task",
+        "type": "MCP task",
+        "status": "running",
+        "command": "upstream MCP task job"
+      },
+      {
+        "id": "unknown-custom",
+        "type": "custom-job",
+        "status": "running",
+        "command": "unknown custom job"
+      },
+      {
+        "id": "unknown-stopping",
+        "type": "custom-job",
+        "status": "stopping",
+        "command": "stopping custom job"
+      },
+      {
+        "id": "bash-queued",
+        "type": "shell",
+        "status": "queued",
+        "command": "unknown future status shell"
+      }
+    ],
+    "terminalStatusesExcluded": [
+      "completed",
+      "killed",
+      "failed"
+    ],
+    "foreignAndUnownedExcluded": true,
+    "rawHostJobViewsMutated": false,
+    "installedActiveStoppingProjection": {
+      "bash": "hook-facing shell/running (countable, steered/blocked once); raw host JobView stopping unchanged",
+      "pwsh": "hook-facing shell/running (countable, steered/blocked once); raw host JobView stopping unchanged",
+      "pty-send": "hook-facing shell/running (countable, steered/blocked once); raw host JobView stopping unchanged",
+      "workflow": "hook-facing workflow/running (type workflow uncounted, silent); raw host JobView stopping unchanged"
+    },
+    "rawStatusProjection": {
+      "upstream-shell-stopping": "shell/stopping raw, uncounted",
+      "bash-queued": "shell/queued raw, uncounted",
+      "unknown-stopping": "custom-job/stopping raw, uncounted",
+      "unknown-custom-running": "custom-job/running raw, uncounted"
+    },
+    "timing": {
+      "clock": "performance.now() monotonic milliseconds",
+      "elapsedMsScope": "single agent/turn-stopping ctx.emit per case after explicit await worker.start() readiness resolved; excludes cold worker spawn/readiness",
+      "workerStartupMsScope": "explicit worker.start() spawn plus Python worker readiness/ping before emit timing begins",
+      "coldStartupIncludedInElapsedMs": false,
+      "adapterJobsListTimeoutMs": 1000,
+      "hangingElapsedMsBoundsMs": {
+        "lowerInclusive": 900,
+        "upperExclusive": 2500
+      },
+      "liveHostTimingMeasured": false
+    },
+    "absentService": "JOBS_SERVICE_UNAVAILABLE warning and no background_tasks",
+    "installedProducerKinds": [
+      "bash",
+      "pwsh",
+      "pty-send",
+      "workflow"
+    ],
+    "pinnedLeadCountableTypes": [
+      "shell"
+    ],
+    "workflowOnlyLeadControl": "a stopping installed workflow maps to workflow/running but the pinned lead guard does not count or steer it in this control",
+    "unknownKind": "stopping unknown custom-job kept raw and uncounted",
+    "boundWaitMs": 1000,
+    "noSessionCronsFabrication": true
+  },
+  "observed": {
+    "environment": {
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "__CF_USER_TEXT_ENCODING"
+      ]
+    },
+    "kind": "dsh-parity-optional-jobs-service-boundary-f04",
+    "sourceHashes": {
+      "runtimeTools": {
+        "node": {
+          "path": "/Users/mj/n/bin/node",
+          "version": "v26.13.1"
+        },
+        "python": {
+          "path": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+          "version": "3.14.6"
+        },
+        "hostProbeScript": {
+          "path": "tools/parity_evidence/host_contract_probe.mjs",
+          "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840"
+        },
+        "boundariesOrchestrator": {
+          "path": "tools/parity_evidence/boundaries.py",
+          "sha256": "26436009faf6d7dac8b7b1d557902254ce688cef76d9e5e05f983703b0e4d414"
+        }
+      },
+      "installedAsar": {
+        "path": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+        "sha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+        "bytes": 246219346
+      },
+      "installedHostSources": {
+        "dsh-tools/src/contracts.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-tools/src/contracts.ts",
+          "bytes": 24457,
+          "sha256": "01e6def392a223b1f14ed7930621812139ddba290a435fbb78a0bf14659eb86a"
+        },
+        "dsh-tools/src/events.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-tools/src/events.ts",
+          "bytes": 4118,
+          "sha256": "800b7f25f4e843613cedf55cb53b4cbc55bf70b5ded8ea44117bedb20c3fbb59"
+        },
+        "dsh-tools/src/pipeline.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-tools/src/pipeline.ts",
+          "bytes": 42044,
+          "sha256": "e17b27f23cbbd6e11ab9bb1b7e86005430e52be1db988193deb33badddc3c070"
+        },
+        "dsh-agent/src/runtime-types.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-agent/src/runtime-types.ts",
+          "bytes": 21353,
+          "sha256": "2efd41d7b0e1c52d3b1cada23c4af63d9f6cd58f62812bdc9147bbfb282e3203"
+        },
+        "dsh-agent-loop/src/agent.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-agent-loop/src/agent.ts",
+          "bytes": 30202,
+          "sha256": "6e898110ede40ecd996d4a2fdc3441a8b4318b5a89ce8f90af521de4b93d3ae2"
+        },
+        "dsh-jobs/src/index.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-jobs/src/index.ts",
+          "bytes": 8895,
+          "sha256": "a15198c541e64bec2b32d8931b6e37ad09c510eae7206b546d83bc9ecb3e23f4"
+        },
+        "dsh-jobs/src/view.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-jobs/src/view.ts",
+          "bytes": 4284,
+          "sha256": "f4ea9bef82c6af31c352560715bc14ee9fed5723a5c7f8c04e4ee611d305478a"
+        },
+        "dsh-subagent/src/index.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-subagent/src/index.ts",
+          "bytes": 31861,
+          "sha256": "41ecc39e1a32bbced00b5f5a5c1d7db58caf609e7d5d8c366685a0a01e2d2ed9"
+        },
+        "dsh-subagent/src/types.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-subagent/src/types.ts",
+          "bytes": 14695,
+          "sha256": "8687e5f7b99aedb9a732195c9a87d4aa7b7e22f08fe776a9494154394ce9ed17"
+        }
+      },
+      "pinnedHookSources": {
+        "hooks.json": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+          "bytes": 7523,
+          "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
+        },
+        "track_files.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+          "bytes": 23820,
+          "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
+        },
+        "file_tracker.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+          "bytes": 9669,
+          "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
+        },
+        "validate_handoff.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+          "bytes": 17776,
+          "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
+        },
+        "acceptance_stall_gate.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+          "bytes": 110181,
+          "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
+        },
+        "acceptance_stall_launcher.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+          "bytes": 1118,
+          "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+        },
+        "stop_background_gate.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+          "bytes": 2602,
+          "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
+        },
+        "shared/turn_end_jobs.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+          "bytes": 2501,
+          "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
+        },
+        "shared/turn_end_gate.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+          "bytes": 22388,
+          "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
+        }
+      },
+      "adapterFiles": {
+        "package.json": {
+          "bytes": 891,
+          "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
+        },
+        "index.js": {
+          "bytes": 147776,
+          "sha256": "e9b2e178400118f91835bae3276fd9e21408a60b1cdff98cc560fbc4317f1a56"
+        },
+        "lib/decisions.js": {
+          "bytes": 29294,
+          "sha256": "d7adcc4bc0dfafc28673412feb555dfd9841bd98f8ea269c1f41183f80c44f5e"
+        },
+        "lib/events.js": {
+          "bytes": 15611,
+          "sha256": "3a7be7c754585397f755155ecd6ec0931aa5ade62a0ea36226629593a9b9b513"
+        },
+        "lib/forge_readiness.js": {
+          "bytes": 23317,
+          "sha256": "c753508ce9cd9356a9bbcf64629e534aa606621b0ebc78fc52749bd83aa6b15c"
+        },
+        "lib/handoff.js": {
+          "bytes": 6597,
+          "sha256": "53b6be4017a42b6f21768c1d397bb3e9aeab3057e4f549931dcb71bdcc78efb4"
+        },
+        "lib/lifecycle.js": {
+          "bytes": 12542,
+          "sha256": "4a3e8bf04f2b24cee9c12d73b604d7d01b32cf7c5c189d568b67b8e5ec321759"
+        },
+        "lib/project-memory-guard.js": {
+          "bytes": 93649,
+          "sha256": "4a4724324269703d25af6cd45ca1d398b9933cd4577a562a99390edfa4829529"
+        },
+        "lib/reconcile.js": {
+          "bytes": 17735,
+          "sha256": "b8e84a84f8059636c1918b6a712416910dd9f56d0cdb13da904847a95befe2d6"
+        },
+        "lib/state_paths.js": {
+          "bytes": 31091,
+          "sha256": "fba13095caa562b5bed5a436618fc81cdafbe684980b43c499ef32878432ff65"
+        },
+        "lib/tasks.js": {
+          "bytes": 20214,
+          "sha256": "c8232c890ac9691befb0d9e88e96e3c9a39af4fe9209c0da360f00a230ea0c3c"
+        },
+        "lib/team.js": {
+          "bytes": 9680,
+          "sha256": "1f214f1ad3e4f3f43a0a60f7d029c5d92bbb903c627507577e2c5994d1a2a73d"
+        },
+        "lib/tools.js": {
+          "bytes": 53594,
+          "sha256": "2902abafdf6f5b7382ab7d48a885eb4a900783808c2d13409812a57e26c9ac41"
+        },
+        "lib/worker.js": {
+          "bytes": 28288,
+          "sha256": "5e6d5396c95695ab600890235304acbe52e2c0c58ae667240cefc4922ca8f4f4"
+        }
+      }
+    },
+    "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
+    "timestamp": "2026-12-18T22:27:46.645Z",
+    "observation": {
+      "boundary": "installed-host optional-jobs static contract + real adapter wire and real pinned-hook worker controls with controlled installed-shaped jobs fixtures; not a live host ctx.jobs observation or live LLM turn steering; each control explicitly awaits worker.start() before performance.now() timing of the single emit, with cold worker startup reported separately as workerStartupMs",
+      "controlKind": "controlled installed-shaped JobView fixtures injected as plain ctx.get(\"jobs\") services through the real adapter wire and real Python HarnessWorker with pinned hooks",
+      "installedJobProducerKinds": [
+        "bash",
+        "pwsh",
+        "pty-send",
+        "workflow"
+      ],
+      "hookFacingKinds": {
+        "bash": "shell",
+        "pwsh": "shell",
+        "pty-send": "shell",
+        "workflow": "workflow",
+        "shell": "shell",
+        "subagent": "subagent",
+        "monitor": "monitor",
+        "MCP task": "MCP task",
+        "custom-job": "custom-job (raw; uncounted)"
+      },
+      "pinnedLeadCountableTypes": [
+        "shell"
+      ],
+      "installedStatic": "ctx.jobs is optional; JobRegistry.list(caller?: SessionId): JobView[]; JobView.label is the producer-supplied one-line label; output is its metadata shape. Installed built-in producer kinds are bash, pwsh, pty-send, workflow. The adapter projects bash/pwsh/pty-send to the pinned hook vocabulary shell, keeps workflow as workflow, preserves upstream canonical types, and leaves unknown kinds raw. For installed owned active stopping jobs, hook-facing status is normalized to running for bash/pwsh/pty-send/workflow without mutating raw host JobViews: stopping bash/pwsh/pty-send become countable shell and are steered/blocked once; stopping workflow maps to type workflow, status running but is not counted/steered here by the pinned lead guard. Upstream shell stopping, queued or other unknown statuses, and unknown kinds remain raw and uncounted; terminal, foreign-owned and unowned jobs are excluded. Pinned turn_end_jobs.LEAD_JOB_TYPES counts only shell.",
+      "timing": {
+        "clock": "performance.now() monotonic milliseconds",
+        "elapsedMsScope": "single agent/turn-stopping ctx.emit per case after explicit await worker.start() readiness resolved; excludes cold worker spawn/readiness",
+        "workerStartupMsScope": "explicit worker.start() spawn plus Python worker readiness/ping before emit timing begins",
+        "coldStartupIncludedInElapsedMs": false,
+        "adapterJobsListTimeoutMs": 1000,
+        "hangingElapsedMsBoundsMs": {
+          "lowerInclusive": 900,
+          "upperExclusive": 2500
+        },
+        "liveHostTimingMeasured": false
+      },
+      "installedJobsServiceContract": {
+        "cordisContextJobs": {
+          "lineStart": 45,
+          "lineEnd": 49,
+          "text": "declare module '@deepseek-ai/cordis' {\n  interface Context {\n    jobs: JobRegistry\n  }\n}"
+        },
+        "jobRegistry": {
+          "lineStart": 89,
+          "lineEnd": 90,
+          "text": "export abstract class JobRegistry extends Service {\n  constructor(ctx: Context) {"
+        },
+        "serviceRegistration": {
+          "line": 97,
+          "text": "super(ctx, 'jobs')"
+        },
+        "serviceDoc": {
+          "lineStart": 83,
+          "lineEnd": 93,
+          "text": " *   read the same bytes and never disturb each other.\n * - Ring retention is bounded. Appends past the live cap drop the oldest\n *   retained bytes; a reader below the retained window gets a lossy read,\n *   never an error. Settlement trims retention to the settled cap and ends\n *   the stream; the ring has no separate lifecycle.\n */\nexport abstract class JobRegistry extends Service {\n  constructor(ctx: Context) {\n    // `abstract` erases at runtime, so a composition row naming this package\n    // would register a ctx.jobs with no method implementations and fail far\n    // from the misconfiguration. Fail loud at load instead."
+        },
+        "listContract": {
+          "lineStart": 116,
+          "lineEnd": 121,
+          "text": "  /**\n   * List caller-owned and unowned jobs in registration order.\n   * @param caller - reading session; omission sees only unowned jobs.\n   * @returns fresh projections.\n   */\n  abstract list(caller?: SessionId): JobView[]"
+        },
+        "jobStatus": {
+          "line": 19,
+          "text": "export type JobStatus = 'running' | 'stopping' | 'completed' | 'killed' | 'failed'"
+        },
+        "jobView": {
+          "lineStart": 64,
+          "lineEnd": 101,
+          "text": "export interface JobView {\n  /** The registry-issued id (`<kind>-<short-uuid>`). */\n  readonly id: JobId\n  /**\n   * The producer kind the job was registered with: a Host-registered\n   * `JobKind`, carried as an open string because a browser bundle or a Remote\n   * codec sees only the `JobKindMap` merges its own program compiles.\n   */\n  readonly kind: string\n  /** The producer-supplied one-line label. */\n  readonly label: string\n  /** Owning session; absent for an unowned job, which every caller can see. */\n  readonly owner?: SessionId\n  /** Producer-owned cap for complete model-facing notices and reads, in UTF-8 bytes. */\n  readonly outputLimitBytes?: number\n  /** Current lifecycle state. */\n  readonly status: JobStatus\n  /** The producer's live progress line (`3/10`, the current phase); cleared at settlement. */\n  readonly progress?: string\n  /** Terminal reason (`exit code: 3`); a recorded kill reason is merged in. */\n  readonly detail?: string\n  /** Exit code of the process the job ran, once settled, for a producer that reports one. */\n  readonly exitCode?: number\n  /** Epoch ms when the job was registered. */\n  readonly startedAt: number\n  /** Epoch ms when the job settled; absent while live. */\n  readonly finishedAt?: number\n  /**\n   * The output ring's absolute coordinates and the complete-stream files\n   * behind it. `total` is the offset the next chunk starts at (0 while\n   * nothing was written); `earliest` is the oldest retained byte, greater\n   * than zero exactly when retention dropped the head. `spillPaths` lists the\n   * spill files the job's pull sources currently keep, in source order and\n   * deduplicated, and is absent while no source keeps one: it outlives any\n   * chunk, so a reader below `earliest` can still name where the bytes went.\n   */\n  readonly output: { readonly total: number; readonly earliest: number; readonly spillPaths?: readonly string[] }\n}"
+        }
+      },
+      "adapterControls": {
+        "absent": {
+          "name": "absent",
+          "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
+          "callerSeen": [],
+          "elapsedMs": 24.164,
+          "workerReadyBeforeMeasure": true,
+          "workerStartupMs": 212.329,
+          "rawServiceFixturesUnchanged": true,
+          "warnings": [
+            "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-service-unavailable\"}"
+          ],
+          "jobsDiagnostics": [
+            {
+              "code": "JOBS_SERVICE_UNAVAILABLE",
+              "boundary": "agent/turn-stopping",
+              "reason": "jobs-service-unavailable"
+            }
+          ],
+          "evaluatedKinds": [
+            "turn.stop"
+          ],
+          "evaluatedPayload": {
+            "stop_hook_active": false
+          },
+          "payloadOwnKeys": [
+            "stop_hook_active"
+          ],
+          "backgroundTasks": null,
+          "envelope": {
+            "v": 1,
+            "directives": [
+              {
+                "kind": "silent"
+              }
+            ],
+            "meta": {
+              "hook": "stop_background_gate",
+              "event": "turn.stop",
+              "adapter": "dsh",
+              "tier": "T0",
+              "elapsed_ms": 5
+            }
+          },
+          "envelopeDirectiveKinds": [
+            "silent"
+          ],
+          "envelopeBlockReasons": [],
+          "steeredCount": 0,
+          "steeredTexts": [],
+          "wouldHaveRefusedWarning": false,
+          "listenerReturnsUndefined": true,
+          "workerWarnings": []
+        },
+        "present": {
+          "name": "present",
+          "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
+          "callerSeen": [
+            "bbbbbbbb-0000-4000-8000-000000000202"
+          ],
+          "elapsedMs": 25.885,
+          "workerReadyBeforeMeasure": true,
+          "workerStartupMs": 211.062,
+          "rawServiceFixturesUnchanged": true,
+          "warnings": [
+            "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":15}"
+          ],
+          "jobsDiagnostics": [],
+          "evaluatedKinds": [
+            "turn.stop"
+          ],
+          "evaluatedPayload": {
+            "stop_hook_active": false,
+            "background_tasks": [
+              {
+                "id": "bash-running",
+                "type": "shell",
+                "status": "running",
+                "command": "npm test --watch"
+              },
+              {
+                "id": "bash-stopping",
+                "type": "shell",
+                "status": "running",
+                "command": "stopping shell job"
+              },
+              {
+                "id": "pwsh-stopping",
+                "type": "shell",
+                "status": "running",
+                "command": "stopping pwsh build"
+              },
+              {
+                "id": "pty-send-stopping",
+                "type": "shell",
+                "status": "running",
+                "command": "stopping interactive pty session"
+              },
+              {
+                "id": "pwsh-running",
+                "type": "shell",
+                "status": "running",
+                "command": "pwsh -File build.ps1"
+              },
+              {
+                "id": "pty-send-running",
+                "type": "shell",
+                "status": "running",
+                "command": "interactive pty session"
+              },
+              {
+                "id": "workflow-running",
+                "type": "workflow",
+                "status": "running",
+                "command": "release workflow"
+              },
+              {
+                "id": "workflow-stopping",
+                "type": "workflow",
+                "status": "running",
+                "command": "stopping workflow job"
+              },
+              {
+                "id": "upstream-shell",
+                "type": "shell",
+                "status": "stopping",
+                "command": "upstream shell command"
+              },
+              {
+                "id": "upstream-subagent",
+                "type": "subagent",
+                "status": "running",
+                "command": "upstream subagent job"
+              },
+              {
+                "id": "upstream-monitor",
+                "type": "monitor",
+                "status": "running",
+                "command": "upstream monitor job"
+              },
+              {
+                "id": "upstream-mcp-task",
+                "type": "MCP task",
+                "status": "running",
+                "command": "upstream MCP task job"
+              },
+              {
+                "id": "unknown-custom",
+                "type": "custom-job",
+                "status": "running",
+                "command": "unknown custom job"
+              },
+              {
+                "id": "unknown-stopping",
+                "type": "custom-job",
+                "status": "stopping",
+                "command": "stopping custom job"
+              },
+              {
+                "id": "bash-queued",
+                "type": "shell",
+                "status": "queued",
+                "command": "unknown future status shell"
+              }
+            ]
+          },
+          "payloadOwnKeys": [
+            "background_tasks",
+            "stop_hook_active"
+          ],
+          "backgroundTasks": [
+            {
+              "id": "bash-running",
+              "type": "shell",
+              "status": "running",
+              "command": "npm test --watch"
+            },
+            {
+              "id": "bash-stopping",
+              "type": "shell",
+              "status": "running",
+              "command": "stopping shell job"
+            },
+            {
+              "id": "pwsh-stopping",
+              "type": "shell",
+              "status": "running",
+              "command": "stopping pwsh build"
+            },
+            {
+              "id": "pty-send-stopping",
+              "type": "shell",
+              "status": "running",
+              "command": "stopping interactive pty session"
+            },
+            {
+              "id": "pwsh-running",
+              "type": "shell",
+              "status": "running",
+              "command": "pwsh -File build.ps1"
+            },
+            {
+              "id": "pty-send-running",
+              "type": "shell",
+              "status": "running",
+              "command": "interactive pty session"
+            },
+            {
+              "id": "workflow-running",
+              "type": "workflow",
+              "status": "running",
+              "command": "release workflow"
+            },
+            {
+              "id": "workflow-stopping",
+              "type": "workflow",
+              "status": "running",
+              "command": "stopping workflow job"
+            },
+            {
+              "id": "upstream-shell",
+              "type": "shell",
+              "status": "stopping",
+              "command": "upstream shell command"
+            },
+            {
+              "id": "upstream-subagent",
+              "type": "subagent",
+              "status": "running",
+              "command": "upstream subagent job"
+            },
+            {
+              "id": "upstream-monitor",
+              "type": "monitor",
+              "status": "running",
+              "command": "upstream monitor job"
+            },
+            {
+              "id": "upstream-mcp-task",
+              "type": "MCP task",
+              "status": "running",
+              "command": "upstream MCP task job"
+            },
+            {
+              "id": "unknown-custom",
+              "type": "custom-job",
+              "status": "running",
+              "command": "unknown custom job"
+            },
+            {
+              "id": "unknown-stopping",
+              "type": "custom-job",
+              "status": "stopping",
+              "command": "stopping custom job"
+            },
+            {
+              "id": "bash-queued",
+              "type": "shell",
+              "status": "queued",
+              "command": "unknown future status shell"
+            }
+          ],
+          "envelope": {
+            "v": 1,
+            "directives": [
+              {
+                "kind": "block",
+                "reason": "Background work is still running in this session and nothing is scheduled to wake you: `bash-running` (shell): npm test --watch, `bash-stopping` (shell): stopping shell job, `pwsh-stopping` (shell): stopping pwsh build, `pty-send-stopping` (shell): stopping interactive pty session, `pwsh-running` (shell): pwsh -File build.ps1, and 1 more. Its completion notice usually starts your next turn, but a notice can go undelivered. Before ending this turn, do one of these: wait for it to finish, schedule a wake with CronCreate, or stop it if it is no longer needed. If a job listed here belongs to a teammate, end the turn again. A pact-wait watcher is listed only when its command differs from the arm command's form (for example, flags missing or reordered, a ~ path, an unquoted path holding a space or a shell character, or something chained onto it), so account for a listed one like any other job. Each job is reported once.",
+                "gate": "stop_background_gate"
+              }
+            ],
+            "meta": {
+              "hook": "stop_background_gate",
+              "event": "turn.stop",
+              "adapter": "dsh",
+              "tier": "T0",
+              "elapsed_ms": 8
+            }
+          },
+          "envelopeDirectiveKinds": [
+            "block"
+          ],
+          "envelopeBlockReasons": [
+            "Background work is still running in this session and nothing is scheduled to wake you: `bash-running` (shell): npm test --watch, `bash-stopping` (shell): stopping shell job, `pwsh-stopping` (shell): stopping pwsh build, `pty-send-stopping` (shell): stopping interactive pty session, `pwsh-running` (shell): pwsh -File build.ps1, and 1 more. Its completion notice usually starts your next turn, but a notice can go undelivered. Before ending this turn, do one of these: wait for it to finish, schedule a wake with CronCreate, or stop it if it is no longer needed. If a job listed here belongs to a teammate, end the turn again. A pact-wait watcher is listed only when its command differs from the arm command's form (for example, flags missing or reordered, a ~ path, an unquoted path holding a space or a shell character, or something chained onto it), so account for a listed one like any other job. Each job is reported once."
+          ],
+          "steeredCount": 1,
+          "steeredTexts": [
+            {
+              "role": "user",
+              "text": "Background work is still running in this session and nothing is scheduled to wake you: `bash-running` (shell): npm test --watch, `bash-stopping` (shell): stopping shell job, `pwsh-stopping` (shell): stopping pwsh build, `pty-send-stopping` (shell): stopping interactive pty session, `pwsh-running` (shell): pwsh -File build.ps1, and 1 more. Its completion notice usually starts your next turn, but a notice can go undelivered. Before ending this turn, do one of these: wait for it to finish, schedule a wake with CronCreate, or stop it if it is no longer needed. If a job listed here belongs to a teammate, end the turn again. A pact-wait watcher is listed only when its command differs from the arm command's form (for example, flags missing or reordered, a ~ path, an unquoted path holding a space or a shell character, or something chained onto it), so account for a listed one like any other job. Each job is reported once."
+            }
+          ],
+          "wouldHaveRefusedWarning": false,
+          "listenerReturnsUndefined": true,
+          "workerWarnings": []
+        },
+        "workflowOnly": {
+          "name": "workflowOnly",
+          "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
+          "callerSeen": [
+            "bbbbbbbb-0000-4000-8000-000000000202"
+          ],
+          "elapsedMs": 24.385,
+          "workerReadyBeforeMeasure": true,
+          "workerStartupMs": 265.388,
+          "rawServiceFixturesUnchanged": true,
+          "warnings": [
+            "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":1}"
+          ],
+          "jobsDiagnostics": [],
+          "evaluatedKinds": [
+            "turn.stop"
+          ],
+          "evaluatedPayload": {
+            "stop_hook_active": false,
+            "background_tasks": [
+              {
+                "id": "workflow-only",
+                "type": "workflow",
+                "status": "running",
+                "command": "release workflow"
+              }
+            ]
+          },
+          "payloadOwnKeys": [
+            "background_tasks",
+            "stop_hook_active"
+          ],
+          "backgroundTasks": [
+            {
+              "id": "workflow-only",
+              "type": "workflow",
+              "status": "running",
+              "command": "release workflow"
+            }
+          ],
+          "envelope": {
+            "v": 1,
+            "directives": [
+              {
+                "kind": "silent"
+              }
+            ],
+            "meta": {
+              "hook": "stop_background_gate",
+              "event": "turn.stop",
+              "adapter": "dsh",
+              "tier": "T0",
+              "elapsed_ms": 6
+            }
+          },
+          "envelopeDirectiveKinds": [
+            "silent"
+          ],
+          "envelopeBlockReasons": [],
+          "steeredCount": 0,
+          "steeredTexts": [],
+          "wouldHaveRefusedWarning": false,
+          "listenerReturnsUndefined": true,
+          "workerWarnings": []
+        },
+        "unknownOnly": {
+          "name": "unknownOnly",
+          "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
+          "callerSeen": [
+            "bbbbbbbb-0000-4000-8000-000000000202"
+          ],
+          "elapsedMs": 20.634,
+          "workerReadyBeforeMeasure": true,
+          "workerStartupMs": 210.658,
+          "rawServiceFixturesUnchanged": true,
+          "warnings": [
+            "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":1}"
+          ],
+          "jobsDiagnostics": [],
+          "evaluatedKinds": [
+            "turn.stop"
+          ],
+          "evaluatedPayload": {
+            "stop_hook_active": false,
+            "background_tasks": [
+              {
+                "id": "unknown-only",
+                "type": "custom-job",
+                "status": "stopping",
+                "command": "custom background work"
+              }
+            ]
+          },
+          "payloadOwnKeys": [
+            "background_tasks",
+            "stop_hook_active"
+          ],
+          "backgroundTasks": [
+            {
+              "id": "unknown-only",
+              "type": "custom-job",
+              "status": "stopping",
+              "command": "custom background work"
+            }
+          ],
+          "envelope": {
+            "v": 1,
+            "directives": [
+              {
+                "kind": "silent"
+              }
+            ],
+            "meta": {
+              "hook": "stop_background_gate",
+              "event": "turn.stop",
+              "adapter": "dsh",
+              "tier": "T0",
+              "elapsed_ms": 4
+            }
+          },
+          "envelopeDirectiveKinds": [
+            "silent"
+          ],
+          "envelopeBlockReasons": [],
+          "steeredCount": 0,
+          "steeredTexts": [],
+          "wouldHaveRefusedWarning": false,
+          "listenerReturnsUndefined": true,
+          "workerWarnings": []
+        },
+        "rejecting": {
+          "name": "rejecting",
+          "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
+          "callerSeen": [
+            "bbbbbbbb-0000-4000-8000-000000000202"
+          ],
+          "elapsedMs": 20.566,
+          "workerReadyBeforeMeasure": true,
+          "workerStartupMs": 212.443,
+          "rawServiceFixturesUnchanged": true,
+          "warnings": [
+            "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-threw: jobs offline\"}"
+          ],
+          "jobsDiagnostics": [
+            {
+              "code": "JOBS_SERVICE_UNAVAILABLE",
+              "boundary": "agent/turn-stopping",
+              "reason": "jobs-list-threw: jobs offline"
+            }
+          ],
+          "evaluatedKinds": [
+            "turn.stop"
+          ],
+          "evaluatedPayload": {
+            "stop_hook_active": false
+          },
+          "payloadOwnKeys": [
+            "stop_hook_active"
+          ],
+          "backgroundTasks": null,
+          "envelope": {
+            "v": 1,
+            "directives": [
+              {
+                "kind": "silent"
+              }
+            ],
+            "meta": {
+              "hook": "stop_background_gate",
+              "event": "turn.stop",
+              "adapter": "dsh",
+              "tier": "T0",
+              "elapsed_ms": 4
+            }
+          },
+          "envelopeDirectiveKinds": [
+            "silent"
+          ],
+          "envelopeBlockReasons": [],
+          "steeredCount": 0,
+          "steeredTexts": [],
+          "wouldHaveRefusedWarning": false,
+          "listenerReturnsUndefined": true,
+          "workerWarnings": []
+        },
+        "invalidShape": {
+          "name": "invalidShape",
+          "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
+          "callerSeen": [
+            "bbbbbbbb-0000-4000-8000-000000000202"
+          ],
+          "elapsedMs": 21.56,
+          "workerReadyBeforeMeasure": true,
+          "workerStartupMs": 210.646,
+          "rawServiceFixturesUnchanged": true,
+          "warnings": [
+            "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-invalid-shape\"}"
+          ],
+          "jobsDiagnostics": [
+            {
+              "code": "JOBS_SERVICE_UNAVAILABLE",
+              "boundary": "agent/turn-stopping",
+              "reason": "jobs-list-invalid-shape"
+            }
+          ],
+          "evaluatedKinds": [
+            "turn.stop"
+          ],
+          "evaluatedPayload": {
+            "stop_hook_active": false
+          },
+          "payloadOwnKeys": [
+            "stop_hook_active"
+          ],
+          "backgroundTasks": null,
+          "envelope": {
+            "v": 1,
+            "directives": [
+              {
+                "kind": "silent"
+              }
+            ],
+            "meta": {
+              "hook": "stop_background_gate",
+              "event": "turn.stop",
+              "adapter": "dsh",
+              "tier": "T0",
+              "elapsed_ms": 4
+            }
+          },
+          "envelopeDirectiveKinds": [
+            "silent"
+          ],
+          "envelopeBlockReasons": [],
+          "steeredCount": 0,
+          "steeredTexts": [],
+          "wouldHaveRefusedWarning": false,
+          "listenerReturnsUndefined": true,
+          "workerWarnings": []
+        },
+        "hanging": {
+          "name": "hanging",
+          "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
+          "callerSeen": [
+            "bbbbbbbb-0000-4000-8000-000000000202"
+          ],
+          "elapsedMs": 1028.623,
+          "workerReadyBeforeMeasure": true,
+          "workerStartupMs": 211.603,
+          "rawServiceFixturesUnchanged": true,
+          "warnings": [
+            "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-timeout\"}"
+          ],
+          "jobsDiagnostics": [
+            {
+              "code": "JOBS_SERVICE_UNAVAILABLE",
+              "boundary": "agent/turn-stopping",
+              "reason": "jobs-list-timeout"
+            }
+          ],
+          "evaluatedKinds": [
+            "turn.stop"
+          ],
+          "evaluatedPayload": {
+            "stop_hook_active": false
+          },
+          "payloadOwnKeys": [
+            "stop_hook_active"
+          ],
+          "backgroundTasks": null,
+          "envelope": {
+            "v": 1,
+            "directives": [
+              {
+                "kind": "silent"
+              }
+            ],
+            "meta": {
+              "hook": "stop_background_gate",
+              "event": "turn.stop",
+              "adapter": "dsh",
+              "tier": "T0",
+              "elapsed_ms": 5
+            }
+          },
+          "envelopeDirectiveKinds": [
+            "silent"
+          ],
+          "envelopeBlockReasons": [],
+          "steeredCount": 0,
+          "steeredTexts": [],
+          "wouldHaveRefusedWarning": false,
+          "listenerReturnsUndefined": true,
+          "workerWarnings": []
+        }
+      },
+      "expectedMappedJobs": [
+        {
+          "id": "bash-running",
+          "type": "shell",
+          "status": "running",
+          "command": "npm test --watch"
+        },
+        {
+          "id": "bash-stopping",
+          "type": "shell",
+          "status": "running",
+          "command": "stopping shell job"
+        },
+        {
+          "id": "pwsh-stopping",
+          "type": "shell",
+          "status": "running",
+          "command": "stopping pwsh build"
+        },
+        {
+          "id": "pty-send-stopping",
+          "type": "shell",
+          "status": "running",
+          "command": "stopping interactive pty session"
+        },
+        {
+          "id": "pwsh-running",
+          "type": "shell",
+          "status": "running",
+          "command": "pwsh -File build.ps1"
+        },
+        {
+          "id": "pty-send-running",
+          "type": "shell",
+          "status": "running",
+          "command": "interactive pty session"
+        },
+        {
+          "id": "workflow-running",
+          "type": "workflow",
+          "status": "running",
+          "command": "release workflow"
+        },
+        {
+          "id": "workflow-stopping",
+          "type": "workflow",
+          "status": "running",
+          "command": "stopping workflow job"
+        },
+        {
+          "id": "upstream-shell",
+          "type": "shell",
+          "status": "stopping",
+          "command": "upstream shell command"
+        },
+        {
+          "id": "upstream-subagent",
+          "type": "subagent",
+          "status": "running",
+          "command": "upstream subagent job"
+        },
+        {
+          "id": "upstream-monitor",
+          "type": "monitor",
+          "status": "running",
+          "command": "upstream monitor job"
+        },
+        {
+          "id": "upstream-mcp-task",
+          "type": "MCP task",
+          "status": "running",
+          "command": "upstream MCP task job"
+        },
+        {
+          "id": "unknown-custom",
+          "type": "custom-job",
+          "status": "running",
+          "command": "unknown custom job"
+        },
+        {
+          "id": "unknown-stopping",
+          "type": "custom-job",
+          "status": "stopping",
+          "command": "stopping custom job"
+        },
+        {
+          "id": "bash-queued",
+          "type": "shell",
+          "status": "queued",
+          "command": "unknown future status shell"
+        }
+      ],
+      "reachability": {
+        "livePactPluginContextJobsService": "not-observed",
+        "liveLlmTurnSteering": "not-observed",
+        "reason": "This probe injects controlled installed-shaped jobs through plain fixture services and invokes the real adapter handler with a real pinned-hook worker in scratch; it cannot inspect the live PACT profile Cordis context or steer a live LLM turn."
+      },
+      "controls": {
+        "presentListsCallerSessionExactly": true,
+        "presentMapsInstalledAndUpstreamKindsExactly": true,
+        "installedBashMapsToPinnedShell": true,
+        "installedPwshMapsToPinnedShell": true,
+        "installedPtySendMapsToPinnedShell": true,
+        "installedWorkflowMapsToWorkflowPreserved": true,
+        "upstreamVocabularyPreservedUnchanged": true,
+        "unknownKindKeptRawNoFabricatedCountableKind": true,
+        "installedStoppingShellKindsNormalizeToPinnedShellRunning": true,
+        "installedWorkflowStoppingNormalizesRunningAndKeepsWorkflowType": true,
+        "upstreamUnknownAndQueuedStatusesRemainRaw": true,
+        "rawServiceFixturesRemainUnchanged": true,
+        "terminalForeignAndUnownedExcluded": true,
+        "mappedEntriesOnlyFourCanonicalKeysAndNoOutputLeak": true,
+        "noSessionCronsSynthesized": true,
+        "presentEnvelopeCarriesPinnedBlockDirective": true,
+        "realPinnedWorkerSteersOnceForMappedShellKinds": true,
+        "pinnedSteerNamesCountableMappedShellLabels": true,
+        "installedWorkflowOnlyMapsButNotCountedByLeadPinnedGuard": true,
+        "unknownOnlyStaysRawButUncountedByPinnedGuard": true,
+        "absentHasVisibleWarningAndNoEmptySuccess": true,
+        "rejectingFailsVisible": true,
+        "invalidShapeFailsVisible": true,
+        "hangingIsBoundedTimeoutWarning": true,
+        "realWorkerSawTurnStopForEveryCase": true,
+        "everyCaseSteeredAtMostOnce": true
+      }
+    },
+    "discardedInputs": [
+      "No live PACT plugin context was inspected for a jobs service; reachability remains not-observed",
+      "No live LLM turn was steered; fixture agent.steer only",
+      "Unowned jobs are not forwarded"
+    ],
+    "warningText": "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-service-unavailable\"}",
+    "externalLimit": "ctx.jobs is optional per profile. Installed static service proof plus controlled installed-shaped job fixtures through the real adapter wire and real pinned worker do not claim live PACT plugin context reachability or live LLM steering. bash/pwsh/pty-send map to pinned shell and reach the lead guard in controls; installed owned active stopping bash/pwsh/pty-send normalize only the hook-facing status to running (raw host JobViews untouched) and are counted/steered once; stopping workflow normalizes to workflow/running but remains uncounted/silent; upstream shell stopping, queued/unknown statuses and unknown kinds stay raw and uncounted; terminal, foreign-owned and unowned jobs are excluded. Timing covers only the single emit after explicit worker.start(); cold worker spawn/readiness is reported separately as workerStartupMs, and no live-host timing is claimed."
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "EV-BOUND-F04: fresh hashed boundary witness matched all 32 predicates; explicit external scope retained.",
+    "predicateResults": {
+      "presentListsCallerSessionExactly": true,
+      "presentMapsInstalledAndUpstreamKindsExactly": true,
+      "installedBashMapsToPinnedShell": true,
+      "installedPwshMapsToPinnedShell": true,
+      "installedPtySendMapsToPinnedShell": true,
+      "installedWorkflowMapsToWorkflowPreserved": true,
+      "upstreamVocabularyPreservedUnchanged": true,
+      "unknownKindKeptRawNoFabricatedCountableKind": true,
+      "installedStoppingShellKindsNormalizeToPinnedShellRunning": true,
+      "installedWorkflowStoppingNormalizesRunningAndKeepsWorkflowType": true,
+      "upstreamUnknownAndQueuedStatusesRemainRaw": true,
+      "rawServiceFixturesRemainUnchanged": true,
+      "terminalForeignAndUnownedExcluded": true,
+      "mappedEntriesOnlyFourCanonicalKeysAndNoOutputLeak": true,
+      "noSessionCronsSynthesized": true,
+      "presentEnvelopeCarriesPinnedBlockDirective": true,
+      "realPinnedWorkerSteersOnceForMappedShellKinds": true,
+      "pinnedSteerNamesCountableMappedShellLabels": true,
+      "installedWorkflowOnlyMapsButNotCountedByLeadPinnedGuard": true,
+      "unknownOnlyStaysRawButUncountedByPinnedGuard": true,
+      "absentHasVisibleWarningAndNoEmptySuccess": true,
+      "rejectingFailsVisible": true,
+      "invalidShapeFailsVisible": true,
+      "hangingIsBoundedTimeoutWarning": true,
+      "realWorkerSawTurnStopForEveryCase": true,
+      "everyCaseSteeredAtMostOnce": true,
+      "liveReachabilityNotClaimed": true,
+      "installedHostHashesVerified": true,
+      "pinnedSourceHashesVerified": true,
+      "adapterFilesHashesVerified": true,
+      "elapsedExcludesColdWorkerStartup": true,
+      "rawServiceFixturesUnchanged": true
+    }
+  },
+  "rawArtifacts": [
+    {
+      "path": "boundaries/host-contract-report.json",
+      "bytes": 308227,
+      "sha256": "1e04edbb2a7626e40429b59bd9772f434317ae7d4593719116719a06eeaa5615"
+    }
+  ],
+  "controls": {
+    "negative": [
+      "absent service produces visible warning and no empty background_tasks",
+      "rejecting list, invalid shape and hanging list fail visible",
+      "fabricated live jobs reachability rejected by validator"
+    ],
+    "positive": [
+      "present fixture lists caller session and maps only active owned jobs in order across installed bash/pwsh/pty-send/workflow and upstream canonical kinds",
+      "installed owned active stopping bash/pwsh/pty-send normalize only hook-facing status to shell/running and reach the pinned lead guard exactly once; raw host fixtures are unchanged",
+      "installed stopping workflow normalizes to workflow/running but remains uncounted and silent; upstream shell stopping, queued/unknown statuses and unknown custom kinds remain raw and uncounted",
+      "real worker sees turn.stop lifecycle event for every control; absent/rejecting/invalid/hanging services warn visibly, with emit-only timing after explicit worker.start() prewarm and separate workerStartupMs"
+    ]
+  },
+  "stateDiff": {
+    "liveProfilesChanged": false,
+    "livePactStateChanged": false,
+    "frozenEvidenceChanged": false,
+    "vendorChanged": false,
+    "scratchRootRemoved": true,
+    "writes": "new files only inside supplied evidence root"
+  },
+  "sanitization": {
+    "secrets": "none read or written; no LLM/network call",
+    "hostAccess": "installed ASAR opened read-only",
+    "sentinelValues": "synthetic D08 sentinels exist only in real worker scratch memory",
+    "environment": "fresh /tmp scratch roots, cleaned before receipts materialize"
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli boundaries --out docs/review/dsh-parity-remediation-2026-12-17/evidence",
+  "limitations": [
+    "The jobs service in controls is an installed-shaped fixture injected as a plain ctx.get('jobs') service through the real adapter wire and real Python worker, not a live runtime service observed through a live PACT profile.",
+    "Live LLM turn steering and actual host ctx.jobs reachability were not directly measured and are explicitly recorded not-observed; agent.steer is a scratch fixture.",
+    "Installed workflow, including stopping workflow normalized to workflow/running, stays type workflow while pinned lead LEAD_JOB_TYPES counts only shell; this evidence does not claim workflow jobs steer the lead guard. Teammate OWN_PROCESS guard behavior is not measured here.",
+    "Timing is warm-invocation emit-only evidence: each real worker is explicitly prestarted with worker.start() before measured emit, cold spawn/readiness is separate workerStartupMs, and monotonic performance.now() bounds are not live installed-host timing measurements.",
+    "No live profile or session state was touched."
+  ],
+  "supersedes": null,
+  "script": {
+    "path": "tools/parity_evidence/host_contract_probe.mjs",
+    "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840",
+    "archivePath": "archive/scripts/0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840",
+    "bytes": 64126,
+    "mode": "0444"
+  },
+  "tool": {
+    "name": "host_contract_probe.mjs",
+    "version": "v26.13.1",
+    "executable": "/Users/mj/n/bin/node",
+    "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840"
+  }
+}

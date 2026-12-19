@@ -1,0 +1,3 @@
+D pact-home/tasks 700
+D pact-home/tasks/session-a1b2c3d4 700
+F pact-home/tasks/session-a1b2c3d4/task-meta.json 600 700238 a2800b02ef735fff118c910548f91abc378dca4729e9f5c8020a990bb5a3b961

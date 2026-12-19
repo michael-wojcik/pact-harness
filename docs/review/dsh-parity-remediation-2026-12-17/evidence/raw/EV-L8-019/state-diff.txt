@@ -1,0 +1,111 @@
+D pact-home/lif03-scratch 755
+D pact-home/lif03-scratch/adopted-after-close 755
+D pact-home/lif03-scratch/adopted-after-close/pact-sessions 755
+D pact-home/lif03-scratch/adopted-after-close/pact-sessions/project 755
+D pact-home/lif03-scratch/adopted-after-close/pact-sessions/project/adopted-closed 755
+F pact-home/lif03-scratch/adopted-after-close/pact-sessions/project/adopted-closed/pact-session-context.json 644 210 f38b87b1daaa665692d6ba75f5b9c2e13cef0b5b77adb712e315cbd61fc6e0b4
+F pact-home/lif03-scratch/adopted-after-close/pact-sessions/project/adopted-closed/session-journal.jsonl 644 388 57a6335529d12b1562b78ee152359d06a684eeac6b8b4038c2d98943c600d2f2
+D pact-home/lif03-scratch/adopted-after-close/pact-sessions/project/sibling-closed 755
+F pact-home/lif03-scratch/adopted-after-close/pact-sessions/project/sibling-closed/pact-session-context.json 644 210 6917335fe08f5c5fc37788620a9d06015e3b0d3008dd6a9a052cae4539b45e59
+F pact-home/lif03-scratch/adopted-after-close/pact-sessions/project/sibling-closed/session-journal.jsonl 644 116 9b21675b5b5cfec8b03444a169653a06598239c7bd4315d2a85e0a0b524f2850
+D pact-home/lif03-scratch/adopted-controls 755
+D pact-home/lif03-scratch/adopted-controls/pact-sessions 755
+D pact-home/lif03-scratch/adopted-controls/pact-sessions/project 755
+D pact-home/lif03-scratch/adopted-controls/pact-sessions/project/already-open 755
+F pact-home/lif03-scratch/adopted-controls/pact-sessions/project/already-open/pact-session-context.json 644 208 02e0ee318af4995e207854e2a9407ef9e399129843d894de0bcd562ab462e584
+F pact-home/lif03-scratch/adopted-controls/pact-sessions/project/already-open/session-journal.jsonl 644 59 c2d000990989cf8abe9785452bb1e5b9a74612f1099257ffdf9e3cefa7b922cc
+D pact-home/lif03-scratch/adopted-controls/pact-sessions/project/early-start 755
+F pact-home/lif03-scratch/adopted-controls/pact-sessions/project/early-start/pact-session-context.json 644 207 33b92936e86e4c2e38007f7bfb54cfe4320deb538fb2196c5e798a8af541c44c
+F pact-home/lif03-scratch/adopted-controls/pact-sessions/project/early-start/session-journal.jsonl 644 385 c84018e9d6753fff759d78121bb48ee90c6ac0190721f34dc7a61301554fdf1d
+D pact-home/lif03-scratch/adopted-controls/pact-sessions/project/malformed 755
+F pact-home/lif03-scratch/adopted-controls/pact-sessions/project/malformed/pact-session-context.json 644 205 c01ca9d493dd279c1bcb27ea3ef570bcd74be33b43f154809d6f644f51180ce2
+F pact-home/lif03-scratch/adopted-controls/pact-sessions/project/malformed/session-journal.jsonl 644 9 60498ebafa3f473a2a72c1242e8c3202bf50a6d81dfc721958be1550f46faf33
+D pact-home/lif03-scratch/adopted-controls/pact-sessions/project/no-journal 755
+F pact-home/lif03-scratch/adopted-controls/pact-sessions/project/no-journal/pact-session-context.json 644 206 85c57693f77e98c2c66789204dda2737adb120150e492a32329208575b6137f9
+D pact-home/lif03-scratch/adopted-controls/pact-sessions/project/unanchored 755
+F pact-home/lif03-scratch/adopted-controls/pact-sessions/project/unanchored/pact-session-context.json 644 206 d80d041775c46676c2e11494c629ee8ef3d5466ea680c12f14cb02d4e1605ed9
+F pact-home/lif03-scratch/adopted-controls/pact-sessions/project/unanchored/session-journal.jsonl 644 73 a1d5814bb1f4bccb398f1f28605b6a89e40780035c858c59246aec779f47993b
+D pact-home/lif03-scratch/adopted-failed-write 755
+D pact-home/lif03-scratch/adopted-failed-write/pact-sessions 755
+D pact-home/lif03-scratch/adopted-failed-write/pact-sessions/project 755
+D pact-home/lif03-scratch/adopted-failed-write/pact-sessions/project/adopt-fail 755
+F pact-home/lif03-scratch/adopted-failed-write/pact-sessions/project/adopt-fail/pact-session-context.json 644 206 e64d9e98503214e468f0cd39c52fc534e8f16aa942a8e92f71c5404c70801d65
+F pact-home/lif03-scratch/adopted-failed-write/pact-sessions/project/adopt-fail/session-journal.jsonl 644 384 2281fbc4986ffaf63e5301f22f222b1d4fd03c6afb8c0c997ddd0c0616566844
+D pact-home/lif03-scratch/claimed-before-crash 755
+D pact-home/lif03-scratch/claimed-before-crash/pact-sessions 755
+D pact-home/lif03-scratch/claimed-before-crash/pact-sessions/project 755
+D pact-home/lif03-scratch/claimed-before-crash/pact-sessions/project/crash-window 755
+F pact-home/lif03-scratch/claimed-before-crash/pact-sessions/project/crash-window/.session_end_reconciled.2 644 21 efc783c5c754a104a743791589b379201b81067b1997d745e73f427dbf1546ff
+F pact-home/lif03-scratch/claimed-before-crash/pact-sessions/project/crash-window/pact-session-context.json 644 208 2635a0b6adccb721099193e90a91b94cc0085cf7d718c84357c022c9d864ad42
+F pact-home/lif03-scratch/claimed-before-crash/pact-sessions/project/crash-window/session-journal.jsonl 644 175 acd175312ded0c6a568074565761bb695abc32e8ad8c4acfdbd8899e4e1dd575
+D pact-home/lif03-scratch/covered-marker 755
+D pact-home/lif03-scratch/covered-marker/pact-sessions 755
+D pact-home/lif03-scratch/covered-marker/pact-sessions/project 755
+D pact-home/lif03-scratch/covered-marker/pact-sessions/project/covered 755
+F pact-home/lif03-scratch/covered-marker/pact-sessions/project/covered/.session_end_reconciled.1 644 29 68f8b314141620d07d195946ba7e52c15c74e8adf3444fe7083c4fd66ce3c691
+F pact-home/lif03-scratch/covered-marker/pact-sessions/project/covered/pact-session-context.json 644 203 e95a0145862bd89aee26629e3c3379ab7ba98d344e8437a190dce2e88dc98e25
+F pact-home/lif03-scratch/covered-marker/pact-sessions/project/covered/session-journal.jsonl 644 59 c2d000990989cf8abe9785452bb1e5b9a74612f1099257ffdf9e3cefa7b922cc
+D pact-home/lif03-scratch/current-session-skipped 755
+D pact-home/lif03-scratch/current-session-skipped/pact-sessions 755
+D pact-home/lif03-scratch/current-session-skipped/pact-sessions/project 755
+D pact-home/lif03-scratch/current-session-skipped/pact-sessions/project/session-current 755
+F pact-home/lif03-scratch/current-session-skipped/pact-sessions/project/session-current/pact-session-context.json 644 211 07f8330e5537ada17ff0f1f88c877ea9d63c70e50ae7cbd5f342611063357e53
+F pact-home/lif03-scratch/current-session-skipped/pact-sessions/project/session-current/session-journal.jsonl 644 59 c2d000990989cf8abe9785452bb1e5b9a74612f1099257ffdf9e3cefa7b922cc
+D pact-home/lif03-scratch/disposed-open 755
+D pact-home/lif03-scratch/disposed-open/pact-sessions 755
+D pact-home/lif03-scratch/disposed-open/pact-sessions/project 755
+D pact-home/lif03-scratch/disposed-open/pact-sessions/project/disposed-open 755
+F pact-home/lif03-scratch/disposed-open/pact-sessions/project/disposed-open/.session_end_reconciled.1 644 84 af969e955c67425e96035def8c53cafa4956da855ee8a514280d21b86ed20721
+F pact-home/lif03-scratch/disposed-open/pact-sessions/project/disposed-open/pact-session-context.json 644 209 70202ce458ec51200c8bfde97355281f66da057a8e354d8884389c2da9c9fa04
+F pact-home/lif03-scratch/disposed-open/pact-sessions/project/disposed-open/session-journal.jsonl 644 226 e58ad5d73a0dd4b8a6471a97e3b5f6ff2d9a4aeaf7b4c5a8b8e54a5575356856
+D pact-home/lif03-scratch/failed-write-rollback 755
+D pact-home/lif03-scratch/failed-write-rollback/pact-sessions 755
+D pact-home/lif03-scratch/failed-write-rollback/pact-sessions/project 755
+D pact-home/lif03-scratch/failed-write-rollback/pact-sessions/project/fail-once 755
+F pact-home/lif03-scratch/failed-write-rollback/pact-sessions/project/fail-once/.session_end_reconciled.1 644 84 536000f0d6458cd6ac2a1edb48edf5065631c355d04e194a15162504b4e8f183
+F pact-home/lif03-scratch/failed-write-rollback/pact-sessions/project/fail-once/pact-session-context.json 644 205 c66e994808d2ee4454e5ed80a0ea92fce6b1354809a61fcbb5478bf609271ee0
+F pact-home/lif03-scratch/failed-write-rollback/pact-sessions/project/fail-once/session-journal.jsonl 644 222 9fabfc4f9ad365628e8c1f7769bff6d25afeadb0eeee6068241185bf4c188736
+D pact-home/lif03-scratch/legacy-marker 755
+D pact-home/lif03-scratch/legacy-marker/pact-sessions 755
+D pact-home/lif03-scratch/legacy-marker/pact-sessions/project 755
+D pact-home/lif03-scratch/legacy-marker/pact-sessions/project/legacy 755
+F pact-home/lif03-scratch/legacy-marker/pact-sessions/project/legacy/.session_end_reconciled 644 18 bb80306dfefe7810642e423bbfd7b0ad11afc7f6c11b62b1d21ba869886549e5
+F pact-home/lif03-scratch/legacy-marker/pact-sessions/project/legacy/.session_end_reconciled.1 644 84 b7483d2a72604d1c31d75a656f143d71b954f0fd4ee7645985165e144b649138
+F pact-home/lif03-scratch/legacy-marker/pact-sessions/project/legacy/pact-session-context.json 644 202 042a98421f32147726be59ae7bbd1f3650688622fe7b2990cb7bf6152049cf8a
+F pact-home/lif03-scratch/legacy-marker/pact-sessions/project/legacy/session-journal.jsonl 644 219 509bce0ffb1b248f196abbdb10d56e4e47b141a6a1d6a577d4aacf3b3e6c21f6
+D pact-home/lif03-scratch/next-interval 755
+D pact-home/lif03-scratch/next-interval/pact-sessions 755
+D pact-home/lif03-scratch/next-interval/pact-sessions/project 755
+D pact-home/lif03-scratch/next-interval/pact-sessions/project/two-intervals 755
+F pact-home/lif03-scratch/next-interval/pact-sessions/project/two-intervals/.session_end_reconciled.1 644 23 8d06223e36a1753926d08f1b6b665b85513ccd590b32547268db613c23274b2a
+F pact-home/lif03-scratch/next-interval/pact-sessions/project/two-intervals/.session_end_reconciled.2 644 84 5c7a80a5071d90b68090f8667e0aa36a10bd054a9ea9ea70d6c8cfe14f04ca19
+F pact-home/lif03-scratch/next-interval/pact-sessions/project/two-intervals/pact-session-context.json 644 209 21bd5479f8af123c4c87cceb525d3d273f521e1c189990eb18ca7ea8fcd479f2
+F pact-home/lif03-scratch/next-interval/pact-sessions/project/two-intervals/session-journal.jsonl 644 342 5d2415f93a0352a45b778cb578f16c3a0263a403d4dfb578b306979f92a02947
+D pact-home/lif03-scratch/noneligible-controls 755
+D pact-home/lif03-scratch/noneligible-controls/pact-sessions 755
+D pact-home/lif03-scratch/noneligible-controls/pact-sessions/project 755
+D pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/bad-process-key 755
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/bad-process-key/pact-session-context.json 644 211 34eae57f695694b34035cb2d9adf949eb065319f492db4055e1b9aa1c051da37
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/bad-process-key/session-journal.jsonl 644 59 c2d000990989cf8abe9785452bb1e5b9a74612f1099257ffdf9e3cefa7b922cc
+D pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/bad-started-at 755
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/bad-started-at/pact-session-context.json 644 196 2d30ba739dd40c7e831ca091d30b8f4e2cb192f53ecf5b4b965d4ac71fff6d32
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/bad-started-at/session-journal.jsonl 644 59 c2d000990989cf8abe9785452bb1e5b9a74612f1099257ffdf9e3cefa7b922cc
+D pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/closed 755
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/closed/pact-session-context.json 644 202 5c0ce8ace2837c6625745aa9cf8cea7d7380d59c256e8d89cf1b881ded0e1d82
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/closed/session-journal.jsonl 644 116 9b21675b5b5cfec8b03444a169653a06598239c7bd4315d2a85e0a0b524f2850
+D pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/live 755
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/live/pact-session-context.json 644 200 b1b9abf8478193abed73a8fc70dc20ce6b553bced3b8bbeebc18646685e34987
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/live/session-journal.jsonl 644 59 c2d000990989cf8abe9785452bb1e5b9a74612f1099257ffdf9e3cefa7b922cc
+D pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/malformed-context 755
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/malformed-context/pact-session-context.json 644 10 23790cf84da5ce5aa8d3f1334fd03b9f55f822513916071a7b2c38e78a2cacef
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/malformed-context/session-journal.jsonl 644 59 c2d000990989cf8abe9785452bb1e5b9a74612f1099257ffdf9e3cefa7b922cc
+D pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/malformed-journal 755
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/malformed-journal/pact-session-context.json 644 213 6efd5c86aaa2f93269c9a9b4911725b5e75d0898d1fff66877bf5b20baa3a95d
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/malformed-journal/session-journal.jsonl 644 40 43332dd2ade222e0aadae870f276257e88644d3f7c027f43540f79ffa0f15139
+D pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/missing-context 755
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/missing-context/session-journal.jsonl 644 59 c2d000990989cf8abe9785452bb1e5b9a74612f1099257ffdf9e3cefa7b922cc
+D pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/no-journal 755
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/no-journal/pact-session-context.json 644 206 85c57693f77e98c2c66789204dda2737adb120150e492a32329208575b6137f9
+D pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/old 755
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/old/pact-session-context.json 644 199 6257e2cc47597cfe9c33be151f3aeed30b8949faa3b83df2ff83c70b4e7bd55d
+F pact-home/lif03-scratch/noneligible-controls/pact-sessions/project/old/session-journal.jsonl 644 59 c2d000990989cf8abe9785452bb1e5b9a74612f1099257ffdf9e3cefa7b922cc

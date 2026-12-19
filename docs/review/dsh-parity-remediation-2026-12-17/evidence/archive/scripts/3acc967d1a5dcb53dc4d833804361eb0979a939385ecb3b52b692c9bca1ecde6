@@ -1,0 +1,150 @@
+import { mkdirSync, existsSync, statSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export default async function probe({ id, worktree, scratch }) {
+  const url = (rel) => pathToFileURL(path.join(worktree, rel)).href;
+  const index = await import(url('adapters/dsh/index.js'));
+  const team = await import(url('adapters/dsh/lib/team.js'));
+  const lifecycle = await import(url('adapters/dsh/lib/lifecycle.js'));
+  const events = await import(url('adapters/dsh/lib/events.js'));
+  const stateRoot = path.join(scratch, 'pact-home');
+  const cwd = path.join(scratch, 'project');
+  mkdirSync(stateRoot, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  const teamName = 'session-a1b2c3d4';
+  const lead = { name: 'lead', session: { id: 'session-a1b2c3d4-lead', header: { cwd } } };
+  team.ensureTeam(stateRoot, { teamName, sessionId: 'lead-1', cwd });
+  team.recordMember(stateRoot, { teamName, sessionId: 'lead-1', cwd, name: 'architect', agentType: 'pact-architect' });
+  team.recordMember(stateRoot, { teamName, sessionId: 'lead-1', cwd, name: 'reviewer', agentType: 'pact-reviewer' });
+  const checks = [];
+  const observed = {};
+  const check = (id, pass, detail) => checks.push({ id, pass: Boolean(pass), detail });
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const listeners = new Map();
+  const members = new Map([['architect', { self: 'architect' }], ['reviewer', { self: 'reviewer' }]]);
+  const services = {
+    // Status payload agents are teammates: their root is the lead, whose session names the team.
+    subagents: { rootOf: () => lead, namesOf: (a) => ({ self: a?._memberName ?? 'unknown' }) },
+  };
+  const ctx = {
+    logger,
+    get: (n) => services[n],
+    on(event, fn) { if (!listeners.has(event)) listeners.set(event, []); listeners.get(event).push(fn); return () => {}; },
+    async emit(event, ...args) {
+      const out = [];
+      for (const fn of listeners.get(event) || []) out.push(await fn(...args));
+      return out.filter((x) => x !== undefined);
+    },
+  };
+  const settings = index.normalizeConfig({ mode: 'shadow', enforceGates: [], stateRoot });
+  const deps = { logger, evaluate: async () => ({ v: 1, directives: [], meta: { hook: 'l8-probe', event: 'tool.post', adapter: 'dsh' } }), makeMessage: (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'pact-dsh' } }) };
+  index.wire(ctx, settings, deps);
+  const nextAllow = async () => ({ kind: 'allow-from-next' });
+  const ledgerPath = lifecycle.wakeLedgerPath(stateRoot, teamName);
+  const readLines = () => lifecycle.readWakeLedger(stateRoot, teamName);
+  const rawLines = () => existsSync(ledgerPath) ? readFileSync(ledgerPath, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const isDeny = (emitted) => emitted.some((x) => x && x.kind === 'deny');
+  const sendPre = async (callId, target, message = 'wake up') => ctx.emit('tools/pre-execute', { callId, name: 'send_message', arguments: { agent: target, message }, agent: lead }, nextAllow);
+  const sendPost = async (callId, target, result, message = 'wake up') => ctx.emit('tools/post-execute', { callId, name: 'send_message', arguments: { agent: target, message }, agent: lead }, result, nextAllow);
+  const running = async (name, sessionId = 'session-child-' + name) => ctx.emit('agent/status', { status: 'running', agent: { name: '', _memberName: name, session: { id: sessionId, header: { cwd } } } });
+  check('wire-registered', (listeners.get('tools/pre-execute') || []).length === 1 && (listeners.get('tools/post-execute') || []).length === 1 && (listeners.get('agent/status') || []).length === 1, [...listeners.keys()]);
+
+  // Healthy send: allowed, appended only after successful host result, with bridge-selectable messageId.
+  const pre1 = await sendPre('call-1', 'architect');
+  const afterPreOnly = readLines().length;
+  const post1 = await sendPost('call-1', 'architect', { isError: false, value: { messageId: 'msg-1' } });
+  const lines1 = rawLines();
+  check('healthy-send-allowed-not-denied', !isDeny(pre1), pre1);
+  check('no-ledger-before-post-result', afterPreOnly === 0, afterPreOnly);
+  check('send-appended-per-team-ledger', lines1.length === 1 && lines1[0].from === 'lead' && lines1[0].to === 'architect' && lines1[0].messageId === 'msg-1' && typeof lines1[0].at === 'string' && Number.isFinite(Date.parse(lines1[0].at)) && !('consumed' in lines1[0]), lines1[0]);
+  check('ledger-is-per-team-jsonl', path.basename(ledgerPath) === 'wake-ledger-' + teamName + '.jsonl' && ledgerPath.includes('/pact-harness/'), ledgerPath);
+  check('ledger-modes-restrictive', (statSync(path.dirname(ledgerPath)).mode & 0o777) === 0o700 && (statSync(ledgerPath).mode & 0o777) === 0o600, { dir: (statSync(path.dirname(ledgerPath)).mode & 0o777).toString(8), file: (statSync(ledgerPath).mode & 0o777).toString(8) });
+
+  // Consumption is appended when target reports running; pending clears.
+  const pendingBefore = lifecycle.unconfirmedWakes(stateRoot, 'architect', teamName);
+  await running('architect');
+  const lines2 = rawLines();
+  check('pending-before-consumption', pendingBefore.length === 1 && pendingBefore[0].messageId === 'msg-1', pendingBefore);
+  check('running-appends-one-consumption-by-id', lines2.length === 2 && lines2[1].to === 'architect' && lines2[1].consumed === true && lines2[1].messageId === 'msg-1' && lines2[1].from === undefined && Number.isFinite(Date.parse(lines2[1].at)), lines2[1]);
+  check('consumer-clears-pending', lifecycle.unconfirmedWakes(stateRoot, 'architect', teamName).length === 0, lifecycle.unconfirmedWakes(stateRoot, 'architect', teamName));
+  // A spurious running with confirmed queue empty writes nothing.
+  await running('architect');
+  check('empty-queue-running-no-duplicate-consumption', rawLines().length === 2, rawLines().length);
+
+  // Failed send (host isError) writes no send and leaves no invented consumption.
+  const beforeFailed = rawLines().length;
+  await sendPre('call-fail', 'reviewer');
+  await sendPost('call-fail', 'reviewer', { isError: true, error: { message: 'simulated host tool failure' } });
+  check('failed-send-not-recorded', rawLines().length === beforeFailed && lifecycle.unconfirmedWakes(stateRoot, 'reviewer', teamName).length === 0, rawLines().slice(beforeFailed));
+
+  // Successful send to non-member is not recorded.
+  await sendPre('call-stranger', 'stranger');
+  await sendPost('call-stranger', 'stranger', { isError: false, value: { messageId: 'msg-stranger' } });
+  check('nonmember-send-not-recorded', rawLines().length === beforeFailed && !rawLines().some((l) => l.to === 'stranger'), rawLines().slice(beforeFailed));
+
+  // Duplicate messageId: one consumption confirms at most one send.
+  await sendPre('call-2', 'reviewer');
+  await sendPost('call-2', 'reviewer', { isError: false, value: { messageId: 'msg-dup' } });
+  await sendPre('call-3', 'reviewer');
+  await sendPost('call-3', 'reviewer', { isError: false, value: { messageId: 'msg-dup' } });
+  const pendingDup0 = lifecycle.unconfirmedWakes(stateRoot, 'reviewer', teamName);
+  check('two-identical-id-sends-pending', pendingDup0.length === 2 && pendingDup0.every((r) => r.messageId === 'msg-dup'), pendingDup0);
+  check('append-one-consumption-for-dup', lifecycle.appendWakeRecord(stateRoot, teamName, { at: new Date().toISOString(), to: 'reviewer', consumed: true, messageId: 'msg-dup' }) === true, true);
+  const pendingDup1 = lifecycle.unconfirmedWakes(stateRoot, 'reviewer', teamName);
+  check('one-consumption-confirms-at-most-one', pendingDup1.length === 1 && pendingDup1[0].messageId === 'msg-dup', pendingDup1);
+  check('append-second-consumption-for-dup', lifecycle.appendWakeRecord(stateRoot, teamName, { at: new Date().toISOString(), to: 'reviewer', consumed: true, messageId: 'msg-dup' }) === true, true);
+  check('second-consumption-clears-second', lifecycle.unconfirmedWakes(stateRoot, 'reviewer', teamName).length === 0, lifecycle.unconfirmedWakes(stateRoot, 'reviewer', teamName));
+
+  // In-flight consumption: target becomes running after send started but before post result; bridge adds send+consumed pair.
+  const beforeFlight = rawLines().length;
+  await sendPre('call-flight', 'reviewer');
+  await running('reviewer', 'session-child-reviewer-flight');
+  const duringFlightLines = rawLines();
+  await sendPost('call-flight', 'reviewer', { isError: false, value: { messageId: 'msg-flight' } });
+  const afterFlight = rawLines().slice(beforeFlight);
+  observed.flight = { duringFlightLines: duringFlightLines.length - beforeFlight, appended: afterFlight };
+  check('inflight-send-consumption-pair', afterFlight.length === 2 && afterFlight[0].messageId === 'msg-flight' && afterFlight[1].consumed === true && afterFlight[1].messageId === 'msg-flight' && afterFlight[1].to === 'reviewer' && lifecycle.unconfirmedWakes(stateRoot, 'reviewer', teamName).length === 0, afterFlight);
+
+  // Healthy live reviewer allowed (control); stopped/tombstoned architect denied by bridge.
+  const preHealthy = await sendPre('call-healthy', 'reviewer');
+  check('healthy-live-member-allowed', !isDeny(preHealthy), preHealthy);
+  // Cancel in-flight healthy call without recording: failed post is already covered; discard flight.
+  await sendPost('call-healthy', 'reviewer', { isError: true, error: { message: 'control cleanup' } });
+  const removed = team.removeMember(stateRoot, teamName, 'architect', { at: Date.now(), reason: 'stop_agent' });
+  const beforeDenied = rawLines().length;
+  const preStopped = await sendPre('call-stopped', 'architect', 'hello stopped');
+  observed.stoppedDenial = { preStopped, removedStopped: removed.stopped };
+  check('stopped-tombstoned-member-refused', isDeny(preStopped) && preStopped.some((x) => /pact-dsh: agent architect was stopped; its task is terminated; spawn a replacement/.test(x.reason)), preStopped);
+  check('refused-send-appends-no-ledger', rawLines().length === beforeDenied, rawLines().slice(beforeDenied));
+  const pendingFinal = { architect: lifecycle.unconfirmedWakes(stateRoot, 'architect', teamName), reviewer: lifecycle.unconfirmedWakes(stateRoot, 'reviewer', teamName) };
+  check('no-unconfirmed-wakes-final', pendingFinal.architect.length === 0 && pendingFinal.reviewer.length === 0, pendingFinal);
+
+  const linesFinal = rawLines();
+  observed.ledgerPath = ledgerPath;
+  observed.lines = linesFinal;
+  observed.modes = { dir: (statSync(path.dirname(ledgerPath)).mode & 0o777).toString(8), file: (statSync(ledgerPath).mode & 0o777).toString(8) };
+  observed.results = { pre1, post1, preHealthy, preStopped };
+  observed.pending = { before: pendingBefore, dupAfterOne: pendingDup1, final: pendingFinal };
+  const pass = checks.every((c) => c.pass);
+  const expected = { ledgerFile: '{stateRoot}/pact-harness/wake-ledger-<team>.jsonl', append: 'one JSON object line per successful member send', consumption: 'one running event consumes at most one matching pending send by messageId', failedOrNonmemberSend: 'not recorded', stoppedTombstonedTarget: 'deny with spawn replacement reason' };
+  return {
+    evidenceClass: 'fresh_deterministic_probe',
+    scopeClaimsCovered: [{ rowId: 'LIF-02-wake-ledger', aspect: 'bridge-local send/consume ledger and stopped-target refusal', statement: 'Pinned wire emits a successful-member-send record to per-team scratch wake-ledger JSONL and appends running consumption with messageId; lifecycle.unconfirmedWakes matches one consumption to at most one pending send; failed/nonmember sends are ignored and tombstoned targets are denied before dispatch.' }],
+    checks, expected, observed,
+    inputs: { fixturePaths: [], fixtureSha256: [] },
+    oracle: { description: 'Fresh scratch-root execution of pinned wire with recording event loop and real team/lifecycle modules; inspect JSONL lines, modes, pending helper results and emitted pre-execute denial.', command: '/Users/mj/n/bin/node scripts/record.mjs ' + id, hookPaths: ['adapters/dsh/index.js', 'adapters/dsh/lib/lifecycle.js', 'adapters/dsh/lib/team.js'] },
+    commands: [{ argv: ['/Users/mj/n/bin/node', 'scripts/record.mjs', id], cwd: process.cwd(), exitCode: pass ? 0 : 1, durationMs: null }],
+    comparison: { result: pass ? 'match' : 'divergence', summary: pass ? 'All ' + checks.length + ' wake-ledger/refusal checks passed.' : 'Inspect failed checks.', normalisationsApplied: ['Timestamps remain verbatim in raw observation; tests assert parseable, no timestamp equality.'] },
+    controls: {
+      positive: { description: 'Send to live member architect recorded then running event consumed msg-1; two duplicate msg-dup sends each required own consumption; in-flight running during send produced paired record.', receiptId: id },
+      negative: { description: 'Failed host send and successful send to nonmember appended nothing. Running with empty queue appended nothing. Tombstoned/removed architect pre-execute SendMessage denied and no ledger line.', command: 'in-process wire event-loop controls', observed: { denied: preStopped, pendingAfterOneDup: pendingDup1.length, ledgerLines: linesFinal.length }, rawArtifact: 'raw/' + id + '/stdout.txt', result: (isDeny(preStopped) && pendingDup1.length === 1) ? 'passed' : 'failed' },
+    },
+    stateDiff: 'Only scratch pact-home teams/inboxes and pact-harness/wake-ledger-session-a1b2c3d4.jsonl created; modes/hashes in state-diff.txt. No live state.',
+    limitations: [
+      'Recording event loop and deps.evaluate are fakes, not the DSH host. Genuine host send delivery, agent/status emission and actual model wake remain unproven (required witness genuine_host_event).',
+      'A ledger row is bridge-observable visibility only: send success + running status do not prove the target model received/read/acted on the message.',
+      'No real timeouts/doctor unconfirmed-wake warning path exercised; helper pending queue is measured deterministically.',
+    ],
+  };
+}

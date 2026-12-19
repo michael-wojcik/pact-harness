@@ -1,0 +1,95 @@
+{
+  "activationPresent": true,
+  "comparison": {
+    "predicateResults": {
+      "boundedWaitTypedTimeout": true,
+      "controlledEvidenceDisclosed": true,
+      "explicitForgeAbsent": true,
+      "liveHostTimingMeasuredFalse": true,
+      "noObservedError": true,
+      "recordOkFalse": true,
+      "typedNotApplicable": true,
+      "typedReasonForgeServiceAbsent": true
+    },
+    "result": "match"
+  },
+  "controlledEvidence": true,
+  "driver": "corrected",
+  "driverCommand": {
+    "argv": [
+      "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+      "/tmp/pact-af01-corrected.aekhi4ep/lane/scripts/driver_corrected.py",
+      "/tmp/pact-af01-corrected.aekhi4ep/baseline"
+    ],
+    "cwd": "/tmp/pact-af01-corrected.aekhi4ep",
+    "durationMs": 1144.619,
+    "exitCode": 0
+  },
+  "driverEndedAtUtc": "2026-12-18T22:27:45Z",
+  "driverStartedAtUtc": "2026-12-18T22:27:44Z",
+  "driverStderr": "",
+  "forgePresent": false,
+  "forkVersion": "af-01-probe-fork-v2",
+  "l1ScratchRoot": "/private/tmp/pact-parity-L1.cyfgmgfb",
+  "lineage": {
+    "controlledEvidence": true,
+    "correctedExplicitAbsent": true,
+    "fixtureArchiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+    "forkVersion": "af-01-probe-fork-v2",
+    "frozenScenariosSha256": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+    "originalErrorType": "AttributeError",
+    "predecessorReceiptId": "EV-AF01-ORIGINAL",
+    "predecessorReceiptRelativePath": "receipts/EV-AF01-ORIGINAL.json",
+    "predecessorReceiptSha256": "3d730f28d66c4e067a808e0be7a3622d8a098123235d0bd817befe1c1cafeb94",
+    "successorReceiptId": "EV-AF01-RETRY"
+  },
+  "liveHostTimingMeasured": false,
+  "mode": "corrected-fork",
+  "observed": {
+    "controlledEvidence": true,
+    "controlledInput": {
+      "activationSource": "controlled-explicit-absent-input",
+      "forge": "explicit Python None",
+      "forgePath": "/private/tmp/pact-parity-L1.cyfgmgfb/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
+      "forgePathExists": false,
+      "sessionId": "af01-controlled-explicit-absent-session"
+    },
+    "corrected_record_ok_none": false,
+    "forgePresent": false,
+    "forge_absent": true,
+    "liveHostTimingMeasured": false,
+    "no_unhandled_rejection": true,
+    "observedAt": "explicit-forge-None-branch",
+    "readiness": {
+      "attempts": 20,
+      "elapsedMs": 1000.457,
+      "reason": "forge-readiness-record-not-observed-within-bound",
+      "record": null,
+      "status": "timeout",
+      "timedOut": true,
+      "timeoutMs": 1000
+    },
+    "readinessPollSeconds": 0.05,
+    "readinessTimeoutSeconds": 1.0,
+    "recordOk": false,
+    "typed_state": {
+      "reason": "forge-service-absent",
+      "source": "explicit-absent-observation",
+      "status": "not_applicable"
+    }
+  },
+  "observedAt": "explicit-forge-None-branch",
+  "observed_error": null,
+  "ok": true,
+  "snapshot": {
+    "ephemeralScratch": "/tmp/pact-af01-corrected.aekhi4ep",
+    "fixtureArchive": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+    "fixtureSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+    "treeFiles": {
+      "driver": "45f1958e42d5ef17d3ef7baf4f52dc01352d669da71a543484550ce281c039f1",
+      "l1_core.py": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+      "probe_l1.py": "6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
+      "scenarios_a.py": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9"
+    }
+  }
+}

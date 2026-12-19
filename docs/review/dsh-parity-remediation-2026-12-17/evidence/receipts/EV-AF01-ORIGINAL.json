@@ -1,0 +1,344 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-AF01-ORIGINAL",
+  "lane": "AF01",
+  "rows": [
+    "AF-01",
+    "ROADMAP-G58-forge-readiness"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "AF-01",
+      "aspect": "original frozen probe failure lineage",
+      "statement": "The immutable frozen scenarios_a.py probe_g58 raises AttributeError on controlled explicit forge None at the precedence bug; original script bytes are archived unchanged and the failure is retained as predecessor evidence. This is controlled explicit-absence input, not a live host timing measurement."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-18T22:27:43Z",
+  "endedAtUtc": "2026-12-18T22:27:44Z",
+  "baseline": {
+    "worktree": "committed-fixture://python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+    "head": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "0.11.1",
+    "hostVersion": "0.3.0-rc.4"
+  },
+  "environment": {
+    "mode": "fresh scratch extraction of committed baseline fixture; controlled explicit-absence input; child env whitelist",
+    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONDONTWRITEBYTECODE",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME",
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "liveStateTouched": false
+  },
+  "inputs": {
+    "forkVersion": "af-01-probe-fork-v2",
+    "controlledEvidence": {
+      "controlledEvidence": true,
+      "liveHostTimingMeasured": false,
+      "input": "Controlled explicit forge=None passed to byte-identical frozen probe_g58; no live DSH host invocation and no measurement of installed-host readiness timing.",
+      "fixture": {
+        "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+        "archiveBytes": 1550908,
+        "archiveMemberCount": 211,
+        "uncompressedBytes": 5411086,
+        "baselineCommit": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+        "frozenScriptMemberPaths": {
+          "scenarios_a.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py",
+          "l1_core.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/l1_core.py",
+          "probe_l1.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/probe_l1.py"
+        }
+      }
+    },
+    "fixture": {
+      "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+      "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+      "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+      "archiveBytes": 1550908,
+      "archiveMemberCount": 211,
+      "uncompressedBytes": 5411086,
+      "baselineCommit": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+      "frozenScriptMemberPaths": {
+        "scenarios_a.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py",
+        "l1_core.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/l1_core.py",
+        "probe_l1.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/probe_l1.py"
+      }
+    },
+    "frozenHashes": {
+      "scenarios_a.py": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+      "l1_core.py": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+      "probe_l1.py": "6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7"
+    },
+    "toolArchives": {
+      "probe_fork.py": {
+        "path": "tools/parity_evidence/probe_fork.py",
+        "sha256": "698ea50cf40d5f08565d7a8c299863614722066e2237055f53d8a3bfc7007ac1",
+        "archivePath": "archive/scripts/698ea50cf40d5f08565d7a8c299863614722066e2237055f53d8a3bfc7007ac1",
+        "bytes": 47125,
+        "mode": "0444"
+      },
+      "frozen/l1_core.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/l1_core.py",
+        "sha256": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+        "archivePath": "archive/scripts/7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+        "bytes": 12113,
+        "mode": "0444"
+      },
+      "frozen/scenarios_a.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/scenarios_a.py",
+        "sha256": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+        "archivePath": "archive/scripts/dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+        "bytes": 30958,
+        "mode": "0444"
+      },
+      "frozen/probe_l1.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/probe_l1.py",
+        "sha256": "6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
+        "archivePath": "archive/scripts/6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
+        "bytes": 12572,
+        "mode": "0444"
+      },
+      "driver_original.py": {
+        "path": "generated/driver_original.py",
+        "sha256": "9c807e8830e23399ea377cebde23cc5e3042b8fa318883e32448c135e55a8f46",
+        "archivePath": "archive/scripts/9c807e8830e23399ea377cebde23cc5e3042b8fa318883e32448c135e55a8f46",
+        "bytes": 2005,
+        "mode": "0444"
+      },
+      "driver_corrected.py": {
+        "path": "generated/driver_corrected.py",
+        "sha256": "45f1958e42d5ef17d3ef7baf4f52dc01352d669da71a543484550ce281c039f1",
+        "archivePath": "archive/scripts/45f1958e42d5ef17d3ef7baf4f52dc01352d669da71a543484550ce281c039f1",
+        "bytes": 4189,
+        "mode": "0444"
+      }
+    },
+    "snapshot": {
+      "fixtureArchive": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+      "fixtureSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+      "ephemeralScratch": "/tmp/pact-af01-original.rgwz7mlu",
+      "treeFiles": {
+        "scenarios_a.py": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+        "l1_core.py": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+        "probe_l1.py": "6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
+        "driver": "9c807e8830e23399ea377cebde23cc5e3042b8fa318883e32448c135e55a8f46"
+      }
+    }
+  },
+  "oracle": {
+    "description": "Byte-identical frozen l1_core.py + scenarios_a.py layers from the committed baseline fixture 98959a6, materialized into fresh scratch; frozen probe_g58 invoked with controlled forge=None (no live host invocation).",
+    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-original.rgwz7mlu/lane/scripts/driver_original.py /tmp/pact-af01-original.rgwz7mlu/baseline",
+    "hookPaths": [
+      "fixture:python/tests/fixtures/frozen-baseline-98959a6.tar.gz!/docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py"
+    ]
+  },
+  "commands": [
+    {
+      "argv": [
+        "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+        "/tmp/pact-af01-original.rgwz7mlu/lane/scripts/driver_original.py",
+        "/tmp/pact-af01-original.rgwz7mlu/baseline"
+      ],
+      "cwd": "/tmp/pact-af01-original.rgwz7mlu",
+      "exitCode": 4,
+      "durationMs": 857.662
+    }
+  ],
+  "expected": {
+    "originalProbe": "byte-identical frozen scenarios_a.py probe_g58 called with controlled explicit forge=None",
+    "frozenScenariosSha256": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+    "fixtureArchiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+    "controlledEvidence": true,
+    "liveHostTimingMeasured": false,
+    "frozenHashUnchanged": true,
+    "expectedOutcome": "observed_error.type == AttributeError at record_ok precedence line 313 when forge is None; no corrected behavior in original"
+  },
+  "observed": {
+    "mode": "original-frozen",
+    "controlledEvidence": {
+      "controlledEvidence": true,
+      "liveHostTimingMeasured": false,
+      "input": "Controlled explicit forge=None passed to byte-identical frozen probe_g58; no live DSH host invocation and no measurement of installed-host readiness timing.",
+      "fixture": {
+        "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+        "archiveBytes": 1550908,
+        "archiveMemberCount": 211,
+        "uncompressedBytes": 5411086,
+        "baselineCommit": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+        "frozenScriptMemberPaths": {
+          "scenarios_a.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py",
+          "l1_core.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/l1_core.py",
+          "probe_l1.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/probe_l1.py"
+        }
+      }
+    },
+    "observed_error": {
+      "message": "'NoneType' object has no attribute 'get'",
+      "traceback": "Traceback (most recent call last):\n  File \"/tmp/pact-af01-original.rgwz7mlu/lane/scripts/driver_original.py\", line 40, in <module>\n    a.probe_g58(ev)\n    ~~~~~~~~~~~^^^^\n  File \"/private/tmp/pact-af01-original.rgwz7mlu/lane/scripts/scenarios_a.py\", line 313, in probe_g58\n    and str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(\"/private/tmp/\") or str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(str(ROOT)))\n                                                                                             ^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'get'\n",
+      "type": "AttributeError"
+    },
+    "forgePresent": false,
+    "forgeInputWasNone": true,
+    "activationPresent": true,
+    "forgePathExists": false,
+    "liveHostTimingMeasured": false,
+    "frozenHashUnchanged": true,
+    "lineage": {
+      "role": "original",
+      "predecessor": null,
+      "successorReceiptId": "EV-AF01-RETRY"
+    },
+    "toolArchives": {
+      "probe_fork.py": {
+        "path": "tools/parity_evidence/probe_fork.py",
+        "sha256": "698ea50cf40d5f08565d7a8c299863614722066e2237055f53d8a3bfc7007ac1",
+        "archivePath": "archive/scripts/698ea50cf40d5f08565d7a8c299863614722066e2237055f53d8a3bfc7007ac1",
+        "bytes": 47125,
+        "mode": "0444"
+      },
+      "frozen/l1_core.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/l1_core.py",
+        "sha256": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+        "archivePath": "archive/scripts/7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+        "bytes": 12113,
+        "mode": "0444"
+      },
+      "frozen/scenarios_a.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/scenarios_a.py",
+        "sha256": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+        "archivePath": "archive/scripts/dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+        "bytes": 30958,
+        "mode": "0444"
+      },
+      "frozen/probe_l1.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/probe_l1.py",
+        "sha256": "6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
+        "archivePath": "archive/scripts/6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
+        "bytes": 12572,
+        "mode": "0444"
+      },
+      "driver_original.py": {
+        "path": "generated/driver_original.py",
+        "sha256": "9c807e8830e23399ea377cebde23cc5e3042b8fa318883e32448c135e55a8f46",
+        "archivePath": "archive/scripts/9c807e8830e23399ea377cebde23cc5e3042b8fa318883e32448c135e55a8f46",
+        "bytes": 2005,
+        "mode": "0444"
+      },
+      "driver_corrected.py": {
+        "path": "generated/driver_corrected.py",
+        "sha256": "45f1958e42d5ef17d3ef7baf4f52dc01352d669da71a543484550ce281c039f1",
+        "archivePath": "archive/scripts/45f1958e42d5ef17d3ef7baf4f52dc01352d669da71a543484550ce281c039f1",
+        "bytes": 4189,
+        "mode": "0444"
+      }
+    },
+    "environment": {
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "__CF_USER_TEXT_ENCODING"
+      ]
+    }
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "Original immutable probe raised AttributeError: 'NoneType' object has no attribute 'get' at scenarios_a.py:313 on controlled explicit forge None.",
+    "predicateResults": {
+      "attributeErrorObserved": true,
+      "noneTypeGetMessage": true,
+      "tracebackLine313InProbeG58": true,
+      "controlledForgeNone": true,
+      "activationPresent": true,
+      "controlledEvidenceDisclosed": true,
+      "liveHostTimingMeasuredFalse": true,
+      "fixtureArchiveHashPinned": true,
+      "frozenHashUnchanged": true
+    }
+  },
+  "rawArtifacts": [
+    {
+      "path": "raw/EV-AF01-ORIGINAL/report.json",
+      "bytes": 2367,
+      "sha256": "cd469bbe7b8ceee52e765dca367e99366561005338dc99b0c64e9822af2c14b8"
+    }
+  ],
+  "controls": {
+    "positive": [
+      {
+        "name": "frozen-original-executed-from-pinned-fixture",
+        "passed": true,
+        "evidence": "raw/EV-AF01-ORIGINAL/report.json"
+      }
+    ],
+    "negative": [
+      {
+        "name": "original-must-fail-with-AttributeError-at-line-313",
+        "passed": true,
+        "observed": "AttributeError"
+      }
+    ]
+  },
+  "stateDiff": {
+    "frozenWorktreeModified": false,
+    "fixtureArchiveModified": false,
+    "scratchRemoved": true,
+    "writes": [
+      "receipts/EV-AF01-ORIGINAL.json",
+      "raw/EV-AF01-ORIGINAL/",
+      "archive/scripts/"
+    ]
+  },
+  "sanitization": {
+    "credentialsPresent": false,
+    "redactions": [],
+    "liveStateTouched": false
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli probe-fork --out docs/review/dsh-parity-remediation-2026-12-17/evidence",
+  "limitations": [
+    "Controlled explicit-absence evidence: forge=None is supplied deliberately to the byte-identical frozen probe_g58. No live DSH host, install, forge service or readiness timing is measured here.",
+    "The baseline fixture is a pinned, committed 98959a6 snapshot independent of A15 runtime changes and external read-only worktrees; baseline doctor and source-scan outputs are supplementary to the scored AttributeError lineage.",
+    "The original failure is intentionally retained in predecessor evidence, never repaired in frozen bytes."
+  ],
+  "supersedes": null,
+  "script": {
+    "path": "tools/parity_evidence/probe_fork.py",
+    "sha256": "698ea50cf40d5f08565d7a8c299863614722066e2237055f53d8a3bfc7007ac1",
+    "archivePath": "archive/scripts/698ea50cf40d5f08565d7a8c299863614722066e2237055f53d8a3bfc7007ac1",
+    "bytes": 47125,
+    "mode": "0444"
+  }
+}

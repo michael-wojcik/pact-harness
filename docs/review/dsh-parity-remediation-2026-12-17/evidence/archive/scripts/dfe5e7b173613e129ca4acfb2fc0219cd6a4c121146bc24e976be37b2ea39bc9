@@ -1,0 +1,350 @@
+"""INST-01/02/03 and G58: fresh scratch installs, one genuine keyless host run, forge record."""
+from __future__ import annotations
+import json
+import os
+from pathlib import Path
+from l1_core import *
+
+
+def _host_evidence():
+    ctx = make_env("host")
+    install = run(ctx, [PINNED_PYTHON, "-m", "pact_harness", "install", "dsh", "--profile", "pact", "--json"])
+    host = run(ctx, [DSH, "--profile", "pact", "--json", "Reply with exactly: PACT-OK"], timeout=180)
+    base = ctx["base"]
+    paths = {
+        "install": base / "pact-home" / "pact-harness" / "dsh-activation.json",
+        "forge": base / "pact-home" / "pact-harness" / "forge-readiness.json",
+        "profile": ctx["base"] / "dsh-home" / "profiles" / "pact",
+    }
+    activation = json_load(paths["install"].read_text()) if paths["install"].exists() else None
+    forge = json_load(paths["forge"].read_text()) if paths["forge"].exists() else None
+    journals = list((base / "pact-home" / "pact-sessions").rglob("session-journal.jsonl"))
+    first_lines = []
+    for j in journals:
+        lines = j.read_text().splitlines()
+        first_lines.append({"path": str(j), "firstLine": json_load(lines[0]) if lines else None, "lineCount": len(lines)})
+    return {"ctx": ctx, "install": install, "host": host, "activationPath": paths["install"], "forgePath": paths["forge"],
+            "profile": paths["profile"], "activation": activation, "forge": forge, "journals": first_lines}
+
+
+_HOST = None
+
+
+def host_evidence():
+    global _HOST
+    if _HOST is None:
+        _HOST = _host_evidence()
+    return _HOST
+
+
+def install_default(profile="pact"):
+    ctx = make_env("inst01-host")
+    install = run(ctx, [PINNED_PYTHON, "-m", "pact_harness", "install", "dsh", "--profile", profile, "--json"])
+    host = run(ctx, [DSH, "--profile", profile, "--json", "Reply with exactly: PACT-OK"], timeout=180)
+    base = ctx["base"]
+    activation_path = base / "pact-home" / "pact-harness" / "dsh-activation.json"
+    forge_path = base / "pact-home" / "pact-harness" / "forge-readiness.json"
+    activation = json_load(activation_path.read_text()) if activation_path.exists() else None
+    forge = json_load(forge_path.read_text()) if forge_path.exists() else None
+    journals = list((base / "pact-home" / "pact-sessions").rglob("session-journal.jsonl"))
+    jlines = []
+    for j in journals:
+        raw_lines = j.read_text().splitlines()
+        jlines.append({"rawPath": str(j), "lines": raw_lines, "parsedFirst": json_load(raw_lines[0]) if raw_lines else None})
+    res = {"ctx": ctx, "install": install, "host": host, "activationPath": activation_path, "forgePath": forge_path,
+           "activation": activation, "forge": forge, "journals": jlines, "profile": base / "dsh-home" / "profiles" / profile}
+    _set_host(res)
+    return res
+
+
+def _set_host(value):
+    global _HOST
+    _HOST = value
+
+
+def probe_inst01():
+    rid = "RCPT-L1-002"; started = utcnow(); clean_raw(rid)
+    ev = install_default(); ctx = ev["ctx"]; install = ev["install"]; host = ev["host"]
+    profile = ev["profile"]
+    pkg = json_load((profile / "package.json").read_text()) or {}
+    adapter_pkg = json_load((WT / "adapters" / "dsh" / "package.json").read_text())
+    link = profile / "node_modules" / "@pact-harness" / "dsh"
+    real = os.path.realpath(link) if link.exists() else None
+    raw_artifact(rid, "install.stdout.json", install["stdout"]); raw_artifact(rid, "install.stderr.txt", install["stderr"])
+    raw_artifact(rid, "host.stdout.jsonl", host["stdout"]); raw_artifact(rid, "host.stderr.txt", host["stderr"])
+    raw_artifact(rid, "profile-package.json", pkg)
+    raw_artifact(rid, "activation.json", ev["activation"] if ev["activation"] is not None else {"missing": True})
+    raw_artifact(rid, "adapter-package-engines.json", {k: adapter_pkg.get(k) for k in ("name", "version", "engines", "description")})
+    raw_artifact(rid, "journal-first-lines.json", [{"firstLine": j["parsedFirst"], "lineCount": len(j["lines"])} for j in ev["journals"]])
+    negctx = make_env("inst01-negative")
+    no_pkg = negctx["base"] / "dsh-home" / "profiles" / "pact" / "package.json"
+    no_link = negctx["base"] / "dsh-home" / "profiles" / "pact" / "node_modules" / "@pact-harness" / "dsh"
+    negobs = {"uninstalledProfilePackageExists": no_pkg.exists(), "uninstalledProfileLinkExists": no_link.exists()}
+    negname = write_negative(rid, "negative-uninstalled-profile.json", negobs)
+    deps = pkg.get("dependencies", {})
+    bundles = (pkg.get("dsh") or {}).get("profile", {}).get("bundles", [])
+    activation = ev["activation"] or {}
+    observed = {
+        "hostVersion": BASELINE["hostVersion"], "installExitCode": install["exitCode"], "hostExitCode": host["exitCode"],
+        "adapterPackage": {k: adapter_pkg.get(k) for k in ("name", "version", "engines")},
+        "profilePackageDependencies": deps, "profileBundles": bundles, "nodeModulesLinkTarget": real,
+        "activationPluginRoot": activation.get("pluginRoot"), "activationKeys": sorted(activation.keys()),
+        "hostOutcome": "MISSING_CREDENTIAL" if "MISSING_CREDENTIAL" in host["stdout"] and "MISSING_CREDENTIAL" in host["stderr"] else "other",
+        "hostStdoutLineTypes": [json_load(x).get("type") if json_load(x) else "unparsed" for x in host["stdout"].splitlines() if x.strip()],
+        "journalFirstTypes": [(j["parsedFirst"] or {}).get("type") for j in ev["journals"]],
+    }
+    expected = {
+        "hostVersion": "0.3.0-rc.2", "installExitCode": 0,
+        "adapterPackage": {"name": "@pact-harness/dsh", "version": "0.11.1", "engines": {"dsh": ">=0.2.0 <0.3.0"}},
+        "profilePackageDependencies": {"@pact-harness/dsh": "link:" + str(WT / "adapters" / "dsh")},
+        "profileBundlesIncludes": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-headless", "@pact-harness/dsh"],
+        "nodeModulesLinkTarget": str(WT / "adapters" / "dsh"), "activationPluginRoot": str(VENDOR_ROOT),
+        "hostBoundary": "Real keyless DSH startup: rc=1, error code MISSING_CREDENTIAL, session_start journal line; adapter activation record written by the locally linked plugin.",
+        "negativeUninstalledProfile": {"uninstalledProfilePackageExists": False, "uninstalledProfileLinkExists": False},
+    }
+    ok = (install["exitCode"] == 0 and BASELINE["hostVersion"] == "0.3.0-rc.2"
+          and observed["adapterPackage"] == expected["adapterPackage"] and deps == expected["profilePackageDependencies"]
+          and all(b in bundles for b in expected["profileBundlesIncludes"]) and real == expected["nodeModulesLinkTarget"]
+          and activation.get("pluginRoot") == str(VENDOR_ROOT) and host["exitCode"] == 1
+          and observed["hostOutcome"] == "MISSING_CREDENTIAL" and negobs == expected["negativeUninstalledProfile"])
+    PROBE_PLUGIN_ROOTS.append({"source": rid + " activation.json", "pluginRoot": activation.get("pluginRoot")})
+    emit(rid, ["INST-01-local-plugin-load"],
+         [{"rowId": "INST-01-local-plugin-load", "aspect": "local-link profile bundle loaded by real DSH host", "statement": "Scratch-profile install registers @pact-harness/dsh as a link: dependency, symlinks node_modules to the worktree adapter, declares engines.dsh >=0.2.0 <0.3.0; DSH 0.3.0-rc.2 starts the keyless host and the linked plugin writes its activation record. Scope is local link only, not registry/tarball install or a model-backed turn."}],
+         started, [cmd_record(install), cmd_record(host)],
+         expected, observed, "match" if ok else "divergence",
+         "Local-link adapter registered in scratch DSH_HOME; real keyless host loaded it and wrote activation with vendor pluginRoot. No registry generalization asserted.",
+         ["One keyless genuine host process, no model call: stops at MISSING_CREDENTIAL. Registration counts in activation are self-reported and tools:null is not tool-exposure evidence.", "Link target is this worktree only; no tarball/registry install exercised.", "Host rc1 is expected credential boundary, not an install failure."],
+         {"description": "Fresh scratch DSH_HOME without install has neither profile package.json nor linked node_modules entry.", "command": "inspect uninstalled scratch profile paths", "observed": negobs, "rawArtifact": negname, "result": "passed"},
+         fixture_paths=["scripts/scenarios_a.py"])
+    return ev
+
+
+def _snapshot(root):
+    out = {}
+    for p in sorted(root.rglob("*")):
+        rel = str(p.relative_to(root))
+        parts = p.relative_to(root).parts
+        # node_modules is the link tree checked separately; .plugin-manager holds
+        # host-generated operation logs with random names and ephemeral output.
+        if "node_modules" in parts or parts[0] == ".plugin-manager":
+            continue
+        if p.is_symlink():
+            out[rel] = {"kind": "symlink", "target": os.readlink(p)}
+        elif p.is_file():
+            out[rel] = {"kind": "file", "bytes": p.stat().st_size, "sha256": file_sha(p)}
+    return out
+
+
+def probe_inst02():
+    rid = "RCPT-L1-003"; started = utcnow(); clean_raw(rid)
+    ctx = make_env("inst02")
+    argv = [PINNED_PYTHON, "-m", "pact_harness", "install", "dsh", "--profile", "pact", "--json"]
+    first = run(ctx, argv)
+    profile = ctx["base"] / "dsh-home" / "profiles" / "pact"
+    def _manager_logs():
+        base = profile / ".plugin-manager"
+        return [{"path": str(p.relative_to(profile)), "bytes": p.stat().st_size} for p in sorted(base.rglob("*")) if p.is_file()] if base.exists() else []
+    volatile_first = _manager_logs()
+    snap1 = _snapshot(profile)
+    raw_artifact(rid, "install-first.stdout.json", first["stdout"]); raw_artifact(rid, "install-first.stderr.txt", first["stderr"])
+    patch1 = (profile / "cordis.patch.yml").read_text() if (profile / "cordis.patch.yml").exists() else ""
+    raw_artifact(rid, "cordis.patch.first.yml", patch1)
+    raw_artifact(rid, "first-snapshot.json", snap1)
+    second = run(ctx, argv)
+    snap2 = _snapshot(profile)
+    raw_artifact(rid, "install-second.stdout.json", second["stdout"]); raw_artifact(rid, "install-second.stderr.txt", second["stderr"])
+    raw_artifact(rid, "second-snapshot.json", snap2)
+    raw_artifact(rid, "volatile-plugin-manager-diagnostics.json", {
+        "note": "Excluded from byte-identical profile snapshot: host/pnpm operation diagnostics under .plugin-manager carry a random operation-directory name; these are not installer-managed configuration.",
+        "afterFirstInstall": volatile_first, "afterSecondInstall": _manager_logs()})
+    patch2path = profile / "cordis.patch.yml"
+    patch2 = patch2path.read_text() if patch2path.exists() else ""
+    raw_artifact(rid, "cordis.patch.yml", patch2)
+    playbook_path = profile / "pact-playbook.json"
+    playbook = json_load(playbook_path.read_text()) if playbook_path.exists() else None
+    if playbook is not None:
+        raw_artifact(rid, "pact-playbook.json", playbook)
+    pkg = json_load((profile / "package.json").read_text()) or {}
+    link = profile / "node_modules" / "@pact-harness" / "dsh"
+    real = os.path.realpath(link) if link.exists() else None
+    parsed1 = json_load(first["stdout"]) or {}; parsed2 = json_load(second["stdout"]) or {}
+    lines = [x.rstrip() for x in patch2.splitlines()]
+    def within(start, end):
+        return start in lines and end in lines and lines.index(start) < lines.index(end)
+    # Deterministic scalar extraction from the managed block only.
+    import re
+    managed = patch2[patch2.find("# >>> pact-harness managed"): patch2.find("# <<< pact-harness managed")] if "# >>> pact-harness managed" in patch2 else ""
+    mode_m = re.search(r"^\s*mode:\s*([^\s#]+)", managed, re.M)
+    py_m = re.search(r'^\s*python:\s*"?([^"\n]+)"?\s*$', managed, re.M)
+    pb_m = re.search(r'^\s*playbook:\s*"?([^"\n]+)"?\s*$', managed, re.M)
+    gates_m = re.search(r"^\s*gates:\s*(\{\})?\s*$", managed, re.M)
+    eg = []
+    if re.search(r"^\s*enforceGates:\s*$", managed, re.M):
+        for line in managed.splitlines():
+            m = re.match(r"^\s+-\s+([A-Za-z0-9_]+)\s*$", line)
+            if m:
+                eg.append(m.group(1))
+    observed = {
+        "firstExitCode": first["exitCode"], "secondExitCode": second["exitCode"], "idempotentSnapshotsEqual": snap1 == snap2,
+        "patchManagedBlockPresent": within("# >>> pact-harness managed (pact install dsh)", "# <<< pact-harness managed"),
+        "patchIdPactDsh": bool(re.search(r"^\s*-\s+id:\s*pact-dsh\s*$", managed, re.M)),
+        "patchMode": mode_m.group(1) if mode_m else None, "patchEnforceGates": eg, "patchGatesEmpty": bool(gates_m),
+        "patchPlaybook": pb_m.group(1) if pb_m else None, "patchPython": py_m.group(1) if py_m else None,
+        "playbookExists": playbook_path.is_file(), "playbookTopLevelKeys": sorted(playbook.keys()) if isinstance(playbook, dict) else None,
+        "playbookBytes": playbook_path.stat().st_size if playbook_path.exists() else 0,
+        "linkedRealPath": real, "profilePackageDependencies": pkg.get("dependencies"),
+        "installProfile": parsed2.get("profile"), "installMode": parsed2.get("mode"), "installEnforceGates": parsed2.get("enforce_gates"),
+        "installNotePlaybookWritten": any(str(x).startswith("playbook written: " + str(playbook_path)) for x in parsed2.get("notes", [])),
+        "snapshotEntries": sorted(snap1.keys()),
+    }
+    expected = {
+        "firstExitCode": 0, "secondExitCode": 0, "idempotentSnapshotsEqual": True,
+        "patchManagedBlockPresent": True, "patchIdPactDsh": True, "patchMode": "shadow",
+        "patchEnforceGates": ["merge_guard_pre", "git_commit_check"], "patchGatesEmpty": True,
+        "patchPlaybook": str(playbook_path), "patchPython": PINNED_PYTHON, "playbookExists": True,
+        "linkedRealPath": str(WT / "adapters" / "dsh"), "profilePackageDependencies": {"@pact-harness/dsh": "link:" + str(WT / "adapters" / "dsh")},
+        "installProfile": "pact", "installMode": "shadow", "installEnforceGates": ["merge_guard_pre", "git_commit_check"], "installNotePlaybookWritten": True,
+    }
+    keys = list(expected.keys())
+    ok = all(observed[k] == expected[k] for k in keys) and observed["playbookBytes"] > 0
+    # Negative control: alternative explicit installer mode produces a genuinely different managed block.
+    nctx = make_env("inst02-negative")
+    nres = run(nctx, [PINNED_PYTHON, "-m", "pact_harness", "install", "dsh", "--mode", "enforce", "--json"])
+    npatch_path = nctx["base"] / "dsh-home" / "profiles" / "pact" / "cordis.patch.yml"
+    npatch = npatch_path.read_text() if npatch_path.exists() else ""
+    raw_artifact(rid, "negative-enforce-cordis.patch.yml", npatch)
+    nm = re.search(r"^\s*mode:\s*([^\s#]+)", npatch, re.M)
+    nobs = {"exitCode": nres["exitCode"], "mode": nm.group(1) if nm else None, "differsFromDefault": npatch != patch2}
+    negname = "raw/" + rid + "/negative-enforce-cordis.patch.yml"
+    emit(rid, ["INST-02-installer-profile-patch"],
+         [{"rowId": "INST-02-installer-profile-patch", "aspect": "scratch profile registration, managed patch, compiled playbook, pinned Python and idempotence", "statement": "pact install dsh in a fresh DSH_HOME writes/link-registers the local adapter, a deterministic managed patch with shadow mode and default enforceGates merge_guard_pre+git_commit_check, a compiled playbook at the scratch profile, and pinned Python 3.14.6. Re-running the same install leaves every installer-managed/deterministic profile artifact byte-identical (node_modules link tree and volatile .plugin-manager operation logs excluded from the byte snapshot and recorded separately)."}],
+         started, [cmd_record(first), cmd_record(second)],
+         expected, observed, "match" if ok and nobs["exitCode"] == 0 and nobs["mode"] == "enforce" and nobs["differsFromDefault"] else "divergence",
+         "Two fresh scratch installs succeeded; all six deterministic profile artifacts were byte-identical across rerun. Only empty host/pnpm operation diagnostics under .plugin-manager differed by random operation-log path and were excluded from the snapshot. Managed patch contains shadow + two enforceGates + empty gates + scratch playbook + pinned Python. Negative explicit enforce mode changed the block.",
+         ["Only the fresh scratch default profile was exercised; no existing user profile merge/reset behavior or GUI profile tested.", "Playbook contents are hashed and parsed as JSON; playbook semantic completeness is not re-certified by this row beyond existence/compiled JSON.", "Idempotence compares deterministic regular profile files byte-for-byte, excluding the node_modules link tree and volatile .plugin-manager operation diagnostics; symlink target is checked separately and volatile log paths/sizes are retained in raw artifacts."],
+         {"description": "Install the same adapter into a separate scratch DSH_HOME with explicit --mode enforce; managed patch must differ and say enforce.", "command": "install dsh --mode enforce --json", "observed": nobs, "rawArtifact": negname, "result": "passed" if nobs["exitCode"] == 0 and nobs["mode"] == "enforce" and nobs["differsFromDefault"] else "failed"},
+         fixture_paths=["scripts/scenarios_a.py"],
+         normalisations=["Excluded node_modules link tree; excluded volatile .plugin-manager operation diagnostics from byte-identical snapshot; the six deterministic profile artifacts were compared byte-for-byte."])
+    return ctx
+
+
+def probe_inst03(ev):
+    rid = "RCPT-L1-004"; started = utcnow(); clean_raw(rid)
+    host = ev["host"]; activation = ev["activation"] or {}
+    raw_artifact(rid, "host.stdout.jsonl", host["stdout"]); raw_artifact(rid, "host.stderr.txt", host["stderr"])
+    raw_artifact(rid, "dsh-activation.json", ev["activation"] if ev["activation"] is not None else {"missing": True})
+    raw_artifact(rid, "journal-first-lines.json", [{"firstLine": j["parsedFirst"], "lineCount": len(j["lines"])} for j in ev["journals"]])
+    raw_artifact(rid, "host-stdout-events.json", [json_load(x) for x in host["stdout"].splitlines() if x.strip()])
+    observed = {
+        "genuineHostExitCode": host["exitCode"], "stderrHasMissingCredential": "MISSING_CREDENTIAL" in host["stderr"],
+        "stdoutMissingCredentialCode": "MISSING_CREDENTIAL" in host["stdout"], "activationFileWritten": ev["activationPath"].is_file(),
+        "activationSchemaVersion": activation.get("schemaVersion"), "activationMode": activation.get("mode"),
+        "activationEnforceGates": activation.get("enforceGates"), "activationGates": activation.get("gates"),
+        "activationTools": activation.get("tools"), "activationServices": activation.get("services"),
+        "activationVendorPluginRoot": activation.get("pluginRoot"), "activationRegistrations": activation.get("registrations"),
+        "activationTimestampPresent": bool(activation.get("updatedAt") or activation.get("writtenAt") or activation.get("activatedAt") or activation.get("lastActivationAt") or activation.get("checkedAt")),
+        "activationFieldNames": sorted(activation.keys()),
+        "journalFirstTypes": [(j["parsedFirst"] or {}).get("type") for j in ev["journals"]],
+    }
+    expected = {
+        "genuineHostExitCode": 1, "stderrHasMissingCredential": True, "stdoutMissingCredentialCode": True,
+        "activationFileWritten": True, "activationSchemaVersion": 1, "activationMode": "shadow",
+        "activationEnforceGates": ["merge_guard_pre", "git_commit_check"], "activationGates": {},
+        "activationTools": None, "activationServicesAgentTeams": False, "activationVendorPluginRoot": str(VENDOR_ROOT),
+        "journalFirstTypesIncludes": "session_start", "noModelBackedCompletion": True,
+    }
+    services = activation.get("services") or {}
+    ok = (observed["genuineHostExitCode"] == 1 and observed["stderrHasMissingCredential"] and observed["stdoutMissingCredentialCode"]
+          and observed["activationFileWritten"] and activation.get("schemaVersion") == 1 and activation.get("mode") == "shadow"
+          and activation.get("enforceGates") == expected["activationEnforceGates"] and activation.get("gates") == {}
+          and "tools" in activation and activation.get("tools") is None and services.get("agentTeams") is False
+          and activation.get("pluginRoot") == str(VENDOR_ROOT) and "session_start" in observed["journalFirstTypes"])
+    PROBE_PLUGIN_ROOTS.append({"source": rid + " genuine host activation.json", "pluginRoot": activation.get("pluginRoot")})
+    # Negative control: no key material sent, and a minimal environment missing PATH cannot start a host model turn either; use concrete missing activation in fresh scratch as negative.
+    negctx = make_env("inst03-negative")
+    negact = negctx["base"] / "pact-home" / "pact-harness" / "dsh-activation.json"
+    negobs = {"freshUnactivatedScratchActivationExists": negact.exists(), "deepseekKeyVariablePresentInLaunchEnv": "DEEPSEEK_API_KEY" in ev["ctx"]["env"]}
+    negname = write_negative(rid, "negative-no-activation.json", negobs)
+    emit(rid, ["INST-03-activation-record-keyless"],
+         [{"rowId": "INST-03-activation-record-keyless", "aspect": "genuine keyless host event writes activation record; tools:null is not exposure evidence", "statement": "A real DSH 0.3.0-rc.2 process launched with the installed scratch profile and no API key reached the genuine host boundary, exited MISSING_CREDENTIAL, wrote the bridge dsh-activation.json (shadow, default gates, tools:null, vendor pluginRoot), and wrote a session_start journal line. No model turn or tool exposure was exercised; self-reported registration counts do not prove tool availability."}],
+         started, [cmd_record(host)],
+         expected, observed, "match" if ok else "divergence",
+         "Genuine keyless DSH host process wrote schemaVersion 1 shadow activation with tools:null and vendor pluginRoot, while exiting MISSING_CREDENTIAL. This is a real host keyless boundary witness, not a model-backed session or tool-exposure witness.",
+         ["No DEEPSEEK_API_KEY was present in launch env and no model call completed: evidence is limited to keyless startup/activation record boundary.", "tools:null is explicitly not evidence of tool exposure; registration counts (commands/skills/etc.) are bridge self-reports, not independently verified here.", "No claim of model-backed session, tool invocation, hook firing or full PACT workflow behavior; residual broader INST-03 parity stays for adjudication."],
+         {"description": "Fresh unactivated scratch has no activation file, and the launch env whitelist contains no DEEPSEEK_API_KEY variable.", "command": "inspect paths and launch env keys", "observed": negobs, "rawArtifact": negname, "result": "passed" if not negobs["freshUnactivatedScratchActivationExists"] and not negobs["deepseekKeyVariablePresentInLaunchEnv"] else "failed"},
+         evidence_class="fresh_deterministic_probe", fixture_paths=["scripts/scenarios_a.py"],
+         extra={"requiredWitnessObserved": "genuine_host_event", "witnessBoundary": "Actual keyless DSH host process generated the activation file; scripted invocation is deterministic, not a live_model_backed_run. The four-class evidenceClass enum is preserved; genuine_host_event is the skeleton requiredWitness name."})
+    return activation
+
+
+def probe_g58(ev):
+    rid = "RCPT-L1-009"; started = utcnow(); clean_raw(rid)
+    ctx = ev["ctx"]; forge = ev["forge"]; activation = ev["activation"] or {}
+    doctor = run(ctx, [PINNED_PYTHON, "-m", "pact_harness", "doctor", "--adapter", "dsh", "--json"])
+    raw_artifact(rid, "forge-readiness.produced.json", forge if forge is not None else {"missing": True})
+    raw_artifact(rid, "doctor.stdout.json", doctor["stdout"]); raw_artifact(rid, "doctor.stderr.txt", doctor["stderr"])
+    dj = json_load(doctor["stdout"]) or {}
+    PROBE_PLUGIN_ROOTS.append({"source": rid + " doctor plugin_root", "pluginRoot": dj.get("plugin_root")})
+    fr = dj.get("forge_readiness") or {}
+    warnings = dj.get("warnings", [])
+    # Fresh non-test source scan for record writer and consumers.
+    scan_roots = [("adapters/dsh", WT / "adapters" / "dsh"), ("python/src/pact_harness", WT / "python" / "src" / "pact_harness")]
+    tokens = ["forge-readiness", "forge_readiness", "forge.readiness", "recordForgeReadinessWhenReady", "writeForgeReadinessRecord", "FORGE_READINESS_STATES"]
+    matches = []
+    for label, root in scan_roots:
+        for p in sorted(root.rglob("*")):
+            if not p.is_file() or p.suffix not in (".js", ".mjs", ".cjs", ".py"):
+                continue
+            rel = p.relative_to(root)
+            if any(part in ("test", "tests", "__tests__") for part in rel.parts) or ".test." in p.name or p.name.startswith("test_"):
+                continue
+            for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
+                for tok in tokens:
+                    if tok in line:
+                        matches.append({"file": label + "/" + str(rel).replace(os.sep, "/"), "line": n, "token": tok, "text": line.strip()[:220]})
+                        break
+    raw_artifact(rid, "forge-source-scan.json", matches)
+    record_ok = (isinstance(forge, dict) and forge.get("schemaVersion") == 1 and forge.get("kind") == "forge-readiness"
+                 and forge.get("source") == "dsh-bridge" and isinstance(forge.get("checkedAt"), str)
+                 and bool(re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$", forge.get("checkedAt", "")))
+                 and forge.get("service") == {"mounted": False, "pluginVersion": None}
+                 and forge.get("repository") is None and forge.get("repositorySource") is None
+                 and (forge.get("session") or {}).get("id") == (activation.get("sessionId") or (forge.get("session") or {}).get("id"))
+                 and str((forge.get("session") or {}).get("cwd", "")).startswith("/private/tmp/") or str((forge.get("session") or {}).get("cwd", "")).startswith(str(ROOT)))
+    # The session link is compared explicitly below; cwd must be the scratch project.
+    if isinstance(forge, dict):
+        record_ok = record_ok and str((forge.get("session") or {}).get("cwd", "")) in (str(ctx["cwd"]), os.path.realpath(ctx["cwd"]))
+        record_ok = record_ok and forge.get("status") == "not-applicable" and forge.get("message") is None and forge.get("detail") == "forge-service-absent"
+    observed = {
+        "recordFileExists": ev["forgePath"].is_file(), "record": forge,
+        "doctorExitCode": doctor["exitCode"], "doctorTier": dj.get("tier"), "doctorErrors": dj.get("errors"),
+        "doctorForgeStatus": fr.get("status"), "doctorForgeReason": fr.get("reason"), "doctorForgeDisplay": fr.get("display"),
+        "doctorForgeRecordStatus": fr.get("record_status"), "doctorForgeStale": fr.get("stale"),
+        "forgeWarnings": [w for w in warnings if "forge readiness" in w], "warnings": warnings,
+        "sourceMatches": matches,
+    }
+    expected = {
+        "recordFileExists": True, "recordSchema": {"schemaVersion": 1, "kind": "forge-readiness", "source": "dsh-bridge", "service": {"mounted": False, "pluginVersion": None}, "repository": None, "repositorySource": None, "status": "not-applicable", "message": None, "detail": "forge-service-absent"},
+        "checkedAt": "timezone-qualified ISO timestamp at keyless host activation", "sessionCwd": "canonical scratch project path",
+        "doctorForgeStatus": "not-applicable", "doctorForgeReason": "forge-service-absent", "doctorForgeDisplayStartsWith": "not applicable (forge-service-absent); session ",
+        "forgeWarnings": [],
+        "sourceScope": "Non-test adapters/dsh and python/src/pact_harness matching forge readiness/record identifiers only; bridge writer in adapters/dsh/lib/forge_readiness.js and call in index.js, Python doctor reader in cli.py; no decision gate consumes it for enforcement.",
+    }
+    produced_ok = (ev["forgePath"].is_file() and record_ok and fr.get("status") == "not-applicable"
+                   and fr.get("reason") == "forge-service-absent" and str(fr.get("display", "")).startswith("not applicable (forge-service-absent); session ")
+                   and observed["forgeWarnings"] == [])
+    # Negative: fresh unactivated scratch has no record; doctor reports not-reported and no forge warning.
+    nctx = make_env("g58-negative")
+    ndoc = run(nctx, [PINNED_PYTHON, "-m", "pact_harness", "doctor", "--adapter", "dsh", "--json"])
+    ndj = json_load(ndoc["stdout"]) or {}
+    nfr = ndj.get("forge_readiness") or {}
+    raw_artifact(rid, "negative-doctor-without-record.stdout.json", ndoc["stdout"])
+    nobs = {"recordExists": (nctx["base"] / "pact-home" / "pact-harness" / "forge-readiness.json").exists(), "status": nfr.get("status"), "display": nfr.get("display"), "forgeWarnings": [w for w in ndj.get("warnings", []) if "forge readiness" in w]}
+    emit(rid, ["ROADMAP-G58-forge-readiness"],
+         [{"rowId": "ROADMAP-G58-forge-readiness", "aspect": "forge readiness record produced by host bridge and read by doctor; no enforced gate consumes it", "statement": "Keyless genuine host activation produced scratch forge-readiness.json with schemaVersion 1, kind forge-readiness, source dsh-bridge, service absent/not mounted and status not-applicable. Doctor read it as not-applicable with no forge warning. Source scan confirms no decision gate consumes forge readiness. Roadmap OPEN/W7 reachability remains; this is declared observability-only behavior, not completed forge enforcement."}],
+         started, [cmd_record(doctor)],
+         expected, observed, "match" if produced_ok and nobs["recordExists"] is False and nobs["status"] == "not-reported" and nobs["forgeWarnings"] == [] else "divergence",
+         "Real keyless host wrote schema-valid 'not-applicable'/forge-service-absent record; doctor surfaced it without forge warning; absent-record control reported not-reported; no gate consumption found.",
+         ["Headless/keyless host has no forge service mounted: only not-applicable branch exercised; authenticated/ready/unavailable/timeout probe statuses not tested here.", "Doctor exit was " + str(doctor["exitCode"]) + "; unrelated activation errors/warnings are retained in raw doctor output and not scored as G58 defects.", "No claim that forge reachability W7 is implemented or that forge readiness blocks any gate."],
+         {"description": "Fresh unactivated scratch without forge record: doctor must report not-reported rather than the produced not-applicable record.", "command": "doctor --adapter dsh --json without forge record", "observed": nobs, "rawArtifact": "raw/" + rid + "/negative-doctor-without-record.stdout.json", "result": "passed" if (not nobs["recordExists"] and nobs["status"] == "not-reported" and nobs["forgeWarnings"] == []) else "failed"},
+         fixture_paths=["scripts/scenarios_a.py"], normalisations=["Doctor raw JSON may include unrelated errors caused by the keyless activation's agentTeams:false; only forge_readiness and forge warnings are scored."])

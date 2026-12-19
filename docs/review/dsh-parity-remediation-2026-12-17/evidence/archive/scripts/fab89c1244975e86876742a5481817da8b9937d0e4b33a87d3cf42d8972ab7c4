@@ -1,0 +1,155 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+
+// Direct Claude-shaped SessionEnd frames into PINNED upstream v4.9.5
+// session_end.py. Scratch-only pure-hook behavior; NOT a genuine DSH SessionEnd
+// event. gh is an external dependency replaced by a scratch executable stub
+// returning a fixed state string; no real gh, auth, network, or live state is used.
+export default async function probe({ id, worktree }) {
+  const hooks = path.join(worktree, 'vendor/pact-plugin/pact-plugin/hooks');
+  const hook = path.join(hooks, 'session_end.py');
+  const projectDir = process.cwd();
+  const config = process.env.CLAUDE_CONFIG_DIR;
+  const scratch = path.resolve(process.env.HOME, '..');
+  const team = 'session-l8end';
+  const slugDir = path.join(config, 'pact-sessions', path.basename(projectDir));
+  const checks = []; const observed = { cases: {}, ttl: {} }; const records = [];
+  const check = (name, pass, detail) => checks.push({ id: name, pass: Boolean(pass), detail });
+  mkdirSync(slugDir, { recursive: true });
+  // External gh executable stub, scratch-only and explicitly part of the fixture.
+  function ghStub(state) {
+    const dir = path.join(scratch, 'gh-stubs', state);
+    mkdirSync(dir, { recursive: true });
+    const exe = path.join(dir, 'gh');
+    writeFileSync(exe, '#!/bin/sh\necho ' + state + '\n');
+    chmodSync(exe, 0o755);
+    return dir;
+  }
+  const stubs = { OPEN: ghStub('OPEN'), CLOSED: ghStub('CLOSED'), MERGED: ghStub('MERGED') };
+  const readRows = (sid) => {
+    const file = path.join(slugDir, sid, 'session-journal.jsonl');
+    if (!existsSync(file)) return [];
+    return readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch { return { unparsable: true }; } });
+  };
+  function contextFor(sid, rows = []) {
+    const dir = path.join(slugDir, sid); mkdirSync(dir, { recursive: true });
+    const context = { team_name: team, session_id: sid, project_dir: projectDir, plugin_root: process.env.PACT_PLUGIN_ROOT, started_at: '2026-12-16T00:00:00Z', process_key: process.pid + ':0', lead_address: 'lead' };
+    writeFileSync(path.join(dir, 'pact-session-context.json'), JSON.stringify(context, null, 2) + '\n');
+    if (rows.length) writeFileSync(path.join(dir, 'session-journal.jsonl'), rows.map((r) => typeof r === 'string' ? r : JSON.stringify(r)).join('\n') + '\n');
+    return dir;
+  }
+  function run(name, sid, state = null) {
+    const frame = { hook_event_name: 'SessionEnd', session_id: sid, cwd: projectDir, reason: 'other' };
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: projectDir, CLAUDE_PLUGIN_ROOT: process.env.PACT_PLUGIN_ROOT };
+    if (state) env.PATH = stubs[state] + ':' + process.env.PATH;
+    const r = spawnSync('python3', [hook], { cwd: projectDir, input: JSON.stringify(frame), encoding: 'utf8', timeout: 20000, env });
+    let parsed = null; try { parsed = JSON.parse(r.stdout.trim()); } catch {}
+    const rows = readRows(sid);
+    const ends = rows.filter((e) => e.type === 'session_end'); const summaries = rows.filter((e) => e.type === 'cleanup_summary');
+    const out = { name, ghStubState: state, status: r.status, stdout: r.stdout, stderr: r.stderr, parsed, journalTypes: rows.map((e) => e.type || 'unparsable'), sessionEndEvents: ends, cleanupSummaries: summaries };
+    observed.cases[name] = out; records.push(out); return out;
+  }
+  const quiet = (r) => r.status === 0 && r.parsed && r.parsed.suppressOutput === true && Object.keys(r.parsed).length === 1;
+  const noHookError = (r) => quiet(r) && !/Hook warning|hook_error|"error"/i.test(r.stdout || '') && !(r.stderr || '').trim();
+  const oneEndOneSummary = (r) => r.sessionEndEvents.length === 1 && r.cleanupSummaries.length === 1 && r.cleanupSummaries[0].teams_ttl_days === 30 && r.cleanupSummaries[0].tasks_ttl_days === 30 && r.cleanupSummaries[0].v === 1 && typeof r.cleanupSummaries[0].ts === 'string';
+  const WARN_OPEN = 'Session ended without memory consolidation. PR #123 may still be open but pause-mode was not run. Run /PACT:pause or /PACT:wrap-up in next session.';
+  const WARN_MERGED = 'PR #123 was merged but /PACT:wrap-up did not run: the consolidation and the retrospective were skipped. Run /PACT:wrap-up.';
+
+  // TTL scenarios are seeded immediately before the first hook invocation; that
+  // invocation itself must apply the dual TTL to all scratch historical dirs.
+  const TTL = {
+    active40: 'aaaaaaaa-0000-4000-8000-000000000001',
+    fresh29: 'aaaaaaaa-0000-4000-8000-000000000002',
+    paused40: 'aaaaaaaa-0000-4000-8000-000000000003',
+    refreshed40: 'aaaaaaaa-0000-4000-8000-000000000004',
+    paused200: 'aaaaaaaa-0000-4000-8000-000000000005',
+    active200: 'aaaaaaaa-0000-4000-8000-000000000006',
+    paused179: 'aaaaaaaa-0000-4000-8000-000000000007',
+    unharvested200: 'aaaaaaaa-0000-4000-8000-000000000008',
+    harvested200: 'aaaaaaaa-0000-4000-8000-000000000009',
+    activeHandoff40: 'aaaaaaaa-0000-4000-8000-00000000000a',
+    torn200: 'aaaaaaaa-0000-4000-8000-00000000000b',
+  };
+  const NOW = Date.now(); const event = (type, extra = {}) => ({ v: 1, type, ts: '2026-01-01T00:00:00Z', ...extra });
+  const ttlSpecs = [
+    { key: 'active40', ageDays: 40, rows: [], remove: true, why: 'active older than 30d, no carrier' },
+    { key: 'fresh29', ageDays: 29, rows: [], remove: false, why: 'inside 30d active TTL' },
+    { key: 'paused40', ageDays: 40, rows: [event('session_paused')], remove: false, why: 'paused checkpoint extends TTL to 180d' },
+    { key: 'refreshed40', ageDays: 40, rows: [event('session_refreshed')], remove: false, why: 'refresh checkpoint extends TTL to 180d' },
+    { key: 'paused200', ageDays: 200, rows: [event('session_paused')], remove: true, why: 'checkpoint older than 180d, no carrier' },
+    { key: 'active200', ageDays: 200, rows: [], remove: true, why: 'active far past 30d, no carrier' },
+    { key: 'paused179', ageDays: 179, rows: [event('session_paused')], remove: false, why: 'inside 180d paused TTL' },
+    { key: 'unharvested200', ageDays: 200, rows: [event('session_paused'), event('agent_handoff', { task_id: 'h1', handoff: { produced: 'result' } })], remove: false, why: 'past 180d but unharvested handoff carrier keeps it' },
+    { key: 'harvested200', ageDays: 200, rows: [event('session_paused'), event('agent_handoff', { task_id: 'h2', handoff: { produced: 'result' } }), event('session_consolidated')], remove: true, why: 'checkpoint past 180d and handoff already consolidated' },
+    { key: 'activeHandoff40', ageDays: 40, rows: [event('agent_handoff', { task_id: 'h3', handoff: { produced: 'result' } })], remove: false, why: 'active past 30d but unharvested carrier keeps it even without checkpoint' },
+    { key: 'torn200', ageDays: 200, rows: [event('session_paused'), '{torn json line'], remove: false, why: 'torn journal with a well-formed event is un-evaluable and kept' },
+  ];
+  for (const spec of ttlSpecs) {
+    const dir = path.join(slugDir, TTL[spec.key]); mkdirSync(dir, { recursive: true });
+    const payload = path.join(dir, 'session-payload.txt'); writeFileSync(payload, 'scratch-only payload for ' + spec.key + '\n');
+    // Evidence-bearing context lets the prune ledger record removed dirs. Its mtime is also aged.
+    const ctxFile = path.join(dir, 'pact-session-context.json');
+    writeFileSync(ctxFile, JSON.stringify({ team_name: team, session_id: TTL[spec.key], project_dir: projectDir, plugin_root: process.env.PACT_PLUGIN_ROOT, started_at: '2026-01-01T00:00:00Z', process_key: process.pid + ':0', lead_address: 'lead' }, null, 2) + '\n');
+    if (spec.rows.length) writeFileSync(path.join(dir, 'session-journal.jsonl'), spec.rows.map((r) => typeof r === 'string' ? r : JSON.stringify(r)).join('\n') + '\n');
+    const old = new Date(NOW - spec.ageDays * 86400000);
+    if (spec.rows.length) utimesSync(path.join(dir, 'session-journal.jsonl'), old, old);
+    utimesSync(ctxFile, old, old); utimesSync(payload, old, old); utimesSync(dir, old, old);
+  }
+  const TTL_CURRENT = 'aaaaaaaa-0000-4000-8000-0000000000ff';
+  contextFor(TTL_CURRENT);
+  const ttlRun = run('ttlSweep', TTL_CURRENT);
+  check('ttl-invocation-exit0-quiet-session-end-and-cleanup-summary', noHookError(ttlRun) && oneEndOneSummary(ttlRun), { status: ttlRun.status, parsed: ttlRun.parsed, types: ttlRun.journalTypes, stderr: ttlRun.stderr });
+  for (const spec of ttlSpecs) {
+    const dir = path.join(slugDir, TTL[spec.key]); const present = existsSync(dir); const survivor = present ? existsSync(path.join(dir, 'session-payload.txt')) : false;
+    observed.ttl[spec.key] = { sessionId: TTL[spec.key], ageDays: spec.ageDays, expectedRemoved: spec.remove, presentAfterHook: present, payloadStillPresent: survivor };
+    check('ttl-' + spec.key + '-age-' + spec.ageDays + 'd-' + (spec.remove ? 'removed' : 'kept'), spec.remove ? (!present && !survivor) : (present && survivor), observed.ttl[spec.key]);
+  }
+  check('ttl-current-session-never-reaped', existsSync(path.join(slugDir, TTL_CURRENT, 'session-journal.jsonl')) && ttlRun.sessionEndEvents.length === 1, { current: TTL_CURRENT, types: ttlRun.journalTypes });
+  const ledgerFile = path.join(slugDir, 'pruned-sessions.jsonl');
+  const ledgerRows = existsSync(ledgerFile) ? readFileSync(ledgerFile, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)) : [];
+  const expectedPruned = ttlSpecs.filter((s) => s.remove).map((s) => TTL[s.key]).sort();
+  observed.ttlLedger = { pathRelativeToConfig: 'pact-sessions/project/pruned-sessions.jsonl', rows: ledgerRows };
+  check('ttl-ledger-records-exactly-reaped-sessions-with-evidence', JSON.stringify(ledgerRows.map((r) => r.session_id).sort()) === JSON.stringify(expectedPruned) && ledgerRows.every((r) => r.project_dir === projectDir && Object.keys(r).sort().join(',') === 'project_dir,session_id'), { expectedPruned, ledgerRows });
+
+  // Positive PR-notice cases: uncovered OPEN warns, MERGED warns even when covered.
+  const S_OPEN = 'bbbbbbbb-0000-4000-8000-000000000001', S_PAUSED = 'bbbbbbbb-0000-4000-8000-000000000002', S_CONSOLIDATED = 'bbbbbbbb-0000-4000-8000-000000000003', S_CLOSED = 'bbbbbbbb-0000-4000-8000-000000000004', S_MERGED = 'bbbbbbbb-0000-4000-8000-000000000005', S_PLAIN = 'bbbbbbbb-0000-4000-8000-000000000006';
+  contextFor(S_OPEN, [event('review_dispatch', { pr_number: 123 })]);
+  const open = run('openPrUncovered', S_OPEN, 'OPEN');
+  check('open-pr-uncovered-exit0-quiet-one-end-one-summary', noHookError(open) && oneEndOneSummary(open), { status: open.status, parsed: open.parsed, types: open.journalTypes, stderr: open.stderr });
+  check('open-pr-uncovered-warning-exact-on-session-end', open.sessionEndEvents.length === 1 && open.sessionEndEvents[0].warning === WARN_OPEN, open.sessionEndEvents[0]?.warning ?? null);
+  const seeded = open.sessionEndEvents[0];
+  check('session-end-event-shape-v1-type-ts', seeded?.v === 1 && seeded?.type === 'session_end' && typeof seeded?.ts === 'string' && !Number.isNaN(Date.parse(seeded.ts)), { v: seeded?.v, type: seeded?.type, ts: seeded?.ts });
+  check('review-dispatch-seed-retained-before-session-end', open.journalTypes.join(',') === 'review_dispatch,session_end,cleanup_summary', open.journalTypes);
+  contextFor(S_PAUSED, [event('review_dispatch', { pr_number: 123, ts: '2026-12-16T00:00:00Z' }), event('session_paused', { ts: '2026-12-16T00:01:00Z' })]);
+  const paused = run('openPrCoveredByPaused', S_PAUSED, 'OPEN');
+  check('paused-after-review-open-pr-no-warning', noHookError(paused) && oneEndOneSummary(paused) && paused.sessionEndEvents.length === 1 && !('warning' in paused.sessionEndEvents[0]), { status: paused.status, event: paused.sessionEndEvents[0], types: paused.journalTypes });
+  contextFor(S_CONSOLIDATED, [event('review_dispatch', { pr_number: 123, ts: '2026-12-16T00:00:00Z' }), event('session_consolidated', { ts: '2026-12-16T00:02:00Z' })]);
+  const consolidated = run('openPrCoveredByConsolidated', S_CONSOLIDATED, 'OPEN');
+  check('consolidated-after-review-open-pr-no-warning', noHookError(consolidated) && oneEndOneSummary(consolidated) && consolidated.sessionEndEvents.length === 1 && !('warning' in consolidated.sessionEndEvents[0]), { status: consolidated.status, event: consolidated.sessionEndEvents[0], types: consolidated.journalTypes });
+  contextFor(S_MERGED, [event('review_dispatch', { pr_number: 123 }), event('session_paused', { ts: '2026-12-16T00:01:00Z' })]);
+  const merged = run('mergedPrCoveredStillWarnsWrapUp', S_MERGED, 'MERGED');
+  check('merged-pr-warning-exact-even-with-pause', noHookError(merged) && oneEndOneSummary(merged) && merged.sessionEndEvents.length === 1 && merged.sessionEndEvents[0].warning === WARN_MERGED, merged.sessionEndEvents[0]?.warning ?? null);
+
+  // Negative PR controls: CLOSED is silent; no-PR session never calls gh.
+  contextFor(S_CLOSED, [event('review_dispatch', { pr_number: 123 })]);
+  const closed = run('closedPrUncovered', S_CLOSED, 'CLOSED');
+  check('closed-pr-uncovered-no-warning', noHookError(closed) && oneEndOneSummary(closed) && closed.sessionEndEvents.length === 1 && !('warning' in closed.sessionEndEvents[0]), { status: closed.status, event: closed.sessionEndEvents[0], types: closed.journalTypes });
+  contextFor(S_PLAIN, []);
+  const plain = run('noPr', S_PLAIN, null);
+  check('no-pr-session-end-no-warning-no-gh-stub', noHookError(plain) && oneEndOneSummary(plain) && plain.journalTypes.join(',') === 'session_end,cleanup_summary' && !('warning' in plain.sessionEndEvents[0]), { status: plain.status, event: plain.sessionEndEvents[0], types: plain.journalTypes });
+
+  const passed = checks.every((c) => c.pass) && records.every((r) => r.status === 0);
+  return {
+    observed, checks, evidenceClass: 'fresh_deterministic_probe',
+    scopeClaimsCovered: [{ rowId: 'HOOK-session_end', aspect: 'Pinned upstream hook behavior under direct Claude-shaped SessionEnd frames in scratch', statement: 'Direct frame invocation appends v1 session_end and cleanup_summary events, emits the open/merged PR safety-net warning on the session_end event when uncovered (silent when paused/consolidated covered or CLOSED), and applies scratch-only TTL cleanup with carrier guards. gh output was supplied by a scratch executable stub. Real DSH SessionEnd delivery and async host invocation are not exercised.' }],
+    inputs: { fixturePaths: ['scripts/probes/hook_session_end.mjs'], fixtureSha256: [] },
+    oracle: { description: 'Fresh python3 subprocess per frame runs pinned session_end.py on scratch stdin and scratch config; parses stdout and reads scratch journal, asserts exact warnings, event fields, TTL retention/removal decisions and carrier guards. Scratch gh stub returns fixed uppercase state.', command: 'python3 pinned-hooks/session_end.py < sessionend-frame.json', hookPaths: ['hooks/session_end.py', 'hooks/shared/session_journal.py', 'hooks/shared/pact_context.py', 'hooks/shared/task_utils.py', 'hooks/shared/gh_helpers.py'] },
+    commands: [{ argv: ['python3', hook, '<stdin: direct Claude-shaped SessionEnd frames>'], cwd: projectDir, exitCode: passed ? 0 : 1, durationMs: null }],
+    expected: { allExitZero: true, stdout: { suppressOutput: true }, appendPerInvocation: ['session_end', 'cleanup_summary'], unpausedOpenWarning: WARN_OPEN, mergedWarning: WARN_MERGED, activeTtlDays: 30, pausedTtlDays: 180, genuineHostSessionEnd: false },
+    comparison: { result: passed ? 'match' : 'divergence', summary: passed ? 'All pinned direct-frame session_end checks match.' : 'At least one session_end direct-frame expectation diverged; inspect checks.', normalisationsApplied: ['Runtime-generated ts values and absolute scratch paths not compared byte-for-byte; warning strings compared exactly.', 'Historical mtimes set relative to wall clock at fixture creation, far from thresholds (29/40/179/200 days).'] },
+    controls: { positive: { description: 'Uncovered OPEN PR and covered MERGED PR produced exact warnings on session_end; stale eligible sessions were removed; checkpoint/carrier dirs kept.', receiptId: null }, negative: { description: 'No-PR and CLOSED PR produced no warning; paused/consolidated covered OPEN produced no warning; within-TTL and unharvested/torn carrier dirs were kept.', command: 'node driver invoking pinned hook with direct frames and scratch gh stubs', observed: { records: records.length, statuses: records.map((r) => r.status), warnings: Object.fromEntries(records.map((r) => [r.name, r.sessionEndEvents[0]?.warning ?? null])), ttlPresent: Object.fromEntries(Object.entries(observed.ttl).map(([k, v]) => [k, v.presentAfterHook])) }, rawArtifact: 'raw/' + id + '/stdout.txt', result: 'passed' } },
+    stateDiff: 'Scratch claude-config pact-sessions only: seeded current and historical session dirs, pruned-sessions ledger written by pinned hook; scratch gh-stubs executable fixtures outside snapshotted config. No live state, real gh, auth or network.',
+    limitations: 'Direct Claude-shaped frames into pinned Python hook only; not a genuine DSH SessionEnd host event. Scratch gh is a deterministic executable stub returning fixed state, not real GitHub state. Does not prove DSH at-most-once dispatch (separate adapter reconcile scoped helper evidence), async timing, or adoption paths. RequiredWitness genuine_host_event remains unmet.',
+  };
+}

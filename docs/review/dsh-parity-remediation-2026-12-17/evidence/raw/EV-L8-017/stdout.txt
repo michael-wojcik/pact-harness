@@ -1,0 +1,360 @@
+{
+  "live": {
+    "nRegistered": 1,
+    "result": {
+      "ok": true,
+      "value": {
+        "stopped": true
+      }
+    },
+    "calls": {
+      "resolve": [
+        {
+          "caller": "lead",
+          "name": "architect"
+        },
+        {
+          "caller": "lead",
+          "name": "architect"
+        }
+      ],
+      "interrupt": [
+        {
+          "targetId": "session-child-architect",
+          "authority": {
+            "kind": "ancestor",
+            "agent": {
+              "name": "lead",
+              "session": {
+                "id": "session-a1b2c3d4",
+                "header": {
+                  "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-shsrtdni/project"
+                }
+              }
+            }
+          }
+        },
+        {
+          "targetId": "session-child-architect",
+          "authority": {
+            "kind": "ancestor",
+            "agent": {
+              "name": "lead",
+              "session": {
+                "id": "session-a1b2c3d4",
+                "header": {
+                  "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-shsrtdni/project"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "members": [
+      "team-lead"
+    ],
+    "stopped": [
+      {
+        "name": "architect",
+        "at": 1797632680939,
+        "reason": "stop_agent"
+      }
+    ],
+    "inboxExists": false
+  },
+  "repeat": {
+    "result": {
+      "ok": true,
+      "value": {
+        "stopped": true,
+        "already_stopped": true
+      }
+    },
+    "calls": {
+      "resolve": [
+        {
+          "caller": "lead",
+          "name": "architect"
+        },
+        {
+          "caller": "lead",
+          "name": "architect"
+        }
+      ],
+      "interrupt": [
+        {
+          "targetId": "session-child-architect",
+          "authority": {
+            "kind": "ancestor",
+            "agent": {
+              "name": "lead",
+              "session": {
+                "id": "session-a1b2c3d4",
+                "header": {
+                  "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-shsrtdni/project"
+                }
+              }
+            }
+          }
+        },
+        {
+          "targetId": "session-child-architect",
+          "authority": {
+            "kind": "ancestor",
+            "agent": {
+              "name": "lead",
+              "session": {
+                "id": "session-a1b2c3d4",
+                "header": {
+                  "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-shsrtdni/project"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "stopped": [
+      {
+        "name": "architect",
+        "at": 1797632680939,
+        "reason": "stop_agent"
+      }
+    ]
+  },
+  "stranger": {
+    "result": {
+      "ok": true,
+      "value": {
+        "stopped": true,
+        "already_stopped": true
+      }
+    },
+    "calls": {
+      "resolve": [
+        {
+          "caller": "lead",
+          "name": "architect"
+        },
+        {
+          "caller": "lead",
+          "name": "architect"
+        }
+      ],
+      "interrupt": [
+        {
+          "targetId": "session-child-architect",
+          "authority": {
+            "kind": "ancestor",
+            "agent": {
+              "name": "lead",
+              "session": {
+                "id": "session-a1b2c3d4",
+                "header": {
+                  "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-shsrtdni/project"
+                }
+              }
+            }
+          }
+        },
+        {
+          "targetId": "session-child-architect",
+          "authority": {
+            "kind": "ancestor",
+            "agent": {
+              "name": "lead",
+              "session": {
+                "id": "session-a1b2c3d4",
+                "header": {
+                  "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-shsrtdni/project"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "stopped": [
+      {
+        "name": "architect",
+        "at": 1797632680939,
+        "reason": "stop_agent"
+      }
+    ]
+  },
+  "staleTombstoneLiveMember": {
+    "result": {
+      "ok": true,
+      "value": {
+        "stopped": true
+      }
+    },
+    "calls": {
+      "resolve": [
+        {
+          "caller": "lead",
+          "name": "architect"
+        },
+        {
+          "caller": "lead",
+          "name": "architect"
+        }
+      ],
+      "interrupt": [
+        {
+          "targetId": "session-child-architect",
+          "authority": {
+            "kind": "ancestor",
+            "agent": {
+              "name": "lead",
+              "session": {
+                "id": "session-a1b2c3d4",
+                "header": {
+                  "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-shsrtdni/project"
+                }
+              }
+            }
+          }
+        },
+        {
+          "targetId": "session-child-architect",
+          "authority": {
+            "kind": "ancestor",
+            "agent": {
+              "name": "lead",
+              "session": {
+                "id": "session-a1b2c3d4",
+                "header": {
+                  "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-shsrtdni/project"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "members": [
+      "team-lead"
+    ],
+    "stopped": [
+      {
+        "name": "architect",
+        "at": 1797632680947,
+        "reason": "stop_agent"
+      }
+    ]
+  },
+  "knownMemberHostNotFound": {
+    "result": {
+      "ok": true,
+      "value": {
+        "stopped": true,
+        "already_stopped": true
+      }
+    },
+    "calls": {
+      "resolve": [
+        {
+          "caller": "lead",
+          "name": "reviewer"
+        }
+      ],
+      "interrupt": []
+    },
+    "members": [
+      "team-lead"
+    ],
+    "stopped": [
+      {
+        "name": "reviewer",
+        "at": 1797632680968,
+        "reason": "stop_agent"
+      }
+    ]
+  },
+  "nonLeadBranded": {
+    "result": {
+      "ok": false,
+      "name": "Error",
+      "code": "UNAUTHORIZED",
+      "message": "stop_agent: only the team lead may finalise a non-resident teammate"
+    },
+    "calls": {
+      "resolve": [
+        {
+          "caller": "architect",
+          "name": "coder"
+        }
+      ],
+      "interrupt": []
+    },
+    "members": [
+      "team-lead",
+      "coder"
+    ]
+  },
+  "interruptDenied": {
+    "result": {
+      "ok": false,
+      "name": "Error",
+      "code": "UNAUTHORIZED",
+      "message": "host denied interrupt"
+    },
+    "calls": {
+      "resolve": [
+        {
+          "caller": "lead",
+          "name": "designer"
+        }
+      ],
+      "interrupt": [
+        {
+          "targetId": "session-child-designer",
+          "authority": {
+            "kind": "ancestor",
+            "agent": {
+              "name": "lead",
+              "session": {
+                "id": "session-a1b2c3d4",
+                "header": {
+                  "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-shsrtdni/project"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "members": [
+      "team-lead",
+      "designer"
+    ]
+  },
+  "resolveTransient": {
+    "result": {
+      "ok": false,
+      "name": "Error",
+      "code": "STOP_AGENT_RESOLVE_FAILED",
+      "message": "stop_agent: could not resolve ops: temporary backend unavailable"
+    },
+    "calls": {
+      "resolve": [
+        {
+          "caller": "lead",
+          "name": "ops"
+        }
+      ],
+      "interrupt": []
+    },
+    "members": [
+      "team-lead",
+      "ops"
+    ]
+  },
+  "emptyName": {
+    "ok": false,
+    "name": "Error",
+    "message": "stop_agent: an agent name is required"
+  }
+}

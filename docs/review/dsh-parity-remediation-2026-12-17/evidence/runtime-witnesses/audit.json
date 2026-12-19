@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 2,
+  "kind": "dsh-parity-evidence-audit",
+  "generatedAtUtc": "2026-12-18T22:27:31Z",
+  "root": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
+  "pass": true,
+  "audit_pass": true,
+  "schema_errors": 0,
+  "errors": [],
+  "warnings": [],
+  "warningCount": 0,
+  "warningsDispositioned": true,
+  "receiptsAudited": 2,
+  "receiptIds": [
+    "EV-RUNTIME-D7-CALLS",
+    "EV-RUNTIME-F01-ARMS"
+  ],
+  "comparisonResults": {
+    "match": 2
+  },
+  "auditedOwnedCount": 0,
+  "auditedOwnedReceiptIds": [],
+  "auditedAdditiveCount": 2,
+  "auditedAdditiveReceiptIds": [
+    "EV-RUNTIME-D7-CALLS",
+    "EV-RUNTIME-F01-ARMS"
+  ],
+  "auditScope": "all receipts/*.json directly under root; separate nested audit roots are declared in manifest.separateEvidenceRoots",
+  "archiveVerification": {
+    "schemaVersion": 1,
+    "kind": "parity-evidence-archive-verification",
+    "verifiedAtUtc": "2026-12-18T22:27:31Z",
+    "archiveRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
+    "archive_verify": true,
+    "objectCount": 3,
+    "receiptReferenceCount": 2,
+    "objects": [
+      {
+        "path": "archive/scripts/3e5a65564d4ce1fd5c61822e7a642f171feb4e77f8509430f8e153aaaf61106e",
+        "name": "3e5a65564d4ce1fd5c61822e7a642f171feb4e77f8509430f8e153aaaf61106e",
+        "sha256": "3e5a65564d4ce1fd5c61822e7a642f171feb4e77f8509430f8e153aaaf61106e",
+        "bytes": 19127,
+        "mode": "0444",
+        "hashMatchesName": true,
+        "readOnly": true
+      },
+      {
+        "path": "archive/scripts/56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
+        "name": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
+        "sha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
+        "bytes": 140493,
+        "mode": "0444",
+        "hashMatchesName": true,
+        "readOnly": true
+      },
+      {
+        "path": "archive/scripts/e3dd5db2875471ee4a995c6be40b8a14b1e99957f05ceb0b1dfea30fd41bea7b",
+        "name": "e3dd5db2875471ee4a995c6be40b8a14b1e99957f05ceb0b1dfea30fd41bea7b",
+        "sha256": "e3dd5db2875471ee4a995c6be40b8a14b1e99957f05ceb0b1dfea30fd41bea7b",
+        "bytes": 43207,
+        "mode": "0444",
+        "hashMatchesName": true,
+        "readOnly": true
+      }
+    ],
+    "receiptReferences": [
+      {
+        "receiptId": "EV-RUNTIME-D7-CALLS",
+        "sha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
+        "archivePath": "archive/scripts/56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
+        "archivePresent": true,
+        "archiveSha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e"
+      },
+      {
+        "receiptId": "EV-RUNTIME-F01-ARMS",
+        "sha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
+        "archivePath": "archive/scripts/56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
+        "archivePresent": true,
+        "archiveSha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e"
+      }
+    ],
+    "errors": []
+  },
+  "manifestErrors": [],
+  "namespace": "docs/review/dsh-parity-remediation-2026-12-17/evidence"
+}

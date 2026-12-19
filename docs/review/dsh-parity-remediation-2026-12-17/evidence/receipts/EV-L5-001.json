@@ -1,0 +1,415 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-L5-001",
+  "lane": "L5",
+  "rows": [
+    "TOOL-ask_user_question",
+    "TOOL-bash",
+    "TOOL-create_goal",
+    "TOOL-create_worktree",
+    "TOOL-cua",
+    "TOOL-edit",
+    "TOOL-get_goal",
+    "TOOL-glob",
+    "TOOL-grep",
+    "TOOL-job_kill",
+    "TOOL-job_list",
+    "TOOL-job_output",
+    "TOOL-list_agents",
+    "TOOL-list_subagent_models",
+    "TOOL-load_workspace_dependencies",
+    "TOOL-pact_agent",
+    "TOOL-pact_agent_memory_append",
+    "TOOL-present",
+    "TOOL-ralph",
+    "TOOL-run_code",
+    "TOOL-read",
+    "TOOL-read_image",
+    "TOOL-schedule_create",
+    "TOOL-schedule_edit",
+    "TOOL-schedule_list",
+    "TOOL-schedule_view",
+    "TOOL-send_message",
+    "TOOL-session_event_read",
+    "TOOL-session_event_search",
+    "TOOL-session_event_trace",
+    "TOOL-session_search",
+    "TOOL-session_trace",
+    "TOOL-skill",
+    "TOOL-subagent",
+    "TOOL-subagent_fork",
+    "TOOL-team_task_create",
+    "TOOL-team_task_get",
+    "TOOL-team_task_list",
+    "TOOL-team_task_update",
+    "TOOL-terminal_close",
+    "TOOL-terminal_list",
+    "TOOL-terminal_open",
+    "TOOL-terminal_read",
+    "TOOL-terminal_send",
+    "TOOL-terminal_signal",
+    "TOOL-todo_write",
+    "TOOL-update_goal",
+    "TOOL-user_terminal_list",
+    "TOOL-user_terminal_read",
+    "TOOL-wait_agent",
+    "TOOL-web_fetch",
+    "TOOL-web_search",
+    "TOOL-working_directory",
+    "TOOL-write",
+    "TOOL-workflow",
+    "TOOL-spawn_teammate",
+    "TOOL-office_render",
+    "TOOL-office_convert",
+    "TOOL-office_recalculate",
+    "TOOL-exit_plan_mode",
+    "TOOL-pact_task_metadata",
+    "TOOL-stop_agent",
+    "TOOL-plugin_market",
+    "TOOL-plugin_manager",
+    "TOOLS-01-catalog-compliance"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "TOOLS-01-catalog-compliance",
+      "aspect": "catalog inventory and runtime canonical agreement",
+      "statement": "Pinned adapters/dsh/lib/tool-catalog.json declares 64 rows over a 52-name snapshot with internally consistent histograms; comparing each declared canonical against pinned tools.canonicalize/CANONICAL_TOOLS exposes two declared-Agent rows absent from runtime mapping and three runtime aliases absent from the catalog."
+    },
+    {
+      "rowId": "TOOL-ralph",
+      "aspect": "declared Agent versus runtime canonical",
+      "statement": "Catalog declares ralph canonical Agent; pinned tools.canonicalize('ralph') returns 'ralph' and ralph is absent from CANONICAL_TOOLS."
+    },
+    {
+      "rowId": "TOOL-workflow",
+      "aspect": "declared Agent versus runtime canonical",
+      "statement": "Catalog declares workflow canonical Agent; pinned tools.canonicalize('workflow') returns 'workflow' and workflow is absent from CANONICAL_TOOLS."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-18T22:24:32Z",
+  "endedAtUtc": "2026-12-18T22:24:32Z",
+  "baseline": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "head": "bbaee910c18d324385cd836d1ce56df091cbac52",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "pact_harness 0.11.1",
+    "hostVersion": "0.3.0-rc.4",
+    "hostArtifact": {
+      "command": "/usr/local/bin/dsh",
+      "executable": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+      "version": "0.3.0-rc.4",
+      "cliSha256": "40b68f325593278f02a6e8192a2426636fe71123e4baf531daa6cedcfc5979cb",
+      "cliBytes": 699,
+      "asarPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+      "asarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+      "asarBytes": 246219346
+    },
+    "versionCli": {
+      "adapters": [
+        "claude-code",
+        "dsh",
+        "mcp"
+      ],
+      "contract": 1,
+      "harness": "0.11.1",
+      "pact": "v4.9.5 (edfea49920a2)"
+    },
+    "sourceTreeDirtyAtRun": true,
+    "sourceTreeStatusEntryCount": 3,
+    "sourceTreeSha256": "a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2",
+    "sourceTreeFileCount": 345,
+    "sourceTreeScope": {
+      "trackedAndUntrackedNonIgnoredPaths": 346,
+      "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
+      "excludedPaths": [
+        "docs/review/dsh-behavioral-parity-remediation-closure.md",
+        "docs/review/dsh-behavioral-parity-remediation-closure.json"
+      ],
+      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records"
+    }
+  },
+  "environment": {
+    "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-se8okmtl/project",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "GH_TELEMETRY",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME",
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "liveStateTouched": false
+  },
+  "inputs": {
+    "freshRunOf": "IVR-L5-001",
+    "oldReceiptPath": "verification/receipts/IVR-L5-001.json",
+    "oldReceiptSha256": "0dd7ffc6caab8d4633811d1b4d45fecd638b967998e7a01cd151c7433e5f9c14",
+    "oldSchemaVersion": 1,
+    "oldEvidenceClass": "fresh_deterministic_probe",
+    "scopeStatementsRecoveredFromFrozenCanonicalDefinitions": [],
+    "oldScopeStatementsMissingCount": 0,
+    "corroborationOnlyOldClass": null,
+    "archivedRunnerSource": "tools/parity_evidence/receipts.py#PROBE_RUNNER",
+    "freshExecution": true
+  },
+  "oracle": {
+    "description": "Fresh deterministic live-surface probe executed by archived runner c30dc94d69da09fa8462604db2eff15be2495123974500573101f59b93ddad66",
+    "probeId": "IVR-L5-001",
+    "lane": "L5",
+    "kind": "live_import_and_cli_surface_probe"
+  },
+  "commands": [
+    {
+      "argv": [
+        "node",
+        "--input-type=module",
+        "-e",
+        "\nconst mods = process.argv.slice(1);\nconst out = {};\nfor (const spec of mods) {\n  try {\n    const m = await import(spec);\n    const vals = {};\n    for (const k of Object.keys(m).sort()) {\n      const v = m[k];\n      if (typeof v === \"function\") vals[k] = {\"type\":\"function\"};\n      else if (typeof v === \"string\" || typeof v === \"number\" || typeof v === \"boolean\" || v === null) vals[k] = {\"type\":typeof v,\"value\":v};\n      else if (Array.isArray(v)) vals[k] = {\"type\":\"array\",\"length\":v.length,\"sample\":v.slice(0,8).map(x => typeof x === \"object\" ? JSON.stringify(x).slice(0,160) : String(x))};\n      else if (typeof v === \"object\") vals[k] = {\"type\":\"object\",\"keys\":Object.keys(v).slice(0,64)};\n    }\n    out[spec.split(\"/\").pop()] = {\"loaded\":true,\"exports\":vals};\n  } catch (e) { out[spec.split(\"/\").pop()] = {\"loaded\":false,\"error\":String(e)}; }\n}\nconsole.log(JSON.stringify(out));\n",
+        "--",
+        "file:///Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/adapters/dsh/lib/tools.js"
+      ],
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-se8okmtl/project",
+      "durationMs": 53,
+      "exitCode": 0
+    }
+  ],
+  "expected": {
+    "exitZero": true,
+    "allPredicateChecksPass": true
+  },
+  "observed": {
+    "canonicalToolsExport": {
+      "keys": [
+        "bash",
+        "pwsh",
+        "terminal_send",
+        "read",
+        "read_image",
+        "write",
+        "edit",
+        "str_replace_editor",
+        "apply_patch",
+        "glob",
+        "grep",
+        "web_fetch",
+        "web_search",
+        "subagent",
+        "subagent_fork",
+        "spawn_teammate",
+        "pact_agent",
+        "team_task_create",
+        "team_task_update",
+        "pact_task_metadata",
+        "team_task_list",
+        "team_task_get",
+        "stop_agent",
+        "send_message",
+        "skill",
+        "ask_user_question",
+        "todo_write",
+        "exit_plan_mode",
+        "run_code"
+      ],
+      "type": "object"
+    },
+    "tools": {
+      "tools.js": {
+        "exports": {
+          "CANONICAL_TOOLS": {
+            "keys": [
+              "bash",
+              "pwsh",
+              "terminal_send",
+              "read",
+              "read_image",
+              "write",
+              "edit",
+              "str_replace_editor",
+              "apply_patch",
+              "glob",
+              "grep",
+              "web_fetch",
+              "web_search",
+              "subagent",
+              "subagent_fork",
+              "spawn_teammate",
+              "pact_agent",
+              "team_task_create",
+              "team_task_update",
+              "pact_task_metadata",
+              "team_task_list",
+              "team_task_get",
+              "stop_agent",
+              "send_message",
+              "skill",
+              "ask_user_question",
+              "todo_write",
+              "exit_plan_mode",
+              "run_code"
+            ],
+            "type": "object"
+          },
+          "CANONICAL_TOOL_NAMES": {
+            "length": 29,
+            "sample": [
+              "Bash",
+              "Bash",
+              "Bash",
+              "Read",
+              "Read",
+              "Write",
+              "Edit",
+              "Edit"
+            ],
+            "type": "array"
+          },
+          "SKILL_HOOK_ALIASES": {
+            "keys": [
+              "pact-pin-memory",
+              "pact-prune-memory"
+            ],
+            "type": "object"
+          },
+          "TOOL_ALIASES": {
+            "keys": [
+              "pwsh",
+              "str_replace_editor",
+              "apply_patch"
+            ],
+            "type": "object"
+          },
+          "canonicalize": {
+            "type": "function"
+          },
+          "filePathOf": {
+            "type": "function"
+          },
+          "inspectPatchTargets": {
+            "type": "function"
+          },
+          "normalizeArguments": {
+            "type": "function"
+          },
+          "normalizeToolResult": {
+            "type": "function"
+          }
+        },
+        "loaded": true
+      }
+    },
+    "environment": {
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-se8okmtl/project",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "GH_TELEMETRY",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "__CF_USER_TEXT_ENCODING"
+      ]
+    },
+    "checks": {
+      "canonicalToolsPresent": true,
+      "exitZero": true,
+      "toolsLoaded": true
+    },
+    "passed": true
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "All 3 live-surface predicate checks passed.",
+    "predicateResults": {
+      "canonicalToolsPresent": true,
+      "exitZero": true,
+      "toolsLoaded": true
+    }
+  },
+  "rawArtifacts": [
+    {
+      "path": "raw/EV-L5-001/runner-stdout.txt",
+      "bytes": 5557,
+      "sha256": "aad0692b4bcdae28fc1bad02533563fa0c394e94a6c7004e920122853b22d8e7"
+    }
+  ],
+  "controls": {
+    "positive": [
+      {
+        "check": "canonicalToolsPresent",
+        "passed": true
+      },
+      {
+        "check": "exitZero",
+        "passed": true
+      },
+      {
+        "check": "toolsLoaded",
+        "passed": true
+      }
+    ],
+    "negative": [
+      {
+        "description": "Runner predicates gate on live command exit codes and actual parsed values; a missing module/command or failed value changes the matching boolean and comparison outcome.",
+        "rawArtifact": "raw/EV-L5-001/runner-stdout.txt"
+      }
+    ]
+  },
+  "stateDiff": {
+    "summary": "All writes and generated outputs were confined to the temporary scratch directory; the archived runner read current worktree sources and wrote only runner stdout captured under raw/. Each command's fresh leader remained unreaped as the identity anchor through anchored TERM/KILL supervision, exited as a zombie while any surviving group members were removed, and was Popen.wait-reaped only after a fresh snapshot verified the exited/zombie leader and no live group members. Descendants that left the group via setsid/start_new_session are outside this scope; unverifiable anchors fail closed.",
+    "scratchIsolated": true,
+    "liveStateTouched": false,
+    "processGroupSupervised": true,
+    "processGroupAnchoring": "identity_anchored_non_reaping_unreaped_leader",
+    "processGroupScope": "fresh session/process group anchored by its unreaped leader (pid==pgid plus C-locale ps start token); numeric PGID signalling only after positive fresh anchor revalidation and only while that leader stays unreaped, with the exited zombie retained until cleanup is verified; descendants that call setsid/start_new_session leave the group unobserved, and unavailable/mismatched verification fails closed"
+  },
+  "sanitization": {
+    "credentialsPresent": false,
+    "redactions": [],
+    "environmentForwardedByWhitelist": true
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",
+  "limitations": [
+    "Fresh live-surface probe executed against this worktree's current modules and CLI; it is not a verbatim rerun of the frozen 2026-12-16 lane oracle.",
+    "Predicates cover only the live imports, help/JSON CLI surfaces, catalog parsing or constants named in comparison.predicateResults; they do not claim the full original deeper scenario oracle. Original frozen evidence remains read-only historical context.",
+    "Scratch state only: forwarded environment keys are exactly observed.environment.envKeys; no DSH host session or live project state was touched.",
+    "Non-L8 probes set GH_TELEMETRY=false for real gh readiness invocations only; commands, exit codes and readiness observations are unchanged, while gh creates no device-id/telemetry state in scratch. No fake external executable or fabricated result is used.",
+    "Process supervision is identity-anchored and non-reaping: the fresh leader stays unreaped (live or zombie) as the pid==pgid/start-token anchor while waitid(WNOWAIT) observes exit and fresh C-locale ps snapshots gate TERM/KILL only on positive revalidation. A verified snapshot showing an exited/zombie leader and no live group members is required before final Popen.wait. A descendant that calls setsid/start_new_session leaves the owned group and is neither observed nor guaranteed killed. Unavailable or unverifiable snapshots/anchors fail closed with ProcessCleanupError; this is not pidfd/cgroup or complete process-tree containment."
+  ],
+  "supersedes": "IVR-L5-001",
+  "script": {
+    "path": "tools/parity_evidence/receipts.py#PROBE_RUNNER",
+    "sha256": "c30dc94d69da09fa8462604db2eff15be2495123974500573101f59b93ddad66",
+    "archivePath": "archive/scripts/c30dc94d69da09fa8462604db2eff15be2495123974500573101f59b93ddad66",
+    "bytes": 78000,
+    "mode": "0444"
+  },
+  "tool": {
+    "name": "python3",
+    "version": "3.14.6",
+    "executable": "/Users/mj/.pyenv/versions/3.14.6/bin/python3.14",
+    "sha256": "c5e5e6027b9e8ea5d4c9bfeae55a1ec583cdc23b07ed76b0c035b18b263ca837"
+  }
+}

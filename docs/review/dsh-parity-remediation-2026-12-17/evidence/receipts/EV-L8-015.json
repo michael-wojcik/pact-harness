@@ -1,0 +1,421 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-L8-015",
+  "lane": "L8",
+  "rows": [
+    "TASK-01-mirror-write-through"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "TASK-01-mirror-write-through",
+      "aspect": "bridge-local deterministic filesystem mirror",
+      "statement": "Pinned adapters/dsh/lib/tasks.js claimCompletion/writeTaskFile writes a canonical mirror under {stateRoot}/tasks/{team}/{id}.json, tightens dir 0700/file 0600, derives blocks from sibling blockedBy, preserves bridge metadata across a board write, and removes the mirror on a deleted revision."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-18T22:24:40.474Z",
+  "endedAtUtc": "2026-12-18T22:24:40.502Z",
+  "baseline": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "head": "bbaee910c18d324385cd836d1ce56df091cbac52",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "pact_harness 0.11.1",
+    "hostVersion": "0.3.0-rc.4",
+    "hostArtifact": {
+      "command": "/usr/local/bin/dsh",
+      "executable": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+      "version": "0.3.0-rc.4",
+      "cliSha256": "40b68f325593278f02a6e8192a2426636fe71123e4baf531daa6cedcfc5979cb",
+      "cliBytes": 699,
+      "asarPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+      "asarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+      "asarBytes": 246219346
+    },
+    "versionCli": {
+      "adapters": [
+        "claude-code",
+        "dsh",
+        "mcp"
+      ],
+      "contract": 1,
+      "harness": "0.11.1",
+      "pact": "v4.9.5 (edfea49920a2)"
+    },
+    "sourceTreeDirtyAtRun": true,
+    "sourceTreeStatusEntryCount": 3,
+    "sourceTreeSha256": "a249f99ec09af196dae1667267c9a7b03dfe37a45a4af05ee8ac9c640b1746a2",
+    "sourceTreeFileCount": 345,
+    "sourceTreeScope": {
+      "trackedAndUntrackedNonIgnoredPaths": 346,
+      "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
+      "excludedPaths": [
+        "docs/review/dsh-behavioral-parity-remediation-closure.md",
+        "docs/review/dsh-behavioral-parity-remediation-closure.json"
+      ],
+      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records"
+    }
+  },
+  "environment": {
+    "mode": "explicit minimal scratch environment (13 forwarded keys)",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-o3y4vcoh/project",
+    "verifiedPluginRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME"
+    ],
+    "liveStateTouched": false
+  },
+  "inputs": {
+    "fixturePaths": [
+      "scripts/record.mjs",
+      "scripts/probes/task01.mjs"
+    ],
+    "fixtureSha256": [
+      "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225"
+    ],
+    "freshRunOf": "RCPT-L8-015",
+    "originalProducerReceipt": "RCPT-L8-015",
+    "originalProducerReceiptSha256": "e2807ce1114f88b1f1a5c874a0fa06fb7b64d2892eac2c4996cd20dc4cc31722",
+    "archivedRecorderSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "archivedProbeScripts": [
+      {
+        "sha256": "fc63a8e184e8047f6a306de26a9608103c9d5dd97d0fce9fb9ae9710666d3291",
+        "archivePath": "archive/scripts/fc63a8e184e8047f6a306de26a9608103c9d5dd97d0fce9fb9ae9710666d3291",
+        "bytes": 13708
+      },
+      {
+        "sha256": "1a280100512180bbbd496e916c837046a2eed41f78da4ef3141c01d0a06576b9",
+        "archivePath": "archive/scripts/1a280100512180bbbd496e916c837046a2eed41f78da4ef3141c01d0a06576b9",
+        "bytes": 11147
+      },
+      {
+        "sha256": "fab89c1244975e86876742a5481817da8b9937d0e4b33a87d3cf42d8972ab7c4",
+        "archivePath": "archive/scripts/fab89c1244975e86876742a5481817da8b9937d0e4b33a87d3cf42d8972ab7c4",
+        "bytes": 17388
+      },
+      {
+        "sha256": "28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673",
+        "archivePath": "archive/scripts/28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673",
+        "bytes": 13330
+      },
+      {
+        "sha256": "3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6",
+        "archivePath": "archive/scripts/3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6",
+        "bytes": 13939
+      },
+      {
+        "sha256": "81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0",
+        "archivePath": "archive/scripts/81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0",
+        "bytes": 22988
+      },
+      {
+        "sha256": "429e3abfc72d3bf42671dcd8f248492850717ebe369ec51d199f4ceca0c9f43b",
+        "archivePath": "archive/scripts/429e3abfc72d3bf42671dcd8f248492850717ebe369ec51d199f4ceca0c9f43b",
+        "bytes": 21251
+      },
+      {
+        "sha256": "f6ad5ada59c0f58574f39cf21cab23f947d89cc4ae4571572fe409c905c759c1",
+        "archivePath": "archive/scripts/f6ad5ada59c0f58574f39cf21cab23f947d89cc4ae4571572fe409c905c759c1",
+        "bytes": 12661
+      },
+      {
+        "sha256": "5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225",
+        "archivePath": "archive/scripts/5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225",
+        "bytes": 9429
+      },
+      {
+        "sha256": "0bd7ce8cc2d5746a6fdec84ba34b277a11bc6781ab2980645e527d6920517a9f",
+        "archivePath": "archive/scripts/0bd7ce8cc2d5746a6fdec84ba34b277a11bc6781ab2980645e527d6920517a9f",
+        "bytes": 16509
+      }
+    ],
+    "declaredExecutedScriptHashes": [
+      "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225"
+    ]
+  },
+  "oracle": {
+    "description": "Fresh scratch-root execution of pinned tasks.js with explicit filesystem assertions: modes, parsed payload, derived blocks, metadata identity, missing-id/deleted-revision/symlink controls.",
+    "command": "/Users/mj/n/bin/node scripts/record.mjs RCPT-L8-015",
+    "hookPaths": [
+      "adapters/dsh/lib/tasks.js"
+    ]
+  },
+  "commands": [
+    {
+      "argv": [
+        "/Users/mj/n/bin/node",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/.parity-evidence-l8-stage-h7nwkup9/a/b/c/l8-work/scripts/record.mjs",
+        "RCPT-L8-015"
+      ],
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-o3y4vcoh/project",
+      "exitCode": 0,
+      "durationMs": 190
+    }
+  ],
+  "expected": {
+    "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-o3y4vcoh/pact-home/tasks/session-a1b2c3d4/<id>.json",
+    "directoryMode": "0700",
+    "fileMode": "0600",
+    "blocks": [
+      "task-b"
+    ],
+    "bridgeMetadataPreserved": true,
+    "missingIdTransitioned": false,
+    "deletedRevisionRemovesMirror": true,
+    "symlinkRefusal": "MIRROR_SYMLINKED_COMPONENT"
+  },
+  "observed": {
+    "claim1": {
+      "transitioned": false,
+      "task": {
+        "id": "task-a",
+        "subject": "alpha",
+        "description": "first",
+        "status": "in_progress",
+        "owner": "worker-a",
+        "blockedBy": [],
+        "blocks": [],
+        "writeScopes": [
+          "src/a"
+        ],
+        "revision": 1,
+        "metadata": {}
+      }
+    },
+    "claim2": {
+      "previous": "in_progress",
+      "transitioned": true,
+      "task": {
+        "id": "task-a",
+        "subject": "alpha",
+        "description": "first",
+        "status": "completed",
+        "owner": "worker-a",
+        "blockedBy": [],
+        "blocks": [
+          "task-b"
+        ],
+        "writeScopes": [
+          "src/a"
+        ],
+        "revision": 2,
+        "metadata": {
+          "teachback_submit": {
+            "understanding": "x"
+          },
+          "handoff": {
+            "produced": [
+              "a"
+            ]
+          },
+          "variety": {
+            "total": 16
+          },
+          "intentional_wait": {
+            "reason": "await"
+          },
+          "custom_keep": {
+            "n": 1
+          }
+        }
+      }
+    },
+    "missing": {
+      "transitioned": false
+    },
+    "del": {
+      "previous": "pending",
+      "transitioned": false
+    },
+    "delAgain": {
+      "transitioned": false
+    },
+    "symlinkCode": "MIRROR_SYMLINKED_COMPONENT",
+    "modes": {
+      "dir": "700",
+      "file": "600"
+    },
+    "metadataKeysFirst": [],
+    "metadataKeysAfterBoardWrite": [
+      "teachback_submit",
+      "handoff",
+      "variety",
+      "intentional_wait",
+      "custom_keep"
+    ],
+    "files": {
+      "task-a.json": {
+        "bytes": 505,
+        "payload": {
+          "id": "task-a",
+          "subject": "alpha",
+          "description": "first",
+          "status": "completed",
+          "owner": "worker-a",
+          "blockedBy": [],
+          "writeScopes": [
+            "src/a"
+          ],
+          "revision": 2,
+          "metadata": {
+            "teachback_submit": {
+              "understanding": "x"
+            },
+            "handoff": {
+              "produced": [
+                "a"
+              ]
+            },
+            "variety": {
+              "total": 16
+            },
+            "intentional_wait": {
+              "reason": "await"
+            },
+            "custom_keep": {
+              "n": 1
+            }
+          },
+          "blocks": [
+            "task-b"
+          ]
+        }
+      },
+      "task-link.json": {
+        "symlink": true
+      }
+    },
+    "environment": {
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-o3y4vcoh/project",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME"
+      ]
+    },
+    "recorderComparison": {
+      "result": "match",
+      "summary": "All 15 deterministic filesystem/return-value checks matched the pinned module.",
+      "normalisationsApplied": [
+        "Scratch absolute prefixes omitted from expected; captured verbatim in observed."
+      ]
+    }
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "All 15 deterministic filesystem/return-value checks matched the pinned module.",
+    "predicateResults": {
+      "recorderAllChecksPassed": true,
+      "recorderCommandExitedZero": true
+    },
+    "normalisationsApplied": [
+      "Scratch absolute prefixes omitted from expected; captured verbatim in observed."
+    ]
+  },
+  "rawArtifacts": [
+    {
+      "path": "raw/EV-L8-015/state-diff.txt",
+      "bytes": 252,
+      "sha256": "9453016a948d1a2c0120ff1005a404d48638149abb2598adbb7235c744fbccb8"
+    },
+    {
+      "path": "raw/EV-L8-015/stderr.txt",
+      "bytes": 1,
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    },
+    {
+      "path": "raw/EV-L8-015/stdout.txt",
+      "bytes": 2327,
+      "sha256": "4e55ed2da925cb3e07d60408adaf2d3241e262098596e6b7539337478a640c88"
+    },
+    {
+      "path": "raw/EV-L8-015/recorder-stdout.txt",
+      "bytes": 486,
+      "sha256": "8159c2978f8148a449bbc924bc5bce6b6948b0a2de3fd7635d54504fdd3eaa9b"
+    }
+  ],
+  "controls": {
+    "positive": [
+      {
+        "description": "Live-state-free claimCompletion writes and transitions task-a in scratch, retightening loose directory and observing derived blocks.",
+        "receiptId": "RCPT-L8-015"
+      }
+    ],
+    "negative": [
+      {
+        "description": "Missing id returns transitioned:false and leaves file names and bytes unchanged; a pre-existing symlink target is refused and victim untouched; repeated deletion is no-op.",
+        "command": "in-process claimCompletion controls",
+        "observed": {
+          "missingTransitioned": false,
+          "missingTask": true,
+          "victimAfter": "victim-unchanged",
+          "symlinkCode": "MIRROR_SYMLINKED_COMPONENT"
+        },
+        "rawArtifact": "raw/RCPT-L8-015/stdout.txt",
+        "result": "passed"
+      }
+    ]
+  },
+  "stateDiff": {
+    "summary": "Scratch pact-home contains only task-a.json (symlink fixture task-link.json and untouched victim.txt); state-diff.txt records mode/size/hash; no live state accessed.",
+    "scratchIsolated": true,
+    "liveStateTouched": false,
+    "processGroupSupervised": true,
+    "processGroupAnchoring": "identity_anchored_non_reaping_unreaped_leader",
+    "processGroupScope": "fresh session/process group anchored by its unreaped leader (pid==pgid plus C-locale ps start token); numeric PGID signalling only after positive fresh anchor revalidation and only while that leader stays unreaped, with the exited zombie retained until cleanup is verified; descendants that call setsid/start_new_session leave the group unobserved, and unavailable/mismatched verification fails closed"
+  },
+  "sanitization": {
+    "credentialsPresent": false,
+    "redactions": [],
+    "controlCharsStrippedForExcerpt": true
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",
+  "limitations": [
+    "This proves only bridge-local deterministic mirror behavior; host board authority/resolution is TASK-03.",
+    "No crash-injection during rename; atomic .tmp+renameSync is pinned by source read and indirectly corroborated by final file/mode/no leftover temp, not a proof of crash consistency.",
+    "claimCompletion uses process-local counter temp names; concurrent writers are outside this probe.",
+    "Fresh run executed the retained final recorder bytes under an isolated scratch environment. The nine old receipts predate any execution archive: six (RCPT-L8-015..020) declare rev1 SHA dc5bb46a..., whose exact bytes are retained only as historical frozen reference files outside archive; three (RCPT-L8-025/027/029) declare unretained intermediate revision hashes. No old receipt is rewritten or upgraded; these fresh receipts supersede, rather than repair, the old provenance.",
+    "Process supervision is identity-anchored and non-reaping for the fresh producer-owned session/process group of the unmodified recorder: the leader stays unreaped as the pid==pgid/start-token anchor while waitid(WNOWAIT) observes exit and fresh C-locale ps snapshots gate anchored TERM/KILL only after positive revalidation. A verified snapshot showing the exited/zombie leader with no live group members is required before final Popen.wait and scratch or recorder-stage removal. A descendant that calls setsid/start_new_session leaves the group unobserved; unavailable or unverifiable snapshots/anchors fail closed with ProcessCleanupError and preserved scratch/stage, not pidfd/cgroup containment."
+  ],
+  "supersedes": "RCPT-L8-015",
+  "script": {
+    "path": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l8-tasks-handoff-wake/scripts/record.mjs",
+    "sha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "bytes": 10437,
+    "mode": "0444"
+  },
+  "tool": {
+    "name": "node",
+    "version": "v26.13.1",
+    "executable": "/Users/mj/n/bin/node",
+    "sha256": "266dec4dce3a6cdcf5cdc38722a00cf5ae6a12cc51068d2a227655bbb75751ec"
+  }
+}

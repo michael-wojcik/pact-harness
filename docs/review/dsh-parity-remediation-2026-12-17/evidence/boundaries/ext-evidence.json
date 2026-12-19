@@ -1,0 +1,701 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-BOUND-EVIDENCE",
+  "lane": "BOUNDARIES",
+  "rows": [
+    "EXT-EVIDENCE"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "EXT-EVIDENCE",
+      "aspect": "a23-old-unretained-script-bytes-absence-provenance",
+      "statement": "Links evidence-core A23 provenance and archive verification: nine historical RCPT-L8 receipts declared hashes absent from new archive, six receipt hashes retained only as separately preserved frozen historical reference artifacts outside archive, three unretained; no missing bytes fabricated; old verdicts unupgraded; five EBDM rows retain caveat; fresh EV-L8-015..019 archive-bound and verified."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-18T22:27:45Z",
+  "endedAtUtc": "2026-12-18T22:27:51Z",
+  "baseline": {
+    "head": "bbaee910c18d324385cd836d1ce56df091cbac52",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "0.12.0",
+    "hostVersion": "0.3.0-rc.4"
+  },
+  "environment": {
+    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONDONTWRITEBYTECODE",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME",
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "scratchIsolation": "fresh /tmp scratch; live profiles and pact state untouched"
+  },
+  "inputs": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "installedAsar": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+    "installedAsarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+    "pinnedHookSources": {
+      "hooks.json": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+        "bytes": 7523,
+        "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
+      },
+      "track_files.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+        "bytes": 23820,
+        "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
+      },
+      "file_tracker.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+        "bytes": 9669,
+        "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
+      },
+      "validate_handoff.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+        "bytes": 17776,
+        "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
+      },
+      "acceptance_stall_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+        "bytes": 110181,
+        "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
+      },
+      "acceptance_stall_launcher.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+        "bytes": 1118,
+        "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+      },
+      "stop_background_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+        "bytes": 2602,
+        "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
+      },
+      "shared/turn_end_jobs.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+        "bytes": 2501,
+        "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
+      },
+      "shared/turn_end_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+        "bytes": 22388,
+        "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
+      }
+    },
+    "adapterVersion": "0.12.0",
+    "adapterFiles": {
+      "package.json": {
+        "bytes": 891,
+        "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
+      },
+      "index.js": {
+        "bytes": 147776,
+        "sha256": "e9b2e178400118f91835bae3276fd9e21408a60b1cdff98cc560fbc4317f1a56"
+      },
+      "lib/decisions.js": {
+        "bytes": 29294,
+        "sha256": "d7adcc4bc0dfafc28673412feb555dfd9841bd98f8ea269c1f41183f80c44f5e"
+      },
+      "lib/events.js": {
+        "bytes": 15611,
+        "sha256": "3a7be7c754585397f755155ecd6ec0931aa5ade62a0ea36226629593a9b9b513"
+      },
+      "lib/forge_readiness.js": {
+        "bytes": 23317,
+        "sha256": "c753508ce9cd9356a9bbcf64629e534aa606621b0ebc78fc52749bd83aa6b15c"
+      },
+      "lib/handoff.js": {
+        "bytes": 6597,
+        "sha256": "53b6be4017a42b6f21768c1d397bb3e9aeab3057e4f549931dcb71bdcc78efb4"
+      },
+      "lib/lifecycle.js": {
+        "bytes": 12542,
+        "sha256": "4a3e8bf04f2b24cee9c12d73b604d7d01b32cf7c5c189d568b67b8e5ec321759"
+      },
+      "lib/project-memory-guard.js": {
+        "bytes": 93649,
+        "sha256": "4a4724324269703d25af6cd45ca1d398b9933cd4577a562a99390edfa4829529"
+      },
+      "lib/reconcile.js": {
+        "bytes": 17735,
+        "sha256": "b8e84a84f8059636c1918b6a712416910dd9f56d0cdb13da904847a95befe2d6"
+      },
+      "lib/state_paths.js": {
+        "bytes": 31091,
+        "sha256": "fba13095caa562b5bed5a436618fc81cdafbe684980b43c499ef32878432ff65"
+      },
+      "lib/tasks.js": {
+        "bytes": 20214,
+        "sha256": "c8232c890ac9691befb0d9e88e96e3c9a39af4fe9209c0da360f00a230ea0c3c"
+      },
+      "lib/team.js": {
+        "bytes": 9680,
+        "sha256": "1f214f1ad3e4f3f43a0a60f7d029c5d92bbb903c627507577e2c5994d1a2a73d"
+      },
+      "lib/tools.js": {
+        "bytes": 53594,
+        "sha256": "2902abafdf6f5b7382ab7d48a885eb4a900783808c2d13409812a57e26c9ac41"
+      },
+      "lib/worker.js": {
+        "bytes": 28288,
+        "sha256": "5e6d5396c95695ab600890235304acbe52e2c0c58ae667240cefc4922ca8f4f4"
+      }
+    },
+    "realWorker": true,
+    "liveLlmCalls": 0
+  },
+  "oracle": {
+    "provenance": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
+    "provenanceSha256": "80f332c78a381f20e8dc98f4ba2b21ce8c40c9a99d72dd3a6d5ddbcc3105df4f",
+    "archiveVerifier": "tools.parity_evidence.archive.verify_archive",
+    "frozenOldReceiptHashesRecomputed": true,
+    "freshL8ReceiptSchema": "tools.parity_evidence.receipts.validate_receipt"
+  },
+  "commands": [
+    {
+      "argv": [
+        "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/tools/parity_evidence/cli.py",
+        "boundaries",
+        "--out",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence"
+      ],
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+      "exitCode": 0,
+      "durationMs": 6201.3
+    }
+  ],
+  "expected": {
+    "oldReceiptIds": [
+      "RCPT-L8-015",
+      "RCPT-L8-016",
+      "RCPT-L8-017",
+      "RCPT-L8-018",
+      "RCPT-L8-019",
+      "RCPT-L8-020",
+      "RCPT-L8-025",
+      "RCPT-L8-027",
+      "RCPT-L8-029"
+    ],
+    "affectedOldRows": [
+      "TASK-01-mirror-write-through",
+      "TASK-02-metadata-merge",
+      "LIF-01-stop-agent-taskstop",
+      "LIF-02-wake-ledger",
+      "LIF-03-adoption-reconcile"
+    ],
+    "archiveAbsentForOldDeclaredHashes": true,
+    "declaredBytesRetainedInNewArchive": false,
+    "oldVerdictsUpgraded": 0,
+    "closure": "closed_documented_external_limit",
+    "fabricatedBytes": 0
+  },
+  "observed": {
+    "environment": {
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "__CF_USER_TEXT_ENCODING"
+      ]
+    },
+    "kind": "dsh-parity-a23-external-evidence-absence-provenance",
+    "sourceHashes": {
+      "provenance": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
+        "sha256": "80f332c78a381f20e8dc98f4ba2b21ce8c40c9a99d72dd3a6d5ddbcc3105df4f"
+      },
+      "boundariesOrchestrator": {
+        "path": "tools/parity_evidence/boundaries.py",
+        "sha256": "26436009faf6d7dac8b7b1d557902254ce688cef76d9e5e05f983703b0e4d414"
+      },
+      "freshL8Receipts": [
+        {
+          "receiptId": "EV-L8-015",
+          "supersedes": "RCPT-L8-015",
+          "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+          "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+          "receiptSha256": "d34dbaa0a87b316b9ccc2b2b5bff66741a85bb62768f8a87ffdf479ef5f459d3"
+        },
+        {
+          "receiptId": "EV-L8-016",
+          "supersedes": "RCPT-L8-016",
+          "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+          "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+          "receiptSha256": "6454c4bd537f38c431a1c0ad5e1aff6848741ad0e7e9b128a7874f2fb7db6825"
+        },
+        {
+          "receiptId": "EV-L8-017",
+          "supersedes": "RCPT-L8-017",
+          "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+          "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+          "receiptSha256": "b9fb2af8ed91f6d59bd8ffc6a1d399faf6db4120b5913be2d42343e5d3cdc088"
+        },
+        {
+          "receiptId": "EV-L8-018",
+          "supersedes": "RCPT-L8-018",
+          "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+          "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+          "receiptSha256": "64800b956413ce331de6482872fd8d07bee27b04ffc07f3c11a853b440ba68d8"
+        },
+        {
+          "receiptId": "EV-L8-019",
+          "supersedes": "RCPT-L8-019",
+          "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+          "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+          "receiptSha256": "3df73a62c2720927d29d4dbe0e848a0f170b7e45dc2e11e2110ce68744a43263"
+        }
+      ]
+    },
+    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/tools/parity_evidence/cli.py boundaries --out /Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence",
+    "timestamp": "2026-12-18T22:27:51Z",
+    "observation": {
+      "provenance": {
+        "root": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence",
+        "provenancePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
+        "provenanceSha256": "80f332c78a381f20e8dc98f4ba2b21ce8c40c9a99d72dd3a6d5ddbcc3105df4f",
+        "generatedAtUtc": "2026-12-18T22:24:42Z",
+        "frozenEvidenceRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16/docs/review/dsh-behavioral-parity-2026-12-16",
+        "declaredProvenanceFrozenEvidenceRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16/docs/review/dsh-behavioral-parity-2026-12-16",
+        "fixtureRootIndependentlyMaterialized": false,
+        "frozenCommit": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+        "oldReceipts": [
+          {
+            "receiptId": "RCPT-L8-015",
+            "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-015.json",
+            "sha256": "e2807ce1114f88b1f1a5c874a0fa06fb7b64d2892eac2c4996cd20dc4cc31722",
+            "rows": [
+              "TASK-01-mirror-write-through"
+            ],
+            "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+            "declaredFixtureSha256All": [
+              "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+              "5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225"
+            ],
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive",
+            "declaredBytesRetainedInFrozen": true
+          },
+          {
+            "receiptId": "RCPT-L8-016",
+            "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-016.json",
+            "sha256": "935a74e7e5fafa0a138113cbede5e08fee8ffa35fb3ed07377b04c3ac18416f5",
+            "rows": [
+              "TASK-02-metadata-merge"
+            ],
+            "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+            "declaredFixtureSha256All": [
+              "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+              "0bd7ce8cc2d5746a6fdec84ba34b277a11bc6781ab2980645e527d6920517a9f"
+            ],
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive",
+            "declaredBytesRetainedInFrozen": true
+          },
+          {
+            "receiptId": "RCPT-L8-017",
+            "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-017.json",
+            "sha256": "c01a084be975ac324d1cf7f3eed0b6d11f35bcc92795cb1aec778cfcfbe47736",
+            "rows": [
+              "LIF-01-stop-agent-taskstop"
+            ],
+            "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+            "declaredFixtureSha256All": [
+              "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+              "28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673"
+            ],
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive",
+            "declaredBytesRetainedInFrozen": true
+          },
+          {
+            "receiptId": "RCPT-L8-018",
+            "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-018.json",
+            "sha256": "3690f18cc370abecf585c36cb8353844d3e190e4faced6eaa9289a3bd43f98a4",
+            "rows": [
+              "LIF-02-wake-ledger"
+            ],
+            "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+            "declaredFixtureSha256All": [
+              "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+              "3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6"
+            ],
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive",
+            "declaredBytesRetainedInFrozen": true
+          },
+          {
+            "receiptId": "RCPT-L8-019",
+            "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-019.json",
+            "sha256": "773c346bf9395afecfc95025abd77038c74d12733f26c6d2bf081163dfe0fea8",
+            "rows": [
+              "LIF-03-adoption-reconcile"
+            ],
+            "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+            "declaredFixtureSha256All": [
+              "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+              "81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0"
+            ],
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive",
+            "declaredBytesRetainedInFrozen": true
+          },
+          {
+            "receiptId": "RCPT-L8-020",
+            "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-020.json",
+            "sha256": "ee9796dde43ed95591895811e9532e130324bd798d1af3fc972e504b1ae88dc7",
+            "rows": [
+              "HOOK-agent_handoff_emitter"
+            ],
+            "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+            "declaredFixtureSha256All": [
+              "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+              "fc63a8e184e8047f6a306de26a9608103c9d5dd97d0fce9fb9ae9710666d3291"
+            ],
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive",
+            "declaredBytesRetainedInFrozen": true
+          },
+          {
+            "receiptId": "RCPT-L8-025",
+            "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-025.json",
+            "sha256": "0a4336768b94b71d2f3280f7eb2daf5369a581cb48193455952a4944722cee88",
+            "rows": [
+              "LIF-HANDOFF-DISPATCH"
+            ],
+            "declaredFixtureSha256": "5b4085694d5720f910b1aae7cb331d9c2d94cf243654ade5ec4c479bcbdd661a",
+            "declaredFixtureSha256All": [
+              "5b4085694d5720f910b1aae7cb331d9c2d94cf243654ade5ec4c479bcbdd661a",
+              "f6ad5ada59c0f58574f39cf21cab23f947d89cc4ae4571572fe409c905c759c1"
+            ],
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "byteRetentionStatus": "unretained_intermediate_revision_bytes_absent",
+            "declaredBytesRetainedInFrozen": false
+          },
+          {
+            "receiptId": "RCPT-L8-027",
+            "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-027.json",
+            "sha256": "ca793a7daeef784d154b046d5c49de81c51e74bd0404a472d62fb38ed7c93f32",
+            "rows": [
+              "HOOK-task_lifecycle_gate"
+            ],
+            "declaredFixtureSha256": "0178108b26c87b5d304559556c26d918df3423ebc2ccc691a0964ce3471eaa4d",
+            "declaredFixtureSha256All": [
+              "0178108b26c87b5d304559556c26d918df3423ebc2ccc691a0964ce3471eaa4d",
+              "1a280100512180bbbd496e916c837046a2eed41f78da4ef3141c01d0a06576b9"
+            ],
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "byteRetentionStatus": "unretained_intermediate_revision_bytes_absent",
+            "declaredBytesRetainedInFrozen": false
+          },
+          {
+            "receiptId": "RCPT-L8-029",
+            "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-029.json",
+            "sha256": "5c87a56cbf97a48c84dcbd80b5afa8db28871ea2d1092e38dcd83f51246c9a54",
+            "rows": [
+              "HOOK-session_end"
+            ],
+            "declaredFixtureSha256": "422e8960f17757a32384abc9cb78e7ae0a808071c5b5e10a3b6893704c064bce",
+            "declaredFixtureSha256All": [
+              "422e8960f17757a32384abc9cb78e7ae0a808071c5b5e10a3b6893704c064bce",
+              "fab89c1244975e86876742a5481817da8b9937d0e4b33a87d3cf42d8972ab7c4"
+            ],
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "byteRetentionStatus": "unretained_intermediate_revision_bytes_absent",
+            "declaredBytesRetainedInFrozen": false
+          }
+        ],
+        "oldReceiptCount": 9,
+        "declaredHashes": [
+          {
+            "sha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+            "receiptIds": [
+              "RCPT-L8-015",
+              "RCPT-L8-016",
+              "RCPT-L8-017",
+              "RCPT-L8-018",
+              "RCPT-L8-019",
+              "RCPT-L8-020"
+            ],
+            "lookupPath": "archive/scripts/dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "declaredBytesRetainedInFrozen": true,
+            "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive"
+          },
+          {
+            "sha256": "5b4085694d5720f910b1aae7cb331d9c2d94cf243654ade5ec4c479bcbdd661a",
+            "receiptIds": [
+              "RCPT-L8-025"
+            ],
+            "lookupPath": "archive/scripts/5b4085694d5720f910b1aae7cb331d9c2d94cf243654ade5ec4c479bcbdd661a",
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "declaredBytesRetainedInFrozen": false,
+            "byteRetentionStatus": "unretained_intermediate_revision_bytes_absent"
+          },
+          {
+            "sha256": "0178108b26c87b5d304559556c26d918df3423ebc2ccc691a0964ce3471eaa4d",
+            "receiptIds": [
+              "RCPT-L8-027"
+            ],
+            "lookupPath": "archive/scripts/0178108b26c87b5d304559556c26d918df3423ebc2ccc691a0964ce3471eaa4d",
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "declaredBytesRetainedInFrozen": false,
+            "byteRetentionStatus": "unretained_intermediate_revision_bytes_absent"
+          },
+          {
+            "sha256": "422e8960f17757a32384abc9cb78e7ae0a808071c5b5e10a3b6893704c064bce",
+            "receiptIds": [
+              "RCPT-L8-029"
+            ],
+            "lookupPath": "archive/scripts/422e8960f17757a32384abc9cb78e7ae0a808071c5b5e10a3b6893704c064bce",
+            "archivePresent": false,
+            "archiveAbsent": true,
+            "declaredBytesRetainedInFrozen": false,
+            "byteRetentionStatus": "unretained_intermediate_revision_bytes_absent"
+          }
+        ],
+        "declaredUniqueHashCount": 4,
+        "archiveAbsent": true,
+        "archiveAbsenceBasis": "No execution-time content-addressed archive existed: the frozen namespace contains no archive directory, all nine historical receipts lack a script.archivePath binding, and all nine declared historical hashes are absent from the new archive/scripts lookup. Six receipts (RCPT-L8-015..020) declare SHA dc5bb46a..., whose exact bytes ARE retained in frozen historical reference files scripts/record-rev1.mjs and verification/second/replay-l8/source-scripts/record-rev1.mjs (frozen README line 46 identifies record-rev1.mjs as the archived recorder used for RCPT-L8-015..020). The other three (RCPT-L8-025/027/029) declare intermediate revisions 5b408569..., 0178108b..., 422e8960... whose bytes are absent from the frozen namespace and unrecoverable. Historical rev1 reference bytes are outside any execution archive and are not substituted for archive proof; no bytes were synthesized and none of the nine old receipts is upgraded.",
+        "retainedReferenceComparison": {
+          "finalRecorderSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+          "retainedRev1Sha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+          "retainedRev1Files": [
+            "probes/l8-tasks-handoff-wake/scripts/record-rev1.mjs",
+            "verification/second/replay-l8/source-scripts/record-rev1.mjs"
+          ],
+          "retainedRev1Note": "The six receipts RCPT-L8-015..020 declare rev1 SHA dc5bb46a..., and the retained historical record-rev1.mjs files hash to exactly those declared bytes. They are historical reference artifacts outside any execution-time archive; they are not counted as archive objects, do not prove pre-run retention, and do not upgrade old verdicts.",
+          "byteRetentionSummary": {
+            "receiptsWithDeclaredBytesRetainedAsHistoricalReference": 6,
+            "receiptIdsWithDeclaredBytesRetained": [
+              "RCPT-L8-015",
+              "RCPT-L8-016",
+              "RCPT-L8-017",
+              "RCPT-L8-018",
+              "RCPT-L8-019",
+              "RCPT-L8-020"
+            ],
+            "receiptIdsWhoseDeclaredBytesAreUnretained": [
+              "RCPT-L8-025",
+              "RCPT-L8-027",
+              "RCPT-L8-029"
+            ],
+            "retainedHistoricalReferenceHashCount": 1,
+            "unretainedDeclaredHashCount": 3
+          }
+        },
+        "affectedOldRows": [
+          "TASK-01-mirror-write-through",
+          "TASK-02-metadata-merge",
+          "LIF-01-stop-agent-taskstop",
+          "LIF-02-wake-ledger",
+          "LIF-03-adoption-reconcile"
+        ],
+        "affectedOldRowCount": 5,
+        "frozenEvidenceMode": "real_read_only_worktree",
+        "frozenEvidenceModeResolved": "real_read_only_worktree",
+        "frozen_unchanged": true,
+        "oldVerdictsUpgraded": 0,
+        "fixtureExtractionVerified": false,
+        "fixtureIdentityVerification": null,
+        "realWorktreeVerification": {
+          "frozenWorktreeStatusClean": true,
+          "frozenHead": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+          "assessed": true,
+          "observedByBoundaryValidator": true
+        },
+        "gitCleanlinessAssessed": true,
+        "externalEvidenceClosure": "closed_documented_external_limit",
+        "freshL8Receipts": [
+          {
+            "receiptId": "EV-L8-015",
+            "supersedes": "RCPT-L8-015",
+            "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+            "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+            "receiptSha256": "d34dbaa0a87b316b9ccc2b2b5bff66741a85bb62768f8a87ffdf479ef5f459d3"
+          },
+          {
+            "receiptId": "EV-L8-016",
+            "supersedes": "RCPT-L8-016",
+            "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+            "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+            "receiptSha256": "6454c4bd537f38c431a1c0ad5e1aff6848741ad0e7e9b128a7874f2fb7db6825"
+          },
+          {
+            "receiptId": "EV-L8-017",
+            "supersedes": "RCPT-L8-017",
+            "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+            "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+            "receiptSha256": "b9fb2af8ed91f6d59bd8ffc6a1d399faf6db4120b5913be2d42343e5d3cdc088"
+          },
+          {
+            "receiptId": "EV-L8-018",
+            "supersedes": "RCPT-L8-018",
+            "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+            "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+            "receiptSha256": "64800b956413ce331de6482872fd8d07bee27b04ffc07f3c11a853b440ba68d8"
+          },
+          {
+            "receiptId": "EV-L8-019",
+            "supersedes": "RCPT-L8-019",
+            "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+            "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+            "receiptSha256": "3df73a62c2720927d29d4dbe0e848a0f170b7e45dc2e11e2110ce68744a43263"
+          }
+        ],
+        "archiveVerification": {
+          "archive_verify": true,
+          "objectCount": 41,
+          "receiptReferenceCount": 70,
+          "declaredHistoricalObjectsAbsent": true
+        },
+        "noFabricatedBytes": true
+      },
+      "linkedA23ExternalEvidence": true,
+      "a23LinkSummary": "EV-L8-015..019 fresh receipts supersede old RCPT-L8-015..019 under closed_documented_external_limit; old verdicts not upgraded; frozen caveat retained on five rows.",
+      "noFabricatedOldBytes": true,
+      "retainedReferenceNuance": {
+        "finalRecorderSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+        "retainedRev1Sha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+        "retainedRev1Files": [
+          "probes/l8-tasks-handoff-wake/scripts/record-rev1.mjs",
+          "verification/second/replay-l8/source-scripts/record-rev1.mjs"
+        ],
+        "retainedRev1Note": "The six receipts RCPT-L8-015..020 declare rev1 SHA dc5bb46a..., and the retained historical record-rev1.mjs files hash to exactly those declared bytes. They are historical reference artifacts outside any execution-time archive; they are not counted as archive objects, do not prove pre-run retention, and do not upgrade old verdicts.",
+        "byteRetentionSummary": {
+          "receiptsWithDeclaredBytesRetainedAsHistoricalReference": 6,
+          "receiptIdsWithDeclaredBytesRetained": [
+            "RCPT-L8-015",
+            "RCPT-L8-016",
+            "RCPT-L8-017",
+            "RCPT-L8-018",
+            "RCPT-L8-019",
+            "RCPT-L8-020"
+          ],
+          "receiptIdsWhoseDeclaredBytesAreUnretained": [
+            "RCPT-L8-025",
+            "RCPT-L8-027",
+            "RCPT-L8-029"
+          ],
+          "retainedHistoricalReferenceHashCount": 1,
+          "unretainedDeclaredHashCount": 3
+        }
+      }
+    },
+    "discardedInputs": [
+      "Old receipts RCPT-L8-025/027/029 and any other unretained historical script bytes are not reconstructed or fabricated",
+      "Frozen retained rev1 reference bytes are not substituted as proof for old receipts and not copied into execution archive"
+    ],
+    "warningText": "Historical evidence limit: all nine old L8 receipts declared script hashes absent from the new execution archive. The dc5bb46a... declared hash bytes are retained in frozen historical reference files outside the archive for six receipts; the other three old declared hashes are unretained/unrecoverable. Retained reference artifacts are NOT proof bytes for old receipts and were not substituted. No missing historical script bytes were fabricated or reconstructed. Old verdicts remain unupgraded; provenance caveat remains on TASK-01-mirror-write-through, TASK-02-metadata-merge, LIF-01-stop-agent-taskstop, LIF-02-wake-ledger, LIF-03-adoption-reconcile.",
+    "externalLimit": "closed_documented_external_limit: old declared script bytes are absent from execution archive; six declared hashes retained only as frozen historical reference outside archive, three unretained. No old verdict upgraded; caveat remains on five EBDM rows."
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "EV-BOUND-EVIDENCE: fresh hashed boundary witness matched all 10 predicates; explicit external scope retained.",
+    "predicateResults": {
+      "provenanceSchemaAndKindValid": true,
+      "nineOldReceiptsListedAbsentFromArchive": true,
+      "oldFrozenReceiptHashesVerified": true,
+      "fourDistinctDeclaredHashesAbsentFromArchive": true,
+      "retainedRev1NotOverclaimedAndHashMatches": true,
+      "fiveAffectedRowsExact": true,
+      "zeroOldVerdictsUpgraded": true,
+      "freshL8ReceiptsSchemaArchiveVerified": true,
+      "archiveVerifyTrue": true,
+      "noFabricatedBytes": true
+    }
+  },
+  "rawArtifacts": [
+    {
+      "path": "raw/EV-BOUND-EVIDENCE/provenance.ext-evidence.json",
+      "bytes": 21968,
+      "sha256": "80f332c78a381f20e8dc98f4ba2b21ce8c40c9a99d72dd3a6d5ddbcc3105df4f"
+    }
+  ],
+  "controls": {
+    "negative": [
+      "nonexistent or fabricated old archive bytes rejected",
+      "retained reference bytes not claimed as old receipt proof",
+      "old verdict upgrades rejected",
+      "missing provenance fails closed"
+    ],
+    "positive": [
+      "actual shared provenance and frozen old receipt hashes recomputed",
+      "fresh EV-L8-015..019 receipts schema and archived scripts bound",
+      "archive.verify_archive true"
+    ]
+  },
+  "stateDiff": {
+    "liveProfilesChanged": false,
+    "livePactStateChanged": false,
+    "frozenEvidenceChanged": false,
+    "vendorChanged": false,
+    "scratchRootRemoved": true,
+    "writes": "new files only inside supplied evidence root"
+  },
+  "sanitization": {
+    "secrets": "none read or written; no LLM/network call",
+    "hostAccess": "installed ASAR opened read-only",
+    "sentinelValues": "synthetic D08 sentinels exist only in real worker scratch memory",
+    "environment": "fresh /tmp scratch roots, cleaned before receipts materialize"
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli boundaries --out docs/review/dsh-parity-remediation-2026-12-17/evidence",
+  "limitations": [
+    "This receipt links evidence-core A23 frozen provenance and verifies associations; it does not rerun L8 or recreate missing historical bytes.",
+    "Only provenance-referenced frozen old receipts/fresh L8 receipts are part of this link; other fresh arm receipts are owned by evidence-core.",
+    "The evidence root is an append-only evidence artifact namespace; live product state is untouched."
+  ],
+  "supersedes": null,
+  "script": {
+    "path": "tools/parity_evidence/boundaries.py",
+    "sha256": "26436009faf6d7dac8b7b1d557902254ce688cef76d9e5e05f983703b0e4d414",
+    "archivePath": "archive/scripts/26436009faf6d7dac8b7b1d557902254ce688cef76d9e5e05f983703b0e4d414",
+    "bytes": 152630,
+    "mode": "0444"
+  },
+  "tool": {
+    "name": "boundaries.py",
+    "version": "3.14.6",
+    "executable": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+    "sha256": "26436009faf6d7dac8b7b1d557902254ce688cef76d9e5e05f983703b0e4d414"
+  }
+}

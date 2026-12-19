@@ -1,0 +1,27 @@
+import json, os, sys, traceback
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import scenarios_a as a
+out = {"driver": "original-frozen", "ok": False}
+try:
+    ev = a.host_evidence()
+    out.update({
+        "forgePresent": ev.get("forge") is not None,
+        "forgeValue": ev.get("forge"),
+        "activationPresent": ev.get("activation") is not None,
+        "forgePathExists": ev["forgePath"].is_file(),
+        "commands": [ev["install"], ev["host"]],
+    })
+    result = a.probe_g58(ev)
+    out["ok"] = True
+    out["receiptResult"] = result.get("comparison", {}).get("result") if isinstance(result, dict) else None
+except Exception as exc:
+    out["observed_error"] = {
+        "type": type(exc).__name__,
+        "message": str(exc),
+        "traceback": traceback.format_exc(),
+    }
+import l1_core as core
+out["l1ScratchRoot"] = str(core.ROOT)
+print(json.dumps(out, sort_keys=True))
+raise SystemExit(0 if out.get("ok") else 4)

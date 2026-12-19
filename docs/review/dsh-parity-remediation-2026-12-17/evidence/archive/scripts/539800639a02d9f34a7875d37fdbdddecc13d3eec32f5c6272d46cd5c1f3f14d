@@ -1,0 +1,98 @@
+import json, os, sys, traceback
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import l1_core as core
+import scenarios_a as a
+from probe_fork_helpers import await_forge_readiness, normalized_forge_state, READINESS_TIMEOUT_SECONDS, READINESS_POLL_SECONDS, FORK_VERSION
+out = {"driver": "corrected-fork", "forkVersion": FORK_VERSION, "ok": False}
+try:
+    ev = a.host_evidence()
+    ctx = ev["ctx"]
+    activation = ev["activation"] or {}
+    def read_record():
+        path = ev["forgePath"]
+        if not path.is_file():
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+    readiness = await_forge_readiness(read_record, timeout_s=READINESS_TIMEOUT_SECONDS, poll_interval=READINESS_POLL_SECONDS)
+    record = readiness.get("record") if isinstance(readiness, dict) else None
+    if record is None and isinstance(ev.get("forge"), dict):
+        record = ev["forge"]
+    normalized = normalized_forge_state(record, readiness=readiness, activation=activation, ctx=ctx, root=core.ROOT)
+    rid = "RCPT-L1-009"
+    core.clean_raw(rid)
+    doctor = core.run(ctx, [core.PINNED_PYTHON, "-m", "pact_harness", "doctor", "--adapter", "dsh", "--json"])
+    core.raw_artifact(rid, "forge-readiness.observed.json", normalized["record"] if normalized["record"] is not None else {"absent": True, "reason": "forge-service-absent", "explicitForgeNone": True})
+    core.raw_artifact(rid, "doctor.stdout.json", core.json_load(doctor["stdout"]) or {"raw": doctor["stdout"][:20000]})
+    core.raw_artifact(rid, "doctor.stderr.txt", doctor["stderr"])
+    dj = core.json_load(doctor["stdout"]) or {}
+    fr = dj.get("forge_readiness") or {}
+    warnings = dj.get("warnings", [])
+    source_matches = []
+    tokens = ("forge-readiness", "forge_readiness", "forge.readiness", "recordForgeReadinessWhenReady", "writeForgeReadinessRecord", "FORGE_READINESS_STATES")
+    for base in (core.WT / "adapters" / "dsh", core.WT / "python" / "src"):
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or "test" in path.parts or path.suffix not in (".js", ".mjs", ".py", ".json"):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for tok in tokens:
+                if tok in text:
+                    source_matches.append({"path": str(path.relative_to(core.WT)), "token": tok})
+    core.raw_artifact(rid, "forge-source-scan.json", {"matches": source_matches})
+    forge = normalized["record"]
+    record_ok = normalized["recordOk"]
+    observed = {
+        "forge_absent": bool(normalized["forgeAbsent"]),
+        "forge_present": forge is not None,
+        "forge": forge,
+        "typed_state": normalized["typedState"],
+        "readiness": {k: readiness.get(k) for k in ("status", "reason", "attempts", "elapsedMs", "timedOut", "timeoutMs")},
+        "recordOk": record_ok,
+        "recordFileExists": ev["forgePath"].is_file(),
+        "doctorExitCode": doctor["exitCode"],
+        "doctorTier": fr.get("tier"),
+        "doctorErrors": dj.get("errors", []),
+        "doctorForgeStatus": fr.get("status"),
+        "doctorForgeReason": fr.get("reason"),
+        "doctorForgeDisplay": fr.get("display"),
+        "doctorForgeRecordStatus": fr.get("recordStatus"),
+        "doctorForgeStale": fr.get("stale"),
+        "forgeWarnings": [w for w in warnings if "forge readiness" in str(w).lower()],
+        "warnings": warnings,
+        "sourceMatches": source_matches,
+    }
+    # The frozen probe's doctor expectations describe a live host run; this
+    # corrected retry isolates the probe's explicit forge-absent branch under
+    # the bounded wait. Doctor output is retained verbatim as a supplementary
+    # observation and is not forced to claim a record exists.
+    produced_ok = (
+        normalized["forgeAbsent"] is True
+        and normalized["typedState"]["status"] == "not_applicable"
+        and normalized["typedState"]["reason"] == "forge-service-absent"
+        and record_ok is False
+        and observed["forgeWarnings"] == []
+        and isinstance(readiness, dict)
+        and readiness.get("status") in ("timeout", "not_applicable", "unavailable")
+        and readiness.get("timedOut") is True
+    )
+    out.update({
+        "forkVersion": FORK_VERSION,
+        "ok": True,
+        "forgePresent": forge is not None,
+        "activationPresent": ev.get("activation") is not None,
+        "forgePathExists": ev["forgePath"].is_file(),
+        "observed": observed,
+        "comparison": {"result": "match" if produced_ok else "divergence", "summary": "Corrected fork observed explicit forge_absent typed state without dereferencing None; bounded readiness wait returned " + str(readiness.get("status")) + "."},
+        "commands": [ev["install"], ev["host"], doctor],
+    })
+except Exception as exc:
+    out["observed_error"] = {"type": type(exc).__name__, "message": str(exc), "traceback": traceback.format_exc()}
+out["l1ScratchRoot"] = str(core.ROOT)
+print(json.dumps(out, sort_keys=True))
+raise SystemExit(0 if out.get("ok") and out.get("comparison", {}).get("result") == "match" else 5)

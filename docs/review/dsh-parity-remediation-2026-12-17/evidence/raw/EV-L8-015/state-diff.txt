@@ -1,0 +1,5 @@
+D pact-home/tasks 755
+D pact-home/tasks/session-a1b2c3d4 700
+F pact-home/tasks/session-a1b2c3d4/task-a.json 600 505 399301a16be3f32146d2fe0f9c70dc86193f025b028a285267b5ef8f92046028
+L pact-home/tasks/session-a1b2c3d4/task-link.json -> victim-unchanged
+

@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+import sys, os, json, subprocess, time, hashlib
+from pathlib import Path
+
+LANE, OLD_ID, WT, SCRATCH = sys.argv[1:5]
+WT = Path(WT).resolve(); SCRATCH = Path(SCRATCH).resolve(); PROJECT = SCRATCH / "project"
+ENV = dict(os.environ)
+ENV_KEYS = sorted(os.environ.keys())
+COMMANDS = []
+RESULTS = {}
+
+def run(argv, timeout=90):
+    started = time.monotonic()
+    try:
+        p = subprocess.run(argv, cwd=str(PROJECT), env=ENV, text=True, errors="replace", capture_output=True, timeout=timeout)
+        rc, out, err = p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired as exc:
+        rc, out, err = 124, (exc.stdout or "") if isinstance(exc.stdout, str) else "", "TIMEOUT after %ss" % timeout
+    c = {"argv": [str(x) for x in argv], "cwd": str(PROJECT), "exitCode": rc,
+         "durationMs": int((time.monotonic() - started) * 1000)}
+    COMMANDS.append(c)
+    return rc, out, err
+
+def save(name, rc, out, err, extra=None):
+    parsed = None
+    try:
+        parsed = json.loads(out)
+    except Exception:
+        pass
+    tail = lambda s: s[-3500:]
+    rec = {"exitCode": rc, "stdoutTail": tail(out), "stderrTail": tail(err), "json": parsed}
+    if extra: rec.update(extra)
+    RESULTS[name] = rec
+    return rc, parsed
+
+NODE_EXPORT = r"""
+const mods = process.argv.slice(1);
+const out = {};
+for (const spec of mods) {
+  try {
+    const m = await import(spec);
+    const vals = {};
+    for (const k of Object.keys(m).sort()) {
+      const v = m[k];
+      if (typeof v === "function") vals[k] = {"type":"function"};
+      else if (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null) vals[k] = {"type":typeof v,"value":v};
+      else if (Array.isArray(v)) vals[k] = {"type":"array","length":v.length,"sample":v.slice(0,8).map(x => typeof x === "object" ? JSON.stringify(x).slice(0,160) : String(x))};
+      else if (typeof v === "object") vals[k] = {"type":"object","keys":Object.keys(v).slice(0,64)};
+    }
+    out[spec.split("/").pop()] = {"loaded":true,"exports":vals};
+  } catch (e) { out[spec.split("/").pop()] = {"loaded":false,"error":String(e)}; }
+}
+console.log(JSON.stringify(out));
+"""
+
+def node_mods(names, label=None):
+    specs = [(WT / "adapters/dsh/lib" / (n if n.endswith(".js") else n + ".js")).as_uri() for n in names]
+    rc, out, err = run(["node", "--input-type=module", "-e", NODE_EXPORT, "--"] + specs)
+    label = label or ("node:" + ",".join(names))
+    rc, parsed = save(label, rc, out, err)
+    return rc, parsed
+
+PY_IMPORT = "import importlib,json,sys; m=importlib.import_module(sys.argv[1]); print(json.dumps({'module':m.__name__,'file':getattr(m,'__file__',None),'hasAll':sorted(x for x in dir(m) if not x.startswith('_'))}))"
+def py_mod(mod):
+    rc, out, err = run([sys.executable, "-c", PY_IMPORT, mod])
+    return save("python:" + mod, rc, out, err)
+
+def cli(args, label, timeout=90):
+    rc, out, err = run([sys.executable, "-m", "pact_harness"] + args, timeout=timeout)
+    return save(label, rc, out, err)
+
+def node_case(label, code, args=()):
+    rc, out, err = run(["node", "--input-type=module", "-e", code, "--"] + list(args))
+    return save(label, rc, out, err)
+
+def main():
+    checks = {}
+    observed = {}
+    if LANE == "L8":
+        raise SystemExit("L8 is executed by the archived recorder, not this runner")
+    if LANE == "L1":
+        if OLD_ID.endswith("-001"):
+            rc, out, err = run(["git", "-C", str(WT / "vendor/pact-plugin"), "rev-parse", "HEAD", "HEAD^{tree}"])
+            save("git:vendor-pin", rc, out, err)
+            entries = out.strip().splitlines()
+            observed["vendorPin"] = {"gitResolved": entries[:2], "manifestSha256": hashlib.sha256((WT / "vendor/pact-plugin/pact-plugin/hooks/hooks.json").read_bytes()).hexdigest()}
+            checks = {"gitPinResolved": rc == 0 and len(entries) >= 2, "manifestDigestRead": len(observed["vendorPin"]["manifestSha256"]) == 64}
+        elif OLD_ID.endswith("-002"):
+            rc, p = cli(["version", "--json"], "cli:version"); observed["version"] = p
+            checks = {"exitZero": rc == 0, "jsonVersionIdentity": isinstance(p, dict) and isinstance(p.get("pact"), str)}
+        elif OLD_ID.endswith("-003"):
+            rc, p = cli(["paths", "--adapter", "dsh", "--json"], "cli:paths"); observed["paths"] = p
+            digest = json.dumps(p, sort_keys=True)
+            checks = {"exitZero": rc == 0, "adapterDsh": isinstance(p, dict) and p.get("adapter") == "dsh", "scratchBound": str(SCRATCH) in digest}
+        elif OLD_ID.endswith("-004"):
+            rc, p = cli(["capabilities", "--adapter", "dsh", "--json"], "cli:capabilities"); observed["capabilities"] = p
+            checks = {"exitZero": rc == 0, "jsonReport": isinstance(p, dict)}
+        elif OLD_ID.endswith("-005"):
+            rc, p = cli(["version", "--json"], "cli:version"); observed["version"] = p
+            checks = {"exitZero": rc == 0, "adaptersPresent": isinstance(p, dict) and bool(p.get("adapters"))}
+        elif OLD_ID.endswith("-006"):
+            rc, p = cli(["doctor", "--adapter", "dsh", "--json"], "cli:doctor"); observed["doctor"] = p
+            checks = {"exitZero": rc == 0, "jsonDoctor": isinstance(p, dict)}
+        elif OLD_ID.endswith("-007"):
+            rc, p = cli(["doctor", "--adapter", "dsh", "--json"], "cli:doctor"); observed["doctor"] = p
+            checks = {"exitZero": rc == 0, "jsonDoctor": isinstance(p, dict)}
+        elif OLD_ID.endswith("-008"):
+            rc, out, err = run([sys.executable, "-m", "pact_harness", "mode", "--help"])
+            rc, parsed = save("cli:mode-help", rc, out, err)
+            observed["helpHasAdapter"] = "--adapter" in out
+            checks = {"exitZero": rc == 0, "modeSurface": "--adapter" in out}
+        elif OLD_ID.endswith("-009"):
+            rc, p = cli(["doctor", "--adapter", "dsh", "--json"], "cli:doctor"); observed["doctor"] = p
+            checks = {"exitZero": rc == 0, "jsonDoctor": isinstance(p, dict)}
+        elif OLD_ID.endswith("-010"):
+            rc, out, err = run([sys.executable, "-m", "pact_harness", "conformance", "--help"])
+            rc, parsed = save("cli:conformance-help", rc, out, err)
+            checks = {"exitZero": rc == 0, "helpNonEmpty": bool(out.strip())}
+        elif OLD_ID.endswith("-011"):
+            rc, out, err = run([sys.executable, "-m", "pact_harness", "event", "--help"])
+            rc, parsed = save("cli:event-help", rc, out, err)
+            checks = {"exitZero": rc == 0, "helpNonEmpty": bool(out.strip())}
+        else:
+            rc, out, err = run([sys.executable, "-m", "pact_harness", "conformance", "--help"])
+            rc, parsed = save("cli:conformance-help", rc, out, err)
+            checks = {"exitZero": rc == 0, "helpNonEmpty": bool(out.strip())}
+    elif LANE == "L2":
+        mapping = {"-001": ["events"], "-002": ["events"], "-003": ["../contract/events", "events"], "-004": ["events"], "-005": ["events"]}
+        suffix = "-" + OLD_ID.split("-")[-1]
+        if suffix == "-003":
+            rc, p = py_mod("pact_harness.contract.events"); observed["pythonContractEvents"] = p
+            rc2, p2 = node_mods(["events"]); observed["nodeEvents"] = p2
+            checks = {"pythonContractImported": rc == 0 and bool(p and p.get("hasAll")), "nodeEventsLoaded": rc2 == 0 and isinstance(p2, dict) and p2.get("events.js", {}).get("loaded") is True}
+        else:
+            rc, p = node_mods(["events"]); observed["nodeEvents"] = p
+            loaded = isinstance(p, dict) and p.get("events.js", {}).get("loaded") is True
+            checks = {"exitZero": rc == 0, "eventsModuleLoaded": loaded, "symbolsPresent": loaded and bool(p["events.js"]["exports"])}
+        if suffix == "-005":
+            exports = (observed.get("nodeEvents") or {}).get("events.js", {}).get("exports", {})
+            observed["unsupportedEvents"] = exports.get("UNSUPPORTED_EVENTS")
+            checks["unsupportedDeclared"] = "UNSUPPORTED_EVENTS" in exports
+    elif LANE == "L5":
+        if OLD_ID.endswith("-001"):
+            rc, p = node_mods(["tools"]); observed["tools"] = p
+            ex = (p or {}).get("tools.js", {}).get("exports", {})
+            obs = ex.get("CANONICAL_TOOLS", {})
+            observed["canonicalToolsExport"] = obs
+            checks = {"exitZero": rc == 0, "toolsLoaded": (p or {}).get("tools.js", {}).get("loaded") is True, "canonicalToolsPresent": "CANONICAL_TOOLS" in ex}
+        elif OLD_ID.endswith("-002"):
+            rc, p = cli(["doctor", "--adapter", "dsh", "--json"], "cli:doctor"); observed["doctor"] = p
+            checks = {"exitZero": rc == 0, "jsonDoctor": isinstance(p, dict)}
+        elif OLD_ID.endswith("-003"):
+            code = "const spec=process.argv[1]; const t=await import(spec); const names=['bash','Bash','apply_patch','str_replace_editor','ralph','workflow','pwsh','ask_user_question','run_code']; console.log(JSON.stringify(Object.fromEntries(names.map(n=>[n,t.canonicalize(n)]))));"
+            rc, p = node_case("tools:canonicalize", code, [(WT / "adapters/dsh/lib/tools.js").as_uri()]); observed["canonicalization"] = p
+            checks = {"exitZero": rc == 0, "mappedResult": isinstance(p, dict), "bashCanonical": isinstance(p, dict) and p.get("bash") == "Bash"}
+        elif OLD_ID.endswith("-004"):
+            rc, p = node_mods(["decisions"]); observed["decisions"] = p
+            ex = (p or {}).get("decisions.js", {}).get("exports", {})
+            observed["gateModes"] = ex.get("GATE_MODES", {})
+            checks = {"exitZero": rc == 0, "decisionsLoaded": (p or {}).get("decisions.js", {}).get("loaded") is True, "gateModesPresent": "GATE_MODES" in ex}
+        elif OLD_ID.endswith("-005"):
+            code = "const t=await import(process.argv[1]); const a=t.TOOL_ALIASES||{}; console.log(JSON.stringify({aliasCount:Object.keys(a).length,aliasKeys:Object.keys(a).sort(),canonicalNamesCount:Array.isArray(t.CANONICAL_TOOL_NAMES)?t.CANONICAL_TOOL_NAMES.length:null}));"
+            rc, p = node_case("tools:aliases", code, [(WT / "adapters/dsh/lib/tools.js").as_uri()]); observed["aliases"] = p
+            checks = {"exitZero": rc == 0, "aliasTableRead": isinstance(p, dict) and isinstance(p.get("aliasCount"), int)}
+        elif OLD_ID.endswith("-006"):
+            code = "import json,sys; from pathlib import Path; p=Path(sys.argv[1]); d=json.loads(p.read_text()); t=d['snapshot']['tools']; print(json.dumps({'sha256':__import__('hashlib').sha256(p.read_bytes()).hexdigest(),'snapshotSource':d['snapshot'].get('source'),'toolCount':len(t),'uniqueToolCount':len(set(t)),'first':t[0],'last':t[-1]}))"
+            rc, out, err = run([sys.executable, "-c", code, str(WT / "adapters/dsh/lib/tool-catalog.json")]); rc, p = save("catalog:snapshot", rc, out, err); observed["catalog"] = p
+            checks = {"exitZero": rc == 0, "parsedCatalog": isinstance(p, dict) and p.get("toolCount", 0) > 0}
+        elif OLD_ID.endswith("-007"):
+            rc, p = node_mods(["events"]); observed["events"] = p
+            checks = {"exitZero": rc == 0, "eventsLoaded": (p or {}).get("events.js", {}).get("loaded") is True, "toolEventPresent": "toolEvent" in (p or {}).get("events.js", {}).get("exports", {})}
+        else:
+            code = "const t=await import(process.argv[1]); const d=await import(process.argv[2]); console.log(JSON.stringify({sampleCanonical:{bash:t.canonicalize('bash'),edit:t.canonicalize('edit'),unknown:t.canonicalize('unknown_native_probe')},gateModes:Object.keys(d.GATE_MODES||{}).sort(),matrixGates:d.MATRIX_GATE_IDS}));"
+            rc, p = node_case("tools:decisions-surface", code, [(WT / "adapters/dsh/lib/tools.js").as_uri(), (WT / "adapters/dsh/lib/decisions.js").as_uri()]); observed["surface"] = p
+            checks = {"exitZero": rc == 0, "surfaceReturned": isinstance(p, dict) and "sampleCanonical" in p}
+    elif LANE == "L6":
+        suffix = "-" + OLD_ID.split("-")[-1]
+        if suffix == "-001":
+            rc, p = py_mod("pact_harness.capabilities"); observed["capabilities"] = p
+            checks = {"exitZero": rc == 0, "imported": bool(p and p.get("hasAll"))}
+        elif suffix == "-002":
+            rc, p = py_mod("pact_harness.engine"); observed["engine"] = p
+            checks = {"exitZero": rc == 0, "imported": bool(p and p.get("hasAll"))}
+        elif suffix == "-003":
+            rc, p = py_mod("pact_harness.contract.directives"); observed["directives"] = p
+            checks = {"exitZero": rc == 0, "imported": bool(p and p.get("hasAll"))}
+        elif suffix == "-004":
+            rc, p = node_mods(["team"]); observed["team"] = p
+            checks = {"exitZero": rc == 0, "loaded": (p or {}).get("team.js", {}).get("loaded") is True, "membershipExports": all(k in (p or {}).get("team.js", {}).get("exports", {}) for k in ("ensureTeam", "recordMember", "readTeam"))}
+        elif suffix == "-005":
+            rc, p = node_mods(["tasks"]); observed["tasks"] = p
+            checks = {"exitZero": rc == 0, "loaded": (p or {}).get("tasks.js", {}).get("loaded") is True, "taskExports": all(k in (p or {}).get("tasks.js", {}).get("exports", {}) for k in ("readTaskFile", "writeTaskFile", "canonicalTask"))}
+        elif suffix == "-006":
+            rc, p = node_mods(["worker"]); observed["worker"] = p
+            checks = {"exitZero": rc == 0, "loaded": (p or {}).get("worker.js", {}).get("loaded") is True, "workerExports": all(k in (p or {}).get("worker.js", {}).get("exports", {}) for k in ("HarnessWorker", "requestOverSocket", "socketPathFor"))}
+        else:
+            rc, p = node_mods(["reconcile"]); observed["reconcile"] = p
+            checks = {"exitZero": rc == 0, "loaded": (p or {}).get("reconcile.js", {}).get("loaded") is True, "reconcileExports": all(k in (p or {}).get("reconcile.js", {}).get("exports", {}) for k in ("journalState", "reconcileSessions", "sessionsRootFor"))}
+    elif LANE == "L7":
+        suffix = "-" + OLD_ID.split("-")[-1]
+        if suffix == "-001":
+            rc, p = cli(["version", "--json"], "cli:version"); observed["version"] = p
+            checks = {"exitZero": rc == 0, "versionObject": isinstance(p, dict)}
+        elif suffix == "-002":
+            rc, p = cli(["paths", "--adapter", "dsh", "--json"], "cli:paths"); observed["paths"] = p
+            checks = {"exitZero": rc == 0, "scratchBound": isinstance(p, dict) and str(SCRATCH) in json.dumps(p, sort_keys=True)}
+        elif suffix == "-003":
+            rc, p = py_mod("pact_harness.state_contract"); observed["stateContract"] = p
+            checks = {"exitZero": rc == 0, "imported": bool(p and p.get("hasAll"))}
+        elif suffix == "-004":
+            rc, p = node_mods(["lifecycle"]); observed["lifecycle"] = p
+            checks = {"exitZero": rc == 0, "loaded": (p or {}).get("lifecycle.js", {}).get("loaded") is True, "memoryExports": all(k in (p or {}).get("lifecycle.js", {}).get("exports", {}) for k in ("appendAgentMemory", "memoryDirectory", "provisionAgentMemory"))}
+        elif suffix == "-005":
+            rc, p = node_mods(["tasks"]); observed["tasks"] = p
+            checks = {"exitZero": rc == 0, "loaded": (p or {}).get("tasks.js", {}).get("loaded") is True, "taskFileExports": all(k in (p or {}).get("tasks.js", {}).get("exports", {}) for k in ("readTaskFile", "writeTaskFile", "removeTaskFile"))}
+        elif suffix == "-006":
+            rc, p = py_mod("pact_harness.journal"); observed["journal"] = p
+            checks = {"exitZero": rc == 0, "imported": bool(p and p.get("hasAll"))}
+        else:
+            rc, p = py_mod("pact_harness.playbook.compile"); observed["playbookCompile"] = p
+            checks = {"exitZero": rc == 0, "imported": bool(p and p.get("hasAll"))}
+    elif LANE == "L9":
+        idx = int(OLD_ID.split("-")[-1])
+        helps = {1: ["playbook", "--help"], 2: ["playbook", "build", "--help"], 3: ["capabilities", "--adapter", "dsh", "--json"], 4: ["hook", "--help"], 5: ["conformance", "--help"], 6: ["event", "--help"], 7: ["upstream", "--help"], 8: ["memory", "--help"], 9: ["dev", "--help"], 10: ["install", "--help"], 11: ["migrate-memory", "--help"], 12: ["migrate-state", "--help"]}
+        if idx in helps:
+            rc, p = cli(helps[idx], "cli:" + " ".join(helps[idx])); observed["commandResult"] = p if p is not None else RESULTS.get("cli:" + " ".join(helps[idx]), {}).get("stdoutTail", "")[:240]
+            checks = {"exitZero": rc == 0, "surfaceText": bool(observed["commandResult"])}
+        elif idx == 13:
+            rc, p = cli(["playbook", "build", "--platform", "dsh", "--plugin-root", str(WT / "vendor/pact-plugin/pact-plugin"), "--out", str(SCRATCH / "playbook-dsh"), "--json"], "cli:playbook-build-dsh", timeout=120)
+            observed["compiled"] = p
+            checks = {"exitZero": rc == 0, "compiledCounts": isinstance(p, dict) and isinstance(p.get("counts"), dict)}
+        else:
+            rc, p = cli(["playbook", "build", "--platform", "claude-code", "--plugin-root", str(WT / "vendor/pact-plugin/pact-plugin"), "--out", str(SCRATCH / "playbook-cc"), "--json"], "cli:playbook-build-claude-code", timeout=120)
+            observed["compiled"] = p
+            checks = {"exitZero": rc == 0, "compiledCounts": isinstance(p, dict) and isinstance(p.get("counts"), dict)}
+    elif LANE == "L10":
+        suffix = "-" + OLD_ID.split("-")[-1]
+        mods = {"-001": ["lifecycle"], "-002": ["tasks"], "-003": ["lifecycle"], "-004": ["handoff"], "-005": ["events"], "-006": ["lifecycle"], "-007": ["worker"], "-008": ["reconcile"], "-009": ["decisions"], "-010": ["../contract/directives"]}
+        if suffix in ("-008", "-010"):
+            rc, p = py_mod("pact_harness.contract.directives" if suffix == "-010" else "pact_harness.runtime.decode"); observed["pythonModule"] = p
+            checks = {"exitZero": rc == 0, "imported": bool(p and p.get("hasAll"))}
+        else:
+            rc, p = node_mods(mods.get(suffix, ["lifecycle"])); observed["nodeModules"] = p
+            first = next(iter((p or {}).values()), {})
+            checks = {"exitZero": rc == 0, "loaded": isinstance(first, dict) and first.get("loaded") is True, "symbolsPresent": bool(isinstance(first, dict) and first.get("exports"))}
+            if suffix == "-005":
+                code = "const e=await import(process.argv[1]); const raw='abc\\u0000\\n\\u001b[31mxyz'; console.log(JSON.stringify({sanitized:e.sanitizeId(raw),sanitizedType:typeof e.sanitizeId(raw),eventIdType:typeof e.eventId}));"
+                rc2, p2 = node_case("events:sanitize", code, [(WT / "adapters/dsh/lib/events.js").as_uri()]); observed["sanitize"] = p2
+                checks["sanitizeReturned"] = rc2 == 0 and isinstance(p2, dict) and isinstance(p2.get("sanitized"), str)
+        if suffix == "-006":
+            ex = ((observed.get("nodeModules") or {}).get("lifecycle.js") or {}).get("exports", {})
+            observed["memoryConstants"] = {"MAX_MEMORY_ENTRY_BYTES": ex.get("MAX_MEMORY_ENTRY_BYTES"), "AGENT_MEMORY_PREAMBLE": ex.get("AGENT_MEMORY_PREAMBLE")}
+    else:
+        raise SystemExit("unknown lane " + LANE)
+    passed = bool(checks) and all(checks.values())
+    all_cmd_zero = bool(COMMANDS) and all(c["exitCode"] == 0 for c in COMMANDS)
+    env_now = {"cwd": os.getcwd(), "envKeys": ENV_KEYS}
+    print(json.dumps({"lane": LANE, "probeId": OLD_ID, "checks": checks, "passed": passed,
+                      "commands": COMMANDS, "results": RESULTS, "observed": observed,
+                      "environment": env_now, "allCommandsExitZero": all_cmd_zero}, sort_keys=True))
+    return 0 if passed else 1
+
+if __name__ == "__main__":
+    rc = 1
+    try:
+        rc = main()
+    except Exception as exc:
+        import traceback
+        print(json.dumps({"runnerError": str(exc), "traceback": traceback.format_exc()[-2400:], "commands": COMMANDS, "results": RESULTS}))
+        rc = 70
+    sys.exit(0)
