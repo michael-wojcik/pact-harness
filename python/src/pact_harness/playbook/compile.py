@@ -323,6 +323,19 @@ def _read(path: Path) -> str:
         raise PlaybookError(f"cannot read {path}: {exc}") from exc
 
 
+def _resolve_contained(path: Path, root: Path) -> Path:
+    """Resolve ``path`` strictly inside ``root``, rejecting escaping or broken symlinks (R43-C-B2)."""
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as exc:
+        raise PlaybookError(f"cannot resolve {path}: {exc}") from exc
+    if not resolved.is_relative_to(root):
+        raise PlaybookError(
+            f"playbook source {path} resolves outside {root} ({resolved}); refusing escaping symlink"
+        )
+    return resolved
+
+
 def compile_playbook(
     plugin_root: Path,
     *,
@@ -339,57 +352,99 @@ def compile_playbook(
     prose_texts: list[str] = []
 
     personas: list[Persona] = []
-    for path in sorted((root / "agents").glob("*.md")):
-        front, body = split_frontmatter(_read(path))
-        name = str(front.get("name") or path.stem)
-        rewritten, _stats = rewrite_text(body, root)
-        prose_texts.append(rewritten)
-        metadata = {key: value for key, value in front.items() if key not in ("name", "description")}
-        personas.append(
-            Persona(
-                name=name,
-                description=str(front.get("description", "")).strip(),
-                body=rewritten,
-                source=f"agents/{path.name}",
-                metadata=metadata,
+    agents_dir = root / "agents"
+    if agents_dir.is_symlink() or agents_dir.exists():
+        resolved_agents_dir = _resolve_contained(agents_dir, root)
+        if not resolved_agents_dir.is_dir():
+            raise PlaybookError(f"agents path is not a directory: {agents_dir}")
+        for path in sorted(resolved_agents_dir.glob("*.md")):
+            resolved_path = _resolve_contained(path, root)
+            if not resolved_path.is_file():
+                raise PlaybookError(f"agent source is not a file: {path}")
+            front, body = split_frontmatter(_read(resolved_path))
+            name = str(front.get("name") or path.stem)
+            rewritten, _stats = rewrite_text(body, root)
+            prose_texts.append(rewritten)
+            metadata = {
+                key: value for key, value in front.items() if key not in ("name", "description")
+            }
+            personas.append(
+                Persona(
+                    name=name,
+                    description=str(front.get("description", "")).strip(),
+                    body=rewritten,
+                    source=f"agents/{path.name}",
+                    metadata=metadata,
+                )
             )
-        )
     if not personas:
         raise PlaybookError(f"no agent personas found under {root / 'agents'}")
 
     commands: list[Command] = []
-    for path in sorted((root / "commands").glob("*.md")):
-        if path.name in EXCLUDED_COMMANDS:
-            notes.append(f"excluded commands/{path.name}: not applicable off Claude Code")
-            continue
-        front, body = split_frontmatter(_read(path))
-        rewritten, _stats = rewrite_text(body, root)
-        prose_texts.append(rewritten)
-        commands.append(
-            Command(
-                name=_command_name(path.stem),
-                description=str(front.get("description", "")).strip(),
-                argument_hint=str(front.get("argument-hint", "")).strip(),
-                body=rewritten,
-                source=f"commands/{path.name}",
+    commands_dir = root / "commands"
+    if commands_dir.is_symlink() or commands_dir.exists():
+        resolved_commands_dir = _resolve_contained(commands_dir, root)
+        if not resolved_commands_dir.is_dir():
+            raise PlaybookError(f"commands path is not a directory: {commands_dir}")
+        for path in sorted(resolved_commands_dir.glob("*.md")):
+            resolved_path = _resolve_contained(path, root)
+            if not resolved_path.is_file():
+                raise PlaybookError(f"command source is not a file: {path}")
+            if path.name in EXCLUDED_COMMANDS:
+                notes.append(f"excluded commands/{path.name}: not applicable off Claude Code")
+                continue
+            front, body = split_frontmatter(_read(resolved_path))
+            rewritten, _stats = rewrite_text(body, root)
+            prose_texts.append(rewritten)
+            commands.append(
+                Command(
+                    name=_command_name(path.stem),
+                    description=str(front.get("description", "")).strip(),
+                    argument_hint=str(front.get("argument-hint", "")).strip(),
+                    body=rewritten,
+                    source=f"commands/{path.name}",
+                )
             )
-        )
 
     skills: list[SkillSummary] = []
-    for path in sorted((root / "skills").glob("*/SKILL.md")):
-        front, _ = split_frontmatter(_read(path))
-        name = str(front.get("name") or path.parent.name)
-        skills.append(
-            SkillSummary(
-                name=name,
-                description=str(front.get("description", "")).strip(),
-                path=str(path.parent),
-                source=f"skills/{path.parent.name}/SKILL.md",
+    skills_dir = root / "skills"
+    if skills_dir.is_symlink() or skills_dir.exists():
+        resolved_skills_dir = _resolve_contained(skills_dir, root)
+        if not resolved_skills_dir.is_dir():
+            raise PlaybookError(f"skills path is not a directory: {skills_dir}")
+        for path in sorted(resolved_skills_dir.glob("*/SKILL.md")):
+            resolved_skill_dir = _resolve_contained(path.parent, root)
+            resolved_skill_md = _resolve_contained(path, resolved_skill_dir)
+            if not resolved_skill_md.is_file():
+                raise PlaybookError(f"skill source is not a file: {path}")
+            front, _ = split_frontmatter(_read(resolved_skill_md))
+            name = str(front.get("name") or path.parent.name)
+            skills.append(
+                SkillSummary(
+                    name=name,
+                    description=str(front.get("description", "")).strip(),
+                    path=str(path.parent),
+                    source=f"skills/{path.parent.name}/SKILL.md",
+                )
             )
-        )
 
-    protocols = tuple(sorted(path.stem for path in (root / "protocols").glob("*.md")))
-    references = tuple(sorted(path.stem for path in (root / "reference").glob("*.md")))
+    protocols_dir = root / "protocols"
+    if protocols_dir.is_symlink() or protocols_dir.exists():
+        resolved_protocols_dir = _resolve_contained(protocols_dir, root)
+        if not resolved_protocols_dir.is_dir():
+            raise PlaybookError(f"protocols path is not a directory: {protocols_dir}")
+        protocols = tuple(sorted(path.stem for path in resolved_protocols_dir.glob("*.md")))
+    else:
+        protocols = ()
+
+    reference_dir = root / "reference"
+    if reference_dir.is_symlink() or reference_dir.exists():
+        resolved_reference_dir = _resolve_contained(reference_dir, root)
+        if not resolved_reference_dir.is_dir():
+            raise PlaybookError(f"reference path is not a directory: {reference_dir}")
+        references = tuple(sorted(path.stem for path in resolved_reference_dir.glob("*.md")))
+    else:
+        references = ()
 
     # G-15: platform-only prose is classified, not rewritten. A declared token
     # with its pinned count is silent; a drifted count or an undeclared token is

@@ -626,3 +626,166 @@ def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_
             if key == "shared" or key.startswith("shared."):
                 sys.modules.pop(key, None)
         sys.modules.update(saved_shared)
+
+
+def test_r43_c_s1_stalled_client_does_not_wedge_warm_worker_or_delay_idle_exit() -> None:
+    """R43-C-S1: Silent and slowloris clients hit a monotonic per-client I/O deadline so queued pings succeed and idle exit still fires cleanly."""
+    import json
+    import socket
+    import subprocess
+    import threading
+    import time
+
+    from pact_harness.runtime.worker_identity import identity_record_path
+
+    assert warm.DEFAULT_CLIENT_IO_TIMEOUT_S > 0
+
+    with tempfile.TemporaryDirectory(prefix="warm-r43-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = short_root / "tree"
+        hooks = tree_root / "hooks"
+        (hooks / "shared").mkdir(parents=True)
+        (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+        (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+
+        def _spawn_idle_worker(sock_path: Path) -> subprocess.Popen[bytes]:
+            sock_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "pact_harness",
+                    "serve",
+                    "--socket",
+                    str(sock_path),
+                    "--plugin-root",
+                    str(tree_root),
+                    "--idle-timeout",
+                    "0.3",
+                ],
+                env=package_env(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            id_path = identity_record_path(sock_path)
+            ready_deadline = time.monotonic() + 5.0
+            try:
+                while time.monotonic() < ready_deadline:
+                    if proc.poll() is not None:
+                        err = (
+                            proc.stderr.read().decode("utf-8", errors="replace")
+                            if proc.stderr
+                            else ""
+                        )
+                        raise AssertionError(
+                            f"warm worker exited prematurely ({proc.returncode}): {err}"
+                        )
+                    if sock_path.exists() and id_path.exists():
+                        return proc
+                    time.sleep(0.01)
+                raise AssertionError(f"warm worker did not become ready at {sock_path}")
+            except BaseException:
+                _cleanup_worker(proc)
+                raise
+
+        def _cleanup_worker(proc: subprocess.Popen[bytes]) -> None:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+            if proc.stderr is not None:
+                proc.stderr.close()
+
+        # Scenarios 1 & 2: silent stalled client and slowloris 1-byte trickle client
+        # with queued Client 2 ping + clean idle exit.
+        for mode in ("silent", "slowloris"):
+            sock_path = short_root / f"ph-{mode}" / "pact-harness" / "worker.sock"
+            id_path = identity_record_path(sock_path)
+            proc = _spawn_idle_worker(sock_path)
+            stalled: socket.socket | None = None
+            stop_trickle = threading.Event()
+            trickle_dropped = threading.Event()
+            trickle_thread: threading.Thread | None = None
+            try:
+                stalled = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                stalled.settimeout(1.0)
+                stalled.connect(str(sock_path))
+                if mode == "slowloris":
+                    stalled.sendall(b"{")
+
+                    def _trickle(sock: socket.socket) -> None:
+                        # Trickle faster than client_timeout_s (~0.15s) for up to 2.0s;
+                        # only a true monotonic deadline cuts this off promptly.
+                        for _ in range(50):
+                            if stop_trickle.wait(0.04):
+                                return
+                            try:
+                                sock.sendall(b" ")
+                            except OSError:
+                                trickle_dropped.set()
+                                return
+
+                    trickle_thread = threading.Thread(target=_trickle, args=(stalled,), daemon=True)
+                    trickle_thread.start()
+
+                # Let the worker accept Client 1 first so Client 2 genuinely queues behind it.
+                time.sleep(0.03)
+
+                t_ping = time.monotonic()
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client2:
+                    client2.settimeout(2.0)
+                    client2.connect(str(sock_path))
+                    client2.sendall(b'{"type":"ping"}\n')
+                    raw = b""
+                    while b"\n" not in raw:
+                        chunk = client2.recv(4096)
+                        if not chunk:
+                            break
+                        raw += chunk
+                ping_elapsed = time.monotonic() - t_ping
+                assert raw, f"{mode}: Client 2 received empty response"
+                reply = json.loads(raw.split(b"\n", 1)[0].decode("utf-8"))
+                assert reply.get("status") == "ok", (mode, reply)
+                assert ping_elapsed < 1.0, (mode, ping_elapsed)
+
+                # Worker must exit cleanly on idle even while Client 1's local fd stays open.
+                t_idle = time.monotonic()
+                rc = proc.wait(timeout=2.0)
+                idle_elapsed = time.monotonic() - t_idle
+                assert rc == 0, (mode, rc)
+                assert idle_elapsed < 1.5, (mode, idle_elapsed)
+                if mode == "slowloris":
+                    assert trickle_dropped.wait(timeout=1.0), "slowloris stream was not severed by worker"
+                assert not sock_path.exists(), (mode, sock_path)
+                assert not id_path.exists(), (mode, id_path)
+            finally:
+                stop_trickle.set()
+                if trickle_thread is not None:
+                    trickle_thread.join(timeout=2.0)
+                if stalled is not None:
+                    stalled.close()
+                _cleanup_worker(proc)
+
+        # Scenario 3: lone silent stalled client (no Client 2) still permits clean idle exit.
+        solo_sock = short_root / "ph-solo" / "pact-harness" / "worker.sock"
+        solo_id = identity_record_path(solo_sock)
+        solo_proc = _spawn_idle_worker(solo_sock)
+        solo_stalled: socket.socket | None = None
+        try:
+            solo_stalled = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            solo_stalled.settimeout(1.0)
+            solo_stalled.connect(str(solo_sock))
+            t_solo = time.monotonic()
+            rc_solo = solo_proc.wait(timeout=2.0)
+            solo_elapsed = time.monotonic() - t_solo
+            assert rc_solo == 0, rc_solo
+            assert solo_elapsed < 1.5, solo_elapsed
+            assert not solo_sock.exists()
+            assert not solo_id.exists()
+        finally:
+            if solo_stalled is not None:
+                solo_stalled.close()
+            _cleanup_worker(solo_proc)

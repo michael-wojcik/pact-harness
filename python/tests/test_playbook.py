@@ -10,6 +10,7 @@ import pytest
 from pact_harness import paths
 from pact_harness.playbook.compile import (
     EXCLUDED_COMMANDS,
+    PlaybookError,
     compile_playbook,
     rewrite_text,
     split_frontmatter,
@@ -156,3 +157,69 @@ def test_the_document_serialises(playbook, pin) -> None:
     assert payload["pact"] == {"version": pin.pact_version, "commit": pin.commit}
     assert payload["counts"]["skills"] == 21
     json.dumps(payload)
+
+
+def test_r43_c_b2_compile_playbook_rejects_escaping_agent_and_command_symlinks(
+    tmp_path: Path,
+) -> None:
+    """R43-C-B2: compile_playbook() enforces symlink containment on agents/, commands/, and skills/."""
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    outside_agent = outside_dir / "secret-agent.md"
+    outside_agent.write_text(
+        "---\nname: secret-agent\ndescription: secret\n---\nHOST_SECRET\n", encoding="utf-8"
+    )
+    outside_cmd = outside_dir / "secret-cmd.md"
+    outside_cmd.write_text(
+        "---\ndescription: secret\n---\nHOST_CMD_SECRET\n", encoding="utf-8"
+    )
+
+    def _make_minimal_plugin(name: str) -> Path:
+        root = tmp_path / name
+        (root / "agents").mkdir(parents=True)
+        (root / "commands").mkdir(parents=True)
+        (root / "agents" / "pact-backend-coder.md").write_text(
+            "---\nname: pact-backend-coder\ndescription: backend\n---\nSafe body.\n",
+            encoding="utf-8",
+        )
+        (root / "commands" / "next.md").write_text(
+            "---\ndescription: next\n---\nSafe command.\n",
+            encoding="utf-8",
+        )
+        return root
+
+    # Control: clean plugin compiles
+    clean = _make_minimal_plugin("clean-plugin")
+    compiled = compile_playbook(clean, platform="antigravity")
+    assert len(compiled.personas) == 1
+    assert len(compiled.commands) == 1
+
+    # 1) Escaping agent file symlink
+    esc_agent_file = _make_minimal_plugin("esc-agent-file")
+    (esc_agent_file / "agents" / "pact-backend-coder.md").unlink()
+    (esc_agent_file / "agents" / "pact-backend-coder.md").symlink_to(outside_agent)
+    with pytest.raises(PlaybookError, match="resolves outside"):
+        compile_playbook(esc_agent_file, platform="antigravity")
+
+    # 2) Escaping agents/ directory symlink
+    esc_agents_dir = _make_minimal_plugin("esc-agents-dir")
+    (esc_agents_dir / "agents" / "pact-backend-coder.md").unlink()
+    (esc_agents_dir / "agents").rmdir()
+    (esc_agents_dir / "agents").symlink_to(outside_dir, target_is_directory=True)
+    with pytest.raises(PlaybookError, match="resolves outside"):
+        compile_playbook(esc_agents_dir, platform="antigravity")
+
+    # 3) Escaping command file symlink
+    esc_cmd_file = _make_minimal_plugin("esc-cmd-file")
+    (esc_cmd_file / "commands" / "next.md").unlink()
+    (esc_cmd_file / "commands" / "next.md").symlink_to(outside_cmd)
+    with pytest.raises(PlaybookError, match="resolves outside"):
+        compile_playbook(esc_cmd_file, platform="antigravity")
+
+    # 4) Escaping commands/ directory symlink
+    esc_cmds_dir = _make_minimal_plugin("esc-cmds-dir")
+    (esc_cmds_dir / "commands" / "next.md").unlink()
+    (esc_cmds_dir / "commands").rmdir()
+    (esc_cmds_dir / "commands").symlink_to(outside_dir, target_is_directory=True)
+    with pytest.raises(PlaybookError, match="resolves outside"):
+        compile_playbook(esc_cmds_dir, platform="antigravity")

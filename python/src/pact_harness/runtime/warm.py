@@ -72,6 +72,11 @@ WORKER_START_TIMEOUT_S = 15.0
 #: How long a client waits for one hook response beyond the hook's own timeout.
 RESPONSE_GRACE_S = 5.0
 
+#: Maximum per-client socket I/O window (request read or response write) in
+#: ``serve()``. Scaled down when ``idle_timeout_s`` is shorter so a stalled or
+#: slowloris client cannot starve queued callers or block idle shutdown.
+DEFAULT_CLIENT_IO_TIMEOUT_S = 5.0
+
 #: Strict allowlist of per-request hook policy environment variables that a warm
 #: worker client may forward on ``evaluate`` calls (R5-B1). Never includes
 #: execution/search-path/state-root/credential variables (PYTHONPATH, LD_PRELOAD,
@@ -710,6 +715,12 @@ def serve(
     server.listen(16)
     if idle_timeout_s is not None:
         server.settimeout(float(idle_timeout_s))
+    client_timeout_s = DEFAULT_CLIENT_IO_TIMEOUT_S
+    if idle_timeout_s is not None:
+        client_timeout_s = min(
+            DEFAULT_CLIENT_IO_TIMEOUT_S,
+            max(0.05, float(idle_timeout_s) * 0.5),
+        )
     # SIGTERM must run the cleanup: an unhandled signal skips finally blocks and
     # would leave the identity record (and the socket) behind, which the doctor
     # would then read as a live worker. Raising SystemExit unwinds the finally.
@@ -737,16 +748,29 @@ def serve(
             except (TimeoutError, socket.timeout):
                 break
             with connection:
-                connection.settimeout(None)
+                read_deadline = time.monotonic() + client_timeout_s
+                timed_out_or_disconnected = False
+                data = b""
                 try:
-                    data = b""
                     while b"\n" not in data:
+                        remaining = read_deadline - time.monotonic()
+                        if remaining <= 0:
+                            timed_out_or_disconnected = True
+                            break
+                        connection.settimeout(remaining)
                         chunk = connection.recv(65536)
                         if not chunk:
+                            if not data:
+                                timed_out_or_disconnected = True
                             break
                         data += chunk
                         if len(data) > MAX_FRAME_BYTES:
                             break
+                except (TimeoutError, socket.timeout, OSError):
+                    timed_out_or_disconnected = True
+                if timed_out_or_disconnected:
+                    continue
+                try:
                     request = json.loads(data.split(b"\n", 1)[0])
                     response = _handle(request, plugin_root, started)
                 except SystemExit:
@@ -762,9 +786,21 @@ def serve(
                         "timed_out": False,
                         "launch_error": f"warm worker rejected the request: {type(exc).__name__}: {exc}",
                     }
+                payload = (json.dumps(response) + "\n").encode("utf-8")
+                write_deadline = time.monotonic() + client_timeout_s
                 try:
-                    connection.sendall((json.dumps(response) + "\n").encode("utf-8"))
-                except OSError:
+                    with memoryview(payload) as view:
+                        sent = 0
+                        while sent < len(payload):
+                            remaining = write_deadline - time.monotonic()
+                            if remaining <= 0:
+                                break
+                            connection.settimeout(remaining)
+                            written = connection.send(view[sent:])
+                            if written <= 0:
+                                break
+                            sent += written
+                except (TimeoutError, socket.timeout, OSError):
                     pass
                 if response.get("status") == "stale-tree":
                     # The tree changed under us; the imports and the cached

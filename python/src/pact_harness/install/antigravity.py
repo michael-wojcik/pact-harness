@@ -2121,6 +2121,85 @@ def _validated_source_vendored_skills(
     return validated
 
 
+def _validate_source_plugin_tree(
+    resolved_plugin_root: Path,
+    *,
+    display_source: Path | None = None,
+) -> list[tuple[str, Path]]:
+    """Enforce complete symlink containment across every source path under ``resolved_plugin_root`` (R43-C-B2).
+
+    Validates ``hooks/``, ``hooks/hooks.json``, optional ``.claude-plugin/`` &
+    ``.claude-plugin/plugin.json``, ``agents/`` & ``agents/*.md``, ``commands/``
+    & ``commands/*.md``, ``protocols/``, ``reference/``, and ``skills/`` BEFORE
+    ``compile_playbook()``, ``_compute_coverage_counts()``, ``ensure_venv()``,
+    or any destination write.
+    """
+    source_label = display_source if display_source is not None else resolved_plugin_root
+
+    hooks_dir = resolved_plugin_root / "hooks"
+    if not hooks_dir.is_symlink() and not hooks_dir.exists():
+        raise AntigravityInstallError(
+            f"{source_label} is not a PACT plugin tree (missing hooks/hooks.json)"
+        )
+    resolved_hooks_dir = _resolve_contained_asset(hooks_dir, resolved_plugin_root)
+    if not resolved_hooks_dir.is_dir():
+        raise AntigravityInstallError(
+            f"{source_label} is not a PACT plugin tree (hooks is not a directory)"
+        )
+    hooks_json = resolved_hooks_dir / "hooks.json"
+    if not hooks_json.is_symlink() and not hooks_json.exists():
+        raise AntigravityInstallError(
+            f"{source_label} is not a PACT plugin tree (missing hooks/hooks.json)"
+        )
+    resolved_hooks_json = _resolve_contained_asset(hooks_json, resolved_plugin_root)
+    if not resolved_hooks_json.is_file():
+        raise AntigravityInstallError(
+            f"{source_label} is not a PACT plugin tree (hooks/hooks.json is not a regular file)"
+        )
+
+    claude_plugin_dir = resolved_plugin_root / ".claude-plugin"
+    if claude_plugin_dir.is_symlink() or claude_plugin_dir.exists():
+        resolved_cp_dir = _resolve_contained_asset(claude_plugin_dir, resolved_plugin_root)
+        if not resolved_cp_dir.is_dir():
+            raise AntigravityInstallError(
+                f"plugin metadata path {claude_plugin_dir} is not a directory"
+            )
+        cp_json = resolved_cp_dir / "plugin.json"
+        if cp_json.is_symlink() or cp_json.exists():
+            resolved_cp_json = _resolve_contained_asset(cp_json, resolved_plugin_root)
+            if not resolved_cp_json.is_file():
+                raise AntigravityInstallError(
+                    f"plugin metadata file {cp_json} is not a regular file"
+                )
+
+    for md_dir_name, entry_label in (("agents", "agent"), ("commands", "command")):
+        src_md_dir = resolved_plugin_root / md_dir_name
+        if src_md_dir.is_symlink() or src_md_dir.exists():
+            resolved_md_dir = _resolve_contained_asset(src_md_dir, resolved_plugin_root)
+            if not resolved_md_dir.is_dir():
+                raise AntigravityInstallError(
+                    f"plugin {entry_label}s path {src_md_dir} is not a directory"
+                )
+            for entry in sorted(resolved_md_dir.iterdir(), key=lambda p: p.name):
+                if entry.name.endswith(".md"):
+                    resolved_entry = _resolve_contained_asset(entry, resolved_plugin_root)
+                    if not resolved_entry.is_file():
+                        raise AntigravityInstallError(
+                            f"plugin {entry_label} file {entry} is not a regular file"
+                        )
+
+    for doc_dir_name in ("protocols", "reference"):
+        src_doc_dir = resolved_plugin_root / doc_dir_name
+        if src_doc_dir.is_symlink() or src_doc_dir.exists():
+            resolved_doc_dir = _resolve_contained_asset(src_doc_dir, resolved_plugin_root)
+            if not resolved_doc_dir.is_dir():
+                raise AntigravityInstallError(
+                    f"plugin {doc_dir_name} path {src_doc_dir} is not a directory"
+                )
+
+    return _validated_source_vendored_skills(resolved_plugin_root)
+
+
 def _preflight_nested_owned_entries(
     destination: Path,
     *,
@@ -2432,13 +2511,15 @@ def preflight_install_destination(
         _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
         source = _safe_expanduser(plugin_root, "pluginRoot")
         _assert_no_unsafe_path_control(str(source), "pluginRoot")
-        if not (source / "hooks" / "hooks.json").is_file():
+        if not source.is_dir():
             raise AntigravityInstallError(
                 f"{source} is not a PACT plugin tree (missing hooks/hooks.json)"
             )
         resolved_plugin_root = source.resolve()
         _assert_no_unsafe_path_control(str(resolved_plugin_root), "pluginRoot")
-        validated_skills = _validated_source_vendored_skills(resolved_plugin_root)
+        validated_skills = _validate_source_plugin_tree(
+            resolved_plugin_root, display_source=source
+        )
         try:
             compiled_playbook = compile_playbook(
                 resolved_plugin_root,
@@ -3097,6 +3178,222 @@ def _rewrite_bundled_doc_links(
             _write_text_nofollow(file_path, rewritten, mode=0o644)
 
 
+_ATX_HEADING_RE = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
+_GFM_SLUG_STRIP_RE = re.compile(r"[^\w\s-]")
+
+
+def _gfm_heading_slug(heading_text: str) -> str:
+    """Compute a GitHub Flavored Markdown heading anchor slug."""
+    cleaned = _GFM_SLUG_STRIP_RE.sub("", heading_text.strip().lower())
+    return cleaned.replace(" ", "-")
+
+
+def _extract_gfm_heading_anchors(md_text: str) -> set[str]:
+    """Extract all GFM heading anchor slugs (with ``-1``, ``-2`` duplicates), skipping fences."""
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line in md_text.splitlines():
+        if not in_fence:
+            open_match = _FENCE_OPEN_RE.match(line)
+            if open_match:
+                tok = open_match.group(1)
+                in_fence = True
+                fence_char = tok[0]
+                fence_len = len(tok)
+                continue
+            heading_match = _ATX_HEADING_RE.match(line)
+            if heading_match:
+                base = _gfm_heading_slug(heading_match.group(1))
+                if base in counts:
+                    counts[base] += 1
+                    anchors.add(f"{base}-{counts[base]}")
+                else:
+                    counts[base] = 0
+                    anchors.add(base)
+        else:
+            stripped = line.lstrip(" ")
+            if (
+                len(line) - len(stripped) <= 3
+                and stripped.startswith(fence_char * fence_len)
+                and stripped.rstrip("\r\n \t").strip(fence_char) == ""
+            ):
+                in_fence = False
+    return anchors
+
+
+def _rewrite_markdown_links_with_fragments(
+    text: str,
+    transform: Any,
+) -> str:
+    """Apply ``transform(path_part, fragment) -> new_path_part`` outside fences and inline code."""
+    out: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line in text.splitlines(keepends=True):
+        if not in_fence:
+            open_match = _FENCE_OPEN_RE.match(line)
+            if open_match:
+                tok = open_match.group(1)
+                in_fence = True
+                fence_char = tok[0]
+                fence_len = len(tok)
+                out.append(line)
+                continue
+            code_ranges = _inline_code_ranges(line)
+
+            def _replace_match(
+                match: re.Match[str],
+                _ranges: list[tuple[int, int]] = code_ranges,
+            ) -> str:
+                target_start = match.start(2)
+                for c_start, c_end in _ranges:
+                    if c_start <= target_start < c_end:
+                        return match.group(0)
+                prefix, raw_target, suffix = (
+                    match.group(1),
+                    match.group(2),
+                    match.group(3),
+                )
+                if prefix.startswith("!"):
+                    return match.group(0)
+                if raw_target.lower().startswith(
+                    ("http://", "https://", "mailto:", "file://", "data:")
+                ) or raw_target.startswith(("#", "/", "${", "{")):
+                    return match.group(0)
+                if "#" not in raw_target:
+                    return match.group(0)
+                path_part, fragment = raw_target.split("#", 1)
+                if not path_part or not fragment:
+                    return match.group(0)
+                new_path = transform(path_part, fragment)
+                if new_path == path_part:
+                    return match.group(0)
+                return f"{prefix}{new_path}#{fragment}{suffix}"
+
+            out.append(_MD_LINK_RE.sub(_replace_match, line))
+        else:
+            out.append(line)
+            stripped = line.lstrip(" ")
+            if (
+                len(line) - len(stripped) <= 3
+                and stripped.startswith(fence_char * fence_len)
+                and stripped.rstrip("\r\n \t").strip(fence_char) == ""
+            ):
+                in_fence = False
+    return "".join(out)
+
+
+def _retarget_split_skill_anchors(
+    destination: Path,
+    *,
+    wrapped_skill_refs: Mapping[str, str],
+) -> None:
+    """Retarget ``.../SKILL.md#<anchor>`` links pointing at split skills to ``references/full*.md#<anchor>`` (R43-C-N1).
+
+    When a split skill's own ``references/full*.md`` file changes byte length
+    after retargeting, refreshes the ``> **Full instructions (N bytes)**:``
+    header in its ``SKILL.md`` wrapper stub so reported sizes stay exact (R19-N2).
+    """
+    if not wrapped_skill_refs:
+        return
+    resolved_dest = destination.resolve()
+    skills_root = destination / "skills"
+    if not skills_root.is_dir() or skills_root.is_symlink():
+        return
+
+    # Map resolved SKILL.md -> (resolved_full_ref_path, stub_anchors, full_anchors)
+    split_targets: dict[Path, tuple[Path, set[str], set[str]]] = {}
+    # Map resolved full_ref_path -> (wrapper_skill_md_path, original_utf8_bytes)
+    full_ref_wrappers: dict[Path, tuple[Path, int]] = {}
+    for skill_name, full_ref_rel in wrapped_skill_refs.items():
+        skill_dir = skills_root / skill_name
+        stub_path = skill_dir / "SKILL.md"
+        full_path = skill_dir / full_ref_rel
+        if (
+            stub_path.is_symlink()
+            or not stub_path.is_file()
+            or full_path.is_symlink()
+            or not full_path.is_file()
+        ):
+            continue
+        try:
+            stub_text = stub_path.read_text(encoding="utf-8")
+            full_text = full_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        resolved_stub = stub_path.resolve()
+        resolved_full = full_path.resolve()
+        split_targets[resolved_stub] = (
+            resolved_full,
+            _extract_gfm_heading_anchors(stub_text),
+            _extract_gfm_heading_anchors(full_text),
+        )
+        full_ref_wrappers[resolved_full] = (stub_path, len(full_text.encode("utf-8")))
+
+    if not split_targets:
+        return
+
+    md_files: list[Path] = []
+    for subdir_name in ("agents", "protocols", "reference", "rules", "skills"):
+        subdir = destination / subdir_name
+        if not subdir.is_dir() or subdir.is_symlink():
+            continue
+        for candidate in sorted(subdir.rglob("*.md")):
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            resolved_cand = candidate.resolve()
+            if not resolved_cand.is_relative_to(resolved_dest):
+                continue
+            md_files.append(candidate)
+
+    for md_file in md_files:
+        try:
+            original = md_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        md_parent = md_file.parent.resolve()
+
+        def _transform_pair(
+            path_part: str,
+            fragment: str,
+            _parent: Path = md_parent,
+        ) -> str:
+            try:
+                resolved_target = (_parent / path_part).resolve()
+            except OSError:
+                return path_part
+            if not resolved_target.is_relative_to(resolved_dest):
+                return path_part
+            entry = split_targets.get(resolved_target)
+            if entry is None:
+                return path_part
+            full_ref_path, stub_anchors, full_anchors = entry
+            frag_key = fragment.lower()
+            if frag_key in stub_anchors or frag_key not in full_anchors:
+                return path_part
+            return os.path.relpath(full_ref_path, start=_parent).replace(os.sep, "/")
+
+        updated = _rewrite_markdown_links_with_fragments(original, _transform_pair)
+        if updated != original:
+            _write_text_nofollow(md_file, updated, mode=0o644)
+            wrapper_info = full_ref_wrappers.get(md_file.resolve())
+            if wrapper_info is not None:
+                stub_path, old_bytes = wrapper_info
+                new_bytes = len(updated.encode("utf-8"))
+                if new_bytes != old_bytes:
+                    stub_text = stub_path.read_text(encoding="utf-8")
+                    old_hdr = f"> **Full instructions ({old_bytes:,} bytes)**:"
+                    new_hdr = f"> **Full instructions ({new_bytes:,} bytes)**:"
+                    if old_hdr in stub_text:
+                        refreshed = stub_text.replace(old_hdr, new_hdr, 1)
+                        _write_text_nofollow(stub_path, refreshed, mode=0o644)
+                        full_ref_wrappers[md_file.resolve()] = (stub_path, new_bytes)
+
+
 def _relativize_plugin_refs(
     body: str,
     resolved_plugin_root: Path,
@@ -3744,12 +4041,15 @@ def install_antigravity(
     _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
     source = _safe_expanduser(plugin_root, "pluginRoot")
     _assert_no_unsafe_path_control(str(source), "pluginRoot")
-    if not (source / "hooks" / "hooks.json").is_file():
+    if not source.is_dir():
         raise AntigravityInstallError(
             f"{source} is not a PACT plugin tree (missing hooks/hooks.json)"
         )
     resolved_plugin_root = source.resolve()
     _assert_no_unsafe_path_control(str(resolved_plugin_root), "pluginRoot")
+    validated_vendored_skills = _validate_source_plugin_tree(
+        resolved_plugin_root, display_source=source
+    )
 
     cleaned_python: str | None = None
     if python is not None:
@@ -4182,8 +4482,6 @@ def install_antigravity(
             commit = pin.commit
         except VendorError:
             pass
-
-    validated_vendored_skills = _validated_source_vendored_skills(resolved_plugin_root)
 
     try:
         playbook = compile_playbook(
@@ -4675,6 +4973,21 @@ def install_antigravity(
             for prev_cmd in sorted(previous_command_set):
                 if prev_cmd not in current_command_names:
                     _remove_owned_command_skill(skills_dir / prev_cmd, notes)
+
+            # 8-post) R43-C-N1: retarget #anchor links pointing at split SKILL.md stubs
+            # to their corresponding references/full*.md targets (refreshing wrapper byte headers).
+            wrapped_skill_refs: dict[str, str] = {
+                cmd_name: "references/full.md" for cmd_name in wrapped_command_skills
+            }
+            for vend_name in wrapped_vendored_skills:
+                vend_files = owned_skill_files.get(vend_name, ())
+                if "references/full-skill.md" in vend_files:
+                    wrapped_skill_refs[vend_name] = "references/full-skill.md"
+                else:
+                    wrapped_skill_refs[vend_name] = "references/full.md"
+            _retarget_split_skill_anchors(
+                destination, wrapped_skill_refs=wrapped_skill_refs
+            )
         else:
             if skills_dir.is_dir():
                 for entry in sorted(skills_dir.iterdir(), key=lambda p: p.name):

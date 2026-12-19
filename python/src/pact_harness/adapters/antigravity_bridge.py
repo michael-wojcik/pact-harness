@@ -1918,13 +1918,14 @@ def _extract_spawned_child_slots(
     def _filter_flat_candidates(
         raw_candidates: Sequence[str], *, from_prose_fallback: bool = False
     ) -> list[_SpawnedChildSlot]:
-        seen: set[str] = set()
+        # Preserve duplicate flat candidates so record_spawned_children() detects
+        # duplicate-ID streams uniformly across all 4 tiers (R43-S1); _extract_spawned_child_ids()
+        # still deduplicates via its own seen set.
         ordered: list[_SpawnedChildSlot] = []
         for raw in raw_candidates:
             child_key, _ = _classify_candidate(raw)
-            if child_key is None or child_key in seen:
+            if child_key is None:
                 continue
-            seen.add(child_key)
             ordered.append(
                 _SpawnedChildSlot(
                     child_id=child_key,
@@ -2279,12 +2280,16 @@ def record_spawned_children(
         root_clean = sanitize_session_id(root_session_id)
     raw_slots = _extract_spawned_child_slots(result_text, exclude_id=root_key)
     seen_child_keys: set[str] = set()
+    has_duplicate_child_ids = False
     indexed_valid_slots: list[tuple[int, _SpawnedChildSlot]] = []
     for slot_idx, slot in enumerate(raw_slots):
         if slot.child_id is None:
             continue
         child_key = _role_session_key(slot.child_id)
-        if not child_key or child_key in seen_child_keys:
+        if not child_key:
+            continue
+        if child_key in seen_child_keys:
+            has_duplicate_child_ids = True
             continue
         seen_child_keys.add(child_key)
         indexed_valid_slots.append((slot_idx, slot))
@@ -2343,7 +2348,16 @@ def record_spawned_children(
                 claimed_spec_indices.add(slot_idx)
 
         homogeneous_specs = len(spec_infos) <= 1 or len(set(spec_infos)) == 1
-        allow_unstructured_positional = homogeneous_specs or len(raw_slots) == len(spec_infos)
+        # Universal heterogeneous positional-binding predicate (R43-C-B1 / R43-S1):
+        # never bind unnamed slots positionally on heterogeneous multi-spec batches
+        # when duplicate child IDs occurred, or when an oversized container carries
+        # any None/excluded placeholder inside raw_slots[:len(spec_infos)].
+        has_full_prefix = len(raw_slots) >= len(spec_infos) and all(
+            s.child_id is not None for s in raw_slots[: len(spec_infos)]
+        )
+        allow_unstructured_positional = homogeneous_specs or (
+            not has_duplicate_child_ids and len(raw_slots) == len(spec_infos)
+        )
 
         # Pass 2: exact slot-index matching without ever shifting across failed/excluded None slots.
         for pos, (slot_idx, slot) in enumerate(indexed_valid_slots):
@@ -2357,7 +2371,10 @@ def record_spawned_children(
 
             can_bind_positionally = (
                 slot.positional_safe
-                and (homogeneous_specs or len(raw_slots) >= len(spec_infos))
+                and (
+                    homogeneous_specs
+                    or (not has_duplicate_child_ids and has_full_prefix)
+                )
             ) or allow_unstructured_positional
             # On a single-spec spawn that yielded exactly one valid child ID (e.g., an NDJSON
             # stream with a leading echoed parent-envelope line before the sole child), there
@@ -6242,7 +6259,7 @@ def _handle_hook_with_ack(
         if not _any_gate_active(config):
             return {"decision": "allow"}, None
 
-        continuation_active = bool(payload.get("continuationActive", False))
+        continuation_active = payload.get("continuationActive") is True
         raw_reason = payload.get("terminationReason")
         termination_reason = raw_reason.strip() if isinstance(raw_reason, str) else ""
         effective_payload, _ident = resolve_effective_payload()

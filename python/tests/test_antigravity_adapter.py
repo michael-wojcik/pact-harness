@@ -17548,3 +17548,313 @@ def test_cycle42_r42_c_s1_role_session_key_collision_and_lead_protection(
     assert after_entry["role"] == "lead"
     assert after_entry["bootstrappedSessionInit"] is True
     assert after_entry["rootRoleKey"] == pinned_lead
+
+
+# ─── Cycle 43 Regressions (R43-C-B1, R43-S1, R43-C-S2) ──────────────────────
+
+
+def test_cycle43_r43_c_b1_and_r43_s1_oversized_prefix_none_and_duplicate_child_streams(
+    tmp_path: Path,
+) -> None:
+    """R43-C-B1 & R43-S1: universal heterogeneous positional-binding invariant blocks oversized prefix-None & duplicate-ID streams across all 4 tiers."""
+    from pact_harness.mcp import board as board_mod
+
+    repo = tmp_path / "repo-r43-b1"
+    repo.mkdir()
+    batch_specs_2 = [
+        {"TypeName": "pact-backend-coder", "Name": "backend-coder"},
+        {"TypeName": "pact-auditor", "Name": "auditor"},
+    ]
+    batch_specs_3 = [
+        {"TypeName": "pact-backend-coder", "Name": "backend-coder"},
+        {"TypeName": "pact-frontend-coder", "Name": "frontend-coder"},
+        {"TypeName": "pact-auditor", "Name": "auditor"},
+    ]
+
+    def _run_end_to_end_isolation(
+        label: str,
+        root_sid: str,
+        specs: list[dict[str, str]],
+        result_text: Any,
+        expected_ids: list[str],
+    ) -> None:
+        st = tmp_path / f"st-{label}"
+        board = board_mod.Board(st, namespace="antigravity")
+        team = board.create_team(project_dir=str(repo), session_id=root_sid, team=f"team-{label}")
+        lead_ctx = {
+            "project_dir": str(repo),
+            "session_id": root_sid,
+            "team": team["team"]["name"],
+            "actor": {"role": "lead", "name": "team-lead", "token": team["token"]},
+        }
+        member_ctxs: dict[str, dict[str, Any]] = {}
+        for spec in specs:
+            m_name = spec["Name"]
+            m_res = board.add_member(lead_ctx, name=m_name, agent_type=spec["TypeName"])
+            board.send_message(lead_ctx, to=m_name, message=f"PRIVATE-{m_name}-{label}")
+            member_ctxs[m_name] = {
+                "project_dir": str(repo),
+                "session_id": root_sid,
+                "team": team["team"]["name"],
+                "actor": {"role": "teammate", "name": m_name, "token": m_res["token"]},
+            }
+
+        recorded = record_spawned_children(
+            st,
+            root_session_id=root_sid,
+            child_specs=specs,
+            result_text=result_text,
+            project_dir=str(repo),
+        )
+        assert recorded == expected_ids, (label, recorded, expected_ids)
+
+        roles_doc = json.loads(roles_state_path(st).read_text(encoding="utf-8"))["sessions"]
+        cfg_file = tmp_path / f"cfg-{label}.json"
+        cfg_file.write_text(
+            json.dumps(
+                {
+                    "mode": "shadow",
+                    "enforceGates": ["git_commit_check"],
+                    "defaultRole": "unknown",
+                    "pluginRoot": str(plugin_root()),
+                    "stateRoot": str(st),
+                    "python": sys.executable,
+                    "warmWorker": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        for cid in expected_ids:
+            assert roles_doc[cid]["role"] == "teammate", (label, cid, roles_doc[cid])
+            assert roles_doc[cid]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE, (
+                label,
+                cid,
+                roles_doc[cid],
+            )
+            assert roles_doc[cid]["agentName"] is None, (label, cid, roles_doc[cid])
+            assert roles_doc[cid]["resolved"] is False, (label, cid, roles_doc[cid])
+
+            out = io.StringIO()
+            err = io.StringIO()
+            rc = run_cli_hook(
+                ["--config", str(cfg_file), "--event", "PreInvocation"],
+                stdin=io.StringIO(
+                    json.dumps(
+                        _base_frame(
+                            "PreInvocation",
+                            conversationId=cid,
+                            rootConversationId=root_sid,
+                            lastUserInput="turn 1",
+                            cwd=str(repo),
+                            workspacePaths=[str(repo)],
+                        )
+                    )
+                ),
+                stdout=out,
+                stderr=err,
+            )
+            assert rc == 0, (label, cid, err.getvalue())
+            assert err.getvalue() == "", (label, cid, err.getvalue())
+            resp = json.loads(out.getvalue())
+            injected = [
+                s["systemMessage"]["systemMessage"] for s in resp.get("injectSteps", [])
+            ]
+            assert not any("PRIVATE-" in m for m in injected), (label, cid, injected)
+
+        # Every specialist's private unread inbox message remains untouched (1 unread each)
+        for m_name, m_ctx in member_ctxs.items():
+            unread = board.list_messages(m_ctx, unread_only=True)["messages"]
+            assert len(unread) == 1 and unread[0]["message"] == f"PRIVATE-{m_name}-{label}", (
+                label,
+                m_name,
+                unread,
+            )
+
+    root_b1 = "aa430001-1111-4111-8111-000000000001"
+    c0 = "bb430002-2222-4222-8222-000000000002"
+    c1 = "cc430003-3333-4333-8333-000000000003"
+
+    # (1) All 4 Cold R43-C-B1 oversized Tier 1a prefix-None vectors + [c0, None, c1]
+    oversized_vectors: list[tuple[str, Any]] = [
+        (
+            "t1a-list-root-prefix",
+            json.dumps([{"conversationId": root_b1}, {"conversationId": c0}, {"conversationId": c1}]),
+        ),
+        (
+            "t1a-subagents-root-prefix",
+            json.dumps(
+                {"subagents": [{"conversationId": root_b1}, {"conversationId": c0}, {"conversationId": c1}]}
+            ),
+        ),
+        (
+            "t1a-status-prefix",
+            json.dumps([{"status": "batch_started"}, {"conversationId": c0}, {"conversationId": c1}]),
+        ),
+        (
+            "t1a-str-array-parent-prefix",
+            json.dumps(
+                [
+                    f"Parent conversation_id: {root_b1}",
+                    f"Started conversation_id: {c0}",
+                    f"Started conversation_id: {c1}",
+                ]
+            ),
+        ),
+        (
+            "t1a-mid-none-oversized",
+            json.dumps(
+                {"subagents": [{"conversationId": c0}, {"status": "error"}, {"conversationId": c1}]}
+            ),
+        ),
+    ]
+    for vec_label, vec_payload in oversized_vectors:
+        _run_end_to_end_isolation(vec_label, root_b1, batch_specs_2, vec_payload, [c0, c1])
+
+    # (2) R43-S1 duplicate-ID multi-event streams across NDJSON, JSON array, and flat spawn-envelope text
+    c_aud = "dd430004-4444-4444-8444-000000000004"
+    c_be = "ee430005-5555-4555-8555-000000000005"
+    c_other = "ff430006-6666-4666-8666-000000000006"
+
+    # 2-spec NDJSON repeating same child (starting + running) -> len==2, MUST NOT steal backend-coder!
+    _run_end_to_end_isolation(
+        "dup-ndjson-2spec",
+        root_b1,
+        batch_specs_2,
+        json.dumps({"conversationId": c_aud, "status": "starting"})
+        + "\n"
+        + json.dumps({"conversationId": c_aud, "status": "running"}),
+        [c_aud],
+    )
+    # 3-spec JSON array repeating c_be twice then c_aud -> len==3, has_full_prefix==True, MUST NOT steal inboxes!
+    _run_end_to_end_isolation(
+        "dup-json-array-3spec",
+        root_b1,
+        batch_specs_3,
+        json.dumps(
+            [
+                {"conversationId": c_be, "event": "created"},
+                {"conversationId": c_be, "event": "started"},
+                {"conversationId": c_aud, "event": "created"},
+            ]
+        ),
+        [c_be, c_aud],
+    )
+    # 2-spec flat spawn-envelope repeating c_aud twice then c_other (3 lines -> compacted to 2 previously!)
+    _run_end_to_end_isolation(
+        "dup-flat-env-3to2",
+        root_b1,
+        batch_specs_2,
+        (
+            f"Spawned conversation id: {c_aud}\n"
+            f"Spawned conversation id: {c_aud}\n"
+            f"Spawned conversation id: {c_other}\n"
+        ),
+        [c_aud, c_other],
+    )
+    # 2-spec flat spawn-envelope repeating c_aud twice (2 lines == len(spec_infos))
+    _run_end_to_end_isolation(
+        "dup-flat-env-2spec",
+        root_b1,
+        batch_specs_2,
+        f"Spawned conversation id: {c_aud}\nSpawned conversation id: {c_aud}\n",
+        [c_aud],
+    )
+
+    # (3) Positive controls: Pass 1 explicit name match STILL binds cleanly on duplicate/oversized streams,
+    #     exact-length [None, c1] binds slot 1, and full-prefix excess [c0, c1, extra] binds slots 0 & 1!
+    st_pos = tmp_path / "st-r43-pos"
+    p_be = "11430010-1111-4111-8111-000000000010"
+    p_aud = "22430011-2222-4222-8222-000000000011"
+    p_exact1 = "33430012-3333-4333-8333-000000000012"
+    p_ex0 = "44430013-4444-4444-8444-000000000013"
+    p_ex1 = "55430014-5555-4555-8555-000000000014"
+    p_ex2 = "66430015-6666-4666-8666-000000000015"
+    assert (
+        record_spawned_children(
+            st_pos,
+            root_session_id=root_b1,
+            child_specs=batch_specs_2,
+            result_text=json.dumps(
+                [
+                    {"conversationId": root_b1},
+                    {"name": "backend-coder", "conversationId": p_be, "event": "created"},
+                    {"name": "backend-coder", "conversationId": p_be, "event": "started"},
+                    {"name": "auditor", "conversationId": p_aud, "event": "created"},
+                ]
+            ),
+            project_dir=str(repo),
+        )
+        == [p_be, p_aud]
+    )
+    assert (
+        record_spawned_children(
+            st_pos,
+            root_session_id=root_b1,
+            child_specs=batch_specs_2,
+            result_text=json.dumps([{"status": "error"}, {"conversationId": p_exact1}]),
+            project_dir=str(repo),
+        )
+        == [p_exact1]
+    )
+    assert (
+        record_spawned_children(
+            st_pos,
+            root_session_id=root_b1,
+            child_specs=batch_specs_2,
+            result_text=json.dumps(
+                [{"conversationId": p_ex0}, {"conversationId": p_ex1}, {"conversationId": p_ex2}]
+            ),
+            project_dir=str(repo),
+        )
+        == [p_ex0, p_ex1, p_ex2]
+    )
+    roles_pos = json.loads(roles_state_path(st_pos).read_text(encoding="utf-8"))["sessions"]
+    assert roles_pos[p_be]["agentName"] == "backend-coder"
+    assert roles_pos[p_aud]["agentName"] == "auditor"
+    assert roles_pos[p_exact1]["agentName"] == "auditor"
+    assert roles_pos[p_ex0]["agentName"] == "backend-coder"
+    assert roles_pos[p_ex1]["agentName"] == "auditor"
+    assert roles_pos[p_ex2]["role"] == "teammate" and roles_pos[p_ex2]["agentName"] is None
+
+
+def test_cycle43_r43_c_s2_non_boolean_continuation_active_string_false_does_not_suppress_stop(
+    tmp_path: Path,
+) -> None:
+    """R43-C-S2: non-boolean continuationActive ('false', '0', 1, etc.) must NOT set stop_hook_active=True or suppress Stop continuation."""
+    adapter = AntigravityAdapter()
+    state_root = tmp_path / "st-r43-s2"
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("stop_background_gate",),
+        gates={"stop_background_gate": "enforce"},
+        default_role="lead",
+        state_root=state_root,
+        warm_worker=False,
+    )
+    blocking_eval = lambda _ev: [
+        Directive.block("background task still running", gate="stop_background_gate")
+    ]
+
+    for non_true_val in ("false", "False", "0", "", 0, 1, [], {}, None, False):
+        frame = _base_frame(
+            "Stop",
+            continuationActive=non_true_val,
+            terminationReason="NO_TOOL_CALL",
+        )
+        ev = adapter.normalize(frame, default_role="lead")
+        assert ev.kind == "turn.stop", non_true_val
+        assert ev.payload["stop_hook_active"] is False, (non_true_val, ev.payload)
+
+        resp = handle_hook_payload(frame, cfg, evaluator=blocking_eval)
+        assert resp["decision"] == "continue", (non_true_val, resp)
+        assert "background task still running" in resp["reason"], (non_true_val, resp)
+
+    # Real boolean True STILL sets stop_hook_active=True and suppresses Stop continuation cleanly
+    true_frame = _base_frame(
+        "Stop",
+        continuationActive=True,
+        terminationReason="NO_TOOL_CALL",
+    )
+    ev_true = adapter.normalize(true_frame, default_role="lead")
+    assert ev_true.payload["stop_hook_active"] is True
+    assert handle_hook_payload(true_frame, cfg, evaluator=blocking_eval) == {"decision": "allow"}

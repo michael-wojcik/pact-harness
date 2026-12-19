@@ -6150,7 +6150,7 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
             ).read_text(encoding="utf-8")
             assert "(../../../protocols/pact-communication-charter.md)" in compact_full
             assert "(protocols/pact-communication-charter.md)" not in compact_full
-            assert "(../../pact-orchestrate/SKILL.md#agent-stall-detection)" in compact_full
+            assert "(../../pact-orchestrate/references/full.md#agent-stall-detection)" in compact_full
             wrap_skill = (
                 res.plugin_dir / "skills" / "pact-wrap-up" / "SKILL.md"
             ).read_text(encoding="utf-8")
@@ -7990,3 +7990,322 @@ def test_r25_c_s1_preflight_blocks_nested_skill_scripts_and_incoming_subfiles_be
     assert unowned_cfg.read_bytes() == orig_unowned_cfg_bytes
     assert unowned_cfg.stat().st_mtime_ns == orig_unowned_cfg_mtime
     assert (user_colliding_dir / "USER_CUSTOM.md").read_text(encoding="utf-8") == "# User Owned\n"
+
+
+def test_r43_c_b2_source_symlink_containment_blocks_agents_commands_and_hooks(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R43-C-B2: escaping symlinks in agents/, commands/, hooks/, or .claude-plugin/ fail preflight, install (global & workspace), and CLI --venv before any write or venv creation."""
+    import shutil
+
+    source = pin_plugin_root()
+    outside_dir = tmp_path / "r43-b2-outside"
+    outside_dir.mkdir()
+    outside_md = outside_dir / "secret.md"
+    outside_md.write_text(
+        "---\nname: secret\ndescription: secret\n---\nHOST_SECRET_CONTENT\n",
+        encoding="utf-8",
+    )
+    outside_hooks_json = outside_dir / "hooks.json"
+    outside_hooks_json.write_text(
+        (source / "hooks" / "hooks.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    outside_plugin_json = outside_dir / "plugin.json"
+    outside_plugin_json.write_text('{"name":"secret"}\n', encoding="utf-8")
+
+    def _build_escaped_tree(label: str) -> Path:
+        copy = tmp_path / f"r43-b2-src-{label}"
+        shutil.copytree(source, copy, symlinks=True)
+        if label == "agent_file":
+            target = copy / "agents" / "pact-backend-coder.md"
+            target.unlink()
+            target.symlink_to(outside_md)
+        elif label == "agents_dir":
+            shutil.rmtree(copy / "agents")
+            (copy / "agents").symlink_to(outside_dir, target_is_directory=True)
+        elif label == "command_file":
+            target = copy / "commands" / "next.md"
+            target.unlink()
+            target.symlink_to(outside_md)
+        elif label == "commands_dir":
+            shutil.rmtree(copy / "commands")
+            (copy / "commands").symlink_to(outside_dir, target_is_directory=True)
+        elif label == "hooks_json":
+            target = copy / "hooks" / "hooks.json"
+            target.unlink()
+            target.symlink_to(outside_hooks_json)
+        elif label == "hooks_dir":
+            shutil.rmtree(copy / "hooks")
+            (copy / "hooks").symlink_to(outside_dir, target_is_directory=True)
+        elif label == "claude_plugin_json":
+            cp_dir = copy / ".claude-plugin"
+            cp_dir.mkdir(exist_ok=True)
+            cp_json = cp_dir / "plugin.json"
+            if cp_json.exists() or cp_json.is_symlink():
+                cp_json.unlink()
+            cp_json.symlink_to(outside_plugin_json)
+        else:
+            raise AssertionError(f"unknown label {label}")
+        return copy
+
+    for label in (
+        "agent_file",
+        "agents_dir",
+        "command_file",
+        "commands_dir",
+        "hooks_json",
+        "hooks_dir",
+        "claude_plugin_json",
+    ):
+        bad_src = _build_escaped_tree(label)
+
+        # Global preflight + install + CLI --venv
+        g_home = tmp_path / f"r43-b2-global-{label}"
+        g_venv_state = tmp_path / f"r43-b2-venv-{label}"
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            preflight_install_destination(
+                scope="global",
+                plugin_root=bad_src,
+                antigravity_home=g_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+        rc = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--venv",
+                "--plugin-root",
+                str(bad_src),
+                "--antigravity-home",
+                str(g_home),
+                "--state-root",
+                str(g_venv_state),
+                "--no-mcp",
+            ]
+        )
+        cap = capsys.readouterr()
+        assert rc == cli.EXIT_PROBLEM, (label, cap)
+        assert "Traceback" not in cap.err, (label, cap.err)
+        assert "resolves outside" in cap.err, (label, cap.err)
+        assert not (g_venv_state / "venv").exists(), (label, "venv must not be created")
+        assert not (g_home / "plugins" / PLUGIN_NAME).exists(), label
+
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            install_antigravity(
+                bad_src,
+                scope="global",
+                antigravity_home=g_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+        assert not (g_home / "plugins" / PLUGIN_NAME).exists(), label
+
+        # Workspace preflight + install
+        ws_dir = tmp_path / f"r43-b2-ws-{label}"
+        ws_dir.mkdir()
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            preflight_install_destination(
+                scope="workspace",
+                target=ws_dir,
+                plugin_root=bad_src,
+                include_mcp=False,
+                include_skills=True,
+            )
+        with pytest.raises(AntigravityInstallError, match="resolves outside"):
+            install_antigravity(
+                bad_src,
+                scope="workspace",
+                target=ws_dir,
+                include_mcp=False,
+                include_skills=True,
+            )
+        assert not (ws_dir / ".agents" / "plugins" / PLUGIN_NAME).exists(), label
+
+
+def test_r43_c_n1_installed_markdown_fragment_anchors_resolve_to_split_references(
+    tmp_path: Path,
+) -> None:
+    """R43-C-N1: all split-skill #anchor links retarget to references/full.md#<anchor> with exact byte caps across global and workspace installs."""
+    import re
+
+    source = pin_plugin_root()
+
+    def _indep_gfm_slug(heading: str) -> str:
+        text = heading.strip().lower()
+        text = re.sub(r"[^\w\s-]", "", text)
+        return text.replace(" ", "-")
+
+    def _indep_anchors(md_text: str) -> set[str]:
+        anchors: set[str] = set()
+        counts: dict[str, int] = {}
+        in_fence = False
+        fc = ""
+        fl = 0
+        for line in md_text.splitlines():
+            mf = re.match(r"^[ ]{0,3}(`{3,}|~{3,})", line)
+            if mf:
+                tok = mf.group(1)
+                if not in_fence:
+                    in_fence, fc, fl = True, tok[0], len(tok)
+                    continue
+                if tok[0] == fc and len(tok) >= fl and not line[mf.end() :].strip():
+                    in_fence = False
+                    continue
+            if in_fence:
+                continue
+            mh = re.match(r"^[ ]{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$", line)
+            if mh:
+                base = _indep_gfm_slug(mh.group(1))
+                if base in counts:
+                    counts[base] += 1
+                    anchors.add(f"{base}-{counts[base]}")
+                else:
+                    counts[base] = 0
+                    anchors.add(base)
+        return anchors
+
+    def _strip_inline_code(line: str) -> str:
+        out: list[str] = []
+        pos = 0
+        n = len(line)
+        while pos < n:
+            if line[pos] != "`":
+                out.append(line[pos])
+                pos += 1
+                continue
+            end = pos
+            while end < n and line[end] == "`":
+                end += 1
+            ticks = end - pos
+            delim = "`" * ticks
+            close = line.find(delim, end)
+            while close != -1:
+                after = close + ticks
+                if (close == end or line[close - 1] != "`") and (after == n or line[after] != "`"):
+                    break
+                close = line.find(delim, after)
+            if close == -1:
+                out.append(line[pos:end])
+                pos = end
+            else:
+                pos = close + ticks
+        return "".join(out)
+
+    link_re = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^)\s]+)(?:\s+\"[^\"\n]*\")?\)")
+
+    global_home = tmp_path / "r43-n1-global"
+    ws_dir = tmp_path / "r43-n1-ws"
+    ws_dir.mkdir()
+
+    installs = (
+        (
+            "global",
+            install_antigravity(
+                source,
+                scope="global",
+                antigravity_home=global_home,
+                include_skills=True,
+                include_mcp=False,
+            ).plugin_dir,
+        ),
+        (
+            "workspace",
+            install_antigravity(
+                source,
+                scope="workspace",
+                target=ws_dir,
+                include_skills=True,
+                include_mcp=False,
+            ).plugin_dir,
+        ),
+    )
+
+    # Pre-existing upstream vendored PACT v4.9.5 non-split links (not split by installer)
+    upstream_non_split_anchors = {
+        ("agents/pact-orchestrator.md", "../protocols/pact-completion-authority.md#meta-block"),
+        ("protocols/pact-protocols.md", "pact-completion-authority.md#meta-block"),
+        ("protocols/pact-variety.md", "pact-completion-authority.md#meta-block"),
+    }
+
+    for mode_label, pdir in installs:
+        anchors_by_file = {
+            md.resolve(): _indep_anchors(md.read_text(encoding="utf-8"))
+            for md in sorted(pdir.rglob("*.md"))
+        }
+        broken_files: list[tuple[str, int, str]] = []
+        broken_skill_anchors: list[tuple[str, int, str]] = []
+        broken_other_anchors: list[tuple[str, int, str]] = []
+        retargeted_count = 0
+
+        for md in sorted(pdir.rglob("*.md")):
+            rel_src = str(md.relative_to(pdir)).replace(os.sep, "/")
+            in_fence = False
+            fc = ""
+            fl = 0
+            for lineno, line in enumerate(md.read_text(encoding="utf-8").splitlines(), 1):
+                mf = re.match(r"^[ ]{0,3}(`{3,}|~{3,})", line)
+                if mf:
+                    tok = mf.group(1)
+                    if not in_fence:
+                        in_fence, fc, fl = True, tok[0], len(tok)
+                        continue
+                    if tok[0] == fc and len(tok) >= fl and not line[mf.end() :].strip():
+                        in_fence = False
+                        continue
+                if in_fence:
+                    continue
+                for match in link_re.finditer(_strip_inline_code(line)):
+                    raw_target = match.group(1)
+                    if "://" in raw_target or raw_target.startswith(
+                        ("mailto:", "#", "/", "${", "{")
+                    ):
+                        continue
+                    if "#" in raw_target:
+                        path_part, frag = raw_target.split("#", 1)
+                    else:
+                        path_part, frag = raw_target, ""
+                    dest = (md.parent / path_part).resolve()
+                    if not dest.exists():
+                        broken_files.append((rel_src, lineno, raw_target))
+                        continue
+                    if frag and dest.suffix == ".md":
+                        if "references/full.md#" in raw_target:
+                            retargeted_count += 1
+                        if frag.lower() not in anchors_by_file.get(dest, set()):
+                            if "skills" in dest.relative_to(pdir.resolve()).parts:
+                                broken_skill_anchors.append((rel_src, lineno, raw_target))
+                            elif (rel_src, raw_target) not in upstream_non_split_anchors:
+                                broken_other_anchors.append((rel_src, lineno, raw_target))
+
+        assert broken_files == [], (mode_label, broken_files)
+        assert broken_skill_anchors == [], (mode_label, broken_skill_anchors)
+        assert broken_other_anchors == [], (mode_label, broken_other_anchors)
+        assert retargeted_count >= 23, (mode_label, retargeted_count)
+
+        # Spot-check all 4 Cold examples now point directly to references/full.md#<anchor>
+        assert (
+            "../skills/pact-agent-teams/references/full.md#handoff-format"
+            in (pdir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+        ), mode_label
+        assert (
+            "../skills/pact-agent-teams/references/full.md#on-completion--handoff-required"
+            in (pdir / "protocols" / "pact-completion-authority.md").read_text(encoding="utf-8")
+        ), mode_label
+        assert (
+            "../../pact-orchestrate/references/full.md#agent-stall-detection"
+            in (pdir / "skills" / "pact-compact" / "references" / "full.md").read_text(
+                encoding="utf-8"
+            )
+        ), mode_label
+        assert (
+            "../pact-agent-teams/references/full.md#on-rejection-wake-signal-receipt"
+            in (pdir / "skills" / "pact-teachback" / "SKILL.md").read_text(encoding="utf-8")
+        ), mode_label
+
+        # Re-verify strict Antigravity byte caps after retargeting
+        assert (pdir / "rules" / "AGENTS.md").stat().st_size <= 12_000, mode_label
+        for skill_md in sorted((pdir / "skills").glob("*/SKILL.md")):
+            assert skill_md.stat().st_size <= MAX_SKILL_BODY_BYTES, (mode_label, skill_md)

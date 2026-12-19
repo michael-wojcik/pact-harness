@@ -1397,7 +1397,7 @@ class AntigravityAdapter:
         if hook_event == "Stop":
             # Never fabricate background_tasks from boolean fullyIdle (F-03):
             # only forward explicit structured task/cron lists if present.
-            payload = {"stop_hook_active": bool(frame.get("continuationActive", False))}
+            payload = {"stop_hook_active": frame.get("continuationActive") is True}
             if "background_tasks" in frame:
                 payload["background_tasks"] = frame["background_tasks"]
             if "session_crons" in frame:
