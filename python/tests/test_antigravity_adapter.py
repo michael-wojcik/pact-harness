@@ -12113,14 +12113,53 @@ def test_cycle17_track1_regressions(
     assert sim_a[0].tool is not None
     assert "- Pin 1\n- Pin 2\n- Pin 3\n" in sim_a[0].tool.input["content"]
 
-    # (b1) Canonical cwd/workspacePaths vs symlinked-mount Path
+    # (b1) Canonical cwd/workspacePaths vs unconfigured user-owned symlinked-mount Path (R32-S2):
+    # A user-owned external symlink NOT configured as a raw root prefix must DENY, while a
+    # root-owned trusted OS mount symlink (e.g. /var -> /private/var or /home -> /var/home) ALLOWS.
+    from pact_harness.adapters import antigravity as ag_r32
+
     res_b1_app, res_b1_edit = _run_append_and_edit(
         cwd=str(real_repo),
         workspace_paths=[str(real_repo)],
         target_path=str(mount_claude),
     )
-    assert res_b1_app == {"decision": "allow"}
-    assert res_b1_edit == {"decision": "allow"}
+    assert res_b1_app["decision"] == "deny" and "symlinked CLAUDE.md" in res_b1_app["reason"]
+    assert res_b1_edit["decision"] == "deny" and "symlinked CLAUDE.md" in res_b1_edit["reason"]
+    assert ag_r32._is_trusted_os_mount_symlink(mount_link) is False
+
+    # Same canonical cwd vs mount_claude ALLOWS when mount_link is a trusted root-owned OS mount symlink
+    with monkeypatch.context() as mp_os_mount:
+        mp_os_mount.setattr(
+            ag_r32,
+            "_is_trusted_os_mount_symlink",
+            lambda p: p == mount_link,
+        )
+        res_b1_os_app, res_b1_os_edit = _run_append_and_edit(
+            cwd=str(real_repo),
+            workspace_paths=[str(real_repo)],
+            target_path=str(mount_claude),
+        )
+        assert res_b1_os_app == {"decision": "allow"}
+        assert res_b1_os_edit == {"decision": "allow"}
+
+    # R32-S2 explicit negative controls: /tmp/.../evil-alias -> repo & /tmp/.../home-alias -> $HOME
+    evil_repo_alias = tmp_path / "evil-alias"
+    evil_repo_alias.symlink_to(real_repo)
+    assert (
+        ag_r32._has_symlink_ancestor(
+            evil_repo_alias / ".claude" / "CLAUDE.md",
+            str(real_repo),
+            extra_base_dirs=(str(real_repo),),
+        )
+        is True
+    )
+    res_evil_app, res_evil_edit = _run_append_and_edit(
+        cwd=str(real_repo),
+        workspace_paths=[str(real_repo)],
+        target_path=str(evil_repo_alias / ".claude" / "CLAUDE.md"),
+    )
+    assert res_evil_app["decision"] == "deny" and "symlinked CLAUDE.md" in res_evil_app["reason"]
+    assert res_evil_edit["decision"] == "deny" and "symlinked CLAUDE.md" in res_evil_edit["reason"]
 
     # (b2) Symlinked-mount cwd/workspacePaths vs canonical Path (vice versa)
     res_b2_app, res_b2_edit = _run_append_and_edit(
@@ -12160,6 +12199,25 @@ def test_cycle17_track1_regressions(
             )
             assert r_app == {"decision": "allow"}, home_target
             assert r_ed == {"decision": "allow"}, home_target
+
+        # Negative: external user-owned alias pointing to $HOME (R32-S2) MUST DENY!
+        home_alias = tmp_path / "home-alias"
+        home_alias.symlink_to(real_alice)
+        assert (
+            ag_r32._has_symlink_ancestor(
+                home_alias / ".claude" / "CLAUDE.md",
+                str(unrelated_repo),
+                extra_base_dirs=(str(unrelated_repo),),
+            )
+            is True
+        )
+        r_halias_app, r_halias_ed = _run_append_and_edit(
+            cwd=str(unrelated_repo),
+            workspace_paths=[str(unrelated_repo)],
+            target_path=str(home_alias / ".claude" / "CLAUDE.md"),
+        )
+        assert r_halias_app["decision"] == "deny" and "symlinked CLAUDE.md" in r_halias_app["reason"]
+        assert r_halias_ed["decision"] == "deny" and "symlinked CLAUDE.md" in r_halias_ed["reason"]
 
         # Negative: non-.claude path under symlinked $HOME (outside workspace) is NOT exempt!
         r_non_claude_app, r_non_claude_ed = _run_append_and_edit(
@@ -14910,7 +14968,7 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
             "PreInvocation",
             conversationId=child_long,
             rootConversationId=lead_long,
-            prompt="continue child",
+            lastUserInput="continue child",
         ),
         cfg_s1,
         evaluator=_s1_eval,
@@ -14920,7 +14978,7 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
             "PreInvocation",
             conversationId=lead_long,
             rootConversationId=lead_long,
-            prompt="continue lead",
+            lastUserInput="continue lead",
         ),
         cfg_s1,
         evaluator=_s1_eval,
@@ -14983,7 +15041,7 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
                 "PreInvocation",
                 conversationId=conv_n1,
                 rootConversationId=conv_n1,
-                prompt="/pact-bootstrap",
+                lastUserInput="/pact-bootstrap",
             ),
             cfg_n1,
             evaluator=_n1_eval,
@@ -15173,3 +15231,24 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     assert pending_queue_path(st_r30_n2, id_na1) != pending_queue_path(st_r30_n2, id_na2)
     # Backward compatibility: ASCII-alnum-leading 64-char leaf keeps exact key
     assert bridge_mod._role_session_key(id_alnum64) == id_alnum64
+
+    # ── 12. R32-S3: Whole-JSON string result in _extract_spawned_child_ids returns [] immediately (no Tier-2 regex bleed) ──
+    r32_parent = "aa320001-1111-4111-8111-000000000001"
+    r32_err_obj = {
+        "status": "error",
+        "conversationId": r32_parent,
+        "error": "Refused prompt referencing conversation_id: deadbeef-1111-4222-8333-444444444444",
+    }
+    assert bridge_mod._extract_spawned_child_ids(r32_err_obj, exclude_id=r32_parent) == []
+    assert (
+        bridge_mod._extract_spawned_child_ids(
+            json.dumps(r32_err_obj), exclude_id=r32_parent
+        )
+        == []
+    )
+    assert (
+        bridge_mod._extract_spawned_child_ids(
+            json.dumps([r32_err_obj]), exclude_id=r32_parent
+        )
+        == []
+    )

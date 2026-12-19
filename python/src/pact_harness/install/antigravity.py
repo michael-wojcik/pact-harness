@@ -2731,6 +2731,7 @@ def _remove_owned_copied_tree(
     *,
     source_roots: Sequence[Path] = (),
     notes: list[str] | None = None,
+    allow_untracked_fallback: bool = True,
 ) -> bool:
     """Remove installer-owned copied files inside ``target_dir``, preserving user files."""
     if not target_dir.is_dir() or target_dir.is_symlink():
@@ -2738,8 +2739,8 @@ def _remove_owned_copied_tree(
     if tracked_rel_files:
         for rel_path in tracked_rel_files:
             _unlink_tracked_rel_file(target_dir, rel_path)
-    else:
-        # Fallback when a manifest records copiedVendoredSkills without per-file list:
+    elif allow_untracked_fallback:
+        # Fallback when a legacy manifest omits ownedSkillFiles completely:
         # remove real non-symlink files inside target_dir without following symlinks.
         def _clear_real(cur: Path) -> None:
             for item in sorted(cur.iterdir(), key=lambda p: p.name):
@@ -2810,8 +2811,13 @@ def _inline_code_ranges(line: str) -> list[tuple[int, int]]:
     return ranges
 
 
-def _rewrite_markdown_links(text: str, transform: Callable[[str], str]) -> str:
-    """Rewrite relative Markdown link targets outside fenced code blocks and inline code.
+def _rewrite_markdown_links(
+    text: str,
+    transform: Callable[[str], str],
+    *,
+    include_inline_code: bool = False,
+) -> str:
+    """Rewrite relative Markdown link targets outside fenced code blocks (and inline code by default).
 
     External URLs, fragment-only anchors, absolute paths, and template/env-var
     references (``${...}``, ``{...}``) are untouched. ``#anchor`` fragments are
@@ -2835,7 +2841,7 @@ def _rewrite_markdown_links(text: str, transform: Callable[[str], str]) -> str:
             if "](" not in line:
                 out.append(line)
                 continue
-            code_ranges = _inline_code_ranges(line)
+            code_ranges = [] if include_inline_code else _inline_code_ranges(line)
 
             def _replace_match(
                 match: re.Match[str],
@@ -3062,7 +3068,11 @@ def _relativize_plugin_refs(
                 return f"{depth_prefix}{path_part}"
             return path_part
 
-        rewritten = _rewrite_markdown_links(rewritten, _shift_plugin_root_link)
+        rewritten = _rewrite_markdown_links(
+            rewritten,
+            _shift_plugin_root_link,
+            include_inline_code=True,
+        )
     if portable_workspace:
         rewritten = rewritten.replace(f"{root_str}/", "${PACT_PLUGIN_ROOT}/")
         rewritten = rewritten.replace(root_str, "${PACT_PLUGIN_ROOT}")
@@ -4673,10 +4683,39 @@ def install_antigravity(
     )
 
 
+def _validate_safe_rel_posix_path(entry: Any, label: str) -> str:
+    """Validate one manifest-tracked relative POSIX file path (R32-S4)."""
+    if (
+        not isinstance(entry, str)
+        or not entry
+        or entry != entry.strip()
+        or entry.startswith("/")
+        or entry.endswith("/")
+        or "\\" in entry
+        or "\x00" in entry
+        or "//" in entry
+    ):
+        raise AntigravityInstallError(
+            f"manifest {label} contains invalid relative path: {entry!r}"
+        )
+    for part in entry.split("/"):
+        _validate_safe_asset_name(part, label)
+    return entry
+
+
 def _validate_uninstall_manifest_entries(
     loaded: Mapping[str, Any],
-) -> tuple[list[str], list[str], list[str], set[str], list[str]]:
-    """Pre-validate all uninstall manifest entry lists before any filesystem mutation (R31-S1)."""
+) -> tuple[
+    list[str],
+    list[str],
+    list[str],
+    set[str],
+    list[str],
+    dict[str, list[str]],
+    list[str],
+    list[str],
+]:
+    """Pre-validate all uninstall manifest entry collections before any filesystem mutation (R31-S1 / R32-S4)."""
     validated_assets: list[str] = []
     if "ownedAssets" in loaded:
         raw_assets = loaded["ownedAssets"]
@@ -4713,15 +4752,45 @@ def _validate_uninstall_manifest_entries(
             raise AntigravityInstallError(f"manifest {key} must be a list")
         return [_validate_safe_entry_name(entry, label) for entry in raw_items]
 
+    def _validate_rel_path_list(key: str) -> list[str]:
+        if key not in loaded:
+            return []
+        raw_items = loaded[key]
+        if not isinstance(raw_items, list):
+            raise AntigravityInstallError(f"manifest {key} must be a list")
+        return [_validate_safe_rel_posix_path(entry, key) for entry in raw_items]
+
     validated_copied = _validate_name_list("copiedVendoredSkills", "vendored skill")
     validated_wrapped = set(_validate_name_list("wrappedVendoredSkillNames", "vendored skill"))
     validated_commands = _validate_name_list("commandSkillNames", "command skill")
+
+    validated_owned_skill_files: dict[str, list[str]] = {}
+    if "ownedSkillFiles" in loaded:
+        raw_skill_files = loaded["ownedSkillFiles"]
+        if not isinstance(raw_skill_files, Mapping):
+            raise AntigravityInstallError("manifest ownedSkillFiles must be an object")
+        for skill_key, rel_list in raw_skill_files.items():
+            safe_skill = _validate_safe_entry_name(skill_key, "owned skill")
+            if not isinstance(rel_list, list):
+                raise AntigravityInstallError(
+                    f"manifest ownedSkillFiles[{safe_skill!r}] must be a list"
+                )
+            validated_owned_skill_files[safe_skill] = [
+                _validate_safe_rel_posix_path(rel, f"ownedSkillFiles[{safe_skill!r}]")
+                for rel in rel_list
+            ]
+
+    validated_protocols = _validate_rel_path_list("bundledProtocols")
+    validated_references = _validate_rel_path_list("bundledReferences")
     return (
         validated_assets,
         validated_agents,
         validated_copied,
         validated_wrapped,
         validated_commands,
+        validated_owned_skill_files,
+        validated_protocols,
+        validated_references,
     )
 
 
@@ -4778,16 +4847,17 @@ def uninstall_antigravity(
         source_roots.append(Path(prev_source))
 
     has_agent_names_field = "agentNames" in loaded
+    has_owned_skill_files_field = "ownedSkillFiles" in loaded
     (
         owned_asset_names,
         owned_agents,
         owned_copied_vendored,
         owned_wrapped_vendored,
         owned_commands,
+        owned_skill_files,
+        owned_protocols,
+        owned_references,
     ) = _validate_uninstall_manifest_entries(loaded)
-    owned_skill_files = _extract_manifest_file_map(loaded, "ownedSkillFiles")
-    owned_protocols = _extract_manifest_str_list(loaded, "bundledProtocols")
-    owned_references = _extract_manifest_str_list(loaded, "bundledReferences")
 
     # Remove installer-owned root files (never follow symlinks).
     for root_file in ("plugin.json", "hooks.json", CONFIG_NAME, "mcp_config.json"):
@@ -4869,6 +4939,7 @@ def uninstall_antigravity(
                 owned_skill_files.get(safe_name, ()),
                 source_roots=source_roots,
                 notes=notes,
+                allow_untracked_fallback=not has_owned_skill_files_field,
             )
         for safe_name in sorted(owned_wrapped_vendored):
             wrapped_dir = skills_dir / safe_name

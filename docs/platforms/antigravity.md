@@ -244,7 +244,7 @@ top-level keys:
 | `PreInvocation` (`invocationNum == 0` or omitted) | `prompt.submit` | `payload.prompt` from `lastUserInput`. `/pact-bootstrap`, `/pact:bootstrap`, and `/pact:pact-bootstrap` claim the `lead` role for root conversations (`F-29`); `/pact-pin-memory`, `/pact:pin-memory`, `/pact:pact-pin-memory` (and `prune-memory` equivalents) rewrite cleanly to `/PACT:pin-memory` and `/PACT:prune-memory`. Lazily upgrades child role metadata from parent `PostToolUse` child-UUID mapping. | Drains validated queued steps + unread MCP board messages (acked post-stdout flush), then evaluates `prompt.submit`. Returns `{"injectSteps": [...]}` (with `"terminationBehavior": "terminate"` and an `errorMessage` step on enforced block/deny; allowlist `{"", "terminate"}` per Probe B) or `{}`. |
 | `PreInvocation` (`invocationNum > 0`) | *(none)* | Follow-up model call within the same turn; **never** re-runs `prompt.submit`. | Drains validated queued steps + unread MCP board messages (acked post-stdout flush), or `{}`. |
 | `PostInvocation` | *(delivery hook; no `EventV1`)* | Turn-end delivery/drain hook (`F-16`); never invokes vendored hooks. | Drains pending queue + unread MCP board messages (acked post-stdout flush) into `{"injectSteps": [...]}` or `{}`; never emits invalid `terminationBehavior` strings. |
-| `PreToolUse` | `tool.pre` or `agent.spawn.pre` | Maps all 18 live `agy 1.6.0` tools and 12 legacy IDE aliases into canonical PACT vocabulary (`F-13`). `invoke_subagent` (all `Subagents[]` entries) and `swarm(action="add")` upgrade to `agent.spawn.pre` with collision-free `EventV1.id` (`F-05`). `write_file(Append=True)` on symlinked `CLAUDE.md` raises `ValueError` to fail closed when enforced (`F-27`). | `{"decision": "allow"\|"deny"\|"ask", "reason": ...}` (exit `0`). Enforced `deny` returns before optional side-effect writes; visible gate-less `Directive.ask` renders directly as `"ask"`; shadowed `deny` logs redacted summaries to `antigravity-shadow.jsonl`. |
+| `PreToolUse` | `tool.pre` or `agent.spawn.pre` | Maps all 18 live `agy 1.6.0` tools and 12 legacy IDE aliases into canonical PACT vocabulary (`F-13`). `invoke_subagent` (all `Subagents[]` entries) and `swarm(action="add")` upgrade to `agent.spawn.pre` with collision-free `EventV1.id` (`F-05`). `write_file(Append=True)` and cumulative/ranged `edit_file` / `replace_file_content` / `multi_replace_file_content` disk simulation on symlinked, non-regular, or `> 256 KiB` `CLAUDE.md` raises `ClaudeMdSimulationError` (`ValueError` subclass) scoped strictly to `pin_caps_gate` / `pin_staleness_gate` (`F-27`, `R30-S2`): fails closed (`decision: "deny"`) only when either pin gate is enforced, logs a shadow entry and falls back to `simulate_claude_md=False` (`decision: "allow"` unless another enforced gate denies) when shadowed, and skips disk simulation silently when both are `"off"`. | `{"decision": "allow"\|"deny"\|"ask", "reason": ...}` (exit `0`). Enforced `deny` returns before optional side-effect writes; visible gate-less `Directive.ask` renders directly as `"ask"`; shadowed `deny` logs redacted summaries to `antigravity-shadow.jsonl`. |
 | `PostToolUse` | `tool.post` or `tool.fail` | **Probe C (`run_command`):** parses verified `Command exited with code N.` + `Command output:` wire format in `frame.result` — exit `0` sets `tool.result = {"stdout": ..., "interrupted": False}` (`tool.post`, enabling `merge_guard_post` Layer-1 retirement); exit `!= 0` sets `tool.error = {"message": ..., "exit_code": N}` (`tool.fail` -> `PostToolUseFailure:Bash`); unmatched/backgrounded/truncated results without a parsed exit status withhold `tool.result = None` fail-closed on uncertainty so `merge_guard_post` does not prematurely retire approval tokens (`R13-S2`). Other tools (including `ask_question`) keep `tool.result = None`. **Probe D2 (`invoke_subagent` / `swarm(add)`):** extracts spawned child conversation UUIDs from `frame.result` into `antigravity-roles.json` so child hooks upgrade from `"pact-teammate"` to exact `TypeName`/`agentName`. | Always `{}`. Visible `inject`/`notify` directives queue to `PACT_HOME/pact-harness/antigravity-pending-<session>.jsonl` and drain on `PostInvocation` / next `PreInvocation`. |
 | `Stop` | `turn.stop` | Maps `continuationActive` to `payload.stop_hook_active`; preserves `terminationReason` and `fullyIdle` in `raw` **without** fabricating `background_tasks[]` from boolean `fullyIdle` (`F-03`). Queues visible diagnostics. | `{"decision": "continue", "reason": ...}` strictly on enforced block when `not continuationActive` AND `terminationReason in ("", "NO_TOOL_CALL")`; `{"decision": "allow"}` on all other paths (`F-03` / `Probe A2`). |
 
@@ -269,7 +269,7 @@ covering 10/10 `MUTATING_TOOLS` with 0 `DECLARED_UPSTREAM_ONLY` collisions).
 | `run_command` | `Bash` | `CommandLine` → `command`, `IsDaemon` → `run_in_background` (`Cwd` propagated); `PostToolUse.result` parsed for stdout and exit code (`Probe C`), withholding `tool.result = None` when exit status is unmatched (`R13-S2`). |
 | `manage_task` | `Bash` / `TaskStop` / unmapped | `Action == "send_input"` → `Bash` (`Input` → `command`); `Action == "kill"` → `TaskStop` (`TaskId` → `task_id`); `list`/`status` pass through unmapped. |
 | `edit_file` | `Edit` | `Path` → `file_path`, `Target` → `old_string`, `Replacement` → `new_string`; `Edits` simulates simultaneous hunks on `CLAUDE.md`. |
-| `write_file` | `Write` | `Path` → `file_path`, `Content` → `content`; `Append=True` simulates full `CLAUDE.md` content and fails closed on symlinks (`F-27`). |
+| `write_file` | `Write` | `Path` → `file_path`, `Content` → `content`; `Append=True` simulates full `CLAUDE.md` content when `pin_caps_gate` or `pin_staleness_gate` is active (failing closed on symlinks, non-regular files, or `> 256 KiB` targets when either pin gate is enforced; `F-27`, `R30-S2`). |
 | `read_file` | `Read` | `Path` → `file_path`; reading installed `skills/pact-bootstrap/SKILL.md` triggers Claim-on-Bootstrap lead promotion. |
 | `search_web` | `WebSearch` | `query` → `query`. |
 | `invoke_subagent` | `Agent` | Upgrades `PreToolUse` to `agent.spawn.pre` (one event per `Subagents[]` entry); `PostToolUse.result` extracts spawned child conversation UUIDs (`Probe D2`). |
@@ -409,17 +409,31 @@ ownership verified):
   across both `ag-<hash12>.sock` and legacy `antigravity.sock` identity records
   and warns if a live Antigravity worker outlived its `hooks/**` tree.
 
-### Fail-closed `PreToolUse` (`F-02`, `F-25`, `F-27`)
+### Fail-closed `PreToolUse` (`F-02`, `F-25`, `F-27`, `R30-S2`)
 
 Whenever any gate is enforced, startup/import/config crashes in
 `scripts/pact-hook.py`, invalid CLI arguments (`argparse` `SystemExit`),
 oversized (> 8 MiB) or malformed stdin, missing/mismatched `hookEventName`,
-symlinked `CLAUDE.md` `write_file(Append=True)`, or evaluation errors emit exit
-`0` with:
+or general evaluation errors emit exit `0` with:
 
 ```json
 {"decision": "deny", "reason": "PACT harness unavailable: ..."}
 ```
+
+`ClaudeMdSimulationError` (symlinked, non-regular, unreadable, or `> 256 KiB`
+`CLAUDE.md` during `write_file(Append=True)` or cumulative/ranged `edit_file` /
+`replace_file_content` / `multi_replace_file_content` simulation) is scoped
+strictly to `pin_caps_gate` and `pin_staleness_gate`:
+
+- When `pin_caps_gate` or `pin_staleness_gate` is enforced, it fails closed
+  (`{"decision": "deny", "reason": "PACT harness unavailable: ..."}`).
+- When shadowed (including default `mode: "shadow"`,
+  `enforceGates: ["git_commit_check"]`), it logs a redacted shadow entry to
+  `antigravity-shadow.jsonl` and falls back to `simulate_claude_md=False` so
+  the call returns `{"decision": "allow"}` while other enforced `PreToolUse`
+  gates (such as `bootstrap_gate`) still evaluate normally.
+- When both `pin_caps_gate` and `pin_staleness_gate` are `"off"`, `CLAUDE.md`
+  disk simulation is skipped silently without logging or denying.
 
 ## Role identity: `rootConversationId`, child-UUID map, and Claim-on-Bootstrap
 

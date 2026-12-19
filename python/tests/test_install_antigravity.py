@@ -878,7 +878,8 @@ def test_refuses_invalid_inputs_and_missing_uninstall_target(tmp_path: Path) -> 
     with pytest.raises(AntigravityInstallError, match="does not exist"):
         uninstall_antigravity(antigravity_home=agy_home)
 
-    # R31-S1: tampered/malformed manifest entry in any of the 5 lists raises BEFORE any unlink/rmdir.
+    # R31-S1 / R32-S4: tampered/malformed manifest entry in any collection raises BEFORE any unlink/rmdir,
+    # and user-added files inside copied skills (e.g. skills/n8n-code-javascript/USER_NOTES.md) stay untouched.
     tampered_home = tmp_path / "agy-r31-s1"
     installed = install_antigravity(
         source, antigravity_home=tampered_home, include_skills=True, include_mcp=True
@@ -886,6 +887,8 @@ def test_refuses_invalid_inputs_and_missing_uninstall_target(tmp_path: Path) -> 
     plugin_dir = installed.plugin_dir
     manifest_path = plugin_dir / MANIFEST_NAME
     original_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    user_notes = plugin_dir / "skills" / "n8n-code-javascript" / "USER_NOTES.md"
+    user_notes.write_text("# My local notes\n", encoding="utf-8")
     preserved_files = {
         rel: (plugin_dir / rel).read_bytes()
         for rel in (
@@ -896,6 +899,7 @@ def test_refuses_invalid_inputs_and_missing_uninstall_target(tmp_path: Path) -> 
             "assets/logo.svg",
             "scripts/pact-hook.py",
             "rules/AGENTS.md",
+            "skills/n8n-code-javascript/USER_NOTES.md",
         )
     }
     preserved_tree_counts = {
@@ -914,6 +918,26 @@ def test_refuses_invalid_inputs_and_missing_uninstall_target(tmp_path: Path) -> 
         ("wrappedVendoredSkillNames", [None]),
         ("commandSkillNames", ["../escape"]),
         ("commandSkillNames", "not-a-list"),
+        # R32-S4: corrupted ownedSkillFiles / bundledProtocols / bundledReferences
+        ("ownedSkillFiles", "corrupt"),
+        ("ownedSkillFiles", None),
+        ("ownedSkillFiles", []),
+        ("ownedSkillFiles", {"n8n-code-javascript": "not-a-list"}),
+        ("ownedSkillFiles", {"../escape": ["SKILL.md"]}),
+        ("ownedSkillFiles", {"n8n-code-javascript": ["../escape"]}),
+        ("ownedSkillFiles", {"n8n-code-javascript": ["/etc/passwd"]}),
+        ("ownedSkillFiles", {"n8n-code-javascript": ["a/./b"]}),
+        ("ownedSkillFiles", {"n8n-code-javascript": [123]}),
+        ("bundledProtocols", "not-a-list"),
+        ("bundledProtocols", None),
+        ("bundledProtocols", ["../escape"]),
+        ("bundledProtocols", ["/etc/passwd"]),
+        ("bundledProtocols", [123]),
+        ("bundledReferences", "not-a-list"),
+        ("bundledReferences", None),
+        ("bundledReferences", ["../escape"]),
+        ("bundledReferences", ["/etc/passwd"]),
+        ("bundledReferences", [123]),
     ):
         tampered_manifest = dict(original_manifest)
         tampered_manifest[bad_key] = bad_val
@@ -930,11 +954,30 @@ def test_refuses_invalid_inputs_and_missing_uninstall_target(tmp_path: Path) -> 
             assert actual_entries == expected_entries, (bad_key, bad_val, subdir)
         assert manifest_path.read_text(encoding="utf-8") == tampered_text
 
-    # Restoring the valid manifest allows clean uninstall.
+    # Restoring the valid manifest allows clean uninstall (preserving USER_NOTES.md inside n8n-code-javascript).
     manifest_path.write_text(json.dumps(original_manifest, indent=2) + "\n", encoding="utf-8")
+    user_notes.unlink()
     clean_un = uninstall_antigravity(antigravity_home=tampered_home)
     assert clean_un.removed is True
     assert not plugin_dir.exists()
+
+    # R32-S4 edge case: valid ownedSkillFiles dict mapping a copied skill to [] (or omitting it)
+    # must NOT trigger the legacy delete-everything fallback on user-added files!
+    sparse_home = tmp_path / "agy-r32-s4-sparse"
+    sparse_res = install_antigravity(
+        source, antigravity_home=sparse_home, include_skills=True, include_mcp=True
+    )
+    sparse_notes = sparse_res.plugin_dir / "skills" / "n8n-code-javascript" / "USER_NOTES.md"
+    sparse_notes.write_text("# Keep on sparse ownedSkillFiles\n", encoding="utf-8")
+    sparse_manifest_path = sparse_res.plugin_dir / MANIFEST_NAME
+    sparse_manifest = json.loads(sparse_manifest_path.read_text(encoding="utf-8"))
+    sparse_manifest["ownedSkillFiles"]["n8n-code-javascript"] = []
+    sparse_manifest_path.write_text(
+        json.dumps(sparse_manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    sparse_un = uninstall_antigravity(antigravity_home=sparse_home)
+    assert sparse_un.removed is True
+    assert sparse_notes.read_text(encoding="utf-8") == "# Keep on sparse ownedSkillFiles\n"
 
 
 def test_corrupt_existing_config_refuses_reinstall_until_reset(tmp_path: Path) -> None:
@@ -5785,6 +5828,10 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
                 res.plugin_dir / "skills" / "pact-wrap-up" / "references" / "full.md"
             ).read_text(encoding="utf-8")
             assert "(../../pact-pause/SKILL.md)" in wrap_full
+            # R32-N1: inline-backticked template links inside full.md also receive ../../../ prefix cleanly
+            assert "(../../../protocols/pact-variety.md" in wrap_full
+            assert "(protocols/pact-variety.md" not in wrap_full
+            assert "../../../../../../protocols/" not in wrap_full
         else:
             expected_prefix = "${PACT_PLUGIN_ROOT}" if scope_name == "workspace" else root_str
             assert f"({expected_prefix}/commands/orchestrate.md)" in proto_comp
@@ -5842,6 +5889,16 @@ def test_r18_n1_and_s2_commonmark_inline_fence_uppercase_scheme_and_depth_relati
     assert 'Read(file_path="protocols/pact-variety.md")' in depth3
     assert "[variety](../../../protocols/pact-variety.md#top)" in depth3
     assert "[team](../../../skills/pact-agent-teams/SKILL.md)" in depth3
+
+    # R32-N1: inline-backticked template Markdown links shift once while fenced blocks & prose stay intact
+    inline_template = (
+        f'`see [variety]({root_str}/protocols/pact-variety.md#q5)`\n'
+        f"```\n[fenced]({root_str}/protocols/pact-variety.md#f)\n```\n"
+    )
+    shifted_inline = _relativize_plugin_refs(inline_template, root.resolve(), link_depth=3)
+    assert "`see [variety](../../../protocols/pact-variety.md#q5)`" in shifted_inline
+    assert "../../../../../../protocols/" not in shifted_inline
+    assert "[fenced](protocols/pact-variety.md#f)" in shifted_inline
 
 
 def test_r18_n2_r19_s2_and_r19_n1_shim_jwt_redaction_and_broken_import_cli_override_fail_closed(

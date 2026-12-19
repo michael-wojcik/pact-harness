@@ -1864,9 +1864,7 @@ def _extract_spawned_child_ids(
         if isinstance(parsed_whole, (Mapping, list)):
             whole_candidates: list[str] = []
             _collect_from_json_value(parsed_whole, whole_candidates)
-            whole_ordered = _filter_candidates(whole_candidates)
-            if whole_ordered:
-                return whole_ordered
+            return _filter_candidates(whole_candidates)
         else:
             # Tier 1b (explicit host spawn-envelope lines) strictly precedes
             # Tier 1c (standalone JSON/NDJSON lines) in multiline non-JSON text (R23-C-N1).

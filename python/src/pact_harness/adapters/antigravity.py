@@ -792,8 +792,8 @@ def _has_symlink_ancestor(
     top-down on canonical prefix with zero ``..`` segments; checks strictly below.
     """
     if ".." not in target.parts and target.is_absolute():
-        ws_roots = _canonical_trusted_roots((base_dir, *extra_base_dirs))
-        home_root = _canonical_home_root()
+        ws_roots, raw_ws_roots = _trusted_roots((base_dir, *extra_base_dirs))
+        home_root, raw_home = _home_roots()
         for anc in reversed(target.parents):
             if anc == Path(anc.anchor):
                 continue
@@ -802,11 +802,11 @@ def _has_symlink_ancestor(
             except (OSError, RuntimeError):
                 return True
             if anc_resolved in ws_roots:
-                return _any_symlink_below(anc, target)
+                return _any_symlink_below(anc, target) or _has_untrusted_symlink_at_or_above(anc, raw_ws_roots)
             if home_root is not None and anc_resolved == home_root:
                 rel = target.relative_to(anc)
                 if len(rel.parts) >= 2 and rel.parts[0] == ".claude":
-                    return _any_symlink_below(anc, target)
+                    return _any_symlink_below(anc, target) or _has_untrusted_symlink_at_or_above(anc, (raw_home,) if raw_home else ())
     return _walk_strict_from_root(target)
 
 
@@ -1742,28 +1742,148 @@ def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
     return target
 
 
-def _canonical_trusted_roots(roots: Sequence[str | None]) -> set[Path]:
-    """Return canonical resolved paths for non-empty non-root workspace directories."""
+def _trusted_roots(roots: Sequence[str | None]) -> tuple[set[Path], tuple[Path, ...]]:
+    """Return ``(canonical_roots, raw_roots)`` for non-empty non-root workspace dirs (R32-S2)."""
     resolved_set: set[Path] = set()
+    raw_list: list[Path] = []
     for raw in roots:
         if not isinstance(raw, str) or not raw.strip():
             continue
         try:
-            candidate = Path(raw).expanduser().resolve()
+            expanded = Path(raw).expanduser()
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if (
+            expanded.is_absolute()
+            and ".." not in expanded.parts
+            and expanded != Path(expanded.anchor)
+        ):
+            raw_list.append(expanded)
+        try:
+            candidate = expanded.resolve()
         except (OSError, ValueError, RuntimeError):
             continue
         if candidate != Path(candidate.anchor):
             resolved_set.add(candidate)
-    return resolved_set
+    return resolved_set, tuple(raw_list)
+
+
+def _canonical_trusted_roots(roots: Sequence[str | None]) -> set[Path]:
+    """Return canonical resolved paths for non-empty non-root workspace directories."""
+    return _trusted_roots(roots)[0]
+
+
+def _home_roots() -> tuple[Path | None, Path | None]:
+    """Return ``(canonical_home, raw_home)`` for ``~/.claude/...`` mount matching (R32-S2)."""
+    try:
+        raw_home = Path.home()
+    except (OSError, ValueError, RuntimeError):
+        return None, None
+    if raw_home == Path(raw_home.anchor):
+        return None, None
+    raw_clean = (
+        raw_home
+        if (raw_home.is_absolute() and ".." not in raw_home.parts)
+        else None
+    )
+    try:
+        resolved = raw_home.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None, raw_clean
+    resolved_clean = resolved if resolved != Path(resolved.anchor) else None
+    return resolved_clean, raw_clean
 
 
 def _canonical_home_root() -> Path | None:
     """Return canonical resolved user home directory (for ``~/.claude/...`` mount matching)."""
+    return _home_roots()[0]
+
+
+def _ancestors_root_owned_and_unwritable(path: Path) -> bool:
+    """True when every ancestor strictly above ``path`` is root-owned and non-0o022."""
+    parent = Path(os.path.abspath(str(path))).parent
+    parts = parent.parts
+    if not parts:
+        return False
+    cur = Path(parts[0])
+    chain = [cur]
+    for part in parts[1:]:
+        cur = cur / part
+        chain.append(cur)
+    for anc in chain:
+        try:
+            lst = os.lstat(anc)
+            if stat.S_ISLNK(lst.st_mode):
+                if lst.st_uid != 0:
+                    return False
+                st = os.stat(anc)
+            else:
+                st = lst
+        except OSError:
+            return False
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != 0
+            or (stat.S_IMODE(st.st_mode) & 0o022) != 0
+        ):
+            return False
+    return True
+
+
+def _is_root_owned_os_root_symlink(path: Path) -> bool:
+    """True when ``path`` is in ``_OS_ROOT_SYMLINKS``, root-owned, and points to a root-owned dir."""
+    if path not in _OS_ROOT_SYMLINKS:
+        return False
     try:
-        home = Path.home().resolve()
-    except (OSError, ValueError, RuntimeError):
-        return None
-    return home if home != Path(home.anchor) else None
+        lst = os.lstat(path)
+        if not stat.S_ISLNK(lst.st_mode) or lst.st_uid != 0:
+            return False
+        if not _ancestors_root_owned_and_unwritable(path):
+            return False
+        st = os.stat(path)
+        return stat.S_ISDIR(st.st_mode) and st.st_uid == 0
+    except OSError:
+        return False
+
+
+def _is_trusted_os_mount_symlink(path: Path) -> bool:
+    """True when ``path`` is a root-owned OS mount symlink with root-owned non-0o022 ancestors/target (R32-S2)."""
+    try:
+        lst = os.lstat(path)
+        if not stat.S_ISLNK(lst.st_mode) or lst.st_uid != 0:
+            return False
+        if not _ancestors_root_owned_and_unwritable(path):
+            return False
+        st = os.stat(path)
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != 0
+            or (stat.S_IMODE(st.st_mode) & 0o022) != 0
+        ):
+            return False
+        resolved = path.resolve()
+        return _ancestors_root_owned_and_unwritable(resolved)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _has_untrusted_symlink_at_or_above(
+    anchor: Path, raw_roots: Sequence[Path]
+) -> bool:
+    """True when any symlink at/above ``anchor`` is neither a configured raw root prefix nor a trusted OS mount symlink (R32-S2)."""
+    if not anchor.is_absolute():
+        return True
+    current = Path(anchor.anchor)
+    for part in anchor.parts[1:]:
+        current = current / part
+        if not current.is_symlink():
+            continue
+        if any(current == root or current in root.parents for root in raw_roots):
+            continue
+        if _is_root_owned_os_root_symlink(current) or _is_trusted_os_mount_symlink(current):
+            continue
+        return True
+    return False
 
 
 def _any_symlink_below(anchor: Path, target: Path) -> bool:
@@ -1780,7 +1900,7 @@ def _any_symlink_below(anchor: Path, target: Path) -> bool:
 
 
 def _walk_strict_from_root(target: Path) -> bool:
-    """Walk ``target`` from filesystem root or CWD, skipping only OS-standard root symlinks."""
+    """Walk ``target`` from filesystem root or CWD, skipping only root-owned OS root symlinks."""
     if target.is_absolute():
         current = Path(target.anchor)
         parts = target.parts[1:]
@@ -1789,7 +1909,7 @@ def _walk_strict_from_root(target: Path) -> bool:
         parts = target.parts
     for part in parts:
         current = current / part
-        if current in _OS_ROOT_SYMLINKS:
+        if _is_root_owned_os_root_symlink(current):
             continue
         if current.is_symlink():
             return True
