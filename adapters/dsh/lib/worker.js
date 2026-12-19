@@ -18,7 +18,14 @@
 
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fchmodSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -31,6 +38,48 @@ const CHILD_EXIT_TIMEOUT_MS = 5000;
 //: request BEFORE it dispatches any hook, so a retry cannot double-apply a
 //: gate; the bound only stops a pathological tree that keeps changing.
 export const MAX_TREE_RETRIES = 4;
+
+/**
+ * Create (if missing) and atomically tighten `<stateRoot>/pact-harness` to 0o700
+ * via `O_NOFOLLOW | O_DIRECTORY` + `fchmodSync`, refusing symlinks and non-dirs (R24-C-N4).
+ */
+function ensurePrivateHarnessDir(directory) {
+  mkdirSync(path.dirname(directory), { recursive: true });
+  try {
+    mkdirSync(directory, { mode: 0o700 });
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw error;
+  }
+  const flags =
+    fsConstants.O_RDONLY |
+    (fsConstants.O_DIRECTORY || 0) |
+    (fsConstants.O_NOFOLLOW || 0);
+  let fd;
+  try {
+    fd = openSync(directory, flags);
+  } catch (error) {
+    if (error && (error.code === 'ELOOP' || error.code === 'ENOTDIR')) {
+      throw new Error(
+        `refusing symlinked or non-directory pact-harness path: ${directory}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isDirectory()) {
+      throw new Error(`refusing non-directory pact-harness path: ${directory}`);
+    }
+    try {
+      fchmodSync(fd, 0o700);
+    } catch {
+      // best effort if directory cannot be chmodded
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
 
 let socketCounter = 0;
 
@@ -184,16 +233,10 @@ export class HarnessWorker {
     this.stopping = false;
     this.socketPath = this.#nextSocketPath(this.generation === 1);
     const socketDir = path.dirname(this.socketPath);
-    mkdirSync(socketDir, { recursive: true, mode: 0o700 });
     if (path.basename(socketDir) === 'pact-harness') {
-      try {
-        const st = lstatSync(socketDir);
-        if (!st.isSymbolicLink() && st.isDirectory()) {
-          chmodSync(socketDir, 0o700);
-        }
-      } catch {
-        // best effort if directory cannot be chmodded
-      }
+      ensurePrivateHarnessDir(socketDir);
+    } else {
+      mkdirSync(socketDir, { recursive: true, mode: 0o700 });
     }
     const args = ['-m', 'pact_harness', 'serve', '--socket', this.socketPath];
     if (this.pluginRoot) args.push('--plugin-root', String(this.pluginRoot));

@@ -6331,3 +6331,155 @@ def test_r22_s2_install_antigravity_preflights_env_paths_before_venv_and_without
         assert "Traceback" not in cap.err
         assert cap.err.startswith("pact: "), cap.err
         assert not agy_no_home.exists()
+
+
+def test_r24_c_s1_install_antigravity_strips_and_rejects_blank_python(
+    tmp_path: Path,
+) -> None:
+    """R24-C-S1: install_antigravity() rejects blank python and strips leading/trailing spaces across mcp_config.json, pact-config.json, and hooks.json."""
+    source = pin_plugin_root()
+
+    # 1) Blank or whitespace-only python raises AntigravityInstallError
+    for blank_py in ("", "   "):
+        with pytest.raises(AntigravityInstallError, match="--python must not be empty"):
+            install_antigravity(
+                source,
+                antigravity_home=tmp_path / f"agy-blank-{len(blank_py)}",
+                python=blank_py,
+                include_skills=False,
+            )
+
+    # 2) Leading/trailing spaces on python are stripped before writing all 3 artifacts (global & workspace)
+    res_global = install_antigravity(
+        source,
+        antigravity_home=tmp_path / "agy-padded-global",
+        python=f"  {sys.executable}  ",
+        include_skills=False,
+    )
+    cfg_g = json.loads(res_global.config_path.read_text(encoding="utf-8"))
+    mcp_g = json.loads(res_global.mcp_config_path.read_text(encoding="utf-8"))  # type: ignore[union-attr]
+    hooks_g = json.loads(res_global.hooks_path.read_text(encoding="utf-8"))
+    def _all_hook_commands(hooks_doc: dict[str, object]) -> list[str]:
+        cmds: list[str] = []
+        for entries in hooks_doc["pact-harness"].values():  # type: ignore[union-attr]
+            for entry in entries:
+                if "command" in entry:
+                    cmds.append(entry["command"])
+                for sub in entry.get("hooks", []):
+                    cmds.append(sub["command"])
+        return cmds
+
+    assert cfg_g["python"] == sys.executable
+    assert mcp_g["mcpServers"]["pact"]["command"] == sys.executable
+    g_cmds = _all_hook_commands(hooks_g)
+    assert len(g_cmds) == 6
+    for cmd in g_cmds:
+        assert cmd == cmd.strip()
+        assert not cmd.startswith(" ")
+        assert f"  {sys.executable}" not in cmd and f"{sys.executable}  " not in cmd
+
+    ws_target = tmp_path / "ws-padded"
+    ws_target.mkdir()
+    res_ws = install_antigravity(
+        source,
+        scope="workspace",
+        target=ws_target,
+        python="  python3  ",
+        include_skills=False,
+    )
+    cfg_w = json.loads(res_ws.config_path.read_text(encoding="utf-8"))
+    mcp_w = json.loads(res_ws.mcp_config_path.read_text(encoding="utf-8"))  # type: ignore[union-attr]
+    hooks_w = json.loads(res_ws.hooks_path.read_text(encoding="utf-8"))
+    assert cfg_w["python"] == "python3"
+    assert mcp_w["mcpServers"]["pact"]["command"] == "python3"
+    w_cmds = _all_hook_commands(hooks_w)
+    assert len(w_cmds) == 6
+    for cmd in w_cmds:
+        assert cmd.startswith("python3 ")
+
+
+def test_r24_c_s3_preflight_blocks_nested_symlinks_before_ensure_venv(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R24-C-S3: nested symlinks under agents/, protocols/, reference/, and owned skills/ fail preflight BEFORE ensure_venv() creates <state_root>/venv."""
+    from pact_harness.install.antigravity import preflight_install_destination
+
+    source = pin_plugin_root()
+    agy_home = tmp_path / "agy-r24-s3"
+    base_state = tmp_path / "state-r24-s3-init"
+    res = install_antigravity(
+        source,
+        antigravity_home=agy_home,
+        state_root=base_state,
+        include_skills=True,
+    )
+    plugin_dir = res.plugin_dir
+    decoy = tmp_path / "decoy.txt"
+    decoy.write_text("decoy\n", encoding="utf-8")
+
+    # Locate one real bundled protocol, one owned command skill, one owned vendored skill,
+    # and one wrapped vendored skill's references/full.md from this install.
+    manifest = json.loads((plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8"))
+    proto_rel = next(
+        p for p in manifest["bundledProtocols"] if (plugin_dir / "protocols" / p).is_file()
+    )
+    cmd_name = manifest["commandSkillNames"][0]
+    copied_skill = (manifest.get("copiedVendoredSkills") or [None])[0]
+    wrapped_skill = (manifest.get("wrappedVendoredSkillNames") or [None])[0]
+
+    targets: list[tuple[str, Path]] = [
+        ("agent_md", plugin_dir / "agents" / "pact-orchestrator.md"),
+        ("protocol_md", plugin_dir / "protocols" / proto_rel),
+        ("command_skill_md", plugin_dir / "skills" / cmd_name / "SKILL.md"),
+    ]
+    if copied_skill:
+        targets.append(("copied_vendored_md", plugin_dir / "skills" / copied_skill / "SKILL.md"))
+    if wrapped_skill:
+        targets.append(("wrapped_vendored_md", plugin_dir / "skills" / wrapped_skill / "SKILL.md"))
+        for ref_name in ("full.md", "full-skill.md"):
+            cand = plugin_dir / "skills" / wrapped_skill / "references" / ref_name
+            if cand.is_file():
+                targets.append(("wrapped_vendored_full_md", cand))
+                break
+
+    for label, target_path in targets:
+        orig_bytes = target_path.read_bytes()
+        venv_state = tmp_path / f"venv-state-{label}"
+        target_path.unlink()
+        target_path.symlink_to(decoy)
+        try:
+            rc = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--venv",
+                    "--antigravity-home",
+                    str(agy_home),
+                    "--state-root",
+                    str(venv_state),
+                ]
+            )
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (label, cap)
+            assert "Traceback" not in cap.err
+            assert "symlink" in cap.err.lower(), (label, cap.err)
+            assert not (venv_state / "venv").exists(), (
+                f"{label}: ensure_venv must not create {venv_state / 'venv'} when nested symlink is present"
+            )
+        finally:
+            target_path.unlink()
+            target_path.write_bytes(orig_bytes)
+
+    # R8-B1 preservation: an unowned user symlink under skills/<custom> must NOT trip preflight
+    user_skill_link = plugin_dir / "skills" / "user-custom-skill"
+    user_skill_link.symlink_to(decoy)
+    try:
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=agy_home,
+            plugin_root=source,
+            include_skills=True,
+        )
+    finally:
+        user_skill_link.unlink()

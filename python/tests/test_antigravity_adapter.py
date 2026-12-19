@@ -13358,9 +13358,11 @@ def test_cycle22_track1_regressions(
     assert team_name_for_session("proj-1234") == "session--123"
     assert team_name_for_session("ABCD1234") == "session-1234"
     assert team_name_for_session("123") == "session-123"
-    assert team_name_for_session("1234----") == "session-1234"
+    assert team_name_for_session("1234----") == "session-1234----"
+    assert team_name_for_session("my-test-1") == "session--e-"
     assert team_name_for_session("ZZZZZZZZ") == "session-00000000"
     assert bridge_mod._normalize_team_name("session--123") == "session--123"
+    assert bridge_mod._normalize_team_name("session--e-") == "session--e-"
     assert bridge_mod._normalize_team_name("Session_ABC_123") == "session-abc-123"
 
     # ── 2. R22-C-B1 Scenario A: real vendored session_init + bootstrap_marker_writer + bootstrap_gate ──
@@ -13777,9 +13779,86 @@ def test_cycle22_track1_regressions(
         assert sw_roles[child_sw]["agentType"] == "pact-secretary"
         assert sw_roles[child_sw]["agentName"] == "secretary"
 
-    # ── 7. R22-C-N1: antigravity-tool-catalog.json cites module-level LIVE_NATIVE_TOOLS symbol ──
-    catalog_path = paths.find_harness_root() / "docs" / "conformance" / "antigravity-tool-catalog.json"  # type: ignore[operator]
+    # ── 7. R22-C-N1 & R24-C-N3: antigravity conformance JSON symbol & clean dshVersion ──
+    harness_root = paths.find_harness_root()
+    assert harness_root is not None
+    catalog_path = harness_root / "docs" / "conformance" / "antigravity-tool-catalog.json"
+    claim_matrix_path = harness_root / "docs" / "conformance" / "antigravity-claim-matrix.json"
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    claim_matrix = json.loads(claim_matrix_path.read_text(encoding="utf-8"))
     source_str = catalog["snapshot"]["source"]
     assert "pact_harness.adapters.antigravity.LIVE_NATIVE_TOOLS" in source_str
     assert "AntigravityAdapter.LIVE_NATIVE_TOOLS" not in source_str
+    assert catalog["observed"]["dshVersion"] == "agy-1.6.0"
+    assert claim_matrix["evidenceProfile"]["dshVersion"] == "agy-1.6.0"
+
+    # ── 8. R24-C-S2: non-UUID trailing-hyphen session ("my-test-1" -> "session--e-") end-to-end ──
+    st_r24 = tmp_path / "st-c24-s2"
+    repo_r24 = tmp_path / "repo-c24-s2"
+    _init_git_repo(repo_r24)
+    (repo_r24 / "README.md").write_text("hello r24\n", encoding="utf-8")
+    cfg_r24 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"bootstrap_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st_r24,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    sid_r24 = "my-test-1"
+    handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId=sid_r24,
+            rootConversationId=sid_r24,
+            cwd=str(repo_r24),
+            workspacePaths=[str(repo_r24)],
+        ),
+        cfg_r24,
+    )
+    assert resolve_session_team_name(st_r24, sid_r24, str(repo_r24)) == "session--e-"
+    r24_team_cfg_path = st_r24 / "teams" / "session--e-" / "config.json"
+    assert r24_team_cfg_path.is_file()
+    assert not (st_r24 / "teams" / "session--e").exists()
+
+    edit_r24 = _base_frame(
+        "PreToolUse",
+        conversationId=sid_r24,
+        rootConversationId=sid_r24,
+        cwd=str(repo_r24),
+        workspacePaths=[str(repo_r24)],
+        toolCall={
+            "id": "t-r24-edit",
+            "name": "edit_file",
+            "args": {"Path": str(repo_r24 / "README.md"), "Target": "hello r24", "Replacement": "hi r24"},
+        },
+    )
+    assert handle_hook_payload(edit_r24, cfg_r24)["decision"] == "deny"
+
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=sid_r24,
+            rootConversationId=sid_r24,
+            cwd=str(repo_r24),
+            workspacePaths=[str(repo_r24)],
+            toolCall={
+                "id": "t-r24-sec",
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "pact-secretary",
+                    "Role": "Session Secretary",
+                    "Prompt": "Deliver session briefing.",
+                },
+            },
+        ),
+        cfg_r24,
+    )
+    r24_team_cfg = json.loads(r24_team_cfg_path.read_text(encoding="utf-8"))
+    assert "secretary" in [m["name"] for m in r24_team_cfg["members"]]
+    assert (st_r24 / "teams" / "session--e-" / "inboxes" / "secretary.json").is_file()
+    r24_marker = st_r24 / "pact-sessions" / repo_r24.name / sid_r24 / "bootstrap-complete"
+    assert r24_marker.is_file()
+    assert handle_hook_payload(edit_r24, cfg_r24) == {"decision": "allow"}

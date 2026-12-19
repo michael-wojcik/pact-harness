@@ -12,7 +12,19 @@
  * enforcement is the one failure the harness exists to prevent.
  */
 
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fchmodSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -681,19 +693,53 @@ export function registerSkills(ctx, settings, logger) {
   return skills.length + commands.length;
 }
 
+/**
+ * Create (if missing) and atomically tighten `<stateRoot>/pact-harness` to 0o700
+ * via `O_NOFOLLOW | O_DIRECTORY` + `fchmodSync`, refusing symlinks and non-dirs (R24-C-N4).
+ */
+function ensurePrivateHarnessDir(directory) {
+  mkdirSync(path.dirname(directory), { recursive: true });
+  try {
+    mkdirSync(directory, { mode: 0o700 });
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw error;
+  }
+  const flags =
+    fsConstants.O_RDONLY |
+    (fsConstants.O_DIRECTORY || 0) |
+    (fsConstants.O_NOFOLLOW || 0);
+  let fd;
+  try {
+    fd = openSync(directory, flags);
+  } catch (error) {
+    if (error && (error.code === 'ELOOP' || error.code === 'ENOTDIR')) {
+      throw new Error(
+        `refusing symlinked or non-directory pact-harness path: ${directory}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isDirectory()) {
+      throw new Error(`refusing non-directory pact-harness path: ${directory}`);
+    }
+    try {
+      fchmodSync(fd, 0o700);
+    } catch {
+      // best effort if directory cannot be chmodded
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Write a startup record so a boot can be proven without a model. */
 export function recordActivation(settings, extra = {}) {
   const root = settings.stateRoot ?? path.join(os.homedir(), '.pact');
   const directory = path.join(String(root), 'pact-harness');
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  try {
-    const st = lstatSync(directory);
-    if (!st.isSymbolicLink() && st.isDirectory()) {
-      chmodSync(directory, 0o700);
-    }
-  } catch {
-    // best effort if directory cannot be chmodded
-  }
+  ensurePrivateHarnessDir(directory);
   const record = {
     schemaVersion: 1,
     activatedAt: new Date().toISOString(),
@@ -703,22 +749,41 @@ export function recordActivation(settings, extra = {}) {
     ...extra,
   };
   const activationPath = path.join(directory, 'dsh-activation.json');
+  try {
+    if (lstatSync(activationPath).isSymbolicLink()) {
+      throw new Error(`refusing symlinked activation record path: ${activationPath}`);
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
   const tmpPath = path.join(
     directory,
     `.dsh-activation.${process.pid}.${randomUUID()}.tmp`,
   );
+  const tmpFlags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_EXCL |
+    (fsConstants.O_NOFOLLOW || 0);
+  let createdTemp = false;
   try {
-    writeFileSync(tmpPath, JSON.stringify(record, null, 2), {
-      mode: 0o600,
-      flag: 'wx',
-    });
-    chmodSync(tmpPath, 0o600);
-    renameSync(tmpPath, activationPath);
-  } catch (error) {
+    const tmpFd = openSync(tmpPath, tmpFlags, 0o600);
+    createdTemp = true;
     try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // nothing to clean
+      writeFileSync(tmpFd, JSON.stringify(record, null, 2));
+      fchmodSync(tmpFd, 0o600);
+    } finally {
+      closeSync(tmpFd);
+    }
+    renameSync(tmpPath, activationPath);
+    createdTemp = false;
+  } catch (error) {
+    if (createdTemp) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // nothing to clean
+      }
     }
     throw error;
   }

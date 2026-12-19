@@ -354,42 +354,111 @@ function cleanupStaleTemporaries(directory) {
   }
 }
 
+/**
+ * Create (if missing) and atomically tighten `<stateRoot>/pact-harness` to 0o700
+ * via `O_NOFOLLOW | O_DIRECTORY` + `fchmodSync`, refusing symlinks and non-dirs (R24-C-N4).
+ */
+function ensurePrivateHarnessDir(directory) {
+  fs.mkdirSync(path.dirname(directory), { recursive: true });
+  try {
+    fs.mkdirSync(directory, { mode: 0o700 });
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw error;
+  }
+  const flags =
+    fs.constants.O_RDONLY |
+    (fs.constants.O_DIRECTORY || 0) |
+    (fs.constants.O_NOFOLLOW || 0);
+  let fd;
+  try {
+    fd = fs.openSync(directory, flags);
+  } catch (error) {
+    if (error && (error.code === 'ELOOP' || error.code === 'ENOTDIR')) {
+      throw new Error(
+        `refusing symlinked or non-directory pact-harness path: ${directory}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isDirectory()) {
+      throw new Error(`refusing non-directory pact-harness path: ${directory}`);
+    }
+    try {
+      fs.fchmodSync(fd, 0o700);
+    } catch {
+      // best effort if directory cannot be chmodded
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+let tempSequence = 0;
+
+function nextTempToken() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  tempSequence += 1;
+  return Date.now() + '.' + tempSequence;
+}
+
 /** Atomic temp+rename, mode 0600; a failed write keeps the previous record. */
 export function writeForgeReadinessRecord(stateRoot, record) {
   const directory = path.join(String(stateRoot), 'pact-harness');
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  try {
-    const st = fs.lstatSync(directory);
-    if (!st.isSymbolicLink() && st.isDirectory()) {
-      fs.chmodSync(directory, 0o700);
-    }
-  } catch {
-    // best effort if directory cannot be chmodded
-  }
+  ensurePrivateHarnessDir(directory);
   cleanupStaleTemporaries(directory);
   const target = path.join(directory, RECORD_FILE);
+  try {
+    if (fs.lstatSync(target).isSymbolicLink()) {
+      throw new Error(`refusing symlinked forge readiness record path: ${target}`);
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
   const temporary = path.join(
     directory,
-    '.forge-readiness.' + process.pid + '.' + Date.now() + '.tmp',
+    '.forge-readiness.' + process.pid + '.' + nextTempToken() + '.tmp',
   );
+  const tmpFlags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW || 0);
+  let createdTemp = false;
   try {
-    fs.writeFileSync(temporary, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
-    fs.chmodSync(temporary, 0o600);
+    const tmpFd = fs.openSync(temporary, tmpFlags, 0o600);
+    createdTemp = true;
+    try {
+      fs.writeFileSync(tmpFd, JSON.stringify(record, null, 2) + '\n');
+      fs.fchmodSync(tmpFd, 0o600);
+    } finally {
+      fs.closeSync(tmpFd);
+    }
     fs.renameSync(temporary, target);
+    createdTemp = false;
     return target;
   } catch (error) {
-    try {
-      fs.rmSync(temporary, { force: true });
-    } catch {
-      // nothing to clean
+    if (createdTemp) {
+      try {
+        fs.rmSync(temporary, { force: true });
+      } catch {
+        // nothing to clean
+      }
+      createdTemp = false;
     }
     throw error;
   } finally {
-    // The record copy is the deliverable; a temp file must never survive.
-    try {
-      if (fs.existsSync(temporary)) fs.rmSync(temporary, { force: true });
-    } catch {
-      // already gone
+    // The record copy is the deliverable; a temp file we created must never survive.
+    if (createdTemp) {
+      try {
+        if (fs.existsSync(temporary)) fs.rmSync(temporary, { force: true });
+      } catch {
+        // already gone
+      }
     }
   }
 }

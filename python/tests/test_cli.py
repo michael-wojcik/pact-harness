@@ -2768,3 +2768,95 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
         assert probe_calls == [], f"probe must be skipped on partial poisoned-HOME env, got {probe_calls}"
 
     mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+
+
+def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R24-C-S1: pact doctor rejects leading/trailing whitespace in mcp_config.json command and skips probing."""
+    from pact_harness.install.antigravity import install_antigravity
+    from pact_harness.paths import resolve_plugin_root
+
+    home = tmp_path / "home-r24-s1"
+    state = tmp_path / "state-r24-s1"
+    agy_cfg = tmp_path / "agy-r24-s1"
+    home.mkdir()
+    state.mkdir()
+    agy_cfg.mkdir()
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    source_plugin = resolve_plugin_root()
+    assert source_plugin is not None
+    res = install_antigravity(
+        source_plugin,
+        antigravity_home=agy_cfg,
+        state_root=state,
+        include_skills=False,
+    )
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    mcp_data = json.loads(mcp_path.read_text(encoding="utf-8"))
+    mcp_data["mcpServers"]["pact"]["command"] = f" {sys.executable} "
+    mcp_path.write_text(json.dumps(mcp_data, indent=2) + "\n", encoding="utf-8")
+
+    probe_calls: list[object] = []
+    monkeypatch.setattr(
+        cli,
+        "_probe_antigravity_mcp_server",
+        lambda *a, **kw: (probe_calls.append((a, kw)), {"ok": True, "tools": []})[1],
+    )
+    rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    cap = capsys.readouterr()
+    assert rc == cli.EXIT_PROBLEM, cap
+    assert "Traceback" not in cap.err
+    doc = json.loads(cap.out)
+    assert any("leading or trailing whitespace" in err for err in doc["errors"]), doc["errors"]
+    assert doc["antigravity_plugin"]["mcp_probe"] is None
+    assert probe_calls == []
+
+
+def test_r24_c_n2_direct_parser_antigravity_hook_preserves_repeated_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R24-C-N2: direct build_parser().parse_args() + args.func(args) preserves repeated flags and sticky blank --config errors matching cli.main()."""
+    valid_off = tmp_path / "valid-off-config.json"
+    valid_off.write_text(json.dumps({"mode": "off", "enforceGates": []}) + "\n", encoding="utf-8")
+
+    parser = cli.build_parser()
+    parsed = parser.parse_args(
+        ["antigravity", "hook", "--config", "", "--config", str(valid_off), "--event", "PreToolUse"]
+    )
+    assert parsed.config == str(valid_off)
+    assert parsed.event == "PreToolUse"
+
+    pretool_payload = json.dumps(
+        {"hookEventName": "PreToolUse", "toolName": "run_command", "toolInput": {"command": "git commit -m x"}}
+    )
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(pretool_payload))
+    code = parsed.func(parsed)
+    out = capsys.readouterr().out
+    assert code == cli.EXIT_OK
+    decision_payload = json.loads(out)
+    assert decision_payload["decision"] == "deny", decision_payload
+
+    # Second parse on the same parser does not share recorded argv state and allows mode="off"
+    parsed_clean = parser.parse_args(
+        ["antigravity", "hook", "--config", str(valid_off), "--event", "PreToolUse"]
+    )
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(pretool_payload))
+    code_clean = parsed_clean.func(parsed_clean)
+    out_clean = capsys.readouterr().out
+    assert code_clean == cli.EXIT_OK
+    assert json.loads(out_clean)["decision"] == "allow"

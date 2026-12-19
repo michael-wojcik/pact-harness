@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "observed": {
-    "dshVersion": "agy-1.6.0 (schema-v1 host-version field)",
+    "dshVersion": "agy-1.6.0",
     "profile": "pact-harness native plugin (Tier T2)",
     "agentPreset": null,
     "captureScope": "agent",

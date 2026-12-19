@@ -159,6 +159,11 @@ _OS_ROOT_SYMLINKS: tuple[Path, ...] = (
 #: Strict board member slug regex matching mcp/board.py::_slug.
 _BOARD_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 
+#: Vendored pact_context.py::generate_team_name() output shape (R24-C-S2).
+#: Allows non-UUID trailing-hyphen names like ``session--e-`` up to 64 chars total
+#: so bridge mirroring stays 100% aligned with vendored hooks.
+_VENDORED_SESSION_TEAM_RE = re.compile(r"^session-[a-f0-9-]{1,56}$")
+
 #: Tag written into bridge-mirrored teams/<team>/config.json so the MCP board
 #: can safely adopt bridge-created mirrors while refusing foreign directories.
 MIRRORED_BY_TAG = "antigravity-bridge"
@@ -2531,13 +2536,18 @@ def _synthesize_session_start_payload(payload: Mapping[str, Any]) -> dict[str, A
 
 
 def _normalize_team_name(raw_name: str) -> str:
-    """Validate path safety and normalize a team name to ``board_legacy.py`` SAFE_COMPONENT.
+    """Validate path safety and normalize a team name for bridge/vendored parity.
 
     Refuses unsafe path components (``/``, ``..``, control chars, etc.) with
-    ``ValueError`` BEFORE normalizing safe mixed-case/underscored identifiers
-    (e.g. ``Session_ABC_123`` -> ``session-abc-123``) to match
-    ``^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`` (<= 64 chars) so ``board_legacy.py``
-    can always adopt bridge-mirrored teams (COLD-N8).
+    ``ValueError``. Preserves already-valid ``board_legacy.py`` SAFE_COMPONENT
+    slugs (``^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$``, <= 64 chars) AND vendored
+    ``generate_team_name()`` outputs (``^session-[a-f0-9-]{1,56}$``, e.g.
+    ``session--e-`` for non-UUID session IDs) verbatim so bridge mirroring never
+    diverges from vendored hooks (R22-C-B1 / R24-C-S2). Real UUID team names
+    (``session-xxxxxxxx``) satisfy both vendored ``generate_team_name()`` and
+    ``board_legacy.SAFE_COMPONENT``. Non-conforming safe identifiers (e.g.
+    ``Session_ABC_123`` -> ``session-abc-123``) normalize to ``_BOARD_SLUG_RE``
+    (COLD-N8).
     """
     if (
         not isinstance(raw_name, str)
@@ -2545,7 +2555,10 @@ def _normalize_team_name(raw_name: str) -> str:
         or not _SAFE_PATH_COMPONENT_RE.fullmatch(raw_name)
     ):
         raise ValueError(f"unsafe team name: {raw_name!r}")
-    if len(raw_name) <= 64 and _BOARD_SLUG_RE.fullmatch(raw_name):
+    if len(raw_name) <= 64 and (
+        _BOARD_SLUG_RE.fullmatch(raw_name)
+        or _VENDORED_SESSION_TEAM_RE.fullmatch(raw_name)
+    ):
         return raw_name
     slug = re.sub(r"[^a-z0-9-]+", "-", raw_name.lower()).strip("-")[:64].rstrip("-")
     if slug and _BOARD_SLUG_RE.fullmatch(slug):
@@ -2579,17 +2592,16 @@ def _normalize_member_name(raw_name: str, *, fallback_prefix: str = "agent") -> 
 
 
 def team_name_for_session(session_id: str) -> str:
-    """Derive the session team name matching vendored ``generate_team_name`` (R22-C-B1)."""
+    """Derive the session team name matching vendored ``generate_team_name`` (R22-C-B1 / R24-C-S2).
+
+    Matches ``pact_context.py::generate_team_name()`` character-for-character
+    for all non-empty ``[a-f0-9-]`` prefixes (including non-UUID trailing-hyphen
+    names such as ``my-test-1`` -> ``session--e-``); real UUIDs (``session-xxxxxxxx``)
+    satisfy both vendored hooks and ``board_legacy.SAFE_COMPONENT``.
+    """
     cleaned = str(session_id or "")
     suffix = re.sub(r"[^a-f0-9-]", "", cleaned[:8])
-    candidate = f"session-{suffix}" if suffix else ""
-    if candidate and _BOARD_SLUG_RE.fullmatch(candidate):
-        return candidate
-    trimmed = suffix.rstrip("-")
-    candidate_trimmed = f"session-{trimmed}" if trimmed else ""
-    if candidate_trimmed and _BOARD_SLUG_RE.fullmatch(candidate_trimmed):
-        return candidate_trimmed
-    return "session-00000000"
+    return f"session-{suffix}" if suffix else "session-00000000"
 
 
 def _project_slug(project_dir: str | None) -> str:

@@ -1896,11 +1896,224 @@ def _preflight_destination_entries(
         _assert_absent_or_non_dir_file(rules_path, "rules file")
 
 
+def _preflight_nested_owned_entries(
+    destination: Path,
+    *,
+    resolved_plugin_root: Path | None,
+    playbook: Any | None,
+    previous_agent_names: Sequence[str],
+    previous_command_skills: Sequence[str],
+    previous_wrapped_vendored: set[str],
+    previous_copied_vendored: set[str],
+    previous_bundled_protocols: Sequence[str],
+    previous_bundled_references: Sequence[str],
+    previous_source_roots: Sequence[Path],
+    include_skills: bool,
+) -> None:
+    """Audit installer-owned nested files/dirs under protocols/, reference/, agents/, and skills/ (R24-C-S3).
+
+    Shared SSOT between ``preflight_install_destination()`` (before ``ensure_venv()``)
+    and ``install_antigravity()`` so pre-existing symlinks or file/dir type collisions
+    fail before any external or destination writes while preserving unowned user skills
+    (R8-B1).
+    """
+    protocols_dir = destination / "protocols"
+    reference_dir = destination / "reference"
+    agents_dir = destination / "agents"
+    skills_dir = destination / "skills"
+
+    def _audit_relative_asset_no_symlink(
+        root_dir: Path, rel_path: str, label: str
+    ) -> None:
+        parts = rel_path.replace("\\", "/").split("/")
+        current = root_dir
+        for part in parts:
+            safe_part = _validate_safe_asset_name(part, label)
+            current = current / safe_part
+            _assert_not_symlink(current, label)
+            if not current.exists():
+                break
+
+    def _audit_full_ref_entry(
+        full_ref: Path, label: str, *, refuse_dir: bool
+    ) -> None:
+        if full_ref.is_symlink():
+            if not _is_owned_skill_link(full_ref, previous_source_roots):
+                _assert_not_symlink(full_ref, label)
+            return
+        if refuse_dir and full_ref.is_dir():
+            raise AntigravityInstallError(
+                f"{full_ref} is a directory; refusing to overwrite {label}"
+            )
+
+    if protocols_dir.is_dir():
+        checked_protocols: set[str] = set()
+        if resolved_plugin_root is not None:
+            source_protocols_dir = resolved_plugin_root / "protocols"
+            if source_protocols_dir.is_dir():
+                for src_proto in sorted(source_protocols_dir.iterdir(), key=lambda p: p.name):
+                    if _is_ignored_vendored_entry(src_proto.name):
+                        continue
+                    proto_name = _validate_safe_asset_name(src_proto.name, "protocol entry")
+                    checked_protocols.add(proto_name)
+                    if src_proto.is_dir():
+                        _assert_absent_or_real_dir(
+                            protocols_dir / proto_name, "protocol directory"
+                        )
+                    else:
+                        _assert_absent_or_non_dir_file(
+                            protocols_dir / proto_name, "protocol file"
+                        )
+        for prev_proto in sorted(set(previous_bundled_protocols)):
+            if prev_proto not in checked_protocols:
+                _audit_relative_asset_no_symlink(
+                    protocols_dir, prev_proto, "protocol entry"
+                )
+
+    if reference_dir.is_dir():
+        checked_refs: set[str] = set()
+        if resolved_plugin_root is not None:
+            source_reference_dir = resolved_plugin_root / "reference"
+            if source_reference_dir.is_dir():
+                for src_ref in sorted(source_reference_dir.iterdir(), key=lambda p: p.name):
+                    if _is_ignored_vendored_entry(src_ref.name):
+                        continue
+                    ref_name = _validate_safe_asset_name(src_ref.name, "reference entry")
+                    checked_refs.add(ref_name)
+                    if src_ref.is_dir():
+                        _assert_absent_or_real_dir(
+                            reference_dir / ref_name, "reference directory"
+                        )
+                    else:
+                        _assert_absent_or_non_dir_file(
+                            reference_dir / ref_name, "reference file"
+                        )
+        for prev_ref in sorted(set(previous_bundled_references)):
+            if prev_ref not in checked_refs:
+                _audit_relative_asset_no_symlink(
+                    reference_dir, prev_ref, "reference entry"
+                )
+
+    if agents_dir.is_dir():
+        checked_agents: set[str] = set()
+        if playbook is not None:
+            for persona in playbook.personas:
+                agent_name = _validate_safe_entry_name(persona.name, "agent")
+                checked_agents.add(agent_name)
+                _assert_absent_or_non_dir_file(agents_dir / f"{agent_name}.md", "agent file")
+        for prev_agent in sorted(set(previous_agent_names)):
+            agent_name = _validate_safe_entry_name(prev_agent, "agent")
+            if agent_name not in checked_agents:
+                _assert_not_symlink(agents_dir / f"{agent_name}.md", "agent file")
+
+    previous_command_set: set[str] = {
+        _validate_safe_entry_name(prev_cmd, "command skill")
+        for prev_cmd in previous_command_skills
+    }
+    compiled_command_names: list[str] = (
+        [
+            _validate_safe_entry_name(command.name, "command skill")
+            for command in playbook.commands
+        ]
+        if playbook is not None
+        else []
+    )
+    if skills_dir.is_dir():
+        preflight_command_names = (
+            sorted(previous_command_set | set(compiled_command_names))
+            if include_skills
+            else sorted(previous_command_set)
+        )
+        for cmd_name in preflight_command_names:
+            cmd_dir = skills_dir / cmd_name
+            is_owned_cmd = cmd_name in previous_command_set
+            if include_skills:
+                # R8-B1: unowned pre-existing user entries under skills/<cmd_name>
+                # will be skipped intact (matching vendored skills); only audit
+                # installer-owned command skill directories we will write or prune.
+                if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
+                    continue
+                _assert_absent_or_real_dir(cmd_dir, "command skill directory")
+            else:
+                _assert_not_symlink(cmd_dir, "command skill directory")
+            if cmd_dir.is_dir():
+                if include_skills:
+                    _assert_absent_or_non_dir_file(cmd_dir / "SKILL.md", "command skill file")
+                    cmd_refs = cmd_dir / "references"
+                    _assert_absent_or_real_dir(cmd_refs, "command skill references directory")
+                    if cmd_refs.is_dir():
+                        _assert_absent_or_non_dir_file(
+                            cmd_refs / "full.md", "command skill full reference"
+                        )
+                else:
+                    _assert_not_symlink(cmd_dir / "SKILL.md", "command skill file")
+                    cmd_refs = cmd_dir / "references"
+                    _assert_not_symlink(cmd_refs, "command skill references directory")
+                    if cmd_refs.is_dir():
+                        _assert_not_symlink(
+                            cmd_refs / "full.md", "command skill full reference"
+                        )
+        for prev_wrapped_name in sorted(previous_wrapped_vendored):
+            validated_wrapped = _validate_safe_entry_name(prev_wrapped_name, "vendored skill")
+            wrapped_dir = skills_dir / validated_wrapped
+            if _is_owned_wrapped_vendored_dir(
+                wrapped_dir, validated_wrapped, previous_wrapped_vendored, previous_source_roots
+            ):
+                if include_skills:
+                    _assert_absent_or_non_dir_file(
+                        wrapped_dir / "SKILL.md", "vendored skill wrapper"
+                    )
+                    wrapped_refs = wrapped_dir / "references"
+                    _assert_absent_or_real_dir(wrapped_refs, "vendored skill references")
+                    if wrapped_refs.is_dir():
+                        for full_ref_name in ("full.md", "full-skill.md"):
+                            _audit_full_ref_entry(
+                                wrapped_refs / full_ref_name,
+                                "vendored skill full reference",
+                                refuse_dir=True,
+                            )
+                else:
+                    _assert_not_symlink(wrapped_dir / "SKILL.md", "vendored skill wrapper")
+                    wrapped_refs = wrapped_dir / "references"
+                    _assert_not_symlink(wrapped_refs, "vendored skill references")
+                    if wrapped_refs.is_dir():
+                        for full_ref_name in ("full.md", "full-skill.md"):
+                            _audit_full_ref_entry(
+                                wrapped_refs / full_ref_name,
+                                "vendored skill full reference",
+                                refuse_dir=False,
+                            )
+        for prev_copied_name in sorted(previous_copied_vendored):
+            validated_copied = _validate_safe_entry_name(prev_copied_name, "vendored skill")
+            copied_dir = skills_dir / validated_copied
+            if copied_dir.is_dir() and not copied_dir.is_symlink():
+                if include_skills:
+                    _assert_absent_or_non_dir_file(
+                        copied_dir / "SKILL.md", "vendored skill file"
+                    )
+                else:
+                    _assert_not_symlink(copied_dir / "SKILL.md", "vendored skill file")
+                if validated_copied in previous_wrapped_vendored:
+                    copied_refs = copied_dir / "references"
+                    if include_skills:
+                        _assert_absent_or_real_dir(copied_refs, "vendored skill references")
+                    else:
+                        _assert_not_symlink(copied_refs, "vendored skill references")
+                    if copied_refs.is_dir():
+                        for full_ref_name in ("full.md", "full-skill.md"):
+                            _audit_full_ref_entry(
+                                copied_refs / full_ref_name,
+                                "vendored skill full reference",
+                                refuse_dir=include_skills,
+                            )
+
+
 def preflight_install_destination(
     *,
     scope: str = "global",
     target: Path | str | None = None,
     antigravity_home: Path | str | None = None,
+    plugin_root: Path | str | None = None,
     reset: bool = False,
     enforce_gates: Sequence[str] | None = None,
     explicit_state_root: Path | None = None,
@@ -1909,15 +2122,15 @@ def preflight_install_destination(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> Path | None:
-    """Pure read-only destination and preserved-config preflight before external writes (R11-S2).
+    """Pure read-only destination and preserved-config preflight before external writes (R11-S2/R24-C-S3).
 
     Performs zero filesystem writes. Validates ``enforce_gates``, destination
     containment, manifest ownership / non-empty foreign destination refusal,
-    generated root-file and subdirectory collision safety, and preserved global
-    ``pact-config.json`` (``enforceGates``, ``gates``, ``stateRoot``,
-    ``warmSocket``). Returns the validated preserved ``stateRoot`` on global
-    reinstall when ``explicit_state_root`` is None and ``reset`` is False;
-    otherwise returns None.
+    generated root-file, subdirectory, and nested owned-entry collision safety,
+    and preserved global ``pact-config.json`` (``enforceGates``, ``gates``,
+    ``stateRoot``, ``warmSocket``). Returns the validated preserved ``stateRoot``
+    on global reinstall when ``explicit_state_root`` is None and ``reset`` is
+    False; otherwise returns None.
     """
     normalized_enforce = (
         _normalize_enforce_gates(enforce_gates) if enforce_gates is not None else None
@@ -1927,6 +2140,26 @@ def preflight_install_destination(
         _validate_known_enforce_gates(
             normalized_enforce, known_gate_ids=known_gate_ids
         )
+
+    resolved_plugin_root: Path | None = None
+    compiled_playbook: Any | None = None
+    if plugin_root is not None:
+        _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
+        source = _safe_expanduser(plugin_root, "pluginRoot")
+        _assert_no_unsafe_path_control(str(source), "pluginRoot")
+        if not (source / "hooks" / "hooks.json").is_file():
+            raise AntigravityInstallError(
+                f"{source} is not a PACT plugin tree (missing hooks/hooks.json)"
+            )
+        resolved_plugin_root = source.resolve()
+        _assert_no_unsafe_path_control(str(resolved_plugin_root), "pluginRoot")
+        try:
+            compiled_playbook = compile_playbook(
+                resolved_plugin_root,
+                platform="antigravity",
+            )
+        except PlaybookError as exc:
+            raise AntigravityInstallError(f"failed to compile playbook: {exc}") from exc
 
     base, destination, rel_parts = _resolve_base_and_destination(
         scope=scope,
@@ -1939,8 +2172,9 @@ def preflight_install_destination(
 
     manifest_path = destination / MANIFEST_NAME
     _assert_not_symlink(manifest_path, "manifest")
+    existing_manifest: dict[str, Any] | None = None
     if manifest_path.exists():
-        _read_and_validate_manifest(manifest_path, expected_scope=scope)
+        existing_manifest = _read_and_validate_manifest(manifest_path, expected_scope=scope)
     elif destination.exists() and any(destination.iterdir()):
         raise AntigravityInstallError(
             f"{destination} is not empty and has no {MANIFEST_NAME}; "
@@ -1950,6 +2184,50 @@ def preflight_install_destination(
     _preflight_destination_entries(
         destination,
         include_mcp=include_mcp,
+        include_skills=include_skills,
+    )
+
+    previous_source_roots: list[Path] = (
+        [resolved_plugin_root] if resolved_plugin_root is not None else []
+    )
+    previous_agent_names: list[str] = []
+    previous_command_skills: list[str] = []
+    previous_wrapped_vendored: set[str] = set()
+    previous_copied_vendored: set[str] = set()
+    previous_bundled_protocols: list[str] = []
+    previous_bundled_references: list[str] = []
+    if existing_manifest is not None:
+        prev_source = existing_manifest.get("sourcePlugin")
+        if isinstance(prev_source, str) and prev_source.strip():
+            previous_source_roots.append(Path(prev_source))
+        previous_agent_names = _extract_manifest_str_list(existing_manifest, "agentNames")
+        previous_command_skills = _extract_manifest_str_list(
+            existing_manifest, "commandSkillNames"
+        )
+        previous_wrapped_vendored = set(
+            _extract_manifest_str_list(existing_manifest, "wrappedVendoredSkillNames")
+        )
+        previous_copied_vendored = set(
+            _extract_manifest_str_list(existing_manifest, "copiedVendoredSkills")
+        )
+        previous_bundled_protocols = _extract_manifest_str_list(
+            existing_manifest, "bundledProtocols"
+        )
+        previous_bundled_references = _extract_manifest_str_list(
+            existing_manifest, "bundledReferences"
+        )
+
+    _preflight_nested_owned_entries(
+        destination,
+        resolved_plugin_root=resolved_plugin_root,
+        playbook=compiled_playbook,
+        previous_agent_names=previous_agent_names,
+        previous_command_skills=previous_command_skills,
+        previous_wrapped_vendored=previous_wrapped_vendored,
+        previous_copied_vendored=previous_copied_vendored,
+        previous_bundled_protocols=previous_bundled_protocols,
+        previous_bundled_references=previous_bundled_references,
+        previous_source_roots=previous_source_roots,
         include_skills=include_skills,
     )
 
@@ -3164,8 +3442,12 @@ def install_antigravity(
     resolved_plugin_root = source.resolve()
     _assert_no_unsafe_path_control(str(resolved_plugin_root), "pluginRoot")
 
+    cleaned_python: str | None = None
     if python is not None:
         _assert_no_unsafe_path_control(python, "python")
+        cleaned_python = python.strip()
+        if not cleaned_python:
+            raise AntigravityInstallError("--python must not be empty")
 
     if mode is not None and mode not in _MODES:
         raise AntigravityInstallError(
@@ -3630,79 +3912,29 @@ def install_antigravity(
         include_mcp=include_mcp,
         include_skills=include_skills,
     )
+    _preflight_nested_owned_entries(
+        destination,
+        resolved_plugin_root=resolved_plugin_root,
+        playbook=playbook,
+        previous_agent_names=previous_agent_names,
+        previous_command_skills=previous_command_skills,
+        previous_wrapped_vendored=previous_wrapped_vendored,
+        previous_copied_vendored=previous_copied_vendored,
+        previous_bundled_protocols=previous_bundled_protocols,
+        previous_bundled_references=previous_bundled_references,
+        previous_source_roots=previous_source_roots,
+        include_skills=include_skills,
+    )
     source_protocols_dir = resolved_plugin_root / "protocols"
-    if protocols_dir.is_dir() and source_protocols_dir.is_dir():
-        for src_proto in sorted(source_protocols_dir.iterdir(), key=lambda p: p.name):
-            if _is_ignored_vendored_entry(src_proto.name):
-                continue
-            proto_name = _validate_safe_asset_name(src_proto.name, "protocol entry")
-            if src_proto.is_dir():
-                _assert_absent_or_real_dir(protocols_dir / proto_name, "protocol directory")
-            else:
-                _assert_absent_or_non_dir_file(protocols_dir / proto_name, "protocol file")
     source_reference_dir = resolved_plugin_root / "reference"
-    if reference_dir.is_dir() and source_reference_dir.is_dir():
-        for src_ref in sorted(source_reference_dir.iterdir(), key=lambda p: p.name):
-            if _is_ignored_vendored_entry(src_ref.name):
-                continue
-            ref_name = _validate_safe_asset_name(src_ref.name, "reference entry")
-            if src_ref.is_dir():
-                _assert_absent_or_real_dir(reference_dir / ref_name, "reference directory")
-            else:
-                _assert_absent_or_non_dir_file(reference_dir / ref_name, "reference file")
-    if agents_dir.is_dir():
-        for persona in playbook.personas:
-            agent_name = _validate_safe_entry_name(persona.name, "agent")
-            _assert_absent_or_non_dir_file(agents_dir / f"{agent_name}.md", "agent file")
     previous_command_set: set[str] = {
         _validate_safe_entry_name(prev_cmd, "command skill")
         for prev_cmd in previous_command_skills
     }
-    compiled_command_names: list[str] = [
-        _validate_safe_entry_name(command.name, "command skill")
-        for command in playbook.commands
-    ]
-    if skills_dir.is_dir():
-        preflight_command_names = (
-            sorted(previous_command_set | set(compiled_command_names))
-            if include_skills
-            else sorted(previous_command_set)
-        )
-        for cmd_name in preflight_command_names:
-            cmd_dir = skills_dir / cmd_name
-            is_owned_cmd = cmd_name in previous_command_set
-            if include_skills:
-                # R8-B1: unowned pre-existing user entries under skills/<cmd_name>
-                # will be skipped intact (matching vendored skills); only audit
-                # installer-owned command skill directories we will write or prune.
-                if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
-                    continue
-                _assert_absent_or_real_dir(cmd_dir, "command skill directory")
-            else:
-                _assert_not_symlink(cmd_dir, "command skill directory")
-            if cmd_dir.is_dir():
-                _assert_not_symlink(cmd_dir / "SKILL.md", "command skill file")
-                cmd_refs = cmd_dir / "references"
-                _assert_not_symlink(cmd_refs, "command skill references directory")
-                if cmd_refs.is_dir():
-                    _assert_not_symlink(cmd_refs / "full.md", "command skill full reference")
-        for prev_wrapped_name in sorted(previous_wrapped_vendored):
-            validated_wrapped = _validate_safe_entry_name(prev_wrapped_name, "vendored skill")
-            wrapped_dir = skills_dir / validated_wrapped
-            if _is_owned_wrapped_vendored_dir(
-                wrapped_dir, validated_wrapped, previous_wrapped_vendored, previous_source_roots
-            ):
-                _assert_not_symlink(wrapped_dir / "SKILL.md", "vendored skill wrapper")
-                _assert_not_symlink(wrapped_dir / "references", "vendored skill references")
-        for prev_copied_name in sorted(previous_copied_vendored):
-            validated_copied = _validate_safe_entry_name(prev_copied_name, "vendored skill")
-            copied_dir = skills_dir / validated_copied
-            if copied_dir.is_dir() and not copied_dir.is_symlink():
-                _assert_not_symlink(copied_dir / "SKILL.md", "vendored skill file")
 
     detected_checkout_src = _detect_checkout_src()
     if scope == "workspace":
-        pinned_python = python or _WORKSPACE_DEFAULT_PYTHON
+        pinned_python = cleaned_python or _WORKSPACE_DEFAULT_PYTHON
         effective_checkout_src: Path | None = None
         if detected_checkout_src is not None:
             notes.append(
@@ -3711,7 +3943,7 @@ def install_antigravity(
                 "in the target Python environment or set PYTHONPATH / PACT_PLUGIN_ROOT"
             )
     else:
-        pinned_python = python or preserved_python or sys.executable
+        pinned_python = cleaned_python or preserved_python or sys.executable
         effective_checkout_src = detected_checkout_src
 
     fresh_install = existing_manifest is None

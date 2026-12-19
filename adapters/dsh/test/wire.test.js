@@ -2150,7 +2150,7 @@ test('HarnessWorker start tightens pre-existing 0o755 pact-harness dir to 0o700'
   }
 });
 
-test('R13-N4: recordActivation, writeForgeReadinessRecord, and HarnessWorker do not chmod a symlinked pact-harness target', async () => {
+test('R13-N4/R24-C-N4: recordActivation, writeForgeReadinessRecord, and HarnessWorker refuse a symlinked pact-harness dir without writing or chmodding its target', async () => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-symlink-chmod-'));
   const targetDir = path.join(scratch, 'outside-target');
   const stateRoot = path.join(scratch, 'state-root');
@@ -2167,16 +2167,93 @@ test('R13-N4: recordActivation, writeForgeReadinessRecord, and HarnessWorker do 
     fs.symlinkSync(targetDir, harnessLink, 'dir');
     assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
 
-    recordActivation(normalizeConfig({ stateRoot }), { pid: process.pid });
+    assert.throws(
+      () => recordActivation(normalizeConfig({ stateRoot }), { pid: process.pid }),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
     assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
+    assert.deepEqual(fs.readdirSync(targetDir), []);
 
-    writeForgeReadinessRecord(stateRoot, { schemaVersion: 1, ok: true });
+    assert.throws(
+      () => writeForgeReadinessRecord(stateRoot, { schemaVersion: 1, ok: true }),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
     assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
+    assert.deepEqual(fs.readdirSync(targetDir), []);
 
-    await assert.rejects(() => worker.start());
+    await assert.rejects(
+      () => worker.start(),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
     assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
+    assert.deepEqual(fs.readdirSync(targetDir), []);
   } finally {
     worker.stop();
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('R24-C-N4: pact-harness refuses dangling symlinks, non-directories, and symlinked activation/forge record targets while preserving 0700/0600 on real dirs', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-r24-c-n4-'));
+  try {
+    // 1) Dangling symlink at <stateRoot>/pact-harness is refused cleanly.
+    const danglingRoot = path.join(scratch, 'dangling-root');
+    fs.mkdirSync(danglingRoot, { recursive: true });
+    fs.symlinkSync(path.join(scratch, 'missing-target'), path.join(danglingRoot, 'pact-harness'), 'dir');
+    assert.throws(
+      () => recordActivation(normalizeConfig({ stateRoot: danglingRoot })),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
+    assert.throws(
+      () => writeForgeReadinessRecord(danglingRoot, { schemaVersion: 1, ok: true }),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
+    assert.equal(fs.existsSync(path.join(scratch, 'missing-target')), false);
+
+    // 2) Regular file at <stateRoot>/pact-harness is refused cleanly.
+    const fileRoot = path.join(scratch, 'file-root');
+    fs.mkdirSync(fileRoot, { recursive: true });
+    fs.writeFileSync(path.join(fileRoot, 'pact-harness'), 'not a dir\n');
+    assert.throws(
+      () => recordActivation(normalizeConfig({ stateRoot: fileRoot })),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
+
+    // 3) Symlinked destination record file inside a real pact-harness/ dir is refused without touching target.
+    const recLinkRoot = path.join(scratch, 'reclink-root');
+    const recDir = path.join(recLinkRoot, 'pact-harness');
+    const victim = path.join(scratch, 'victim.json');
+    fs.mkdirSync(recDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(victim, '{"victim":true}\n');
+    fs.symlinkSync(victim, path.join(recDir, 'dsh-activation.json'));
+    fs.symlinkSync(victim, path.join(recDir, 'forge-readiness.json'));
+    assert.throws(
+      () => recordActivation(normalizeConfig({ stateRoot: recLinkRoot })),
+      /refusing symlinked activation record path/,
+    );
+    assert.throws(
+      () => writeForgeReadinessRecord(recLinkRoot, { schemaVersion: 1, ok: true }),
+      /refusing symlinked forge readiness record path/,
+    );
+    assert.equal(fs.readFileSync(victim, 'utf8'), '{"victim":true}\n');
+
+    // 4) Legitimate 0o755 directory is tightened atomically via fchmodSync to 0o700 with 0o600 record,
+    //    and rapid back-to-back writeForgeReadinessRecord() calls never collide on O_CREAT|O_EXCL temp names.
+    const realRoot = path.join(scratch, 'real-root');
+    const realDir = path.join(realRoot, 'pact-harness');
+    fs.mkdirSync(realDir, { recursive: true });
+    fs.chmodSync(realDir, 0o755);
+    recordActivation(normalizeConfig({ stateRoot: realRoot }), { pid: process.pid });
+    assert.equal(fs.statSync(realDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(realDir, 'dsh-activation.json')).mode & 0o777, 0o600);
+
+    const firstForge = writeForgeReadinessRecord(realRoot, { schemaVersion: 1, seq: 1 });
+    const secondForge = writeForgeReadinessRecord(realRoot, { schemaVersion: 1, seq: 2 });
+    assert.equal(firstForge, secondForge);
+    assert.equal(fs.statSync(secondForge).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(fs.readFileSync(secondForge, 'utf8')), { schemaVersion: 1, seq: 2 });
+    assert.deepEqual(fs.readdirSync(realDir).sort(), ['dsh-activation.json', 'forge-readiness.json']);
+  } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 });

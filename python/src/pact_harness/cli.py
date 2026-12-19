@@ -1080,7 +1080,13 @@ def _validate_antigravity_mcp_command(
             "mcp_config.json pact server command contains unsafe control characters: "
             f"{_forge_display_text(command)}",
         )
-    cleaned = command.strip()
+    if command != command.strip():
+        return (
+            None,
+            "mcp_config.json pact server command must not have leading or trailing "
+            f"whitespace: {_forge_display_text(command)}",
+        )
+    cleaned = command
     raw_segments = re.split(r"[/\\]", cleaned)
     if "." in raw_segments or ".." in raw_segments or any(
         part in {".", ".."} for part in Path(cleaned).parts
@@ -5236,6 +5242,7 @@ def _preflight_antigravity_venv_state(
             scope=normalized.scope,
             target=normalized.target,
             antigravity_home=normalized.antigravity_home,
+            plugin_root=plugin_root,
             reset=bool(getattr(args, "reset", False)),
             enforce_gates=getattr(args, "enforce_gate", None),
             explicit_state_root=normalized.state_root,
@@ -6778,9 +6785,33 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+class _RecordAntigravityHookFlag(argparse.Action):
+    """Store last-seen value on ``dest`` while preserving every raw flag occurrence in CLI order (R24-C-N2)."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        del parser
+        setattr(namespace, self.dest, values)
+        recorded = getattr(namespace, "_antigravity_hook_argv", None)
+        if not isinstance(recorded, list):
+            recorded = []
+            setattr(namespace, "_antigravity_hook_argv", recorded)
+        flag = option_string or self.option_strings[0]
+        recorded.extend([flag, str(values)])
+
+
 def _cmd_antigravity_hook(args: argparse.Namespace) -> int:
     """Evaluate one Antigravity hook stdin payload and print strict protojson."""
     from .adapters.antigravity_bridge import run_cli_hook
+
+    recorded = getattr(args, "_antigravity_hook_argv", None)
+    if isinstance(recorded, list):
+        return int(run_cli_hook(list(recorded)))
 
     argv: list[str] = []
     if args.config is not None:
@@ -7222,17 +7253,43 @@ def build_parser() -> argparse.ArgumentParser:
         help="evaluate one Antigravity lifecycle hook payload from stdin",
         allow_abbrev=False,
     )
-    antigravity_hook.add_argument("--config", metavar="FILE", help="path to pact-config.json")
-    antigravity_hook.add_argument("--plugin-root", metavar="DIR", help="vendored PACT tree")
-    antigravity_hook.add_argument("--state-root", metavar="DIR", help="state root for this hook")
-    antigravity_hook.add_argument("--python", metavar="PATH", help="interpreter for hook children")
-    antigravity_hook.add_argument("--warm-socket", metavar="PATH", help="warm worker unix socket")
+    antigravity_hook.add_argument(
+        "--config",
+        action=_RecordAntigravityHookFlag,
+        metavar="FILE",
+        help="path to pact-config.json",
+    )
+    antigravity_hook.add_argument(
+        "--plugin-root",
+        action=_RecordAntigravityHookFlag,
+        metavar="DIR",
+        help="vendored PACT tree",
+    )
+    antigravity_hook.add_argument(
+        "--state-root",
+        action=_RecordAntigravityHookFlag,
+        metavar="DIR",
+        help="state root for this hook",
+    )
+    antigravity_hook.add_argument(
+        "--python",
+        action=_RecordAntigravityHookFlag,
+        metavar="PATH",
+        help="interpreter for hook children",
+    )
+    antigravity_hook.add_argument(
+        "--warm-socket",
+        action=_RecordAntigravityHookFlag,
+        metavar="PATH",
+        help="warm worker unix socket",
+    )
     antigravity_hook.add_argument(
         "--event",
+        action=_RecordAntigravityHookFlag,
         metavar="EVENT",
         help="Antigravity hook event hint for fail-closed handling (e.g. PreToolUse)",
     )
-    antigravity_hook.set_defaults(func=_cmd_antigravity_hook)
+    antigravity_hook.set_defaults(func=_cmd_antigravity_hook, _antigravity_hook_argv=None)
 
     return parser
 
