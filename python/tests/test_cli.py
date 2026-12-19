@@ -2822,7 +2822,170 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
     doc = json.loads(cap.out)
     assert any("leading or trailing whitespace" in err for err in doc["errors"]), doc["errors"]
     assert doc["antigravity_plugin"]["mcp_probe"] is None
+    assert doc["antigravity_plugin"]["hook_shim_ok"] is True
     assert probe_calls == []
+
+    # R29-S3: drop mcp_config.json (tested above) and verify hooks.json handler validation + dir_fd-pinned scripts/pact-hook.py checks
+    import shlex
+
+    mcp_path.unlink()
+    hooks_path = res.plugin_dir / "hooks.json"
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+    shim_path = res.plugin_dir / "scripts" / "pact-hook.py"
+    orig_shim_bytes = shim_path.read_bytes()
+
+    # 1) Malformed hooks.json handlers (non-dicts, empty dict, blank command, null, bool)
+    hooks_path.write_text(
+        json.dumps(
+            {
+                "pact-harness": {
+                    "SessionStart": ["garbage"],
+                    "PreInvocation": [{}],
+                    "PostInvocation": [123],
+                    "PreToolUse": [{"command": ""}],
+                    "PostToolUse": [None],
+                    "Stop": [False],
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rc_bad_hooks = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_bad_hooks = json.loads(capsys.readouterr().out)
+    assert rc_bad_hooks == cli.EXIT_PROBLEM, doc_bad_hooks
+    assert doc_bad_hooks["antigravity_plugin"]["hooks_events"] == []
+    assert sum(
+        1 for err in doc_bad_hooks["errors"] if err.startswith("antigravity_hooks_invalid:")
+    ) == 6, doc_bad_hooks["errors"]
+    assert any(
+        err.startswith("antigravity_hooks_incomplete:") for err in doc_bad_hooks["errors"]
+    ), doc_bad_hooks["errors"]
+
+    # 2) Wrong type, command missing scripts/pact-hook.py, external /attacker/scripts/pact-hook.py, and bad grouped matcher/hooks
+    for label, bad_event_entry in (
+        ("wrong_type", [{"type": "http", "command": "python3 ./scripts/pact-hook.py"}]),
+        ("no_shim_ref", [{"type": "command", "command": "python3 -c 'print(1)'"}]),
+        (
+            "external_shim",
+            [{"type": "command", "command": "python3 /attacker/scripts/pact-hook.py"}],
+        ),
+        (
+            "non_string_matcher",
+            [
+                {
+                    "matcher": 42,
+                    "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py"}],
+                }
+            ],
+        ),
+        ("empty_grouped_hooks", [{"matcher": "*", "hooks": []}]),
+    ):
+        tweaked = json.loads(orig_hooks_text)
+        tweaked["pact-harness"]["PreToolUse"] = bad_event_entry
+        hooks_path.write_text(json.dumps(tweaked) + "\n", encoding="utf-8")
+        rc_tw = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_tw = json.loads(capsys.readouterr().out)
+        assert rc_tw == cli.EXIT_PROBLEM, (label, doc_tw["errors"])
+        assert "PreToolUse" not in doc_tw["antigravity_plugin"]["hooks_events"], label
+        assert any(
+            err.startswith("antigravity_hooks_invalid:") and "PreToolUse" in err
+            for err in doc_tw["errors"]
+        ), (label, doc_tw["errors"])
+
+    # 3) Valid grouped hooks.json schema (and plugin-local absolute shim path) passes cleanly
+    grouped_hooks = {
+        "pact-harness": {
+            "SessionStart": [
+                {
+                    "type": "command",
+                    "command": f"python3 {shlex.quote(str(shim_path))} --event SessionStart",
+                }
+            ],
+            "PreInvocation": [
+                {"type": "command", "command": "python3 scripts/pact-hook.py --event PreInvocation"}
+            ],
+            "PostInvocation": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {"type": "command", "command": "python3 ./scripts/pact-hook.py PostInvocation"}
+                    ],
+                }
+            ],
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {"type": "command", "command": "python3 ./scripts/pact-hook.py PreToolUse"}
+                    ],
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {"type": "command", "command": "python3 ./scripts/pact-hook.py PostToolUse"}
+                    ],
+                }
+            ],
+            "Stop": [
+                {"type": "command", "command": "python3 ./scripts/pact-hook.py --event Stop"}
+            ],
+        }
+    }
+    hooks_path.write_text(json.dumps(grouped_hooks) + "\n", encoding="utf-8")
+    rc_grp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_grp = json.loads(capsys.readouterr().out)
+    assert rc_grp == cli.EXIT_OK, doc_grp["errors"]
+    assert doc_grp["errors"] == []
+    assert len(doc_grp["antigravity_plugin"]["hooks_events"]) == 6
+    assert doc_grp["antigravity_plugin"]["hook_shim_ok"] is True
+
+    hooks_path.write_text(orig_hooks_text, encoding="utf-8")
+
+    # 4) Missing scripts/pact-hook.py fails doctor with antigravity_hook_shim_missing
+    shim_path.unlink()
+    rc_miss = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_miss = json.loads(capsys.readouterr().out)
+    assert rc_miss == cli.EXIT_PROBLEM, doc_miss
+    assert doc_miss["antigravity_plugin"]["hook_shim_ok"] is False
+    assert any(
+        err.startswith("antigravity_hook_shim_missing:") for err in doc_miss["errors"]
+    ), doc_miss["errors"]
+
+    # 5) Symlinked scripts/pact-hook.py fails doctor with antigravity_hook_shim_invalid
+    decoy_shim = tmp_path / "decoy-hook.py"
+    decoy_shim.write_bytes(orig_shim_bytes)
+    shim_path.symlink_to(decoy_shim)
+    rc_sym = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_sym = json.loads(capsys.readouterr().out)
+    assert rc_sym == cli.EXIT_PROBLEM, doc_sym
+    assert doc_sym["antigravity_plugin"]["hook_shim_ok"] is False
+    assert any(
+        err.startswith("antigravity_hook_shim_invalid:") and "symlink" in err
+        for err in doc_sym["errors"]
+    ), doc_sym["errors"]
+    shim_path.unlink()
+    shim_path.write_bytes(orig_shim_bytes)
+
+    # 6) Symlinked scripts/ directory fails doctor with antigravity_hook_shim_invalid
+    scripts_dir = res.plugin_dir / "scripts"
+    moved_scripts = tmp_path / "moved-scripts"
+    scripts_dir.rename(moved_scripts)
+    scripts_dir.symlink_to(moved_scripts, target_is_directory=True)
+    try:
+        rc_sdir = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_sdir = json.loads(capsys.readouterr().out)
+        assert rc_sdir == cli.EXIT_PROBLEM, doc_sdir
+        assert doc_sdir["antigravity_plugin"]["hook_shim_ok"] is False
+        assert any(
+            err.startswith("antigravity_hook_shim_invalid:") and "symlink" in err
+            for err in doc_sdir["errors"]
+        ), doc_sdir["errors"]
+    finally:
+        scripts_dir.unlink()
+        moved_scripts.rename(scripts_dir)
 
 
 def test_r24_c_n2_direct_parser_antigravity_hook_preserves_repeated_flags(

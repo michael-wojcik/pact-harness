@@ -390,7 +390,7 @@ class LegacyTransaction:
             raise BoardError("unsafe_state", f"{label} must be a regular non-symlink file")
         if check_owner and hasattr(os, "geteuid") and info.st_uid != os.geteuid():
             raise BoardError("unsafe_state", f"{label} must be owned by the current user")
-        if strict_mode and stat.S_IMODE(info.st_mode) & 0o077:
+        if strict_mode and stat.S_IMODE(info.st_mode) & 0o7077:
             raise BoardError("unsafe_state", f"{label} permissions must be 0600")
 
     def _open_shared_lock_directory(self) -> int:
@@ -673,7 +673,7 @@ class LegacyTransaction:
             ) from exc
         try:
             info = os.fstat(inboxes_fd)
-            if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+            if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o7077:
                 raise BoardError(
                     "unsafe_state",
                     f"legacy bridge inboxes must be a real 0700 directory: teams/{team_name}/inboxes",
@@ -786,7 +786,7 @@ class LegacyTransaction:
             ) from exc
         try:
             info = os.fstat(entry_fd)
-            if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+            if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o7077:
                 raise BoardError(
                     "unsafe_state",
                     f"legacy directory must be a real 0700 directory: teams/{entry}",

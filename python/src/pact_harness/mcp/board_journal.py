@@ -108,8 +108,10 @@ def _file_flags(extra: int) -> int:
 
 
 def _open_session_directory(project_fd: int, session_id: str) -> int:
+    created_sessions = False
     try:
         os.mkdir("sessions", DIR_MODE, dir_fd=project_fd)
+        created_sessions = True
     except FileExistsError:
         pass
     try:
@@ -118,21 +120,44 @@ def _open_session_directory(project_fd: int, session_id: str) -> int:
         raise OSError("journal sessions directory must be a real non-symlink directory") from exc
     try:
         info = os.fstat(sessions_fd)
-        if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+        if created_sessions and stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) != DIR_MODE:
+            os.fchmod(sessions_fd, DIR_MODE)
+            info = os.fstat(sessions_fd)
+        if not stat.S_ISDIR(info.st_mode) or (
+            stat.S_IMODE(info.st_mode) != DIR_MODE
+            if created_sessions
+            else bool(stat.S_IMODE(info.st_mode) & 0o7077)
+        ):
             raise OSError("journal sessions directory permissions must be 0700")
         component = session_component(session_id)
+        created_session = False
         try:
             os.mkdir(component, DIR_MODE, dir_fd=sessions_fd)
+            created_session = True
         except FileExistsError:
             pass
         try:
             session_fd = os.open(component, _dir_flags(), dir_fd=sessions_fd)
         except OSError as exc:
             raise OSError("journal session directory must be a real non-symlink directory") from exc
-        info = os.fstat(session_fd)
-        if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+        try:
+            info = os.fstat(session_fd)
+            if (
+                created_session
+                and stat.S_ISDIR(info.st_mode)
+                and stat.S_IMODE(info.st_mode) != DIR_MODE
+            ):
+                os.fchmod(session_fd, DIR_MODE)
+                info = os.fstat(session_fd)
+            if not stat.S_ISDIR(info.st_mode) or (
+                stat.S_IMODE(info.st_mode) != DIR_MODE
+                if created_session
+                else bool(stat.S_IMODE(info.st_mode) & 0o7077)
+            ):
+                raise OSError("journal session directory permissions must be 0700")
+        except BaseException:
             os.close(session_fd)
-            raise OSError("journal session directory permissions must be 0700")
+            raise
         return session_fd
     finally:
         os.close(sessions_fd)
@@ -172,7 +197,7 @@ def _append_events(session_fd: int, events: list[Mapping[str, Any]]) -> None:
         raise OSError("session journal must be a regular non-symlink file") from exc
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o7077:
             raise OSError("session journal permissions must be 0600")
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:

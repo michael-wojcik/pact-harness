@@ -800,6 +800,73 @@ def _assert_no_special_mode_bits(mode: int, label: str, path: Path) -> None:
         )
 
 
+def _assert_safe_regular_state_file(st: os.stat_result, label: str, path: Path) -> None:
+    """Refuse symlinked, non-regular, foreign-UID, special-bit, or group/world-writable state files (R29-B1)."""
+    if stat.S_ISLNK(st.st_mode):
+        raise UnsafeStatePathError(f"refusing symlinked {label}: {path}")
+    if not stat.S_ISREG(st.st_mode):
+        raise UnsafeStatePathError(f"refusing non-regular {label}: {path}")
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise UnsafeStatePathError(f"refusing {label} owned by uid {st.st_uid}: {path}")
+    file_mode = stat.S_IMODE(st.st_mode)
+    _assert_no_special_mode_bits(file_mode, label, path)
+    if (file_mode & 0o022) != 0:
+        raise UnsafeStatePathError(
+            f"refusing overly permissive group/world-writable {label} mode {oct(file_mode)}: {path}"
+        )
+
+
+def _validate_existing_anchored_dir(
+    cur_fd: int,
+    cur_st: os.stat_result,
+    cur_path: Path,
+    *,
+    create: bool,
+    allow_tighten_preexisting: bool,
+    allow_legacy_read_exec_roots: frozenset[str],
+    dedicated_root: str | None,
+    strict_leaf_name_for_legacy_read: bool,
+) -> None:
+    """Validate (and when permitted on create=True, tighten) an existing anchored state dir (R28-B1 / R29-B1)."""
+    cur_mode = stat.S_IMODE(cur_st.st_mode)
+    if hasattr(os, "getuid") and cur_st.st_uid != os.getuid():
+        raise UnsafeStatePathError(
+            f"refusing state directory owned by uid {cur_st.st_uid}: {cur_path}"
+        )
+    _assert_no_special_mode_bits(cur_mode, "state directory", cur_path)
+    if (cur_mode & 0o022) != 0:
+        raise UnsafeStatePathError(
+            f"refusing overly permissive group/world-writable state directory mode {oct(cur_mode)}: {cur_path}"
+        )
+    if (cur_mode & 0o077) == 0:
+        return
+    if _is_cwd_or_home(cur_path):
+        raise UnsafeStatePathError(
+            f"refusing overly permissive state directory (CWD or HOME) mode {oct(cur_mode)}: {cur_path}"
+        )
+    if create:
+        if not (allow_tighten_preexisting and dedicated_root is not None):
+            raise UnsafeStatePathError(
+                f"refusing overly permissive state directory mode {oct(cur_mode)}: {cur_path}"
+            )
+        os.fchmod(cur_fd, 0o700)
+        post_st = os.fstat(cur_fd)
+        if stat.S_IMODE(post_st.st_mode) != 0o700:
+            raise UnsafeStatePathError(
+                f"unable to secure state directory to 0700: {cur_path}"
+            )
+        return
+    if (
+        dedicated_root is not None
+        and dedicated_root in allow_legacy_read_exec_roots
+        and (not strict_leaf_name_for_legacy_read or cur_path.name == dedicated_root)
+    ):
+        return
+    raise UnsafeStatePathError(
+        f"refusing overly permissive state directory mode {oct(cur_mode)}: {cur_path}"
+    )
+
+
 def _open_safe_dir_fd(
     directory: Path,
     *,
@@ -807,6 +874,7 @@ def _open_safe_dir_fd(
     create: bool,
     created_leaf: list[bool] | None = None,
     allow_tighten_preexisting: bool = True,
+    allow_legacy_read_exec_roots: frozenset[str] = frozenset(),
 ) -> int | None:
     """Open (and optionally create) ``directory`` via component-by-component O_DIRECTORY|O_NOFOLLOW walk.
 
@@ -879,42 +947,29 @@ def _open_safe_dir_fd(
                 f"state path is not a directory: {start if anchored else target}"
             )
         leaf_created = created_start
-        if anchored and create and not rel_parts:
-            if created_start:
+        if anchored and not rel_parts:
+            if create and created_start:
                 os.fchmod(cur_fd, 0o700)
                 if stat.S_IMODE(os.fstat(cur_fd).st_mode) != 0o700:
                     raise UnsafeStatePathError(
                         f"unable to secure state directory to 0700: {start}"
                     )
             else:
-                start_mode = stat.S_IMODE(start_st.st_mode)
-                if hasattr(os, "getuid") and start_st.st_uid != os.getuid():
-                    raise UnsafeStatePathError(
-                        f"refusing state directory owned by uid {start_st.st_uid}: {start}"
-                    )
-                _assert_no_special_mode_bits(start_mode, "state directory", start)
-                if (start_mode & 0o022) != 0:
-                    raise UnsafeStatePathError(
-                        f"refusing overly permissive group/world-writable state directory mode {oct(start_mode)}: {start}"
-                    )
-                if (start_mode & 0o077) != 0:
-                    if _is_cwd_or_home(start):
-                        raise UnsafeStatePathError(
-                            f"refusing overly permissive state directory (CWD or HOME) mode {oct(start_mode)}: {start}"
-                        )
-                    if not (
-                        allow_tighten_preexisting
-                        and start.name == "pact-harness"
-                        and start != Path(".")
-                    ):
-                        raise UnsafeStatePathError(
-                            f"refusing overly permissive state directory mode {oct(start_mode)}: {start}"
-                        )
-                    os.fchmod(cur_fd, 0o700)
-                    if stat.S_IMODE(os.fstat(cur_fd).st_mode) != 0o700:
-                        raise UnsafeStatePathError(
-                            f"unable to secure state directory to 0700: {start}"
-                        )
+                start_dedicated = (
+                    "pact-harness"
+                    if (start.name == "pact-harness" and start != Path("."))
+                    else None
+                )
+                _validate_existing_anchored_dir(
+                    cur_fd,
+                    start_st,
+                    start,
+                    create=create,
+                    allow_tighten_preexisting=allow_tighten_preexisting,
+                    allow_legacy_read_exec_roots=allow_legacy_read_exec_roots,
+                    dedicated_root=start_dedicated,
+                    strict_leaf_name_for_legacy_read=True,
+                )
 
         cur_path = start
         for part in rel_parts:
@@ -981,7 +1036,6 @@ def _open_safe_dir_fd(
             cur_st = os.fstat(cur_fd)
             if not stat.S_ISDIR(cur_st.st_mode):
                 raise UnsafeStatePathError(f"state path is not a directory: {cur_path}")
-            cur_mode = stat.S_IMODE(cur_st.st_mode)
             if create and created:
                 os.fchmod(cur_fd, 0o700)
                 post_st = os.fstat(cur_fd)
@@ -989,34 +1043,22 @@ def _open_safe_dir_fd(
                     raise UnsafeStatePathError(
                         f"unable to secure state directory to 0700: {cur_path}"
                     )
-            elif create and anchored:
-                if hasattr(os, "getuid") and cur_st.st_uid != os.getuid():
-                    raise UnsafeStatePathError(
-                        f"refusing state directory owned by uid {cur_st.st_uid}: {cur_path}"
-                    )
-                _assert_no_special_mode_bits(cur_mode, "state directory", cur_path)
-                if (cur_mode & 0o022) != 0:
-                    raise UnsafeStatePathError(
-                        f"refusing overly permissive group/world-writable state directory mode {oct(cur_mode)}: {cur_path}"
-                    )
-                if (cur_mode & 0o077) != 0:
-                    if _is_cwd_or_home(cur_path):
-                        raise UnsafeStatePathError(
-                            f"refusing overly permissive state directory (CWD or HOME) mode {oct(cur_mode)}: {cur_path}"
-                        )
-                    is_dedicated = bool(
-                        rel_parts and rel_parts[0] in ("pact-harness", "teams")
-                    )
-                    if not (allow_tighten_preexisting and is_dedicated):
-                        raise UnsafeStatePathError(
-                            f"refusing overly permissive state directory mode {oct(cur_mode)}: {cur_path}"
-                        )
-                    os.fchmod(cur_fd, 0o700)
-                    post_st = os.fstat(cur_fd)
-                    if stat.S_IMODE(post_st.st_mode) != 0o700:
-                        raise UnsafeStatePathError(
-                            f"unable to secure state directory to 0700: {cur_path}"
-                        )
+            elif anchored:
+                step_dedicated = (
+                    rel_parts[0]
+                    if (rel_parts and rel_parts[0] in ("pact-harness", "teams"))
+                    else None
+                )
+                _validate_existing_anchored_dir(
+                    cur_fd,
+                    cur_st,
+                    cur_path,
+                    create=create,
+                    allow_tighten_preexisting=allow_tighten_preexisting,
+                    allow_legacy_read_exec_roots=allow_legacy_read_exec_roots,
+                    dedicated_root=step_dedicated,
+                    strict_leaf_name_for_legacy_read=(step_dedicated == "pact-harness"),
+                )
 
         if created_leaf is not None:
             created_leaf.append(leaf_created)
@@ -1039,6 +1081,7 @@ def _safe_dir_fd(
     create: bool,
     created_leaf: list[bool] | None = None,
     allow_tighten_preexisting: bool = True,
+    allow_legacy_read_exec_roots: frozenset[str] = frozenset(),
 ) -> Iterator[int | None]:
     """Context manager yielding an open safe ``dir_fd`` (or ``None`` when absent and ``create=False``)."""
     dir_fd = _open_safe_dir_fd(
@@ -1047,6 +1090,7 @@ def _safe_dir_fd(
         create=create,
         created_leaf=created_leaf,
         allow_tighten_preexisting=allow_tighten_preexisting,
+        allow_legacy_read_exec_roots=allow_legacy_read_exec_roots,
     )
     try:
         yield dir_fd
@@ -1327,8 +1371,8 @@ def _validate_and_sanitize_step(raw: Any) -> dict[str, Any] | None:
 
 
 def pending_queue_path(state_root: Path, session_id: str) -> Path:
-    """Per-session pending PostToolUse injection file path."""
-    safe_id = sanitize_session_id(session_id)
+    """Per-session pending PostToolUse injection file path (collision-resistant via ``_role_session_key``)."""
+    safe_id = _role_session_key(session_id)
     return harness_state_dir(state_root) / f"{PENDING_PREFIX}{safe_id}.jsonl"
 
 
@@ -1391,17 +1435,19 @@ def drain_pending_steps(state_root: Path, session_id: str) -> list[dict[str, Any
     path = pending_queue_path(state_root, session_id)
     lock_path = _pending_queue_lock_path(state_root)
 
-    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=False) as dir_fd:
+    with _safe_dir_fd(
+        state_dir,
+        anchor=Path(state_root),
+        create=False,
+        allow_legacy_read_exec_roots=frozenset({"pact-harness"}),
+    ) as dir_fd:
         if dir_fd is None:
             return []
         try:
             pre_st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
         except FileNotFoundError:
             return []
-        if stat.S_ISLNK(pre_st.st_mode):
-            raise UnsafeStatePathError(f"refusing symlinked pending queue file: {path}")
-        if not stat.S_ISREG(pre_st.st_mode):
-            raise UnsafeStatePathError(f"refusing non-regular pending queue file: {path}")
+        _assert_safe_regular_state_file(pre_st, "pending queue file", path)
 
         drain_name: str | None = None
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
@@ -1409,10 +1455,7 @@ def drain_pending_steps(state_root: Path, session_id: str) -> list[dict[str, Any
                 st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
             except FileNotFoundError:
                 return []
-            if stat.S_ISLNK(st.st_mode):
-                raise UnsafeStatePathError(f"refusing symlinked pending queue file: {path}")
-            if not stat.S_ISREG(st.st_mode):
-                raise UnsafeStatePathError(f"refusing non-regular pending queue file: {path}")
+            _assert_safe_regular_state_file(st, "pending queue file", path)
             candidate_name = f".{path.name}.drain.{os.getpid()}.{uuid.uuid4().hex}"
             try:
                 os.replace(path.name, candidate_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
@@ -1441,8 +1484,7 @@ def drain_pending_steps(state_root: Path, session_id: str) -> list[dict[str, Any
                 raise
             try:
                 st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode):
-                    raise UnsafeStatePathError(f"refusing non-regular pending queue file: {path}")
+                _assert_safe_regular_state_file(st, "pending queue file", path)
                 handle = os.fdopen(fd, "rb")
             except BaseException:
                 try:
@@ -1612,6 +1654,15 @@ def _empty_roles_state() -> dict[str, Any]:
 def _load_roles_state_locked(
     path: Path, *, dir_fd: int | None = None
 ) -> dict[str, Any]:
+    try:
+        st = (
+            os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+            if dir_fd is not None
+            else os.lstat(path)
+        )
+    except FileNotFoundError:
+        return _empty_roles_state()
+    _assert_safe_regular_state_file(st, "roles state file", path)
     data = _read_json_safe(path, max_bytes=MAX_CONFIG_BYTES, dir_fd=dir_fd)
     if not isinstance(data, dict):
         return _empty_roles_state()
@@ -2146,7 +2197,12 @@ def _resolve_conversation_identity(
 
     path = state_dir / ROLES_FILENAME
     lock_path = _roles_lock_path(state_root)
-    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=False) as dir_fd:
+    with _safe_dir_fd(
+        state_dir,
+        anchor=Path(state_root),
+        create=False,
+        allow_legacy_read_exec_roots=frozenset({"pact-harness"}),
+    ) as dir_fd:
         if dir_fd is None:
             return _ResolvedIdentity(
                 role=default_role,
@@ -2161,8 +2217,7 @@ def _resolve_conversation_identity(
                 root_session_id=root_clean,
                 root_role_key=root_key,
             )
-        if stat.S_ISLNK(pre_st.st_mode):
-            raise UnsafeStatePathError(f"refusing symlinked roles state file: {path}")
+        _assert_safe_regular_state_file(pre_st, "roles state file", path)
 
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
@@ -2297,15 +2352,19 @@ def _lookup_pinned_role(
     state_dir = harness_state_dir(state_root)
     path = state_dir / ROLES_FILENAME
     lock_path = _roles_lock_path(state_root)
-    with _safe_dir_fd(state_dir, anchor=Path(state_root), create=False) as dir_fd:
+    with _safe_dir_fd(
+        state_dir,
+        anchor=Path(state_root),
+        create=False,
+        allow_legacy_read_exec_roots=frozenset({"pact-harness"}),
+    ) as dir_fd:
         if dir_fd is None:
             return None, None, False
         try:
             pre_st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
         except FileNotFoundError:
             return None, None, False
-        if stat.S_ISLNK(pre_st.st_mode):
-            raise UnsafeStatePathError(f"refusing symlinked roles state file: {path}")
+        _assert_safe_regular_state_file(pre_st, "roles state file", path)
 
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
@@ -2816,17 +2875,19 @@ def _is_team_board_owned(state_root: Path, normalized_team: str) -> bool:
 
     team_dir = root / "teams" / normalized_team
     config_path = team_dir / "config.json"
-    with _safe_dir_fd(team_dir, anchor=root, create=False) as team_fd:
+    with _safe_dir_fd(
+        team_dir,
+        anchor=root,
+        create=False,
+        allow_legacy_read_exec_roots=frozenset({"teams"}),
+    ) as team_fd:
         if team_fd is None:
             return False
         try:
             st = os.stat(config_path.name, dir_fd=team_fd, follow_symlinks=False)
         except FileNotFoundError:
             return False
-        if stat.S_ISLNK(st.st_mode):
-            raise UnsafeStatePathError(f"refusing symlinked team config: {config_path}")
-        if not stat.S_ISREG(st.st_mode):
-            raise UnsafeStatePathError(f"refusing non-regular team config: {config_path}")
+        _assert_safe_regular_state_file(st, "team config", config_path)
         if st.st_size == 0:
             return False
         try:
@@ -2879,7 +2940,7 @@ def _is_same_session_antigravity_board_team(
             if ag_fd is None:
                 return None
             ag_st = os.fstat(ag_fd)
-            if not stat.S_ISDIR(ag_st.st_mode) or stat.S_IMODE(ag_st.st_mode) & 0o077:
+            if not stat.S_ISDIR(ag_st.st_mode) or stat.S_IMODE(ag_st.st_mode) & 0o7077:
                 return None
             if euid is not None and ag_st.st_uid != euid:
                 return None
@@ -2890,7 +2951,7 @@ def _is_same_session_antigravity_board_team(
             if (
                 stat.S_ISLNK(m_st.st_mode)
                 or not stat.S_ISREG(m_st.st_mode)
-                or stat.S_IMODE(m_st.st_mode) & 0o077
+                or stat.S_IMODE(m_st.st_mode) & 0o7077
             ):
                 return None
             if euid is not None and m_st.st_uid != euid:
@@ -2947,7 +3008,7 @@ def _is_same_session_antigravity_board_team(
             if team_fd is None:
                 return None
             t_st = os.fstat(team_fd)
-            if not stat.S_ISDIR(t_st.st_mode) or stat.S_IMODE(t_st.st_mode) & 0o077:
+            if not stat.S_ISDIR(t_st.st_mode) or stat.S_IMODE(t_st.st_mode) & 0o7077:
                 return None
             if euid is not None and t_st.st_uid != euid:
                 return None
@@ -2958,7 +3019,7 @@ def _is_same_session_antigravity_board_team(
             if (
                 stat.S_ISLNK(c_st.st_mode)
                 or not stat.S_ISREG(c_st.st_mode)
-                or stat.S_IMODE(c_st.st_mode) & 0o077
+                or stat.S_IMODE(c_st.st_mode) & 0o7077
             ):
                 return None
             if euid is not None and c_st.st_uid != euid:
@@ -3118,6 +3179,13 @@ def ensure_team(
             assert team_fd is not None
             lock_path = team_dir / ".config.lock"
             with _exclusive_file_lock(lock_path, dir_fd=team_fd):
+                with _safe_dir_fd(
+                    inboxes_dir,
+                    anchor=root,
+                    create=False,
+                    allow_legacy_read_exec_roots=frozenset({"teams"}),
+                ):
+                    pass
                 config = _ensure_team_locked(
                     team_dir,
                     team_name=normalized_team,
@@ -3203,6 +3271,15 @@ def record_team_member(
                     ):
                         return None
                 else:
+                    # Pre-validate any already-existing inboxes/ dir before creating
+                    # a brand-new config.json so tampered inboxes/ never leaves partial state.
+                    with _safe_dir_fd(
+                        inboxes_dir,
+                        anchor=root,
+                        create=False,
+                        allow_legacy_read_exec_roots=frozenset({"teams"}),
+                    ):
+                        pass
                     config = _ensure_team_locked(
                         team_dir,
                         team_name=normalized_team,
@@ -3260,9 +3337,15 @@ def record_team_member(
                             config["stopped"] = remaining
                         else:
                             config.pop("stopped", None)
-                    _write_json_atomic_safe(config_path, config, dir_fd=team_fd)
 
-                with _safe_dir_fd(inboxes_dir, anchor=root, create=True) as inboxes_fd:
+                # Validate/open inboxes/ and any pre-existing inbox file BEFORE writing
+                # config.json so tampered inboxes/ or inbox files never leave partial mutation (R29-B1).
+                with _safe_dir_fd(
+                    inboxes_dir,
+                    anchor=root,
+                    create=True,
+                    allow_tighten_preexisting=not board_owned,
+                ) as inboxes_fd:
                     assert inboxes_fd is not None
                     inbox_path = inboxes_dir / f"{member_name}.json"
                     try:
@@ -3272,15 +3355,10 @@ def record_team_member(
                     except FileNotFoundError:
                         inbox_st = None
                     if inbox_st is not None:
-                        if stat.S_ISLNK(inbox_st.st_mode):
-                            raise UnsafeStatePathError(
-                                f"refusing symlinked inbox file: {inbox_path}"
-                            )
-                        if not stat.S_ISREG(inbox_st.st_mode):
-                            raise UnsafeStatePathError(
-                                f"refusing non-regular inbox file: {inbox_path}"
-                            )
-                    else:
+                        _assert_safe_regular_state_file(inbox_st, "inbox file", inbox_path)
+                    if not known:
+                        _write_json_atomic_safe(config_path, config, dir_fd=team_fd)
+                    if inbox_st is None:
                         _write_json_atomic_safe(
                             inbox_path,
                             {"name": member_name, "team": normalized_team, "messages": []},
@@ -3623,7 +3701,16 @@ def _validate_warm_socket(
         state_root is not None
         and socket_path.parent == harness_state_dir(state_root)
     )
-    with _safe_dir_fd(socket_path.parent, anchor=anchor, create=False) as parent_fd:
+    with _safe_dir_fd(
+        socket_path.parent,
+        anchor=anchor,
+        create=False,
+        allow_legacy_read_exec_roots=(
+            frozenset({"pact-harness"})
+            if allow_missing_permissive_owned_parent
+            else frozenset()
+        ),
+    ) as parent_fd:
         if parent_fd is None:
             return False
         parent_st = os.fstat(parent_fd)
@@ -3938,7 +4025,12 @@ def _ensure_warm_worker(
     created_parent = False
     with contextlib.ExitStack() as stack:
         state_fd = stack.enter_context(
-            _safe_dir_fd(state_dir, anchor=Path(state_root), create=False)
+            _safe_dir_fd(
+                state_dir,
+                anchor=Path(state_root),
+                create=False,
+                allow_legacy_read_exec_roots=frozenset({"pact-harness"}),
+            )
         )
         if state_fd is None:
             state_created: list[bool] = []
@@ -3996,7 +4088,12 @@ def _ensure_warm_worker(
         else:
             sock_anchor = _warm_socket_parent_anchor(socket_path.parent, state_root)
             sock_parent_fd = stack.enter_context(
-                _safe_dir_fd(socket_path.parent, anchor=sock_anchor, create=False)
+                _safe_dir_fd(
+                    socket_path.parent,
+                    anchor=sock_anchor,
+                    create=False,
+                    allow_legacy_read_exec_roots=frozenset({"pact-harness"}),
+                )
             )
             if sock_parent_fd is None:
                 sock_created: list[bool] = []
@@ -4607,6 +4704,7 @@ def _handle_hook_with_ack(
         raw_root_val if isinstance(raw_root_val, str) and raw_root_val.strip() else None
     )
     session_id = sanitize_session_id(raw_conv_val)
+    pending_session_id = raw_conv_for_role or session_id
     root_id = root_conversation_id(payload)
     is_deterministic_subagent = is_child_conversation(payload)
     project_dir = _project_dir_from_payload(payload)
@@ -4877,7 +4975,6 @@ def _handle_hook_with_ack(
         should_pin_lead_init = (
             effective_role == "lead"
             and not is_deterministic_subagent
-            and not _frame_has_explicit_identity(payload)
         )
         if should_pin_lead_init:
             try:
@@ -4930,7 +5027,7 @@ def _handle_hook_with_ack(
             return {}, None
 
         try:
-            steps = drain_pending_steps(state_root, session_id)
+            steps = drain_pending_steps(state_root, pending_session_id)
         except UnsafeStatePathError as exc:
             _stderr_log(err_stream, f"pact-antigravity: pending queue refused: {exc}")
             steps = []
@@ -5074,7 +5171,7 @@ def _handle_hook_with_ack(
 
         _effective_payload, ident = resolve_effective_payload()
         try:
-            steps = drain_pending_steps(state_root, session_id)
+            steps = drain_pending_steps(state_root, pending_session_id)
         except UnsafeStatePathError as exc:
             _stderr_log(err_stream, f"pact-antigravity: pending queue refused: {exc}")
             steps = []
@@ -5156,7 +5253,9 @@ def _handle_hook_with_ack(
                     effective_payload = _with_resolved_role(payload, "lead")
                     if should_run_init:
                         late_steps, late_ok = run_late_session_start()
-                        _enqueue_pending_safe(state_root, session_id, late_steps, stderr=err_stream)
+                        _enqueue_pending_safe(
+                            state_root, pending_session_id, late_steps, stderr=err_stream
+                        )
                         if late_ok:
                             _mark_session_init_complete()
 
@@ -5231,7 +5330,9 @@ def _handle_hook_with_ack(
         asks = [d for d in visible if d.kind == "ask"]
         if asks:
             pending_steps = directives_to_inject_steps(visible)
-            _enqueue_pending_safe(state_root, session_id, pending_steps, stderr=err_stream)
+            _enqueue_pending_safe(
+                state_root, pending_session_id, pending_steps, stderr=err_stream
+            )
             for shadowed in denials:
                 _log_shadow_safe(
                     state_root,
@@ -5262,7 +5363,9 @@ def _handle_hook_with_ack(
             )
 
         pending_steps = directives_to_inject_steps(visible)
-        _enqueue_pending_safe(state_root, session_id, pending_steps, stderr=err_stream)
+        _enqueue_pending_safe(
+            state_root, pending_session_id, pending_steps, stderr=err_stream
+        )
 
         for shadowed in denials:
             _log_shadow_safe(
@@ -5341,7 +5444,7 @@ def _handle_hook_with_ack(
 
         visible = visible_directives(directives, config)
         steps = directives_to_inject_steps(visible)
-        _enqueue_pending_safe(state_root, session_id, steps, stderr=err_stream)
+        _enqueue_pending_safe(state_root, pending_session_id, steps, stderr=err_stream)
         return {}, None
 
     # ── Stop ─────────────────────────────────────────────────────────────────
@@ -5367,7 +5470,7 @@ def _handle_hook_with_ack(
         visible = visible_directives(directives, config)
         # Queue any inject/notify advisories emitted on Stop for the next invocation.
         steps = directives_to_inject_steps(visible)
-        _enqueue_pending_safe(state_root, session_id, steps, stderr=err_stream)
+        _enqueue_pending_safe(state_root, pending_session_id, steps, stderr=err_stream)
 
         # Gate {"decision": "continue"} strictly on not continuationActive AND
         # terminationReason in ("", "NO_TOOL_CALL") (F-03 / Probe B).

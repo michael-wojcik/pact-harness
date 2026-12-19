@@ -463,7 +463,7 @@ def _check_regular(fd: int, label: str) -> None:
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode):
         raise BoardError("unsafe_state", f"{label} must be a regular file")
-    if stat.S_IMODE(info.st_mode) & 0o077:
+    if stat.S_IMODE(info.st_mode) & 0o7077:
         raise BoardError("unsafe_state", f"{label} permissions must be 0600")
 
 

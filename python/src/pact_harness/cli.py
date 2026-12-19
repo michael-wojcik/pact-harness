@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1583,6 +1584,162 @@ def _read_plugin_json_nofollow(
     return loaded, None, True
 
 
+def _command_references_hook_shim(command: str, plugin_dir: Path) -> bool:
+    """Return True iff ``command`` cleanly invokes this plugin's ``scripts/pact-hook.py`` (R29-S3)."""
+    if not command.strip() or _has_unsafe_path_controls(command):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+    expected_raw = Path(os.path.normpath(str(plugin_dir / "scripts" / "pact-hook.py")))
+    try:
+        resolved_plugin_dir = plugin_dir.resolve()
+    except (OSError, ValueError):
+        resolved_plugin_dir = None
+    for tok in tokens:
+        if not tok or _has_unsafe_path_controls(tok):
+            continue
+        norm_tok = tok.replace("\\", "/")
+        parts = [part for part in norm_tok.split("/") if part]
+        if ".." in parts:
+            continue
+        if norm_tok in ("./scripts/pact-hook.py", "scripts/pact-hook.py"):
+            return True
+        tok_path = Path(tok)
+        if tok_path.is_absolute() and len(parts) >= 2 and parts[-2:] == ["scripts", "pact-hook.py"]:
+            norm_path = Path(os.path.normpath(str(tok_path)))
+            if norm_path == expected_raw:
+                return True
+            if resolved_plugin_dir is not None:
+                try:
+                    if norm_path.parent.parent.resolve() == resolved_plugin_dir:
+                        return True
+                except (OSError, ValueError):
+                    pass
+    return False
+
+
+def _validate_antigravity_flat_hook_handler(entry: Any, plugin_dir: Path) -> str | None:
+    """Validate one flat ``{"type": "command", "command": "..."}`` hooks.json entry (R29-S3)."""
+    if not isinstance(entry, dict):
+        return "handler entry must be an object"
+    if entry.get("type") != "command":
+        return "handler entry must have type 'command'"
+    command = entry.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return "handler entry missing non-empty command string"
+    if _has_unsafe_path_controls(command):
+        return "handler command contains unsafe control characters"
+    if not _command_references_hook_shim(command, plugin_dir):
+        return (
+            "handler command must invoke this plugin's scripts/pact-hook.py: "
+            f"{_forge_display_text(command, bound=120)}"
+        )
+    return None
+
+
+def _validate_antigravity_event_handlers(entries: Any, plugin_dir: Path) -> str | None:
+    """Validate one event's handler list (flat or grouped matcher/hooks schema) in hooks.json (R29-S3)."""
+    if not isinstance(entries, list) or not entries:
+        return "must be a non-empty list of hook handlers"
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            return f"entry[{idx}] must be an object"
+        if "hooks" in entry:
+            if "matcher" in entry and entry["matcher"] is not None:
+                if not isinstance(entry["matcher"], str):
+                    return f"entry[{idx}] matcher must be a string"
+            sub_hooks = entry.get("hooks")
+            if not isinstance(sub_hooks, list) or not sub_hooks:
+                return f"entry[{idx}].hooks must be a non-empty list of hook handlers"
+            for sub_idx, sub_entry in enumerate(sub_hooks):
+                sub_err = _validate_antigravity_flat_hook_handler(sub_entry, plugin_dir)
+                if sub_err is not None:
+                    return f"entry[{idx}].hooks[{sub_idx}] {sub_err}"
+        else:
+            flat_err = _validate_antigravity_flat_hook_handler(entry, plugin_dir)
+            if flat_err is not None:
+                return f"entry[{idx}] {flat_err}"
+    return None
+
+
+def _verify_antigravity_hook_shim_nofollow(dir_fd: int, plugin_dir: Path) -> str | None:
+    """Verify ``scripts/pact-hook.py`` relative to ``dir_fd`` with ``O_NOFOLLOW`` (R29-S3)."""
+    scripts_dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    shim_display = _forge_display_text(str(plugin_dir / "scripts" / "pact-hook.py"))
+    try:
+        scripts_fd = os.open("scripts", scripts_dir_flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return f"antigravity_hook_shim_missing: {shim_display}"
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return "antigravity_hook_shim_invalid: scripts directory is a symlink, not a directory"
+        if exc.errno == errno.ENOTDIR:
+            # Linux returns ENOTDIR (not ELOOP) for O_DIRECTORY | O_NOFOLLOW on a symlink.
+            try:
+                st_link = os.stat("scripts", dir_fd=dir_fd, follow_symlinks=False)
+                if stat.S_ISLNK(st_link.st_mode):
+                    return (
+                        "antigravity_hook_shim_invalid: scripts directory is a symlink, "
+                        "not a directory"
+                    )
+            except OSError:
+                pass
+            return "antigravity_hook_shim_invalid: scripts is not a directory"
+        return (
+            "antigravity_hook_shim_invalid: cannot open scripts directory: "
+            f"{_forge_display_text(str(exc))}"
+        )
+
+    try:
+        scripts_st = os.fstat(scripts_fd)
+        if not stat.S_ISDIR(scripts_st.st_mode):
+            return "antigravity_hook_shim_invalid: scripts is not a directory"
+        shim_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        try:
+            shim_fd = os.open("pact-hook.py", shim_flags, dir_fd=scripts_fd)
+        except FileNotFoundError:
+            return f"antigravity_hook_shim_missing: {shim_display}"
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return (
+                    "antigravity_hook_shim_invalid: scripts/pact-hook.py is a symlink, "
+                    "not a regular file"
+                )
+            return (
+                "antigravity_hook_shim_invalid: cannot open scripts/pact-hook.py: "
+                f"{_forge_display_text(str(exc))}"
+            )
+        try:
+            shim_st = os.fstat(shim_fd)
+            if not stat.S_ISREG(shim_st.st_mode):
+                return (
+                    "antigravity_hook_shim_invalid: scripts/pact-hook.py is not a regular file"
+                )
+            return None
+        finally:
+            try:
+                os.close(shim_fd)
+            except OSError:
+                pass
+    finally:
+        try:
+            os.close(scripts_fd)
+        except OSError:
+            pass
+
+
 @dataclass(frozen=True)
 class _AntigravityPluginPaths:
     """Validated raw ``Path`` values returned alongside display-sanitized doctor JSON (R4-C4)."""
@@ -1614,6 +1771,7 @@ def _doctor_antigravity_plugin_with_paths(
         "installed": False,
         "plugin_dir": "",
         "hooks_events": [],
+        "hook_shim_ok": False,
         "mcp_enabled": False,
         "mcp_probe": None,
         "live_mcp_tools": None,
@@ -1816,7 +1974,7 @@ def _doctor_antigravity_plugin_with_paths(
         elif not isinstance(plugin_doc.get("name"), str) or not str(plugin_doc["name"]).strip():
             errors.append("antigravity_plugin_manifest_invalid: plugin.json missing name")
 
-        # 2) hooks.json (all 6 Antigravity lifecycle events)
+        # 2) hooks.json (all 6 Antigravity lifecycle events + handler structure validation, R29-S3)
         hooks_doc, hooks_err, hooks_exists = _read_plugin_json_nofollow(dir_fd, "hooks.json")
         if not hooks_exists:
             errors.append(
@@ -1831,19 +1989,39 @@ def _doctor_antigravity_plugin_with_paths(
                     "antigravity_hooks_invalid: hooks.json missing 'pact-harness' object"
                 )
             else:
-                wired = sorted(
-                    _forge_display_text(key, bound=80)
-                    for key, value in harness_hooks.items()
-                    if isinstance(key, str) and isinstance(value, list) and value
-                )
-                payload["hooks_events"] = wired
+                wired: list[str] = []
+                valid_raw_events: set[str] = set()
+                for key, value in sorted(harness_hooks.items(), key=lambda kv: str(kv[0])):
+                    if not isinstance(key, str) or not key.strip():
+                        errors.append(
+                            "antigravity_hooks_invalid: hooks.json contains non-string or empty event key"
+                        )
+                        continue
+                    display_key = _forge_display_text(key, bound=80)
+                    entry_err = _validate_antigravity_event_handlers(value, plugin_dir)
+                    if entry_err is not None:
+                        errors.append(
+                            f"antigravity_hooks_invalid: event {display_key} {entry_err}"
+                        )
+                    else:
+                        wired.append(display_key)
+                        valid_raw_events.add(key)
+                payload["hooks_events"] = sorted(wired)
                 missing = [
-                    event for event in _ANTIGRAVITY_REQUIRED_HOOKS if event not in wired
+                    event for event in _ANTIGRAVITY_REQUIRED_HOOKS if event not in valid_raw_events
                 ]
                 if missing:
                     errors.append(
                         f"antigravity_hooks_incomplete: missing {', '.join(missing)}"
                     )
+
+        # 2b) scripts/pact-hook.py (dir_fd-pinned O_NOFOLLOW regular-file verification, R29-S3)
+        shim_err = _verify_antigravity_hook_shim_nofollow(dir_fd, plugin_dir)
+        if shim_err is not None:
+            errors.append(shim_err)
+            payload["hook_shim_ok"] = False
+        else:
+            payload["hook_shim_ok"] = True
 
         # 3) pact-config.json -> dir_fd-pinned SSOT validation via parse_bridge_config() (R4-C4/R4-C8)
         cfg_doc, cfg_err, cfg_exists = _read_plugin_json_nofollow(dir_fd, "pact-config.json")

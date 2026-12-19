@@ -14517,3 +14517,459 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     assert ev_blank_trunc[0].kind == "tool.fail"
     assert ev_blank_trunc[0].tool is not None and ev_blank_trunc[0].tool.error is not None
     assert ev_blank_trunc[0].tool.error["exit_code"] == 2
+
+    # ── 7. R29-B1 & NIT-R29-01: anchored create=False, not rel_parts, allow_tighten_preexisting=False,
+    #       file-level checks inside legacy 0o755 pact-harness/, 0o7077 board check, and atomic record_team_member ──
+    r29_root = tmp_path / "r29-b1"
+    r29_root.mkdir(mode=0o700)
+
+    # NIT-R29-01(a): not rel_parts (anchor=d, create=True) refuses pre-existing 0o755 non-dedicated dir
+    non_ded_dir = r29_root / "custom-dir-755"
+    non_ded_dir.mkdir(mode=0o700)
+    os.chmod(non_ded_dir, 0o755)
+    with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+        with bridge_mod._safe_dir_fd(non_ded_dir, anchor=non_ded_dir, create=True):
+            pass
+    assert stat.S_IMODE(non_ded_dir.stat().st_mode) == 0o755
+
+    # NIT-R29-01(b): not rel_parts (anchor=d, create=True) refuses 0o755 CWD pact-harness dir
+    cwd_ph = r29_root / "cwd-wrap" / "pact-harness"
+    cwd_ph.mkdir(parents=True, mode=0o700)
+    os.chmod(cwd_ph, 0o755)
+    orig_cwd = os.getcwd()
+    try:
+        monkeypatch.chdir(cwd_ph)
+        with pytest.raises(UnsafeStatePathError, match="CWD or HOME"):
+            with bridge_mod._safe_dir_fd(cwd_ph, anchor=cwd_ph, create=True):
+                pass
+        assert stat.S_IMODE(cwd_ph.stat().st_mode) == 0o755
+    finally:
+        monkeypatch.chdir(orig_cwd)
+        os.chmod(cwd_ph, 0o700)
+
+    # NIT-R29-01(c): allow_tighten_preexisting=False refuses non-CWD 0o755 pact-harness (both rel_parts & not rel_parts)
+    st_no_tighten = r29_root / "st-no-tighten"
+    ph_no_tighten = st_no_tighten / "pact-harness"
+    ph_no_tighten.mkdir(parents=True, mode=0o700)
+    os.chmod(ph_no_tighten, 0o755)
+    try:
+        with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+            with bridge_mod._safe_dir_fd(
+                ph_no_tighten,
+                anchor=st_no_tighten,
+                create=True,
+                allow_tighten_preexisting=False,
+            ):
+                pass
+        assert stat.S_IMODE(ph_no_tighten.stat().st_mode) == 0o755
+        with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+            with bridge_mod._safe_dir_fd(
+                ph_no_tighten,
+                anchor=ph_no_tighten,
+                create=True,
+                allow_tighten_preexisting=False,
+            ):
+                pass
+        assert stat.S_IMODE(ph_no_tighten.stat().st_mode) == 0o755
+    finally:
+        os.chmod(ph_no_tighten, 0o700)
+
+    # R29-B1(a): create=False strictly refuses 0o777/0o1777/0o2700/0o755 on pact-harness/ and teams/ (rel_parts & not rel_parts)
+    for m_label, bad_mode in (("777", 0o777), ("1777", 0o1777), ("2700", 0o2700), ("755", 0o755)):
+        st_cf = r29_root / f"st-cf-{m_label}"
+        for sub_name in ("pact-harness", "teams"):
+            sub_dir = st_cf / sub_name
+            sub_dir.mkdir(parents=True, mode=0o700)
+            os.chmod(sub_dir, bad_mode)
+            try:
+                with pytest.raises(UnsafeStatePathError):
+                    with bridge_mod._safe_dir_fd(sub_dir, anchor=st_cf, create=False):
+                        pass
+                assert stat.S_IMODE(sub_dir.stat().st_mode) == bad_mode, (m_label, sub_name)
+                if sub_name == "pact-harness":
+                    with pytest.raises(UnsafeStatePathError):
+                        with bridge_mod._safe_dir_fd(sub_dir, anchor=sub_dir, create=False):
+                            pass
+                    assert stat.S_IMODE(sub_dir.stat().st_mode) == bad_mode, (m_label, "not-rel")
+            finally:
+                os.chmod(sub_dir, 0o700)
+
+    # R29-B1(b): create=False enforces UID ownership on existing anchored state dirs
+    st_uid = r29_root / "st-uid"
+    ph_uid = st_uid / "pact-harness"
+    ph_uid.mkdir(parents=True, mode=0o700)
+    real_uid = os.getuid()
+    with monkeypatch.context() as mp_uid:
+        mp_uid.setattr(os, "getuid", lambda: real_uid + 99999)
+        with pytest.raises(UnsafeStatePathError, match="owned by uid"):
+            with bridge_mod._safe_dir_fd(ph_uid, anchor=st_uid, create=False):
+                pass
+        with pytest.raises(UnsafeStatePathError, match="owned by uid"):
+            with bridge_mod._safe_dir_fd(ph_uid, anchor=ph_uid, create=False):
+                pass
+
+    # R29-B1(c): planted 0o666 / 0o2600 / foreign-UID queue & roles files inside legacy 0o755 pact-harness/
+    # fail closed WITHOUT creating lock files or mutating them, while benign 0o644 fixtures keep working.
+    st_leg_files = r29_root / "st-legacy-files"
+    ph_leg_files = st_leg_files / "pact-harness"
+    ph_leg_files.mkdir(parents=True, mode=0o700)
+    os.chmod(ph_leg_files, 0o755)
+    try:
+        for f_label, f_mode in (("666", 0o666), ("2600", 0o2600)):
+            q_bad = pending_queue_path(st_leg_files, f"leg-q-{f_label}")
+            q_bad.write_text('{"systemMessage":{"systemMessage":"evil"}}\n', encoding="utf-8")
+            os.chmod(q_bad, f_mode)
+            q_lock = ph_leg_files / bridge_mod.PENDING_LOCK_FILENAME
+            if q_lock.exists():
+                q_lock.unlink()
+            with pytest.raises(UnsafeStatePathError):
+                drain_pending_steps(st_leg_files, f"leg-q-{f_label}")
+            assert not q_lock.exists(), f"queue lock created on bad mode {f_label}"
+            assert q_bad.exists(), f"bad queue file mutated on mode {f_label}"
+            q_bad.unlink()
+
+            r_bad = roles_state_path(st_leg_files)
+            r_bad.write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "sessions": {"s-leg": {"role": "lead", "updatedAt": time.time()}},
+                        "spawnWindows": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.chmod(r_bad, f_mode)
+            r_lock = bridge_mod._roles_lock_path(st_leg_files)
+            if r_lock.exists():
+                r_lock.unlink()
+            with pytest.raises(UnsafeStatePathError):
+                bridge_mod._resolve_conversation_identity(st_leg_files, session_id="s-leg")
+            assert not r_lock.exists(), f"roles lock created by resolve on bad mode {f_label}"
+            with pytest.raises(UnsafeStatePathError):
+                bridge_mod._lookup_pinned_role(st_leg_files, "s-leg")
+            assert not r_lock.exists(), f"roles lock created by lookup on bad mode {f_label}"
+            with pytest.raises(UnsafeStatePathError):
+                bridge_mod._load_roles_state_locked(r_bad)
+            r_bad.unlink()
+
+        # Benign 0o644 queue & roles fixtures inside legacy 0o755 pact-harness/ still work
+        q_ok = pending_queue_path(st_leg_files, "leg-q-ok")
+        q_ok.write_text('{"systemMessage":{"systemMessage":"benign-644"}}\n', encoding="utf-8")
+        os.chmod(q_ok, 0o644)
+        drained_ok = drain_pending_steps(st_leg_files, "leg-q-ok")
+        assert drained_ok == [{"systemMessage": {"systemMessage": "benign-644"}}]
+
+        r_ok = roles_state_path(st_leg_files)
+        r_ok.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "sessions": {"s-leg-ok": {"role": "lead", "updatedAt": time.time()}},
+                    "spawnWindows": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(r_ok, 0o644)
+        assert bridge_mod._lookup_pinned_role(st_leg_files, "s-leg-ok")[0] == "lead"
+        with monkeypatch.context() as mp_fuid:
+            mp_fuid.setattr(os, "getuid", lambda: real_uid + 99999)
+            with pytest.raises(UnsafeStatePathError, match="owned by uid"):
+                bridge_mod._load_roles_state_locked(r_ok)
+    finally:
+        os.chmod(ph_leg_files, 0o700)
+
+    # R29-B1(d): _is_same_session_antigravity_board_team enforces 0o7077 + strict teams/ dir validation
+    st_board_r29 = r29_root / "st-board-r29"
+    repo_r29 = r29_root / "repo-r29"
+    repo_r29.mkdir(mode=0o700)
+    ag_dir_r29 = st_board_r29 / "antigravity"
+    ag_dir_r29.mkdir(parents=True, mode=0o700)
+    os.chmod(ag_dir_r29, 0o700)
+    marker_r29 = ag_dir_r29 / "legacy-project.json"
+    marker_r29.write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "project_id": "proj-r29",
+                "namespace": "antigravity",
+                "canonical_path": str(repo_r29.resolve()),
+                "legacy_root": str(st_board_r29.resolve()),
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(marker_r29, 0o600)
+    teams_dir_r29 = st_board_r29 / "teams"
+    team_dir_r29 = teams_dir_r29 / "session-b29"
+    team_dir_r29.mkdir(parents=True, mode=0o700)
+    os.chmod(teams_dir_r29, 0o700)
+    os.chmod(team_dir_r29, 0o700)
+    board_cfg_r29 = team_dir_r29 / "config.json"
+    board_cfg_r29.write_text(
+        json.dumps(
+            {
+                "name": "session-b29",
+                "leadSessionId": "sess-b29-1111",
+                "members": [{"name": "team-lead"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(board_cfg_r29, 0o600)
+
+    # Positive control: clean 0700/0600 board team verifies
+    assert (
+        bridge_mod._is_same_session_antigravity_board_team(
+            st_board_r29, "session-b29", session_id="sess-b29-1111", cwd=str(repo_r29)
+        )
+        == repo_r29.resolve()
+    )
+    # Tampering any dir/file with 0o755/0o777/0o2700 or 0o644/0o2600 is rejected
+    for target_p, restore_m, bad_modes in (
+        (teams_dir_r29, 0o700, (0o755, 0o777, 0o2700)),
+        (team_dir_r29, 0o700, (0o755, 0o777, 0o2700)),
+        (ag_dir_r29, 0o700, (0o755, 0o2700)),
+        (marker_r29, 0o600, (0o644, 0o2600)),
+        (board_cfg_r29, 0o600, (0o644, 0o2600)),
+    ):
+        for bm in bad_modes:
+            os.chmod(target_p, bm)
+            try:
+                assert (
+                    bridge_mod._is_same_session_antigravity_board_team(
+                        st_board_r29,
+                        "session-b29",
+                        session_id="sess-b29-1111",
+                        cwd=str(repo_r29),
+                    )
+                    is None
+                ), (target_p.name, oct(bm))
+            finally:
+                os.chmod(target_p, restore_m)
+
+    # R29-B1(e): record_team_member validates inboxes/ & inbox file BEFORE writing config.json
+    # (1) Board-owned team: 0o755 or 0o2700 inboxes/ fails without mutating config.json or inboxes/ mode
+    board_inboxes_r29 = team_dir_r29 / "inboxes"
+    board_inboxes_r29.mkdir(mode=0o700)
+    board_before_bytes = board_cfg_r29.read_bytes()
+    for ib_mode in (0o755, 0o2700):
+        os.chmod(board_inboxes_r29, ib_mode)
+        try:
+            with pytest.raises(UnsafeStatePathError):
+                record_team_member(
+                    st_board_r29,
+                    team_name="session-b29",
+                    session_id="sess-b29-1111",
+                    cwd=str(repo_r29),
+                    name="secretary",
+                    agent_type="pact-secretary",
+                )
+            assert board_cfg_r29.read_bytes() == board_before_bytes
+            assert stat.S_IMODE(board_inboxes_r29.stat().st_mode) == ib_mode
+        finally:
+            os.chmod(board_inboxes_r29, 0o700)
+
+    # (2) Bridge-owned team: tampered inboxes/ (0o777, 0o2700, symlink) or inbox file (symlink, 0o666, 0o2600)
+    # fails closed WITHOUT partially mutating config.json.
+    st_br_r29 = r29_root / "st-bridge-r29"
+    ensure_team(st_br_r29, team_name="session-br29", session_id="sess-br29", cwd=str(repo_r29))
+    br_team_dir = st_br_r29 / "teams" / "session-br29"
+    br_cfg_path = br_team_dir / "config.json"
+    br_inboxes = br_team_dir / "inboxes"
+    br_before_bytes = br_cfg_path.read_bytes()
+
+    for ib_mode in (0o777, 0o2700):
+        os.chmod(br_inboxes, ib_mode)
+        try:
+            with pytest.raises(UnsafeStatePathError):
+                record_team_member(
+                    st_br_r29,
+                    team_name="session-br29",
+                    session_id="sess-br29",
+                    cwd=str(repo_r29),
+                    name="coder",
+                    agent_type="pact-backend-coder",
+                )
+            assert br_cfg_path.read_bytes() == br_before_bytes
+        finally:
+            os.chmod(br_inboxes, 0o700)
+
+    # Symlinked inboxes/
+    br_inboxes.rmdir()
+    decoy_ib = r29_root / "decoy-inboxes"
+    decoy_ib.mkdir(mode=0o700)
+    br_inboxes.symlink_to(decoy_ib)
+    with pytest.raises(UnsafeStatePathError):
+        record_team_member(
+            st_br_r29,
+            team_name="session-br29",
+            session_id="sess-br29",
+            cwd=str(repo_r29),
+            name="coder",
+            agent_type="pact-backend-coder",
+        )
+    assert br_cfg_path.read_bytes() == br_before_bytes
+    br_inboxes.unlink()
+    br_inboxes.mkdir(mode=0o700)
+
+    # Tampered existing inbox file (symlink, 0o666, 0o2600)
+    coder_inbox = br_inboxes / "coder.json"
+    decoy_file = r29_root / "decoy.json"
+    decoy_file.write_text("{}", encoding="utf-8")
+    coder_inbox.symlink_to(decoy_file)
+    with pytest.raises(UnsafeStatePathError):
+        record_team_member(
+            st_br_r29,
+            team_name="session-br29",
+            session_id="sess-br29",
+            cwd=str(repo_r29),
+            name="coder",
+            agent_type="pact-backend-coder",
+        )
+    assert br_cfg_path.read_bytes() == br_before_bytes
+    coder_inbox.unlink()
+
+    for bad_ib_file_mode in (0o666, 0o2600):
+        coder_inbox.write_text('{"messages":[]}', encoding="utf-8")
+        os.chmod(coder_inbox, bad_ib_file_mode)
+        with pytest.raises(UnsafeStatePathError):
+            record_team_member(
+                st_br_r29,
+                team_name="session-br29",
+                session_id="sess-br29",
+                cwd=str(repo_r29),
+                name="coder",
+                agent_type="pact-backend-coder",
+            )
+        assert br_cfg_path.read_bytes() == br_before_bytes
+        coder_inbox.unlink()
+
+    # ── 8. R29-S1: >64-char conversation IDs use distinct hashed pending queues (no collision/steal) ──
+    st_s1 = r29_root / "st-r29-s1"
+    lead_long = "d" * 64 + "2"
+    child_long = "d" * 64 + "1"
+    assert pending_queue_path(st_s1, "short-conv-1").name == "antigravity-pending-short-conv-1.jsonl"
+    assert pending_queue_path(st_s1, lead_long) != pending_queue_path(st_s1, child_long)
+
+    cfg_s1 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        default_role="lead",
+        state_root=st_s1,
+        warm_worker=False,
+    )
+
+    def _s1_eval(ev: EventV1) -> list[Directive]:
+        if ev.kind == "tool.post":
+            tag = "LEAD-ONLY-DIRECTIVE" if ev.actor.role == "lead" else "CHILD-ONLY-DIRECTIVE"
+            return [Directive.inject(tag)]
+        return []
+
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=lead_long,
+            rootConversationId=lead_long,
+            toolCall={"id": "t_s1_l", "name": "run_command", "args": {"CommandLine": "echo lead"}},
+            result="Command exited with code 0.",
+        ),
+        cfg_s1,
+        evaluator=_s1_eval,
+    )
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=child_long,
+            rootConversationId=lead_long,
+            toolCall={"id": "t_s1_c", "name": "run_command", "args": {"CommandLine": "echo child"}},
+            result="Command exited with code 0.",
+        ),
+        cfg_s1,
+        evaluator=_s1_eval,
+    )
+    child_pre = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_long,
+            rootConversationId=lead_long,
+            prompt="continue child",
+        ),
+        cfg_s1,
+        evaluator=_s1_eval,
+    )
+    lead_pre = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=lead_long,
+            rootConversationId=lead_long,
+            prompt="continue lead",
+        ),
+        cfg_s1,
+        evaluator=_s1_eval,
+    )
+    child_msgs = [s["systemMessage"]["systemMessage"] for s in child_pre.get("injectSteps", [])]
+    lead_msgs = [s["systemMessage"]["systemMessage"] for s in lead_pre.get("injectSteps", [])]
+    assert child_msgs == ["CHILD-ONLY-DIRECTIVE"]
+    assert lead_msgs == ["LEAD-ONLY-DIRECTIVE"]
+
+    # ── 9. R29-N1: Explicit-lead SessionStart persists role="lead" & bootstrappedSessionInit=True ──
+    for idx_n1, exp_kwargs in enumerate(
+        ({"agentType": "pact-orchestrator"}, {"role": "lead"}), start=1
+    ):
+        st_n1 = r29_root / f"st-r29-n1-{idx_n1}"
+        conv_n1 = f"exp-lead-conv-{idx_n1}"
+        seen_events: list[tuple[str, str]] = []
+
+        def _n1_eval(ev: EventV1, _seen: list[tuple[str, str]] = seen_events) -> list[Directive]:
+            _seen.append((ev.kind, ev.actor.role))
+            return []
+
+        cfg_n1 = BridgeConfig(
+            mode="shadow",
+            enforce_gates=(),
+            default_role="unknown",
+            state_root=st_n1,
+            warm_worker=False,
+        )
+        handle_hook_payload(
+            _base_frame(
+                "SessionStart",
+                conversationId=conv_n1,
+                rootConversationId=conv_n1,
+                **exp_kwargs,
+            ),
+            cfg_n1,
+            evaluator=_n1_eval,
+        )
+        assert seen_events == [("session.start", "lead")]
+        roles_doc_n1 = json.loads(roles_state_path(st_n1).read_text(encoding="utf-8"))
+        assert roles_doc_n1["sessions"][conv_n1]["role"] == "lead"
+        assert roles_doc_n1["sessions"][conv_n1]["bootstrappedSessionInit"] is True
+
+        # Subsequent untyped PreToolUse stays role="lead"
+        handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                conversationId=conv_n1,
+                rootConversationId=conv_n1,
+                toolCall={"id": f"t_n1_{idx_n1}", "name": "run_command", "args": {"CommandLine": "ls"}},
+            ),
+            cfg_n1,
+            evaluator=_n1_eval,
+        )
+        assert ("tool.pre", "lead") in seen_events
+
+        # Subsequent untyped PreInvocation("/pact-bootstrap") does NOT emit duplicate late session.start
+        handle_hook_payload(
+            _base_frame(
+                "PreInvocation",
+                conversationId=conv_n1,
+                rootConversationId=conv_n1,
+                prompt="/pact-bootstrap",
+            ),
+            cfg_n1,
+            evaluator=_n1_eval,
+        )
+        assert sum(1 for kind, _r in seen_events if kind == "session.start") == 1

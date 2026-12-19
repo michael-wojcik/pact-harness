@@ -1515,7 +1515,7 @@ def test_shared_lock_dir_tightens_preexisting_0755_for_both_namespaces(
         else:
             os.environ["HOME"] = prev_home
 
-    # R28-S1(2): pre-existing 0o2700 / 0o1700 on teams/ or <namespace>/ fail closed untouched.
+    # R28-S1(2) / MIN-R29-01: pre-existing 0o2700 / 0o1700 on teams/, <namespace>/, or <namespace>/board fail closed untouched.
     for target_sub in ("teams", namespace):
         for bad_special in (0o2700, 0o1700):
             sub_root = tmp_path / f"state-sub-{namespace}-{target_sub}-{oct(bad_special)}"
@@ -1529,6 +1529,26 @@ def test_shared_lock_dir_tightens_preexisting_0755_for_both_namespaces(
                 )
             assert exc_sub.value.code == "unsafe_state"
             assert stat.S_IMODE(sub_dir.stat().st_mode) == bad_special
+            if target_sub == namespace:
+                assert not (sub_dir / "board").exists()
+                assert "board directory permissions" in str(exc_sub.value)
+
+    for bad_special in (0o2700, 0o1700):
+        board_sub_root = tmp_path / f"state-board-sub-{namespace}-{oct(bad_special)}"
+        ns_dir = board_sub_root / namespace
+        board_dir = ns_dir / "board"
+        board_dir.mkdir(parents=True)
+        ns_dir.chmod(0o700)
+        board_dir.chmod(bad_special)
+        assert stat.S_IMODE(board_dir.stat().st_mode) == bad_special
+        with pytest.raises(BoardError) as exc_board_sub:
+            Board(board_sub_root, namespace=namespace).create_team(
+                project, f"session-board-sub-{namespace}", "pact-board-sub"
+            )
+        assert exc_board_sub.value.code == "unsafe_state"
+        assert "board directory permissions" in str(exc_board_sub.value)
+        assert stat.S_IMODE(board_dir.stat().st_mode) == bad_special
+        assert not (board_dir / "projects").exists()
 
 
 @pytest.mark.parametrize("bad_mode", [0o775, 0o777])
@@ -1610,6 +1630,87 @@ def test_bridge_adoption_refuses_0644_config_json_and_accepts_0600(tmp_path: Pat
     adopted = json.loads(cfg_path.read_text(encoding="utf-8"))
     assert "mirroredBy" not in adopted
     assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
+
+    # R29-S2: special mode bits on sibling bridge team dir (0o2700), inboxes/ (0o1700),
+    # and config.json (0o2600) fail closed with BoardError("unsafe_state") untouched.
+    sr_sib_dir = tmp_path / "state-r29-sib-dir"
+    _write_bridge_team(
+        sr_sib_dir, "session-sibling1", session_id="sid-sib1", mirrored_by="antigravity-bridge", cwd=project
+    )
+    sib1_dir = sr_sib_dir / "teams" / "session-sibling1"
+    sib1_dir.chmod(0o2700)
+    assert stat.S_IMODE(sib1_dir.stat().st_mode) == 0o2700
+    with pytest.raises(BoardError) as exc_sib1:
+        Board(sr_sib_dir, namespace="antigravity").create_team(project, "sid-new1", "session-new1")
+    assert exc_sib1.value.code == "unsafe_state"
+    assert stat.S_IMODE(sib1_dir.stat().st_mode) == 0o2700
+
+    sr_sib_inboxes = tmp_path / "state-r29-sib-inboxes"
+    _write_bridge_team(
+        sr_sib_inboxes, "session-sibling2", session_id="sid-sib2", mirrored_by="antigravity-bridge", cwd=project
+    )
+    sib2_inboxes = sr_sib_inboxes / "teams" / "session-sibling2" / "inboxes"
+    sib2_inboxes.chmod(0o1700)
+    assert stat.S_IMODE(sib2_inboxes.stat().st_mode) == 0o1700
+    with pytest.raises(BoardError) as exc_sib2:
+        Board(sr_sib_inboxes, namespace="antigravity").create_team(project, "sid-new2", "session-new2")
+    assert exc_sib2.value.code == "unsafe_state"
+    assert stat.S_IMODE(sib2_inboxes.stat().st_mode) == 0o1700
+
+    sr_sib_cfg = tmp_path / "state-r29-sib-cfg"
+    sib3_cfg = _write_bridge_team(
+        sr_sib_cfg, "session-sibling3", session_id="sid-sib3", mirrored_by="antigravity-bridge", cwd=project
+    )
+    sib3_cfg.chmod(0o2600)
+    assert stat.S_IMODE(sib3_cfg.stat().st_mode) == 0o2600
+    with pytest.raises(BoardError) as exc_sib3:
+        Board(sr_sib_cfg, namespace="antigravity").create_team(project, "sid-new3", "session-new3")
+    assert exc_sib3.value.code == "unsafe_state"
+    assert stat.S_IMODE(sib3_cfg.stat().st_mode) == 0o2600
+
+    # R29-S2: board.py _check_regular refuses 0o2600 state.json; board_journal.py refuses 0o2700 sessions/ & 0o2600 journal.
+    _, project_id = _canonical_project(project, namespace="antigravity")
+    board_proj_dir = state_root / "antigravity" / "board" / "projects" / project_id
+    state_json = board_proj_dir / "state.json"
+    state_json.chmod(0o2600)
+    assert stat.S_IMODE(state_json.stat().st_mode) == 0o2600
+    with pytest.raises(BoardError) as exc_state_mode:
+        Board(state_root, namespace="antigravity").create_team(project, "sid-extra", "session-extra")
+    assert exc_state_mode.value.code == "unsafe_state"
+    assert "permissions must be 0600" in str(exc_state_mode.value)
+    assert stat.S_IMODE(state_json.stat().st_mode) == 0o2600
+    state_json.chmod(0o600)
+
+    j_dir = tmp_path / "journal-special-dir"
+    j_dir.mkdir(mode=0o700)
+    j_dir.chmod(0o700)
+    j_sessions = j_dir / "sessions"
+    j_sessions.mkdir(mode=0o700)
+    j_sessions.chmod(0o2700)
+    assert stat.S_IMODE(j_sessions.stat().st_mode) == 0o2700
+    j_fd = os.open(j_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with pytest.raises(OSError, match="permissions must be 0700"):
+            board_journal.flush_pending(
+                j_fd,
+                {"pending_journal": [{"session_id": "sid-j1", "event_id": "evt-1"}]},
+            )
+        j_sessions.chmod(0o700)
+        j_sess = j_sessions / board_journal.session_component("sid-j1")
+        j_sess.mkdir(mode=0o700)
+        j_sess.chmod(0o700)
+        j_file = j_sess / "session-journal.jsonl"
+        j_file.write_text("", encoding="utf-8")
+        j_file.chmod(0o2600)
+        assert stat.S_IMODE(j_file.stat().st_mode) == 0o2600
+        with pytest.raises(OSError, match="permissions must be 0600"):
+            board_journal.flush_pending(
+                j_fd,
+                {"pending_journal": [{"session_id": "sid-j1", "event_id": "evt-1"}]},
+            )
+        assert stat.S_IMODE(j_file.stat().st_mode) == 0o2600
+    finally:
+        os.close(j_fd)
 
 
 @pytest.mark.parametrize("namespace", ["kimi-code", "antigravity"])
