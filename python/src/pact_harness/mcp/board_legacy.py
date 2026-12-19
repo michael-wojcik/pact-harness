@@ -37,6 +37,7 @@ _BRIDGE_TEAM_ALLOWED_ENTRIES: frozenset[str] = frozenset(
     {"config.json", ".config.lock", "inboxes"}
 )
 SAFE_COMPONENT = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+_VENDORED_SESSION_TEAM_RE = re.compile(r"^session-[a-f0-9-]{1,56}$")
 CONFLICT_MESSAGE = (
     "this legacy root is bound to another canonical project; pass an empty absolute "
     "legacy_root for this project and set the vendored hooks' CLAUDE_CONFIG_DIR to it"
@@ -690,7 +691,14 @@ class LegacyTransaction:
         try:
             _safe_component(entry, "legacy team")
         except BoardError as exc:
-            raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
+            if not (
+                not require_same_project
+                and isinstance(entry, str)
+                and len(entry) <= 64
+                and unicodedata.normalize("NFKC", entry) == entry
+                and _VENDORED_SESSION_TEAM_RE.fullmatch(entry) is not None
+            ):
+                raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
         try:
             entry_fd = os.open(entry, _dir_flags(), dir_fd=teams_fd)
         except OSError as exc:

@@ -295,3 +295,62 @@ def test_a_pin_change_alone_is_refused(tmp_path: Path) -> None:
     assert response["status"] == "stale-tree"
     assert response["current_pin"] != started["pin"]
     assert response["current_digest"] == started["digest"]
+
+
+def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_755(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R25-C-S4: warm.serve refuses pre-existing 0o775/0o777 pact-harness dirs without fchmod, while tightening legacy 0o755 to 0o700."""
+    import stat
+    import tempfile
+    import threading
+
+    from pact_harness.runtime import warm
+
+    with tempfile.TemporaryDirectory(prefix="warm-c25-") as short_raw:
+        short_root = Path(short_raw)
+        root = short_root / "tree"
+        hooks = root / "hooks"
+        (hooks / "shared").mkdir(parents=True)
+        (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+        (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+        (hooks / "shared" / "version.py").write_text('MARKER = "A"\n', encoding="utf-8")
+
+        import_calls = 0
+        orig_warm_import = warm.warm_import
+
+        def _counting_import(hooks_dir: Path) -> int:
+            nonlocal import_calls
+            import_calls += 1
+            return orig_warm_import(hooks_dir)
+
+        monkeypatch.setattr(warm, "warm_import", _counting_import)
+
+        for bad_mode in (0o775, 0o777):
+            ph = short_root / f"st-{oct(bad_mode)}" / "pact-harness"
+            ph.mkdir(parents=True, mode=0o700)
+            os.chmod(ph, bad_mode)
+            try:
+                with pytest.raises(PermissionError, match="group/world-writable"):
+                    warm.serve(ph / "w.sock", root, idle_timeout_s=0.2)
+                assert stat.S_IMODE(ph.stat().st_mode) == bad_mode
+                assert import_calls == 0
+            finally:
+                os.chmod(ph, 0o700)
+
+        # Positive control: legacy user-owned 0o755 pact-harness dir tightens cleanly to 0o700
+        ph_755 = short_root / "st-755" / "pact-harness"
+        ph_755.mkdir(parents=True, mode=0o700)
+        os.chmod(ph_755, 0o755)
+        sock_755 = ph_755 / "ok.sock"
+        t = threading.Thread(
+            target=warm.serve,
+            args=(sock_755, root),
+            kwargs={"idle_timeout_s": 0.25},
+            daemon=True,
+        )
+        t.start()
+        t.join(timeout=10.0)
+        assert not t.is_alive()
+        assert stat.S_IMODE(ph_755.stat().st_mode) == 0o700
+        assert import_calls == 1

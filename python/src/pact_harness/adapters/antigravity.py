@@ -537,7 +537,7 @@ def _read_regular_file_for_simulation(
 ) -> str | None:
     """Safely read a regular non-symlink file (<= 256 KiB) for CLAUDE.md simulation.
 
-    When ``strict=True`` (used by ``write_file(Append=True)``), returns ``None``
+    When ``strict=True`` (Append & cumulative Edit simulation), returns ``None``
     ONLY when the target file does not exist (``ENOENT``), raising ``ValueError``
     on symlinks (leaf or ancestor), non-regular files (FIFOs/dirs), files
     exceeding ``_MAX_SIMULATION_FILE_BYTES``, unreadable files, or invalid UTF-8
@@ -570,7 +570,7 @@ def _read_regular_file_for_simulation(
             return None
         if strict:
             raise ValueError(
-                f"refusing Append simulation on unreadable/non-regular CLAUDE.md: {target}: {exc}"
+                f"refusing simulation on unreadable/non-regular CLAUDE.md: {target}: {exc}"
             ) from exc
         return None
 
@@ -580,13 +580,13 @@ def _read_regular_file_for_simulation(
         if not stat.S_ISREG(st.st_mode):
             if strict:
                 raise ValueError(
-                    f"refusing Append simulation on non-regular CLAUDE.md: {target}"
+                    f"refusing simulation on non-regular CLAUDE.md: {target}"
                 )
             return None
         if st.st_size > _MAX_SIMULATION_FILE_BYTES:
             if strict:
                 raise ValueError(
-                    f"refusing Append simulation on CLAUDE.md exceeding "
+                    f"refusing simulation on CLAUDE.md exceeding "
                     f"{_MAX_SIMULATION_FILE_BYTES} bytes: {target}"
                 )
             return None
@@ -598,7 +598,7 @@ def _read_regular_file_for_simulation(
     except OSError as exc:
         if strict:
             raise ValueError(
-                f"refusing Append simulation on unreadable CLAUDE.md: {target}: {exc}"
+                f"refusing simulation on unreadable CLAUDE.md: {target}: {exc}"
             ) from exc
         return None
     finally:
@@ -611,7 +611,7 @@ def _read_regular_file_for_simulation(
     if len(raw) > _MAX_SIMULATION_FILE_BYTES:
         if strict:
             raise ValueError(
-                f"refusing Append simulation on CLAUDE.md exceeding "
+                f"refusing simulation on CLAUDE.md exceeding "
                 f"{_MAX_SIMULATION_FILE_BYTES} bytes: {target}"
             )
         return None
@@ -620,7 +620,7 @@ def _read_regular_file_for_simulation(
     except UnicodeDecodeError as exc:
         if strict:
             raise ValueError(
-                f"refusing Append simulation on invalid UTF-8 CLAUDE.md: {target}"
+                f"refusing simulation on invalid UTF-8 CLAUDE.md: {target}"
             ) from exc
         return None
     # Match Path.read_text()'s universal newline normalization used by vendored
@@ -679,15 +679,15 @@ def _simulate_cumulative_edit(
 
     Scoped strictly to ``CLAUDE.md`` targets (matching ``pin_caps_gate`` /
     ``pin_staleness_gate``) so non-CLAUDE.md source files are never read from
-    disk or serialized into hook stdin. Raises ``ValueError`` if ``CLAUDE.md``
-    (or an ancestor) is a symlink (``raise_on_symlink=True``, fail-closed on
-    enforced PreToolUse). Returns ``None`` for non-``CLAUDE.md``, missing,
-    non-regular, >256 KiB, unmatched/overlapping, or unchanged targets.
+    disk or serialized into hook stdin. Raises ``ValueError`` (``strict=True``,
+    ``raise_on_symlink=True``) on symlinked, non-regular, >256 KiB, unreadable,
+    or invalid-UTF-8 ``CLAUDE.md`` (fail-closed on enforced PreToolUse). Returns
+    ``None`` for non-``CLAUDE.md``, missing, unmatched/overlapping, or unchanged.
     """
     if not _is_claude_md_target(file_path):
         return None
     before = _read_regular_file_for_simulation(
-        str(file_path), base_dir=base_dir, extra_base_dirs=extra_base_dirs, raise_on_symlink=True
+        str(file_path), base_dir=base_dir, extra_base_dirs=extra_base_dirs, raise_on_symlink=True, strict=True
     )
     if before is None:
         return None

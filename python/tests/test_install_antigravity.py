@@ -5370,11 +5370,7 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
     """R17-S2 & R17-S3: wrapped skill references/full.md, bundled protocols/, and compiled commands have zero broken relative Markdown links across all 4 install modes."""
     import re
 
-    from pact_harness.install.antigravity import (
-        _MD_LINK_RE,
-        _inline_code_ranges,
-        _shift_wrapped_skill_links,
-    )
+    from pact_harness.install.antigravity import _shift_wrapped_skill_links
 
     # Unit check on fenced code block, inline code span, backticked label, URL, and anchor preservation
     sample_md = (
@@ -5433,6 +5429,125 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
                     in_fence = False
         return "".join(kept)
 
+    def _scan_inline_markdown_links(line: str) -> list[str]:
+        """Independent CommonMark-aware inline link extractor (R25-C-N1: zero production regex imports)."""
+        destinations: list[str] = []
+        n = len(line)
+
+        def _match_backtick_span(pos: int) -> int | None:
+            run_end = pos
+            while run_end < n and line[run_end] == "`":
+                run_end += 1
+            tick_len = run_end - pos
+            k = run_end
+            while k < n:
+                if line[k] == "`":
+                    c_end = k
+                    while c_end < n and line[c_end] == "`":
+                        c_end += 1
+                    if c_end - k == tick_len:
+                        return c_end
+                    k = c_end
+                else:
+                    k += 1
+            return None
+
+        i = 0
+        while i < n:
+            ch = line[i]
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "`":
+                span_end = _match_backtick_span(i)
+                if span_end is not None:
+                    i = span_end
+                else:
+                    while i < n and line[i] == "`":
+                        i += 1
+                continue
+            if ch == "[":
+                # Scan link label, permitting nested brackets and inline backtick spans
+                depth = 1
+                j = i + 1
+                while j < n and depth > 0:
+                    if line[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if line[j] == "`":
+                        span_end = _match_backtick_span(j)
+                        if span_end is not None:
+                            j = span_end
+                        else:
+                            while j < n and line[j] == "`":
+                                j += 1
+                        continue
+                    if line[j] == "[":
+                        depth += 1
+                    elif line[j] == "]":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    j += 1
+                if depth == 0 and j + 1 < n and line[j + 1] == "(":
+                    k = j + 2
+                    while k < n and line[k] in (" ", "\t"):
+                        k += 1
+                    dest: str | None = None
+                    if k < n and line[k] == "<":
+                        end_a = k + 1
+                        while end_a < n and line[end_a] != ">":
+                            if line[end_a] == "\\" and end_a + 1 < n:
+                                end_a += 2
+                                continue
+                            if line[end_a] == "<":
+                                break
+                            end_a += 1
+                        if end_a < n and line[end_a] == ">":
+                            dest = line[k + 1 : end_a]
+                            k = end_a + 1
+                    else:
+                        start_d = k
+                        paren_depth = 0
+                        while k < n:
+                            c = line[k]
+                            if c == "\\" and k + 1 < n:
+                                k += 2
+                                continue
+                            if c in (" ", "\t"):
+                                break
+                            if c == "(":
+                                paren_depth += 1
+                            elif c == ")":
+                                if paren_depth == 0:
+                                    break
+                                paren_depth -= 1
+                            k += 1
+                        dest = line[start_d:k]
+                    if dest is not None:
+                        # Skip optional whitespace and optional title ("...", '...', (...)) up to ')'
+                        while k < n and line[k] in (" ", "\t"):
+                            k += 1
+                        if k < n and line[k] in ('"', "'", "("):
+                            quote_close = ")" if line[k] == "(" else line[k]
+                            k += 1
+                            while k < n and line[k] != quote_close:
+                                if line[k] == "\\" and k + 1 < n:
+                                    k += 2
+                                    continue
+                                k += 1
+                            if k < n and line[k] == quote_close:
+                                k += 1
+                            while k < n and line[k] in (" ", "\t"):
+                                k += 1
+                        if k < n and line[k] == ")":
+                            if dest:
+                                destinations.append(dest)
+                            i = k + 1
+                            continue
+            i += 1
+        return destinations
+
     def _collect_broken_links(plugin_dir: Path) -> list[tuple[str, str]]:
         broken: list[tuple[str, str]] = []
         for md_file in sorted(plugin_dir.rglob("*.md")):
@@ -5441,11 +5556,7 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
             for line in cleaned.splitlines():
                 if "](" not in line:
                     continue
-                code_ranges = _inline_code_ranges(line)
-                for m in _MD_LINK_RE.finditer(line):
-                    if any(cs <= m.start(2) < ce for cs, ce in code_ranges):
-                        continue
-                    raw_target = m.group(2)
+                for raw_target in _scan_inline_markdown_links(line):
                     if raw_target.lower().startswith(
                         ("http://", "https://", "mailto:", "file://", "data:")
                     ) or raw_target.startswith(("#", "${", "{")):
@@ -5462,6 +5573,37 @@ def test_r17_s2_and_s3_installed_plugin_zero_broken_markdown_links_across_all_mo
                     if not exists:
                         broken.append((rel_md, raw_target))
         return broken
+
+    # R25-C-N1 self-check: independent scanner catches broken links across syntaxes while ignoring code spans & fences
+    scanner_probe_dir = tmp_path / "scanner-self-check"
+    scanner_probe_dir.mkdir()
+    (scanner_probe_dir / "present.md").write_text("# ok\n", encoding="utf-8")
+    (scanner_probe_dir / "probe.md").write_text(
+        "[ok](present.md) "
+        "[plain-bad](missing.md) "
+        "[`backtick-bad`](../missing-bt.md#sec) "
+        '[angle-bad](<missing space.md> "title") '
+        '[paren-bad](sub/file(1).md "t") '
+        "[ext](https://example.com/nope) "
+        "[anchor](#local) "
+        "[tpl](${PACT_PLUGIN_ROOT}/missing.md) "
+        "`[inline-code](ignored-single.md)` "
+        "``[inline-code2](ignored-double.md)``\n"
+        "```markdown\n"
+        "[fenced-backtick](ignored-fence.md)\n"
+        "```\n"
+        "~~~\n"
+        "[fenced-tilde](ignored-tilde.md)\n"
+        "~~~\n",
+        encoding="utf-8",
+    )
+    probe_broken = [target for _, target in _collect_broken_links(scanner_probe_dir)]
+    assert probe_broken == [
+        "missing.md",
+        "../missing-bt.md#sec",
+        "missing space.md",
+        "sub/file(1).md",
+    ], probe_broken
 
     source = pin_plugin_root()
     root_str = str(source.resolve()).rstrip("/")
@@ -6483,3 +6625,124 @@ def test_r24_c_s3_preflight_blocks_nested_symlinks_before_ensure_venv(
         )
     finally:
         user_skill_link.unlink()
+
+
+def test_r25_c_s1_preflight_blocks_nested_skill_scripts_and_incoming_subfiles_before_venv_and_writes(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R25-C-S1: foreign symlinks on tracked ownedSkillFiles scripts or incoming vendored subpaths fail preflight BEFORE ensure_venv() and BEFORE writing plugin.json/hooks.json."""
+    import shutil
+
+    source = pin_plugin_root()
+    agy_home = tmp_path / "agy-r25-s1"
+    base_state = tmp_path / "state-r25-s1-init"
+    res = install_antigravity(
+        source,
+        antigravity_home=agy_home,
+        state_root=base_state,
+        include_skills=True,
+    )
+    plugin_dir = res.plugin_dir
+    decoy = tmp_path / "decoy-r25-s1.py"
+    decoy.write_text("# decoy\n", encoding="utf-8")
+
+    # Mark plugin.json and hooks.json with sentinel comments/bytes we can detect if overwritten
+    plugin_json_path = plugin_dir / "plugin.json"
+    hooks_json_path = plugin_dir / "hooks.json"
+    orig_plugin_json = plugin_json_path.read_bytes()
+    orig_hooks_json = hooks_json_path.read_bytes()
+
+    manifest = json.loads((plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    owned_map = manifest.get("ownedSkillFiles", {})
+    memory_files = owned_map.get("pact-memory", [])
+    nested_script_rel = next(
+        (rel for rel in memory_files if "/" in rel and (plugin_dir / "skills" / "pact-memory" / rel).is_file()),
+        None,
+    )
+    assert nested_script_rel is not None, f"expected nested tracked file under pact-memory, got {memory_files}"
+
+    # 1) Foreign symlink planted on tracked ownedSkillFiles nested script (e.g. skills/pact-memory/scripts/...)
+    nested_target = plugin_dir / "skills" / "pact-memory" / nested_script_rel
+    orig_script_bytes = nested_target.read_bytes()
+    venv_state_1 = tmp_path / "venv-state-tracked-script"
+    nested_target.unlink()
+    nested_target.symlink_to(decoy)
+    try:
+        rc = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--venv",
+                "--antigravity-home",
+                str(agy_home),
+                "--state-root",
+                str(venv_state_1),
+                "--mode",
+                "off",
+            ]
+        )
+        cap = capsys.readouterr()
+        assert rc == cli.EXIT_PROBLEM, cap
+        assert "Traceback" not in cap.err
+        assert "symlink" in cap.err.lower(), cap.err
+        assert not (venv_state_1 / "venv").exists(), (
+            f"ensure_venv must not create {venv_state_1 / 'venv'} when nested ownedSkillFiles symlink exists"
+        )
+        assert plugin_json_path.read_bytes() == orig_plugin_json
+        assert hooks_json_path.read_bytes() == orig_hooks_json
+
+        # Direct install_antigravity() also rejects before writing a single byte
+        with pytest.raises(AntigravityInstallError, match="symlink"):
+            install_antigravity(
+                source,
+                antigravity_home=agy_home,
+                state_root=venv_state_1,
+                mode="off",
+                include_skills=True,
+            )
+        assert plugin_json_path.read_bytes() == orig_plugin_json
+        assert hooks_json_path.read_bytes() == orig_hooks_json
+    finally:
+        nested_target.unlink()
+        nested_target.write_bytes(orig_script_bytes)
+
+    # 2) Newly added incoming vendored subfile symlink (NOT yet in manifest ownedSkillFiles) fails before ensure_venv()
+    upgraded_source = tmp_path / "upgraded-source"
+    shutil.copytree(source, upgraded_source, symlinks=True)
+    incoming_rel = Path("scripts") / "new_r25_helper.py"
+    incoming_src = upgraded_source / "skills" / "pact-memory" / incoming_rel
+    incoming_src.parent.mkdir(parents=True, exist_ok=True)
+    incoming_src.write_text("# new helper\n", encoding="utf-8")
+
+    incoming_dst = plugin_dir / "skills" / "pact-memory" / incoming_rel
+    incoming_dst.parent.mkdir(parents=True, exist_ok=True)
+    incoming_dst.symlink_to(decoy)
+    venv_state_2 = tmp_path / "venv-state-incoming-subfile"
+    try:
+        rc2 = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--venv",
+                "--plugin-root",
+                str(upgraded_source),
+                "--antigravity-home",
+                str(agy_home),
+                "--state-root",
+                str(venv_state_2),
+                "--mode",
+                "off",
+            ]
+        )
+        cap2 = capsys.readouterr()
+        assert rc2 == cli.EXIT_PROBLEM, cap2
+        assert "Traceback" not in cap2.err
+        assert "symlink" in cap2.err.lower(), cap2.err
+        assert not (venv_state_2 / "venv").exists(), (
+            f"ensure_venv must not create {venv_state_2 / 'venv'} when incoming vendored subfile symlink exists"
+        )
+        assert plugin_json_path.read_bytes() == orig_plugin_json
+        assert hooks_json_path.read_bytes() == orig_hooks_json
+    finally:
+        incoming_dst.unlink()

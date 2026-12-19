@@ -537,6 +537,10 @@ def _validate_or_prepare_socket_parent(
             if create_and_unlink:
                 os.unlink(socket_path_obj.name, dir_fd=parent_fd)
         elif (parent_mode & 0o077) != 0:
+            if not created_parent and (parent_mode & 0o022) != 0:
+                raise PermissionError(
+                    f"refusing overly permissive group/world-writable warm socket parent mode {oct(parent_mode)}: {socket_parent}"
+                )
             is_dedicated_pact_dir = (
                 socket_parent.name == "pact-harness"
                 and socket_parent != Path(".")

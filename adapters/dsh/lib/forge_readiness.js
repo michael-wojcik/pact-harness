@@ -356,10 +356,14 @@ function cleanupStaleTemporaries(directory) {
 
 /**
  * Create (if missing) and atomically tighten `<stateRoot>/pact-harness` to 0o700
- * via `O_NOFOLLOW | O_DIRECTORY` + `fchmodSync`, refusing symlinks and non-dirs (R24-C-N4).
+ * via `O_NOFOLLOW | O_DIRECTORY` + `fchmodSync`, refusing symlinks, non-dirs,
+ * foreign ownership, and group/world-writable directories (R24-C-N4 / R25-C-S3).
  */
 function ensurePrivateHarnessDir(directory) {
-  fs.mkdirSync(path.dirname(directory), { recursive: true });
+  const parent = path.dirname(directory);
+  if (parent && parent !== directory) {
+    fs.mkdirSync(parent, { recursive: true });
+  }
   try {
     fs.mkdirSync(directory, { mode: 0o700 });
   } catch (error) {
@@ -386,10 +390,14 @@ function ensurePrivateHarnessDir(directory) {
     if (!st.isDirectory()) {
       throw new Error(`refusing non-directory pact-harness path: ${directory}`);
     }
-    try {
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new Error(`refusing pact-harness directory not owned by current user: ${directory}`);
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new Error(`refusing group- or world-writable pact-harness directory: ${directory}`);
+    }
+    if ((st.mode & 0o777) !== 0o700) {
       fs.fchmodSync(fd, 0o700);
-    } catch {
-      // best effort if directory cannot be chmodded
     }
   } finally {
     fs.closeSync(fd);

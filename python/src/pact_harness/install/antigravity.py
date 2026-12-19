@@ -1896,6 +1896,99 @@ def _preflight_destination_entries(
         _assert_absent_or_non_dir_file(rules_path, "rules file")
 
 
+def _audit_source_tree_against_destination(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    containment_root: Path | None = None,
+    previous_source_roots: Sequence[Path] = (),
+    label: str = "vendored entry",
+) -> None:
+    """Pure read-only preflight walk mirroring ``_copy_skill_tree()`` (R25-C-S1).
+
+    Refuses destination foreign symlinks and dir/file type collisions across all
+    incoming source subpaths before ``ensure_venv()`` or any destination write,
+    while allowing owned legacy symlinks (``_is_owned_skill_link``) to be
+    replaced cleanly during upgrade.
+    """
+    bound_root = (containment_root if containment_root is not None else src_dir).resolve()
+    resolved_src = src_dir.resolve()
+    try:
+        root_stat = os.stat(resolved_src)
+    except OSError as exc:
+        raise AntigravityInstallError(f"cannot stat source directory {src_dir}: {exc}") from exc
+    if not stat.S_ISDIR(root_stat.st_mode):
+        raise AntigravityInstallError(f"source path {src_dir} is not a directory")
+
+    visited_dirs: set[tuple[int, int]] = {(root_stat.st_dev, root_stat.st_ino)}
+
+    def _walk(cur_src: Path, cur_dst: Path) -> None:
+        for child in sorted(cur_src.iterdir(), key=lambda entry: entry.name):
+            if _is_ignored_vendored_entry(child.name):
+                continue
+            child_name = _validate_safe_asset_name(child.name, label)
+            dst_child = cur_dst / child_name
+
+            try:
+                child_lstat = os.lstat(child)
+            except OSError as exc:
+                raise AntigravityInstallError(
+                    f"cannot inspect vendored entry {child}: {exc}"
+                ) from exc
+
+            if stat.S_ISLNK(child_lstat.st_mode):
+                resolved_child = _resolve_contained_asset(child, bound_root)
+                try:
+                    target_stat = os.stat(resolved_child)
+                except OSError as exc:
+                    raise AntigravityInstallError(
+                        f"cannot stat resolved symlink {child} -> {resolved_child}: {exc}"
+                    ) from exc
+                source_target = resolved_child
+            else:
+                target_stat = child_lstat
+                source_target = child
+
+            if stat.S_ISDIR(target_stat.st_mode):
+                dir_key = (target_stat.st_dev, target_stat.st_ino)
+                if dir_key in visited_dirs:
+                    raise AntigravityInstallError(
+                        f"cyclic directory symlink detected in vendored tree: {child}"
+                    )
+                if dst_child.is_symlink():
+                    if _is_owned_skill_link(dst_child, previous_source_roots):
+                        continue
+                    raise AntigravityInstallError(
+                        f"{dst_child} is a foreign symlink; refusing to overwrite"
+                    )
+                if dst_child.exists() and not dst_child.is_dir():
+                    raise AntigravityInstallError(
+                        f"{dst_child} exists and is not a directory"
+                    )
+                if dst_child.is_dir():
+                    visited_dirs.add(dir_key)
+                    try:
+                        _walk(source_target, dst_child)
+                    finally:
+                        visited_dirs.discard(dir_key)
+            elif stat.S_ISREG(target_stat.st_mode):
+                if dst_child.is_symlink():
+                    if not _is_owned_skill_link(dst_child, previous_source_roots):
+                        raise AntigravityInstallError(
+                            f"{dst_child} is a foreign symlink; refusing to overwrite"
+                        )
+                elif dst_child.exists() and dst_child.is_dir():
+                    raise AntigravityInstallError(
+                        f"{dst_child} is a directory; refusing to overwrite {label}"
+                    )
+            else:
+                raise AntigravityInstallError(
+                    f"vendored entry {child} is not a regular file or directory; refusing to copy"
+                )
+
+    _walk(resolved_src, dst_dir)
+
+
 def _preflight_nested_owned_entries(
     destination: Path,
     *,
@@ -1905,17 +1998,18 @@ def _preflight_nested_owned_entries(
     previous_command_skills: Sequence[str],
     previous_wrapped_vendored: set[str],
     previous_copied_vendored: set[str],
+    previous_owned_skill_files: Mapping[str, Sequence[str]] | None = None,
     previous_bundled_protocols: Sequence[str],
     previous_bundled_references: Sequence[str],
     previous_source_roots: Sequence[Path],
     include_skills: bool,
 ) -> None:
-    """Audit installer-owned nested files/dirs under protocols/, reference/, agents/, and skills/ (R24-C-S3).
+    """Audit installer-owned nested files/dirs under protocols/, reference/, agents/, and skills/ (R24-C-S3/R25-C-S1).
 
     Shared SSOT between ``preflight_install_destination()`` (before ``ensure_venv()``)
     and ``install_antigravity()`` so pre-existing symlinks or file/dir type collisions
     fail before any external or destination writes while preserving unowned user skills
-    (R8-B1).
+    (R8-B1) and legacy F-01 upgrades.
     """
     protocols_dir = destination / "protocols"
     reference_dir = destination / "reference"
@@ -1933,6 +2027,38 @@ def _preflight_nested_owned_entries(
             _assert_not_symlink(current, label)
             if not current.exists():
                 break
+
+    def _audit_tracked_skill_rel_path(
+        skill_dir: Path,
+        rel_path: str,
+        label: str,
+        *,
+        refuse_type_collisions: bool,
+    ) -> None:
+        parts = [p for p in rel_path.replace("\\", "/").split("/") if p]
+        if not parts:
+            return
+        current = skill_dir
+        last_idx = len(parts) - 1
+        for idx, part in enumerate(parts):
+            safe_part = _validate_safe_asset_name(part, label)
+            current = current / safe_part
+            if current.is_symlink():
+                if not _is_owned_skill_link(current, previous_source_roots):
+                    _assert_not_symlink(current, label)
+                return
+            if idx < last_idx:
+                if refuse_type_collisions and current.exists() and not current.is_dir():
+                    raise AntigravityInstallError(
+                        f"{current} exists and is not a directory"
+                    )
+                if not current.exists():
+                    return
+            else:
+                if refuse_type_collisions and current.is_dir():
+                    raise AntigravityInstallError(
+                        f"{current} is a directory; refusing to overwrite {label}"
+                    )
 
     def _audit_full_ref_entry(
         full_ref: Path, label: str, *, refuse_dir: bool
@@ -1956,14 +2082,19 @@ def _preflight_nested_owned_entries(
                         continue
                     proto_name = _validate_safe_asset_name(src_proto.name, "protocol entry")
                     checked_protocols.add(proto_name)
+                    dst_proto = protocols_dir / proto_name
                     if src_proto.is_dir():
-                        _assert_absent_or_real_dir(
-                            protocols_dir / proto_name, "protocol directory"
-                        )
+                        _assert_absent_or_real_dir(dst_proto, "protocol directory")
+                        if dst_proto.is_dir():
+                            _audit_source_tree_against_destination(
+                                src_proto,
+                                dst_proto,
+                                containment_root=source_protocols_dir,
+                                previous_source_roots=previous_source_roots,
+                                label="protocol entry",
+                            )
                     else:
-                        _assert_absent_or_non_dir_file(
-                            protocols_dir / proto_name, "protocol file"
-                        )
+                        _assert_absent_or_non_dir_file(dst_proto, "protocol file")
         for prev_proto in sorted(set(previous_bundled_protocols)):
             if prev_proto not in checked_protocols:
                 _audit_relative_asset_no_symlink(
@@ -1980,14 +2111,19 @@ def _preflight_nested_owned_entries(
                         continue
                     ref_name = _validate_safe_asset_name(src_ref.name, "reference entry")
                     checked_refs.add(ref_name)
+                    dst_ref = reference_dir / ref_name
                     if src_ref.is_dir():
-                        _assert_absent_or_real_dir(
-                            reference_dir / ref_name, "reference directory"
-                        )
+                        _assert_absent_or_real_dir(dst_ref, "reference directory")
+                        if dst_ref.is_dir():
+                            _audit_source_tree_against_destination(
+                                src_ref,
+                                dst_ref,
+                                containment_root=source_reference_dir,
+                                previous_source_roots=previous_source_roots,
+                                label="reference entry",
+                            )
                     else:
-                        _assert_absent_or_non_dir_file(
-                            reference_dir / ref_name, "reference file"
-                        )
+                        _assert_absent_or_non_dir_file(dst_ref, "reference file")
         for prev_ref in sorted(set(previous_bundled_references)):
             if prev_ref not in checked_refs:
                 _audit_relative_asset_no_symlink(
@@ -2083,6 +2219,7 @@ def _preflight_nested_owned_entries(
                                 "vendored skill full reference",
                                 refuse_dir=False,
                             )
+        owned_files_map = previous_owned_skill_files or {}
         for prev_copied_name in sorted(previous_copied_vendored):
             validated_copied = _validate_safe_entry_name(prev_copied_name, "vendored skill")
             copied_dir = skills_dir / validated_copied
@@ -2106,6 +2243,37 @@ def _preflight_nested_owned_entries(
                                 "vendored skill full reference",
                                 refuse_dir=include_skills,
                             )
+                for tracked_rel in sorted(set(owned_files_map.get(validated_copied, ()))):
+                    _audit_tracked_skill_rel_path(
+                        copied_dir,
+                        tracked_rel,
+                        "vendored skill file",
+                        refuse_type_collisions=include_skills,
+                    )
+        if resolved_plugin_root is not None and include_skills:
+            for src_skill_dir in vendored_skills(resolved_plugin_root):
+                skill_name = _validate_safe_entry_name(src_skill_dir.name, "vendored skill")
+                dest_entry = skills_dir / skill_name
+                if dest_entry.is_symlink() or not dest_entry.is_dir():
+                    continue
+                is_owned_dest = (
+                    skill_name in previous_copied_vendored
+                    or _is_owned_wrapped_vendored_dir(
+                        dest_entry,
+                        skill_name,
+                        previous_wrapped_vendored,
+                        previous_source_roots,
+                    )
+                )
+                if not is_owned_dest:
+                    continue
+                _audit_source_tree_against_destination(
+                    src_skill_dir,
+                    dest_entry,
+                    containment_root=src_skill_dir,
+                    previous_source_roots=previous_source_roots,
+                    label="vendored skill file",
+                )
 
 
 def preflight_install_destination(
@@ -2194,6 +2362,7 @@ def preflight_install_destination(
     previous_command_skills: list[str] = []
     previous_wrapped_vendored: set[str] = set()
     previous_copied_vendored: set[str] = set()
+    previous_owned_skill_files: dict[str, list[str]] = {}
     previous_bundled_protocols: list[str] = []
     previous_bundled_references: list[str] = []
     if existing_manifest is not None:
@@ -2210,6 +2379,9 @@ def preflight_install_destination(
         previous_copied_vendored = set(
             _extract_manifest_str_list(existing_manifest, "copiedVendoredSkills")
         )
+        previous_owned_skill_files = _extract_manifest_file_map(
+            existing_manifest, "ownedSkillFiles"
+        )
         previous_bundled_protocols = _extract_manifest_str_list(
             existing_manifest, "bundledProtocols"
         )
@@ -2225,6 +2397,7 @@ def preflight_install_destination(
         previous_command_skills=previous_command_skills,
         previous_wrapped_vendored=previous_wrapped_vendored,
         previous_copied_vendored=previous_copied_vendored,
+        previous_owned_skill_files=previous_owned_skill_files,
         previous_bundled_protocols=previous_bundled_protocols,
         previous_bundled_references=previous_bundled_references,
         previous_source_roots=previous_source_roots,
@@ -3920,6 +4093,7 @@ def install_antigravity(
         previous_command_skills=previous_command_skills,
         previous_wrapped_vendored=previous_wrapped_vendored,
         previous_copied_vendored=previous_copied_vendored,
+        previous_owned_skill_files=previous_owned_skill_files,
         previous_bundled_protocols=previous_bundled_protocols,
         previous_bundled_references=previous_bundled_references,
         previous_source_roots=previous_source_roots,

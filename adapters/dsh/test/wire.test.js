@@ -2258,6 +2258,132 @@ test('R24-C-N4: pact-harness refuses dangling symlinks, non-directories, and sym
   }
 });
 
+test('R25-C-S3: ensurePrivateHarnessDir refuses 0o775/0o777/0o1777 pact-harness dirs and HarnessWorker hardens custom non-pact-harness socketDirs', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-r25-c-s3-'));
+  const workers = [];
+  try {
+    // 1) Pre-existing 0o775, 0o777, and 0o1777 pact-harness dirs are refused across all 3 writers/starters.
+    for (const badMode of [0o775, 0o777, 0o1777]) {
+      const root = path.join(scratch, `bad-mode-${badMode.toString(8)}`);
+      const harnessDir = path.join(root, 'pact-harness');
+      fs.mkdirSync(harnessDir, { recursive: true });
+      fs.chmodSync(harnessDir, badMode);
+      assert.equal(fs.statSync(harnessDir).mode & 0o1777, badMode);
+
+      assert.throws(
+        () => recordActivation(normalizeConfig({ stateRoot: root }), { pid: process.pid }),
+        /refusing group- or world-writable pact-harness directory/,
+      );
+      assert.throws(
+        () => writeForgeReadinessRecord(root, { schemaVersion: 1, ok: true }),
+        /refusing group- or world-writable pact-harness directory/,
+      );
+      const badWorker = new HarnessWorker({
+        stateRoot: root,
+        python: process.execPath,
+        startTimeoutMs: 500,
+      });
+      workers.push(badWorker);
+      await assert.rejects(
+        () => badWorker.start(),
+        /refusing group- or world-writable pact-harness directory/,
+      );
+      assert.equal(fs.statSync(harnessDir).mode & 0o1777, badMode);
+      assert.deepEqual(fs.readdirSync(harnessDir), []);
+    }
+
+    // 2) Symlinked custom non-pact-harness socketDir is refused by HarnessWorker without touching target.
+    const symlinkTarget = path.join(scratch, 'custom-target');
+    const symlinkSockDir = path.join(scratch, 'custom-link');
+    fs.mkdirSync(symlinkTarget, { recursive: true });
+    fs.chmodSync(symlinkTarget, 0o755);
+    fs.symlinkSync(symlinkTarget, symlinkSockDir, 'dir');
+    const symlinkWorker = new HarnessWorker({
+      stateRoot: path.join(scratch, 'sr-link'),
+      socketPath: path.join(symlinkSockDir, 'custom.sock'),
+      python: process.execPath,
+      startTimeoutMs: 500,
+    });
+    workers.push(symlinkWorker);
+    await assert.rejects(
+      () => symlinkWorker.start(),
+      /refusing symlinked or non-directory socket path/,
+    );
+    assert.equal(fs.statSync(symlinkTarget).mode & 0o777, 0o755);
+
+    // 3) Regular file at custom non-pact-harness socketDir is refused.
+    const fileSockDir = path.join(scratch, 'custom-file');
+    fs.writeFileSync(fileSockDir, 'not a dir\n');
+    const fileWorker = new HarnessWorker({
+      stateRoot: path.join(scratch, 'sr-file'),
+      socketPath: path.join(fileSockDir, 'custom.sock'),
+      python: process.execPath,
+      startTimeoutMs: 500,
+    });
+    workers.push(fileWorker);
+    await assert.rejects(
+      () => fileWorker.start(),
+      /refusing symlinked or non-directory socket path/,
+    );
+
+    // 4) Non-sticky 0o777 / 0o775 custom socketDir is refused without chmodding it.
+    for (const badCustomMode of [0o775, 0o777]) {
+      const customBadDir = path.join(scratch, `custom-writable-${badCustomMode.toString(8)}`);
+      fs.mkdirSync(customBadDir, { recursive: true });
+      fs.chmodSync(customBadDir, badCustomMode);
+      const writableWorker = new HarnessWorker({
+        stateRoot: path.join(scratch, `sr-writable-${badCustomMode.toString(8)}`),
+        socketPath: path.join(customBadDir, 'custom.sock'),
+        python: process.execPath,
+        startTimeoutMs: 500,
+      });
+      workers.push(writableWorker);
+      await assert.rejects(
+        () => writableWorker.start(),
+        /refusing group- or world-writable socket directory/,
+      );
+      assert.equal(fs.statSync(customBadDir).mode & 0o777, badCustomMode);
+    }
+
+    // 5) Legacy 0o755 non-sticky custom socketDir is tightened atomically to 0o700.
+    const custom755Dir = path.join(scratch, 'custom-755');
+    fs.mkdirSync(custom755Dir, { recursive: true });
+    fs.chmodSync(custom755Dir, 0o755);
+    assert.equal(fs.statSync(custom755Dir).mode & 0o777, 0o755);
+    const tightenWorker = new HarnessWorker({
+      stateRoot: path.join(scratch, 'sr-755'),
+      socketPath: path.join(custom755Dir, 'custom.sock'),
+      python: process.execPath,
+      startTimeoutMs: 500,
+    });
+    workers.push(tightenWorker);
+    await tightenWorker.start().catch(() => {});
+    assert.equal(fs.statSync(custom755Dir).mode & 0o777, 0o700);
+
+    // 6) Sticky shared system tmpdir (/tmp, 0o1777) passes socketDir validation without fchmod/uid-reject.
+    if (fs.existsSync('/tmp') && !fs.lstatSync('/tmp').isSymbolicLink() && (fs.statSync('/tmp').mode & 0o1000) !== 0) {
+      const stickyWorker = new HarnessWorker({
+        stateRoot: path.join(scratch, 'sr-sticky'),
+        socketPath: path.join('/tmp', `pact-dsh-sticky-${process.pid}.sock`),
+        python: process.execPath,
+        startTimeoutMs: 500,
+      });
+      workers.push(stickyWorker);
+      let stickyErr = null;
+      try {
+        await stickyWorker.start();
+      } catch (error) {
+        stickyErr = error;
+      }
+      assert.ok(stickyErr, 'stub node process does not run python -m pact_harness serve');
+      assert.doesNotMatch(String(stickyErr.message), /refusing .*socket/);
+    }
+  } finally {
+    for (const worker of workers) worker.stop();
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test('wire captures the live tool list on agent/created and refreshes the record', async () => {
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-toolcapture-'));
   try {

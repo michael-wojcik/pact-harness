@@ -912,8 +912,23 @@ def _open_safe_dir_fd(
 
             os.close(cur_fd)
             cur_fd = next_fd
-            if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
+            cur_st = os.fstat(cur_fd)
+            if not stat.S_ISDIR(cur_st.st_mode):
                 raise UnsafeStatePathError(f"state path is not a directory: {target}")
+            if create and anchored and not created and part == "pact-harness":
+                if hasattr(os, "getuid") and cur_st.st_uid != os.getuid():
+                    raise UnsafeStatePathError(
+                        f"refusing state directory owned by uid {cur_st.st_uid}: {target}"
+                    )
+                if bool(cur_st.st_mode & stat.S_ISVTX):
+                    raise UnsafeStatePathError(
+                        f"refusing sticky state directory: {target}"
+                    )
+                cur_mode = stat.S_IMODE(cur_st.st_mode)
+                if (cur_mode & 0o022) != 0:
+                    raise UnsafeStatePathError(
+                        f"refusing overly permissive group/world-writable state directory mode {oct(cur_mode)}: {target}"
+                    )
             if create and (anchored or created):
                 os.fchmod(cur_fd, 0o700)
 
@@ -3452,15 +3467,22 @@ def _warm_socket_parent_anchor(parent_dir: Path, state_root: Path | None) -> Pat
 
 
 def _is_tightenable_warm_parent(
-    parent_dir: Path, *, same_parent: bool, created_parent: bool
+    parent_dir: Path,
+    *,
+    same_parent: bool,
+    created_parent: bool,
+    parent_mode: int | None = None,
 ) -> bool:
     """True when an owned permissive warm-socket parent dir may be tightened to ``0700``.
 
-    Mirrors ``runtime/warm.py``: only newly created directories, the state-root's
-    own ``pact-harness`` directory (``same_parent``), or a dedicated
-    ``pact-harness`` directory (never CWD, ``$HOME``, or arbitrary shared dirs)
-    may be automatically tightened via ``fchmod(0o700)``.
+    Mirrors ``runtime/warm.py`` and ``mcp/board_legacy.py`` (R25-C-S4): refuses
+    pre-existing group/world-writable (``0o022``) directories; only newly
+    created directories or user-owned legacy read/exec-only (``0o055``)
+    dedicated ``pact-harness`` directories (never CWD, ``$HOME``, or arbitrary
+    shared dirs) may be automatically tightened via ``fchmod(0o700)``.
     """
+    if not created_parent and parent_mode is not None and (parent_mode & 0o022) != 0:
+        return False
     return not _is_cwd_or_home(parent_dir) and (
         created_parent
         or same_parent
@@ -3514,6 +3536,7 @@ def _validate_warm_socket(
                 socket_path.parent,
                 same_parent=same_parent,
                 created_parent=False,
+                parent_mode=parent_mode,
             ):
                 try:
                     os.stat(
@@ -3808,7 +3831,7 @@ def _ensure_warm_worker(
     created_parent = False
     with contextlib.ExitStack() as stack:
         state_fd = stack.enter_context(
-            _safe_dir_fd(state_dir, anchor=Path(state_root), create=not same_parent)
+            _safe_dir_fd(state_dir, anchor=Path(state_root), create=False)
         )
         if state_fd is None:
             created_parent = same_parent
@@ -3816,35 +3839,45 @@ def _ensure_warm_worker(
                 _safe_dir_fd(state_dir, anchor=Path(state_root), create=True)
             )
             assert state_fd is not None
-        elif same_parent:
+        else:
             pre_st = os.fstat(state_fd)
             if not stat.S_ISDIR(pre_st.st_mode):
                 raise UnsafeStatePathError(
-                    f"refusing non-directory warm socket parent: {socket_path.parent}"
+                    f"refusing non-directory warm socket parent: {state_dir}"
                 )
             if hasattr(os, "getuid") and pre_st.st_uid != os.getuid():
                 raise UnsafeStatePathError(
-                    f"refusing warm socket parent owned by uid {pre_st.st_uid}: {socket_path.parent}"
+                    f"refusing warm socket parent owned by uid {pre_st.st_uid}: {state_dir}"
                 )
             if bool(pre_st.st_mode & stat.S_ISVTX):
                 raise UnsafeStatePathError(
-                    f"refusing sticky warm socket parent directory: {socket_path.parent}"
+                    f"refusing sticky warm socket parent directory: {state_dir}"
                 )
             pre_mode = stat.S_IMODE(pre_st.st_mode)
             if (pre_mode & 0o077) != 0:
                 if not _is_tightenable_warm_parent(
-                    socket_path.parent, same_parent=True, created_parent=False
+                    state_dir,
+                    same_parent=True,
+                    created_parent=False,
+                    parent_mode=pre_mode,
                 ):
                     raise UnsafeStatePathError(
-                        f"refusing overly permissive warm socket parent mode {oct(pre_mode)}: {socket_path.parent}"
+                        f"refusing overly permissive warm socket parent mode {oct(pre_mode)}: {state_dir}"
                     )
-                try:
-                    os.stat(socket_path.name, dir_fd=state_fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    pass
-                else:
+                if same_parent:
+                    try:
+                        os.stat(socket_path.name, dir_fd=state_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise UnsafeStatePathError(
+                            f"refusing overly permissive warm socket parent mode {oct(pre_mode)}: {state_dir}"
+                        )
+                os.fchmod(state_fd, 0o700)
+                pre_st = os.fstat(state_fd)
+                if (stat.S_IMODE(pre_st.st_mode) & 0o077) != 0:
                     raise UnsafeStatePathError(
-                        f"refusing overly permissive warm socket parent mode {oct(pre_mode)}: {socket_path.parent}"
+                        f"unable to secure warm socket parent directory to 0700: {state_dir}"
                     )
 
         stack.enter_context(_exclusive_file_lock(lock_path, dir_fd=state_fd))
@@ -3890,6 +3923,7 @@ def _ensure_warm_worker(
                 socket_path.parent,
                 same_parent=same_parent,
                 created_parent=created_parent,
+                parent_mode=parent_mode,
             ):
                 raise UnsafeStatePathError(
                     f"refusing overly permissive warm socket parent mode {oct(parent_mode)}: {socket_path.parent}"

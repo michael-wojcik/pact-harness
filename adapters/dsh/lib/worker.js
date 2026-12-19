@@ -40,11 +40,21 @@ const CHILD_EXIT_TIMEOUT_MS = 5000;
 export const MAX_TREE_RETRIES = 4;
 
 /**
- * Create (if missing) and atomically tighten `<stateRoot>/pact-harness` to 0o700
- * via `O_NOFOLLOW | O_DIRECTORY` + `fchmodSync`, refusing symlinks and non-dirs (R24-C-N4).
+ * Create (if missing) and atomically validate/tighten a socket directory via
+ * `O_NOFOLLOW | O_DIRECTORY` + `fstatSync` + `fchmodSync`, refusing symlinks,
+ * non-dirs, foreign ownership, and group/world-writable directories (R24-C-N4 / R25-C-S3).
+ *
+ * When `allowStickyShared` is true (non-`pact-harness` custom `socketDir`),
+ * a real sticky shared tmpdir such as `/tmp` (`0o1777`, root- or self-owned)
+ * is permitted without `fchmodSync` while symlinks and non-sticky writable
+ * directories are still refused.
  */
-function ensurePrivateHarnessDir(directory) {
-  mkdirSync(path.dirname(directory), { recursive: true });
+function ensurePrivateHarnessDir(directory, { allowStickyShared = false } = {}) {
+  const label = allowStickyShared ? 'socket' : 'pact-harness';
+  const parent = path.dirname(directory);
+  if (parent && parent !== directory) {
+    mkdirSync(parent, { recursive: true });
+  }
   try {
     mkdirSync(directory, { mode: 0o700 });
   } catch (error) {
@@ -60,7 +70,7 @@ function ensurePrivateHarnessDir(directory) {
   } catch (error) {
     if (error && (error.code === 'ELOOP' || error.code === 'ENOTDIR')) {
       throw new Error(
-        `refusing symlinked or non-directory pact-harness path: ${directory}`,
+        `refusing symlinked or non-directory ${label} path: ${directory}`,
         { cause: error },
       );
     }
@@ -69,12 +79,23 @@ function ensurePrivateHarnessDir(directory) {
   try {
     const st = fstatSync(fd);
     if (!st.isDirectory()) {
-      throw new Error(`refusing non-directory pact-harness path: ${directory}`);
+      throw new Error(`refusing non-directory ${label} path: ${directory}`);
     }
-    try {
+    const isAllowedStickyShared =
+      allowStickyShared &&
+      (st.mode & 0o1000) !== 0 &&
+      (st.uid === 0 || (typeof process.getuid === 'function' && st.uid === process.getuid()));
+    if (isAllowedStickyShared) {
+      return;
+    }
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new Error(`refusing ${label} directory not owned by current user: ${directory}`);
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new Error(`refusing group- or world-writable ${label} directory: ${directory}`);
+    }
+    if ((st.mode & 0o777) !== 0o700) {
       fchmodSync(fd, 0o700);
-    } catch {
-      // best effort if directory cannot be chmodded
     }
   } finally {
     closeSync(fd);
@@ -233,11 +254,9 @@ export class HarnessWorker {
     this.stopping = false;
     this.socketPath = this.#nextSocketPath(this.generation === 1);
     const socketDir = path.dirname(this.socketPath);
-    if (path.basename(socketDir) === 'pact-harness') {
-      ensurePrivateHarnessDir(socketDir);
-    } else {
-      mkdirSync(socketDir, { recursive: true, mode: 0o700 });
-    }
+    ensurePrivateHarnessDir(socketDir, {
+      allowStickyShared: path.basename(socketDir) !== 'pact-harness',
+    });
     const args = ['-m', 'pact_harness', 'serve', '--socket', this.socketPath];
     if (this.pluginRoot) args.push('--plugin-root', String(this.pluginRoot));
     const child = spawn(this.python, args, {

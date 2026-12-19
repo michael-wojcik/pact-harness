@@ -2829,3 +2829,128 @@ def test_r15_s1_component_cwd_walk_rejects_loops_dangling_dotdot_files_whitespac
     doc2_ok = json.loads(cfg2_path.read_text(encoding="utf-8"))
     nested_m2 = [m for m in doc2_ok["members"] if m["name"] == "wt-nested"]
     assert len(nested_m2) == 1 and nested_m2[0]["cwd"] == str(project)
+
+
+def test_r25_b1_trailing_hyphen_sibling_bridge_mirror_coexists_while_foreign_and_board_slug_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """R25-B1: untouched trailing-hyphen vendored sibling mirrors coexist; foreign/board slugs fail closed."""
+    from pact_harness.adapters.antigravity_bridge import ensure_team, team_name_for_session
+
+    project_a = tmp_path / "repo-a"
+    project_b = tmp_path / "repo-b"
+    project_a.mkdir()
+    project_b.mkdir()
+
+    # (a) Real bridge ensure_team for non-UUID session "my-test-1" creates teams/session--e-/config.json,
+    #     and a separate UUID session can create a board team in the same PACT_HOME cleanly.
+    sibling_team = team_name_for_session("my-test-1")
+    assert sibling_team == "session--e-"
+    sr = tmp_path / "state-coexist"
+    ensure_team(sr, team_name=sibling_team, session_id="my-test-1", cwd=str(project_a))
+    sibling_cfg = sr / "teams" / sibling_team / "config.json"
+    assert sibling_cfg.is_file()
+    sibling_before = sibling_cfg.read_bytes()
+
+    created = Board(sr, namespace="antigravity").create_team(
+        project_b,
+        "deadbeef-1111-2222-3333-444455556666",
+        "session-deadbeef",
+        legacy_root=str(sr),
+    )
+    assert created["team"]["name"] == "session-deadbeef"
+    assert (sr / "teams" / "session-deadbeef" / "config.json").is_file()
+    assert sibling_cfg.read_bytes() == sibling_before
+
+    # (b1) Foreign/untagged teams/session--e-/ (missing mirroredBy) is still refused with legacy_root_unowned.
+    sr_untagged = tmp_path / "state-untagged"
+    untagged_cfg = _write_bridge_team(
+        sr_untagged,
+        sibling_team,
+        mirrored_by=None,
+        cwd=str(project_a),
+        extra_entries=False,
+    )
+    untagged_before = untagged_cfg.read_bytes()
+    with pytest.raises(BoardError) as exc_untagged:
+        Board(sr_untagged, namespace="antigravity").create_team(
+            project_b,
+            "deadbeef-1111-2222-3333-444455556666",
+            "session-deadbeef",
+            legacy_root=str(sr_untagged),
+        )
+    assert exc_untagged.value.code == "legacy_root_unowned"
+    assert untagged_cfg.read_bytes() == untagged_before
+    assert not (sr_untagged / "antigravity" / "legacy-project.json").exists()
+
+    # (b2) Extra foreign file inside teams/session--e-/ is still refused with legacy_root_unowned.
+    sr_extra = tmp_path / "state-extra"
+    ensure_team(sr_extra, team_name=sibling_team, session_id="my-test-1", cwd=str(project_a))
+    stray_file = sr_extra / "teams" / sibling_team / "stray.txt"
+    stray_file.write_text("foreign\n", encoding="utf-8")
+    stray_file.chmod(0o600)
+    with pytest.raises(BoardError) as exc_extra:
+        Board(sr_extra, namespace="antigravity").create_team(
+            project_b,
+            "deadbeef-1111-2222-3333-444455556666",
+            "session-deadbeef",
+            legacy_root=str(sr_extra),
+        )
+    assert exc_extra.value.code == "legacy_root_unowned"
+    assert stray_file.read_text(encoding="utf-8") == "foreign\n"
+
+    # (b3) Symlink at teams/session--e- is still refused with unsafe_state.
+    sr_symlink = tmp_path / "state-symlink"
+    outside_target = tmp_path / "outside-target"
+    outside_target.mkdir()
+    outside_target.chmod(0o700)
+    (sr_symlink / "teams").mkdir(parents=True)
+    (sr_symlink / "teams").chmod(0o700)
+    (sr_symlink / "teams" / sibling_team).symlink_to(outside_target)
+    with pytest.raises(BoardError) as exc_symlink:
+        Board(sr_symlink, namespace="antigravity").create_team(
+            project_b,
+            "deadbeef-1111-2222-3333-444455556666",
+            "session-deadbeef",
+            legacy_root=str(sr_symlink),
+        )
+    assert exc_symlink.value.code == "unsafe_state"
+    assert list(outside_target.iterdir()) == []
+
+    # (c) Board.create_team still rejects trailing-hyphen board-owned slugs (invalid_name),
+    #     and require_same_project=True still enforces strict _safe_component.
+    sr_slug = tmp_path / "state-slug"
+    with pytest.raises(BoardError) as exc_slug:
+        Board(sr_slug, namespace="antigravity").create_team(
+            project_b,
+            "my-test-1",
+            sibling_team,
+            legacy_root=str(sr_slug),
+        )
+    assert exc_slug.value.code == "invalid_name"
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project_b), "session_id": "my-test-1", "team": sibling_team},
+            ToolOptions(adapter_id="antigravity", state_root=sr_slug),
+        ),
+        "invalid_name",
+    )
+
+    # Directly verify require_same_project=True still rejects trailing-hyphen adoption.
+    sr_adopt = tmp_path / "state-adopt"
+    ensure_team(sr_adopt, team_name=sibling_team, session_id="my-test-1", cwd=str(project_b))
+    canonical_b = _canonical_project(project_b)
+    txn = LegacyTransaction(
+        sr_adopt,
+        {"project": {"id": "p", "canonical_path": str(canonical_b)}, "teams": {}},
+        str(sr_adopt),
+        namespace="antigravity",
+    )
+    teams_fd = os.open(sr_adopt / "teams", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with pytest.raises(BoardError) as exc_adopt:
+            txn._assert_antigravity_bridge_team(teams_fd, sibling_team, require_same_project=True)
+        assert exc_adopt.value.code == "legacy_root_unowned"
+    finally:
+        os.close(teams_fd)

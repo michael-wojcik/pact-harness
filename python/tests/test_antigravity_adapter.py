@@ -11241,7 +11241,7 @@ def test_cycle15_track1_regressions(
                 warm_serve(uid_sock, plugin_copy, idle_timeout_s=0.2)
 
         # 2b. warm.serve() refuses arbitrary pre-existing 0777 dir (R18-S1) without fchmod,
-        #     while tightening a dedicated pre-existing 0777 pact-harness/ dir to 0700
+        #     while tightening a dedicated pre-existing legacy 0755 pact-harness/ dir to 0700 (R25-C-S4)
         wide_dir = short_root / "wide-777"
         wide_dir.mkdir(mode=0o700)
         os.chmod(wide_dir, 0o777)
@@ -11254,7 +11254,7 @@ def test_cycle15_track1_regressions(
 
         ded_wide = short_root / "st-wide" / "pact-harness"
         ded_wide.mkdir(parents=True, mode=0o700)
-        os.chmod(ded_wide, 0o777)
+        os.chmod(ded_wide, 0o755)
         assert (stat.S_IMODE(ded_wide.stat().st_mode) & 0o077) != 0
         wide_sock = ded_wide / "tightened.sock"
         t_wide = threading.Thread(
@@ -13862,3 +13862,312 @@ def test_cycle22_track1_regressions(
     r24_marker = st_r24 / "pact-sessions" / repo_r24.name / sid_r24 / "bootstrap-complete"
     assert r24_marker.is_file()
     assert handle_hook_payload(edit_r24, cfg_r24) == {"decision": "allow"}
+
+
+# ─── Cycle 25 Track 1 Regressions (R25-C-S2, R25-C-S4) ───────────────────────
+
+
+def test_cycle25_r25_c_s2_and_s4_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R25-C-S2 (strict=True fail-closed >256 KiB CLAUDE.md cumulative edits) & R25-C-S4 (0o022 group/world-writable pact-harness refusal)."""
+    import contextlib
+    import tempfile
+
+    from pact_harness.adapters import antigravity as ag_mod
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    # ── 1. R25-C-S2: >256 KiB CLAUDE.md multi-hunk / ranged edits fail closed under pin_caps_gate ──
+    repo = tmp_path / "repo-c25-s2"
+    st_s2 = tmp_path / "st-c25-s2"
+    _init_git_repo(repo)
+    claude_dir = repo / ".claude"
+    claude_dir.mkdir(parents=True)
+    claude_md = claude_dir / "CLAUDE.md"
+    pins_block = "\n".join(f"- [2026-12-18] Pin {i}: rule {i}" for i in range(1, 12))
+    padding = ("# filler line for >256 KiB CLAUDE.md regression test\n") * 6000
+    content_big = (
+        "# Project Rules\n\n"
+        "<!-- PACT:PINNED:START -->\n"
+        f"{pins_block}\n"
+        "<!-- SLOT_A -->\n"
+        "<!-- SLOT_B -->\n"
+        "<!-- PACT:PINNED:END -->\n\n"
+        f"{padding}"
+    )
+    claude_md.write_text(content_big, encoding="utf-8")
+    assert claude_md.stat().st_size > 256 * 1024
+
+    cfg_pins = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"pin_caps_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st_s2,
+        python=sys.executable,
+        warm_worker=False,
+    )
+
+    # (a) 2-hunk edit_file adding Pin 12 + Pin 13 MUST fail closed (deny)
+    two_hunk_frame = _base_frame(
+        "PreToolUse",
+        conversationId="c25-s2-conv1",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "t-c25-2hunk",
+            "name": "edit_file",
+            "args": {
+                "Path": str(claude_md),
+                "Edits": [
+                    {"Target": "<!-- SLOT_A -->", "Replacement": "- [2026-12-18] Pin 12: rule 12"},
+                    {"Target": "<!-- SLOT_B -->", "Replacement": "- [2026-12-18] Pin 13: rule 13"},
+                ],
+            },
+        },
+    )
+    with pytest.raises(ValueError, match="exceeding"):
+        AntigravityAdapter().normalize_events(two_hunk_frame, default_role="lead")
+    res_2hunk = handle_hook_payload(two_hunk_frame, cfg_pins)
+    assert res_2hunk["decision"] == "deny"
+    assert "exceeding" in res_2hunk["reason"]
+
+    # (b) Ranged replace_file_content on >256 KiB CLAUDE.md MUST fail closed (deny)
+    ranged_frame = _base_frame(
+        "PreToolUse",
+        conversationId="c25-s2-conv2",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "t-c25-ranged",
+            "name": "replace_file_content",
+            "args": {
+                "TargetFile": str(claude_md),
+                "StartLine": 12,
+                "EndLine": 17,
+                "TargetContent": "<!-- SLOT_A -->",
+                "ReplacementContent": "- [2026-12-18] Pin 12: rule 12\n- [2026-12-18] Pin 13: rule 13",
+            },
+        },
+    )
+    res_ranged = handle_hook_payload(ranged_frame, cfg_pins)
+    assert res_ranged["decision"] == "deny"
+    assert "exceeding" in res_ranged["reason"]
+
+    # (c) multi_replace_file_content on >256 KiB CLAUDE.md MUST fail closed (deny)
+    multi_rep_frame = _base_frame(
+        "PreToolUse",
+        conversationId="c25-s2-conv3",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "t-c25-multirep",
+            "name": "multi_replace_file_content",
+            "args": {
+                "TargetFile": str(claude_md),
+                "ReplacementChunks": [
+                    {
+                        "StartLine": 12,
+                        "EndLine": 16,
+                        "TargetContent": "<!-- SLOT_A -->",
+                        "ReplacementContent": "- [2026-12-18] Pin 12: rule 12",
+                    },
+                    {
+                        "StartLine": 14,
+                        "EndLine": 18,
+                        "TargetContent": "<!-- SLOT_B -->",
+                        "ReplacementContent": "- [2026-12-18] Pin 13: rule 13",
+                    },
+                ],
+            },
+        },
+    )
+    res_multirep = handle_hook_payload(multi_rep_frame, cfg_pins)
+    assert res_multirep["decision"] == "deny"
+    assert "exceeding" in res_multirep["reason"]
+
+    # (d) Missing CLAUDE.md (ENOENT) still returns None (does not falsely raise)
+    assert (
+        ag_mod._simulate_cumulative_edit(
+            "edit_file",
+            str(repo / "nonexistent" / "CLAUDE.md"),
+            [{"Target": "a", "Replacement": "b"}],
+            base_dir=str(repo),
+        )
+        is None
+    )
+
+    # (e) Non-CLAUDE.md >256 KiB file is NEVER read and allows cleanly
+    big_txt = repo / "big.txt"
+    big_txt.write_text("SLOT_A\nSLOT_B\n" + padding, encoding="utf-8")
+    res_non_claude = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId="c25-s2-conv4",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t-c25-nonclaude",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(big_txt),
+                    "Edits": [
+                        {"Target": "SLOT_A", "Replacement": "X"},
+                        {"Target": "SLOT_B", "Replacement": "Y"},
+                    ],
+                },
+            },
+        ),
+        cfg_pins,
+    )
+    assert res_non_claude == {"decision": "allow"}
+
+    # ── 2. R25-C-S4: Pre-existing 0o775 / 0o777 pact-harness dirs refused without fchmod or lock creation ──
+    with tempfile.TemporaryDirectory(prefix="ag-c25-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        plugin_copy = short_root / "plug"
+        (plugin_copy / "hooks" / "shared").mkdir(parents=True)
+        (plugin_copy / "hooks" / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+        (plugin_copy / "hooks" / "shared" / "__init__.py").write_text("", encoding="utf-8")
+        (plugin_copy / "hooks" / "shared" / "version.py").write_text('MARKER = "A"\n', encoding="utf-8")
+
+        for label, bad_mode in (("775", 0o775), ("777", 0o777)):
+            st_bad = short_root / f"st-{label}"
+            hdir = st_bad / "pact-harness"
+            hdir.mkdir(parents=True, mode=0o700)
+            os.chmod(hdir, bad_mode)
+            sock_bad = hdir / "ag.sock"
+            lock_bad = hdir / bridge_mod.WARM_START_LOCK_FILENAME
+            try:
+                # (a) _validate_warm_socket refuses even with allow_missing_permissive_owned_parent=True
+                with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                    bridge_mod._validate_warm_socket(
+                        sock_bad,
+                        state_root=st_bad,
+                        allow_missing_permissive_owned_parent=True,
+                    )
+                assert stat.S_IMODE(hdir.stat().st_mode) == bad_mode, label
+
+                # (b) _ensure_warm_worker refuses BEFORE opening .antigravity-worker.start.lock and WITHOUT fchmod
+                with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                    bridge_mod._ensure_warm_worker(
+                        sock_bad,
+                        config=BridgeConfig(
+                            plugin_root=plugin_copy,
+                            state_root=st_bad,
+                            python=sys.executable,
+                            warm_worker=True,
+                        ),
+                        plugin_root=plugin_copy,
+                        state_root=st_bad,
+                        budget_s=2.0,
+                    )
+                assert stat.S_IMODE(hdir.stat().st_mode) == bad_mode, label
+                assert not lock_bad.exists(), f"lock file must not be created in {label} dir"
+
+                # (c) _safe_dir_fd(..., create=True) on pre-existing 0o022 pact-harness refuses WITHOUT fchmod
+                with pytest.raises(UnsafeStatePathError, match="group/world-writable"):
+                    with bridge_mod._safe_dir_fd(hdir, anchor=st_bad, create=True):
+                        pass
+                assert stat.S_IMODE(hdir.stat().st_mode) == bad_mode, label
+
+                # (d) End-to-end handle_hook_payload(PreToolUse) denies fail-closed without mutating dir or creating lock
+                cfg_bad = BridgeConfig(
+                    mode="shadow",
+                    enforce_gates=("git_commit_check",),
+                    default_role="lead",
+                    plugin_root=plugin_copy,
+                    state_root=st_bad,
+                    warm_socket=sock_bad,
+                    python=sys.executable,
+                    warm_worker=True,
+                )
+                res_bad = handle_hook_payload(
+                    _base_frame(
+                        "PreToolUse",
+                        conversationId=f"c25-s4-{label}",
+                        cwd=str(repo),
+                        workspacePaths=[str(repo)],
+                        toolCall={
+                            "id": f"t-c25-{label}",
+                            "name": "run_command",
+                            "args": {"CommandLine": "git status"},
+                        },
+                    ),
+                    cfg_bad,
+                )
+                assert res_bad["decision"] == "deny", (label, res_bad)
+                assert "overly permissive" in res_bad["reason"], (label, res_bad)
+                assert stat.S_IMODE(hdir.stat().st_mode) == bad_mode, label
+                assert not lock_bad.exists(), label
+
+                # (e) Custom warmSocket inside separate pre-existing 0o775/0o777 pact-harness/ dir ALSO refused without fchmod
+                st_sep = short_root / f"st-sep-{label}"
+                sep_ph = short_root / f"sep-{label}" / "pact-harness"
+                sep_ph.mkdir(parents=True, mode=0o700)
+                os.chmod(sep_ph, bad_mode)
+                try:
+                    with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                        bridge_mod._ensure_warm_worker(
+                            sep_ph / "custom.sock",
+                            config=BridgeConfig(
+                                plugin_root=plugin_copy,
+                                state_root=st_sep,
+                                python=sys.executable,
+                                warm_worker=True,
+                            ),
+                            plugin_root=plugin_copy,
+                            state_root=st_sep,
+                            budget_s=2.0,
+                        )
+                    assert stat.S_IMODE(sep_ph.stat().st_mode) == bad_mode, label
+                finally:
+                    os.chmod(sep_ph, 0o700)
+            finally:
+                os.chmod(hdir, 0o700)
+
+        # (f) Positive control: pre-existing legacy 0o755 <state_root>/pact-harness tightens BEFORE lock and spawns!
+        st_755 = short_root / "st-755"
+        hdir_755 = st_755 / "pact-harness"
+        hdir_755.mkdir(parents=True, mode=0o700)
+        os.chmod(hdir_755, 0o755)
+        sock_755 = hdir_755 / "ok.sock"
+        hdir_755_ino = os.stat(hdir_755).st_ino
+        events_755: list[str] = []
+        orig_lock = bridge_mod._exclusive_file_lock
+        orig_fchmod = os.fchmod
+
+        @contextlib.contextmanager
+        def _spy_lock_755(path: Path, **kw: Any) -> Any:
+            events_755.append("lock_enter")
+            with orig_lock(path, **kw):
+                yield
+
+        def _spy_fchmod_755(fd: int, mode: int) -> None:
+            if os.fstat(fd).st_ino == hdir_755_ino:
+                events_755.append("fchmod_state_dir")
+            orig_fchmod(fd, mode)
+
+        try:
+            with monkeypatch.context() as mp_755:
+                mp_755.setattr(bridge_mod, "_exclusive_file_lock", _spy_lock_755)
+                mp_755.setattr(os, "fchmod", _spy_fchmod_755)
+                ok_755 = bridge_mod._ensure_warm_worker(
+                    sock_755,
+                    config=BridgeConfig(
+                        plugin_root=plugin_copy,
+                        state_root=st_755,
+                        python=sys.executable,
+                        warm_worker=True,
+                    ),
+                    plugin_root=plugin_copy,
+                    state_root=st_755,
+                    budget_s=8.0,
+                )
+            assert ok_755 is True
+            assert stat.S_IMODE(hdir_755.stat().st_mode) == 0o700
+            assert "fchmod_state_dir" in events_755 and "lock_enter" in events_755
+            assert events_755.index("fchmod_state_dir") < events_755.index("lock_enter")
+        finally:
+            _stop_worker_from_identity(sock_755)
