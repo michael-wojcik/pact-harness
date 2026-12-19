@@ -1604,11 +1604,13 @@ def _extract_spawned_child_ids(
 ) -> list[str]:
     """Extract spawned child conversation IDs from PostToolUse(invoke_subagent|swarm) result.
 
-    Prioritizes structured JSON objects/arrays and explicit start-of-line host
-    spawn-envelope records (e.g. ``Spawned conversation id: <id>``,
-    ``conversationId: <id>``, standalone JSON lines) over embedded free-form
-    prose tokens, falling back to prose regexes only when no structured/host
-    IDs are found (R22-C-S1).
+    Applies strict 4-tier precedence on string results (R22-C-S1 / R23-C-N1):
+    - Tier 1a: whole-string JSON object/array (``parsed_whole``).
+    - Tier 1b: explicit start-of-line host spawn-envelope lines
+      (``Spawned ... conversation/session/agent id: <id>``, ``conversationId: <id>``).
+    - Tier 1c: standalone JSON/NDJSON lines (``parsed_line``).
+    - Tier 2: embedded prose regex fallback (``_SPAWN_CHILD_JSON_ID_RE`` /
+      ``_SPAWN_CHILD_TEXT_ID_RE``), used only when Tiers 1a–1c yield no valid IDs.
     """
     exclude_key = _role_session_key(exclude_id) if exclude_id else None
 
@@ -1677,7 +1679,7 @@ def _extract_spawned_child_ids(
         return _filter_candidates(candidates)
     if isinstance(result_value, str) and result_value.strip():
         stripped_result = result_value.strip()
-        structured_candidates: list[str] = []
+        # Tier 1a: whole-string JSON object or array.
         parsed_whole: Any = None
         if stripped_result[:1] in ("{", "["):
             try:
@@ -1685,8 +1687,16 @@ def _extract_spawned_child_ids(
             except (ValueError, RecursionError):
                 parsed_whole = None
         if isinstance(parsed_whole, (Mapping, list)):
-            _collect_from_json_value(parsed_whole, structured_candidates)
+            whole_candidates: list[str] = []
+            _collect_from_json_value(parsed_whole, whole_candidates)
+            whole_ordered = _filter_candidates(whole_candidates)
+            if whole_ordered:
+                return whole_ordered
         else:
+            # Tier 1b (explicit host spawn-envelope lines) strictly precedes
+            # Tier 1c (standalone JSON/NDJSON lines) in multiline non-JSON text (R23-C-N1).
+            envelope_candidates: list[str] = []
+            json_line_candidates: list[str] = []
             for line in result_value.splitlines():
                 stripped_line = line.strip()
                 if not stripped_line:
@@ -1697,18 +1707,22 @@ def _extract_spawned_child_ids(
                     except (ValueError, RecursionError):
                         parsed_line = None
                     if isinstance(parsed_line, (Mapping, list)):
-                        _collect_from_json_value(parsed_line, structured_candidates)
+                        _collect_from_json_value(parsed_line, json_line_candidates)
                         continue
                 env_match = _SPAWN_ENVELOPE_LINE_RE.match(stripped_line)
                 if env_match is not None:
                     val = env_match.group(1)
                     if _TEXT_CHILD_ID_SHAPE_RE.search(val):
-                        structured_candidates.append(val)
+                        envelope_candidates.append(val)
 
-        structured_ordered = _filter_candidates(structured_candidates)
-        if structured_ordered:
-            return structured_ordered
+            envelope_ordered = _filter_candidates(envelope_candidates)
+            if envelope_ordered:
+                return envelope_ordered
+            json_line_ordered = _filter_candidates(json_line_candidates)
+            if json_line_ordered:
+                return json_line_ordered
 
+        # Tier 2: embedded prose regex fallback when Tiers 1a-1c yield nothing.
         positioned: list[tuple[int, str]] = []
         for match in _SPAWN_CHILD_JSON_ID_RE.finditer(result_value):
             positioned.append((match.start(), match.group(1)))

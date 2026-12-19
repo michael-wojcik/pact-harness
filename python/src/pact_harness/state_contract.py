@@ -424,8 +424,6 @@ def resolve_row(
     from .install.antigravity import resolve_antigravity_home
     from .install.dsh import resolve_dsh_home
 
-    dsh_home = resolve_dsh_home(env=environ, home=resolved_home)
-    antigravity_home = resolve_antigravity_home(env=environ, home=resolved_home)
     resolvers = {
         "sessions": lambda: (state / "pact-sessions",),
         "journal + session context": lambda: (state / "pact-sessions",),
@@ -455,10 +453,14 @@ def resolve_row(
             state / "kimi-code" / "board" / "projects",
         ),
         "xdg config root": lambda: (state / "config",),
-        "DSH profile (host config)": lambda: (dsh_home / "profiles",),
+        "DSH profile (host config)": lambda: (
+            resolve_dsh_home(env=environ, home=resolved_home) / "profiles",
+        ),
         "antigravity bridge state": lambda: (state / "pact-harness",),
         "Antigravity plugin (host config)": lambda: (
-            antigravity_home / "plugins" / ANTIGRAVITY_PLUGIN_NAME,
+            resolve_antigravity_home(env=environ, home=resolved_home)
+            / "plugins"
+            / ANTIGRAVITY_PLUGIN_NAME,
         ),
         "Antigravity PACT board": lambda: (
             state / "antigravity" / "board" / "projects",

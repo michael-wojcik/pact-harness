@@ -472,3 +472,30 @@ def test_doctor_reports_the_contract_payload(
     assert sorted(payload["compat_writes"]) == sorted(state_contract.COMPAT_WRITES)
     assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 27
     assert payload["contract_artifact"] == "docs/state-contract.md"
+
+
+def test_r23_c_s1_resolve_row_is_lazy_for_antigravity_config_dir(tmp_path: Path) -> None:
+    """R23-C-S1: malformed ANTIGRAVITY_CONFIG_DIR must not break unrelated rows or unknown-row KeyError."""
+    from pact_harness.install.antigravity import AntigravityInstallError
+
+    state = tmp_path / "state"
+    home = tmp_path / "home"
+    for bad_agy_dir in ("../escape", "~no_such_user_99999/cfg", "/tmp/evil\x1b[31m"):
+        bad_env = {"ANTIGRAVITY_CONFIG_DIR": bad_agy_dir}
+        assert state_contract.resolve_row(
+            "sessions", state_root=state, env=bad_env, home=home
+        ) == (state / "pact-sessions",)
+        assert state_contract.resolve_row(
+            "DSH profile (host config)", state_root=state, env=bad_env, home=home
+        ) == (home / ".dsh" / "profiles",)
+        assert state_contract.resolve_row(
+            "Kimi PACT board", state_root=state, env=bad_env, home=home
+        ) == (state / "kimi-code" / "board" / "projects",)
+        with pytest.raises(KeyError):
+            state_contract.resolve_row(
+                "nonexistent-row", state_root=state, env=bad_env, home=home
+            )
+        with pytest.raises(AntigravityInstallError):
+            state_contract.resolve_row(
+                "Antigravity plugin (host config)", state_root=state, env=bad_env, home=home
+            )

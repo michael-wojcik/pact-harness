@@ -11436,32 +11436,42 @@ def test_cycle15_track1_regressions(
     assert "test-abc" not in roles_s2_a["sessions"]
 
     # 2-subagent batch with prose placeholders ("none", "null", "unknown", "n/a") before two real UUIDs
-    st_s2_b = tmp_path / "st-r15-s2-batch"
+    # Verified cleanly for BOTH 2-line spawn-envelope batches AND 2-line NDJSON batches (R15-S2 / R23-C-N1).
     batch_u1 = "aaaaaaaa-1111-4111-8111-000000000001"
     batch_u2 = "bbbbbbbb-2222-4222-8222-000000000002"
-    batch_text = (
+    placeholder_header = (
         "Prior session_id: none; fallback conversation_id: null; "
         "session_id=unknown; session_id: n/a; session_id: pending\n"
-        f'{{"conversationId": "{batch_u1}"}}\n'
-        f"Spawned conversation id: {batch_u2}\n"
     )
-    assert bridge_mod._extract_spawned_child_ids(batch_text, exclude_id=root_s2) == [
-        batch_u1,
-        batch_u2,
-    ]
-    record_spawned_children(
-        st_s2_b,
-        root_session_id=root_s2,
-        child_specs=[
-            {"TypeName": "pact-architect", "Name": "arch-1"},
-            {"TypeName": "pact-test-engineer", "Name": "tester-1"},
-        ],
-        result_text=batch_text,
-        project_dir=str(repo_b1),
+    batch_env_text = (
+        placeholder_header
+        + f"Spawned conversation id: {batch_u1}\n"
+        + f"Spawned conversation id: {batch_u2}\n"
     )
-    roles_s2_b = json.loads(roles_state_path(st_s2_b).read_text(encoding="utf-8"))
-    assert roles_s2_b["sessions"][batch_u1]["agentType"] == "pact-architect"
-    assert roles_s2_b["sessions"][batch_u2]["agentType"] == "pact-test-engineer"
+    batch_ndjson_text = (
+        placeholder_header
+        + f'{{"conversationId": "{batch_u1}"}}\n'
+        + f'{{"conversationId": "{batch_u2}"}}\n'
+    )
+    for label_b, sample_b in (("env", batch_env_text), ("ndjson", batch_ndjson_text)):
+        st_s2_b = tmp_path / f"st-r15-s2-batch-{label_b}"
+        assert bridge_mod._extract_spawned_child_ids(sample_b, exclude_id=root_s2) == [
+            batch_u1,
+            batch_u2,
+        ]
+        record_spawned_children(
+            st_s2_b,
+            root_session_id=root_s2,
+            child_specs=[
+                {"TypeName": "pact-architect", "Name": "arch-1"},
+                {"TypeName": "pact-test-engineer", "Name": "tester-1"},
+            ],
+            result_text=sample_b,
+            project_dir=str(repo_b1),
+        )
+        roles_s2_b = json.loads(roles_state_path(st_s2_b).read_text(encoding="utf-8"))
+        assert roles_s2_b["sessions"][batch_u1]["agentType"] == "pact-architect"
+        assert roles_s2_b["sessions"][batch_u2]["agentType"] == "pact-test-engineer"
 
     # ── 4. R15-S3: PACT_ANTIGRAVITY_WARM=1 overrides warm_worker=False (and =0 overrides True) ──
     with monkeypatch.context() as mp_warm:
@@ -11922,31 +11932,41 @@ def test_cycle16_track1_regressions(
     ack_direct_scribe()
 
     # ── 4. R16-N2: Text-regex child ID extractor rejects bare prose words like "omitted" ──
-    st_n2 = tmp_path / "st-r16-n2"
+    # Verified cleanly for BOTH 2-line spawn-envelope batches AND 2-line NDJSON batches (R16-N2 / R23-C-N1).
     root_n2 = "c1692000-0000-4000-8000-000000000000"
     u1 = "aaaaaaaa-1111-4111-8111-000000000001"
     u2 = "bbbbbbbb-2222-4222-8222-000000000002"
-    omitted_text = (
+    omitted_header = (
         "Prior session_id: omitted\n"
         "Fallback conversation_id: absent; session_id=inherited\n"
-        f'{{"conversationId": "{u1}"}}\n'
-        f"Spawned conversation id: {u2}"
     )
-    assert bridge_mod._extract_spawned_child_ids(omitted_text, exclude_id=root_n2) == [u1, u2]
-    record_spawned_children(
-        st_n2,
-        root_session_id=root_n2,
-        child_specs=[
-            {"TypeName": "pact-architect", "Name": "arch-1"},
-            {"TypeName": "pact-test-engineer", "Name": "tester-1"},
-        ],
-        result_text=omitted_text,
-        project_dir=str(repo_s3),
+    omitted_env_text = (
+        omitted_header
+        + f"Spawned conversation id: {u1}\n"
+        + f"Spawned conversation id: {u2}"
     )
-    roles_n2 = json.loads(roles_state_path(st_n2).read_text(encoding="utf-8"))
-    assert roles_n2["sessions"][u1]["agentType"] == "pact-architect"
-    assert roles_n2["sessions"][u2]["agentType"] == "pact-test-engineer"
-    assert "omitted" not in roles_n2["sessions"]
+    omitted_ndjson_text = (
+        omitted_header
+        + f'{{"conversationId": "{u1}"}}\n'
+        + f'{{"conversationId": "{u2}"}}'
+    )
+    for label_n2, sample_n2 in (("env", omitted_env_text), ("ndjson", omitted_ndjson_text)):
+        st_n2 = tmp_path / f"st-r16-n2-{label_n2}"
+        assert bridge_mod._extract_spawned_child_ids(sample_n2, exclude_id=root_n2) == [u1, u2]
+        record_spawned_children(
+            st_n2,
+            root_session_id=root_n2,
+            child_specs=[
+                {"TypeName": "pact-architect", "Name": "arch-1"},
+                {"TypeName": "pact-test-engineer", "Name": "tester-1"},
+            ],
+            result_text=sample_n2,
+            project_dir=str(repo_s3),
+        )
+        roles_n2 = json.loads(roles_state_path(st_n2).read_text(encoding="utf-8"))
+        assert roles_n2["sessions"][u1]["agentType"] == "pact-architect"
+        assert roles_n2["sessions"][u2]["agentType"] == "pact-test-engineer"
+        assert "omitted" not in roles_n2["sessions"]
     # Structured JSON IDs (even alphabetic) remain accepted
     assert bridge_mod._extract_spawned_child_ids('{"conversationId": "childalpha"}') == ["childalpha"]
 
@@ -13668,6 +13688,31 @@ def test_cycle22_track1_regressions(
     assert roles_s1[real_child]["agentName"] == "coder-1"
     assert roles_s1[real_child]["resolved"] is True
     assert prose_fake not in roles_s1
+
+    # R23-C-N1: Explicit start-of-line host spawn-envelope lines strictly outrank
+    # standalone JSON lines in multiline non-JSON results (both session_id and conversationId).
+    for json_key_r23 in ("session_id", "conversationId"):
+        st_r23 = tmp_path / f"st-r23-n1-{json_key_r23}"
+        standalone_then_env = (
+            f'{{"{json_key_r23}": "{prose_fake}"}}\n'
+            f"Spawned conversation id: {real_child}"
+        )
+        assert bridge_mod._extract_spawned_child_ids(
+            standalone_then_env, exclude_id=root_s1
+        ) == [real_child]
+        recorded_r23 = record_spawned_children(
+            st_r23,
+            root_session_id=root_s1,
+            child_specs=[{"TypeName": "pact-backend-coder", "Name": "coder-1"}],
+            result_text=standalone_then_env,
+            project_dir=str(repo_a1),
+        )
+        assert recorded_r23 == [real_child]
+        roles_r23 = json.loads(roles_state_path(st_r23).read_text(encoding="utf-8"))["sessions"]
+        assert roles_r23[real_child]["agentType"] == "pact-backend-coder"
+        assert roles_r23[real_child]["agentName"] == "coder-1"
+        assert roles_r23[real_child]["resolved"] is True
+        assert prose_fake not in roles_r23
 
     # Fallback prose-only result with > len(child_specs) IDs is bounded strictly to len(child_specs)
     st_s1_bound = tmp_path / "st-c22-s1-bound"
