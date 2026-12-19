@@ -3174,3 +3174,72 @@ def test_r25_b1_trailing_hyphen_sibling_bridge_mirror_coexists_while_foreign_and
         assert exc_adopt.value.code == "legacy_root_unowned"
     finally:
         os.close(teams_fd)
+
+    # (d) R35-S2: deeply nested JSON across peer-namespace marker, bridge inboxes, and bridge config
+    #     must fail closed with structured BoardError codes (never unhandled RecursionError or board_internal_error).
+    deep_json = "[" * 10000 + "1" + "]" * 10000
+
+    # (d1) <legacy_root>/kimi-code/legacy-project.json -> BoardError(code="malformed_state")
+    sr_deep_peer = tmp_path / "state-deep-peer"
+    kimi_peer_dir = sr_deep_peer / "kimi-code"
+    kimi_peer_dir.mkdir(parents=True)
+    sr_deep_peer.chmod(0o700)
+    kimi_peer_dir.chmod(0o700)
+    peer_marker_path = kimi_peer_dir / "legacy-project.json"
+    peer_marker_path.write_text(deep_json, encoding="utf-8")
+    peer_marker_path.chmod(0o600)
+    with pytest.raises(BoardError) as exc_deep_peer:
+        Board(sr_deep_peer, namespace="antigravity").create_team(
+            project_b,
+            "deadbeef-1111-2222-3333-444455556666",
+            "session-deadbeef",
+            legacy_root=str(sr_deep_peer),
+        )
+    assert exc_deep_peer.value.code == "malformed_state"
+
+    # (d2) <legacy_root>/teams/<team>/inboxes/lead.json -> BoardError(code="legacy_root_unowned")
+    sr_deep_inbox = tmp_path / "state-deep-inbox"
+    ensure_team(sr_deep_inbox, team_name=sibling_team, session_id="my-test-1", cwd=str(project_a))
+    inboxes_dir = sr_deep_inbox / "teams" / sibling_team / "inboxes"
+    inboxes_dir.mkdir(exist_ok=True)
+    inboxes_dir.chmod(0o700)
+    lead_inbox = inboxes_dir / "lead.json"
+    lead_inbox.write_text(deep_json, encoding="utf-8")
+    lead_inbox.chmod(0o600)
+    with pytest.raises(BoardError) as exc_deep_inbox:
+        Board(sr_deep_inbox, namespace="antigravity").create_team(
+            project_b,
+            "deadbeef-1111-2222-3333-444455556666",
+            "session-deadbeef",
+            legacy_root=str(sr_deep_inbox),
+        )
+    assert exc_deep_inbox.value.code == "legacy_root_unowned"
+
+    # (d3) <legacy_root>/teams/<team>/config.json -> BoardError(code="legacy_root_unowned")
+    #      AND call_board_tool("pact_team_create", ...) returns error.code == "legacy_root_unowned"
+    #      (never "board_internal_error").
+    sr_deep_cfg = tmp_path / "state-deep-cfg"
+    ensure_team(sr_deep_cfg, team_name=sibling_team, session_id="my-test-1", cwd=str(project_a))
+    deep_cfg_path = sr_deep_cfg / "teams" / sibling_team / "config.json"
+    deep_cfg_path.write_text(deep_json, encoding="utf-8")
+    deep_cfg_path.chmod(0o600)
+    with pytest.raises(BoardError) as exc_deep_cfg:
+        Board(sr_deep_cfg, namespace="antigravity").create_team(
+            project_b,
+            "deadbeef-1111-2222-3333-444455556666",
+            "session-deadbeef",
+            legacy_root=str(sr_deep_cfg),
+        )
+    assert exc_deep_cfg.value.code == "legacy_root_unowned"
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project_b),
+                "session_id": "deadbeef-1111-2222-3333-444455556666",
+                "team": "session-deadbeef",
+            },
+            ToolOptions(adapter_id="antigravity", state_root=sr_deep_cfg),
+        ),
+        "legacy_root_unowned",
+    )

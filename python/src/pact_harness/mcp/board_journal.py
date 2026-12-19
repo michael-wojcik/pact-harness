@@ -179,7 +179,7 @@ def _read_event_ids(fd: int) -> set[str]:
             continue
         try:
             event = json.loads(line)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, RecursionError) as exc:
             raise OSError("journal contains malformed JSON") from exc
         if not isinstance(event, dict):
             raise OSError("journal entries must be objects")

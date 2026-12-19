@@ -3129,7 +3129,7 @@ def _read_regular_json_nofollow(
         )
     try:
         parsed = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise AntigravityInstallError(f"{label} {path} is unreadable ({exc}){hint}") from exc
     if not isinstance(parsed, dict):
         raise AntigravityInstallError(

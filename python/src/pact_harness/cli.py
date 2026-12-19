@@ -1497,7 +1497,7 @@ def _probe_antigravity_mcp_server(
     for line in completed.stdout.splitlines()[:100]:
         try:
             value = json.loads(line)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             continue
         if isinstance(value, dict):
             responses.append(value)

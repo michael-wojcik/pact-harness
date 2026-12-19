@@ -919,7 +919,7 @@ def _fork_call(func, timeout_s: float | None) -> dict[str, Any]:
             }
         with open(path, "r", encoding="utf-8") as result_file:
             parsed = json.loads(result_file.read())
-    except (OSError, json.JSONDecodeError, ValueError):
+    except (OSError, json.JSONDecodeError, ValueError, RecursionError):
         return {"type": "evaluate", "status": "error", "error": "unreadable evaluation result"}
     finally:
         try:

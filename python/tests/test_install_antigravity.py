@@ -1080,6 +1080,50 @@ def test_corrupt_existing_config_refuses_reinstall_until_reset(tmp_path: Path) -
     assert recovered.mode == "shadow"
     assert recovered.enforce_gates == ("git_commit_check",)
 
+    # R35-S1: deeply nested JSON (< MAX_CONFIG_BYTES / MAX_MANIFEST_BYTES) triggers RecursionError
+    # in json.loads() and must be converted into AntigravityInstallError cleanly across all callers.
+    deeply_nested = "[" * 10000 + "1" + "]" * 10000
+
+    # 1) Workspace reinstall discards unreadable deeply nested pact-config.json with fresh defaults.
+    ws_dir = tmp_path / "r35-s1-ws"
+    ws_dir.mkdir()
+    ws_first = install_antigravity(
+        source, scope="workspace", target=ws_dir, include_skills=False, include_mcp=False
+    )
+    ws_first.config_path.write_text(deeply_nested, encoding="utf-8")
+    ws_reinstalled = install_antigravity(
+        source, scope="workspace", target=ws_dir, include_skills=False, include_mcp=False
+    )
+    assert ws_reinstalled.mode == "shadow"
+    assert ws_reinstalled.enforce_gates == ("git_commit_check",)
+    assert any(
+        "workspace reinstall discarded unreadable existing pact-config.json" in note
+        for note in ws_reinstalled.notes
+    )
+    assert json.loads(ws_reinstalled.config_path.read_text(encoding="utf-8"))["mode"] == "shadow"
+
+    # 2) Global reinstall raises AntigravityInstallError (not RecursionError) on deeply nested config.
+    global_home = tmp_path / "r35-s1-global"
+    global_first = install_antigravity(
+        source, scope="global", antigravity_home=global_home, include_skills=False, include_mcp=False
+    )
+    global_first.config_path.write_text(deeply_nested, encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match="is unreadable.*--reset"):
+        install_antigravity(
+            source,
+            scope="global",
+            antigravity_home=global_home,
+            include_skills=False,
+            include_mcp=False,
+        )
+
+    # 3) Uninstall raises AntigravityInstallError (not RecursionError) on deeply nested manifest.
+    (global_first.plugin_dir / MANIFEST_NAME).write_text(deeply_nested, encoding="utf-8")
+    with pytest.raises(
+        AntigravityInstallError, match="is unreadable.*refusing to modify unverified directory"
+    ):
+        uninstall_antigravity(scope="global", antigravity_home=global_home)
+
 
 # ---------------------------------------------------------------------------
 # CLI integration: install, uninstall, doctor, antigravity hook

@@ -160,7 +160,7 @@ def pin_identity(plugin_root: Path) -> dict[str, str]:
             continue
         try:
             data = json.loads(pin_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if not isinstance(data, dict):
             continue

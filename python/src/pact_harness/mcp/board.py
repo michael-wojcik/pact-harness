@@ -548,7 +548,7 @@ def _read_state(
         raise BoardError("malformed_state", "board state exceeds the 32 MiB limit")
     try:
         decoded = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise BoardError("malformed_state", "board state is not valid UTF-8 JSON") from exc
     return _validate_state(decoded, canonical_path, project_id, namespace=namespace)
 

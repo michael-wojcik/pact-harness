@@ -569,7 +569,7 @@ class LegacyTransaction:
         self.snapshots[self._marker_relative] = raw
         try:
             value = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise BoardError("malformed_state", "legacy project binding is invalid JSON") from exc
         if not isinstance(value, dict):
             raise BoardError("malformed_state", "legacy project binding must be an object")
@@ -592,7 +592,7 @@ class LegacyTransaction:
                 continue
             try:
                 peer_marker = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
                 raise BoardError(
                     "malformed_state",
                     f"legacy project binding is invalid JSON: {peer_namespace}/legacy-project.json",
@@ -726,7 +726,7 @@ class LegacyTransaction:
                     )
                 try:
                     inbox_doc = json.loads(raw.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
                     raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
                 if (
                     not isinstance(inbox_doc, dict)
@@ -834,7 +834,7 @@ class LegacyTransaction:
             raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
         try:
             value = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE) from exc
         if not self._is_valid_antigravity_bridge_config(
             value, entry, require_same_project=require_same_project
@@ -1020,7 +1020,7 @@ class LegacyTransaction:
             return
         try:
             value = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise BoardError("malformed_state", f"legacy file is invalid JSON: {relative}") from exc
         if not isinstance(value, dict) or value.get(identity[0]) != identity[1]:
             raise BoardError("malformed_state", f"legacy file identity is invalid: {relative}")

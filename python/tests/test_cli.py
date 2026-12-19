@@ -3645,3 +3645,66 @@ def test_r24_c_n2_direct_parser_antigravity_hook_preserves_repeated_flags(
     out_clean = capsys.readouterr().out
     assert code_clean == cli.EXIT_OK
     assert json.loads(out_clean)["decision"] == "allow"
+
+    # R35-N1: _probe_antigravity_mcp_server skips deeply nested JSON stdout lines without raising RecursionError.
+    probe_dir = tmp_path / "r35-n1-probe-plugin"
+    probe_dir.mkdir()
+    probe_state = tmp_path / "r35-n1-probe-state"
+    probe_state.mkdir()
+    deep_line = "[" * 10000 + "1" + "]" * 10000
+    init_line = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {"name": "pact"}}})
+    tools_line = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "pact_status"}]}})
+
+    probe_args = ["-P", "-m", "pact_harness", "mcp", "serve", "--adapter", "antigravity"]
+    probe_run_calls = 0
+
+    with monkeypatch.context() as mp_probe:
+        # (a) Standalone deeply nested stdout line returns structured ok=False result (no RecursionError).
+        def _run_only_deep(*a: object, **kw: object) -> subprocess.CompletedProcess[str]:
+            nonlocal probe_run_calls
+            probe_run_calls += 1
+            return subprocess.CompletedProcess(
+                args=[], returncode=0, stdout=deep_line + "\n", stderr=""
+            )
+
+        mp_probe.setattr(cli.subprocess, "run", _run_only_deep)
+        res_only_deep = cli._probe_antigravity_mcp_server(
+            sys.executable,
+            probe_args,
+            {},
+            cwd=str(probe_dir),
+            base_env=os.environ,
+            plugin_dir=probe_dir,
+            state_root=probe_state,
+        )
+        assert probe_run_calls == 1
+        assert res_only_deep["ok"] is False, res_only_deep
+        assert res_only_deep["initialized"] is False, res_only_deep
+        assert res_only_deep["tools"] == [], res_only_deep
+        assert "refused unsafe" not in str(res_only_deep.get("error", "")), res_only_deep
+
+        # (b) Deeply nested stdout line ahead of valid JSON-RPC lines is cleanly skipped.
+        def _run_skip_deep(*a: object, **kw: object) -> subprocess.CompletedProcess[str]:
+            nonlocal probe_run_calls
+            probe_run_calls += 1
+            return subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout=f"{deep_line}\n{init_line}\n{tools_line}\n",
+                stderr="",
+            )
+
+        mp_probe.setattr(cli.subprocess, "run", _run_skip_deep)
+        res_skip_deep = cli._probe_antigravity_mcp_server(
+            sys.executable,
+            probe_args,
+            {},
+            cwd=str(probe_dir),
+            base_env=os.environ,
+            plugin_dir=probe_dir,
+            state_root=probe_state,
+        )
+        assert probe_run_calls == 2
+        assert res_skip_deep["ok"] is True, res_skip_deep
+        assert res_skip_deep["initialized"] is True, res_skip_deep
+        assert res_skip_deep["tools"] == ["pact_status"], res_skip_deep
