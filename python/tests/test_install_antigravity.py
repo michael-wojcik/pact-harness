@@ -979,6 +979,93 @@ def test_refuses_invalid_inputs_and_missing_uninstall_target(tmp_path: Path) -> 
     assert sparse_un.removed is True
     assert sparse_notes.read_text(encoding="utf-8") == "# Keep on sparse ownedSkillFiles\n"
 
+    # R33-S1: _remove_owned_copied_tree() defaults to fail-safe allow_untracked_fallback=False,
+    # and BOTH install_antigravity(..., include_skills=False) AND stale-skill upgrade pruning
+    # preserve user files when ownedSkillFiles is empty, sparse, or type-corrupted.
+    import shutil
+    from pact_harness.install.antigravity import _remove_owned_copied_tree
+
+    direct_tree = tmp_path / "r33-s1-direct-tree"
+    direct_tree.mkdir()
+    direct_notes = direct_tree / "USER_NOTES.md"
+    direct_notes.write_text("# Direct fail-safe default\n", encoding="utf-8")
+    assert _remove_owned_copied_tree(direct_tree, ()) is False
+    assert direct_notes.read_text(encoding="utf-8") == "# Direct fail-safe default\n"
+
+    # Build one synthetic upgraded plugin copy with skills/n8n-code-javascript dropped
+    upgraded_plugin = tmp_path / "r33-s1-upgraded-plugin"
+    shutil.copytree(source, upgraded_plugin, symlinks=True)
+    shutil.rmtree(upgraded_plugin / "skills" / "n8n-code-javascript")
+
+    corrupt_owned_cases: list[tuple[str, object]] = [
+        ("empty_dict", {}),
+        ("sparse_empty_list", {"n8n-code-javascript": []}),
+        ("top_level_corrupt", "corrupt"),
+        ("per_skill_corrupt", {"n8n-code-javascript": "corrupt"}),
+    ]
+    for label, owned_val in corrupt_owned_cases:
+        # (a) --no-skills reinstall preserves USER_NOTES.md
+        ns_home = tmp_path / f"agy-r33-s1-noskills-{label}"
+        ns_res = install_antigravity(
+            source, antigravity_home=ns_home, include_skills=True, include_mcp=False
+        )
+        ns_notes = ns_res.plugin_dir / "skills" / "n8n-code-javascript" / "USER_NOTES.md"
+        ns_notes.write_text(f"# Keep noskills {label}\n", encoding="utf-8")
+        ns_mf_path = ns_res.plugin_dir / MANIFEST_NAME
+        ns_mf = json.loads(ns_mf_path.read_text(encoding="utf-8"))
+        ns_mf["ownedSkillFiles"] = owned_val
+        ns_mf_path.write_text(json.dumps(ns_mf, indent=2) + "\n", encoding="utf-8")
+        install_antigravity(
+            source, antigravity_home=ns_home, include_skills=False, include_mcp=False
+        )
+        assert ns_notes.is_file(), (label, "noskills deleted USER_NOTES.md")
+        assert ns_notes.read_text(encoding="utf-8") == f"# Keep noskills {label}\n"
+
+        # (b) stale-skill upgrade pruning preserves USER_NOTES.md
+        up_home = tmp_path / f"agy-r33-s1-upgrade-{label}"
+        up_res = install_antigravity(
+            source, antigravity_home=up_home, include_skills=True, include_mcp=False
+        )
+        up_notes = up_res.plugin_dir / "skills" / "n8n-code-javascript" / "USER_NOTES.md"
+        up_notes.write_text(f"# Keep upgrade {label}\n", encoding="utf-8")
+        up_mf_path = up_res.plugin_dir / MANIFEST_NAME
+        up_mf = json.loads(up_mf_path.read_text(encoding="utf-8"))
+        up_mf["ownedSkillFiles"] = owned_val
+        up_mf_path.write_text(json.dumps(up_mf, indent=2) + "\n", encoding="utf-8")
+        install_antigravity(
+            upgraded_plugin, antigravity_home=up_home, include_skills=True, include_mcp=False
+        )
+        assert up_notes.is_file(), (label, "upgrade pruning deleted USER_NOTES.md")
+        assert up_notes.read_text(encoding="utf-8") == f"# Keep upgrade {label}\n"
+
+    # Legacy manifest omitting ownedSkillFiles completely still prunes stale copied skill cleanly
+    # on both upgrade and --no-skills reinstall.
+    legacy_up_home = tmp_path / "agy-r33-s1-legacy-upgrade"
+    legacy_up_res = install_antigravity(
+        source, antigravity_home=legacy_up_home, include_skills=True, include_mcp=False
+    )
+    legacy_mf_path = legacy_up_res.plugin_dir / MANIFEST_NAME
+    legacy_mf = json.loads(legacy_mf_path.read_text(encoding="utf-8"))
+    legacy_mf.pop("ownedSkillFiles", None)
+    legacy_mf_path.write_text(json.dumps(legacy_mf, indent=2) + "\n", encoding="utf-8")
+    install_antigravity(
+        upgraded_plugin, antigravity_home=legacy_up_home, include_skills=True, include_mcp=False
+    )
+    assert not (legacy_up_res.plugin_dir / "skills" / "n8n-code-javascript").exists()
+
+    legacy_ns_home = tmp_path / "agy-r33-s1-legacy-noskills"
+    legacy_ns_res = install_antigravity(
+        source, antigravity_home=legacy_ns_home, include_skills=True, include_mcp=False
+    )
+    legacy_ns_mf_path = legacy_ns_res.plugin_dir / MANIFEST_NAME
+    legacy_ns_mf = json.loads(legacy_ns_mf_path.read_text(encoding="utf-8"))
+    legacy_ns_mf.pop("ownedSkillFiles", None)
+    legacy_ns_mf_path.write_text(json.dumps(legacy_ns_mf, indent=2) + "\n", encoding="utf-8")
+    install_antigravity(
+        source, antigravity_home=legacy_ns_home, include_skills=False, include_mcp=False
+    )
+    assert not (legacy_ns_res.plugin_dir / "skills" / "n8n-code-javascript").exists()
+
 
 def test_corrupt_existing_config_refuses_reinstall_until_reset(tmp_path: Path) -> None:
     source = pin_plugin_root()

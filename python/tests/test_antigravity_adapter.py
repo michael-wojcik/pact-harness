@@ -15252,3 +15252,130 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
         )
         == []
     )
+
+    # ── 13. R33-S4: Pure-NDJSON zero-bleed & Tier 1a JSON list[str] parity in _extract_spawned_child_ids ──
+    r33_child = "c1c10001-1111-4111-8111-000000000001"
+    r33_summary_obj = {"status": "summary", "note": "no child spawned"}
+    pure_ndjson_bleed = f"{json.dumps(r32_err_obj)}\n{json.dumps(r33_summary_obj)}\n"
+    assert (
+        bridge_mod._extract_spawned_child_ids(pure_ndjson_bleed, exclude_id=r32_parent)
+        == []
+    )
+    pure_ndjson_with_child = (
+        f"{json.dumps(r32_err_obj)}\n{json.dumps({'conversationId': r33_child})}\n"
+    )
+    assert bridge_mod._extract_spawned_child_ids(
+        pure_ndjson_with_child, exclude_id=r32_parent
+    ) == [r33_child]
+    assert bridge_mod._extract_spawned_child_ids(
+        json.dumps([f"Spawned child conversation id: {r33_child}"]),
+        exclude_id=r32_parent,
+    ) == [r33_child]
+    assert (
+        bridge_mod._extract_spawned_child_ids(
+            json.dumps([json.dumps(r32_err_obj)]), exclude_id=r32_parent
+        )
+        == []
+    )
+
+    # ── 14. R33-S5: record_team_member enforces strict 0o600 on existing inboxes/<member>.json ──
+    st_r33_s5 = r29_root / "st-r33-s5"
+    ensure_team(st_r33_s5, team_name="session-r33s5", session_id="sess-r33s5", cwd=str(repo_r29))
+    s5_team_dir = st_r33_s5 / "teams" / "session-r33s5"
+    s5_cfg_path = s5_team_dir / "config.json"
+    s5_inbox_path = s5_team_dir / "inboxes" / "coder.json"
+    s5_before_bytes = s5_cfg_path.read_bytes()
+    s5_inbox_path.write_text('{"name":"coder","team":"session-r33s5","messages":[]}\n', encoding="utf-8")
+    os.chmod(s5_inbox_path, 0o644)
+    with pytest.raises(UnsafeStatePathError, match="overly permissive inbox file"):
+        record_team_member(
+            st_r33_s5,
+            team_name="session-r33s5",
+            session_id="sess-r33s5",
+            cwd=str(repo_r29),
+            name="coder",
+            agent_type="pact-backend-coder",
+        )
+    assert s5_cfg_path.read_bytes() == s5_before_bytes
+    os.chmod(s5_inbox_path, 0o600)
+    s5_updated = record_team_member(
+        st_r33_s5,
+        team_name="session-r33s5",
+        session_id="sess-r33s5",
+        cwd=str(repo_r29),
+        name="coder",
+        agent_type="pact-backend-coder",
+    )
+    assert s5_updated is not None
+    assert any(m.get("name") == "coder" for m in s5_updated["members"])
+
+    # ── 15. R33-N1: Explicit parentConversationId / teammate frames inject teamName & sanitize agentType ──
+    st_r33_n1 = r29_root / "st-r33-n1"
+    cfg_r33_n1 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        default_role="unknown",
+        state_root=st_r33_n1,
+        warm_worker=False,
+    )
+    seen_r33_events: list[EventV1] = []
+
+    def _r33_n1_eval(ev: EventV1) -> list[Directive]:
+        seen_r33_events.append(ev)
+        return []
+
+    expected_parent_team = bridge_mod.resolve_session_team_name(
+        st_r33_n1, "lead-aaaa", str(repo_r29)
+    )
+    handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId="child-1111",
+            parentConversationId="lead-aaaa",
+            cwd=str(repo_r29),
+            workspacePaths=[str(repo_r29)],
+            toolCall={"id": "t_r33_p1", "name": "run_command", "args": {"CommandLine": "ls"}},
+        ),
+        cfg_r33_n1,
+        evaluator=_r33_n1_eval,
+    )
+    assert len(seen_r33_events) == 1
+    assert seen_r33_events[-1].actor.role == "teammate"
+    assert seen_r33_events[-1].team is not None
+    assert seen_r33_events[-1].team.name == expected_parent_team
+
+    # Explicit teamName on parentConversationId frame is preserved (not overwritten)
+    handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId="child-1111",
+            parentConversationId="lead-aaaa",
+            teamName="explicit-team-r33",
+            cwd=str(repo_r29),
+            workspacePaths=[str(repo_r29)],
+            toolCall={"id": "t_r33_p2", "name": "run_command", "args": {"CommandLine": "ls"}},
+        ),
+        cfg_r33_n1,
+        evaluator=_r33_n1_eval,
+    )
+    assert seen_r33_events[-1].team is not None
+    assert seen_r33_events[-1].team.name == "explicit-team-r33"
+
+    # Explicit non-lead agentType (non-subagent explicit-identity branch) injects teamName and sanitizes agentType
+    handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId="lead-aaaa",
+            rootConversationId="lead-aaaa",
+            agentType="  pact-backend-coder  ",
+            cwd=str(repo_r29),
+            workspacePaths=[str(repo_r29)],
+            toolCall={"id": "t_r33_p3", "name": "run_command", "args": {"CommandLine": "ls"}},
+        ),
+        cfg_r33_n1,
+        evaluator=_r33_n1_eval,
+    )
+    assert seen_r33_events[-1].actor.role == "teammate"
+    assert seen_r33_events[-1].actor.type == "pact-backend-coder"
+    assert seen_r33_events[-1].team is not None
+    assert seen_r33_events[-1].team.name == expected_parent_team

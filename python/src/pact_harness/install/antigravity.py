@@ -2731,7 +2731,7 @@ def _remove_owned_copied_tree(
     *,
     source_roots: Sequence[Path] = (),
     notes: list[str] | None = None,
-    allow_untracked_fallback: bool = True,
+    allow_untracked_fallback: bool = False,
 ) -> bool:
     """Remove installer-owned copied files inside ``target_dir``, preserving user files."""
     if not target_dir.is_dir() or target_dir.is_symlink():
@@ -3698,6 +3698,9 @@ def install_antigravity(
     previous_wrapped_vendored: set[str] = set()
     previous_copied_vendored: set[str] = set()
     previous_owned_skill_files: dict[str, list[str]] = {}
+    has_previous_owned_skill_files = (
+        existing_manifest is not None and "ownedSkillFiles" in existing_manifest
+    )
     previous_bundled_protocols: list[str] = []
     previous_bundled_references: list[str] = []
     if existing_manifest is not None:
@@ -4438,6 +4441,7 @@ def install_antigravity(
                         previous_owned_skill_files.get(prev_copied, ()),
                         source_roots=previous_source_roots,
                         notes=notes,
+                        allow_untracked_fallback=not has_previous_owned_skill_files,
                     )
             for prev_wrapped in sorted(previous_wrapped_vendored):
                 validated_wrapped = _validate_safe_entry_name(prev_wrapped, "vendored skill")
@@ -4562,6 +4566,7 @@ def install_antigravity(
                         previous_owned_skill_files.get(prev_copied, ()),
                         source_roots=previous_source_roots,
                         notes=notes,
+                        allow_untracked_fallback=not has_previous_owned_skill_files,
                     )
                 for prev_wrapped in sorted(previous_wrapped_vendored):
                     validated_wrapped = _validate_safe_entry_name(

@@ -801,8 +801,14 @@ def _assert_no_special_mode_bits(mode: int, label: str, path: Path) -> None:
         )
 
 
-def _assert_safe_regular_state_file(st: os.stat_result, label: str, path: Path) -> None:
-    """Refuse symlinked, non-regular, foreign-UID, special-bit, or group/world-writable state files (R29-B1)."""
+def _assert_safe_regular_state_file(
+    st: os.stat_result,
+    label: str,
+    path: Path,
+    *,
+    strict_mode: bool = False,
+) -> None:
+    """Refuse symlinked, non-regular, foreign-UID, special-bit, or overly permissive state files (R29-B1 / R33-S5)."""
     if stat.S_ISLNK(st.st_mode):
         raise UnsafeStatePathError(f"refusing symlinked {label}: {path}")
     if not stat.S_ISREG(st.st_mode):
@@ -811,7 +817,12 @@ def _assert_safe_regular_state_file(st: os.stat_result, label: str, path: Path) 
         raise UnsafeStatePathError(f"refusing {label} owned by uid {st.st_uid}: {path}")
     file_mode = stat.S_IMODE(st.st_mode)
     _assert_no_special_mode_bits(file_mode, label, path)
-    if (file_mode & 0o022) != 0:
+    if strict_mode:
+        if (file_mode & 0o077) != 0:
+            raise UnsafeStatePathError(
+                f"refusing overly permissive {label} mode {oct(file_mode)}: {path}"
+            )
+    elif (file_mode & 0o022) != 0:
         raise UnsafeStatePathError(
             f"refusing overly permissive group/world-writable {label} mode {oct(file_mode)}: {path}"
         )
@@ -1775,17 +1786,21 @@ def _sanitize_teammate_agent_name(value: Any) -> str | None:
 
 
 def _extract_spawned_child_ids(
-    result_value: Any, *, exclude_id: str | None = None
+    result_value: Any, *, exclude_id: str | None = None, _depth: int = 0
 ) -> list[str]:
     """Extract spawned child conversation IDs from PostToolUse(invoke_subagent|swarm) result.
 
-    Applies strict 4-tier precedence on string results (R22-C-S1 / R23-C-N1):
-    - Tier 1a: whole-string JSON object/array (``parsed_whole``).
+    Applies strict 4-tier precedence on string results (R22-C-S1 / R23-C-N1 / R32-S3 / R33-S4):
+    - Tier 1a: whole-string JSON object/array (``parsed_whole``), returning
+      unconditionally (recursing into JSON ``list`` elements like Python ``list``).
     - Tier 1b: explicit start-of-line host spawn-envelope lines
       (``Spawned ... conversation/session/agent id: <id>``, ``conversationId: <id>``).
-    - Tier 1c: standalone JSON/NDJSON lines (``parsed_line``).
+    - Tier 1c: standalone JSON/NDJSON lines (``parsed_line``); when every
+      non-empty line parses as a JSON object/array, returns unconditionally with
+      zero fallthrough to Tier 2 prose regexes.
     - Tier 2: embedded prose regex fallback (``_SPAWN_CHILD_JSON_ID_RE`` /
-      ``_SPAWN_CHILD_TEXT_ID_RE``), used only when Tiers 1a–1c yield no valid IDs.
+      ``_SPAWN_CHILD_TEXT_ID_RE``), used only when non-JSON prose is present and
+      Tiers 1a–1c yield no valid IDs.
     """
     exclude_key = _role_session_key(exclude_id) if exclude_id else None
 
@@ -1833,24 +1848,28 @@ def _extract_spawned_child_ids(
                     if isinstance(item, Mapping):
                         _collect_from_mapping(item, dest)
 
-    def _collect_from_json_value(parsed: Any, dest: list[str]) -> None:
+    def _collect_from_json_value(parsed: Any, dest: list[str], *, depth: int) -> None:
         if isinstance(parsed, Mapping):
             _collect_from_mapping(parsed, dest)
-        elif isinstance(parsed, list):
+        elif isinstance(parsed, list) and depth < 8:
             for item in parsed:
                 if isinstance(item, Mapping):
                     _collect_from_mapping(item, dest)
+                elif isinstance(item, str) and item.strip():
+                    dest.extend(
+                        _extract_spawned_child_ids(
+                            item, exclude_id=exclude_id, _depth=depth + 1
+                        )
+                    )
+                elif isinstance(item, list):
+                    _collect_from_json_value(item, dest, depth=depth + 1)
 
     candidates: list[str] = []
     if isinstance(result_value, Mapping):
         _collect_from_mapping(result_value, candidates)
         return _filter_candidates(candidates)
     if isinstance(result_value, list):
-        for item in result_value:
-            if isinstance(item, Mapping):
-                _collect_from_mapping(item, candidates)
-            elif isinstance(item, str) and item.strip():
-                candidates.extend(_extract_spawned_child_ids(item, exclude_id=exclude_id))
+        _collect_from_json_value(result_value, candidates, depth=_depth)
         return _filter_candidates(candidates)
     if isinstance(result_value, str) and result_value.strip():
         stripped_result = result_value.strip()
@@ -1863,25 +1882,31 @@ def _extract_spawned_child_ids(
                 parsed_whole = None
         if isinstance(parsed_whole, (Mapping, list)):
             whole_candidates: list[str] = []
-            _collect_from_json_value(parsed_whole, whole_candidates)
+            _collect_from_json_value(parsed_whole, whole_candidates, depth=_depth)
             return _filter_candidates(whole_candidates)
         else:
             # Tier 1b (explicit host spawn-envelope lines) strictly precedes
             # Tier 1c (standalone JSON/NDJSON lines) in multiline non-JSON text (R23-C-N1).
             envelope_candidates: list[str] = []
             json_line_candidates: list[str] = []
+            saw_non_empty = False
+            all_lines_structured_json = True
             for line in result_value.splitlines():
                 stripped_line = line.strip()
                 if not stripped_line:
                     continue
+                saw_non_empty = True
                 if stripped_line[:1] in ("{", "["):
                     try:
                         parsed_line = json.loads(stripped_line)
                     except (ValueError, RecursionError):
                         parsed_line = None
                     if isinstance(parsed_line, (Mapping, list)):
-                        _collect_from_json_value(parsed_line, json_line_candidates)
+                        _collect_from_json_value(
+                            parsed_line, json_line_candidates, depth=_depth
+                        )
                         continue
+                all_lines_structured_json = False
                 env_match = _SPAWN_ENVELOPE_LINE_RE.match(stripped_line)
                 if env_match is not None:
                     val = env_match.group(1)
@@ -1892,7 +1917,7 @@ def _extract_spawned_child_ids(
             if envelope_ordered:
                 return envelope_ordered
             json_line_ordered = _filter_candidates(json_line_candidates)
-            if json_line_ordered:
+            if json_line_ordered or (saw_non_empty and all_lines_structured_json):
                 return json_line_ordered
 
         # Tier 2: embedded prose regex fallback when Tiers 1a-1c yield nothing.
@@ -3361,7 +3386,9 @@ def record_team_member(
                     except FileNotFoundError:
                         inbox_st = None
                     if inbox_st is not None:
-                        _assert_safe_regular_state_file(inbox_st, "inbox file", inbox_path)
+                        _assert_safe_regular_state_file(
+                            inbox_st, "inbox file", inbox_path, strict_mode=True
+                        )
                     if not known:
                         _write_json_atomic_safe(config_path, config, dir_fd=team_fd)
                     if inbox_st is None:
@@ -4804,7 +4831,26 @@ def _handle_hook_with_ack(
             )
 
         if _frame_has_explicit_identity(payload):
-            # Preserve explicit stdin identity fields without overriding them.
+            # Preserve explicit stdin identity fields without overriding them,
+            # while filling in default teamName for teammate frames when omitted (R33-N1).
+            def _payload_with_default_team(team_root: str | None) -> dict[str, Any]:
+                updated = dict(payload)
+                if (
+                    team_root
+                    and not (
+                        isinstance(updated.get("teamName"), str)
+                        and updated["teamName"].strip()
+                    )
+                    and not (
+                        isinstance(updated.get("team_name"), str)
+                        and updated["team_name"].strip()
+                    )
+                ):
+                    updated["teamName"] = resolve_session_team_name(
+                        state_root, team_root, project_dir
+                    )
+                return updated
+
             parent_conv = payload.get("parentConversationId")
             agent_type = payload.get("agentType")
             explicit_role = payload.get("role")
@@ -4816,7 +4862,7 @@ def _handle_hook_with_ack(
             if isinstance(parent_conv, str) and parent_conv.strip():
                 p_root = sanitize_session_id(parent_conv)
                 return (
-                    dict(payload),
+                    _payload_with_default_team(p_root),
                     _ResolvedIdentity(
                         role="teammate",
                         agent_type=_sanitize_teammate_agent_type(agent_type),
@@ -4827,7 +4873,7 @@ def _handle_hook_with_ack(
                 )
             if isinstance(explicit_role, str) and explicit_role.strip() == "teammate":
                 return (
-                    dict(payload),
+                    _payload_with_default_team(root_id),
                     _ResolvedIdentity(
                         role="teammate",
                         agent_type=_sanitize_teammate_agent_type(agent_type),
@@ -4862,10 +4908,10 @@ def _handle_hook_with_ack(
                 )
             if isinstance(agent_type, str) and agent_type.strip():
                 return (
-                    dict(payload),
+                    _payload_with_default_team(root_id),
                     _ResolvedIdentity(
                         role="teammate",
-                        agent_type=agent_type.strip(),
+                        agent_type=_sanitize_teammate_agent_type(agent_type),
                         agent_name=explicit_name,
                         root_session_id=root_id,
                         root_role_key=explicit_root_role_key,

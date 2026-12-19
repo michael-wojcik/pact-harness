@@ -3229,6 +3229,158 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
         scripts_dir.unlink()
         moved_scripts.rename(scripts_dir)
 
+    # 7) R33-S2(a): override flags (--config, --plugin-root, --state-root, --python, --warm-socket)
+    #    and duplicate --event in hooks.json fail doctor with antigravity_hooks_invalid.
+    base_hooks = json.loads(orig_hooks_text)
+    for bad_cmd in (
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --config /tmp/off.json",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --config=/tmp/off.json",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --plugin-root /tmp/evil",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --state-root /tmp/s",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --python /tmp/p",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --warm-socket /tmp/w.sock",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --event PreToolUse",
+    ):
+        tampered = json.loads(orig_hooks_text)
+        tampered["pact-harness"]["PreToolUse"][0]["hooks"][0]["command"] = bad_cmd
+        hooks_path.write_text(json.dumps(tampered) + "\n", encoding="utf-8")
+        rc_ov = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_ov = json.loads(capsys.readouterr().out)
+        assert rc_ov == cli.EXIT_PROBLEM, (bad_cmd, doc_ov)
+        assert any(
+            err.startswith("antigravity_hooks_invalid:") for err in doc_ov["errors"]
+        ), (bad_cmd, doc_ov["errors"])
+
+    # 8) R33-S2(b): nonexistent venv python, relative subdir python, and untrusted /tmp python
+    #    all fail doctor on a --no-mcp install; real sys.executable passes.
+    untrusted_py_dir = tmp_path / "untrusted-bin"
+    untrusted_py_dir.mkdir()
+    untrusted_py = untrusted_py_dir / "python3"
+    untrusted_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    untrusted_py.chmod(0o755)
+    for bad_py_cmd in (
+        "/nonexistent/deleted/venv/bin/python3 -P ./scripts/pact-hook.py --event PreToolUse",
+        "evil/python3 -P ./scripts/pact-hook.py --event PreToolUse",
+        "./python3 -P ./scripts/pact-hook.py --event PreToolUse",
+        f"{shlex.quote(str(untrusted_py))} -P ./scripts/pact-hook.py --event PreToolUse",
+    ):
+        tampered = json.loads(orig_hooks_text)
+        tampered["pact-harness"]["PreToolUse"][0]["hooks"][0]["command"] = bad_py_cmd
+        hooks_path.write_text(json.dumps(tampered) + "\n", encoding="utf-8")
+        rc_py = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_py = json.loads(capsys.readouterr().out)
+        assert rc_py == cli.EXIT_PROBLEM, (bad_py_cmd, doc_py)
+        assert any(
+            err.startswith("antigravity_hooks_invalid:") for err in doc_py["errors"]
+        ), (bad_py_cmd, doc_py["errors"])
+
+    hooks_path.write_text(json.dumps(base_hooks) + "\n", encoding="utf-8")
+    rc_real_py = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_real_py = json.loads(capsys.readouterr().out)
+    assert rc_real_py == cli.EXIT_OK, doc_real_py["errors"]
+
+    # 9) R33-S3: narrowed PreToolUse/PostToolUse matchers missing catch-all '*' fail doctor;
+    #    '*' catch-all alongside an extra custom matcher passes.
+    for ev_name, narrow_matcher in (
+        ("PreToolUse", "NeverMatchesAnyTool"),
+        ("PreToolUse", "read_file"),
+        ("PostToolUse", "read_file"),
+    ):
+        narrowed = json.loads(orig_hooks_text)
+        narrowed["pact-harness"][ev_name] = [
+            {
+                "matcher": narrow_matcher,
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event {ev_name}",
+                    }
+                ],
+            }
+        ]
+        hooks_path.write_text(json.dumps(narrowed) + "\n", encoding="utf-8")
+        rc_narrow = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_narrow = json.loads(capsys.readouterr().out)
+        assert rc_narrow == cli.EXIT_PROBLEM, (ev_name, narrow_matcher, doc_narrow)
+        assert any(
+            err.startswith("antigravity_hooks_invalid:") and "catch-all '*'" in err
+            for err in doc_narrow["errors"]
+        ), (ev_name, narrow_matcher, doc_narrow["errors"])
+
+    with_extra_matcher = json.loads(orig_hooks_text)
+    for ev_name in ("PreToolUse", "PostToolUse"):
+        with_extra_matcher["pact-harness"][ev_name].append(
+            {
+                "matcher": "read_file",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event {ev_name}",
+                    }
+                ],
+            }
+        )
+    hooks_path.write_text(json.dumps(with_extra_matcher) + "\n", encoding="utf-8")
+    rc_extra_m = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_extra_m = json.loads(capsys.readouterr().out)
+    assert rc_extra_m == cli.EXIT_OK, doc_extra_m["errors"]
+    hooks_path.write_text(orig_hooks_text, encoding="utf-8")
+
+    # 10) R33-N2: _has_only_trusted_mount_symlinks accepts macOS /tmp -> /private/tmp (0o1777, uid 0)
+    #     while refusing user-owned or non-OS world-writable symlinks.
+    import stat as _stat
+    from types import SimpleNamespace
+
+    def _fake_stat(mode: int, uid: int) -> SimpleNamespace:
+        return SimpleNamespace(st_mode=mode, st_uid=uid)
+
+    with monkeypatch.context() as mp_mount:
+        mp_mount.setattr(cli, "_ancestors_root_owned_and_unwritable", lambda _p: True)
+
+        # (a) macOS /tmp -> /private/tmp (root-owned symlink -> root-owned 0o1777 dir): accepted
+        mp_mount.setattr(
+            cli.os,
+            "lstat",
+            lambda p: _fake_stat(_stat.S_IFLNK | 0o777, 0)
+            if Path(p) == Path("/tmp")
+            else _fake_stat(_stat.S_IFDIR | 0o755, 0),
+        )
+        mp_mount.setattr(
+            cli.os,
+            "stat",
+            lambda p: _fake_stat(_stat.S_IFDIR | 0o1777, 0)
+            if Path(p) == Path("/tmp")
+            else _fake_stat(_stat.S_IFDIR | 0o755, 0),
+        )
+        assert cli._has_only_trusted_mount_symlinks(Path("/tmp/work/plugin")) is True
+
+        # (b) User-owned symlink at /tmp (uid 1000): rejected
+        mp_mount.setattr(
+            cli.os,
+            "lstat",
+            lambda p: _fake_stat(_stat.S_IFLNK | 0o777, 1000)
+            if Path(p) == Path("/tmp")
+            else _fake_stat(_stat.S_IFDIR | 0o755, 0),
+        )
+        assert cli._has_only_trusted_mount_symlinks(Path("/tmp/work/plugin")) is False
+
+        # (c) Non-OS root-owned symlink pointing to world-writable 0o1777 dir: rejected
+        mp_mount.setattr(
+            cli.os,
+            "lstat",
+            lambda p: _fake_stat(_stat.S_IFLNK | 0o777, 0)
+            if Path(p) == Path("/opt/writable-link")
+            else _fake_stat(_stat.S_IFDIR | 0o755, 0),
+        )
+        mp_mount.setattr(
+            cli.os,
+            "stat",
+            lambda p: _fake_stat(_stat.S_IFDIR | 0o1777, 0)
+            if Path(p) == Path("/opt/writable-link")
+            else _fake_stat(_stat.S_IFDIR | 0o755, 0),
+        )
+        assert cli._has_only_trusted_mount_symlinks(Path("/opt/writable-link/plugin")) is False
+
 
 def test_r24_c_n2_direct_parser_antigravity_hook_preserves_repeated_flags(
     tmp_path: Path,

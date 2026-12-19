@@ -439,10 +439,11 @@ strictly to `pin_caps_gate` and `pin_staleness_gate`:
 
 1. **Deterministic subagent detection (`F-08`):** whenever `rootConversationId`
    is present and `conversation_ids_differ(conversationId, rootConversationId)`
-   is true (comparing extracted final `/`-delimited leaves and sanitized IDs so
-   remote path-prefixed IDs match while >64-character prefix collisions remain
-   distinct), the actor role is deterministically `"teammate"` (zero race
-   window) and its team resolves to the root conversation's team.
+   is true (comparing raw extracted final `/`-delimited leaves via
+   `conv_leaf != root_leaf` so remote path-prefixed IDs match while
+   >64-character prefix collisions remain distinct), the actor role is
+   deterministically `"teammate"` (zero race window) and its team resolves to
+   the root conversation's team.
 2. **Parent `PostToolUse` child-UUID persona upgrade (`Probe D2`):** parent
    `PostToolUse(invoke_subagent | swarm(add))` parses spawned child conversation
    UUIDs from `frame.result` and records exact `TypeName`/`agentName` in
