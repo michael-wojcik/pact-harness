@@ -132,7 +132,7 @@ test('plain_ctx_fallback_and_throwing_get_are_diagnosed', async (t) => {
   assert.ok(h2.warnings.some((w) => w.includes('JOBS_SERVICE_UNAVAILABLE') && w.includes('jobs-service-threw: cordis exploded')));
 });
 
-test('absent_service_visible_not_fake_pass', async (t) => {
+test('absent_service_operator_logging_not_fake_pass', async (t) => {
   const cases = [
     ['absent', {}, 'jobs-service-unavailable'],
     ['wrong-shape', { jobs: {} }, 'jobs-service-unavailable'],

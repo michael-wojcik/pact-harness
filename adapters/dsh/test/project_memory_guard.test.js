@@ -815,6 +815,7 @@ test('lock_exclusive_two_processes_second_waits: exclusive lock, wrong token and
   assert.equal(stored.token, holder.token);
   assert.equal(stored.pid, process.pid);
   assert.equal(stored.targetPath, canonicalAbsentTarget(targetPath), 'stored lock target is the filesystem-canonical path');
+  assertCanonicalLockRecord(stored);
   // Same-process contender times out while the holder is alive; it never steals.
   // Inject the clock and process lookup so a delayed ps liveness probe deterministically
   // consumes timeout budget instead of racing the real wall clock in this assertion.
@@ -2654,4 +2655,315 @@ test('mergeOwnership_rejects_noncanonical_foreign_block_bytes_before_splice', ()
   assert.equal(already.changed, false);
   assert.equal(already.document, direct.document);
   assert.equal(already.baseline.hash, direct.baseline.hash);
+});
+
+function canonicalOwnStart(pid = process.pid) {
+  if (process.platform === 'linux') {
+    const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8');
+    const close = stat.lastIndexOf(')');
+    assert.notEqual(close, -1);
+    const fields = stat.slice(close + 2).trim().split(/\s+/);
+    assert.match(fields[19], /^\d+$/);
+    return 'linux-starttime:' + fields[19];
+  }
+  const observed = observeProcessStartToken(pid);
+  assert.equal(observed.ok, true, JSON.stringify(observed));
+  return 'ps-lstart-utc:' + observed.startText;
+}
+
+function assertCanonicalLockRecord(record) {
+  assert.equal(record.identityKind, 'process-start-canonical');
+  if (process.platform === 'linux') {
+    assert.match(record.start, /^linux-starttime:\d+$/);
+  } else if (process.platform === 'darwin' || process.platform === 'freebsd') {
+    assert.ok(record.start.startsWith('ps-lstart-utc:'), 'pinned UTC ps identity: ' + record.start);
+    const token = record.start.slice('ps-lstart-utc:'.length);
+    const parsed = parseRecordedProcessKey('1:' + token);
+    assert.equal(parsed.ok, true, JSON.stringify(parsed));
+    assert.equal(parsed.startText, token);
+  }
+}
+
+function outputLine(output, prefix) {
+  const start = output.indexOf(prefix);
+  if (start < 0) return null;
+  const end = output.indexOf('\n', start);
+  if (end < 0) return null;
+  return output.slice(start + prefix.length, end);
+}
+
+const ROUND26_HOLDER_SCRIPT = [
+  "import fs from 'node:fs';",
+  "import { acquireOwnershipLock } from " + JSON.stringify(pathToFileURL(guardPath).href) + ";",
+  "const result = acquireOwnershipLock({ stateRoot: process.env.G_STATE, targetPath: process.env.G_TARGET, timeoutMs: 1500, pollMs: 20 });",
+  "if (!result.ok) { fs.writeSync(1, 'ERROR:' + JSON.stringify({ ok: result.ok, code: result.code || null, reason: result.reason || null }) + '\\n'); process.exit(1); }",
+  "const record = JSON.parse(fs.readFileSync(result.lockPath, 'utf8'));",
+  "fs.writeSync(1, 'READY:' + JSON.stringify({ token: result.token, lockPath: result.lockPath, record }) + '\\n');",
+  "const wait = new Int32Array(new SharedArrayBuffer(4));",
+  "const until = Date.now() + 15000;",
+  "while (!fs.existsSync(process.env.G_RELEASE)) {",
+  "  if (Date.now() >= until) { const timedOut = result.release(); fs.writeSync(1, 'ERROR:' + JSON.stringify({ timeout: true, release: timedOut }) + '\\n'); process.exit(2); }",
+  "  Atomics.wait(wait, 0, 0, 10);",
+  "}",
+  "const released = result.release();",
+  "fs.writeSync(1, 'RELEASED:' + JSON.stringify(released) + '\\n');",
+].join('\n');
+
+const ROUND26_CONTENDER_SCRIPT = [
+  "import fs from 'node:fs';",
+  "import { acquireOwnershipLock } from " + JSON.stringify(pathToFileURL(guardPath).href) + ";",
+  "const result = acquireOwnershipLock({ stateRoot: process.env.G_STATE, targetPath: process.env.G_TARGET, timeoutMs: 320, pollMs: 20 });",
+  "const summary = { ok: result.ok, code: result.code || null, reason: result.reason || null, attempts: result.attempts };",
+  "if (result.ok) { const released = result.release(); summary.released = released && released.released; }",
+  "fs.writeSync(1, 'RESULT:' + JSON.stringify(summary) + '\\n');",
+  "if (result.ok) process.exitCode = 3;",
+].join('\n');
+
+async function launchWaitingLockHolder({ stateRoot, targetPath, env = {} }) {
+  const releasePath = path.join(path.dirname(stateRoot), 'release-' + crypto.randomBytes(6).toString('hex'));
+  const child = spawn(process.execPath, ['--input-type=module', '-e', ROUND26_HOLDER_SCRIPT], {
+    env: { ...process.env, ...env, G_STATE: stateRoot, G_TARGET: targetPath, G_RELEASE: releasePath },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  let errors = '';
+  child.stdout.on('data', (chunk) => { output += chunk.toString('utf8'); });
+  child.stderr.on('data', (chunk) => { errors += chunk.toString('utf8'); });
+  const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  let disposed = false;
+  const dispose = async () => {
+    if (disposed) return;
+    disposed = true;
+    if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited; }
+  };
+  const deadline = Date.now() + 10000;
+  let readyLine = null;
+  while ((readyLine = outputLine(output, 'READY:')) === null) {
+    if (Date.now() >= deadline || child.exitCode !== null) throw new Error('holder not ready: output=' + JSON.stringify(output) + ' stderr=' + JSON.stringify(errors));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  const ready = JSON.parse(readyLine);
+  const release = async () => {
+    fs.writeFileSync(releasePath, 'release\n');
+    const until = Date.now() + 10000;
+    let line = null;
+    while ((line = outputLine(output, 'RELEASED:')) === null) {
+      if (Date.now() >= until || child.exitCode !== null) throw new Error('holder did not release: output=' + JSON.stringify(output) + ' stderr=' + JSON.stringify(errors));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const exit = await Promise.race([exited, new Promise((_, reject) => setTimeout(() => reject(new Error('holder exit timeout')), 5000))]);
+    if (exit.code !== 0) throw new Error('holder exit ' + JSON.stringify(exit) + ' stderr=' + JSON.stringify(errors));
+    return JSON.parse(line);
+  };
+  return { ready, release, dispose };
+}
+
+test('r26_canonical_process_start_is_tz_pinned_and_live_holder_survives_foreign_tz_contender', async (t) => {
+  const root = scratch(t);
+  const stateRoot = path.join(root, 'state');
+  fs.mkdirSync(stateRoot);
+  const targetPath = path.join(root, 'project', '.claude', 'CLAUDE.md');
+  const holder = await launchWaitingLockHolder({ stateRoot, targetPath, env: { TZ: 'America/New_York' } });
+  try {
+    assertCanonicalLockRecord(holder.ready.record);
+    assert.ok(Number.isSafeInteger(holder.ready.record.pid) && holder.ready.record.pid > 0 && holder.ready.record.pid !== process.pid, 'holder pid is the real child process');
+    const holderBytes = fs.readFileSync(holder.ready.lockPath, 'utf8');
+    const contender = spawnSync(process.execPath, ['--input-type=module', '-e', ROUND26_CONTENDER_SCRIPT], {
+      env: { ...process.env, TZ: 'Asia/Tokyo', G_STATE: stateRoot, G_TARGET: targetPath },
+      encoding: 'utf8', timeout: 8000, maxBuffer: 1024 * 1024,
+    });
+    assert.equal(contender.status, 0, 'contender stdout=' + JSON.stringify(contender.stdout) + ' stderr=' + JSON.stringify(contender.stderr) + ' error=' + String(contender.error));
+    const result = JSON.parse(outputLine(contender.stdout, 'RESULT:'));
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'LOCK_TIMEOUT');
+    assert.equal(result.reason, 'held_by_live_owner');
+    assert.ok(result.attempts >= 2, 'foreign-TZ contender retried while holder stayed live: ' + JSON.stringify(result));
+    assert.equal(fs.readFileSync(holder.ready.lockPath, 'utf8'), holderBytes, 'live New York holder bytes unchanged by Tokyo contender');
+    const stored = JSON.parse(holderBytes);
+    assertCanonicalLockRecord(stored);
+    assert.equal(stored.token, holder.ready.token);
+    const released = await holder.release();
+    assert.equal(released.released, true, JSON.stringify(released));
+    assert.equal(fs.existsSync(holder.ready.lockPath), false);
+  } finally {
+    await holder.dispose();
+  }
+});
+
+test('r26_legacy_noncanonical_and_unobservable_live_locks_fail_closed', (t) => {
+  const root = scratch(t);
+  const targetPath = path.join(root, 'project', '.claude', 'CLAUDE.md');
+  const canonicalTarget = canonicalAbsentTarget(targetPath);
+  const lockName = crypto.createHash('sha256').update(canonicalTarget, 'utf8').digest('hex') + '.lock';
+  const prepare = (label, extra) => {
+    const stateRoot = path.join(root, 'state-' + label);
+    const dir = path.join(stateRoot, 'project-memory-locks');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+    const file = path.join(dir, lockName);
+    const payload = { token: 'r26-holder-token-' + label, pid: process.pid, targetPath: canonicalTarget, createdAt: '2026-01-01T00:00:00.000Z', ...extra };
+    const bytes = JSON.stringify(payload) + '\n';
+    fs.writeFileSync(file, bytes, { mode: 0o600 });
+    return { stateRoot, dir, file, bytes };
+  };
+  const ownCanonical = canonicalOwnStart();
+  const legacyPs = 'ps-lstart:Sat Dec 19 12:33:25 2026';
+  const canonicalLooking = 'ps-lstart-utc:Sat Dec 19 12:33:25 2026';
+  const protectedVariants = [
+    ['legacy-unpinned-local-ps', { identityKind: 'process-start', start: legacyPs }],
+    ['legacy-arbitrary-old-start', { identityKind: 'process-start', start: 'old-start' }],
+    ['legacy-pinned-prefix-without-canonical-kind', { identityKind: 'process-start', start: canonicalLooking }],
+    ['canonical-kind-legacy-local-ps', { identityKind: 'process-start-canonical', start: legacyPs }],
+    ['canonical-kind-malformed-date', { identityKind: 'process-start-canonical', start: 'ps-lstart-utc:not-a-date' }],
+    ['canonical-kind-trailing-space', { identityKind: 'process-start-canonical', start: canonicalLooking + ' ' }],
+    ['canonical-kind-malformed-linux', { identityKind: 'process-start-canonical', start: 'linux-starttime:not-digits' }],
+    ['canonical-kind-leading-zero-linux', { identityKind: 'process-start-canonical', start: 'linux-starttime:00123' }],
+    ['canonical-kind-unbounded-linux', { identityKind: 'process-start-canonical', start: 'linux-starttime:' + '9'.repeat(120) }],
+    ['canonical-kind-unbounded', { identityKind: 'process-start-canonical', start: 'ps-lstart-utc:' + 'x'.repeat(600) }],
+    ['unknown-kind-canonical-looking', { identityKind: 'process-start-v2', start: canonicalLooking }],
+    ['wallclock-kind-canonical-looking', { identityKind: 'wallclock-fallback', start: canonicalLooking }],
+  ];
+  for (const [label, variant] of protectedVariants) {
+    const seeded = prepare(label, variant);
+    const result = acquireOwnershipLock({ stateRoot: seeded.stateRoot, targetPath, timeoutMs: 70, pollMs: 10, startIdentityOf: () => ownCanonical });
+    assert.equal(result.ok, false, label + ': ' + JSON.stringify(result));
+    assert.equal(result.code, 'LOCK_TIMEOUT', label);
+    assert.equal(result.reason, 'held_by_live_or_reused_owner', label + ': legacy/noncanonical live holder is unknown, never reclaimed');
+    assert.equal(fs.readFileSync(seeded.file, 'utf8'), seeded.bytes, label + ': holder bytes preserved');
+  }
+  for (const [label, liveness] of [['pid-unknown-null', () => null], ['pid-unknown-throw', () => { throw new Error('liveness probe unavailable'); }]]) {
+    const seeded = prepare(label, { identityKind: 'process-start-canonical', start: ownCanonical });
+    const result = acquireOwnershipLock({ stateRoot: seeded.stateRoot, targetPath, timeoutMs: 70, pollMs: 10, isPidAlive: liveness, startIdentityOf: () => ownCanonical });
+    assert.equal(result.ok, false, label);
+    assert.equal(result.code, 'LOCK_TIMEOUT', label);
+    assert.equal(result.reason, 'holder_liveness_unknown', label);
+    assert.equal(fs.readFileSync(seeded.file, 'utf8'), seeded.bytes, label + ': unknown liveness never stale');
+  }
+  const otherFamily = ownCanonical.startsWith('linux-starttime:') ? 'ps-lstart-utc:Sun Dec 14 08:21:03 2025' : 'linux-starttime:12345';
+  const observerOutcomes = [
+    ['null', () => null], ['malformed', () => 'garbage'], ['legacy-prefix', () => legacyPs],
+    ['different-family', () => otherFamily], ['noncanonical-trailing', () => ownCanonical + ' '],
+    ['throws', () => { throw new Error('ps unavailable'); }],
+  ];
+  for (const [label, unavailable] of observerOutcomes) {
+    const seeded = prepare('observer-' + label, { identityKind: 'process-start-canonical', start: ownCanonical });
+    let calls = 0;
+    const sequenceSeam = () => { calls += 1; return calls === 1 ? ownCanonical : unavailable(); };
+    const result = acquireOwnershipLock({ stateRoot: seeded.stateRoot, targetPath, timeoutMs: 70, pollMs: 10, isPidAlive: () => true, startIdentityOf: sequenceSeam });
+    assert.equal(result.ok, false, label + ': ' + JSON.stringify(result));
+    assert.equal(result.code, 'LOCK_TIMEOUT', label);
+    assert.equal(result.reason, 'held_by_live_owner', label + ': unavailable/malformed live probe is never a mismatch');
+    assert.ok(calls >= result.attempts + 1, label + ': creation + each contention observed');
+    assert.equal(fs.readFileSync(seeded.file, 'utf8'), seeded.bytes, label + ': canonical holder bytes preserved');
+  }
+});
+
+test('r26_pinned_probe_unavailable_creation_uses_wallclock_fallback_and_alive_fallback_is_never_stale', async (t) => {
+  const root = scratch(t);
+  const stateRoot = path.join(root, 'state-seam');
+  const targetPath = path.join(root, 'project', '.claude', 'CLAUDE.md');
+  const fixedNow = 1700000000000;
+  const fallback = acquireOwnershipLock({ stateRoot, targetPath, timeoutMs: 300, pollMs: 20, now: () => fixedNow, startIdentityOf: () => null });
+  assert.equal(fallback.ok, true, JSON.stringify(fallback));
+  assert.equal(fallback.attempts, 1);
+  const fallbackBytes = fs.readFileSync(fallback.lockPath, 'utf8');
+  const fallbackRecord = JSON.parse(fallbackBytes);
+  assert.equal(fallbackRecord.identityKind, 'wallclock-fallback');
+  assert.equal(fallbackRecord.start, 'wall:' + fixedNow);
+  assert.equal(fallbackRecord.createdAt, new Date(fixedNow).toISOString());
+  const blockedFallback = acquireOwnershipLock({ stateRoot, targetPath, timeoutMs: 80, pollMs: 10, startIdentityOf: () => canonicalOwnStart() });
+  assert.equal(blockedFallback.ok, false);
+  assert.equal(blockedFallback.code, 'LOCK_TIMEOUT');
+  assert.equal(blockedFallback.reason, 'held_by_live_or_reused_owner');
+  assert.ok(blockedFallback.attempts >= 2);
+  assert.equal(fs.readFileSync(fallback.lockPath, 'utf8'), fallbackBytes, 'wallclock fallback holder is protected while alive');
+  assert.equal(fallback.release().released, true);
+  if (process.platform === 'darwin' || process.platform === 'freebsd') {
+    const probeState = path.join(root, 'state-missing-ps');
+    const probeTarget = path.join(root, 'project-missing-ps', '.claude', 'CLAUDE.md');
+    const holder = await launchWaitingLockHolder({ stateRoot: probeState, targetPath: probeTarget, env: { PATH: path.join(root, 'no-ps-on-path') } });
+    try {
+      assert.equal(holder.ready.record.identityKind, 'wallclock-fallback', 'unavailable pinned ps probe never fabricates a process-start token');
+      assert.match(holder.ready.record.start, /^wall:[0-9]+$/);
+      const heldBytes = fs.readFileSync(holder.ready.lockPath, 'utf8');
+      const contender = spawnSync(process.execPath, ['--input-type=module', '-e', ROUND26_CONTENDER_SCRIPT], {
+        env: { ...process.env, TZ: 'Asia/Tokyo', G_STATE: probeState, G_TARGET: probeTarget },
+        encoding: 'utf8', timeout: 8000, maxBuffer: 1024 * 1024,
+      });
+      assert.equal(contender.status, 0, 'contender stdout=' + JSON.stringify(contender.stdout) + ' stderr=' + JSON.stringify(contender.stderr));
+      const result = JSON.parse(outputLine(contender.stdout, 'RESULT:'));
+      assert.equal(result.ok, false);
+      assert.equal(result.code, 'LOCK_TIMEOUT');
+      assert.equal(result.reason, 'held_by_live_or_reused_owner');
+      assert.ok(result.attempts >= 2);
+      assert.equal(fs.readFileSync(holder.ready.lockPath, 'utf8'), heldBytes);
+      const released = await holder.release();
+      assert.equal(released.released, true, JSON.stringify(released));
+      assert.equal(fs.existsSync(holder.ready.lockPath), false);
+    } finally {
+      await holder.dispose();
+    }
+  }
+});
+
+test('r26_definite_esrch_or_canonical_pid_reuse_still_reclaims', (t) => {
+  const root = scratch(t);
+  const targetPath = path.join(root, 'project', '.claude', 'CLAUDE.md');
+  const canonicalTarget = canonicalAbsentTarget(targetPath);
+  const lockName = crypto.createHash('sha256').update(canonicalTarget, 'utf8').digest('hex') + '.lock';
+  const prepare = (label, payload) => {
+    const stateRoot = path.join(root, 'state-' + label);
+    const dir = path.join(stateRoot, 'project-memory-locks');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+    const file = path.join(dir, lockName);
+    fs.writeFileSync(file, JSON.stringify(payload) + '\n', { mode: 0o600 });
+    return { stateRoot, dir, file };
+  };
+  const ownCanonical = canonicalOwnStart();
+  const deadVariants = [
+    ['dead-legacy-local-ps', { identityKind: 'process-start', start: 'ps-lstart:Sat Dec 19 12:33:25 2026' }],
+    ['dead-legacy-arbitrary', { identityKind: 'process-start', start: 'old-start' }],
+    ['dead-canonical-old', { identityKind: 'process-start-canonical', start: 'ps-lstart-utc:Sun Dec 14 08:21:03 2025' }],
+  ];
+  for (const [label, variant] of deadVariants) {
+    const payload = { token: 'r26-dead-' + label, pid: deadPid(), targetPath: canonicalTarget, createdAt: '2026-01-01T00:00:00.000Z', ...variant };
+    const seeded = prepare(label, payload);
+    const reclaimed = acquireOwnershipLock({ stateRoot: seeded.stateRoot, targetPath, timeoutMs: 500, pollMs: 20 });
+    assert.equal(reclaimed.ok, true, label + ': ' + JSON.stringify(reclaimed));
+    assert.notEqual(reclaimed.token, payload.token, label);
+    assert.ok(reclaimed.attempts >= 2, label);
+    const record = JSON.parse(fs.readFileSync(reclaimed.lockPath, 'utf8'));
+    assertCanonicalLockRecord(record);
+    assert.equal(record.start, ownCanonical, label);
+    assert.equal(reclaimed.release().released, true, label);
+    assert.deepEqual(fs.readdirSync(seeded.dir), [], label);
+  }
+  const historicalCanonical = ownCanonical === 'ps-lstart-utc:Sun Dec 14 08:21:03 2025' ? 'ps-lstart-utc:Mon Dec 15 08:21:03 2025' : 'ps-lstart-utc:Sun Dec 14 08:21:03 2025';
+  const staleCanonical = ownCanonical.startsWith('linux-starttime:') ? 'linux-starttime:' + (BigInt(ownCanonical.slice('linux-starttime:'.length)) + 12345n).toString() : historicalCanonical;
+  assert.notEqual(staleCanonical, ownCanonical);
+  const reusePayload = { token: 'r26-reused-pid-old-token', pid: process.pid, targetPath: canonicalTarget, createdAt: '2026-01-01T00:00:00.000Z', identityKind: 'process-start-canonical', start: staleCanonical };
+  const reuseState = prepare('canonical-reuse', reusePayload);
+  const reused = acquireOwnershipLock({ stateRoot: reuseState.stateRoot, targetPath, timeoutMs: 500, pollMs: 20 });
+  assert.equal(reused.ok, true, JSON.stringify(reused));
+  assert.notEqual(reused.token, reusePayload.token);
+  assert.ok(reused.attempts >= 2);
+  const reuseRecord = JSON.parse(fs.readFileSync(reused.lockPath, 'utf8'));
+  assertCanonicalLockRecord(reuseRecord);
+  assert.equal(reuseRecord.start, ownCanonical, 'new canonical live start replaces proven-reused old start');
+  assert.equal(reused.release().released, true);
+  assert.deepEqual(fs.readdirSync(reuseState.dir), []);
+  if (process.platform === 'linux') {
+    const legacyLinuxBytes = { token: 'r26-legacy-linux-live', pid: process.pid, targetPath: canonicalTarget, createdAt: '2026-01-01T00:00:00.000Z', identityKind: 'process-start', start: ownCanonical };
+    const legacyLinuxState = prepare('legacy-linux-same', legacyLinuxBytes);
+    const held = acquireOwnershipLock({ stateRoot: legacyLinuxState.stateRoot, targetPath, timeoutMs: 70, pollMs: 10 });
+    assert.equal(held.ok, false);
+    assert.equal(held.code, 'LOCK_TIMEOUT');
+    assert.equal(held.reason, 'held_by_live_owner');
+    const legacyLinuxOld = { ...legacyLinuxBytes, token: 'r26-legacy-linux-old', start: staleCanonical };
+    const legacyReuseState = prepare('legacy-linux-reuse', legacyLinuxOld);
+    const legacyReused = acquireOwnershipLock({ stateRoot: legacyReuseState.stateRoot, targetPath, timeoutMs: 500, pollMs: 20 });
+    assert.equal(legacyReused.ok, true, JSON.stringify(legacyReused));
+    assert.equal(legacyReused.release().released, true);
+  }
 });

@@ -2720,6 +2720,13 @@ def _source_tree_fingerprint(worktree: Path) -> dict:
     review namespace and the two exact root closure-report mirrors. Paths are sorted; the hash input is length-delimited and
     includes file kind, mode, path, and content hash (or symlink target). A missing
     tracked file is represented explicitly so deletions also change the fingerprint.
+
+    Regular files use Git's canonical tree-mode executable class: ``100755`` when
+    the lstat mode has the owner-execute bit (``S_IXUSR``), otherwise ``100644``.
+    Nonexec read/write permissions, umask/checkout layout, group/other execute
+    bits, and setuid/setgid/sticky bits do not alter that canonical class. Every
+    other recorded kind (symlink, directory/gitlink, absent) and its mode retain
+    the original raw lstat-octal or ``absent`` representation verbatim.
     """
     excluded = "docs/review/dsh-parity-remediation-2026-12-17/"
     excluded_closure_mirrors = ("docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -2748,7 +2755,18 @@ def _source_tree_fingerprint(worktree: Path) -> dict:
             else:
                 kind, raw = "absent", b""
             content_sha = hashlib.sha256(raw).hexdigest()
-            mode = oct(stat.S_IMODE(path.lstat().st_mode)) if path.exists() or path.is_symlink() else "absent"
+            if kind == "file":
+                # Canonicalize only regular files.  Git records just the owner
+                # executable bit in a tree entry (100755 vs 100644); raw rw bits
+                # reflect checkout umask/permissions and are not committed identity.
+                # Fail closed if a path changed kind between classification and lstat.
+                st = path.lstat()
+                if not stat.S_ISREG(st.st_mode):
+                    raise ValueError("source path changed kind while fingerprinting: " + rel)
+                mode = "100755" if st.st_mode & stat.S_IXUSR else "100644"
+            else:
+                # Preserve symlink/gitlink-directory/other-kind/absent records exactly.
+                mode = oct(stat.S_IMODE(path.lstat().st_mode)) if path.exists() or path.is_symlink() else "absent"
             record = "\0".join((kind, mode, rel, content_sha)).encode("utf-8")
             digest.update(str(len(record)).encode("ascii") + b":" + record + b"\n")
             files.append({"path": rel, "kind": kind, "mode": mode, "sha256": content_sha})
@@ -2756,7 +2774,7 @@ def _source_tree_fingerprint(worktree: Path) -> dict:
             "files": files,
             "scope": {"trackedAndUntrackedNonIgnoredPaths": len(paths), "excludedPrefix": excluded,
                       "excludedPaths": list(excluded_closure_mirrors),
-                      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records"}}
+                      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records; regular-file mode canonicalized to Git-style 100755 iff S_IXUSR else 100644; nonregular/absent modes preserved"}}
 
 def source_tree_fingerprint(worktree: Path | None = None) -> dict:
     """Public read-only final-code binding helper (includes per-path digests)."""

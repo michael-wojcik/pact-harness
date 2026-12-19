@@ -1185,6 +1185,143 @@ def _git_fixture(repo: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
+def _fingerprint_record(fingerprint: dict, relative_path: str) -> dict:
+    return next(item for item in fingerprint["files"] if item["path"] == relative_path)
+
+
+def _seed_fingerprint_repo(repo: Path) -> None:
+    """Create a disposable committed repo with nonexec and executable sources."""
+    repo.mkdir(parents=True)
+    _git_fixture(repo, "init", "-q")
+    _git_fixture(repo, "config", "user.email", "evidence-core-fixture@example.invalid")
+    _git_fixture(repo, "config", "user.name", "Evidence Core Fixture")
+    _git_fixture(repo, "config", "commit.gpgsign", "false")
+    (repo / "plain.txt").write_text("nonexec source bytes\n", encoding="utf-8")
+    nested = repo / "src" / "nested.py"
+    nested.parent.mkdir()
+    nested.write_text("VALUE = 'nonexec nested source'\n", encoding="utf-8")
+    launcher = repo / "run.sh"
+    launcher.write_text("#!/bin/sh\nprintf '%s\\n' executable-source\n", encoding="utf-8")
+    launcher.chmod(0o755)
+    _git_fixture(repo, "add", "-A")
+    _git_fixture(repo, "commit", "-q", "-m", "fingerprint mode fixture")
+
+
+def test_source_fingerprint_canonicalizes_regular_file_modes_without_hiding_owner_exec_changes(tmp_path):
+    repo = tmp_path / "regular-mode-fixture"
+    _seed_fingerprint_repo(repo)
+    plain, nested, launcher = repo / "plain.txt", repo / "src" / "nested.py", repo / "run.sh"
+    index = _git_fixture(repo, "ls-files", "-s", "plain.txt", "src/nested.py", "run.sh")
+    assert "100644 " in index and index.count("100755 ") == 1
+    baseline = receipts.source_tree_fingerprint(repo)
+    assert baseline["fileCount"] == 3
+    for rel in ("plain.txt", "src/nested.py"):
+        record = _fingerprint_record(baseline, rel)
+        assert (record["kind"], record["mode"]) == ("file", "100644")
+    assert (_fingerprint_record(baseline, "run.sh")["kind"], _fingerprint_record(baseline, "run.sh")["mode"]) == ("file", "100755")
+    assert "100755 iff S_IXUSR else 100644" in baseline["scope"]["algorithm"]
+
+    # Nonexec read/write layouts (including the restricted 0600 and 0444 modes
+    # observed in clean versus official worktrees) identify the same source bytes.
+    for layout in (0o600, 0o640, 0o444, 0o400, 0o664, 0o666):
+        plain.chmod(layout)
+        observed = receipts.source_tree_fingerprint(repo)
+        assert observed["sha256"] == baseline["sha256"], oct(layout)
+        assert observed["files"] == baseline["files"], oct(layout)
+    # Git does not treat group/other execute as an executable tree entry.
+    plain.chmod(0o655)
+    group_exec = receipts.source_tree_fingerprint(repo)
+    assert _fingerprint_record(group_exec, "plain.txt")["mode"] == "100644"
+    assert group_exec["sha256"] == baseline["sha256"]
+    # An owner-execute toggle is meaningful even though other read/write/execute
+    # bits are deliberately outside the canonical regular-file identity.
+    plain.chmod(0o700)
+    promoted = receipts.source_tree_fingerprint(repo)
+    assert _fingerprint_record(promoted, "plain.txt")["mode"] == "100755"
+    assert promoted["sha256"] != baseline["sha256"]
+    plain.chmod(0o744)
+    promoted_layout = receipts.source_tree_fingerprint(repo)
+    assert promoted_layout["sha256"] == promoted["sha256"] and promoted_layout["files"] == promoted["files"]
+    # Removing the owner-execute bit from a tracked executable is also meaningful.
+    launcher.chmod(0o644)
+    demoted = receipts.source_tree_fingerprint(repo)
+    assert _fingerprint_record(demoted, "run.sh")["mode"] == "100644"
+    assert demoted["sha256"] != baseline["sha256"]
+    plain.chmod(0o644)
+    launcher.chmod(0o700)
+    restored = receipts.source_tree_fingerprint(repo)
+    assert restored["sha256"] == baseline["sha256"] and restored["files"] == baseline["files"]
+    # Content remains bound even for executable-class files.
+    assert _fingerprint_record(restored, "run.sh")["sha256"] == hashlib.sha256(launcher.read_bytes()).hexdigest()
+    assert _fingerprint_record(restored, "src/nested.py")["sha256"] == hashlib.sha256(nested.read_bytes()).hexdigest()
+
+
+def test_source_fingerprint_matches_clean_checkouts_created_under_different_umasks(tmp_path):
+    seed = tmp_path / "checkout-seed"
+    _seed_fingerprint_repo(seed)
+    source = receipts.source_tree_fingerprint(seed)
+    clones = {}
+    for mask in ("022", "077"):
+        dest = tmp_path / ("clean-checkout-" + mask)
+        proc = subprocess.run(["/bin/sh", "-c", 'umask "$1"; exec git clone -q --no-hardlinks "$2" "$3"',
+                               "sh", mask, str(seed), str(dest)], text=True, capture_output=True, timeout=60)
+        assert proc.returncode == 0, proc.stderr
+        clones[mask] = dest
+    # Real clean checkouts: umask changes raw nonexec rw and executable rwx modes.
+    assert stat.S_IMODE((clones["022"] / "plain.txt").lstat().st_mode) == 0o644
+    assert stat.S_IMODE((clones["077"] / "plain.txt").lstat().st_mode) == 0o600
+    assert stat.S_IMODE((clones["022"] / "run.sh").lstat().st_mode) == 0o755
+    assert stat.S_IMODE((clones["077"] / "run.sh").lstat().st_mode) == 0o700
+    for dest in clones.values():
+        observed = receipts.source_tree_fingerprint(dest)
+        assert observed["sha256"] == source["sha256"]
+        assert observed["files"] == source["files"]
+        assert observed["fileCount"] == source["fileCount"] == 3
+        assert _fingerprint_record(observed, "plain.txt")["mode"] == "100644"
+        assert _fingerprint_record(observed, "run.sh")["mode"] == "100755"
+
+
+def test_source_fingerprint_preserves_nonregular_and_absent_records_verbatim(tmp_path):
+    repo = tmp_path / "nonregular-mode-fixture"
+    repo.mkdir()
+    _git_fixture(repo, "init", "-q")
+    _git_fixture(repo, "config", "user.email", "evidence-core-fixture@example.invalid")
+    _git_fixture(repo, "config", "user.name", "Evidence Core Fixture")
+    _git_fixture(repo, "config", "commit.gpgsign", "false")
+    (repo / "plain.txt").write_text("regular baseline\n", encoding="utf-8")
+    removed = repo / "removed.txt"
+    removed.write_text("tracked but deleted from the worktree\n", encoding="utf-8")
+    link = repo / "current.link"
+    link.symlink_to("plain.txt")
+    _git_fixture(repo, "add", "-A")
+    _git_fixture(repo, "commit", "-q", "-m", "nonregular kind fixture")
+    head = _git_fixture(repo, "rev-parse", "HEAD")
+    gitlink_dir = repo / "vendor" / "sub"
+    gitlink_dir.mkdir(parents=True)
+    gitlink_dir.chmod(0o755)
+    _git_fixture(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},vendor/sub")
+    removed.unlink()
+    baseline = receipts.source_tree_fingerprint(repo)
+    assert baseline["fileCount"] == 1
+    assert [item["path"] for item in baseline["files"]] == ["current.link", "plain.txt", "removed.txt", "vendor/sub"]
+    empty_sha = hashlib.sha256(b"").hexdigest()
+    assert _fingerprint_record(baseline, "current.link") == {
+        "path": "current.link", "kind": "symlink", "mode": oct(stat.S_IMODE(link.lstat().st_mode)),
+        "sha256": hashlib.sha256(b"plain.txt").hexdigest()}
+    assert _fingerprint_record(baseline, "vendor/sub") == {
+        "path": "vendor/sub", "kind": "directory", "mode": oct(stat.S_IMODE(gitlink_dir.lstat().st_mode)), "sha256": empty_sha}
+    assert _fingerprint_record(baseline, "removed.txt") == {
+        "path": "removed.txt", "kind": "absent", "mode": "absent", "sha256": empty_sha}
+    assert _fingerprint_record(baseline, "plain.txt")["mode"] == "100644"
+    # A directory/gitlink mode is raw metadata, not regular-file 100644/100755.
+    gitlink_dir.chmod(0o700)
+    changed_dir_mode = receipts.source_tree_fingerprint(repo)
+    assert _fingerprint_record(changed_dir_mode, "vendor/sub")["mode"] == "0o700"
+    assert changed_dir_mode["sha256"] != baseline["sha256"]
+    gitlink_dir.chmod(0o755)
+    assert receipts.source_tree_fingerprint(repo)["sha256"] == baseline["sha256"]
+
+
 def _synthetic_dirty_capture_repo(repo: Path) -> tuple[str, dict]:
     """Create a real git repo with final source bytes as an uncommitted dirty snapshot at h0."""
     repo.mkdir(parents=True)

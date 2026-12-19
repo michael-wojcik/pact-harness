@@ -1098,6 +1098,30 @@ function sleepMs(milliseconds) {
   catch { const end = Date.now() + wait; while (Date.now() < end) { /* bounded fallback */ } }
 }
 
+const PS_LOCK_START_PREFIX = 'ps-lstart-utc:';
+const LINUX_LOCK_START_PREFIX = 'linux-starttime:';
+const LOCK_IDENTITY_KIND_CANONICAL = 'process-start-canonical';
+const LOCK_IDENTITY_KIND_LEGACY = 'process-start';
+const LOCK_IDENTITY_KIND_WALLCLOCK = 'wallclock-fallback';
+
+// Only these bounded canonical forms can ever prove PID reuse. In particular,
+// the legacy unpinned 'ps-lstart:<local time>' shape is deliberately unknown:
+// an alive holder using it is preserved rather than reclaimed on a zone skew.
+function canonicalLockStartIdentity(value) {
+  if (typeof value !== 'string') return null;
+  if (value.startsWith(LINUX_LOCK_START_PREFIX)) {
+    const digits = value.slice(LINUX_LOCK_START_PREFIX.length);
+    return /^(0|[1-9]\d{0,29})$/.test(digits) ? { family: 'linux-starttime', token: value } : null;
+  }
+  if (value.startsWith(PS_LOCK_START_PREFIX)) {
+    const raw = value.slice(PS_LOCK_START_PREFIX.length);
+    const canonical = parseProcessStartToken(raw);
+    if (canonical === null || canonical !== raw) return null;
+    return { family: 'ps-lstart-utc', token: value };
+  }
+  return null;
+}
+
 function processStartIdentity(pid) {
   try {
     if (process.platform === 'linux') {
@@ -1106,13 +1130,14 @@ function processStartIdentity(pid) {
       if (close === -1) return null;
       const fields = stat.slice(close + 2).trim().split(/\s+/);
       const start = fields[19];
-      return start && /^\d+$/.test(start) ? 'linux-starttime:' + start : null;
+      return start && /^\d+$/.test(start) ? LINUX_LOCK_START_PREFIX + start : null;
     }
     if (process.platform === 'darwin' || process.platform === 'freebsd') {
-      const result = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 1500 });
-      if (result.status !== 0 || typeof result.stdout !== 'string') return null;
-      const value = result.stdout.trim().replace(/\s+/g, ' ');
-      return value ? 'ps-lstart:' + value : null;
+      // Lock ownership must not depend on the caller's TZ/locale. Use the same
+      // bounded C/UTC probe as the pinned process-key producer and mark the
+      // representation explicitly so legacy unpinned records never compare equal.
+      const observed = observeProcessStartToken(pid);
+      return observed.ok ? PS_LOCK_START_PREFIX + observed.startText : null;
     }
   } catch { return null; }
   return null;
@@ -1237,17 +1262,25 @@ function validLockRecord(stored) {
     && typeof stored.targetPath === 'string';
 }
 
-// Dead-owner proof only; an alive pid with a mismatched start token is PID reuse.
-// Unknown liveness or missing/ambiguous start identity is never stale.
+// Dead-owner proof only; an alive pid with a proven canonical start mismatch
+// is PID reuse. Alive legacy/unpinned/unknown records and unobservable probes
+// fail closed. The only legacy representation trusted for comparison is the
+// older Linux numeric /proc starttime (already timezone-independent).
 function storedLockStaleness(stored, { isPidAlive = pidAlive, startIdentityOf = processStartIdentity } = {}) {
-  const alive = isPidAlive(stored.pid);
+  let alive;
+  try { alive = isPidAlive(stored.pid); } catch { alive = null; }
   if (alive === false) return { stale: true, reason: 'holder_dead' };
-  if (alive === true && stored.identityKind === 'process-start') {
-    const liveStart = startIdentityOf(stored.pid);
-    if (liveStart && liveStart !== stored.start) return { stale: true, reason: 'holder_pid_reused' };
-    return { stale: false, reason: 'held_by_live_owner' };
-  }
-  return { stale: false, reason: alive === null ? 'holder_liveness_unknown' : 'held_by_live_or_reused_owner' };
+  if (alive !== true) return { stale: false, reason: alive === null ? 'holder_liveness_unknown' : 'held_by_live_or_reused_owner' };
+  const storedStart = canonicalLockStartIdentity(stored.start);
+  const recognizedKind = stored.identityKind === LOCK_IDENTITY_KIND_CANONICAL
+    || (stored.identityKind === LOCK_IDENTITY_KIND_LEGACY && storedStart !== null && storedStart.family === 'linux-starttime');
+  if (storedStart === null || !recognizedKind) return { stale: false, reason: 'held_by_live_or_reused_owner' };
+  let liveStart;
+  try { liveStart = startIdentityOf(stored.pid); } catch { liveStart = null; }
+  const liveCanonical = canonicalLockStartIdentity(liveStart);
+  if (liveCanonical === null || liveCanonical.family !== storedStart.family) return { stale: false, reason: 'held_by_live_owner' };
+  if (liveCanonical.token !== storedStart.token) return { stale: true, reason: 'holder_pid_reused' };
+  return { stale: false, reason: 'held_by_live_owner' };
 }
 
 // Lock diagnostics cross a log/warning boundary, so keep every field bounded
@@ -1314,14 +1347,20 @@ export function acquireOwnershipLock({
     return { ok: false, code: 'LOCK_UNSAFE', reason: 'lock clock and process lookup seams must be functions', attempts: 0 };
   }
   const token = crypto.randomBytes(24).toString('hex');
-  const startIdentity = startIdentityOf(process.pid);
+  let startIdentity = null;
+  try {
+    const observed = startIdentityOf(process.pid);
+    if (typeof observed === 'string' && observed.length > 0) startIdentity = observed;
+  } catch { startIdentity = null; }
+  const identityKind = startIdentity === null ? LOCK_IDENTITY_KIND_WALLCLOCK
+    : (canonicalLockStartIdentity(startIdentity) !== null ? LOCK_IDENTITY_KIND_CANONICAL : LOCK_IDENTITY_KIND_LEGACY);
   // Waiting budget begins after this process's own identity lookup; a slow ps
   // probe during setup must not consume the caller's contention timeout.
   const deadline = now() + timeout;
   const payload = {
     token, pid: process.pid,
-    start: startIdentity || ('wall:' + now()),
-    identityKind: startIdentity ? 'process-start' : 'wallclock-fallback',
+    start: startIdentity === null ? ('wall:' + now()) : startIdentity,
+    identityKind,
     targetPath: canonicalTarget,
     createdAt: new Date(now()).toISOString(),
   };
