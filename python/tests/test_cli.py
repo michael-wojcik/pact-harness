@@ -2854,12 +2854,14 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
 
     # R29-S3: drop mcp_config.json (tested above) and verify hooks.json handler validation + dir_fd-pinned scripts/pact-hook.py checks
     import shlex
+    import stat as _stat
 
     mcp_path.unlink()
     hooks_path = res.plugin_dir / "hooks.json"
     orig_hooks_text = hooks_path.read_text(encoding="utf-8")
     shim_path = res.plugin_dir / "scripts" / "pact-hook.py"
     orig_shim_bytes = shim_path.read_bytes()
+    orig_shim_mode = _stat.S_IMODE(shim_path.stat().st_mode)
 
     # 1) Malformed hooks.json handlers (non-dicts, empty dict, blank command, null, bool)
     hooks_path.write_text(
@@ -3069,6 +3071,52 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
                 "PreToolUse",
                 [{"matcher": "*", "hooks": [{"type": "command", "command": 'python3 ./scripts/pact-hook.py --event PreToolUse --state-root "$HOME/evil"'}]}],
             ),
+            # MIN-R34-01: --event-only shell-syntax vectors that unmask _has_unsafe_hook_shell_syntax directly
+            (
+                "shell_comment_hash",
+                "PreToolUse",
+                [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"{shlex.quote(sys.executable)} ./scripts/pact-hook.py --event PreToolUse # trailing",
+                            }
+                        ],
+                    }
+                ],
+            ),
+            (
+                "shell_custom_event_cmd_subst",
+                "$(id)",
+                [
+                    {
+                        "type": "command",
+                        "command": f'{shlex.quote(sys.executable)} ./scripts/pact-hook.py --event "$(id)"',
+                    }
+                ],
+            ),
+            (
+                "shell_custom_event_backtick",
+                "`id`",
+                [
+                    {
+                        "type": "command",
+                        "command": f"{shlex.quote(sys.executable)} ./scripts/pact-hook.py --event `id`",
+                    }
+                ],
+            ),
+            (
+                "shell_custom_event_var_subst",
+                "$HOME",
+                [
+                    {
+                        "type": "command",
+                        "command": f'{shlex.quote(sys.executable)} ./scripts/pact-hook.py --event "$HOME"',
+                    }
+                ],
+            ),
             (
                 "wrapper_true",
                 "PreToolUse",
@@ -3210,6 +3258,7 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
     ), doc_sym["errors"]
     shim_path.unlink()
     shim_path.write_bytes(orig_shim_bytes)
+    shim_path.chmod(orig_shim_mode)
 
     # 6) Symlinked scripts/ directory fails doctor with antigravity_hook_shim_invalid
     scripts_dir = res.plugin_dir / "scripts"
@@ -3251,18 +3300,35 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
             err.startswith("antigravity_hooks_invalid:") for err in doc_ov["errors"]
         ), (bad_cmd, doc_ov["errors"])
 
-    # 8) R33-S2(b): nonexistent venv python, relative subdir python, and untrusted /tmp python
-    #    all fail doctor on a --no-mcp install; real sys.executable passes.
+    # 8) R33-S2(b) & R34-S2: nonexistent venv python, relative subdir python, untrusted /tmp python,
+    #    and trailing-separator python all fail doctor on a --no-mcp install with exact py_err
+    #    diagnostics (not generic shim-path wording and never MCP wording); real sys.executable passes.
     untrusted_py_dir = tmp_path / "untrusted-bin"
     untrusted_py_dir.mkdir()
     untrusted_py = untrusted_py_dir / "python3"
     untrusted_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     untrusted_py.chmod(0o755)
-    for bad_py_cmd in (
-        "/nonexistent/deleted/venv/bin/python3 -P ./scripts/pact-hook.py --event PreToolUse",
-        "evil/python3 -P ./scripts/pact-hook.py --event PreToolUse",
-        "./python3 -P ./scripts/pact-hook.py --event PreToolUse",
-        f"{shlex.quote(str(untrusted_py))} -P ./scripts/pact-hook.py --event PreToolUse",
+    for bad_py_cmd, expected_substr in (
+        (
+            "/nonexistent/deleted/venv/bin/python3 -P ./scripts/pact-hook.py --event PreToolUse",
+            "missing or not executable",
+        ),
+        (
+            "evil/python3 -P ./scripts/pact-hook.py --event PreToolUse",
+            "relative path command",
+        ),
+        (
+            "./python3 -P ./scripts/pact-hook.py --event PreToolUse",
+            "must not contain '.' or '..' segments",
+        ),
+        (
+            f"{shlex.quote(str(untrusted_py))} -P ./scripts/pact-hook.py --event PreToolUse",
+            "untrusted hook command:",
+        ),
+        (
+            "/usr/bin/python3/ -P ./scripts/pact-hook.py --event PreToolUse",
+            "must not have a trailing separator",
+        ),
     ):
         tampered = json.loads(orig_hooks_text)
         tampered["pact-harness"]["PreToolUse"][0]["hooks"][0]["command"] = bad_py_cmd
@@ -3270,9 +3336,17 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
         rc_py = cli.main(["doctor", "--adapter", "antigravity", "--json"])
         doc_py = json.loads(capsys.readouterr().out)
         assert rc_py == cli.EXIT_PROBLEM, (bad_py_cmd, doc_py)
-        assert any(
-            err.startswith("antigravity_hooks_invalid:") for err in doc_py["errors"]
-        ), (bad_py_cmd, doc_py["errors"])
+        hook_errs = [
+            err for err in doc_py["errors"] if err.startswith("antigravity_hooks_invalid:")
+        ]
+        assert any(expected_substr in err for err in hook_errs), (bad_py_cmd, hook_errs)
+        assert all(
+            "must strictly invoke this plugin's scripts/pact-hook.py" not in err
+            and "MCP command" not in err
+            and "mcp_config.json" not in err
+            and "refusing to execute" not in err
+            for err in hook_errs
+        ), (bad_py_cmd, hook_errs)
 
     hooks_path.write_text(json.dumps(base_hooks) + "\n", encoding="utf-8")
     rc_real_py = cli.main(["doctor", "--adapter", "antigravity", "--json"])
@@ -3328,7 +3402,6 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
 
     # 10) R33-N2: _has_only_trusted_mount_symlinks accepts macOS /tmp -> /private/tmp (0o1777, uid 0)
     #     while refusing user-owned or non-OS world-writable symlinks.
-    import stat as _stat
     from types import SimpleNamespace
 
     def _fake_stat(mode: int, uid: int) -> SimpleNamespace:
@@ -3380,6 +3453,161 @@ def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
             else _fake_stat(_stat.S_IFDIR | 0o755, 0),
         )
         assert cli._has_only_trusted_mount_symlinks(Path("/opt/writable-link/plugin")) is False
+
+    # 11) R34-S1: pact-config.json stateRoot settles effective_state_root BEFORE hooks.json validation
+    #     (both forward PACT_HOME=/usr -> pinned stateRoot and reverse pinned stateRoot=/usr).
+    cfg_path = res.plugin_dir / "pact-config.json"
+    orig_cfg_text = cfg_path.read_text(encoding="utf-8")
+    sys_py3 = Path("/usr/bin/python3")
+    has_root_usr_py3 = (
+        sys_py3.is_file()
+        and os.access(sys_py3, os.X_OK)
+        and os.lstat(sys_py3).st_uid == 0
+    )
+    hook_py_for_s1 = str(sys_py3) if has_root_usr_py3 else sys.executable
+    s1_hooks = {
+        "pact-harness": {
+            "SessionStart": [
+                {"type": "command", "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event SessionStart"}
+            ],
+            "PreInvocation": [
+                {"type": "command", "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event PreInvocation"}
+            ],
+            "PostInvocation": [
+                {"type": "command", "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event PostInvocation"}
+            ],
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event PreToolUse",
+                        }
+                    ],
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event PostToolUse",
+                        }
+                    ],
+                }
+            ],
+            "Stop": [
+                {"type": "command", "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event Stop"}
+            ],
+        }
+    }
+    try:
+        hooks_path.write_text(json.dumps(s1_hooks) + "\n", encoding="utf-8")
+        seen_hook_state_roots: list[object] = []
+        orig_validate_ev = cli._validate_antigravity_event_handlers
+
+        def _spy_validate_ev(*args: object, **kwargs: object) -> str | None:
+            seen_hook_state_roots.append(kwargs.get("state_root"))
+            return orig_validate_ev(*args, **kwargs)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_s1:
+            mp_s1.setenv("PACT_HOME", "/usr")
+            mp_s1.setattr(cli, "_validate_antigravity_event_handlers", _spy_validate_ev)
+            rc_s1 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_s1 = json.loads(capsys.readouterr().out)
+        assert rc_s1 == cli.EXIT_OK, doc_s1["errors"]
+        assert doc_s1["errors"] == []
+        assert len(seen_hook_state_roots) == 6
+        assert all(sr == state for sr in seen_hook_state_roots), seen_hook_state_roots
+
+        # Reverse direction: pact-config.json pins stateRoot="/usr" while ambient PACT_HOME=state;
+        # hooks.json must receive settled state_root=Path("/usr") and reject /usr/bin/python3
+        # whenever /usr/bin/python3 is validated via the root-owned system Python branch.
+        rev_cfg = json.loads(orig_cfg_text)
+        rev_cfg["stateRoot"] = "/usr"
+        cfg_path.write_text(json.dumps(rev_cfg, indent=2) + "\n", encoding="utf-8")
+        rev_seen_roots: list[object] = []
+
+        def _spy_rev_ev(*args: object, **kwargs: object) -> str | None:
+            rev_seen_roots.append(kwargs.get("state_root"))
+            return orig_validate_ev(*args, **kwargs)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_s1_rev:
+            mp_s1_rev.setattr(cli, "_validate_antigravity_event_handlers", _spy_rev_ev)
+            rev_payload, _ = cli._doctor_antigravity_plugin_with_paths(
+                state,
+                env=os.environ,
+                explicit_state_root=False,
+            )
+        assert len(rev_seen_roots) == 6
+        assert all(sr == Path("/usr") for sr in rev_seen_roots), rev_seen_roots
+        if has_root_usr_py3 and not cli._is_trusted_parent_alias(
+            sys_py3.parent, Path(os.path.abspath(sys.executable)).parent
+        ):
+            assert any(
+                err.startswith("antigravity_hooks_invalid:") and "untrusted hook command:" in err
+                for err in rev_payload["errors"]
+            ), rev_payload["errors"]
+    finally:
+        cfg_path.write_text(orig_cfg_text, encoding="utf-8")
+        hooks_path.write_text(orig_hooks_text, encoding="utf-8")
+
+    # 12) R34-N1: direct-shim hooks.json (`./scripts/pact-hook.py --event <Event>`) enforces
+    #     O_NOFOLLOW execute permission AND validates `python3` on PATH for `#!/usr/bin/env python3`.
+    direct_hooks = json.loads(orig_hooks_text)
+    direct_hooks["pact-harness"]["PostInvocation"] = [
+        {"type": "command", "command": "./scripts/pact-hook.py --event PostInvocation"}
+    ]
+    try:
+        hooks_path.write_text(json.dumps(direct_hooks) + "\n", encoding="utf-8")
+
+        # (a) 0o644 non-executable direct shim fails doctor with clear execute-permission message
+        shim_path.chmod(0o644)
+        rc_noexec = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_noexec = json.loads(capsys.readouterr().out)
+        assert rc_noexec == cli.EXIT_PROBLEM, doc_noexec
+        assert any(
+            err.startswith("antigravity_hooks_invalid:")
+            and "direct hook shim scripts/pact-hook.py is not executable" in err
+            for err in doc_noexec["errors"]
+        ), doc_noexec["errors"]
+
+        # (b) 0o755 direct shim with untrusted `python3` on PATH fails doctor with hook wording
+        shim_path.chmod(0o755)
+        with monkeypatch.context() as mp_n1_bad:
+            mp_n1_bad.setenv("PATH", str(untrusted_py_dir))
+            rc_bad_path = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_bad_path = json.loads(capsys.readouterr().out)
+        assert rc_bad_path == cli.EXIT_PROBLEM, doc_bad_path
+        assert any(
+            err.startswith("antigravity_hooks_invalid:")
+            and "untrusted hook command:" in err
+            and "MCP command" not in err
+            for err in doc_bad_path["errors"]
+        ), doc_bad_path["errors"]
+
+        # (c) 0o755 direct shim with empty PATH (missing python3) fails doctor
+        with monkeypatch.context() as mp_n1_empty:
+            mp_n1_empty.setenv("PATH", "")
+            rc_empty_path = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_empty_path = json.loads(capsys.readouterr().out)
+        assert rc_empty_path == cli.EXIT_PROBLEM, doc_empty_path
+        assert any(
+            err.startswith("antigravity_hooks_invalid:")
+            and "python3 not found on PATH" in err
+            for err in doc_empty_path["errors"]
+        ), doc_empty_path["errors"]
+
+        # (d) 0o755 direct shim with trusted `python3` on PATH passes doctor
+        rc_direct_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_direct_ok = json.loads(capsys.readouterr().out)
+        assert rc_direct_ok == cli.EXIT_OK, doc_direct_ok["errors"]
+        assert doc_direct_ok["errors"] == []
+    finally:
+        shim_path.chmod(orig_shim_mode)
+        hooks_path.write_text(orig_hooks_text, encoding="utf-8")
 
 
 def test_r24_c_n2_direct_parser_antigravity_hook_preserves_repeated_flags(

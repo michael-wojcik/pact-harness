@@ -125,17 +125,28 @@ pact doctor --adapter antigravity
     `stateRoot` unless `--state-root` is passed, `mcp_config.json` live bounded
     subprocess `initialize` + `tools/list` 19-tool MCP probe, and zero symlinks
     under `skills/`);
-    - **MCP probe command trust rule:** to avoid executing untrusted binaries or
-      PEP 405 virtual environments referenced by a tampered `mcp_config.json`,
-      `pact doctor` only executes either the exact Python interpreter currently
-      running `pact doctor` (`sys.executable`) or a root-owned, non-writable
-      system Python outside temp/plugin/state directories (with every ancestor
-      directory up to `/` root-owned and non-writable and no `pyvenv.cfg`). On
-      user-owned Python installs (Apple Silicon `/opt/homebrew`, `pyenv`,
-      `uv python`, or `conda`), run `pact doctor` using the same Python
-      interpreter pinned in `mcp_config.json` (`pact install antigravity --venv`
-      provisions `<state-root>/venv` solely for the vendored `pact-memory` CLI,
-      not for `pact_harness` or `mcp_config.json`).
+    - **Hook and MCP interpreter trust rule:** `pact doctor` first settles
+      `effective_state_root` from `pact-config.json` (`stateRoot`) unless
+      `--state-root` is passed, and enforces the exact same Python interpreter
+      trust policy across **both** `hooks.json` (explicit Python interpreter
+      commands and direct-shim `./scripts/pact-hook.py` `#!/usr/bin/env python3`
+      resolution plus execute-permission verification, including `--no-mcp`
+      installs) **and** `mcp_config.json` (before executing the live bounded MCP
+      probe). To avoid executing untrusted binaries or PEP 405 virtual
+      environments referenced by tampered configs, `pact doctor` trusts only
+      either the exact Python interpreter currently running `pact doctor`
+      (`sys.executable`) or a root-owned, non-writable system Python outside
+      temp/plugin/state directories (with every ancestor directory up to `/`
+      root-owned and non-writable and no `pyvenv.cfg`). When an untrusted or
+      missing interpreter (such as a different venv configured via `--python`)
+      is rejected, `pact doctor` reports the exact interpreter validation error
+      and fails closed; on user-owned Python installs (Apple Silicon
+      `/opt/homebrew`, `pyenv`, `uv python`, `conda`, or a custom venv
+      configured via `--python`), run `pact doctor` with that same Python
+      interpreter or configure a root-owned system Python (`pact install
+      antigravity --venv` provisions `<state-root>/venv` solely for the
+      vendored `pact-memory` CLI, not for `pact_harness`, `hooks.json`, or
+      `mcp_config.json`).
   - warm worker tree-identity staleness (`worker_identity`);
   - `antigravity-activation.json` opened via `O_DIRECTORY | O_NOFOLLOW` and
     `O_NOFOLLOW | O_NONBLOCK` (`S_ISREG`, 64 KiB cap, allowlisted field

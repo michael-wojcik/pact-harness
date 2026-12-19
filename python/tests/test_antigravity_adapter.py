@@ -15379,3 +15379,22 @@ def test_cycle25_r25_c_s2_and_s4_regressions(
     assert seen_r33_events[-1].actor.type == "pact-backend-coder"
     assert seen_r33_events[-1].team is not None
     assert seen_r33_events[-1].team.name == expected_parent_team
+
+    # NIT-R34-01: Explicit role="teammate" (non-subagent branch, no parentConversationId,
+    # no teamName) also injects teamName via _payload_with_default_team(root_id).
+    handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId="lead-aaaa",
+            rootConversationId="lead-aaaa",
+            role="teammate",
+            cwd=str(repo_r29),
+            workspacePaths=[str(repo_r29)],
+            toolCall={"id": "t_r34_p4", "name": "run_command", "args": {"CommandLine": "ls"}},
+        ),
+        cfg_r33_n1,
+        evaluator=_r33_n1_eval,
+    )
+    assert seen_r33_events[-1].actor.role == "teammate"
+    assert seen_r33_events[-1].team is not None
+    assert seen_r33_events[-1].team.name == expected_parent_team
