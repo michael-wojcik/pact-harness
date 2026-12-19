@@ -1555,8 +1555,32 @@ def test_claimed_current_sidecar_mismatch_is_never_demoted_historical() -> None:
     claimed_current["finalEvidenceAudit"]["run"] = f"final-round27-{pinned['sha256'][:8]}"
     with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
         _classify_sidecar_binding(claimed_current, mismatched)
-    # The on-disk R26 snapshot is now an honestly older self-consistent generation.
-    assert _classify_sidecar_binding(_correction_payload(root), mismatched) is False
+    # The real on-disk artifact is the accepted current R27 generation. Against
+    # its own exact declared pin it classifies True; against the mismatched
+    # current it must raise as claimed-current, never be demoted to history.
+    on_disk = _correction_payload(root)
+    assert on_disk["plan"]["revision"] == 30
+    assert on_disk["finalEvidenceAudit"]["planRevision"] == 30
+    on_disk_pin = {
+        "sha256": on_disk["codeBinding"]["sourceTreeSha256"],
+        "fileCount": on_disk["codeBinding"]["fileCount"],
+    }
+    assert on_disk["finalEvidenceAudit"]["run"] == f"final-round27-{on_disk_pin['sha256'][:8]}"
+    assert on_disk.get("status") is None
+    assert _classify_sidecar_binding(on_disk, on_disk_pin) is True
+    with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
+        _classify_sidecar_binding(on_disk, mismatched)
+    # Clearly synthetic classification fixture, never an on-disk artifact claim:
+    # a self-consistent prior R26 declaration (Revision 29, Round 26, its own
+    # pinned suffix) may take only historical checks after a mismatch.
+    synthetic_older = deepcopy(on_disk)
+    synthetic_older["plan"]["revision"] = 29
+    synthetic_older["finalEvidenceAudit"]["planRevision"] = 29
+    synthetic_older["finalEvidenceAudit"]["run"] = f"final-round26-{on_disk_pin['sha256'][:8]}"
+    assert synthetic_older.get("status") is None
+    assert _classify_sidecar_binding(synthetic_older, mismatched) is False
+    with pytest.raises(AssertionError):
+        _assert_final_sidecar_binding(synthetic_older, mismatched, binding["receiptSha256"], {"baseline": {"sourceTreeSha256": mismatched["sha256"], "sourceTreeFileCount": mismatched["fileCount"]}})
     # An exact live-bound current declaration classifies True, but still fails closed on any mismatch.
     exact_live = deepcopy(claimed_current)
     live = _final_fingerprint(root)
