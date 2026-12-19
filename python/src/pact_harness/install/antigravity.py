@@ -289,18 +289,23 @@ def resolve_antigravity_home(
     override = raw_override.strip()
     if override:
         _assert_no_parent_traversal(override, "ANTIGRAVITY_CONFIG_DIR")
-    if home is not None:
-        _assert_no_unsafe_path_control(home, "home")
-    resolved_home = _safe_home("home") if home is None else Path(home)
+
+    def _validated_home() -> Path:
+        candidate = _safe_home("home") if home is None else Path(home)
+        _assert_no_unsafe_path_control(candidate, "home")
+        _assert_no_parent_traversal(candidate, "home")
+        return candidate
+
     if override == "~":
-        return resolved_home
+        return _validated_home()
     if override.startswith("~/"):
-        return resolved_home / override[2:]
+        return _validated_home() / override[2:]
     if override:
         expanded_override = _safe_expanduser(override, "ANTIGRAVITY_CONFIG_DIR")
         _assert_no_unsafe_path_control(str(expanded_override), "ANTIGRAVITY_CONFIG_DIR")
+        _assert_no_parent_traversal(str(expanded_override), "ANTIGRAVITY_CONFIG_DIR")
         return expanded_override
-    return resolved_home / ".gemini" / "config"
+    return _validated_home() / ".gemini" / "config"
 
 
 def _resolve_base_and_destination(

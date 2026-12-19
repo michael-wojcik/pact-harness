@@ -1923,22 +1923,29 @@ def test_doctor_antigravity_r7_b2_b3_mcp_env_controls_and_output_sanitization(
         ), (label, doc_cfg["errors"])
         assert "\x1b" not in out_cfg and "\u202e" not in out_cfg, label
 
-    # 3) R7-B3: Defense-in-depth output sanitization when PACT_HOME env injects ANSI/newline/bidi.
-    #    Remove stateRoot from pact-config.json so effective state_root comes from env PACT_HOME.
+    # 3) R7-B3 + R22-S2: Poisoned PACT_HOME env injecting ANSI/newline/bidi is rejected at
+    #    ingress with structured invalid_state_root (exit 1, antigravity_plugin=None) while
+    #    defense-in-depth output sanitization strips every raw control/ANSI/bidi sequence.
     unpinned_cfg = {k: v for k, v in orig_cfg.items() if k != "stateRoot"}
     cfg_path.write_text(json.dumps(unpinned_cfg, indent=2) + "\n", encoding="utf-8")
     injected_state = str(tmp_path / "bad\x1b[31mred\x1b[0m\nline\u202eevil")
     monkeypatch.setenv("PACT_HOME", injected_state)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", injected_state)
 
-    cli.main(["doctor", "--adapter", "antigravity", "--json"])
-    doc_inj = json.loads(capsys.readouterr().out)
+    code_inj = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    cap_inj = capsys.readouterr()
+    assert code_inj == 1, cap_inj
+    assert "\x1b" not in cap_inj.out and "\u202e" not in cap_inj.out and "[31m" not in cap_inj.out
+    assert "\x1b" not in cap_inj.err and "\u202e" not in cap_inj.err and "[31m" not in cap_inj.err
+    doc_inj = json.loads(cap_inj.out)
+    assert doc_inj["antigravity_plugin"] is None
+    assert any(err.startswith("invalid_state_root:") for err in doc_inj["errors"]), doc_inj["errors"]
+    sr_display = doc_inj["state_root"]["path"]
+    assert isinstance(sr_display, str)
+    assert "lineevil" in sr_display, repr(sr_display)
     for field_name, value in (
-        ("state_root.path", doc_inj["state_root"]["path"]),
-        ("warm_socket", doc_inj["antigravity_plugin"]["warm_socket"]),
-        ("effective_state_root", doc_inj["antigravity_plugin"]["effective_state_root"]),
-        ("journal.root", doc_inj["journal"]["root"]),
-        ("compat_root", doc_inj["compat_root"]),
+        ("state_root.path", sr_display),
+        *((f"errors[{i}]", err) for i, err in enumerate(doc_inj["errors"])),
     ):
         assert isinstance(value, str), field_name
         assert "\x1b" not in value, (field_name, repr(value))
@@ -1946,14 +1953,23 @@ def test_doctor_antigravity_r7_b2_b3_mcp_env_controls_and_output_sanitization(
         assert "\u202e" not in value, (field_name, repr(value))
         assert "[31m" not in value, (field_name, repr(value))
 
-    cli.main(["doctor", "--adapter", "antigravity"])
-    text_inj = capsys.readouterr().out
-    assert "\x1b" not in text_inj
-    assert "\u202e" not in text_inj
-    assert "[31m" not in text_inj
-    state_lines = [line for line in text_inj.splitlines() if line.startswith("state root   :")]
-    assert len(state_lines) == 1
-    assert "lineevil" in state_lines[0]
+    code_text = cli.main(["doctor", "--adapter", "antigravity"])
+    cap_text = capsys.readouterr()
+    assert code_text == 1, cap_text
+    for stream_name, text_val in (("stdout", cap_text.out), ("stderr", cap_text.err)):
+        assert "\x1b" not in text_val, (stream_name, repr(text_val))
+        assert "\u202e" not in text_val, (stream_name, repr(text_val))
+        assert "[31m" not in text_val, (stream_name, repr(text_val))
+    assert "invalid_state_root:" in cap_text.err
+    assert "lineevil" in cap_text.err
+
+    # Direct defense-in-depth egress sanitization check (all ingress channels now reject controls)
+    sanitized_direct = cli._sanitize_path_display(injected_state, bound=512)
+    assert "\x1b" not in sanitized_direct
+    assert "\n" not in sanitized_direct
+    assert "\u202e" not in sanitized_direct
+    assert "[31m" not in sanitized_direct
+    assert "lineevil" in sanitized_direct
 
     # 4) Consecutive ordinary spaces ("My  Work") remain intact across JSON & text output.
     spaced = tmp_path / "My  Work" / "state"

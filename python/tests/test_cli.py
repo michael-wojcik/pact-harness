@@ -2595,3 +2595,176 @@ def test_r21_s3_unexpandable_tilde_and_poisoned_home_never_crash_doctor_install_
         assert rc_un == cli.EXIT_PROBLEM, cap_un
         assert "Traceback" not in cap_un.err
         assert cap_un.err.startswith("pact: "), cap_un.err
+
+
+def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R22-S1/R22-S2/R22-N1: doctor rejects poisoned HOME/PACT_HOME, degrades cleanly when Path.home() fails with explicit abs paths, and blocks partial unsafe mcp_config.json env before probing."""
+    from pact_harness.install.antigravity import install_antigravity
+    from pact_harness.paths import resolve_plugin_root
+
+    home = tmp_path / "home-r22"
+    state = tmp_path / "state-r22"
+    agy_cfg = tmp_path / "agy-r22"
+    home.mkdir()
+    state.mkdir()
+    agy_cfg.mkdir()
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    source_plugin = resolve_plugin_root()
+    assert source_plugin is not None
+    res = install_antigravity(
+        source_plugin,
+        antigravity_home=agy_cfg,
+        state_root=state,
+        include_skills=False,
+    )
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+
+    # 1) R22-S1 + R22-S2: poisoned HOME (control chars / '..') with PACT_HOME unset -> exit 1 invalid_state_root
+    for poisoned_home, agy_override in (
+        ("/tmp/evil\x1b[31m", "~/cfg"),
+        ("/tmp/evil\x1b[31m", None),
+        ("/tmp/a/../b", None),
+    ):
+        with monkeypatch.context() as mp:
+            mp.delenv("PACT_HOME", raising=False)
+            mp.setenv("HOME", poisoned_home)
+            if agy_override is None:
+                mp.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+            else:
+                mp.setenv("ANTIGRAVITY_CONFIG_DIR", agy_override)
+            rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (poisoned_home, agy_override, cap)
+            assert "Traceback" not in cap.err
+            assert "\x1b" not in cap.out and "\x1b" not in cap.err
+            doc = json.loads(cap.out)
+            assert any(err.startswith("invalid_state_root:") for err in doc["errors"]), (
+                poisoned_home,
+                agy_override,
+                doc["errors"],
+            )
+
+    # 2) R22-S1: poisoned HOME with explicit --state-root <safe> directly exercises resolve_antigravity_home() & contract_payload fallback
+    for poisoned_home, agy_override in (
+        ("/tmp/evil\x1b[31m", "~/cfg"),
+        ("/tmp/evil\x1b[31m", None),
+        ("/tmp/a/../b", None),
+    ):
+        with monkeypatch.context() as mp:
+            mp.setenv("HOME", poisoned_home)
+            if agy_override is None:
+                mp.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+            else:
+                mp.setenv("ANTIGRAVITY_CONFIG_DIR", agy_override)
+            rc = cli.main(
+                ["doctor", "--adapter", "antigravity", "--state-root", str(state), "--json"]
+            )
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (poisoned_home, agy_override, cap)
+            assert "Traceback" not in cap.err
+            assert "\x1b" not in cap.out and "\x1b" not in cap.err
+            doc = json.loads(cap.out)
+            assert any(err.startswith("antigravity_home_invalid:") for err in doc["errors"]), (
+                poisoned_home,
+                agy_override,
+                doc["errors"],
+            )
+
+    # 3) R22-S2: PACT_HOME="~no_such_user_xyz/state" and PACT_HOME="/tmp/a/../b" -> exit 1 invalid_state_root
+    for bad_pact_home in ("~no_such_user_xyz/state", "/tmp/a/../b"):
+        with monkeypatch.context() as mp:
+            mp.setenv("PACT_HOME", bad_pact_home)
+            rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (bad_pact_home, cap)
+            assert "Traceback" not in cap.err
+            doc = json.loads(cap.out)
+            assert any(err.startswith("invalid_state_root:") for err in doc["errors"]), (
+                bad_pact_home,
+                doc["errors"],
+            )
+
+    # 4) R22-S2: unset HOME / failing Path.home() with explicit abs --state-root + ANTIGRAVITY_CONFIG_DIR degrades cleanly
+    with monkeypatch.context() as mp:
+        mp.delenv("HOME", raising=False)
+        mp.delenv("PACT_HOME", raising=False)
+        mp.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+
+        def _boom_home(cls: type[Path] = Path) -> Path:
+            raise RuntimeError("Could not determine home directory.")
+
+        mp.setattr(Path, "home", classmethod(_boom_home))
+        rc = cli.main(
+            ["doctor", "--adapter", "antigravity", "--state-root", str(state), "--json"]
+        )
+        cap = capsys.readouterr()
+        assert "Traceback" not in cap.err
+        doc = json.loads(cap.out)
+        assert rc == cli.EXIT_OK, (rc, doc["errors"], cap.err)
+        assert doc["errors"] == []
+        assert doc["memory_dir"] is None
+        assert doc["backlog_dir"] is None
+        assert doc["antigravity_plugin"]["installed"] is True
+
+    # 5) R22-N1: partial unsafe mcp_config.json env (only one of PACT_HOME / CLAUDE_CONFIG_DIR set) records antigravity_mcp_env_unsafe and skips probing
+    probe_calls: list[object] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            cli,
+            "_probe_antigravity_mcp_server",
+            lambda *a, **kw: (probe_calls.append((a, kw)), {"ok": True, "tools": []})[1],
+        )
+
+        # (a) Only PACT_HOME="~no_such_user_xyz/s", CLAUDE_CONFIG_DIR omitted
+        partial_bad = json.loads(json.dumps(orig_mcp))
+        partial_bad["mcpServers"]["pact"]["env"].pop("CLAUDE_CONFIG_DIR", None)
+        partial_bad["mcpServers"]["pact"]["env"]["PACT_HOME"] = "~no_such_user_xyz/s"
+        mcp_path.write_text(json.dumps(partial_bad, indent=2) + "\n", encoding="utf-8")
+        rc_p = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_p = capsys.readouterr()
+        assert rc_p == cli.EXIT_PROBLEM, cap_p
+        assert "Traceback" not in cap_p.err
+        doc_p = json.loads(cap_p.out)
+        assert any(err.startswith("antigravity_mcp_env_unsafe:") for err in doc_p["errors"]), (
+            doc_p["errors"]
+        )
+        assert not any(
+            w.startswith("antigravity_mcp_env_incomplete:") for w in doc_p["warnings"]
+        ), doc_p["warnings"]
+        assert probe_calls == [], f"probe must be skipped on partial unsafe env, got {probe_calls}"
+
+        # (b) Only CLAUDE_CONFIG_DIR="~/s" under poisoned HOME with explicit abs --state-root + ANTIGRAVITY_CONFIG_DIR
+        partial_claude = json.loads(json.dumps(orig_mcp))
+        partial_claude["mcpServers"]["pact"]["env"].pop("PACT_HOME", None)
+        partial_claude["mcpServers"]["pact"]["env"]["CLAUDE_CONFIG_DIR"] = "~/s"
+        mcp_path.write_text(json.dumps(partial_claude, indent=2) + "\n", encoding="utf-8")
+        mp.setenv("HOME", "/tmp/evil\x1b[31m")
+        rc_c = cli.main(
+            ["doctor", "--adapter", "antigravity", "--state-root", str(state), "--json"]
+        )
+        cap_c = capsys.readouterr()
+        assert rc_c == cli.EXIT_PROBLEM, cap_c
+        assert "Traceback" not in cap_c.err
+        assert "\x1b" not in cap_c.out and "\x1b" not in cap_c.err
+        doc_c = json.loads(cap_c.out)
+        assert any(err.startswith("antigravity_mcp_env_unsafe:") for err in doc_c["errors"]), (
+            doc_c["errors"]
+        )
+        assert probe_calls == [], f"probe must be skipped on partial poisoned-HOME env, got {probe_calls}"
+
+    mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")

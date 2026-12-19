@@ -264,6 +264,13 @@ _SPAWN_CHILD_JSON_ID_RE = re.compile(
 _SPAWN_CHILD_TEXT_ID_RE = re.compile(
     r"\b(?:conversation|session)[_ -]?id\s*[:=]\s*([A-Za-z0-9/_-]+)", re.IGNORECASE
 )
+_SPAWN_ENVELOPE_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"spawned\b[^\n]{0,80}?\b(?:(?:child[_ -]?)?conversation|session|agent)[_ -]?id"
+    r"|(?:child[_ -]?)?conversation[_ -]?id"
+    r")\s*[:=]\s*([A-Za-z0-9/_-]+)",
+    re.IGNORECASE,
+)
 _TEXT_CHILD_ID_SHAPE_RE = re.compile(r"[0-9/_-]")
 _NON_CHILD_ID_PLACEHOLDERS: frozenset[str] = frozenset(
     {
@@ -1595,30 +1602,113 @@ def _sanitize_teammate_agent_name(value: Any) -> str | None:
 def _extract_spawned_child_ids(
     result_value: Any, *, exclude_id: str | None = None
 ) -> list[str]:
-    """Extract spawned child conversation IDs from PostToolUse(invoke_subagent|swarm) result."""
-    candidates: list[str] = []
+    """Extract spawned child conversation IDs from PostToolUse(invoke_subagent|swarm) result.
 
-    def _collect_from_mapping(obj: Mapping[str, Any]) -> None:
-        for key in ("conversationId", "conversation_id", "sessionId", "session_id"):
+    Prioritizes structured JSON objects/arrays and explicit start-of-line host
+    spawn-envelope records (e.g. ``Spawned conversation id: <id>``,
+    ``conversationId: <id>``, standalone JSON lines) over embedded free-form
+    prose tokens, falling back to prose regexes only when no structured/host
+    IDs are found (R22-C-S1).
+    """
+    exclude_key = _role_session_key(exclude_id) if exclude_id else None
+
+    def _filter_candidates(raw_candidates: Sequence[str]) -> list[str]:
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for raw in raw_candidates:
+            raw_clean = raw.strip()
+            if not raw_clean:
+                continue
+            raw_leaf = _extract_conversation_leaf(raw_clean)
+            if (
+                raw_clean.lower() in _NON_CHILD_ID_PLACEHOLDERS
+                or raw_leaf.lower() in _NON_CHILD_ID_PLACEHOLDERS
+            ):
+                continue
+            child_key = _role_session_key(raw_clean)
+            if not child_key or child_key.lower() in _NON_CHILD_ID_PLACEHOLDERS:
+                continue
+            if exclude_key is not None and child_key == exclude_key:
+                continue
+            if child_key in seen:
+                continue
+            seen.add(child_key)
+            ordered.append(child_key)
+        return ordered
+
+    def _collect_from_mapping(obj: Mapping[str, Any], dest: list[str]) -> None:
+        for key in (
+            "childConversationId",
+            "child_conversation_id",
+            "conversationId",
+            "conversation_id",
+            "sessionId",
+            "session_id",
+            "agent_id",
+        ):
             val = obj.get(key)
             if isinstance(val, str) and val.strip():
-                candidates.append(val.strip())
+                dest.append(val.strip())
         for list_key in ("subagents", "Subagents", "workers", "agents"):
             nested = obj.get(list_key)
             if isinstance(nested, list):
                 for item in nested:
                     if isinstance(item, Mapping):
-                        _collect_from_mapping(item)
+                        _collect_from_mapping(item, dest)
 
+    def _collect_from_json_value(parsed: Any, dest: list[str]) -> None:
+        if isinstance(parsed, Mapping):
+            _collect_from_mapping(parsed, dest)
+        elif isinstance(parsed, list):
+            for item in parsed:
+                if isinstance(item, Mapping):
+                    _collect_from_mapping(item, dest)
+
+    candidates: list[str] = []
     if isinstance(result_value, Mapping):
-        _collect_from_mapping(result_value)
-    elif isinstance(result_value, list):
+        _collect_from_mapping(result_value, candidates)
+        return _filter_candidates(candidates)
+    if isinstance(result_value, list):
         for item in result_value:
             if isinstance(item, Mapping):
-                _collect_from_mapping(item)
+                _collect_from_mapping(item, candidates)
             elif isinstance(item, str) and item.strip():
                 candidates.extend(_extract_spawned_child_ids(item, exclude_id=exclude_id))
-    elif isinstance(result_value, str) and result_value.strip():
+        return _filter_candidates(candidates)
+    if isinstance(result_value, str) and result_value.strip():
+        stripped_result = result_value.strip()
+        structured_candidates: list[str] = []
+        parsed_whole: Any = None
+        if stripped_result[:1] in ("{", "["):
+            try:
+                parsed_whole = json.loads(stripped_result)
+            except (ValueError, RecursionError):
+                parsed_whole = None
+        if isinstance(parsed_whole, (Mapping, list)):
+            _collect_from_json_value(parsed_whole, structured_candidates)
+        else:
+            for line in result_value.splitlines():
+                stripped_line = line.strip()
+                if not stripped_line:
+                    continue
+                if stripped_line[:1] in ("{", "["):
+                    try:
+                        parsed_line = json.loads(stripped_line)
+                    except (ValueError, RecursionError):
+                        parsed_line = None
+                    if isinstance(parsed_line, (Mapping, list)):
+                        _collect_from_json_value(parsed_line, structured_candidates)
+                        continue
+                env_match = _SPAWN_ENVELOPE_LINE_RE.match(stripped_line)
+                if env_match is not None:
+                    val = env_match.group(1)
+                    if _TEXT_CHILD_ID_SHAPE_RE.search(val):
+                        structured_candidates.append(val)
+
+        structured_ordered = _filter_candidates(structured_candidates)
+        if structured_ordered:
+            return structured_ordered
+
         positioned: list[tuple[int, str]] = []
         for match in _SPAWN_CHILD_JSON_ID_RE.finditer(result_value):
             positioned.append((match.start(), match.group(1)))
@@ -1629,29 +1719,7 @@ def _extract_spawned_child_ids(
         positioned.sort(key=lambda item: item[0])
         candidates.extend(val for _, val in positioned)
 
-    exclude_key = _role_session_key(exclude_id) if exclude_id else None
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for raw in candidates:
-        raw_clean = raw.strip()
-        if not raw_clean:
-            continue
-        raw_leaf = _extract_conversation_leaf(raw_clean)
-        if (
-            raw_clean.lower() in _NON_CHILD_ID_PLACEHOLDERS
-            or raw_leaf.lower() in _NON_CHILD_ID_PLACEHOLDERS
-        ):
-            continue
-        child_key = _role_session_key(raw_clean)
-        if not child_key or child_key.lower() in _NON_CHILD_ID_PLACEHOLDERS:
-            continue
-        if exclude_key is not None and child_key == exclude_key:
-            continue
-        if child_key in seen:
-            continue
-        seen.add(child_key)
-        ordered.append(child_key)
-    return ordered
+    return _filter_candidates(candidates)
 
 
 def _spec_type_and_name(spec: Mapping[str, Any]) -> tuple[str | None, str | None]:
@@ -1661,6 +1729,7 @@ def _spec_type_and_name(spec: Mapping[str, Any]) -> tuple[str | None, str | None
         or spec.get("subagent_type")
         or spec.get("type_name")
         or spec.get("agentType")
+        or spec.get("agent_type")
     )
     agent_type = _sanitize_teammate_agent_type(raw_type)
     explicit_name = _sanitize_teammate_agent_name(
@@ -1708,6 +1777,7 @@ def record_spawned_children(
     child_ids = _extract_spawned_child_ids(result_text, exclude_id=root_key)
     if not child_ids:
         return []
+    effective_child_ids = child_ids[: len(child_specs)] if child_specs else child_ids
 
     state_dir = harness_state_dir(state_root)
     path = state_dir / ROLES_FILENAME
@@ -1721,7 +1791,7 @@ def record_spawned_children(
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
             sessions = state["sessions"]
-            for idx, child_id in enumerate(child_ids):
+            for idx, child_id in enumerate(effective_child_ids):
                 child_key = _role_session_key(child_id)
                 existing = sessions.get(child_key)
                 if isinstance(existing, dict):
@@ -2461,7 +2531,9 @@ def _normalize_team_name(raw_name: str) -> str:
         or not _SAFE_PATH_COMPONENT_RE.fullmatch(raw_name)
     ):
         raise ValueError(f"unsafe team name: {raw_name!r}")
-    slug = re.sub(r"[^a-z0-9]+", "-", raw_name.lower()).strip("-")[:64].rstrip("-")
+    if len(raw_name) <= 64 and _BOARD_SLUG_RE.fullmatch(raw_name):
+        return raw_name
+    slug = re.sub(r"[^a-z0-9-]+", "-", raw_name.lower()).strip("-")[:64].rstrip("-")
     if slug and _BOARD_SLUG_RE.fullmatch(slug):
         return slug
     digest = hashlib.sha256(raw_name.encode("utf-8")).hexdigest()[:8]
@@ -2493,11 +2565,17 @@ def _normalize_member_name(raw_name: str, *, fallback_prefix: str = "agent") -> 
 
 
 def team_name_for_session(session_id: str) -> str:
-    """Derive the session team name matching vendored ``generate_team_name``."""
+    """Derive the session team name matching vendored ``generate_team_name`` (R22-C-B1)."""
     cleaned = str(session_id or "")
-    suffix = re.sub(r"[^a-f0-9-]+", "", cleaned.lower()[:8]).strip("-")
-    suffix = re.sub(r"-+", "-", suffix)
-    return f"session-{suffix or '00000000'}"
+    suffix = re.sub(r"[^a-f0-9-]", "", cleaned[:8])
+    candidate = f"session-{suffix}" if suffix else ""
+    if candidate and _BOARD_SLUG_RE.fullmatch(candidate):
+        return candidate
+    trimmed = suffix.rstrip("-")
+    candidate_trimmed = f"session-{trimmed}" if trimmed else ""
+    if candidate_trimmed and _BOARD_SLUG_RE.fullmatch(candidate_trimmed):
+        return candidate_trimmed
+    return "session-00000000"
 
 
 def _project_slug(project_dir: str | None) -> str:
@@ -2799,11 +2877,14 @@ def _ensure_team_locked(
     session_id: str,
     cwd: str,
     dir_fd: int | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     """Create or read ``config.json`` under an already-held team lock.
 
     Refuses to overwrite an existing non-empty ``config.json`` on read/parse error
     so transient failures or manual edits cannot wipe an active roster.
+    Returns ``None`` when an existing ``config.json`` belongs to a different
+    ``leadSessionId`` or team name so colliding 8-hex session prefixes never
+    corrupt another session's mirror (R22-C-B1).
     Omits ephemeral hook ``leadProcess`` (F-20) and tags ``mirroredBy`` (§4.6).
     """
     config_path = team_dir / "config.json"
@@ -2825,18 +2906,32 @@ def _ensure_team_locked(
 
     existing = _read_json_safe(config_path, dir_fd=dir_fd)
     if existing is not None and isinstance(existing.get("members"), list):
+        expected_sid = str(session_id or "").strip()
+        existing_sid = (
+            existing.get("leadSessionId").strip()
+            if isinstance(existing.get("leadSessionId"), str)
+            else ""
+        )
+        if (
+            not expected_sid
+            or not existing_sid
+            or existing.get("name") != team_name
+            or existing_sid != expected_sid
+        ):
+            return None
         return existing
     if existing_size is not None and existing_size > 0:
         raise AntigravityBridgeError(
             f"refusing to overwrite unreadable existing team config: {config_path}"
         )
 
+    clean_session_id = str(session_id or "").strip()
     now_ms = int(time.time() * 1000)
     config: dict[str, Any] = {
         "name": team_name,
         "createdAt": now_ms,
         "leadAgentId": f"team-lead@{team_name}",
-        "leadSessionId": str(session_id or ""),
+        "leadSessionId": clean_session_id,
         "mirroredBy": MIRRORED_BY_TAG,
         "members": [
             {
@@ -2848,7 +2943,7 @@ def _ensure_team_locked(
                 "cwd": _normalize_team_cwd(cwd),
                 "subscriptions": [],
                 "backendType": "in-process",
-                "leadSessionId": str(session_id or ""),
+                "leadSessionId": clean_session_id,
             }
         ],
     }
@@ -2867,9 +2962,11 @@ def ensure_team(
 
     Acquires ``<state_root>/pact-harness/.legacy-projection.lock`` (shared with
     ``mcp/board_legacy.py``) and yields ownership without writing when
-    ``<state_root>/kimi-code/legacy-project.json`` exists or when
+    ``<state_root>/kimi-code/legacy-project.json`` exists, when
     ``teams/<team_name>/config.json`` already exists without
-    ``mirroredBy == "antigravity-bridge"`` (R5-B3(a) / §4.6).
+    ``mirroredBy == "antigravity-bridge"`` (R5-B3(a) / §4.6), or when an
+    existing bridge-mirrored config belongs to a different ``leadSessionId``
+    (R22-C-B1).
     """
     if not team_name:
         return None
@@ -2882,17 +2979,20 @@ def ensure_team(
         inboxes_dir = team_dir / "inboxes"
         with _safe_dir_fd(team_dir, anchor=root, create=True) as team_fd:
             assert team_fd is not None
-            with _safe_dir_fd(inboxes_dir, anchor=root, create=True):
-                pass
             lock_path = team_dir / ".config.lock"
             with _exclusive_file_lock(lock_path, dir_fd=team_fd):
-                return _ensure_team_locked(
+                config = _ensure_team_locked(
                     team_dir,
                     team_name=normalized_team,
                     session_id=session_id,
                     cwd=cwd,
                     dir_fd=team_fd,
                 )
+                if config is None:
+                    return None
+                with _safe_dir_fd(inboxes_dir, anchor=root, create=True):
+                    pass
+                return config
 
 
 def record_team_member(
@@ -2955,76 +3055,78 @@ def record_team_member(
         with _safe_dir_fd(team_dir, anchor=root, create=not board_owned) as team_fd:
             if team_fd is None:
                 return None
-            with _safe_dir_fd(inboxes_dir, anchor=root, create=True) as inboxes_fd:
-                assert inboxes_fd is not None
-                with _exclusive_file_lock(lock_path, dir_fd=team_fd):
-                    if board_owned:
-                        config = _read_json_safe(config_path, dir_fd=team_fd)
-                        if (
-                            not isinstance(config, dict)
-                            or config.get("name") != normalized_team
-                            or config.get("leadSessionId") != str(session_id or "").strip()
-                            or not isinstance(config.get("members"), list)
-                        ):
-                            return None
-                    else:
-                        config = _ensure_team_locked(
-                            team_dir,
-                            team_name=normalized_team,
-                            session_id=session_id,
-                            cwd=cwd,
-                            dir_fd=team_fd,
-                        )
-                    lead_agent_id = config.get("leadAgentId")
-                    lead_prefix = (
-                        lead_agent_id.split("@", 1)[0].strip().lower()
-                        if isinstance(lead_agent_id, str) and "@" in lead_agent_id
-                        else ""
-                    )
-                    if lead_prefix and member_name == lead_prefix:
+            with _exclusive_file_lock(lock_path, dir_fd=team_fd):
+                if board_owned:
+                    config = _read_json_safe(config_path, dir_fd=team_fd)
+                    if (
+                        not isinstance(config, dict)
+                        or config.get("name") != normalized_team
+                        or config.get("leadSessionId") != str(session_id or "").strip()
+                        or not isinstance(config.get("members"), list)
+                    ):
                         return None
-                    members = config.get("members")
-                    if not isinstance(members, list):
-                        members = []
-                        config["members"] = members
-                    known = any(
-                        isinstance(member, dict) and member.get("name") == member_name
-                        for member in members
+                else:
+                    config = _ensure_team_locked(
+                        team_dir,
+                        team_name=normalized_team,
+                        session_id=session_id,
+                        cwd=cwd,
+                        dir_fd=team_fd,
                     )
-                    if not known:
-                        member_cwd = (
-                            str(board_canonical_project)
-                            if board_owned and board_canonical_project is not None
-                            else _normalize_team_cwd(cwd)
-                        )
-                        member_entry: dict[str, Any] = {
-                            "agentId": f"{member_name}@{normalized_team}",
-                            "name": member_name,
-                            "agentType": effective_agent_type,
-                            "joinedAt": int(time.time() * 1000),
-                            "cwd": member_cwd,
-                            "subscriptions": [],
-                            "backendType": "in-process",
-                        }
-                        if board_owned:
-                            member_entry["mirroredBy"] = MIRRORED_BY_TAG
-                        members.append(member_entry)
-                        stopped = config.get("stopped")
-                        if isinstance(stopped, list):
-                            remaining = [
-                                entry
-                                for entry in stopped
-                                if not (
-                                    isinstance(entry, dict)
-                                    and entry.get("name") == member_name
-                                )
-                            ]
-                            if remaining:
-                                config["stopped"] = remaining
-                            else:
-                                config.pop("stopped", None)
-                        _write_json_atomic_safe(config_path, config, dir_fd=team_fd)
+                    if config is None:
+                        return None
+                lead_agent_id = config.get("leadAgentId")
+                lead_prefix = (
+                    lead_agent_id.split("@", 1)[0].strip().lower()
+                    if isinstance(lead_agent_id, str) and "@" in lead_agent_id
+                    else ""
+                )
+                if lead_prefix and member_name == lead_prefix:
+                    return None
+                members = config.get("members")
+                if not isinstance(members, list):
+                    members = []
+                    config["members"] = members
+                known = any(
+                    isinstance(member, dict) and member.get("name") == member_name
+                    for member in members
+                )
+                if not known:
+                    member_cwd = (
+                        str(board_canonical_project)
+                        if board_owned and board_canonical_project is not None
+                        else _normalize_team_cwd(cwd)
+                    )
+                    member_entry: dict[str, Any] = {
+                        "agentId": f"{member_name}@{normalized_team}",
+                        "name": member_name,
+                        "agentType": effective_agent_type,
+                        "joinedAt": int(time.time() * 1000),
+                        "cwd": member_cwd,
+                        "subscriptions": [],
+                        "backendType": "in-process",
+                    }
+                    if board_owned:
+                        member_entry["mirroredBy"] = MIRRORED_BY_TAG
+                    members.append(member_entry)
+                    stopped = config.get("stopped")
+                    if isinstance(stopped, list):
+                        remaining = [
+                            entry
+                            for entry in stopped
+                            if not (
+                                isinstance(entry, dict)
+                                and entry.get("name") == member_name
+                            )
+                        ]
+                        if remaining:
+                            config["stopped"] = remaining
+                        else:
+                            config.pop("stopped", None)
+                    _write_json_atomic_safe(config_path, config, dir_fd=team_fd)
 
+                with _safe_dir_fd(inboxes_dir, anchor=root, create=True) as inboxes_fd:
+                    assert inboxes_fd is not None
                     inbox_path = inboxes_dir / f"{member_name}.json"
                     try:
                         inbox_st = os.stat(
@@ -3047,7 +3149,7 @@ def record_team_member(
                             {"name": member_name, "team": normalized_team, "messages": []},
                             dir_fd=inboxes_fd,
                         )
-                    return config
+                return config
 
 
 def _team_name_for_event(state_root: Path, event: EventV1) -> str:
@@ -5271,15 +5373,29 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
     return None
 
 
+def _validate_cli_config_value(raw_val: str) -> str | None:
+    """Validate one CLI ``--config`` path identically to ``load_bridge_config`` (R22-B1)."""
+    if not raw_val.strip():
+        return "missing or empty --config path"
+    try:
+        _assert_no_control_chars_in_path(raw_val, "config")
+        expanded = Path(raw_val).expanduser()
+        _assert_no_control_chars_in_path(str(expanded), "config")
+    except (OSError, ValueError, RuntimeError) as exc:
+        return f"invalid --config path: {exc}"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class _CliArgvScan:
-    """Single-pass strict scan result for Antigravity hook CLI argv (R11-B1 / R20-S3 SSOT)."""
+    """Single-pass strict scan result for Antigravity hook CLI argv (R11-B1 / R20-S3 / R22-B1 SSOT)."""
 
     found: dict[str, str | None]
     config_dangling: bool
     saw_help: bool
     has_error: bool
     override_error: str | None = None
+    config_error: str | None = None
 
 
 def _is_option_like_token(token: str, option_map: Mapping[str, str]) -> bool:
@@ -5289,13 +5405,15 @@ def _is_option_like_token(token: str, option_map: Mapping[str, str]) -> bool:
 
 
 def _scan_cli_argv(raw_argv: Sequence[str]) -> _CliArgvScan:
-    """Single-pass strict scanner for Antigravity hook argv (F-25 / R9-B1 / R11-B1 / R20-S3).
+    """Single-pass strict scanner for Antigravity hook argv (F-25 / R9-B1 / R11-B1 / R20-S3 / R22-B1).
 
     Never consumes another option-like token starting with ``"-"`` as the value
     of a preceding option (e.g. ``--config --event PreToolUse``,
-    ``--state-root --event PreToolUse``, ``--config --help``). Any dangling or
-    empty/blank ``--config`` anywhere in ``raw_argv`` sets sticky
-    ``config_dangling = True``, clears ``config``, and marks ``has_error = True``.
+    ``--state-root --event PreToolUse``, ``--config --help``). Any dangling,
+    empty/blank, unexpandable, or control-char-contaminated ``--config``
+    anywhere in ``raw_argv`` (even if followed by ``--help`` or a later valid
+    ``--config``) sets sticky ``config_dangling = True``, clears ``config``,
+    records ``config_error``, and marks ``has_error = True``.
     Any dangling or invalid ``--state-root`` / ``--warm-socket`` / ``--plugin-root``
     / ``--python`` occurrence before ``"--"`` (even if shadowed by a later valid
     occurrence) sets sticky ``override_error`` and ``has_error = True`` so healthy
@@ -5303,6 +5421,7 @@ def _scan_cli_argv(raw_argv: Sequence[str]) -> _CliArgvScan:
     """
     found: dict[str, str | None] = {dest: None for dest in _CLI_VALUE_OPTIONS.values()}
     config_dangling = False
+    config_error: str | None = None
     saw_help = False
     has_error = False
     override_error: str | None = None
@@ -5325,10 +5444,13 @@ def _scan_cli_argv(raw_argv: Sequence[str]) -> _CliArgvScan:
             ):
                 val = raw_argv[idx + 1]
                 if dest == "config":
-                    if not val.strip():
+                    cfg_err = _validate_cli_config_value(val)
+                    if cfg_err is not None:
                         config_dangling = True
                         found["config"] = None
                         has_error = True
+                        if config_error is None:
+                            config_error = cfg_err
                     elif not config_dangling:
                         found["config"] = val
                 else:
@@ -5344,6 +5466,8 @@ def _scan_cli_argv(raw_argv: Sequence[str]) -> _CliArgvScan:
             if dest == "config":
                 config_dangling = True
                 found["config"] = None
+                if config_error is None:
+                    config_error = "missing or empty --config path"
             elif token in _CLI_OVERRIDE_SPECS and override_error is None:
                 override_error = f"missing value for {token}"
             idx += 1
@@ -5355,10 +5479,13 @@ def _scan_cli_argv(raw_argv: Sequence[str]) -> _CliArgvScan:
                 matched_eq = True
                 val = token[len(prefix) :]
                 if dest == "config":
-                    if not val.strip():
+                    cfg_err = _validate_cli_config_value(val)
+                    if cfg_err is not None:
                         config_dangling = True
                         found["config"] = None
                         has_error = True
+                        if config_error is None:
+                            config_error = cfg_err
                     elif not config_dangling:
                         found["config"] = val
                 else:
@@ -5381,6 +5508,7 @@ def _scan_cli_argv(raw_argv: Sequence[str]) -> _CliArgvScan:
         saw_help=saw_help,
         has_error=has_error,
         override_error=override_error,
+        config_error=config_error,
     )
 
 
@@ -5393,10 +5521,11 @@ def is_clean_hook_help_request(raw_argv: Sequence[str]) -> bool:
 def _extract_pre_parse_hints(
     raw_argv: Sequence[str], *, event_hint: str | None = None
 ) -> tuple[str, argparse.Namespace]:
-    """Scan ``raw_argv`` before argparse runs so errors and malformed help fail closed (F-25 / R9-B1 / R11-B1 / R20-S3)."""
+    """Scan ``raw_argv`` before argparse runs so errors and malformed help fail closed (F-25 / R9-B1 / R11-B1 / R20-S3 / R22-B1)."""
     scan = _scan_cli_argv(raw_argv)
     ns_dict: dict[str, Any] = dict(scan.found)
     ns_dict["config_dangling"] = scan.config_dangling
+    ns_dict["config_error"] = scan.config_error
     ns_dict["saw_help"] = scan.saw_help
     ns_dict["has_error"] = scan.has_error
     ns_dict["override_error"] = scan.override_error
@@ -5478,7 +5607,9 @@ def _resolve_cli_override(
 
 def _load_effective_config(args: argparse.Namespace) -> BridgeConfig:
     if getattr(args, "config_dangling", False):
-        raise ValueError("missing or empty --config path")
+        raise ValueError(
+            str(getattr(args, "config_error", None) or "missing or empty --config path")
+        )
     override_err = getattr(args, "override_error", None)
     if override_err:
         raise ValueError(str(override_err))
@@ -5585,7 +5716,10 @@ def run_cli_hook(
         or (pre_hint_ns.saw_help and pre_hint_ns.has_error)
     ):
         detail = (
-            "missing or empty --config path"
+            str(
+                getattr(pre_hint_ns, "config_error", None)
+                or "missing or empty --config path"
+            )
             if pre_hint_ns.config_dangling
             else (
                 str(pre_hint_ns.override_error)
@@ -5636,6 +5770,7 @@ def run_cli_hook(
         return 0
 
     setattr(args, "config_dangling", bool(getattr(pre_hint_ns, "config_dangling", False)))
+    setattr(args, "config_error", getattr(pre_hint_ns, "config_error", None))
     setattr(args, "override_error", getattr(pre_hint_ns, "override_error", None))
 
     raw_hint = event_hint if event_hint is not None else getattr(args, "event", None)

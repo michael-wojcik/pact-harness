@@ -442,9 +442,9 @@ def _spawn_payload_from_spec(spec: Mapping[str, Any]) -> dict[str, Any]:
     """Extract canonical agent.spawn.pre payload fields from one subagent spec."""
     payload: dict[str, Any] = {}
     raw_subagent_type = (
-        _string(spec.get("TypeName"))
-        or _string(spec.get("subagent_type"))
-        or _string(spec.get("type_name"))
+        _string(spec.get("TypeName")) or _string(spec.get("subagent_type"))
+        or _string(spec.get("type_name")) or _string(spec.get("agentType"))
+        or _string(spec.get("agent_type"))
     )
     subagent_type = raw_subagent_type.strip() if raw_subagent_type is not None else None
     role = _string(spec.get("Role")) or _string(spec.get("role"))

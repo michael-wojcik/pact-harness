@@ -45,6 +45,7 @@ from .paths import (
     plugin_dir,
     plugin_source,
     resolve_backlog_dir,
+    resolve_compat_root,
     resolve_kimi_code_home,
     resolve_memory_dir,
     resolve_plugin_root,
@@ -2139,48 +2140,64 @@ def _doctor_antigravity_plugin_with_paths(
                         except (OSError, RuntimeError, ValueError):
                             resolved_eff = effective_state_root
 
-                        emitted_eff_mismatch_warn = False
+                        # R22-N1: expand and control-check each non-empty PACT_HOME / CLAUDE_CONFIG_DIR
+                        # independently BEFORE the completeness check so partial unsafe env records
+                        # antigravity_mcp_env_unsafe and skips _probe_antigravity_mcp_server().
+                        expanded_env_paths: dict[str, Path] = {}
                         if not mcp_env_paths_unsafe:
-                            if mcp_pact_home and mcp_claude_cfg:
+                            for env_key, env_val in (
+                                ("PACT_HOME", mcp_pact_home),
+                                ("CLAUDE_CONFIG_DIR", mcp_claude_cfg),
+                            ):
+                                if not env_val:
+                                    continue
                                 try:
-                                    expanded_pact = Path(mcp_pact_home).expanduser()
-                                    expanded_claude = Path(mcp_claude_cfg).expanduser()
+                                    expanded_val = Path(env_val).expanduser()
                                 except (OSError, RuntimeError, ValueError) as exc:
                                     errors.append(
-                                        "antigravity_mcp_env_unsafe: mcp_config.json "
-                                        "PACT_HOME/CLAUDE_CONFIG_DIR cannot expand home "
-                                        f"directory: {_forge_display_text(str(exc))}"
+                                        f"antigravity_mcp_env_unsafe: mcp_config.json {env_key} "
+                                        "cannot expand home directory: "
+                                        f"{_forge_display_text(str(exc))}"
                                     )
+                                    mcp_env_paths_unsafe = True
                                     mcp_shape_ok = False
                                 else:
-                                    if _has_unsafe_path_controls(
-                                        str(expanded_pact)
-                                    ) or _has_unsafe_path_controls(str(expanded_claude)):
+                                    if _has_unsafe_path_controls(str(expanded_val)):
                                         errors.append(
-                                            "antigravity_mcp_env_unsafe: mcp_config.json "
-                                            "PACT_HOME/CLAUDE_CONFIG_DIR expands to unsafe "
-                                            "control characters"
+                                            f"antigravity_mcp_env_unsafe: mcp_config.json {env_key} "
+                                            "expands to unsafe control characters"
                                         )
+                                        mcp_env_paths_unsafe = True
                                         mcp_shape_ok = False
                                     else:
-                                        try:
-                                            resolved_pact = expanded_pact.resolve()
-                                            resolved_claude = expanded_claude.resolve()
-                                        except (OSError, RuntimeError, ValueError):
-                                            resolved_pact = expanded_pact
-                                            resolved_claude = expanded_claude
-                                        if resolved_pact != resolved_claude:
-                                            warnings.append(
-                                                "antigravity_mcp_state_root_mismatch: mcp_config.json "
-                                                "PACT_HOME differs from CLAUDE_CONFIG_DIR"
-                                            )
-                                        elif resolved_pact != resolved_eff:
-                                            warnings.append(
-                                                "antigravity_mcp_state_root_mismatch: mcp_config.json "
-                                                "state root disagrees with effective state root "
-                                                f"{_forge_display_text(str(effective_state_root))}"
-                                            )
-                                            emitted_eff_mismatch_warn = True
+                                        expanded_env_paths[env_key] = expanded_val
+
+                        emitted_eff_mismatch_warn = False
+                        if not mcp_env_paths_unsafe:
+                            if (
+                                "PACT_HOME" in expanded_env_paths
+                                and "CLAUDE_CONFIG_DIR" in expanded_env_paths
+                            ):
+                                expanded_pact = expanded_env_paths["PACT_HOME"]
+                                expanded_claude = expanded_env_paths["CLAUDE_CONFIG_DIR"]
+                                try:
+                                    resolved_pact = expanded_pact.resolve()
+                                    resolved_claude = expanded_claude.resolve()
+                                except (OSError, RuntimeError, ValueError):
+                                    resolved_pact = expanded_pact
+                                    resolved_claude = expanded_claude
+                                if resolved_pact != resolved_claude:
+                                    warnings.append(
+                                        "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                        "PACT_HOME differs from CLAUDE_CONFIG_DIR"
+                                    )
+                                elif resolved_pact != resolved_eff:
+                                    warnings.append(
+                                        "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                        "state root disagrees with effective state root "
+                                        f"{_forge_display_text(str(effective_state_root))}"
+                                    )
+                                    emitted_eff_mismatch_warn = True
                             elif raw_config_state_root is not None or mcp_pact_home or mcp_claude_cfg:
                                 # R5-B2: when pact-config.json pins stateRoot, mcp_config.json MUST pin
                                 # both PACT_HOME and CLAUDE_CONFIG_DIR; when unpinned, both omitted is
@@ -3468,6 +3485,111 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
     return payload
 
 
+def _has_dot_segments(raw_text: str) -> bool:
+    """Return True if ``raw_text`` contains ``.`` or ``..`` path segments."""
+    return any(seg in (".", "..") for seg in re.split(r"[/\\]", raw_text)) or any(
+        part in (".", "..") for part in Path(raw_text).parts
+    )
+
+
+def _validate_pact_home_env(
+    env: Mapping[str, str] | None = None,
+) -> tuple[StateRoot | None, str | None, str]:
+    """Validate raw ``PACT_HOME`` env (controls, ``.``/``..``, ``~user`` expansion) (R22-S2).
+
+    Returns ``(StateRoot_or_None, error_detail_or_None, raw_or_expanded_display)``.
+    Returns ``(None, None, "")`` when ``PACT_HOME`` is unset or whitespace-only.
+    """
+    environ = os.environ if env is None else env
+    raw_pact_home = environ.get("PACT_HOME") or ""
+    if not raw_pact_home:
+        return None, None, ""
+    if _has_unsafe_path_controls(raw_pact_home):
+        return (
+            None,
+            "PACT_HOME must not contain NUL or control/bidi characters: "
+            f"{_forge_display_text(raw_pact_home)}",
+            raw_pact_home,
+        )
+    stripped_ph = raw_pact_home.strip()
+    if not stripped_ph:
+        return None, None, ""
+    if _has_dot_segments(stripped_ph):
+        return (
+            None,
+            "PACT_HOME must not contain '.' or '..' segments: "
+            f"{_forge_display_text(stripped_ph)}",
+            stripped_ph,
+        )
+    try:
+        expanded_ph = Path(stripped_ph).expanduser()
+    except (OSError, RuntimeError, ValueError) as exc:
+        return (
+            None,
+            f"PACT_HOME cannot expand home directory: {_forge_display_text(str(exc))}",
+            stripped_ph,
+        )
+    expanded_text = str(expanded_ph)
+    if _has_unsafe_path_controls(expanded_text):
+        return (
+            None,
+            "expanded PACT_HOME must not contain NUL or control/bidi characters: "
+            f"{_forge_display_text(expanded_text)}",
+            expanded_text,
+        )
+    if _has_dot_segments(expanded_text):
+        return (
+            None,
+            "expanded PACT_HOME must not contain '.' or '..' segments: "
+            f"{_forge_display_text(expanded_text)}",
+            expanded_text,
+        )
+    return StateRoot(path=expanded_ph, source="PACT_HOME"), None, expanded_text
+
+
+def _resolve_validated_state_root(
+    adapter: str,
+    env: Mapping[str, str] | None = None,
+) -> tuple[StateRoot | None, str | None, str, str]:
+    """Resolve and validate the default/env state root for ``adapter`` (R22-S2).
+
+    Returns ``(StateRoot_or_None, error_detail_or_None, display_path, source_label)``.
+    """
+    env_state, env_err, env_display = _validate_pact_home_env(env)
+    if env_err is not None:
+        return None, env_err, env_display, "PACT_HOME"
+    if env_state is not None:
+        return env_state, None, env_display, "PACT_HOME"
+
+    try:
+        resolved = resolve_state_root(adapter=adapter, env=env)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return (
+            None,
+            f"cannot resolve state root: {_forge_display_text(str(exc))}",
+            "",
+            "default",
+        )
+    resolved_text = str(resolved.path)
+    if _has_unsafe_path_controls(resolved_text):
+        return (
+            None,
+            "resolved state root must not contain NUL or control/bidi characters: "
+            f"{_forge_display_text(resolved_text)}",
+            resolved_text,
+            resolved.source,
+        )
+    if _has_dot_segments(resolved_text):
+        return (
+            None,
+            "resolved state root must not contain '.' or '..' segments: "
+            f"{_forge_display_text(resolved_text)}",
+            resolved_text,
+            resolved.source,
+        )
+    return resolved, None, resolved_text, resolved.source
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     # G-17: normalise before the implemented check, so `--adapter generic` and
     # `--adapter mcp` report the same platform rather than one claiming the
@@ -3489,10 +3611,31 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     root = find_harness_root()
     pin_payload: dict[str, Any] | None = None
     vendor_payload: dict[str, Any] | None = None
-    plugin = resolve_plugin_root(harness_root=root)
+    try:
+        plugin = resolve_plugin_root(harness_root=root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raw_plugin_env = (os.environ.get("PACT_PLUGIN_ROOT") or "").strip()
+        if raw_plugin_env:
+            try:
+                expanded_plugin_env = Path(raw_plugin_env).expanduser()
+            except (OSError, RuntimeError, ValueError):
+                plugin = None
+                errors.append(
+                    "plugin root invalid: PACT_PLUGIN_ROOT cannot expand home directory: "
+                    f"{_forge_display_text(str(exc))}"
+                )
+            else:
+                plugin = plugin_dir(expanded_plugin_env)
+        elif root is not None and (root / "vendor" / "pact-plugin").is_dir():
+            plugin = plugin_dir(root / "vendor" / "pact-plugin")
+        else:
+            plugin = None
     from .dev import git_dirty
 
-    source = plugin_source()
+    try:
+        source = plugin_source()
+    except (OSError, RuntimeError, ValueError):
+        source = "env" if (os.environ.get("PACT_PLUGIN_ROOT") or "").strip() else "vendored"
     if root is None:
         errors.append("harness root not found (no harness/pact-pin.json above this package)")
     else:
@@ -3577,15 +3720,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if cli_state_root is not None:
             effective_state = StateRoot(path=cli_state_root, source="--state-root")
         else:
-            try:
-                effective_state = resolve_state_root(adapter=adapter)
-            except (OSError, RuntimeError, ValueError) as exc:
-                invalid_state_root_display = os.environ.get("PACT_HOME") or ""
-                invalid_state_root_source = "PACT_HOME" if invalid_state_root_display else "default"
+            resolved_sr, sr_err, sr_display, sr_source = _resolve_validated_state_root(
+                adapter
+            )
+            if sr_err is not None or resolved_sr is None:
+                invalid_state_root_display = sr_display
+                invalid_state_root_source = sr_source
                 invalid_state_root_err = (
-                    "invalid_state_root: cannot resolve state root: "
-                    f"{_forge_display_text(str(exc))}"
+                    f"invalid_state_root: {sr_err or 'cannot resolve state root'}"
                 )
+            else:
+                effective_state = resolved_sr
 
     if invalid_state_root_err is not None or effective_state is None:
         early_errors = [*errors, invalid_state_root_err or "invalid_state_root: unavailable"]
@@ -4159,55 +4304,90 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "the G-21 amendment is void and the fallback tools are required"
             )
 
-    memory = resolve_memory_dir()
-    memory_display = _sanitize_path_display(str(memory), bound=512)
     try:
-        memory_exists = memory.is_dir()
-    except (OSError, ValueError):
-        memory_exists = False
-    if not memory_exists:
+        memory = resolve_memory_dir()
+    except (OSError, RuntimeError, ValueError) as exc:
+        memory_display: str | None = None
         notes.append(
-            f"memory directory not created yet: {memory_display} "
-            "(upstream creates it on first memory use)"
+            "memory directory unavailable: cannot resolve home directory: "
+            f"{_forge_display_text(str(exc))}"
         )
+    else:
+        memory_display = _sanitize_path_display(str(memory), bound=512)
+        try:
+            memory_exists = memory.is_dir()
+        except (OSError, ValueError):
+            memory_exists = False
+        if not memory_exists:
+            notes.append(
+                f"memory directory not created yet: {memory_display} "
+                "(upstream creates it on first memory use)"
+            )
 
-    from .state_contract import contract_payload, contract_problems
+    from .state_contract import CONTRACT, CONTRACT_ARTIFACT, contract_payload, contract_problems
+
+    def _fallback_contract() -> dict[str, Any]:
+        return {
+            "compat_root": str(resolve_compat_root(effective_state.path)),
+            "compat_writes": {},
+            "state_contract": [row.to_dict() for row in CONTRACT],
+            "contract_artifact": CONTRACT_ARTIFACT,
+        }
 
     try:
-        contract = contract_payload(
-            state_root=effective_state.path,
-            env=os.environ,
-            home=Path.home(),
-            cwd=Path.cwd(),
+        doctor_home: Path | None = Path.home()
+    except (OSError, RuntimeError, ValueError) as exc:
+        doctor_home = None
+        notes.append(
+            "state contract home-pinned checks skipped: cannot resolve home directory: "
+            f"{_forge_display_text(str(exc))}"
         )
-        contract_issues = contract_problems(
-            state_root=effective_state.path,
-            env=os.environ,
-            home=Path.home(),
-            cwd=Path.cwd(),
-        )
-    except PactHarnessError as exc:
-        if not any(err.startswith("antigravity_home_invalid:") for err in errors):
-            errors.append(
-                f"antigravity_home_invalid: {_forge_display_text(str(exc))}"
+
+    if doctor_home is None:
+        contract = _fallback_contract()
+        contract_issues: list[str] = []
+    else:
+        try:
+            contract = contract_payload(
+                state_root=effective_state.path,
+                env=os.environ,
+                home=doctor_home,
+                cwd=Path.cwd(),
             )
-        safe_env = {
-            key: value
-            for key, value in os.environ.items()
-            if key != "ANTIGRAVITY_CONFIG_DIR"
-        }
-        contract = contract_payload(
-            state_root=effective_state.path,
-            env=safe_env,
-            home=Path.home(),
-            cwd=Path.cwd(),
-        )
-        contract_issues = contract_problems(
-            state_root=effective_state.path,
-            env=safe_env,
-            home=Path.home(),
-            cwd=Path.cwd(),
-        )
+            contract_issues = contract_problems(
+                state_root=effective_state.path,
+                env=os.environ,
+                home=doctor_home,
+                cwd=Path.cwd(),
+            )
+        except (PactHarnessError, OSError, RuntimeError, ValueError) as exc:
+            if isinstance(exc, PactHarnessError) and not any(
+                err.startswith("antigravity_home_invalid:") for err in errors
+            ):
+                errors.append(
+                    f"antigravity_home_invalid: {_forge_display_text(str(exc))}"
+                )
+            safe_env = {
+                key: value
+                for key, value in os.environ.items()
+                if key != "ANTIGRAVITY_CONFIG_DIR"
+            }
+            try:
+                contract = contract_payload(
+                    state_root=effective_state.path,
+                    env=safe_env,
+                    home=doctor_home,
+                    cwd=Path.cwd(),
+                )
+                contract_issues = contract_problems(
+                    state_root=effective_state.path,
+                    env=safe_env,
+                    home=doctor_home,
+                    cwd=Path.cwd(),
+                )
+            except (PactHarnessError, OSError, RuntimeError, ValueError):
+                contract = _fallback_contract()
+                contract_issues = []
     errors.extend(_sanitize_path_display(item, bound=512) for item in contract_issues)
 
     # The lifecycle/wake-ledger/agent-memory block is DSH-specific (its strings
@@ -4283,7 +4463,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             compat_writes_display[class_id] = clean_entry
         else:
             compat_writes_display[class_id] = entry
-    backlog_display = _sanitize_path_display(str(resolve_backlog_dir()), bound=512)
+    try:
+        backlog_display: str | None = _sanitize_path_display(
+            str(resolve_backlog_dir()), bound=512
+        )
+    except (OSError, RuntimeError, ValueError):
+        backlog_display = None
     plugin_root_display = (
         _sanitize_path_display(str(effective_plugin_root), bound=512)
         if effective_plugin_root is not None
@@ -4364,7 +4549,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         else:
             print("python       : none resolved")
         print(f"state root   : {state_root_payload['path']} ({effective_state.source})")
-        print(f"memory       : {memory_display} (upstream-pinned)")
+        print(f"memory       : {memory_display or 'unavailable'} (upstream-pinned)")
         print(f"compat root  : {compat_root_display}")
         print(
             f"state contract: {contract['contract_artifact']} "
@@ -4936,6 +5121,34 @@ def _preflight_antigravity_install_args(
                 f"--plugin-root {norm_plugin} is not a valid PACT plugin directory (missing hooks/hooks.json)",
             )
         normalized_plugin_root = resolved_plugin
+    else:
+        raw_env_plugin_root = os.environ.get("PACT_PLUGIN_ROOT") or ""
+        if _has_unsafe_path_controls(raw_env_plugin_root):
+            return (
+                None,
+                "PACT_PLUGIN_ROOT must not contain NUL or control/bidi characters: "
+                f"{_forge_display_text(raw_env_plugin_root)}",
+            )
+        if raw_env_plugin_root.strip():
+            norm_plugin, plugin_err = _validate_antigravity_cli_path(
+                raw_env_plugin_root, "PACT_PLUGIN_ROOT"
+            )
+            if plugin_err is not None or norm_plugin is None:
+                return None, plugin_err or "PACT_PLUGIN_ROOT is invalid"
+            if not norm_plugin.is_dir():
+                return (
+                    None,
+                    f"PACT_PLUGIN_ROOT {norm_plugin} is not an existing directory",
+                )
+            resolved_plugin = _plugin_root_from(str(norm_plugin))
+            if resolved_plugin is None or not (
+                resolved_plugin / "hooks" / "hooks.json"
+            ).is_file():
+                return (
+                    None,
+                    f"PACT_PLUGIN_ROOT {norm_plugin} is not a valid PACT plugin directory (missing hooks/hooks.json)",
+                )
+            normalized_plugin_root = resolved_plugin
 
     normalized_state_root: Path | None = None
     raw_state_root = getattr(args, "state_root", None)
@@ -4949,6 +5162,24 @@ def _preflight_antigravity_install_args(
                 None,
                 f"stateRoot {normalized_state_root} exists and is not a directory",
             )
+    else:
+        env_state, pact_home_err, _ = _validate_pact_home_env()
+        if pact_home_err is not None:
+            return None, pact_home_err
+        if env_state is None and scope == "global":
+            raw_home_env = os.environ.get("HOME") or ""
+            if _has_unsafe_path_controls(raw_home_env):
+                return (
+                    None,
+                    "HOME must not contain NUL or control/bidi characters: "
+                    f"{_forge_display_text(raw_home_env)}",
+                )
+            if raw_home_env and ".." in re.split(r"[/\\]", raw_home_env):
+                return (
+                    None,
+                    "HOME must not contain '..' segments: "
+                    f"{_forge_display_text(raw_home_env)}",
+                )
 
     return (
         _NormalizedAntigravityInstallArgs(
@@ -4963,25 +5194,42 @@ def _preflight_antigravity_install_args(
     )
 
 
+def _resolve_default_antigravity_plugin_root() -> tuple[Path | None, str | None]:
+    """Resolve the default Antigravity plugin root with graceful home-expansion fallback (R22-S2)."""
+    try:
+        resolved = _plugin_root_from(None)
+    except (OSError, RuntimeError, ValueError) as exc:
+        root = find_harness_root()
+        if root is not None and (root / "vendor" / "pact-plugin").is_dir():
+            return plugin_dir(root / "vendor" / "pact-plugin"), None
+        return None, f"cannot resolve plugin root: {_forge_display_text(str(exc))}"
+    if resolved is None:
+        return None, "plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT"
+    return resolved, None
+
+
 def _preflight_antigravity_venv_state(
     args: argparse.Namespace,
     *,
     normalized: _NormalizedAntigravityInstallArgs,
 ) -> tuple[Path | None, str | None]:
-    """Validate destination/preserved config via ``preflight_install_destination`` and resolve venv state root BEFORE ``ensure_venv`` runs (R10-S1/R11-S2)."""
+    """Validate destination/preserved config via ``preflight_install_destination`` and resolve venv state root BEFORE ``ensure_venv`` runs (R10-S1/R11-S2/R22-S2)."""
     from .install.antigravity import (
         AntigravityInstallError,
         _assert_non_symlink_config_path,
         preflight_install_destination,
     )
 
-    plugin_root = (
-        normalized.plugin_root
-        if normalized.plugin_root is not None
-        else _plugin_root_from(None)
-    )
-    if plugin_root is None:
-        return None, "plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT"
+    if normalized.plugin_root is not None:
+        plugin_root: Path | None = normalized.plugin_root
+    else:
+        plugin_root, plugin_err = _resolve_default_antigravity_plugin_root()
+        if plugin_err is not None or plugin_root is None:
+            return (
+                None,
+                plugin_err
+                or "plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT",
+            )
 
     try:
         preserved_state_root = preflight_install_destination(
@@ -5002,13 +5250,10 @@ def _preflight_antigravity_venv_state(
     if preserved_state_root is not None:
         return preserved_state_root, None
 
-    default_state = resolve_state_root(adapter="antigravity").path
-    if _has_unsafe_path_controls(str(default_state)):
-        return (
-            None,
-            "stateRoot must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(str(default_state))}",
-        )
+    resolved_default, default_err, _, _ = _resolve_validated_state_root("antigravity")
+    if default_err is not None or resolved_default is None:
+        return None, default_err or "cannot resolve state root"
+    default_state = resolved_default.path
     try:
         _assert_non_symlink_config_path(default_state, "stateRoot")
     except AntigravityInstallError as exc:
@@ -5035,17 +5280,16 @@ def _cmd_install_antigravity(
             print(f"pact: {preflight_err or 'invalid install arguments'}", file=sys.stderr)
             return EXIT_PROBLEM
 
-    plugin_root = (
-        normalized.plugin_root
-        if normalized.plugin_root is not None
-        else _plugin_root_from(None)
-    )
-    if plugin_root is None:
-        print(
-            "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT",
-            file=sys.stderr,
-        )
-        return EXIT_PROBLEM
+    if normalized.plugin_root is not None:
+        plugin_root: Path | None = normalized.plugin_root
+    else:
+        plugin_root, plugin_err = _resolve_default_antigravity_plugin_root()
+        if plugin_err is not None or plugin_root is None:
+            print(
+                f"pact: {plugin_err or 'plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT'}",
+                file=sys.stderr,
+            )
+            return EXIT_PROBLEM
     try:
         result = install_antigravity(
             plugin_root,
@@ -5248,8 +5492,8 @@ def _cmd_install(args: argparse.Namespace) -> int:
                 return EXIT_PROBLEM
         try:
             venv = ensure_venv(venv_root(state_root=venv_state))
-        except VenvError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+        except (VenvError, OSError, RuntimeError, ValueError) as exc:
+            print(f"pact: {_forge_display_text(str(exc))}", file=sys.stderr)
             return EXIT_PROBLEM
         state_word = "created" if venv.created else "reused"
         line = f"venv {state_word}: {venv.path} ({venv.python_version or 'unknown'})"

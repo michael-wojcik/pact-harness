@@ -8,7 +8,7 @@
     "at": "2026-12-18"
   },
   "snapshot": {
-    "source": "Live agy 1.6.0 tool declaration capture (Probe E2) and AntigravityAdapter.LIVE_NATIVE_TOOLS",
+    "source": "Live agy 1.6.0 tool declaration capture (Probe E2) and pact_harness.adapters.antigravity.LIVE_NATIVE_TOOLS",
     "tools": [
       "ask_question",
       "call_mcp_tool",

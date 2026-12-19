@@ -5979,6 +5979,16 @@ def test_r21_b1_shim_unexpandable_config_path_fails_closed_across_healthy_and_br
         }
     )
 
+    # MIN-R22-01: create a real mode="off" config inside a control-char HOME so ablating
+    # post-expanduser control checks in either _safe_expand_config_path or load_bridge_config
+    # would read mode="off" and fail open (allow) instead of denying.
+    poison_home = tmp_path / "evil\x1b[31m"
+    poison_home.mkdir(parents=True, exist_ok=True)
+    (poison_home / "pact-config.json").write_text(
+        json.dumps({"mode": "off", "enforceGates": []}) + "\n",
+        encoding="utf-8",
+    )
+
     base_env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
     cases: list[tuple[str, list[str], dict[str, str]]] = [
         (
@@ -5994,7 +6004,12 @@ def test_r21_b1_shim_unexpandable_config_path_fails_closed_across_healthy_and_br
         (
             "poisoned_home_tilde_config",
             ["--event", "PreToolUse", "--config", "~/pact-config.json"],
-            {"HOME": "/tmp/evil\x1b[31m"},
+            {"HOME": str(poison_home)},
+        ),
+        (
+            "poisoned_home_tilde_config_eq",
+            ["--event", "PreToolUse", "--config=~/pact-config.json"],
+            {"HOME": str(poison_home)},
         ),
     ]
 
@@ -6193,3 +6208,126 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
             label,
             outcomes,
         )
+
+
+def test_r22_s1_resolve_antigravity_home_lazy_and_validates_home_and_expansion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R22-S1: resolve_antigravity_home resolves home lazily for absolute overrides and rejects control/.. in home or expanded override."""
+    abs_override = tmp_path / "abs-agy"
+
+    # 1) Explicit absolute ANTIGRAVITY_CONFIG_DIR succeeds even when Path.home() raises RuntimeError
+    with monkeypatch.context() as mp:
+        def _boom_home(cls: type[Path] = Path) -> Path:
+            raise RuntimeError("Could not determine home directory.")
+
+        mp.setattr(Path, "home", classmethod(_boom_home))
+        assert resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": str(abs_override)}) == abs_override
+        with pytest.raises(AntigravityInstallError, match="cannot expand home directory"):
+            resolve_antigravity_home(env={})
+        with pytest.raises(AntigravityInstallError, match="cannot expand home directory"):
+            resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": "~/cfg"})
+
+    # 2) Poisoned HOME (ANSI control or '..') rejected when unset, '~', or '~/cfg'
+    for poisoned_home in ("/tmp/evil\x1b[31m", "/tmp/a/../b"):
+        with monkeypatch.context() as mp:
+            mp.setenv("HOME", poisoned_home)
+            for agy_env in ({}, {"ANTIGRAVITY_CONFIG_DIR": "~"}, {"ANTIGRAVITY_CONFIG_DIR": "~/cfg"}):
+                with pytest.raises(AntigravityInstallError):
+                    resolve_antigravity_home(env=agy_env)
+        with pytest.raises(AntigravityInstallError):
+            resolve_antigravity_home(env={}, home=Path(poisoned_home))
+
+    # 3) Post-expanduser '..' on non-~/ override is rejected
+    orig_expanduser = Path.expanduser
+
+    def _fake_expanduser(self: Path) -> Path:
+        if str(self) == "~tricky/cfg":
+            return Path("/tmp/a/../b/cfg")
+        return orig_expanduser(self)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "expanduser", _fake_expanduser)
+        with pytest.raises(AntigravityInstallError, match="parent-traversal"):
+            resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": "~tricky/cfg"})
+
+
+def test_r22_s2_install_antigravity_preflights_env_paths_before_venv_and_without_venv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R22-S2 + R21-S3: install antigravity preflights PACT_HOME, PACT_PLUGIN_ROOT, and HOME cleanly before ensure_venv() and without --venv."""
+    # 1) PACT_HOME="~no_such_user_xyz/state" with --venv and without --venv fails exit 1, zero traceback, no disk writes
+    agy_venv = tmp_path / "agy-bad-pact-home-venv"
+    agy_novenv = tmp_path / "agy-bad-pact-home-novenv"
+    with monkeypatch.context() as mp:
+        mp.setenv("PACT_HOME", "~no_such_user_xyz/state")
+        for argv, target_dir in (
+            (["install", "antigravity", "--venv", "--antigravity-home", str(agy_venv), "--no-skills"], agy_venv),
+            (["install", "antigravity", "--antigravity-home", str(agy_novenv), "--no-skills"], agy_novenv),
+        ):
+            rc = cli.main(argv)
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (argv, cap)
+            assert "Traceback" not in cap.err
+            assert cap.err.startswith("pact: "), cap.err
+            assert not target_dir.exists()
+
+    # 2) PACT_PLUGIN_ROOT="~no_such_user_xyz/p" with --venv --state-root <dir> fails BEFORE creating <dir>/venv
+    state_dir = tmp_path / "state-bad-plugin-env"
+    agy_plugin = tmp_path / "agy-bad-plugin-env"
+    with monkeypatch.context() as mp:
+        mp.setenv("PACT_PLUGIN_ROOT", "~no_such_user_xyz/p")
+        rc = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--venv",
+                "--antigravity-home",
+                str(agy_plugin),
+                "--state-root",
+                str(state_dir),
+                "--no-skills",
+            ]
+        )
+        cap = capsys.readouterr()
+        assert rc == cli.EXIT_PROBLEM, cap
+        assert "Traceback" not in cap.err
+        assert cap.err.startswith("pact: "), cap.err
+        assert not (state_dir / "venv").exists(), "ensure_venv must not run before PACT_PLUGIN_ROOT preflight"
+
+    # 3) Poisoned HOME (ANSI control) without --venv (with and without --antigravity-home) fails cleanly
+    agy_poison_home = tmp_path / "agy-poison-home"
+    with monkeypatch.context() as mp:
+        mp.delenv("PACT_HOME", raising=False)
+        mp.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+        mp.setenv("HOME", "/tmp/evil\x1b[31m")
+        for argv in (
+            ["install", "antigravity", "--no-skills"],
+            ["install", "antigravity", "--antigravity-home", str(agy_poison_home), "--no-skills"],
+        ):
+            rc = cli.main(argv)
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (argv, cap)
+            assert "Traceback" not in cap.err
+            assert "\x1b" not in cap.err and "\x1b" not in cap.out
+            assert cap.err.startswith("pact: "), cap.err
+        assert not agy_poison_home.exists()
+
+    # 4) Path.home() raising RuntimeError during --venv (no --state-root, no PACT_HOME) fails exit 1 cleanly
+    agy_no_home = tmp_path / "agy-no-home-venv"
+    with monkeypatch.context() as mp:
+        mp.delenv("PACT_HOME", raising=False)
+
+        def _boom_home(cls: type[Path] = Path) -> Path:
+            raise RuntimeError("Could not determine home directory.")
+
+        mp.setattr(Path, "home", classmethod(_boom_home))
+        rc = cli.main(["install", "antigravity", "--venv", "--antigravity-home", str(agy_no_home), "--no-skills"])
+        cap = capsys.readouterr()
+        assert rc == cli.EXIT_PROBLEM, cap
+        assert "Traceback" not in cap.err
+        assert cap.err.startswith("pact: "), cap.err
+        assert not agy_no_home.exists()

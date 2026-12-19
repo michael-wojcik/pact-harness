@@ -11422,7 +11422,6 @@ def test_cycle15_track1_regressions(
     )
     assert bridge_mod._extract_spawned_child_ids(mixed_text_first, exclude_id=root_s2) == [
         real_uuid_1,
-        "test-abc",
     ]
     record_spawned_children(
         st_s2,
@@ -11434,6 +11433,7 @@ def test_cycle15_track1_regressions(
     roles_s2_a = json.loads(roles_state_path(st_s2).read_text(encoding="utf-8"))
     assert roles_s2_a["sessions"][real_uuid_1]["agentType"] == "pact-backend-coder"
     assert roles_s2_a["sessions"][real_uuid_1]["agentName"] == "coder-1"
+    assert "test-abc" not in roles_s2_a["sessions"]
 
     # 2-subagent batch with prose placeholders ("none", "null", "unknown", "n/a") before two real UUIDs
     st_s2_b = tmp_path / "st-r15-s2-batch"
@@ -13322,3 +13322,419 @@ def test_cycle21_track1_regressions(
     assert "Raises ``ValueError``" in sim_doc
     assert "raise_on_symlink=True" in sim_doc
     assert "is a symlink/non-regular file" not in sim_doc
+
+
+# ─── Cycle 22 Track 1 Regressions (R22-C-B1, R22-B1, R22-C-S1, R22-C-S2, R22-C-N1) ──
+
+
+def test_cycle22_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cycle 22 Track 1: R22-C-B1 team-name parity & leadSessionId ownership, R22-B1 --config scan, R22-C-S1 child-ID priority/bound, R22-C-S2 agentType swarm parity, R22-C-N1 catalog source."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.mcp import board as board_mod
+
+    # ── 1. R22-C-B1 Part A: vendored generate_team_name parity (no hyphen collapse, case-sensitive) ──
+    assert team_name_for_session("proj-1234") == "session--123"
+    assert team_name_for_session("ABCD1234") == "session-1234"
+    assert team_name_for_session("123") == "session-123"
+    assert team_name_for_session("1234----") == "session-1234"
+    assert team_name_for_session("ZZZZZZZZ") == "session-00000000"
+    assert bridge_mod._normalize_team_name("session--123") == "session--123"
+    assert bridge_mod._normalize_team_name("Session_ABC_123") == "session-abc-123"
+
+    # ── 2. R22-C-B1 Scenario A: real vendored session_init + bootstrap_marker_writer + bootstrap_gate ──
+    st_scen_a = tmp_path / "st-c22-scen-a"
+    repo_a1 = tmp_path / "repo-a1"
+    repo_b1 = tmp_path / "repo-b1"
+    _init_git_repo(repo_a1)
+    _init_git_repo(repo_b1)
+    (repo_a1 / "README.md").write_text("hello a\n", encoding="utf-8")
+    (repo_b1 / "README.md").write_text("hello b\n", encoding="utf-8")
+
+    cfg_boot_a = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"bootstrap_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st_scen_a,
+        python=sys.executable,
+        warm_worker=False,
+    )
+
+    sid_123 = "123"
+    sid_proj = "proj-1234"
+    handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId=sid_123,
+            rootConversationId=sid_123,
+            cwd=str(repo_a1),
+            workspacePaths=[str(repo_a1)],
+        ),
+        cfg_boot_a,
+    )
+    assert (st_scen_a / "teams" / "session-123" / "config.json").is_file()
+
+    edit_a1 = _base_frame(
+        "PreToolUse",
+        conversationId=sid_123,
+        rootConversationId=sid_123,
+        cwd=str(repo_a1),
+        workspacePaths=[str(repo_a1)],
+        toolCall={
+            "id": "t-c22-a1",
+            "name": "edit_file",
+            "args": {"Path": str(repo_a1 / "README.md"), "Target": "hello a", "Replacement": "hi a"},
+        },
+    )
+    assert handle_hook_payload(edit_a1, cfg_boot_a)["decision"] == "deny"
+
+    # Session B ("proj-1234") gets distinct team "session--123", spawns secretary, and unblocks!
+    handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId=sid_proj,
+            rootConversationId=sid_proj,
+            cwd=str(repo_b1),
+            workspacePaths=[str(repo_b1)],
+        ),
+        cfg_boot_a,
+    )
+    assert (st_scen_a / "teams" / "session--123" / "config.json").is_file()
+    sec_call_b1 = {
+        "id": "t-c22-sec-b1",
+        "name": "invoke_subagent",
+        "args": {
+            "TypeName": "pact-secretary",
+            "Role": "Session Secretary",
+            "Prompt": "Deliver session briefing.",
+        },
+    }
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=sid_proj,
+            rootConversationId=sid_proj,
+            cwd=str(repo_b1),
+            workspacePaths=[str(repo_b1)],
+            toolCall=sec_call_b1,
+        ),
+        cfg_boot_a,
+    )
+    edit_b1 = _base_frame(
+        "PreToolUse",
+        conversationId=sid_proj,
+        rootConversationId=sid_proj,
+        cwd=str(repo_b1),
+        workspacePaths=[str(repo_b1)],
+        toolCall={
+            "id": "t-c22-b1",
+            "name": "edit_file",
+            "args": {"Path": str(repo_b1 / "README.md"), "Target": "hello b", "Replacement": "hi b"},
+        },
+    )
+    assert handle_hook_payload(edit_b1, cfg_boot_a) == {"decision": "allow"}
+
+    # Session A ("123") MUST stay completely isolated and DENIED by bootstrap_gate!
+    team_123_cfg = json.loads(
+        (st_scen_a / "teams" / "session-123" / "config.json").read_text(encoding="utf-8")
+    )
+    assert team_123_cfg["leadSessionId"] == sid_123
+    assert [m["name"] for m in team_123_cfg["members"]] == ["team-lead"]
+    assert not (st_scen_a / "teams" / "session-123" / "inboxes" / "secretary.json").exists()
+    assert handle_hook_payload(edit_a1, cfg_boot_a)["decision"] == "deny"
+
+    # ── 3. R22-C-B1 Scenario B: shared 8-hex UUIDv7 prefix isolation + MCP board adoption ──
+    st_scen_b = tmp_path / "st-c22-scen-b"
+    repo_a2 = tmp_path / "repo-a2"
+    repo_b2 = tmp_path / "repo-b2"
+    _init_git_repo(repo_a2)
+    _init_git_repo(repo_b2)
+    (repo_a2 / "README.md").write_text("hello a2\n", encoding="utf-8")
+    (repo_b2 / "README.md").write_text("hello b2\n", encoding="utf-8")
+
+    cfg_boot_b = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"bootstrap_gate": "enforce"},
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st_scen_b,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    sid_pfx_a = "12345678-aaaa-4000-8000-000000000001"
+    sid_pfx_b = "12345678-bbbb-4000-8000-000000000002"
+    assert team_name_for_session(sid_pfx_a) == team_name_for_session(sid_pfx_b) == "session-12345678"
+
+    handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId=sid_pfx_a,
+            rootConversationId=sid_pfx_a,
+            cwd=str(repo_a2),
+            workspacePaths=[str(repo_a2)],
+        ),
+        cfg_boot_b,
+    )
+    shared_team_dir = st_scen_b / "teams" / "session-12345678"
+    shared_cfg_path = shared_team_dir / "config.json"
+    cfg_before_b = json.loads(shared_cfg_path.read_text(encoding="utf-8"))
+    assert cfg_before_b["leadSessionId"] == sid_pfx_a
+    assert [m["name"] for m in cfg_before_b["members"]] == ["team-lead"]
+
+    # Foreign session B MUST yield None on ensure_team & record_team_member without touching config/inboxes!
+    shutil.rmtree(shared_team_dir / "inboxes")
+    assert (
+        ensure_team(st_scen_b, team_name="session-12345678", session_id=sid_pfx_b, cwd=str(repo_b2))
+        is None
+    )
+    assert not (shared_team_dir / "inboxes").exists()
+    assert (
+        record_team_member(
+            st_scen_b,
+            team_name="session-12345678",
+            session_id=sid_pfx_b,
+            cwd=str(repo_b2),
+            name="secretary",
+            agent_type="pact-secretary",
+        )
+        is None
+    )
+    assert not (shared_team_dir / "inboxes").exists()
+
+    # Full PostToolUse secretary spawn by Session B still leaves Session A's mirror uncorrupted
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=sid_pfx_b,
+            rootConversationId=sid_pfx_b,
+            cwd=str(repo_b2),
+            workspacePaths=[str(repo_b2)],
+            toolCall={
+                "id": "t-c22-sec-b2",
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "pact-secretary",
+                    "Role": "Session Secretary",
+                    "Prompt": "Brief b2",
+                },
+            },
+        ),
+        cfg_boot_b,
+    )
+    cfg_after_b = json.loads(shared_cfg_path.read_text(encoding="utf-8"))
+    assert cfg_after_b == cfg_before_b
+    assert not (shared_team_dir / "inboxes" / "secretary.json").exists()
+
+    # Session A stays DENIED by bootstrap_gate (no cross-session bypass!)
+    edit_a2 = _base_frame(
+        "PreToolUse",
+        conversationId=sid_pfx_a,
+        rootConversationId=sid_pfx_a,
+        cwd=str(repo_a2),
+        workspacePaths=[str(repo_a2)],
+        toolCall={
+            "id": "t-c22-a2",
+            "name": "edit_file",
+            "args": {"Path": str(repo_a2 / "README.md"), "Target": "hello a2", "Replacement": "hi a2"},
+        },
+    )
+    assert handle_hook_payload(edit_a2, cfg_boot_b)["decision"] == "deny"
+
+    # Session A's real Board.create_team adopts cleanly (zero repo_b2 cwd poisoning / legacy_root_unowned)
+    board_b = board_mod.Board(st_scen_b, namespace="antigravity")
+    adopted_a2 = board_b.create_team(
+        project_dir=str(repo_a2),
+        session_id=sid_pfx_a,
+        team="session-12345678",
+    )
+    assert adopted_a2["team"]["name"] == "session-12345678"
+    # Foreign session B also returns None on the now board-owned team without creating inbox
+    assert (
+        record_team_member(
+            st_scen_b,
+            team_name="session-12345678",
+            session_id=sid_pfx_b,
+            cwd=str(repo_b2),
+            name="rogue-coder",
+            agent_type="pact-backend-coder",
+        )
+        is None
+    )
+    assert not (shared_team_dir / "inboxes" / "rogue-coder.json").exists()
+
+    # ── 4. R22-B1: _scan_cli_argv validates every --config / --config= occurrence ──
+    off_cfg = tmp_path / "valid-off.json"
+    off_cfg.write_text(json.dumps({"mode": "off"}), encoding="utf-8")
+    pre_stdin = json.dumps(
+        _base_frame(
+            "PreToolUse",
+            conversationId="c22-b1-conv",
+            cwd=str(repo_a1),
+            toolCall={"id": "t-c22-b1-cmd", "name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+        )
+    )
+    stop_stdin = json.dumps(_base_frame("Stop", conversationId="c22-b1-conv", cwd=str(repo_a1)))
+
+    # Clean --help with valid --config still allowed
+    assert is_clean_hook_help_request(["--config", str(off_cfg), "--help"]) is True
+
+    malformed_help_argvs = [
+        ["--event", "PreToolUse", "--config", "~no_such_user_xyz/a.json", "--help"],
+        ["--event", "PreToolUse", "--config=~no_such_user_xyz/a.json", "--help"],
+        ["--event", "PreToolUse", "--config", "/tmp/bad\x1b.json", "--help"],
+        ["--event", "PreToolUse", "--config=/tmp/bad\x1b.json", "--help"],
+    ]
+    for bad_argv in malformed_help_argvs:
+        assert is_clean_hook_help_request(bad_argv) is False, bad_argv
+        out_b1 = io.StringIO()
+        err_b1 = io.StringIO()
+        assert run_cli_hook(bad_argv, stdin=io.StringIO(pre_stdin), stdout=out_b1, stderr=err_b1) == 0
+        resp_b1 = json.loads(out_b1.getvalue())
+        assert resp_b1["decision"] == "deny", (bad_argv, resp_b1)
+        assert "PACT harness unavailable" in resp_b1["reason"]
+
+    # Non-PreToolUse (Stop) with malformed --config + --help returns strict Stop allow (not help text)
+    stop_out = io.StringIO()
+    stop_err = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--event", "Stop", "--config", "~no_such_user_xyz/a.json", "--help"],
+            stdin=io.StringIO(stop_stdin),
+            stdout=stop_out,
+            stderr=stop_err,
+        )
+        == 0
+    )
+    assert json.loads(stop_out.getvalue()) == {"decision": "allow"}
+
+    # Shadowed invalid --config before valid mode=off --config MUST fail closed (1:1 parity with shim)
+    shadowed_bad_argvs = [
+        ["--event", "PreToolUse", "--config", "~no_such_user_xyz/a.json", "--config", str(off_cfg)],
+        ["--event", "PreToolUse", "--config=~no_such_user_xyz/a.json", "--config", str(off_cfg)],
+        ["--event", "PreToolUse", "--config", "/tmp/bad\x1b.json", "--config", str(off_cfg)],
+        ["--event", "PreToolUse", "--config=/tmp/bad\x1b.json", "--config", str(off_cfg)],
+    ]
+    for sh_argv in shadowed_bad_argvs:
+        out_sh = io.StringIO()
+        err_sh = io.StringIO()
+        assert run_cli_hook(sh_argv, stdin=io.StringIO(pre_stdin), stdout=out_sh, stderr=err_sh) == 0
+        resp_sh = json.loads(out_sh.getvalue())
+        assert resp_sh["decision"] == "deny", (sh_argv, resp_sh)
+        assert "PACT harness unavailable" in resp_sh["reason"]
+
+    # Poisoned HOME expanding ~/off.json with control chars also fails closed (both --help & shadowed)
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", "/tmp/evil\x1b[31m")
+        assert (
+            is_clean_hook_help_request(["--event", "PreToolUse", "--config", "~/off.json", "--help"])
+            is False
+        )
+        for home_argv in (
+            ["--event", "PreToolUse", "--config", "~/off.json", "--help"],
+            ["--event", "PreToolUse", "--config", "~/off.json", "--config", str(off_cfg)],
+            ["--event", "PreToolUse", "--config=~/off.json", "--config", str(off_cfg)],
+        ):
+            out_h = io.StringIO()
+            err_h = io.StringIO()
+            assert run_cli_hook(home_argv, stdin=io.StringIO(pre_stdin), stdout=out_h, stderr=err_h) == 0
+            resp_h = json.loads(out_h.getvalue())
+            assert resp_h["decision"] == "deny", (home_argv, resp_h)
+            assert "PACT harness unavailable" in resp_h["reason"]
+
+    # ── 5. R22-C-S1: Host spawn envelope prioritized over prose JSON + bounded to len(child_specs) ──
+    st_s1 = tmp_path / "st-c22-s1"
+    root_s1 = "c22s1000-0000-4000-8000-000000000000"
+    prose_fake = "99999999-aaaa-4000-8000-000000000009"
+    real_child = "44444444-1111-4111-8111-000000000001"
+    adversarial_result = (
+        f'Subagent output: checked prior {{"session_id": "{prose_fake}"}}\n'
+        f"Spawned conversation id: {real_child}"
+    )
+    assert bridge_mod._extract_spawned_child_ids(adversarial_result, exclude_id=root_s1) == [real_child]
+    recorded_s1 = record_spawned_children(
+        st_s1,
+        root_session_id=root_s1,
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "coder-1"}],
+        result_text=adversarial_result,
+        project_dir=str(repo_a1),
+    )
+    assert recorded_s1 == [real_child]
+    roles_s1 = json.loads(roles_state_path(st_s1).read_text(encoding="utf-8"))["sessions"]
+    assert roles_s1[real_child]["agentType"] == "pact-backend-coder"
+    assert roles_s1[real_child]["agentName"] == "coder-1"
+    assert roles_s1[real_child]["resolved"] is True
+    assert prose_fake not in roles_s1
+
+    # Fallback prose-only result with > len(child_specs) IDs is bounded strictly to len(child_specs)
+    st_s1_bound = tmp_path / "st-c22-s1-bound"
+    extra_prose_id = "55555555-2222-4222-8222-000000000002"
+    prose_only_two = (
+        f"Inline note session_id={real_child} and trailing session_id={extra_prose_id}"
+    )
+    recorded_bound = record_spawned_children(
+        st_s1_bound,
+        root_session_id=root_s1,
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "coder-1"}],
+        result_text=prose_only_two,
+        project_dir=str(repo_a1),
+    )
+    assert recorded_bound == [real_child]
+    roles_bound = json.loads(roles_state_path(st_s1_bound).read_text(encoding="utf-8"))["sessions"]
+    assert real_child in roles_bound
+    assert extra_prose_id not in roles_bound
+
+    # ── 6. R22-C-S2: swarm(action="add", agentType|agent_type="pact-secretary") full Pre+Post parity ──
+    adapter = AntigravityAdapter()
+    for key_name, conv_sw, child_sw in (
+        ("agentType", "c22s2001-1111-4111-8111-000000000001", "c22s2c01-1111-4111-8111-000000000001"),
+        ("agent_type", "c22s2002-2222-4222-8222-000000000002", "c22s2c02-2222-4222-8222-000000000002"),
+    ):
+        sw_args = {"action": "add", key_name: "pact-secretary", "prompt": "boot"}
+        pre_sw_ev = adapter.normalize(
+            _base_frame("PreToolUse", conversationId=conv_sw, toolCall={"id": f"t-sw-{key_name}", "name": "swarm", "args": sw_args}),
+            default_role="lead",
+        )
+        assert pre_sw_ev.kind == "agent.spawn.pre"
+        assert pre_sw_ev.payload["subagent_type"] == "pact-secretary"
+        assert pre_sw_ev.payload["name"] == "secretary"
+
+        st_sw = tmp_path / f"st-c22-s2-{key_name}"
+        cfg_sw = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            state_root=st_sw,
+            warm_worker=False,
+        )
+        handle_hook_payload(
+            _base_frame(
+                "PostToolUse",
+                conversationId=conv_sw,
+                rootConversationId=conv_sw,
+                cwd=str(repo_a1),
+                workspacePaths=[str(repo_a1)],
+                result=f"Spawned conversation id: {child_sw}",
+                toolCall={"id": f"t-sw-post-{key_name}", "name": "swarm", "args": sw_args},
+            ),
+            cfg_sw,
+            evaluator=lambda _ev: [],
+        )
+        sw_team_cfg = json.loads(
+            (st_sw / "teams" / team_name_for_session(conv_sw) / "config.json").read_text(encoding="utf-8")
+        )
+        assert "secretary" in [m["name"] for m in sw_team_cfg["members"]]
+        assert (st_sw / "teams" / team_name_for_session(conv_sw) / "inboxes" / "secretary.json").is_file()
+        sw_roles = json.loads(roles_state_path(st_sw).read_text(encoding="utf-8"))["sessions"]
+        assert sw_roles[child_sw]["agentType"] == "pact-secretary"
+        assert sw_roles[child_sw]["agentName"] == "secretary"
+
+    # ── 7. R22-C-N1: antigravity-tool-catalog.json cites module-level LIVE_NATIVE_TOOLS symbol ──
+    catalog_path = paths.find_harness_root() / "docs" / "conformance" / "antigravity-tool-catalog.json"  # type: ignore[operator]
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    source_str = catalog["snapshot"]["source"]
+    assert "pact_harness.adapters.antigravity.LIVE_NATIVE_TOOLS" in source_str
+    assert "AntigravityAdapter.LIVE_NATIVE_TOOLS" not in source_str
