@@ -1170,7 +1170,7 @@ def test_doctor_antigravity_r3_s5_config_validation_and_explicit_warm_socket(
         ("warmSocket_dots", {**orig_cfg, "warmSocket": "../escape.sock"}),
         ("warmSocket_symlink", {**orig_cfg, "warmSocket": str(sym_parent / "worker.sock")}),
         ("stateRoot_dots", {**orig_cfg, "stateRoot": "../escape-state"}),
-        ("stateRoot_symlink", {**orig_cfg, "stateRoot": str(sym_parent / "state")}),
+        ("stateRoot_symlink", {**orig_cfg, "stateRoot": str(sym_parent)}),
     )
     for label, mutated in invalid_mutations:
         cfg_path.write_text(json.dumps(mutated, indent=2) + "\n", encoding="utf-8")

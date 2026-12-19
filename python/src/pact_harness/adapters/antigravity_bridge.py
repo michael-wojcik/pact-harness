@@ -3239,6 +3239,43 @@ def _resolve_state_root(config: BridgeConfig) -> Path:
     return resolve_state_root(adapter="antigravity").path
 
 
+def _is_cwd_or_home(directory: Path) -> bool:
+    """True when ``directory`` resolves to the process CWD or user home directory."""
+    try:
+        resolved = directory.resolve()
+    except (OSError, RuntimeError):
+        return True
+    try:
+        if resolved == Path.cwd().resolve():
+            return True
+    except (OSError, RuntimeError):
+        pass
+    try:
+        if resolved == Path.home().resolve():
+            return True
+    except (OSError, RuntimeError):
+        pass
+    return False
+
+
+def _warm_socket_parent_anchor(parent_dir: Path, state_root: Path | None) -> Path:
+    """Anchor warm-socket parent walks at ``state_root`` (when inside it) or ``parent_dir``.
+
+    Allows mount-level symlink ancestors above ``state_root`` or an explicit
+    custom ``warmSocket`` parent while still refusing direct symlinks at
+    ``parent_dir`` itself and any symlink inside ``state_root``.
+    """
+    if state_root is not None:
+        is_under, _ = _path_is_lexically_under(parent_dir, Path(state_root))
+        if is_under:
+            return Path(state_root)
+    if parent_dir.is_symlink():
+        raise UnsafeStatePathError(
+            f"refusing symlinked warm socket parent directory: {parent_dir}"
+        )
+    return parent_dir
+
+
 def _validate_warm_socket(
     socket_path: Path,
     *,
@@ -3250,18 +3287,14 @@ def _validate_warm_socket(
     Returns ``True`` when the socket exists and is safe to connect, ``False``
     when the socket path or its parent directory does not exist (or when
     ``allow_missing_permissive_owned_parent`` is ``True``, the parent is an
-    owned non-sticky directory, and ``socket_path.name`` does not yet exist so
-    ``_ensure_warm_worker`` can tighten it to ``0700`` before spawning), and
-    raises ``UnsafeStatePathError`` when any parent component or the socket is
-    a symlink, non-directory/non-socket, owned by another user, sticky, or
-    group/world accessible.
+    owned non-sticky directory other than CWD/``$HOME``, and ``socket_path.name``
+    does not yet exist so ``_ensure_warm_worker`` can tighten it to ``0700``
+    before spawning), and raises ``UnsafeStatePathError`` when any parent
+    component or the socket is a symlink, non-directory/non-socket, owned by
+    another user, sticky, or group/world accessible.
     """
     _assert_no_dot_segments(socket_path, label="warm socket path")
-    anchor: Path | None = None
-    if state_root is not None:
-        is_under, _ = _path_is_lexically_under(socket_path.parent, Path(state_root))
-        if is_under:
-            anchor = Path(state_root)
+    anchor = _warm_socket_parent_anchor(socket_path.parent, state_root)
     with _safe_dir_fd(socket_path.parent, anchor=anchor, create=False) as parent_fd:
         if parent_fd is None:
             return False
@@ -3280,7 +3313,9 @@ def _validate_warm_socket(
             )
         parent_mode = stat.S_IMODE(parent_st.st_mode)
         if parent_mode & 0o077 != 0:
-            if allow_missing_permissive_owned_parent:
+            if allow_missing_permissive_owned_parent and not _is_cwd_or_home(
+                socket_path.parent
+            ):
                 try:
                     os.stat(
                         socket_path.name, dir_fd=parent_fd, follow_symlinks=False
@@ -3381,13 +3416,9 @@ def _identity_pid_state(
 ) -> tuple[int | None, bool]:
     """Read ``identity_record_path(socket_path)`` safely and return ``(pid, is_alive)``."""
     ident_path = identity_record_path(socket_path)
-    anchor: Path | None = None
-    if state_root is not None:
-        is_under, _ = _path_is_lexically_under(ident_path.parent, Path(state_root))
-        if is_under:
-            anchor = Path(state_root)
     record: dict[str, Any] | None = None
     try:
+        anchor = _warm_socket_parent_anchor(ident_path.parent, state_root)
         with _safe_dir_fd(ident_path.parent, anchor=anchor, create=False) as parent_fd:
             if parent_fd is not None:
                 record = _read_json_safe(
@@ -3448,11 +3479,7 @@ def _socket_matches_plugin_root(
     if expected_plugin_root is None:
         return True
     ident_path = identity_record_path(socket_path)
-    anchor: Path | None = None
-    if state_root is not None:
-        is_under, _ = _path_is_lexically_under(ident_path.parent, Path(state_root))
-        if is_under:
-            anchor = Path(state_root)
+    anchor = _warm_socket_parent_anchor(ident_path.parent, state_root)
     with _safe_dir_fd(ident_path.parent, anchor=anchor, create=False) as parent_fd:
         if parent_fd is not None:
             try:
@@ -3575,7 +3602,6 @@ def _ensure_warm_worker(
         return False
     _assert_no_dot_segments(socket_path, label="warm socket path")
     state_dir = harness_state_dir(state_root)
-    is_under_state, _ = _path_is_lexically_under(socket_path.parent, Path(state_root))
     lock_path = state_dir / WARM_START_LOCK_FILENAME
     python_exe = config.python or sys.executable
 
@@ -3605,6 +3631,10 @@ def _ensure_warm_worker(
                 )
             pre_mode = stat.S_IMODE(pre_st.st_mode)
             if (pre_mode & 0o077) != 0:
+                if _is_cwd_or_home(socket_path.parent):
+                    raise UnsafeStatePathError(
+                        f"refusing to chmod overly permissive CWD/HOME warm socket parent mode {oct(pre_mode)}: {socket_path.parent}"
+                    )
                 try:
                     os.stat(socket_path.name, dir_fd=state_fd, follow_symlinks=False)
                 except FileNotFoundError:
@@ -3619,7 +3649,7 @@ def _ensure_warm_worker(
         if same_parent:
             sock_parent_fd = state_fd
         else:
-            sock_anchor = Path(state_root) if is_under_state else None
+            sock_anchor = _warm_socket_parent_anchor(socket_path.parent, state_root)
             sock_parent_fd = stack.enter_context(
                 _safe_dir_fd(socket_path.parent, anchor=sock_anchor, create=False)
             )
@@ -3644,6 +3674,10 @@ def _ensure_warm_worker(
             )
         parent_mode = stat.S_IMODE(parent_st.st_mode)
         if (parent_mode & 0o077) != 0:
+            if _is_cwd_or_home(socket_path.parent):
+                raise UnsafeStatePathError(
+                    f"refusing to chmod overly permissive CWD/HOME warm socket parent mode {oct(parent_mode)}: {socket_path.parent}"
+                )
             try:
                 os.stat(socket_path.name, dir_fd=sock_parent_fd, follow_symlinks=False)
             except FileNotFoundError:

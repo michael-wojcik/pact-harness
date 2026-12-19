@@ -77,9 +77,6 @@ _UNSAFE_PATH_CONTROL_RE = re.compile(
 _IGNORED_VENDORED_METADATA_FILES: frozenset[str] = frozenset({".DS_Store", "__pycache__"})
 _IGNORED_VENDORED_SUFFIXES: frozenset[str] = frozenset({".pyc", ".pyo"})
 _WORKSPACE_DEFAULT_PYTHON = "python3"
-_MACOS_ROOT_SYMLINKS: frozenset[Path] = frozenset(
-    {Path("/tmp"), Path("/var"), Path("/etc"), Path("/var/run")}
-)
 
 #: Least-privilege active Antigravity built-in tool grants for generated agent
 #: frontmatter. Omitting ``tools:`` on Antigravity restricts an agent to a small
@@ -571,7 +568,7 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         '    re.compile(r"\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),\n'
         '    re.compile(r"\\bxox[baprs]-[A-Za-z0-9-]{10,}"),\n'
         '    re.compile(r"\\bAIza[0-9A-Za-z_-]{20,}"),\n'
-        '    re.compile(r"\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}(?:\\.[A-Za-z0-9_-]{8,})?\\b"),\n'
+        '    re.compile(r"\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}(?:\\.[A-Za-z0-9_-]*)?"),\n'
         '    re.compile(r"\\bBearer\\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE),\n'
         "    re.compile(\n"
         '        r"(?im)\\b([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|account[_-]?key)[A-Za-z0-9_-]*)"\n'
@@ -680,6 +677,65 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    return None\n"
         "\n"
         "\n"
+        "def _has_dot_segments(raw_path: str) -> bool:\n"
+        '    segments = [seg for seg in raw_path.replace("\\\\", "/").split("/") if seg]\n'
+        '    return any(seg in {".", ".."} for seg in segments) or any(\n'
+        '        part in {".", ".."} for part in Path(raw_path).parts\n'
+        "    )\n"
+        "\n"
+        "\n"
+        "def _validate_cli_overrides(argv: list[str]) -> str | None:\n"
+        '    """Validate CLI path/python overrides matching BridgeConfig.__post_init__."""\n'
+        "    override_flags = {\n"
+        '        "--state-root": ("state_root", True),\n'
+        '        "--warm-socket": ("warm_socket", True),\n'
+        '        "--plugin-root": ("plugin_root", False),\n'
+        '        "--python": ("python", False),\n'
+        "    }\n"
+        "    index = 0\n"
+        "    while index < len(argv):\n"
+        "        arg = argv[index]\n"
+        '        if arg == "--":\n'
+        "            break\n"
+        "        flag: str | None = None\n"
+        "        raw_val: str | None = None\n"
+        "        if arg in override_flags:\n"
+        "            flag = arg\n"
+        '            if index + 1 < len(argv) and not argv[index + 1].startswith("-"):\n'
+        "                raw_val = argv[index + 1]\n"
+        "                index += 2\n"
+        "            else:\n"
+        '                return f"missing value for {flag}"\n'
+        "        else:\n"
+        "            for candidate in override_flags:\n"
+        '                prefix = candidate + "="\n'
+        "                if arg.startswith(prefix):\n"
+        "                    flag = candidate\n"
+        "                    raw_val = arg[len(prefix) :]\n"
+        "                    break\n"
+        "            index += 1\n"
+        "        if flag is None or raw_val is None:\n"
+        "            continue\n"
+        "        label, reject_dots = override_flags[flag]\n"
+        "        if _UNSAFE_PATH_CONTROL_RE.search(raw_val):\n"
+        '            return f"{label} contains unsafe control characters"\n'
+        "        stripped = raw_val.strip()\n"
+        "        if not stripped:\n"
+        "            continue\n"
+        "        if reject_dots:\n"
+        "            if _has_dot_segments(stripped):\n"
+        '                return f"refusing relative dot segment in {label}"\n'
+        "            try:\n"
+        "                expanded_str = str(Path(stripped).expanduser())\n"
+        "            except Exception:\n"
+        '                return f"invalid {label} path"\n'
+        "            if _UNSAFE_PATH_CONTROL_RE.search(expanded_str) or _has_dot_segments(\n"
+        "                expanded_str\n"
+        "            ):\n"
+        '                return f"refusing unsafe expanded {label} path"\n'
+        "    return None\n"
+        "\n"
+        "\n"
         "def _valid_optional_path(value: object, *, reject_dot_segments: bool) -> bool:\n"
         '    """Mirror antigravity_bridge._optional_path() validation in pure stdlib."""\n'
         "    if value is None:\n"
@@ -692,9 +748,14 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    if not stripped:\n"
         "        return True\n"
         "    if reject_dot_segments:\n"
-        '        segments = [seg for seg in stripped.replace("\\\\", "/").split("/") if seg]\n'
-        '        if any(seg in {".", ".."} for seg in segments) or any(\n'
-        '            part in {".", ".."} for part in Path(stripped).parts\n'
+        "        if _has_dot_segments(stripped):\n"
+        "            return False\n"
+        "        try:\n"
+        "            expanded_str = str(Path(stripped).expanduser())\n"
+        "        except Exception:\n"
+        "            return False\n"
+        "        if _UNSAFE_PATH_CONTROL_RE.search(expanded_str) or _has_dot_segments(\n"
+        "            expanded_str\n"
         "        ):\n"
         "            return False\n"
         "    return True\n"
@@ -878,13 +939,21 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "            event_hint if event_hint in _VALID_EVENTS else _peek_event_from_stdin()\n"
         "        )\n"
         '        if resolved_event == "PreToolUse":\n'
-        "            if effective_config_path is None or _stdlib_pretooluse_enforced(\n"
-        "                effective_config_path\n"
+        "            override_error = _validate_cli_overrides(raw_argv)\n"
+        "            if (\n"
+        "                effective_config_path is None\n"
+        "                or override_error is not None\n"
+        "                or _stdlib_pretooluse_enforced(effective_config_path)\n"
         "            ):\n"
+        "                detail_text = (\n"
+        '                    f"{override_error} ({safe_detail})"\n'
+        "                    if override_error is not None\n"
+        "                    else safe_detail\n"
+        "                )\n"
         "                return _emit(\n"
         "                    {\n"
         '                        "decision": "deny",\n'
-        '                        "reason": f"PACT harness unavailable: {safe_detail}"[:_MAX_REASON_CHARS],\n'
+        '                        "reason": f"PACT harness unavailable: {detail_text}"[:_MAX_REASON_CHARS],\n'
         "                    }\n"
         "                )\n"
         '            return _emit({"decision": "allow"})\n'
@@ -1358,6 +1427,7 @@ def _render_wrapped_skill_md(
     full_ref_rel: str,
     full_ref_abs: Path | None = None,
     portable_plugin_root_note: bool = False,
+    full_ref_bytes: int | None = None,
 ) -> str:
     """Render a concise ``<= MAX_SKILL_BODY_BYTES`` total-UTF-8 wrapper pointing to relative ``references/full.md``.
 
@@ -1383,13 +1453,15 @@ def _render_wrapped_skill_md(
 
     title, excerpt, headings = _extract_skill_outline(full_body)
     heading_line = title or f"# {safe_name}"
-    body_bytes = len(full_body.encode("utf-8"))
+    reported_bytes = (
+        full_ref_bytes if full_ref_bytes is not None else len(full_body.encode("utf-8"))
+    )
 
     parts: list[str] = [
         heading_line,
         "",
         (
-            f"> **Full instructions ({body_bytes:,} bytes)**: This skill exceeds "
+            f"> **Full instructions ({reported_bytes:,} bytes)**: This skill exceeds "
             f"Antigravity's {MAX_SKILL_BODY_BYTES:,}-byte inline `SKILL.md` limit. "
             f"Before executing this workflow or applying this skill, call `read_file` on "
             f"`{full_ref_rel}` in this skill directory to read the complete instructions."
@@ -1574,16 +1646,28 @@ def _assert_no_parent_traversal(
         )
 
 
-def _assert_non_symlink_config_path(path: Path, field_name: str) -> None:
-    """Refuse symlinks at ``path`` or any non-OS-root ancestor of ``path``."""
-    for candidate in (path, *path.parents):
-        if candidate in _MACOS_ROOT_SYMLINKS or candidate == Path(candidate.anchor):
-            break
-        if candidate.is_symlink():
-            raise AntigravityInstallError(
-                f"configured {field_name} path {path} traverses symlink {candidate}; "
-                "refusing symlinked path (pass --reset to clear)"
-            )
+def _assert_non_symlink_config_path(
+    path: Path,
+    field_name: str,
+    *,
+    hint: str = "",
+) -> None:
+    """Refuse direct symlinks at ``path`` (and immediate parent for ``warmSocket``).
+
+    Symlinked parent mount directories (for example ``/home -> /var/home`` or
+    ``sym-home/alice/.pact``) are permitted, matching
+    ``_assert_contained_destination`` and ``cli._validate_antigravity_cli_path``.
+    ``warmSocket`` additionally refuses a symlinked immediate parent directory
+    to match ``warm.serve()`` and ``_validate_warm_socket()``.
+    """
+    if path.is_symlink():
+        raise AntigravityInstallError(
+            f"{field_name} path {path} is a symlink; refusing symlinked path{hint}"
+        )
+    if field_name in ("warmSocket", "warm_socket") and path.parent.is_symlink():
+        raise AntigravityInstallError(
+            f"{field_name} parent {path.parent} is a symlink; refusing symlinked path{hint}"
+        )
 
 
 def _has_unsafe_path_control(value: str) -> bool:
@@ -1619,6 +1703,12 @@ def _normalize_config_path(
     stripped = raw_text.strip()
     if not stripped:
         raise AntigravityInstallError(f"{field_name} must not be empty{hint}")
+    if raw_text != stripped:
+        raw_expanded = Path(raw_text).expanduser()
+        if raw_expanded.is_symlink():
+            raise AntigravityInstallError(
+                f"{field_name} path {raw_text!r} is a symlink; refusing symlinked path{hint}"
+            )
     _assert_no_dot_segments(stripped, field_name, hint=hint)
     expanded = Path(stripped).expanduser()
     _assert_no_unsafe_path_control(str(expanded), field_name, hint=hint)
@@ -1628,7 +1718,7 @@ def _normalize_config_path(
         _assert_no_unsafe_path_control(str(cwd), field_name, hint=hint)
         _assert_no_dot_segments(str(cwd), field_name, hint=hint)
         expanded = cwd / expanded
-    _assert_non_symlink_config_path(expanded, field_name)
+    _assert_non_symlink_config_path(expanded, field_name, hint=hint)
     return expanded
 
 
@@ -2833,8 +2923,10 @@ def _install_wrapped_vendored_skill(
             full_bytes.decode("utf-8"),
             command_stem_map=command_stem_map,
         )
+        written_full_bytes = len(shifted_full.encode("utf-8"))
         _write_text_nofollow(full_dest, shifted_full, mode=0o644)
     except UnicodeDecodeError:
+        written_full_bytes = len(full_bytes)
         _write_bytes_nofollow(full_dest, full_bytes, mode=0o644)
     written_files.append(f"references/{full_ref_name}")
 
@@ -2869,6 +2961,7 @@ def _install_wrapped_vendored_skill(
         description=declared_desc,
         full_body=body,
         full_ref_rel=f"references/{full_ref_name}",
+        full_ref_bytes=written_full_bytes,
     )
     _write_text_nofollow(dest_skill_dir / "SKILL.md", wrapper_text)
     written_files.append("SKILL.md")
@@ -3929,6 +4022,7 @@ def install_antigravity(
                         full_body=full_ref_body,
                         full_ref_rel="references/full.md",
                         portable_plugin_root_note=needs_plugin_root_note,
+                        full_ref_bytes=len(full_ref_disk_body.encode("utf-8")),
                     )
                     _write_text_nofollow(cmd_dir / "SKILL.md", wrapper_md)
                     wrapped_command_skills.append(cmd_name)

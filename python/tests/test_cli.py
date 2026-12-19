@@ -2280,3 +2280,166 @@ def test_cli_serve_r16_s2_catches_permission_and_os_errors_cleanly(
         assert rc_err == cli.EXIT_PROBLEM, (exc_obj, cap_err)
         assert cap_err.err.startswith("pact: "), cap_err.err
         assert "\x1b" not in cap_err.err, cap_err.err
+
+
+def test_r19_s1_symlinked_parent_mount_allows_venv_state_root_doctor_and_omits_reset_hint_on_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R19-S1: symlinked parent mounts work across --venv, --state-root, and doctor; direct/warmSocket-parent symlinks fail closed; CLI errors omit --reset hint."""
+    import shutil
+
+    from pact_harness.install import AntigravityInstallError, install_antigravity
+    from pact_harness.paths import resolve_plugin_root
+
+    real_home = tmp_path / "real-home"
+    alice_real = real_home / "alice"
+    mount_state_real = real_home / "state"
+    alice_real.mkdir(parents=True)
+    mount_state_real.mkdir(parents=True)
+
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(real_home, target_is_directory=True)
+    alice_home = sym_home / "alice"
+    mount_state = sym_home / "state"
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(alice_home))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    # 1) `pact install antigravity --venv` succeeds under HOME=sym-home/alice
+    rc_venv = cli.main(["install", "antigravity", "--venv", "--no-skills", "--json"])
+    cap_venv = capsys.readouterr()
+    assert rc_venv == cli.EXIT_OK, cap_venv
+    assert (alice_home / ".pact" / "venv").is_dir()
+
+    # 2) `pact install antigravity --state-root "$HOME/.pact"` succeeds under sym-home/alice
+    rc_sr = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(alice_home / ".pact"),
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_sr = capsys.readouterr()
+    assert rc_sr == cli.EXIT_OK, cap_sr
+
+    # 3) Option B uniform contract: mount_link/state (direct child of symlinked mount) also succeeds
+    rc_ms = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(mount_state),
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_ms = capsys.readouterr()
+    assert rc_ms == cli.EXIT_OK, cap_ms
+
+    # Re-pin to alice_home/.pact and verify doctor passes with stateRoot, warmSocket, and pluginRoot under sym-home
+    rc_sr2 = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(alice_home / ".pact"),
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_sr2 = capsys.readouterr()
+    assert rc_sr2 == cli.EXIT_OK, cap_sr2
+    plugin_dir = Path(json.loads(cap_sr2.out)["plugin_dir"])
+    cfg_path = plugin_dir / "pact-config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    # Copy minimal hooks/hooks.json plugin tree under sym-home/alice/plugin-copy to test pluginRoot under symlinked mount
+    plugin_copy = alice_home / "plugin-copy"
+    (plugin_copy / "hooks").mkdir(parents=True)
+    source_plugin = resolve_plugin_root()
+    assert source_plugin is not None
+    shutil.copy2(source_plugin / "hooks" / "hooks.json", plugin_copy / "hooks" / "hooks.json")
+
+    warm_sock_dir = alice_home / ".pact" / "antigravity"
+    warm_sock_dir.mkdir(parents=True, exist_ok=True)
+    cfg["warmSocket"] = str(warm_sock_dir / "worker.sock")
+    cfg["pluginRoot"] = str(plugin_copy)
+    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    rc_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    cap_doc = capsys.readouterr()
+    assert rc_doc == cli.EXIT_OK, cap_doc
+    doc = json.loads(cap_doc.out)
+    assert doc["errors"] == [], doc["errors"]
+    assert doc["antigravity_plugin"]["profile_settings"] is not None
+
+    # 4) Direct symlink --state-root AND padded symlink fail closed with NO misleading --reset hint
+    direct_sym = tmp_path / "direct-state-link"
+    direct_sym.symlink_to(mount_state_real, target_is_directory=True)
+    rc_bad_sr = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(direct_sym),
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_bad_sr = capsys.readouterr()
+    assert rc_bad_sr == cli.EXIT_PROBLEM, cap_bad_sr
+    assert "symlink" in cap_bad_sr.err.lower(), cap_bad_sr.err
+    assert "--reset" not in cap_bad_sr.err, cap_bad_sr.err
+
+    # Padded symlink on --state-root also fails closed with NO --reset hint
+    work_cwd = tmp_path / "cwd-r19-s1"
+    work_cwd.mkdir()
+    (work_cwd / " padded-state-link").symlink_to(mount_state_real, target_is_directory=True)
+    monkeypatch.chdir(work_cwd)
+    rc_pad = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            " padded-state-link",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_pad = capsys.readouterr()
+    assert rc_pad == cli.EXIT_PROBLEM, cap_pad
+    assert "symlink" in cap_pad.err.lower(), cap_pad.err
+    assert "--reset" not in cap_pad.err, cap_pad.err
+
+    # 5) Preserved symlinked warmSocket.parent and direct stateRoot fail reinstall WITH --reset hint
+    sym_sock_parent = tmp_path / "sym-sock-parent"
+    sym_sock_parent.symlink_to(warm_sock_dir, target_is_directory=True)
+    bad_cfg = {**cfg, "warmSocket": str(sym_sock_parent / "worker.sock")}
+    cfg_path.write_text(json.dumps(bad_cfg, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match=r"symlink.*--reset"):
+        install_antigravity(
+            source_plugin,
+            antigravity_home=alice_home / ".gemini" / "config",
+            include_skills=False,
+        )
+
+    # Doctor rejects symlinked warmSocket.parent without misleading --reset hint
+    rc_doc_bad = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    cap_doc_bad = capsys.readouterr()
+    assert rc_doc_bad == cli.EXIT_PROBLEM, cap_doc_bad
+    doc_bad = json.loads(cap_doc_bad.out)
+    assert any(
+        err.startswith("antigravity_config_invalid:") and "symlink" in err.lower()
+        for err in doc_bad["errors"]
+    ), doc_bad["errors"]
+    assert all("--reset" not in err for err in doc_bad["errors"]), doc_bad["errors"]

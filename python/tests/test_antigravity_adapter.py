@@ -11240,12 +11240,23 @@ def test_cycle15_track1_regressions(
             with pytest.raises(PermissionError, match="owned by uid"):
                 warm_serve(uid_sock, plugin_copy, idle_timeout_s=0.2)
 
-        # 2b. warm.serve() tightens owned 0777 parent dir to 0700 and refuses sticky / symlink parents
+        # 2b. warm.serve() refuses arbitrary pre-existing 0777 dir (R18-S1) without fchmod,
+        #     while tightening a dedicated pre-existing 0777 pact-harness/ dir to 0700
         wide_dir = short_root / "wide-777"
         wide_dir.mkdir(mode=0o700)
         os.chmod(wide_dir, 0o777)
-        assert (stat.S_IMODE(wide_dir.stat().st_mode) & 0o077) != 0
-        wide_sock = wide_dir / "tightened.sock"
+        try:
+            with pytest.raises(PermissionError, match="overly permissive"):
+                warm_serve(wide_dir / "refused.sock", plugin_copy, idle_timeout_s=0.2)
+            assert stat.S_IMODE(wide_dir.stat().st_mode) == 0o777
+        finally:
+            os.chmod(wide_dir, 0o700)
+
+        ded_wide = short_root / "st-wide" / "pact-harness"
+        ded_wide.mkdir(parents=True, mode=0o700)
+        os.chmod(ded_wide, 0o777)
+        assert (stat.S_IMODE(ded_wide.stat().st_mode) & 0o077) != 0
+        wide_sock = ded_wide / "tightened.sock"
         t_wide = threading.Thread(
             target=warm_serve,
             args=(wide_sock, plugin_copy),
@@ -11255,7 +11266,7 @@ def test_cycle15_track1_regressions(
         t_wide.start()
         t_wide.join(timeout=10.0)
         assert not t_wide.is_alive()
-        assert stat.S_IMODE(wide_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(ded_wide.stat().st_mode) == 0o700
 
         sticky_serve_dir = short_root / "sticky-serve"
         sticky_serve_dir.mkdir(mode=0o700)
@@ -12434,9 +12445,20 @@ def test_cycle18_track1_regressions(
         finally:
             os.chmod(serve_755, 0o700)
 
-        # Positive control: warm.serve() in owned 0o755 dir with MISSING socket tightens to 0o700 cleanly
-        serve_ok_755 = short_root / "serve-ok-755"
-        serve_ok_755.mkdir(mode=0o700)
+        # Arbitrary pre-existing 0o755 dir with missing socket is refused without fchmod (R18-S1),
+        # while a dedicated pre-existing 0o755 pact-harness/ dir tightens to 0o700 cleanly
+        serve_arb_755 = short_root / "serve-arb-755"
+        serve_arb_755.mkdir(mode=0o700)
+        os.chmod(serve_arb_755, 0o755)
+        try:
+            with pytest.raises(PermissionError, match="overly permissive"):
+                warm_serve(serve_arb_755 / "fresh.sock", plugin_copy, idle_timeout_s=0.2)
+            assert stat.S_IMODE(serve_arb_755.stat().st_mode) == 0o755
+        finally:
+            os.chmod(serve_arb_755, 0o700)
+
+        serve_ok_755 = short_root / "st-serve-ok" / "pact-harness"
+        serve_ok_755.mkdir(parents=True, mode=0o700)
         os.chmod(serve_ok_755, 0o755)
         t_s1_ok = threading.Thread(
             target=warm_serve,
@@ -12511,3 +12533,238 @@ def test_cycle18_track1_regressions(
     assert "[REDACTED]" in shadow_text
     for raw_tok in ("abcdef1234", short_sk_test, short_sk_live, "eyJhbGciOiJub25lIn0", "eyJzdWIiOiIxMjM0NTY3ODkwIn0"):
         assert raw_tok not in shadow_text, (raw_tok, shadow_text)
+
+
+# ─── Cycle 19 Track 1 Regressions (R19-B1 + R18-S1 remaining) ────────────────
+
+
+def test_cycle19_track1_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R19-B1 (symlinked mount warm worker + pre-import validation) & R18-S1 (never fchmod CWD/$HOME/arbitrary 0o755 dirs)."""
+    import pact_harness.adapters.antigravity_bridge as bridge_mod
+    import pact_harness.runtime.warm as warm_mod
+
+    with tempfile.TemporaryDirectory(prefix="pact-c19-", dir="/tmp") as short_dir:
+        short_root = Path(short_dir)
+        plugin_copy = short_root / "pl"
+        shutil.copytree(plugin_root() / "hooks", plugin_copy / "hooks")
+
+        real_mount = short_root / "rm"
+        real_mount.mkdir(mode=0o700)
+        mount_link = short_root / "ml"
+        mount_link.symlink_to(real_mount)
+
+        repo_c19 = real_mount / "repo"
+        _init_git_repo(repo_c19)
+        sample_file = repo_c19 / "notes.txt"
+        sample_file.write_text("hello\n", encoding="utf-8")
+
+        read_frame = _base_frame(
+            "PreToolUse",
+            conversationId="c1900001-1111-4111-8111-000000000001",
+            rootConversationId="c1900001-1111-4111-8111-000000000001",
+            agentType="pact-orchestrator",
+            cwd=str(repo_c19),
+            workspacePaths=[str(repo_c19)],
+            toolCall={
+                "id": "t_c19_read",
+                "name": "read_file",
+                "args": {"Path": str(sample_file)},
+            },
+        )
+
+        # ── 1. R19-B1(a): Live end-to-end Antigravity warm worker under symlinked mount (PACT_HOME=/ml/st) ──
+        mount_state = mount_link / "st"
+        mount_sock = default_antigravity_socket_path(mount_state, plugin_copy)
+        cfg_mount = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_copy,
+            state_root=mount_state,
+            python=sys.executable,
+            warm_worker=True,
+        )
+        pid_1: int | None = None
+        try:
+            with monkeypatch.context() as mp:
+                mp.setenv(WARM_ENV_VAR, "1")
+                res1 = handle_hook_payload(read_frame, cfg_mount)
+                assert res1 == {"decision": "allow"}
+                assert mount_sock.exists()
+                st_ping, rep_ping = bridge_mod._ping_warm_socket_info(mount_sock, timeout_s=1.0)
+                assert st_ping == "ok" and isinstance(rep_ping, dict) and rep_ping.get("status") == "ok"
+                ident_1 = json.loads(identity_record_path(mount_sock).read_text(encoding="utf-8"))
+                pid_1 = ident_1["pid"]
+                assert isinstance(pid_1, int) and pid_1 > 0
+                # Second hook call reuses the exact same live worker (zero spawn storm!)
+                res2 = handle_hook_payload(read_frame, cfg_mount)
+                assert res2 == {"decision": "allow"}
+                ident_2 = json.loads(identity_record_path(mount_sock).read_text(encoding="utf-8"))
+                assert ident_2["pid"] == pid_1
+        finally:
+            _stop_worker_from_identity(mount_sock)
+            _reap_pid(pid_1)
+
+        # ── 2. R19-B1(b): Custom warmSocket under symlinked mount (/ml/c0700/ag.sock) works across calls ──
+        custom_mount_dir = mount_link / "c0700"
+        custom_mount_dir.mkdir(mode=0o700)
+        custom_mount_sock = custom_mount_dir / "ag.sock"
+        cfg_custom_mount = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_copy,
+            state_root=short_root / "st-cm",
+            python=sys.executable,
+            warm_socket=custom_mount_sock,
+            warm_worker=True,
+        )
+        pid_cm: int | None = None
+        try:
+            with monkeypatch.context() as mp:
+                mp.setenv(WARM_ENV_VAR, "1")
+                assert handle_hook_payload(read_frame, cfg_custom_mount) == {"decision": "allow"}
+                assert custom_mount_sock.exists()
+                pid_cm, owns_cm = bridge_mod._identity_pid_state(
+                    custom_mount_sock, state_root=short_root / "st-cm"
+                )
+                assert isinstance(pid_cm, int) and owns_cm is True
+                # Second call exercises _validate_warm_socket + _socket_matches_plugin_root on /ml/c0700
+                assert handle_hook_payload(read_frame, cfg_custom_mount) == {"decision": "allow"}
+                pid_cm_2, _ = bridge_mod._identity_pid_state(
+                    custom_mount_sock, state_root=short_root / "st-cm"
+                )
+                assert pid_cm_2 == pid_cm
+        finally:
+            _stop_worker_from_identity(custom_mount_sock)
+            _reap_pid(pid_cm)
+
+        # ── 3. R19-B1(c) & R18-S1: Direct warm.serve() under symlinked mount & fail-fast BEFORE warm_import ──
+        direct_mount_dir = mount_link / "ds" / "pact-harness"
+        direct_mount_sock = direct_mount_dir / "w.sock"
+        t_dm = threading.Thread(
+            target=warm_mod.serve,
+            args=(direct_mount_sock, plugin_copy),
+            kwargs={"idle_timeout_s": 0.25},
+            daemon=True,
+        )
+        t_dm.start()
+        t_dm.join(timeout=10.0)
+        assert not t_dm.is_alive()
+        assert stat.S_IMODE(direct_mount_dir.stat().st_mode) == 0o700
+
+        # Brand-new nonexistent non-pact-harness dir is also created cleanly at 0o700
+        brand_new_dir = mount_link / "newd"
+        t_new = threading.Thread(
+            target=warm_mod.serve,
+            args=(brand_new_dir / "w.sock", plugin_copy),
+            kwargs={"idle_timeout_s": 0.25},
+            daemon=True,
+        )
+        t_new.start()
+        t_new.join(timeout=10.0)
+        assert not t_new.is_alive()
+        assert stat.S_IMODE(brand_new_dir.stat().st_mode) == 0o700
+
+        # Refused destinations MUST fail BEFORE warm_import() (0 warm_import calls) and NEVER chmod CWD/$HOME!
+        import_calls: list[Path] = []
+        orig_warm_import = warm_mod.warm_import
+
+        def _spy_warm_import(hooks_dir: Path) -> Any:
+            import_calls.append(hooks_dir)
+            return orig_warm_import(hooks_dir)
+
+        cwd_755 = short_root / "cwd755"
+        cwd_755.mkdir(mode=0o700)
+        os.chmod(cwd_755, 0o755)
+
+        home_755 = short_root / "home755"
+        home_755.mkdir(mode=0o700)
+        os.chmod(home_755, 0o755)
+
+        # Even a directory named "pact-harness" is refused if it IS CWD!
+        cwd_ph_755 = short_root / "cwph" / "pact-harness"
+        cwd_ph_755.mkdir(parents=True, mode=0o700)
+        os.chmod(cwd_ph_755, 0o755)
+
+        sym_parent_c19 = short_root / "sym-p"
+        sym_parent_c19.symlink_to(real_mount)
+
+        precious_c19 = cwd_755 / "keep.json"
+        precious_c19.write_text('{"ok": true}\n', encoding="utf-8")
+
+        try:
+            with monkeypatch.context() as mp_fast:
+                mp_fast.setattr(warm_mod, "warm_import", _spy_warm_import)
+                mp_fast.setenv("HOME", str(home_755))
+
+                # Direct symlink parent -> fails before warm_import
+                with pytest.raises(PermissionError, match="symlink"):
+                    warm_mod.serve(sym_parent_c19 / "s.sock", plugin_copy, idle_timeout_s=0.2)
+
+                # Relative '..' segment -> fails before warm_import
+                with pytest.raises(PermissionError, match="dot segment"):
+                    warm_mod.serve(real_mount / "sub" / ".." / "s.sock", plugin_copy, idle_timeout_s=0.2)
+
+                # $HOME/warm.sock in 0o755 $HOME -> fails before warm_import, preserves 0o755
+                with pytest.raises(PermissionError, match="overly permissive"):
+                    warm_mod.serve(home_755 / "warm.sock", plugin_copy, idle_timeout_s=0.2)
+                assert stat.S_IMODE(home_755.stat().st_mode) == 0o755
+
+                # Regular file in 0o755 dir -> fails before warm_import, preserves 0o755 & file
+                with pytest.raises(PermissionError, match="non-socket"):
+                    warm_mod.serve(precious_c19, plugin_copy, idle_timeout_s=0.2)
+                assert stat.S_IMODE(cwd_755.stat().st_mode) == 0o755
+                assert precious_c19.read_text(encoding="utf-8") == '{"ok": true}\n'
+
+                # Bare Path("warm.sock") in 0o755 CWD -> fails before warm_import, preserves 0o755
+                with monkeypatch.context() as mp_cwd:
+                    mp_cwd.chdir(cwd_755)
+                    with pytest.raises(PermissionError, match="overly permissive"):
+                        warm_mod.serve(Path("warm.sock"), plugin_copy, idle_timeout_s=0.2)
+                    assert stat.S_IMODE(cwd_755.stat().st_mode) == 0o755
+
+                    # _ensure_warm_worker() & handle_hook_payload() ALSO refuse 0o755 CWD & $HOME without fchmod!
+                    for label, bad_sock_p, expected_match in (
+                        ("cwd_rel", Path("warm.sock"), "relative dot segment"),
+                        ("cwd_abs", cwd_755 / "warm.sock", "overly permissive"),
+                        ("home_abs", home_755 / "warm.sock", "overly permissive"),
+                    ):
+                        st_ch = short_root / f"st-{label}"
+                        cfg_ch = BridgeConfig(
+                            mode="shadow",
+                            enforce_gates=("git_commit_check",),
+                            default_role="lead",
+                            plugin_root=plugin_copy,
+                            state_root=st_ch,
+                            python=sys.executable,
+                            warm_socket=bad_sock_p,
+                            warm_worker=True,
+                        )
+                        with pytest.raises(UnsafeStatePathError, match=expected_match):
+                            bridge_mod._ensure_warm_worker(
+                                bad_sock_p,
+                                config=cfg_ch,
+                                plugin_root=plugin_copy,
+                                state_root=st_ch,
+                            )
+                        with monkeypatch.context() as mp_w:
+                            mp_w.setenv(WARM_ENV_VAR, "1")
+                            res_ch = handle_hook_payload(read_frame, cfg_ch)
+                        assert res_ch["decision"] == "deny", label
+                        assert stat.S_IMODE(cwd_755.stat().st_mode) == 0o755, label
+                        assert stat.S_IMODE(home_755.stat().st_mode) == 0o755, label
+
+                # Even a dir named "pact-harness" is refused without fchmod when it IS CWD!
+                with monkeypatch.context() as mp_cwph:
+                    mp_cwph.chdir(cwd_ph_755)
+                    with pytest.raises(PermissionError, match="overly permissive"):
+                        warm_mod.serve(cwd_ph_755 / "warm.sock", plugin_copy, idle_timeout_s=0.2)
+                    assert stat.S_IMODE(cwd_ph_755.stat().st_mode) == 0o755
+
+            assert import_calls == [], f"warm_import must NOT run on refused destinations: {import_calls}"
+        finally:
+            for d in (cwd_755, home_755, cwd_ph_755):
+                os.chmod(d, 0o700)

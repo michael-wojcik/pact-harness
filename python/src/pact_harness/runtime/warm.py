@@ -428,56 +428,60 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-def serve(
-    socket_path: Path,
-    plugin_root: Path,
-    *,
-    idle_timeout_s: float | None = None,
-) -> None:
-    """Run the warm worker until interrupted or idle for ``idle_timeout_s`` seconds."""
-    if not warm_supported():
-        raise WarmTransportError("the warm transport requires os.fork")
-    if idle_timeout_s is not None:
-        if (
-            isinstance(idle_timeout_s, bool)
-            or not isinstance(idle_timeout_s, (int, float))
-            or not math.isfinite(idle_timeout_s)
-            or idle_timeout_s <= 0
-        ):
-            raise ValueError(
-                f"idle_timeout_s must be a positive finite number or None, got {idle_timeout_s!r}"
-            )
-
-    hooks_dir = plugin_root / "hooks"
-    if not hooks_dir.is_dir():
-        raise WarmTransportError(f"plugin root has no hooks directory: {plugin_root}")
-    # Capture the tree BEFORE the import and re-check after: an identity taken
-    # only afterwards could describe a tree whose first half was already
-    # imported. A move during the import means this process is mixed, so it
-    # refuses to serve and the client starts a worker on the settled tree.
+def _is_cwd_or_home(directory: Path) -> bool:
+    """True when ``directory`` resolves to the process CWD or user home directory."""
     try:
-        before = tree_stamp(plugin_root)
-        warm_import(hooks_dir)
-        started = identity_payload(plugin_root)
-        if tree_stamp(plugin_root) != before:
-            raise WarmTransportError(
-                "plugin tree changed while the warm worker imported it; restart the worker"
+        resolved = directory.resolve()
+    except (OSError, RuntimeError):
+        return True
+    try:
+        if resolved == Path.cwd().resolve():
+            return True
+    except (OSError, RuntimeError):
+        pass
+    try:
+        if resolved == Path.home().resolve():
+            return True
+    except (OSError, RuntimeError):
+        pass
+    return False
+
+
+def _validate_or_prepare_socket_parent(
+    socket_path: Path, *, create_and_unlink: bool
+) -> None:
+    """Validate (and optionally create/tighten/unlink) ``socket_path`` safely.
+
+    Rejects ``..`` segments, direct symlink parents/targets, non-sockets,
+    foreign-owned parents/sockets, sticky parents, and arbitrary pre-existing
+    permissive directories (such as CWD or ``$HOME``) while allowing mount-level
+    symlink ancestors (e.g., ``/home -> /var/home`` or ``/var/run``).
+    """
+    socket_path_obj = Path(socket_path)
+    if (
+        not socket_path_obj.name
+        or socket_path_obj.name in (".", "..")
+        or ".." in socket_path_obj.parts
+    ):
+        raise PermissionError(
+            f"refusing relative dot segment or empty name in warm socket path: {socket_path_obj}"
+        )
+    socket_parent = socket_path_obj.parent
+    if socket_parent.is_symlink():
+        raise PermissionError(
+            f"refusing symlinked warm socket parent directory: {socket_parent}"
+        )
+
+    created_parent = not os.path.lexists(str(socket_parent))
+    if created_parent:
+        if not create_and_unlink:
+            return
+        socket_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if socket_parent.is_symlink():
+            raise PermissionError(
+                f"refusing symlinked warm socket parent directory: {socket_parent}"
             )
-    except TreeUnstableError as exc:
-        raise WarmTransportError(f"plugin tree is not readable as one observation: {exc}") from exc
 
-    socket_parent = Path(socket_path).parent
-    os_root_symlinks = (Path("/var/run"), Path("/tmp"), Path("/var"), Path("/etc"))
-    check_path = socket_parent
-    while check_path != check_path.parent:
-        if check_path.is_symlink():
-            if check_path == socket_parent or check_path not in os_root_symlinks:
-                raise PermissionError(
-                    f"refusing symlinked warm socket parent directory: {socket_parent}"
-                )
-        check_path = check_path.parent
-
-    socket_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     open_flags = (
         os.O_RDONLY
         | getattr(os, "O_DIRECTORY", 0)
@@ -509,37 +513,93 @@ def serve(
         parent_mode = stat.S_IMODE(parent_st.st_mode)
         try:
             existing_st = os.stat(
-                socket_path.name, dir_fd=parent_fd, follow_symlinks=False
+                socket_path_obj.name, dir_fd=parent_fd, follow_symlinks=False
             )
         except FileNotFoundError:
             existing_st = None
         if existing_st is not None:
             if stat.S_ISLNK(existing_st.st_mode):
                 raise PermissionError(
-                    f"refusing symlinked warm socket path: {socket_path}"
+                    f"refusing symlinked warm socket path: {socket_path_obj}"
                 )
             if not stat.S_ISSOCK(existing_st.st_mode):
                 raise PermissionError(
-                    f"refusing non-socket path at warm socket destination: {socket_path}"
+                    f"refusing non-socket path at warm socket destination: {socket_path_obj}"
                 )
             if hasattr(os, "getuid") and existing_st.st_uid != os.getuid():
                 raise PermissionError(
-                    f"refusing warm socket owned by uid {existing_st.st_uid}: {socket_path}"
+                    f"refusing warm socket owned by uid {existing_st.st_uid}: {socket_path_obj}"
                 )
             if (parent_mode & 0o077) != 0:
                 raise PermissionError(
                     f"refusing existing warm socket in overly permissive parent mode {oct(parent_mode)}: {socket_parent}"
                 )
-            os.unlink(socket_path.name, dir_fd=parent_fd)
+            if create_and_unlink:
+                os.unlink(socket_path_obj.name, dir_fd=parent_fd)
         elif (parent_mode & 0o077) != 0:
-            os.fchmod(parent_fd, 0o700)
-            parent_st = os.fstat(parent_fd)
-            if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
+            is_dedicated_pact_dir = (
+                socket_parent.name == "pact-harness"
+                and socket_parent != Path(".")
+                and not _is_cwd_or_home(socket_parent)
+            )
+            if not (created_parent or is_dedicated_pact_dir):
                 raise PermissionError(
-                    f"unable to secure warm socket parent directory to 0700: {socket_parent}"
+                    f"refusing overly permissive warm socket parent mode {oct(parent_mode)}: {socket_parent}"
                 )
+            if create_and_unlink:
+                os.fchmod(parent_fd, 0o700)
+                parent_st = os.fstat(parent_fd)
+                if (stat.S_IMODE(parent_st.st_mode) & 0o077) != 0:
+                    raise PermissionError(
+                        f"unable to secure warm socket parent directory to 0700: {socket_parent}"
+                    )
     finally:
         os.close(parent_fd)
+
+
+def serve(
+    socket_path: Path,
+    plugin_root: Path,
+    *,
+    idle_timeout_s: float | None = None,
+) -> None:
+    """Run the warm worker until interrupted or idle for ``idle_timeout_s`` seconds."""
+    if not warm_supported():
+        raise WarmTransportError("the warm transport requires os.fork")
+    if idle_timeout_s is not None:
+        if (
+            isinstance(idle_timeout_s, bool)
+            or not isinstance(idle_timeout_s, (int, float))
+            or not math.isfinite(idle_timeout_s)
+            or idle_timeout_s <= 0
+        ):
+            raise ValueError(
+                f"idle_timeout_s must be a positive finite number or None, got {idle_timeout_s!r}"
+            )
+
+    hooks_dir = plugin_root / "hooks"
+    if not hooks_dir.is_dir():
+        raise WarmTransportError(f"plugin root has no hooks directory: {plugin_root}")
+    # Validate socket_path/parent BEFORE the 55-module warm_import so invalid
+    # destinations fail fast without importing hooks or mutating pre-existing dirs.
+    _validate_or_prepare_socket_parent(socket_path, create_and_unlink=False)
+    # Capture the tree BEFORE the import and re-check after: an identity taken
+    # only afterwards could describe a tree whose first half was already
+    # imported. A move during the import means this process is mixed, so it
+    # refuses to serve and the client starts a worker on the settled tree.
+    try:
+        before = tree_stamp(plugin_root)
+        warm_import(hooks_dir)
+        started = identity_payload(plugin_root)
+        if tree_stamp(plugin_root) != before:
+            raise WarmTransportError(
+                "plugin tree changed while the warm worker imported it; restart the worker"
+            )
+    except TreeUnstableError as exc:
+        raise WarmTransportError(f"plugin tree is not readable as one observation: {exc}") from exc
+
+    # Re-validate via O_NOFOLLOW right before bind() (zero TOCTOU across warm_import).
+    _validate_or_prepare_socket_parent(socket_path, create_and_unlink=True)
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     # Create the socket inode atomically at 0600 (umask 0177) so concurrent

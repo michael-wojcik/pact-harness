@@ -5611,3 +5611,193 @@ def test_r18_n1_and_s2_commonmark_inline_fence_uppercase_scheme_and_depth_relati
     assert 'Read(file_path="protocols/pact-variety.md")' in depth3
     assert "[variety](../../../protocols/pact-variety.md#top)" in depth3
     assert "[team](../../../skills/pact-agent-teams/SKILL.md)" in depth3
+
+
+def test_r18_n2_r19_s2_and_r19_n1_shim_jwt_redaction_and_broken_import_cli_override_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """Merged R18-N2/R19-S2 & R19-N1: stdlib shim redacts short-sig & trailing-dot JWTs completely, and broken-import fallback denies invalid CLI path overrides under mode='off'."""
+    from pact_harness.adapters import antigravity_bridge
+
+    source = pin_plugin_root()
+    agy_home = tmp_path / "agy-r19-shim"
+    res = install_antigravity(
+        source,
+        antigravity_home=agy_home,
+        include_mcp=False,
+        include_skills=False,
+    )
+    shim_path = res.plugin_dir / "scripts" / "pact-hook.py"
+    shim_src = shim_path.read_text(encoding="utf-8")
+
+    # Byte-exact JWT regex parity with antigravity_bridge._SECRET_REDACTION_PATTERNS
+    bridge_jwt_patterns = [
+        p.pattern for p in antigravity_bridge._SECRET_REDACTION_PATTERNS if "eyJ" in p.pattern
+    ]
+    assert bridge_jwt_patterns == [
+        r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?"
+    ]
+    assert r're.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?")' in shim_src
+
+    # Render a standalone shim with no checkout src so PYTHONPATH controls import behavior cleanly
+    broken_dir = tmp_path / "broken-plugin-r19"
+    (broken_dir / "scripts").mkdir(parents=True)
+    standalone_shim = broken_dir / "scripts" / "pact-hook.py"
+    standalone_shim.write_text(
+        _render_hook_shim(checkout_src=None),
+        encoding="utf-8",
+    )
+    standalone_shim.chmod(0o755)
+
+    # 1) R18-N2 / R19-S2: poison pact_harness import with short-sig JWT and unsigned trailing-dot JWT
+    short_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig123"
+    trailing_dot_jwt = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+    poison_dir = tmp_path / "poison-jwt"
+    (poison_dir / "pact_harness" / "adapters").mkdir(parents=True)
+    (poison_dir / "pact_harness" / "__init__.py").write_text("", encoding="utf-8")
+    (poison_dir / "pact_harness" / "adapters" / "__init__.py").write_text("", encoding="utf-8")
+    (poison_dir / "pact_harness" / "adapters" / "antigravity_bridge.py").write_text(
+        f'raise RuntimeError("auth failed token1={short_jwt} token2={trailing_dot_jwt} done")\n',
+        encoding="utf-8",
+    )
+    (broken_dir / "pact-config.json").write_text(
+        json.dumps({"mode": "shadow", "enforceGates": ["git_commit_check"]}) + "\n",
+        encoding="utf-8",
+    )
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r19",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m x"}},
+        }
+    )
+    jwt_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(poison_dir),
+    }
+    proc_jwt = subprocess.run(
+        [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+        input=pretool_stdin,
+        capture_output=True,
+        text=True,
+        cwd=str(broken_dir),
+        env=jwt_env,
+        timeout=20,
+    )
+    assert proc_jwt.returncode == 0, proc_jwt.stderr
+    jwt_payload = json.loads(proc_jwt.stdout.strip())
+    assert jwt_payload["decision"] == "deny"
+    for channel in (proc_jwt.stderr, jwt_payload["reason"]):
+        assert "[REDACTED]" in channel, channel
+        assert "eyJ" not in channel, channel
+        assert "sig123" not in channel, channel
+        assert "[REDACTED]." not in channel, channel
+
+    # 2) R19-N1: under mode="off", broken-import fallback denies invalid CLI path overrides
+    (broken_dir / "pact-config.json").write_text(
+        json.dumps({"mode": "off", "enforceGates": []}) + "\n",
+        encoding="utf-8",
+    )
+    broken_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "PYTHONPATH": "",
+    }
+    valid_override_dir = tmp_path / "valid-override-r19"
+    valid_override_dir.mkdir()
+
+    deny_cases = [
+        ["--event", "PreToolUse", "--state-root", "../bad"],
+        ["--event", "PreToolUse", "--state-root=../bad"],
+        ["--event", "PreToolUse", "--warm-socket", "../bad.sock"],
+        ["--event", "PreToolUse", "--warm-socket=./bad.sock"],
+        ["--event", "PreToolUse", "--state-root"],
+        ["--event", "PreToolUse", "--state-root", "--event", "PreToolUse"],
+        ["--event", "PreToolUse", "--warm-socket"],
+        ["--event", "PreToolUse", "--plugin-root"],
+        ["--event", "PreToolUse", "--python"],
+        ["--event", "PreToolUse", "--plugin-root", "/tmp/bad\x1b[31m"],
+        ["--event", "PreToolUse", "--python", "python3\n"],
+    ]
+    for argv in deny_cases:
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", *argv],
+            input=pretool_stdin,
+            capture_output=True,
+            text=True,
+            cwd=str(broken_dir),
+            env=broken_env,
+            timeout=20,
+        )
+        assert proc.returncode == 0, (argv, proc.stderr)
+        payload = json.loads(proc.stdout.strip())
+        assert payload["decision"] == "deny", (argv, payload)
+        assert payload["reason"].startswith("PACT harness unavailable:"), (argv, payload)
+
+    allow_cases = [
+        ["--event", "PreToolUse"],
+        [
+            "--event",
+            "PreToolUse",
+            "--state-root",
+            str(valid_override_dir),
+            "--warm-socket",
+            str(valid_override_dir / "worker.sock"),
+        ],
+        ["--event", "PreToolUse", "--", "--state-root", "../ignored-after-double-dash"],
+    ]
+    for argv in allow_cases:
+        proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", *argv],
+            input=pretool_stdin,
+            capture_output=True,
+            text=True,
+            cwd=str(broken_dir),
+            env=broken_env,
+            timeout=20,
+        )
+        assert proc.returncode == 0, (argv, proc.stderr)
+        payload = json.loads(proc.stdout.strip())
+        assert payload == {"decision": "allow"}, (argv, payload)
+
+
+def test_r19_n2_wrapped_skill_headers_report_exact_references_full_md_byte_sizes(
+    tmp_path: Path,
+) -> None:
+    """R19-N2: all 11 wrapped skills (4 vendored + 7 command) report exact on-disk references/full.md st_size in SKILL.md."""
+    import re
+
+    source = pin_plugin_root()
+    header_re = re.compile(r"> \*\*Full instructions \(([0-9,]+) bytes\)\*\*:")
+
+    ws_dir = tmp_path / "ws-r19-n2"
+    ws_dir.mkdir()
+    installs = [
+        (
+            "global",
+            install_antigravity(
+                source, scope="global", antigravity_home=tmp_path / "agy-r19-n2"
+            ),
+        ),
+        (
+            "workspace",
+            install_antigravity(source, scope="workspace", target=ws_dir),
+        ),
+    ]
+    for label, res in installs:
+        manifest = json.loads((res.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+        wrapped_names = sorted(manifest["wrappedSkillNames"])
+        assert len(wrapped_names) == 11, (label, wrapped_names)
+        for skill_name in wrapped_names:
+            skill_dir = res.plugin_dir / "skills" / skill_name
+            skill_md_path = skill_dir / "SKILL.md"
+            full_ref_path = skill_dir / "references" / "full.md"
+            assert full_ref_path.is_file(), (label, skill_name)
+            skill_md_text = skill_md_path.read_text(encoding="utf-8")
+            assert len(skill_md_text.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+            match = header_re.search(skill_md_text)
+            assert match is not None, (label, skill_name, skill_md_text[:300])
+            reported = int(match.group(1).replace(",", ""))
+            actual = full_ref_path.stat().st_size
+            assert reported == actual, (label, skill_name, reported, actual)
