@@ -19318,6 +19318,58 @@ def test_cycle47_r47_c_b1_spawn_window_and_post_tool_use_reset_board_isolation(
         unread_tamp = board_a.list_messages(ctxs_a["alice"], unread_only=True)["messages"]
         assert len(unread_tamp) == 1
 
+        # MIN-R48-01 (Gate 2.1 + read-path forced resolved=False on named spawn_window):
+        # Even with explicit agentName="alice", Gate 2.1 blocks BOTH resolved=False and
+        # identity_source="spawn_window", and tampered on-disk spawn_window+resolved=true
+        # forces ident.resolved is False on both Branch 1 and Branch 3 read paths!
+        from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+        for d_resolved, d_src in ((False, "post_tool_use"), (True, "spawn_window")):
+            s_g21, a_g21 = bridge_mod._drain_board_messages(
+                st_a,
+                project_dir=str(repo),
+                board_session_id=root_sid,
+                role="teammate",
+                agent_type="pact-backend-coder",
+                agent_name="alice",
+                agent_name_source="explicit",
+                resolved=d_resolved,
+                identity_source=d_src,
+                stderr=io.StringIO(),
+            )
+            assert s_g21 == [] and a_g21 is None, (lbl_a, d_resolved, d_src)
+
+        tamp_named_cid = "bb470019-1111-4111-8111-000000000019"
+        doc_tamp_named = json.loads(rpath_a.read_text(encoding="utf-8"))
+        doc_tamp_named["sessions"][tamp_named_cid] = {
+            "role": "teammate",
+            "agentType": "pact-backend-coder",
+            "agentName": "alice",
+            "agentNameSource": "explicit",
+            "identitySource": "spawn_window",
+            "rootSessionId": root_sid,
+            "rootRoleKey": root_sid,
+            "leadSessionId": root_sid,
+            "projectDir": str(repo),
+            "pinnedAt": 1000.0,
+            "updatedAt": 1000.0,
+            "resolved": True,
+            "bootstrappedSessionInit": False,
+        }
+        rpath_a.write_text(json.dumps(doc_tamp_named, indent=2) + "\n", encoding="utf-8")
+        for rc_opt in (root_sid, None):
+            resolved_ident = bridge_mod._resolve_conversation_identity(
+                st_a,
+                session_id=tamp_named_cid,
+                project_dir=str(repo),
+                root_session_id=rc_opt,
+            )
+            assert resolved_ident.identity_source == "spawn_window", (lbl_a, rc_opt)
+            assert resolved_ident.resolved is False, (lbl_a, rc_opt)
+            tamp_named_texts = _hook_texts(cfg_a, "PreInvocation", tamp_named_cid, root_conv=rc_opt)
+            assert not any("PRIVATE-" in t for t in tamp_named_texts), (lbl_a, rc_opt)
+        assert len(board_a.list_messages(ctxs_a["alice"], unread_only=True)["messages"]) == 1
+
     # ── 2. R47-C-B1 Path B: PostToolUse with is_conflict=False unconditionally resets spawn_window (Case T2) ──
     bob_b_cid = "bb470020-2222-4222-8222-000000000020"
     extra_lead_cid = "bb470021-2222-4222-8222-000000000021"
@@ -19487,6 +19539,7 @@ def test_cycle47_r47_c_b2_and_r47_s1_lead_impersonation_and_legacy_board_isolati
     }
     alice_res = board.add_member(lead_ctx, name="alice", agent_type="pact-backend-coder")
     scribe_res = board.add_member(lead_ctx, name="scribe", agent_type="pact-secretary")
+    swarm_res = board.add_member(lead_ctx, name="swarm-w1", agent_type="pact-teammate")
     alice_ctx = {
         "project_dir": str(repo),
         "session_id": root_sid,
@@ -19499,8 +19552,15 @@ def test_cycle47_r47_c_b2_and_r47_s1_lead_impersonation_and_legacy_board_isolati
         "team": team["team"]["name"],
         "actor": {"role": "teammate", "name": "scribe", "token": scribe_res["token"]},
     }
+    swarm_ctx = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team["team"]["name"],
+        "actor": {"role": "teammate", "name": "swarm-w1", "token": swarm_res["token"]},
+    }
     board.send_message(lead_ctx, to="alice", message="PRIVATE-alice-r47-b2")
     board.send_message(lead_ctx, to="scribe", message="PRIVATE-scribe-r47-b2")
+    board.send_message(lead_ctx, to="swarm-w1", message="PRIVATE-swarm-w1-r47-b2")
 
     cfg = BridgeConfig(
         mode="shadow",
@@ -19615,6 +19675,7 @@ def test_cycle47_r47_c_b2_and_r47_s1_lead_impersonation_and_legacy_board_isolati
             for m in _preinv(cid_f1, rootConversationId=root_sid, agentType=variant)
         )
         # Branch 2 (_frame_has_explicit_identity): parentConversationId & role="teammate"
+        # (including MIN-R48-01 named swarm-w1 on pact-teammate board member -> kills Branch 2 type_is_lead!)
         assert not any(
             "PRIVATE-" in m
             for m in _preinv(
@@ -19631,9 +19692,20 @@ def test_cycle47_r47_c_b2_and_r47_s1_lead_impersonation_and_legacy_board_isolati
                 rootConversationId=cid_f2,
                 role="teammate",
                 agentType=variant,
+                agentName="swarm-w1",
             )
         )
-        # Branch 3 (persisted resolved nameless teammate + stdin agentName=variant)
+        assert not any(
+            "PRIVATE-" in m
+            for m in _preinv(
+                cid_f2,
+                parentConversationId=root_sid,
+                agentType=variant,
+                agentName="swarm-w1",
+            )
+        )
+        # Branch 1 + Branch 3 (persisted resolved nameless post_tool_use teammate + stdin agentName=variant)
+        # Testing WITH rootConversationId=root_sid kills Branch 1 stdin_name_blocked guard (MIN-R48-01)!
         record_spawned_children(
             st,
             root_session_id=root_sid,
@@ -19641,9 +19713,26 @@ def test_cycle47_r47_c_b2_and_r47_s1_lead_impersonation_and_legacy_board_isolati
             result_text=json.dumps({"conversationId": cid_f3}),
             project_dir=str(repo),
         )
+        assert not any(
+            "PRIVATE-" in m for m in _preinv(cid_f3, rootConversationId=root_sid, agentName=variant)
+        )
         assert not any("PRIVATE-" in m for m in _preinv(cid_f3, agentName=variant))
 
-        # (g) Direct _drain_board_messages across ALL agent_name_source values (name & type)
+        # (g) Direct _drain_board_messages across ALL agent_name_source values (name & type,
+        #     plus MIN-R48-01 Gate 2.3 against real pact-teammate member swarm-w1!)
+        s_g23, a_g23 = bridge_mod._drain_board_messages(
+            st,
+            project_dir=str(repo),
+            board_session_id=root_sid,
+            role="teammate",
+            agent_type=variant,
+            agent_name="swarm-w1",
+            agent_name_source="explicit",
+            resolved=True,
+            identity_source="post_tool_use",
+            stderr=io.StringIO(),
+        )
+        assert s_g23 == [] and a_g23 is None, variant
         for src_val in (None, "explicit", "explicit_blocked", "role", "default_secretary"):
             s_nm, a_nm = bridge_mod._drain_board_messages(
                 st,
@@ -19782,9 +19871,41 @@ def test_cycle47_r47_c_b2_and_r47_s1_lead_impersonation_and_legacy_board_isolati
         assert not any("PRIVATE-" in m for m in _preinv(bad_cid, rootConversationId=root_sid)), bad_cid
         assert not any("PRIVATE-" in m for m in _preinv(bad_cid)), bad_cid
 
-    # Both alice and scribe MUST STILL have unread == 1 after EVERY attack vector above!
+    # alice, scribe, and swarm-w1 MUST STILL have unread == 1 after EVERY attack vector above!
     assert len(board.list_messages(alice_ctx, unread_only=True)["messages"]) == 1
     assert len(board.list_messages(scribe_ctx, unread_only=True)["messages"]) == 1
+    assert len(board.list_messages(swarm_ctx, unread_only=True)["messages"]) == 1
+
+    # NIT-R48-01: heterogeneous batch with an explicit_blocked spec + a genuinely nameless spec
+    # MUST NOT treat the explicit_blocked spec as nameless in type-only fallback (`and s_src is None`).
+    cid_nit = "ee47009b-5555-4555-8555-00000000009b"
+    assert (
+        record_spawned_children(
+            st,
+            root_session_id=root_sid,
+            child_specs=[
+                {"TypeName": "pact-backend-coder", "Name": "pact-orchestrator"},
+                {"TypeName": "pact-backend-coder"},
+            ],
+            result_text=json.dumps(
+                [
+                    {
+                        "name": "auth-service",
+                        "typeName": "pact-backend-coder",
+                        "conversationId": cid_nit,
+                    }
+                ]
+            ),
+            project_dir=str(repo),
+        )
+        == [cid_nit]
+    )
+    roles_nit = json.loads(roles_state_path(st).read_text(encoding="utf-8"))["sessions"]
+    assert roles_nit[cid_nit]["agentType"] == "pact-backend-coder"
+    assert roles_nit[cid_nit]["agentName"] is None
+    assert roles_nit[cid_nit]["agentNameSource"] is None
+    assert roles_nit[cid_nit]["identitySource"] == "post_tool_use"
+    assert roles_nit[cid_nit]["resolved"] is True
 
     # Positive control 1: legacy concrete agentName="alice" drains & acks ONLY alice!
     leg_msgs = _preinv(cid_leg_alice, rootConversationId=root_sid)
@@ -20021,85 +20142,315 @@ def test_cycle47_r47_c_s2_git_discovery_per_request_zero_ambient_bleed(
     assert "GIT_CEILING_DIRECTORIES" not in bridge_mod._WARM_WORKER_ALLOWED_ENV_KEYS
 
     st = tmp_path / "st-r47-s2"
-    sock = tmp_path / "r47-s2.sock"
     monkeypatch.setenv("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1")
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
 
-    # (1) _spawn_warm_worker_detached MUST NOT bake GIT_DISCOVERY_ACROSS_FILESYSTEM into worker ambient env
-    captured_popen_env: dict[str, str] = {}
+    # R48-B1: host the socket path under a short /tmp dir so AF_UNIX sun_path never
+    # exceeds _AF_UNIX_MAX_PATH_BYTES even under deep TMPDIR values, and scope Popen
+    # monkeypatching strictly to part (1) so cold fallbacks cannot inherit _FakeProc.
+    with tempfile.TemporaryDirectory(prefix="pact-r47s2-", dir="/tmp") as short_raw:
+        sock = Path(short_raw) / "r47-s2.sock"
 
-    class _FakeProc:
-        pid = 999999
+        # (1) _spawn_warm_worker_detached MUST NOT bake GIT_DISCOVERY_ACROSS_FILESYSTEM into worker ambient env
+        captured_popen_env: dict[str, str] = {}
 
-    def _spy_popen(*args: Any, **kwargs: Any) -> _FakeProc:
-        captured_popen_env.update(kwargs.get("env") or {})
-        return _FakeProc()
+        class _FakeProc:
+            pid = 999999
 
-    monkeypatch.setattr(subprocess, "Popen", _spy_popen)
-    bridge_mod._spawn_warm_worker_detached(
-        python_exe=sys.executable,
-        plugin_root=plugin_root(),
-        state_root=st,
-        socket_path=sock,
-    )
-    assert "GIT_DISCOVERY_ACROSS_FILESYSTEM" not in captured_popen_env
-    assert "GIT_CEILING_DIRECTORIES" not in captured_popen_env
+        def _spy_popen(*args: Any, **kwargs: Any) -> _FakeProc:
+            captured_popen_env.update(kwargs.get("env") or {})
+            return _FakeProc()
 
-    # (2) _evaluate_event MUST forward GIT_DISCOVERY_ACROSS_FILESYSTEM per-request via env_overrides
-    captured_overrides: dict[str, str] = {}
+        with monkeypatch.context() as mp_spawn:
+            mp_spawn.setattr(subprocess, "Popen", _spy_popen)
+            bridge_mod._spawn_warm_worker_detached(
+                python_exe=sys.executable,
+                plugin_root=plugin_root(),
+                state_root=st,
+                socket_path=sock,
+            )
+        assert "GIT_DISCOVERY_ACROSS_FILESYSTEM" not in captured_popen_env
+        assert "GIT_CEILING_DIRECTORIES" not in captured_popen_env
 
-    def _spy_warm_eval(
-        self: Any,
-        event_dict: dict[str, Any],
-        *,
-        adapter: str,
-        state_root: str | None = None,
-        timeout_s: float = 5.0,
-        env_overrides: Mapping[str, str] | None = None,
-    ) -> dict[str, Any]:
-        captured_overrides.update(env_overrides or {})
-        env_obj = EnvelopeV1(
-            meta=EnvelopeMeta(
-                hook="session_init",
-                event="session.start",
-                adapter="antigravity",
-                tier=Tier.T2,
-            ),
-            directives=(),
+        # (2) _evaluate_event MUST forward GIT_DISCOVERY_ACROSS_FILESYSTEM per-request via env_overrides
+        captured_overrides: dict[str, str] = {}
+
+        def _spy_warm_eval(
+            self: Any,
+            event_dict: dict[str, Any],
+            *,
+            adapter: str,
+            state_root: str | None = None,
+            timeout_s: float = 5.0,
+            env_overrides: Mapping[str, str] | None = None,
+        ) -> dict[str, Any]:
+            captured_overrides.update(env_overrides or {})
+            env_obj = EnvelopeV1(
+                meta=EnvelopeMeta(
+                    hook="session_init",
+                    event="session.start",
+                    adapter="antigravity",
+                    tier=Tier.T2,
+                ),
+                directives=(),
+            )
+            return {"status": "ok", "envelope": env_obj.to_dict()}
+
+        monkeypatch.setattr(bridge_mod, "_validate_warm_socket", lambda *a, **kw: True)
+        monkeypatch.setattr(bridge_mod, "_socket_matches_plugin_root", lambda *a, **kw: True)
+        monkeypatch.setattr(bridge_mod.WarmTransport, "evaluate", _spy_warm_eval)
+
+        cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=st,
+            python=sys.executable,
+            warm_socket=sock,
+            warm_worker=False,
         )
-        return {"status": "ok", "envelope": env_obj.to_dict()}
+        adapter = AntigravityAdapter()
+        ev = adapter.normalize(
+            _base_frame(
+                "SessionStart",
+                conversationId="aa470005-5555-4555-8555-000000000005",
+                rootConversationId="aa470005-5555-4555-8555-000000000005",
+                cwd=str(tmp_path),
+                workspacePaths=[str(tmp_path)],
+            ),
+            default_role="lead",
+        )
+        directives = bridge_mod._evaluate_event(
+            ev,
+            cfg,
+            state_root=st,
+            adapter=adapter,
+        )
+        assert directives == ()
+        assert captured_overrides.get("GIT_DISCOVERY_ACROSS_FILESYSTEM") == "1"
+        assert captured_overrides.get("GIT_CEILING_DIRECTORIES") == str(tmp_path)
 
-    monkeypatch.setattr(bridge_mod, "_validate_warm_socket", lambda *a, **kw: True)
-    monkeypatch.setattr(bridge_mod, "_socket_matches_plugin_root", lambda *a, **kw: True)
-    monkeypatch.setattr(bridge_mod.WarmTransport, "evaluate", _spy_warm_eval)
 
-    cfg = BridgeConfig(
-        mode="shadow",
-        enforce_gates=("git_commit_check",),
-        default_role="lead",
-        plugin_root=plugin_root(),
-        state_root=st,
-        python=sys.executable,
-        warm_socket=sock,
-        warm_worker=False,
-    )
+# ─── Cycle 48 Regressions (R48-C-S1 normalize() CLAUDE.md Edit Simulation) ───
+
+
+def test_cycle48_r48_c_s1_normalize_claude_md_edit_simulation_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R48-C-S1: AntigravityAdapter.normalize() matches normalize_events() for CLAUDE.md Edit simulation, symlink fail-closed, and simulate_claude_md=False."""
+    from pact_harness.adapters import antigravity as ag_mod
+    from pact_harness.adapters.antigravity import ClaudeMdSimulationError
+
+    repo = tmp_path / "repo-r48-s1"
+    claude_dir = repo / ".claude"
+    claude_dir.mkdir(parents=True)
+    claude_md = claude_dir / "CLAUDE.md"
+    original = "# Notes\nline-alpha\nline-beta\nline-gamma\n"
+    claude_md.write_text(original, encoding="utf-8")
+
     adapter = AntigravityAdapter()
-    ev = adapter.normalize(
-        _base_frame(
-            "SessionStart",
-            conversationId="aa470005-5555-4555-8555-000000000005",
-            rootConversationId="aa470005-5555-4555-8555-000000000005",
-            cwd=str(tmp_path),
-            workspacePaths=[str(tmp_path)],
+
+    # 1. Exact parity between normalize() and normalize_events()[0] for multi-hunk edit_file,
+    #    ranged replace_file_content, and ranged 1-chunk & 2-chunk multi_replace_file_content!
+    parity_cases: list[tuple[str, dict[str, Any], str]] = [
+        (
+            "edit_file_multi_hunk",
+            {
+                "id": "t_r48_ef",
+                "name": "edit_file",
+                "args": {
+                    "Path": str(claude_md),
+                    "Edits": [
+                        {"Target": "line-alpha", "Replacement": "LINE-ALPHA"},
+                        {"Target": "line-beta", "Replacement": "LINE-BETA"},
+                    ],
+                },
+            },
+            "# Notes\nLINE-ALPHA\nLINE-BETA\nline-gamma\n",
         ),
-        default_role="lead",
+        (
+            "replace_file_content_ranged",
+            {
+                "id": "t_r48_rfc",
+                "name": "replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "TargetContent": "line-alpha",
+                    "ReplacementContent": "LINE-ALPHA-RANGED",
+                    "StartLine": 2,
+                    "EndLine": 2,
+                },
+            },
+            "# Notes\nLINE-ALPHA-RANGED\nline-beta\nline-gamma\n",
+        ),
+        (
+            "multi_replace_1chunk_ranged",
+            {
+                "id": "t_r48_mr1",
+                "name": "multi_replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "ReplacementChunks": [
+                        {
+                            "TargetContent": "line-beta",
+                            "ReplacementContent": "LINE-BETA-RANGED",
+                            "StartLine": 3,
+                            "EndLine": 3,
+                        }
+                    ],
+                },
+            },
+            "# Notes\nline-alpha\nLINE-BETA-RANGED\nline-gamma\n",
+        ),
+        (
+            "multi_replace_2chunk_ranged",
+            {
+                "id": "t_r48_mr2",
+                "name": "multi_replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "ReplacementChunks": [
+                        {
+                            "TargetContent": "line-alpha",
+                            "ReplacementContent": "A2",
+                            "StartLine": 2,
+                            "EndLine": 2,
+                        },
+                        {
+                            "TargetContent": "line-gamma",
+                            "ReplacementContent": "G4",
+                            "StartLine": 4,
+                            "EndLine": 4,
+                        },
+                    ],
+                },
+            },
+            "# Notes\nA2\nline-beta\nG4\n",
+        ),
+    ]
+
+    for lbl, tc, expected_after in parity_cases:
+        frame = _base_frame(
+            "PreToolUse",
+            conversationId="aa480001-1111-4111-8111-000000000001",
+            rootConversationId="aa480001-1111-4111-8111-000000000001",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall=tc,
+        )
+        ev_norm = adapter.normalize(frame, default_role="lead")
+        ev_list = adapter.normalize_events(frame, default_role="lead")
+        assert len(ev_list) == 1, lbl
+        ev_multi = ev_list[0]
+        assert ev_norm.tool is not None and ev_multi.tool is not None, lbl
+        assert ev_norm.tool.canonical == "Edit" == ev_multi.tool.canonical, lbl
+        assert ev_norm.tool.input == ev_multi.tool.input, lbl
+        assert ev_norm.tool.input["file_path"] == str(claude_md), lbl
+        assert ev_norm.tool.input["old_string"] == original, lbl
+        assert ev_norm.tool.input["new_string"] == expected_after, lbl
+        assert ev_norm.tool.input["replace_all"] is False, lbl
+
+    # 2. Symlinked CLAUDE.md raises ClaudeMdSimulationError in BOTH normalize() and normalize_events()!
+    sym_repo = tmp_path / "repo-r48-sym"
+    sym_claude_dir = sym_repo / ".claude"
+    sym_claude_dir.mkdir(parents=True)
+    outside = tmp_path / "outside-target.txt"
+    outside.write_text(original, encoding="utf-8")
+    sym_claude_md = sym_claude_dir / "CLAUDE.md"
+    sym_claude_md.symlink_to(outside)
+
+    sym_frame = _base_frame(
+        "PreToolUse",
+        conversationId="aa480002-2222-4222-8222-000000000002",
+        rootConversationId="aa480002-2222-4222-8222-000000000002",
+        cwd=str(sym_repo),
+        workspacePaths=[str(sym_repo)],
+        toolCall={
+            "id": "t_r48_sym",
+            "name": "edit_file",
+            "args": {
+                "Path": str(sym_claude_md),
+                "Edits": [
+                    {"Target": "line-alpha", "Replacement": "X"},
+                    {"Target": "line-beta", "Replacement": "Y"},
+                ],
+            },
+        },
     )
-    directives = bridge_mod._evaluate_event(
-        ev,
-        cfg,
-        state_root=st,
-        adapter=adapter,
+    with pytest.raises(ClaudeMdSimulationError):
+        adapter.normalize(sym_frame, default_role="lead")
+    with pytest.raises(ClaudeMdSimulationError):
+        adapter.normalize_events(sym_frame, default_role="lead")
+
+    # 3. simulate_claude_md=False bypasses disk simulation completely in BOTH normalize() and normalize_events()!
+    with monkeypatch.context() as mp_nosim:
+        def _forbid_sim(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("_simulate_cumulative_edit must NOT run when simulate_claude_md=False")
+
+        mp_nosim.setattr(ag_mod, "_simulate_cumulative_edit", _forbid_sim)
+        ev_nosim_1 = adapter.normalize(sym_frame, default_role="lead", simulate_claude_md=False)
+        ev_nosim_list = adapter.normalize_events(
+            sym_frame, default_role="lead", simulate_claude_md=False
+        )
+        assert ev_nosim_1.tool is not None and len(ev_nosim_list) == 1
+        assert ev_nosim_1.tool.input == ev_nosim_list[0].tool.input  # type: ignore[union-attr]
+
+    # 4. Missing target file (cumulative is None): normalize() falls back cleanly without raising,
+    #    multi-hunk normalize_events() preserves per-hunk expansion, and single-hunk ranged
+    #    normalize_events() performs at most ONE _simulate_cumulative_edit call (no double read)!
+    missing_claude_md = repo / ".claude" / "missing-sub" / "CLAUDE.md"
+    missing_multi_frame = _base_frame(
+        "PreToolUse",
+        conversationId="aa480003-3333-4333-8333-000000000003",
+        rootConversationId="aa480003-3333-4333-8333-000000000003",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "t_r48_miss_m",
+            "name": "edit_file",
+            "args": {
+                "Path": str(missing_claude_md),
+                "Edits": [
+                    {"Target": "a", "Replacement": "A"},
+                    {"Target": "b", "Replacement": "B"},
+                ],
+            },
+        },
     )
-    assert directives == ()
-    assert captured_overrides.get("GIT_DISCOVERY_ACROSS_FILESYSTEM") == "1"
-    assert captured_overrides.get("GIT_CEILING_DIRECTORIES") == str(tmp_path)
+    ev_miss_norm = adapter.normalize(missing_multi_frame, default_role="lead")
+    assert ev_miss_norm.tool is not None and ev_miss_norm.tool.input["old_string"] == "a"
+    ev_miss_list = adapter.normalize_events(missing_multi_frame, default_role="lead")
+    assert len(ev_miss_list) == 2
+
+    missing_ranged_frame = _base_frame(
+        "PreToolUse",
+        conversationId="aa480004-4444-4444-8444-000000000004",
+        rootConversationId="aa480004-4444-4444-8444-000000000004",
+        cwd=str(repo),
+        workspacePaths=[str(repo)],
+        toolCall={
+            "id": "t_r48_miss_r",
+            "name": "replace_file_content",
+            "args": {
+                "TargetFile": str(missing_claude_md),
+                "TargetContent": "a",
+                "ReplacementContent": "A",
+                "StartLine": 1,
+                "EndLine": 1,
+            },
+        },
+    )
+    sim_call_count = 0
+    orig_sim = ag_mod._simulate_cumulative_edit
+
+    def _counting_sim(*args: Any, **kwargs: Any) -> Any:
+        nonlocal sim_call_count
+        sim_call_count += 1
+        return orig_sim(*args, **kwargs)
+
+    with monkeypatch.context() as mp_cnt:
+        mp_cnt.setattr(ag_mod, "_simulate_cumulative_edit", _counting_sim)
+        ev_ranged_miss = adapter.normalize_events(missing_ranged_frame, default_role="lead")
+        assert len(ev_ranged_miss) == 1
+        assert sim_call_count == 1

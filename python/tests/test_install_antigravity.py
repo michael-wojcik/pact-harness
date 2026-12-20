@@ -9201,3 +9201,79 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
         )
         assert expected_phrase in rendered, (a_cnt, s_cnt, rendered)
         assert len(rendered.encode("utf-8")) <= MAX_RULE_BYTES
+
+
+def test_r48_c_n2_newly_wrapped_command_skill_shifts_inline_code_links_to_depth_3(
+    tmp_path: Path,
+) -> None:
+    """R48-C-N2: command skills crossing 24 KB during split-anchor retargeting shift inline-code links to depth 3 (matching initial command wrapping), while vendored skills keep inline-code links unchanged."""
+    from pact_harness.install.antigravity import _retarget_split_skill_anchors
+
+    root = tmp_path / "r48-c-n2"
+    proto_file = root / "protocols" / "pact-workflows.md"
+    proto_file.parent.mkdir(parents=True)
+    proto_file.write_text("# Workflows\n", encoding="utf-8")
+
+    target_full = root / "skills" / "target-split" / "references" / "full.md"
+    target_full.parent.mkdir(parents=True)
+    (root / "skills" / "target-split" / "SKILL.md").write_text(
+        "---\nname: target-split\ndescription: Target\n---\n\n# Target\n\nStub.\n",
+        encoding="utf-8",
+    )
+    target_full.write_text("# Target\n\n## Long Anchor Target\n\nDetails.\n", encoding="utf-8")
+
+    def _make_borderline_skill(skill_name: str) -> Path:
+        skill_dir = root / "skills" / skill_name
+        skill_dir.mkdir(parents=True)
+        prefix = (
+            f"---\nname: {skill_name}\ndescription: Borderline skill\n---\n\n"
+            f"# {skill_name}\n\n"
+            "See [anchor](../target-split/SKILL.md#long-anchor-target) and "
+            "`[guide](../../protocols/pact-workflows.md)`.\n\n"
+            "```markdown\n"
+            "[fenced](../../protocols/pact-workflows.md)\n"
+            "```\n\n"
+        )
+        pad_len = MAX_SKILL_BODY_BYTES - len(prefix.encode("utf-8")) - 2
+        skill_md = skill_dir / "SKILL.md"
+        skill_md.write_text(prefix + ("x" * pad_len) + "\n", encoding="utf-8")
+        assert len(skill_md.read_text(encoding="utf-8").encode("utf-8")) == MAX_SKILL_BODY_BYTES - 1
+        return skill_md
+
+    cmd_md = _make_borderline_skill("cmd-inline")
+    vend_md = _make_borderline_skill("vend-inline")
+
+    wrapped_cmds: list[str] = []
+    wrapped_vends: list[str] = []
+    _retarget_split_skill_anchors(
+        root,
+        wrapped_skill_refs={"target-split": "references/full.md"},
+        owned_md_files=[cmd_md, vend_md],
+        owned_skill_names={"target-split", "cmd-inline", "vend-inline"},
+        command_skill_names={"cmd-inline"},
+        wrapped_command_skills=wrapped_cmds,
+        wrapped_vendored_skills=wrapped_vends,
+    )
+
+    # Command skill wrapped to references/full.md with inline-code link shifted to depth 3
+    assert wrapped_cmds == ["cmd-inline"]
+    assert len(cmd_md.read_text(encoding="utf-8").encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    cmd_full = root / "skills" / "cmd-inline" / "references" / "full.md"
+    assert cmd_full.is_file()
+    cmd_full_text = cmd_full.read_text(encoding="utf-8")
+    assert "`[guide](../../../protocols/pact-workflows.md)`" in cmd_full_text
+    assert "`[guide](../../protocols/pact-workflows.md)`" not in cmd_full_text
+    assert "[fenced](../../protocols/pact-workflows.md)" in cmd_full_text
+    assert "[anchor](../../target-split/references/full.md#long-anchor-target)" in cmd_full_text
+    assert (cmd_full.parent / "../../../protocols/pact-workflows.md").resolve() == proto_file.resolve()
+    assert (
+        cmd_full.parent / "../../target-split/references/full.md"
+    ).resolve() == target_full.resolve()
+
+    # Non-command vendored skill preserves include_inline_code=False (inline-code link unchanged)
+    assert wrapped_vends == ["vend-inline"]
+    vend_full = root / "skills" / "vend-inline" / "references" / "full.md"
+    assert vend_full.is_file()
+    vend_full_text = vend_full.read_text(encoding="utf-8")
+    assert "`[guide](../../protocols/pact-workflows.md)`" in vend_full_text
+    assert "[anchor](../../target-split/references/full.md#long-anchor-target)" in vend_full_text

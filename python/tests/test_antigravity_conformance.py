@@ -2776,3 +2776,104 @@ def test_r47_s2_doctor_reports_corrupt_hooks_json_without_unhandled_traceback(
         err.startswith("parity_matrix_invalid: cannot compute live registration coverage:")
         for err in doc["errors"]
     ), doc["errors"]
+
+
+def test_r48_s1_corrupt_hooks_json_variants_raise_registry_error_and_keep_doctor_json_clean(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R48-S1: invalid UTF-8, RecursionError, >4300-digit int, overflow/non-finite timeouts, NUL command paths, and ELOOP symlinks normalize to RegistryError and keep doctor JSON clean."""
+    from pact_harness.runtime.registry import RegistryError
+
+    home = tmp_path / "home-r48-s1"
+    state = tmp_path / "state-r48-s1"
+    agy_cfg = tmp_path / "agy-r48-s1"
+    for directory in (home, state, agy_cfg):
+        directory.mkdir(parents=True)
+
+    # Prepare a symlink-loop plugin directory (ELOOP on resolve()).
+    eloop_plugin = tmp_path / "plugin-eloop"
+    (eloop_plugin / "hooks").mkdir(parents=True)
+    loop_a = eloop_plugin / "hooks" / "loop_a.py"
+    loop_b = eloop_plugin / "hooks" / "loop_b.py"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    (eloop_plugin / "hooks" / "hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "hooks": [
+                                {
+                                    "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/loop_a.py"',
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    def _timeout_payload(raw_timeout_literal: str) -> bytes:
+        return (
+            '{"hooks": {"PreToolUse": [{"hooks": ['
+            '{"command": "python3 \\"${CLAUDE_PLUGIN_ROOT}/hooks/a.py\\"", '
+            f'"timeout": {raw_timeout_literal}'
+            "}]}]}}\n"
+        ).encode("utf-8")
+
+    payload_cases: list[tuple[str, bytes]] = [
+        ("invalid_utf8", b"\xff\xfe\xfd\x80"),
+        ("deep_recursion", ("[" * 2000 + "]" * 2000).encode("utf-8")),
+        ("huge_int_str_digits", _timeout_payload("9" * 5000)),
+        ("timeout_float_overflow", _timeout_payload("1" + ("0" * 400))),
+        ("timeout_nan", _timeout_payload("NaN")),
+        ("timeout_pos_inf", _timeout_payload("Infinity")),
+        ("timeout_neg_inf", _timeout_payload("-Infinity")),
+        (
+            "embedded_nul_path",
+            (
+                '{"hooks": {"PreToolUse": [{"hooks": ['
+                '{"command": "python3 \\"${CLAUDE_PLUGIN_ROOT}/hooks/a\\u0000b.py\\""}'
+                "]}]}}\n"
+            ).encode("utf-8"),
+        ),
+    ]
+
+    cases: list[tuple[str, Path]] = []
+    for label, raw_bytes in payload_cases:
+        plugin_dir = tmp_path / f"plugin-{label}"
+        (plugin_dir / "hooks").mkdir(parents=True)
+        (plugin_dir / "hooks" / "hooks.json").write_bytes(raw_bytes)
+        cases.append((label, plugin_dir))
+    cases.append(("symlink_eloop", eloop_plugin))
+
+    for label, case_plugin in cases:
+        with pytest.raises(RegistryError):
+            HookRegistry.from_plugin_root(case_plugin)
+
+        with monkeypatch.context() as mp_doc:
+            for var in list(os.environ):
+                if var == "PACT_GH":
+                    continue
+                if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+                    mp_doc.delenv(var, raising=False)
+            mp_doc.setenv("HOME", str(home))
+            mp_doc.setenv("PACT_HOME", str(state))
+            mp_doc.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+            mp_doc.setenv("PACT_PLUGIN_ROOT", str(case_plugin))
+            rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            captured = capsys.readouterr()
+
+        assert rc == cli.EXIT_PROBLEM, (label, captured)
+        assert "Traceback" not in captured.err, (label, captured.err)
+        doc = json.loads(captured.out)
+        assert any(
+            err.startswith("parity_matrix_invalid: cannot compute live registration coverage:")
+            for err in doc["errors"]
+        ), (label, doc["errors"])

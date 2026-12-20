@@ -37,48 +37,9 @@
 #         PACT_PYTHON                  interpreter for the harness (default: python3)
 #         PACT_STATE_CONTRACT_LANE_OUT artifact dir (default: .state-contract-lane)
 #         PACT_STATE_CONTRACT_LANE_KEEP=1 keep the throwaway dir and print its path
-set -euo pipefail
-
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PYTHON="${PACT_PYTHON:-python3}"
-PROFILE="${PACT_STATE_CONTRACT_LANE_PROFILE:-pact-state-contract-lane}"
-OUT="${PACT_STATE_CONTRACT_LANE_OUT:-$ROOT/.state-contract-lane}"
-PLUGIN="$ROOT/vendor/pact-plugin/pact-plugin"
-MEM="$PLUGIN/skills/pact-memory/scripts/cli.py"
-HARVEST="$PLUGIN/hooks/shared/pact_harvest.py"
-MODE="${1:---all}"
-case "$MODE" in
-  --selftest|--state|--migration|--all|--abort-probe) ;;
-  *) echo "state-contract-lane: unknown mode $MODE (use --selftest|--state|--migration|--all)" >&2; exit 2 ;;
-esac
-
-# Capture the real HOME before the sandbox redirects it: the isolation snapshot
-# must observe the live stores, not the compat root.
-REAL_HOME="${HOME}"
-export PYTHONPATH="$ROOT/python/src${PYTHONPATH:+:$PYTHONPATH}"
-
-DSH="${PACT_DSH:-}"
-if [ -z "$DSH" ]; then DSH="$(command -v dsh || true)"; fi
-if [ -z "$DSH" ] && [ -x "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" ]; then
-  DSH="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
-fi
-if [ -z "$DSH" ] && [ "$MODE" != "--selftest" ] && [ "$MODE" != "--migration" ]; then
-  echo "state-contract-lane: dsh not found; set PACT_DSH or put dsh on PATH" >&2
-  exit 2
-fi
-if { [ "$MODE" = "--state" ] || [ "$MODE" = "--all" ]; } && ! command -v pnpm >/dev/null 2>&1; then
-  echo "state-contract-lane: pnpm is not on PATH (the DSH plugin manager needs it)" >&2
-  exit 2
-fi
-
-# /tmp, never $TMPDIR: on macOS TMPDIR is /var/folders/... and the DSH worker
-# unix socket under the state root would exceed the AF_UNIX path limit.
-WORK="$(mktemp -d "${PACT_STATE_CONTRACT_LANE_WORK:-/tmp}/pact-state-contract-lane.XXXXXX")"
-ART="$WORK/artifacts"
-mkdir -p "$ART"
-: > "$ART/checks.txt"
-INSTALLED=0
-PROVIDER_PID=""
+#
+# Sourcing this script (e.g. `source tools/state-contract-lane.sh`) defines the
+# sandbox helpers (`sandbox_env`, `migration_sandbox_env`) with zero side effects.
 
 # C1 (cold review): a leg that aborts mid-phase must not report green. Each leg
 # declares how many checks it emits; the dispatcher turns a short count into a
@@ -114,13 +75,10 @@ cleanup() {
   fi
   exit "$rc"
 }
-trap cleanup EXIT
-
-echo "state-contract-lane: throwaway workdir: $WORK"
-echo "state-contract-lane: real HOME (not touched): $REAL_HOME"
 
 # --- The embedded auditor ----------------------------------------------------
-cat > "$ART/state_audit.py" <<"PYAUDIT"
+write_state_auditor() {
+  cat > "$ART/state_audit.py" <<"PYAUDIT"
 #!/usr/bin/env python3
 # Classify durable writes in the sandbox and fail an escape or an orphan.
 import os
@@ -232,6 +190,7 @@ def main(argv):
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv))
 PYAUDIT
+}
 
 audit() {
   "$PYTHON" "$ART/state_audit.py" "$1" "$2" "$ROOT" > "$ART/audit-$3.txt" 2>&1
@@ -465,6 +424,22 @@ sandbox_env() {
   export PACT_TEST_MEMORY_DIR=""
   unset PACT_ADAPTER ANTIGRAVITY_PLUGIN_ROOT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_SESSION_ID AGY_SESSION_ID ANTIGRAVITY_APP_DATA_DIR ANTIGRAVITY_AGENT DSH_SESSION_ID DSH_PROFILE KIMI_CODE_SESSION_ID KIMI_PLUGIN_ROOT CLAUDE_PLUGIN_ROOT 2>/dev/null || true
   mkdir -p "$PACT_HOME" "$HOME" "$DSH_HOME" "$WORK/project"
+}
+
+migration_sandbox_env() {
+  local mig="$WORK/migration"
+  export PACT_HOME="$mig/state"
+  export HOME="$mig/home"
+  export CLAUDE_CONFIG_DIR="$PACT_HOME"
+  export CLAUDE_PROJECT_DIR="$mig/project"
+  export KIMI_CODE_HOME="$mig/kimi-code-home"
+  export ANTIGRAVITY_CONFIG_DIR="$mig/antigravity-config"
+  export DSH_HOME="$mig/dsh"
+  export XDG_CACHE_HOME="$PACT_HOME/cache/xdg"
+  export XDG_CONFIG_HOME="$PACT_HOME/config/xdg"
+  export HF_HOME="$PACT_HOME/cache/huggingface"
+  unset PACT_TEST_MEMORY_DIR PACT_ADAPTER ANTIGRAVITY_PLUGIN_ROOT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_SESSION_ID AGY_SESSION_ID ANTIGRAVITY_APP_DATA_DIR ANTIGRAVITY_AGENT DSH_SESSION_ID DSH_PROFILE KIMI_CODE_SESSION_ID KIMI_PLUGIN_ROOT CLAUDE_PLUGIN_ROOT 2>/dev/null || true
+  mkdir -p "$HOME/.claude/pact-memory" "$PACT_HOME" "$mig/project"
 }
 
 allocate_port() {
@@ -855,19 +830,8 @@ PYMIRROR
 # --- Migration phase: the 100MB-shaped store, in its own sandbox -------------
 migration_phase() (
   set -euo pipefail
+  migration_sandbox_env
   local mig="$WORK/migration"
-  export PACT_HOME="$mig/state"
-  export HOME="$mig/home"
-  export CLAUDE_CONFIG_DIR="$PACT_HOME"
-  export CLAUDE_PROJECT_DIR="$mig/project"
-  export KIMI_CODE_HOME="$mig/kimi-code-home"
-  export ANTIGRAVITY_CONFIG_DIR="$mig/antigravity-config"
-  export DSH_HOME="$mig/dsh"
-  export XDG_CACHE_HOME="$PACT_HOME/cache/xdg"
-  export XDG_CONFIG_HOME="$PACT_HOME/config/xdg"
-  export HF_HOME="$PACT_HOME/cache/huggingface"
-  unset PACT_TEST_MEMORY_DIR PACT_ADAPTER ANTIGRAVITY_PLUGIN_ROOT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_SESSION_ID AGY_SESSION_ID ANTIGRAVITY_APP_DATA_DIR ANTIGRAVITY_AGENT DSH_SESSION_ID DSH_PROFILE KIMI_CODE_SESSION_ID KIMI_PLUGIN_ROOT CLAUDE_PLUGIN_ROOT 2>/dev/null || true
-  mkdir -p "$HOME/.claude/pact-memory" "$PACT_HOME" "$mig/project"
   local source_db="$HOME/.claude/pact-memory/memory.db"
 
   local rows
@@ -1212,81 +1176,136 @@ PYRSTATUS
 )
 
 # --- Dispatch -----------------------------------------------------------------
-SELFTEST_BEFORE="$(check_count)"
-selftest
-# C1: a selftest that aborts mid-way emits fewer checks than the leg declares.
-require_check_delta "selftest" "$SELFTEST_BEFORE" "$EXPECTED_SELFTEST_CHECKS"
-if grep -q "^FAIL " "$ART/checks.txt"; then
-  say "state-contract-lane: the auditor selftest failed; refusing to run the live phases"
-else
-  if ! checkout_snapshot "$ART/checkout-pre.txt"; then
-    bad "checkout-unchanged: git status --porcelain could not be captured before the run"
-  fi
-  if [ "$MODE" = "--state" ] || [ "$MODE" = "--all" ]; then
-    if ! live_state_snapshot "$ART/live-state-pre.json"; then
-      bad "isolation-snapshot: the pre-run live snapshot failed"
-    fi
-    STATE_BEFORE="$(check_count)"
-    set +e
-    state_phase
-    STATE_RC=$?
-    set -e
-    if [ "$STATE_RC" -ne 0 ]; then
-      bad "leg-completeness: the state leg exited $STATE_RC (aborted)"
-    fi
-    require_check_delta "state leg" "$STATE_BEFORE" "$EXPECTED_STATE_CHECKS"
-  fi
-  if [ "$MODE" = "--migration" ] || [ "$MODE" = "--all" ]; then
-    MIGRATION_BEFORE="$(check_count)"
-    set +e
-    migration_phase
-    MIGRATION_RC=$?
-    set -e
-    if [ "$MIGRATION_RC" -ne 0 ]; then
-      bad "leg-completeness: the migration leg exited $MIGRATION_RC (aborted)"
-    fi
-    require_check_delta "migration leg" "$MIGRATION_BEFORE" "$EXPECTED_MIGRATION_CHECKS"
-  fi
-  if [ "$MODE" = "--abort-probe" ]; then
-    # C1 witness: a deliberately short leg must produce a leg-completeness
-    # failure and a non-zero exit, proving the guard bites.
-    ABORT_BEFORE="$(check_count)"
-    ok "abort-probe: simulated partial leg"
-    require_check_delta "abort-probe" "$ABORT_BEFORE" 2
-  fi
-  if checkout_snapshot "$ART/checkout-post.txt"; then
-    if [ -f "$ART/checkout-pre.txt" ] && checkout_equal "$ART/checkout-pre.txt" "$ART/checkout-post.txt"; then
-      ok "checkout-unchanged: git status --porcelain identical before and after the run"
-    else
-      bad "checkout-unchanged: the checkout changed during the run (see checkout-diff.txt)"
-      diff -u "$ART/checkout-pre.txt" "$ART/checkout-post.txt" > "$ART/checkout-diff.txt" 2>&1 || true
-    fi
-  else
-    bad "checkout-unchanged: git status --porcelain could not be captured after the run"
-  fi
-  if [ -f "$ART/live-state-pre.json" ]; then
-    if ! live_state_snapshot "$ART/live-state-post.json"; then
-      bad "isolation-snapshot: the post-run live snapshot failed"
-    else
-      compare_live_state || true
-    fi
-  fi
-fi
+main() {
+  set -euo pipefail
 
-FAILS=$(grep -c "^FAIL " "$ART/checks.txt" || true)
-NOTRUNS=$(grep -c "^NOT RUN " "$ART/checks.txt" || true)
-TOTAL=$(grep -cE "^(ok|FAIL|NOT RUN) " "$ART/checks.txt" || true)
-FAILS="${FAILS:-0}"
-NOTRUNS="${NOTRUNS:-0}"
-TOTAL="${TOTAL:-0}"
-echo
-echo "state-contract-lane: checks"
-grep -v "^\$" "$ART/checks.txt" || true
-echo
-echo "state-contract-lane: $FAILS failed, $NOTRUNS not run, $TOTAL checks total"
-echo "state-contract-lane: artifacts in $OUT"
-if [ "$FAILS" -gt 0 ] || [ "$NOTRUNS" -gt 0 ]; then
-  echo "state-contract-lane: FAILED"
-  exit 1
+  ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  PYTHON="${PACT_PYTHON:-python3}"
+  PROFILE="${PACT_STATE_CONTRACT_LANE_PROFILE:-pact-state-contract-lane}"
+  OUT="${PACT_STATE_CONTRACT_LANE_OUT:-$ROOT/.state-contract-lane}"
+  PLUGIN="$ROOT/vendor/pact-plugin/pact-plugin"
+  MEM="$PLUGIN/skills/pact-memory/scripts/cli.py"
+  HARVEST="$PLUGIN/hooks/shared/pact_harvest.py"
+  MODE="${1:---all}"
+  case "$MODE" in
+    --selftest|--state|--migration|--all|--abort-probe) ;;
+    *) echo "state-contract-lane: unknown mode $MODE (use --selftest|--state|--migration|--all)" >&2; exit 2 ;;
+  esac
+
+  # Capture the real HOME before the sandbox redirects it: the isolation snapshot
+  # must observe the live stores, not the compat root.
+  REAL_HOME="${HOME}"
+  export PYTHONPATH="$ROOT/python/src${PYTHONPATH:+:$PYTHONPATH}"
+
+  DSH="${PACT_DSH:-}"
+  if [ -z "$DSH" ]; then DSH="$(command -v dsh || true)"; fi
+  if [ -z "$DSH" ] && [ -x "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" ]; then
+    DSH="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+  fi
+  if [ -z "$DSH" ] && [ "$MODE" != "--selftest" ] && [ "$MODE" != "--migration" ]; then
+    echo "state-contract-lane: dsh not found; set PACT_DSH or put dsh on PATH" >&2
+    exit 2
+  fi
+  if { [ "$MODE" = "--state" ] || [ "$MODE" = "--all" ]; } && ! command -v pnpm >/dev/null 2>&1; then
+    echo "state-contract-lane: pnpm is not on PATH (the DSH plugin manager needs it)" >&2
+    exit 2
+  fi
+
+  # /tmp, never $TMPDIR: on macOS TMPDIR is /var/folders/... and the DSH worker
+  # unix socket under the state root would exceed the AF_UNIX path limit.
+  WORK="$(mktemp -d "${PACT_STATE_CONTRACT_LANE_WORK:-/tmp}/pact-state-contract-lane.XXXXXX")"
+  ART="$WORK/artifacts"
+  mkdir -p "$ART"
+  : > "$ART/checks.txt"
+  INSTALLED=0
+  PROVIDER_PID=""
+  trap cleanup EXIT
+
+  echo "state-contract-lane: throwaway workdir: $WORK"
+  echo "state-contract-lane: real HOME (not touched): $REAL_HOME"
+
+  write_state_auditor
+
+  SELFTEST_BEFORE="$(check_count)"
+  selftest
+  # C1: a selftest that aborts mid-way emits fewer checks than the leg declares.
+  require_check_delta "selftest" "$SELFTEST_BEFORE" "$EXPECTED_SELFTEST_CHECKS"
+  if grep -q "^FAIL " "$ART/checks.txt"; then
+    say "state-contract-lane: the auditor selftest failed; refusing to run the live phases"
+  else
+    if ! checkout_snapshot "$ART/checkout-pre.txt"; then
+      bad "checkout-unchanged: git status --porcelain could not be captured before the run"
+    fi
+    if [ "$MODE" = "--state" ] || [ "$MODE" = "--all" ]; then
+      if ! live_state_snapshot "$ART/live-state-pre.json"; then
+        bad "isolation-snapshot: the pre-run live snapshot failed"
+      fi
+      STATE_BEFORE="$(check_count)"
+      set +e
+      state_phase
+      STATE_RC=$?
+      set -e
+      if [ "$STATE_RC" -ne 0 ]; then
+        bad "leg-completeness: the state leg exited $STATE_RC (aborted)"
+      fi
+      require_check_delta "state leg" "$STATE_BEFORE" "$EXPECTED_STATE_CHECKS"
+    fi
+    if [ "$MODE" = "--migration" ] || [ "$MODE" = "--all" ]; then
+      MIGRATION_BEFORE="$(check_count)"
+      set +e
+      migration_phase
+      MIGRATION_RC=$?
+      set -e
+      if [ "$MIGRATION_RC" -ne 0 ]; then
+        bad "leg-completeness: the migration leg exited $MIGRATION_RC (aborted)"
+      fi
+      require_check_delta "migration leg" "$MIGRATION_BEFORE" "$EXPECTED_MIGRATION_CHECKS"
+    fi
+    if [ "$MODE" = "--abort-probe" ]; then
+      # C1 witness: a deliberately short leg must produce a leg-completeness
+      # failure and a non-zero exit, proving the guard bites.
+      ABORT_BEFORE="$(check_count)"
+      ok "abort-probe: simulated partial leg"
+      require_check_delta "abort-probe" "$ABORT_BEFORE" 2
+    fi
+    if checkout_snapshot "$ART/checkout-post.txt"; then
+      if [ -f "$ART/checkout-pre.txt" ] && checkout_equal "$ART/checkout-pre.txt" "$ART/checkout-post.txt"; then
+        ok "checkout-unchanged: git status --porcelain identical before and after the run"
+      else
+        bad "checkout-unchanged: the checkout changed during the run (see checkout-diff.txt)"
+        diff -u "$ART/checkout-pre.txt" "$ART/checkout-post.txt" > "$ART/checkout-diff.txt" 2>&1 || true
+      fi
+    else
+      bad "checkout-unchanged: git status --porcelain could not be captured after the run"
+    fi
+    if [ -f "$ART/live-state-pre.json" ]; then
+      if ! live_state_snapshot "$ART/live-state-post.json"; then
+        bad "isolation-snapshot: the post-run live snapshot failed"
+      else
+        compare_live_state || true
+      fi
+    fi
+  fi
+
+  FAILS=$(grep -c "^FAIL " "$ART/checks.txt" || true)
+  NOTRUNS=$(grep -c "^NOT RUN " "$ART/checks.txt" || true)
+  TOTAL=$(grep -cE "^(ok|FAIL|NOT RUN) " "$ART/checks.txt" || true)
+  FAILS="${FAILS:-0}"
+  NOTRUNS="${NOTRUNS:-0}"
+  TOTAL="${TOTAL:-0}"
+  echo
+  echo "state-contract-lane: checks"
+  grep -v "^\$" "$ART/checks.txt" || true
+  echo
+  echo "state-contract-lane: $FAILS failed, $NOTRUNS not run, $TOTAL checks total"
+  echo "state-contract-lane: artifacts in $OUT"
+  if [ "$FAILS" -gt 0 ] || [ "$NOTRUNS" -gt 0 ]; then
+    echo "state-contract-lane: FAILED"
+    exit 1
+  fi
+  echo "state-contract-lane: OK"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
 fi
-echo "state-contract-lane: OK"

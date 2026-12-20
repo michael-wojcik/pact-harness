@@ -3188,14 +3188,16 @@ def _shift_wrapped_skill_links(
     text: str,
     *,
     command_stem_map: Mapping[str, str] | None = None,
+    include_inline_code: bool = False,
 ) -> str:
-    """Shift relative Markdown links in a wrapped vendored ``SKILL.md`` moved into ``references/full.md``.
+    """Shift relative Markdown links in a wrapped skill ``SKILL.md`` moved into ``references/full.md``.
 
     Because ``references/full.md`` sits one directory deeper than ``SKILL.md``,
     relative links into ``references/<file>`` become sibling ``<file>`` links,
     links to ``../../commands/<stem>.md`` map to ``../../<cmd_name>/SKILL.md``
     when the command is installed, and all other relative targets shift up one
-    directory level (``../``).
+    directory level (``../``). Pass ``include_inline_code=True`` for compiled
+    command skills so inline-code Markdown links match initial depth-3 wrapping.
     """
     cmd_map = command_stem_map or {}
 
@@ -3210,7 +3212,9 @@ def _shift_wrapped_skill_links(
             return clean[len("references/") :]
         return f"../{clean}"
 
-    return _rewrite_markdown_links(text, _transform)
+    return _rewrite_markdown_links(
+        text, _transform, include_inline_code=include_inline_code
+    )
 
 
 def _rewrite_command_sibling_links(
@@ -3635,6 +3639,7 @@ def _retarget_split_skill_anchors(
             full_ref_text = _shift_wrapped_skill_links(
                 body.lstrip("\n"),
                 command_stem_map=command_stem_map,
+                include_inline_code=True,
             )
             if full_ref_text and not full_ref_text.endswith("\n"):
                 full_ref_text += "\n"

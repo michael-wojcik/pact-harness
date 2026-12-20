@@ -1339,6 +1339,15 @@ class AntigravityAdapter:
                     base_dir=session.cwd,
                     extra_base_dirs=(session.project_dir,),
                 )
+            elif canonical == "Edit" and simulate_claude_md:
+                cumulative_args, _sim_hunks = self._simulate_claude_md_edit_args(
+                    native_name,
+                    raw_args,
+                    base_dir=session.cwd,
+                    extra_base_dirs=(session.project_dir,),
+                )
+                if cumulative_args is not None:
+                    normalized_args = cumulative_args
             return EventV1(
                 id=_event_id(session.id, "tool.pre", frame),
                 kind="tool.pre",
@@ -1496,57 +1505,68 @@ class AntigravityAdapter:
                                 )
                                 for index, spec in enumerate(specs)
                             ]
-                    elif canonical == "Edit":
-                        target_file = (
-                            raw_args.get("Path")
-                            if native_name == "edit_file"
-                            else raw_args.get("TargetFile")
+                    elif canonical == "Edit" and simulate_claude_md:
+                        target_file_str, sim_hunks = self._claude_md_sim_hunks(
+                            native_name, raw_args
                         )
-                        target_file_str = target_file if isinstance(target_file, str) else None
-                        if simulate_claude_md and _is_claude_md_target(target_file_str):
-                            if native_name == "replace_file_content":
-                                sim_hunks: list[Mapping[str, Any]] = (
-                                    [raw_args] if _hunk_has_line_range(raw_args) else []
-                                )
-                            else:
-                                extracted = _extract_edit_hunks(native_name, raw_args)
-                                if len(extracted) > 1 or (
-                                    native_name == "multi_replace_file_content"
-                                    and len(extracted) == 1
-                                    and _hunk_has_line_range(extracted[0])
-                                ):
-                                    sim_hunks = extracted
-                                else:
-                                    sim_hunks = []
-
-                            if sim_hunks:
-                                session = _session_from_frame(frame)
-                                actor = _actor_from_frame(frame, default_role=default_role)
-                                team = _team_from_frame(frame)
-                                call_id = (
-                                    sanitize_id(tool_call["id"])
-                                    if _string(tool_call.get("id"))
-                                    else None
-                                )
-                                now = _now()
-                                cumulative = _simulate_cumulative_edit(
-                                    native_name,
-                                    target_file_str,
-                                    sim_hunks,
-                                    base_dir=session.cwd,
-                                    extra_base_dirs=(session.project_dir,),
-                                )
-                                if cumulative is not None:
-                                    before_text, after_text = cumulative
-                                    cumulative_args = dict(raw_args)
-                                    if target_file_str is not None:
-                                        cumulative_args["file_path"] = target_file_str
-                                    cumulative_args["old_string"] = before_text
-                                    cumulative_args["new_string"] = after_text
-                                    cumulative_args["replace_all"] = False
-                                    return [
+                        if sim_hunks:
+                            session = _session_from_frame(frame)
+                            actor = _actor_from_frame(frame, default_role=default_role)
+                            team = _team_from_frame(frame)
+                            call_id = (
+                                sanitize_id(tool_call["id"])
+                                if _string(tool_call.get("id"))
+                                else None
+                            )
+                            now = _now()
+                            cumulative_args, _ = self._simulate_claude_md_edit_args(
+                                native_name,
+                                raw_args,
+                                base_dir=session.cwd,
+                                extra_base_dirs=(session.project_dir,),
+                                precomputed=(target_file_str, sim_hunks),
+                            )
+                            if cumulative_args is not None:
+                                return [
+                                    EventV1(
+                                        id=_event_id(session.id, "tool.pre", frame),
+                                        kind="tool.pre",
+                                        at=now,
+                                        adapter=self.id,
+                                        session=session,
+                                        actor=actor,
+                                        team=team,
+                                        tool=ToolRef(
+                                            canonical="Edit",
+                                            native=native_name,
+                                            input=cumulative_args,
+                                            call_id=call_id,
+                                        ),
+                                        raw=frame,
+                                    )
+                                ]
+                            if len(sim_hunks) > 1:
+                                edit_events: list[EventV1] = []
+                                for index, hunk in enumerate(sim_hunks):
+                                    per_hunk_args = dict(raw_args)
+                                    if native_name == "edit_file":
+                                        if isinstance(per_hunk_args.get("Path"), str):
+                                            per_hunk_args["file_path"] = per_hunk_args["Path"]
+                                    elif native_name == "multi_replace_file_content":
+                                        if isinstance(per_hunk_args.get("TargetFile"), str):
+                                            per_hunk_args["file_path"] = per_hunk_args[
+                                                "TargetFile"
+                                            ]
+                                    _apply_edit_hunk(native_name, per_hunk_args, hunk)
+                                    edit_events.append(
                                         EventV1(
-                                            id=_event_id(session.id, "tool.pre", frame),
+                                            id=_event_id(
+                                                session.id,
+                                                "tool.pre",
+                                                frame,
+                                                spec_index=index,
+                                                spec=hunk,
+                                            ),
                                             kind="tool.pre",
                                             at=now,
                                             adapter=self.id,
@@ -1556,48 +1576,22 @@ class AntigravityAdapter:
                                             tool=ToolRef(
                                                 canonical="Edit",
                                                 native=native_name,
-                                                input=cumulative_args,
+                                                input=per_hunk_args,
                                                 call_id=call_id,
                                             ),
                                             raw=frame,
                                         )
-                                    ]
-                                if len(sim_hunks) > 1:
-                                    edit_events: list[EventV1] = []
-                                    for index, hunk in enumerate(sim_hunks):
-                                        per_hunk_args = dict(raw_args)
-                                        if native_name == "edit_file":
-                                            if isinstance(per_hunk_args.get("Path"), str):
-                                                per_hunk_args["file_path"] = per_hunk_args["Path"]
-                                        elif native_name == "multi_replace_file_content":
-                                            if isinstance(per_hunk_args.get("TargetFile"), str):
-                                                per_hunk_args["file_path"] = per_hunk_args["TargetFile"]
-                                        _apply_edit_hunk(native_name, per_hunk_args, hunk)
-                                        edit_events.append(
-                                            EventV1(
-                                                id=_event_id(
-                                                    session.id,
-                                                    "tool.pre",
-                                                    frame,
-                                                    spec_index=index,
-                                                    spec=hunk,
-                                                ),
-                                                kind="tool.pre",
-                                                at=now,
-                                                adapter=self.id,
-                                                session=session,
-                                                actor=actor,
-                                                team=team,
-                                                tool=ToolRef(
-                                                    canonical="Edit",
-                                                    native=native_name,
-                                                    input=per_hunk_args,
-                                                    call_id=call_id,
-                                                ),
-                                                raw=frame,
-                                            )
-                                        )
-                                    return edit_events
+                                    )
+                                return edit_events
+                            # Single-hunk simulation returned None (e.g. missing file or
+                            # non-matching hunk): fall back without re-reading disk.
+                            return [
+                                self.normalize(
+                                    frame,
+                                    default_role=default_role,
+                                    simulate_claude_md=False,
+                                )
+                            ]
 
         if hook_event == "PostToolUse":
             tool_call = _object(frame.get("toolCall"))
@@ -1727,6 +1721,69 @@ class AntigravityAdapter:
     ) -> list[Directive]:
         """The Antigravity bridge renders directives into protojson; pass through."""
         return list(directives)
+
+    @staticmethod
+    def _claude_md_sim_hunks(
+        native_name: str, raw_args: Mapping[str, Any]
+    ) -> tuple[str | None, list[Mapping[str, Any]]]:
+        """Return ``(target_file_str, sim_hunks)`` when an Edit targets CLAUDE.md and needs simulation."""
+        target_file = (
+            raw_args.get("Path")
+            if native_name == "edit_file"
+            else raw_args.get("TargetFile")
+        )
+        target_file_str = target_file if isinstance(target_file, str) else None
+        if not _is_claude_md_target(target_file_str):
+            return target_file_str, []
+        if native_name == "replace_file_content":
+            sim_hunks: list[Mapping[str, Any]] = (
+                [raw_args] if _hunk_has_line_range(raw_args) else []
+            )
+            return target_file_str, sim_hunks
+        extracted = _extract_edit_hunks(native_name, raw_args)
+        if len(extracted) > 1 or (
+            native_name == "multi_replace_file_content"
+            and len(extracted) == 1
+            and _hunk_has_line_range(extracted[0])
+        ):
+            return target_file_str, extracted
+        return target_file_str, []
+
+    @classmethod
+    def _simulate_claude_md_edit_args(
+        cls,
+        native_name: str,
+        raw_args: Mapping[str, Any],
+        *,
+        base_dir: str | None,
+        extra_base_dirs: Sequence[str | None] = (),
+        precomputed: tuple[str | None, list[Mapping[str, Any]]] | None = None,
+    ) -> tuple[dict[str, Any] | None, list[Mapping[str, Any]]]:
+        """Simulate multi-hunk / ranged ``CLAUDE.md`` edit into ``(cumulative_args_or_None, sim_hunks)`` (R48-C-S1)."""
+        target_file_str, sim_hunks = (
+            precomputed
+            if precomputed is not None
+            else cls._claude_md_sim_hunks(native_name, raw_args)
+        )
+        if not sim_hunks:
+            return None, []
+        cumulative = _simulate_cumulative_edit(
+            native_name,
+            target_file_str,
+            sim_hunks,
+            base_dir=base_dir,
+            extra_base_dirs=extra_base_dirs,
+        )
+        if cumulative is None:
+            return None, sim_hunks
+        before_text, after_text = cumulative
+        cumulative_args = dict(raw_args)
+        if target_file_str is not None:
+            cumulative_args["file_path"] = target_file_str
+        cumulative_args["old_string"] = before_text
+        cumulative_args["new_string"] = after_text
+        cumulative_args["replace_all"] = False
+        return cumulative_args, sim_hunks
 
 
 def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:

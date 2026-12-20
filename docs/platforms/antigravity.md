@@ -406,9 +406,10 @@ ownership verified):
   Antigravity's stdout pipe open), and polls `ping`. Per-request worktree and
   gate-mode overrides (`PACT_WORKTREE_PATH`, `PACT_PR_GREEDY_FIX`,
   `PACT_AUTONOMOUS_SCOPE_DETECTION`, `PACT_DISPATCH_INLINE_MISSION_MODE`,
-  `PACT_DISPATCH_VARIETY_MODE`, `GIT_CEILING_DIRECTORIES`) are forwarded via the
-  worker request envelope (`WARM_PER_REQUEST_ENV_KEYS`) and applied per call
-  without leaking across sessions.
+  `PACT_DISPATCH_VARIETY_MODE`, `GIT_CEILING_DIRECTORIES`,
+  `GIT_DISCOVERY_ACROSS_FILESYSTEM`) are forwarded via the worker request
+  envelope (`WARM_PER_REQUEST_ENV_KEYS`) and applied per call without leaking
+  across sessions.
 - If the resolved Unix socket path exceeds the portable `AF_UNIX` `sun_path`
   budget (`> 100` UTF-8 bytes), the bridge skips warm-worker spawn immediately
   and falls back cleanly to cold `engine.evaluate()` without stalling on

@@ -477,22 +477,25 @@ def test_doctor_reports_the_contract_payload(
     assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 27
     assert payload["contract_artifact"] == "docs/state-contract.md"
 
-    # R37-S2: tools/state-contract-lane.sh sandbox_env() and migration_phase() must pin
-    # ANTIGRAVITY_CONFIG_DIR under $WORK (outside $PACT_HOME) and unset host adapter/session
-    # auto-detection env vars so `pact doctor --json` never escapes to the caller's live plugin.
+    # R37-S2 / R48-C-S2: source tools/state-contract-lane.sh directly (zero side effects)
+    # and invoke the real sandbox_env() and migration_sandbox_env() functions to prove
+    # ANTIGRAVITY_CONFIG_DIR is pinned under $WORK (outside $PACT_HOME) and host adapter/session
+    # auto-detection env vars are unset so `pact doctor --json` never escapes to the caller's live plugin.
     repo_root = Path(__file__).resolve().parents[2]
-    lane_lines = (repo_root / "tools" / "state-contract-lane.sh").read_text(encoding="utf-8").splitlines()
+    lane_script = repo_root / "tools" / "state-contract-lane.sh"
 
-    sb_start = lane_lines.index("sandbox_env() {")
-    sb_end = lane_lines.index("}", sb_start)
-    sandbox_fn_src = "\n".join(lane_lines[sb_start : sb_end + 1])
-
-    mig_start = lane_lines.index("migration_phase() (")
-    mig_mkdir_idx = next(
-        idx for idx in range(mig_start + 1, len(lane_lines))
-        if lane_lines[idx].strip().startswith('mkdir -p "$HOME/.claude/pact-memory"')
+    # Verify sourcing alone causes zero side effects (no output, no EXIT trap, no mktemp).
+    source_only = subprocess.run(
+        ["bash", "-c", 'set -euo pipefail; source "$LANE_SCRIPT"; trap -p EXIT'],
+        cwd=str(repo_root),
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANE_SCRIPT": str(lane_script)},
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    mig_preamble_src = "\n".join(lane_lines[mig_start + 1 : mig_mkdir_idx + 1])
+    assert source_only.returncode == 0, (source_only.stdout, source_only.stderr)
+    assert source_only.stdout == "", source_only.stdout
+    assert source_only.stderr == "", source_only.stderr
 
     poisoned_agy = tmp_path / "poisoned-agy"
     broken_plugin = poisoned_agy / "plugins" / "pact"
@@ -519,6 +522,7 @@ def test_doctor_reports_the_contract_payload(
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "PYTHONPATH": str(repo_root / "python" / "src"),
         "PYTHONDONTWRITEBYTECODE": "1",
+        "LANE_SCRIPT": str(lane_script),
         "ANTIGRAVITY_CONFIG_DIR": str(poisoned_agy),
         "PACT_ADAPTER": "antigravity",
         "ANTIGRAVITY_PLUGIN_ROOT": str(broken_plugin),
@@ -539,7 +543,7 @@ def test_doctor_reports_the_contract_payload(
     sb_work.mkdir()
     sb_script = (
         "set -euo pipefail\n"
-        f"{sandbox_fn_src}\n"
+        'source "$LANE_SCRIPT"\n'
         "sandbox_env\n"
         '"$PYTHON" -c "import json, os, sys; '
         'open(sys.argv[1], \'w\').write(json.dumps(dict(os.environ)))" "$WORK/env.json"\n'
@@ -570,13 +574,11 @@ def test_doctor_reports_the_contract_payload(
     mig_work.mkdir()
     mig_script = (
         "set -euo pipefail\n"
-        "_run_mig_env() {\n"
-        f"{mig_preamble_src}\n"
-        '  "$PYTHON" -c "import json, os, sys; '
+        'source "$LANE_SCRIPT"\n'
+        "migration_sandbox_env\n"
+        '"$PYTHON" -c "import json, os, sys; '
         'open(sys.argv[1], \'w\').write(json.dumps(dict(os.environ)))" "$WORK/mig-env.json"\n'
-        '  "$PYTHON" -m pact_harness doctor --json > "$WORK/mig-doctor.json"\n'
-        "}\n"
-        "_run_mig_env\n"
+        '"$PYTHON" -m pact_harness doctor --json > "$WORK/mig-doctor.json"\n'
     )
     mig_res = subprocess.run(
         ["bash", "-c", mig_script],
