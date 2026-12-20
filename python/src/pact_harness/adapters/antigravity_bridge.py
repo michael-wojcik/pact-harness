@@ -399,6 +399,19 @@ def _assert_no_control_chars_in_path(raw: str, name: str) -> None:
             )
 
 
+def _expand_path_strict(raw_text: str, *, label: str) -> Path:
+    """Expand ``~`` in ``raw_text`` and fail closed if ``~`` stays unexpanded or relative (R50-C-S2)."""
+    try:
+        expanded = Path(raw_text).expanduser()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ValueError(f"invalid {label} path: {exc}") from exc
+    if raw_text.startswith("~") and (
+        str(expanded).startswith("~") or not expanded.is_absolute()
+    ):
+        raise ValueError(f"invalid {label} path: unexpandable home prefix {raw_text!r}")
+    return expanded
+
+
 def _optional_path(
     value: Any,
     name: str,
@@ -418,8 +431,8 @@ def _optional_path(
     if not stripped:
         return None
     if (reject_symlink or reject_parent_symlink) and raw_text != stripped:
+        raw_expanded = _expand_path_strict(raw_text, label=name)
         try:
-            raw_expanded = Path(raw_text).expanduser()
             raw_is_symlink = raw_expanded.is_symlink() if reject_symlink else False
             raw_parent_is_symlink = (
                 raw_expanded.parent.is_symlink() if reject_parent_symlink else False
@@ -436,14 +449,7 @@ def _optional_path(
             )
     if reject_dot_segments:
         _assert_no_dot_segments(stripped, error_cls=ValueError, label=name)
-    try:
-        expanded = Path(stripped).expanduser()
-    except (OSError, ValueError, RuntimeError) as exc:
-        raise ValueError(f"invalid {name} path: {exc}") from exc
-    if stripped.startswith("~") and (
-        str(expanded).startswith("~") or not expanded.is_absolute()
-    ):
-        raise ValueError(f"invalid {name} path: unexpandable home prefix {stripped!r}")
+    expanded = _expand_path_strict(stripped, label=name)
     _assert_no_control_chars_in_path(str(expanded), name)
     if reject_dot_segments:
         _assert_no_dot_segments(expanded, error_cls=ValueError, label=name)
@@ -721,10 +727,7 @@ def load_bridge_config(path: Path | str) -> BridgeConfig:
     """Load and validate a BridgeConfig from a regular, bounded JSON config file."""
     raw_text_path = str(path)
     _assert_no_control_chars_in_path(raw_text_path, "config")
-    try:
-        config_path = Path(raw_text_path).expanduser()
-    except (OSError, ValueError, RuntimeError) as exc:
-        raise ValueError(f"invalid config path: {exc}") from exc
+    config_path = _expand_path_strict(raw_text_path, label="config")
     _assert_no_control_chars_in_path(str(config_path), "config")
     raw_bytes = _open_read_regular_safe(config_path, max_bytes=MAX_CONFIG_BYTES)
     raw_text = raw_bytes.decode("utf-8")
@@ -2553,13 +2556,22 @@ def record_spawned_children(
                         (cid, shared_type, shared_name, shared_source, False)
                     )
             else:
+                # R50-S1: compute any_named / any_typed from PRE-MERGE structured entries
+                # in slots_by_key (plus any_conflicted) because _merge_child_hints clears
+                # m_name/m_type to None on self-conflicting slots.
                 any_named = any(
-                    has_struct and (m_name is not None or name_blocked)
-                    for _mt, m_name, _cf, has_struct, _op, name_blocked in merged_single.values()
+                    s.structured and (s.agent_name is not None or s.name_blocked)
+                    for key_slots in slots_by_key.values()
+                    for s in key_slots
                 )
                 any_typed = any(
-                    has_struct and m_type is not None
-                    for m_type, _mn, _cf, has_struct, _op, _nb in merged_single.values()
+                    s.structured and s.agent_type is not None
+                    for key_slots in slots_by_key.values()
+                    for s in key_slots
+                )
+                any_conflicted = any(
+                    has_struct and conflicted
+                    for _mt, _mn, conflicted, has_struct, _op, _nb in merged_single.values()
                 )
                 winner_key: str | None = None
                 use_winner_mode = False
@@ -2599,7 +2611,25 @@ def record_spawned_children(
                         and not (m_type is not None and _types_conflict(m_type, shared_type))
                         and _names_match_slug(m_name, shared_name)
                     ]
-                    if len(matched_keys) == 1:
+                    conflicted_claims_name = any(
+                        s.structured
+                        and s.agent_name is not None
+                        and (
+                            _names_match_exact(s.agent_name, shared_name)
+                            or _names_match_slug(s.agent_name, shared_name)
+                        )
+                        for ck, (
+                            _mt,
+                            _mn,
+                            conflicted,
+                            has_struct,
+                            _op,
+                            name_blocked,
+                        ) in merged_single.items()
+                        if has_struct and (conflicted or name_blocked)
+                        for s in slots_by_key[ck]
+                    )
+                    if len(matched_keys) == 1 and not conflicted_claims_name:
                         winner_key = matched_keys[0]
                 elif shared_type is not None and any_typed:
                     use_winner_mode = True
@@ -2619,11 +2649,27 @@ def record_spawned_children(
                         and m_type is not None
                         and not _types_conflict(m_type, shared_type)
                     ]
-                    if len(type_matched) == 1:
+                    conflicted_claims_type = any(
+                        s.structured
+                        and s.agent_type is not None
+                        and not _types_conflict(s.agent_type, shared_type)
+                        for ck, (
+                            _mt,
+                            _mn,
+                            conflicted,
+                            has_struct,
+                            _op,
+                            name_blocked,
+                        ) in merged_single.items()
+                        if has_struct and (conflicted or name_blocked)
+                        for s in slots_by_key[ck]
+                    )
+                    if len(type_matched) == 1 and not conflicted_claims_type:
                         winner_key = type_matched[0]
-                elif any_named:
+                elif any_named or any_conflicted:
                     # Nameless single-spec spawn returned >1 children carrying structured
-                    # names without a disambiguating typeName: refuse positional guessing.
+                    # names without a disambiguating typeName, or any structured slot
+                    # self-conflicted: refuse positional pos==0 guessing (R50-S1).
                     use_winner_mode = True
 
                 for pos, (
@@ -2655,7 +2701,7 @@ def record_spawned_children(
                     elif not only_prose:
                         # Excess explicit Tier 1a/1b/1c spawned child: pin as unresolved
                         # non-lead teammate while keeping Tier 2 prose regex bounded to 1.
-                        resolved_assignments.append((cid, None, None, None, False))
+                        resolved_assignments.append((cid, None, None, None, is_slot_conflict))
         else:
             # Multi-spec batch (len(spec_infos) > 1, S5 Option A / R45-C-B1 / R45-S1 /
             # R47-C-B2 / R49-C-S2): Pass 1 ONLY (strict explicit unambiguous identity match
@@ -3418,6 +3464,11 @@ def claim_lead_role(
             already_init = bool(
                 isinstance(existing, dict) and existing.get("bootstrappedSessionInit", False)
             )
+            existing_proj = (
+                _sanitize_project_dir(existing.get("projectDir"))
+                if isinstance(existing, dict)
+                else None
+            )
             should_run = not already_init
             sessions[session_key] = {
                 "role": "lead",
@@ -3426,7 +3477,7 @@ def claim_lead_role(
                 "leadSessionId": None,
                 "rootSessionId": session_clean,
                 "rootRoleKey": session_key,
-                "projectDir": proj_key,
+                "projectDir": proj_key or existing_proj,
                 "pinnedAt": float(existing["pinnedAt"])
                 if isinstance(existing, dict) and isinstance(existing.get("pinnedAt"), (int, float))
                 else ts,
@@ -3490,8 +3541,8 @@ def _bootstrap_allowed_plugin_roots(
         if not text or "\x00" in text:
             return
         try:
-            path = Path(text.replace("\\", "/")).expanduser()
-        except (OSError, ValueError, RuntimeError):
+            path = _expand_path_strict(text.replace("\\", "/"), label="plugin_root")
+        except ValueError:
             return
         if "\x00" in str(path):
             return
@@ -3511,26 +3562,32 @@ def _bootstrap_allowed_plugin_roots(
     _add(os.environ.get("PLUGIN_ROOT"))
     _add(os.environ.get("ANTIGRAVITY_PLUGIN_ROOT"))
     try:
-        _add(Path.home() / ".gemini" / "config" / "plugins" / "pact")
+        home_path = Path.home()
+        if home_path.is_absolute():
+            _add(home_path / ".gemini" / "config" / "plugins" / "pact")
     except (OSError, ValueError, RuntimeError):
         pass
     ag_cfg_dir = (os.environ.get("ANTIGRAVITY_CONFIG_DIR") or "").strip()
     if ag_cfg_dir and "\x00" not in ag_cfg_dir:
         try:
-            _add(Path(ag_cfg_dir.replace("\\", "/")).expanduser() / "plugins" / "pact")
-        except (OSError, ValueError, RuntimeError):
+            _add(
+                _expand_path_strict(ag_cfg_dir.replace("\\", "/"), label="ANTIGRAVITY_CONFIG_DIR")
+                / "plugins"
+                / "pact"
+            )
+        except ValueError:
             pass
 
     for base in (payload.get("cwd"), project_dir):
         if isinstance(base, str) and base.strip() and "\x00" not in base:
             try:
                 _add(
-                    Path(base.strip().replace("\\", "/")).expanduser()
+                    _expand_path_strict(base.strip().replace("\\", "/"), label="project_dir")
                     / ".agents"
                     / "plugins"
                     / "pact"
                 )
-            except (OSError, ValueError, RuntimeError):
+            except ValueError:
                 continue
     return roots
 
@@ -3585,8 +3642,8 @@ def _is_bootstrap_read_trigger(
     if "\x00" in cleaned:
         return False
     try:
-        raw_path = Path(cleaned).expanduser()
-    except (OSError, ValueError, RuntimeError):
+        raw_path = _expand_path_strict(cleaned, label="file_path")
+    except ValueError:
         return False
     if "\x00" in str(raw_path):
         return False
@@ -3600,8 +3657,8 @@ def _is_bootstrap_read_trigger(
         if "\x00" in base_cleaned:
             return False
         try:
-            raw_path = Path(base_cleaned).expanduser() / raw_path
-        except (OSError, ValueError, RuntimeError):
+            raw_path = _expand_path_strict(base_cleaned, label="cwd") / raw_path
+        except ValueError:
             return False
         if "\x00" in str(raw_path):
             return False
@@ -4060,7 +4117,7 @@ def _normalize_team_cwd(cwd: str | None) -> str:
     raw = str(cwd or "").strip()
     try:
         if raw:
-            return str(Path(raw).expanduser().resolve())
+            return str(_expand_path_strict(raw, label="cwd").resolve())
         return str(Path.cwd().resolve())
     except (OSError, ValueError, RuntimeError):
         try:
@@ -6376,6 +6433,15 @@ def _handle_hook_with_ack(
                     promoted_role, should_run_init = "unknown", False
                 if promoted_role == "lead":
                     bootstrap_prompt_claimed = True
+                    preserved_proj: str | None = _normalize_project_key(project_dir)
+                    if preserved_proj is None:
+                        try:
+                            preserved_proj = _lookup_session_project_dir(
+                                state_root,
+                                _role_session_key(raw_conv_for_role or session_id),
+                            )
+                        except (OSError, ValueError, PactHarnessError):
+                            preserved_proj = None
                     ident = _ResolvedIdentity(
                         role="lead",
                         agent_type=LEAD_AGENT_TYPE,
@@ -6383,6 +6449,7 @@ def _handle_hook_with_ack(
                         root_role_key=_role_session_key(
                             raw_root_for_role or raw_conv_for_role or session_id
                         ),
+                        project_dir=preserved_proj,
                         resolved=True,
                         identity_source="lead_claim",
                     )
@@ -7050,12 +7117,12 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
 
 
 def _validate_cli_config_value(raw_val: str) -> str | None:
-    """Validate one CLI ``--config`` path identically to ``load_bridge_config`` (R22-B1)."""
+    """Validate one CLI ``--config`` path identically to ``load_bridge_config`` (R22-B1 / R50-C-S2)."""
     if not raw_val.strip():
         return "missing or empty --config path"
     try:
         _assert_no_control_chars_in_path(raw_val, "config")
-        expanded = Path(raw_val).expanduser()
+        expanded = _expand_path_strict(raw_val, label="config")
         _assert_no_control_chars_in_path(str(expanded), "config")
     except (OSError, ValueError, RuntimeError) as exc:
         return f"invalid --config path: {exc}"

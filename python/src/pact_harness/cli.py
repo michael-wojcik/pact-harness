@@ -4642,7 +4642,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     f"{_forge_display_text(str(exc))}"
                 )
             else:
-                plugin = plugin_dir(expanded_plugin_env)
+                if raw_plugin_env.startswith("~") and (
+                    str(expanded_plugin_env).startswith("~")
+                    or not expanded_plugin_env.is_absolute()
+                ):
+                    plugin = None
+                    errors.append(
+                        "plugin root invalid: PACT_PLUGIN_ROOT has unexpandable home prefix: "
+                        f"{_forge_display_text(raw_plugin_env)}"
+                    )
+                else:
+                    plugin = plugin_dir(expanded_plugin_env)
         elif root is not None and (root / "vendor" / "pact-plugin").is_dir():
             plugin = plugin_dir(root / "vendor" / "pact-plugin")
         else:
@@ -6057,16 +6067,24 @@ def _validate_antigravity_cli_path(
             None,
             f"{field_name} cannot expand home directory: {_forge_display_text(str(exc))}",
         )
-    if _has_unsafe_path_controls(str(expanded)):
+    expanded_text = str(expanded)
+    if text.startswith("~") and (
+        expanded_text.startswith("~") or not expanded.is_absolute()
+    ):
+        return (
+            None,
+            f"{field_name} has unexpandable home prefix: {_forge_display_text(text)}",
+        )
+    if _has_unsafe_path_controls(expanded_text):
         return (
             None,
             f"{field_name} must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(str(expanded))}",
+            f"{_forge_display_text(expanded_text)}",
         )
-    if ".." in re.split(r"[/\\]", str(expanded)):
+    if ".." in re.split(r"[/\\]", expanded_text):
         return (
             None,
-            f"{field_name} must not contain '..' segments: {_forge_display_text(str(expanded))}",
+            f"{field_name} must not contain '..' segments: {_forge_display_text(expanded_text)}",
         )
     try:
         expanded_is_symlink = expanded.is_symlink()

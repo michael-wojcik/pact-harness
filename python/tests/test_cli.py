@@ -4657,3 +4657,158 @@ def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_roo
     finally:
         cfg_path.write_text(json.dumps(orig_cfg, indent=2) + "\n", encoding="utf-8")
         mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+
+
+def test_r50_c_s2_cli_antigravity_paths_reject_relative_tilde_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R50-C-S2: _validate_antigravity_cli_path and install/uninstall fail closed when HOME is relative and a CLI path starts with '~'."""
+    work_cwd = tmp_path / "cwd-r50-s2"
+    work_cwd.mkdir()
+    abs_home = tmp_path / "abs-home-r50-s2"
+    abs_home.mkdir()
+    abs_state = tmp_path / "abs-state-r50-s2"
+    abs_state.mkdir()
+    abs_agy = tmp_path / "abs-agy-r50-s2"
+    abs_agy.mkdir()
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.chdir(work_cwd)
+
+    # 1) Relative HOME: install --antigravity-home ~/agy fails closed and never creates cwd/relative-home/...
+    with monkeypatch.context() as mp_rel:
+        mp_rel.setenv("HOME", "relative-home")
+        mp_rel.setenv("PACT_HOME", str(abs_state))
+        rc_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                "~/agy",
+                "--state-root",
+                str(abs_state),
+                "--no-skills",
+                "--no-mcp",
+            ]
+        )
+        cap_inst = capsys.readouterr()
+        assert rc_inst == cli.EXIT_PROBLEM, cap_inst
+        assert "unexpandable home prefix" in cap_inst.err, cap_inst.err
+        assert not (work_cwd / "relative-home").exists()
+
+        # Also cover --state-root ~/state, --plugin-root ~/plugin, --target ~/ws, and ANTIGRAVITY_CONFIG_DIR=~/agy.
+        for label, argv, extra_env in (
+            (
+                "state_root_tilde",
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(abs_agy),
+                    "--state-root",
+                    "~/state",
+                    "--no-skills",
+                    "--no-mcp",
+                ],
+                {},
+            ),
+            (
+                "plugin_root_tilde",
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(abs_agy),
+                    "--plugin-root",
+                    "~/plugin",
+                    "--state-root",
+                    str(abs_state),
+                    "--no-skills",
+                    "--no-mcp",
+                ],
+                {},
+            ),
+            (
+                "workspace_target_tilde",
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "workspace",
+                    "--target",
+                    "~/ws",
+                    "--no-skills",
+                    "--no-mcp",
+                ],
+                {},
+            ),
+            (
+                "env_agy_config_dir_tilde",
+                [
+                    "install",
+                    "antigravity",
+                    "--state-root",
+                    str(abs_state),
+                    "--no-skills",
+                    "--no-mcp",
+                ],
+                {"ANTIGRAVITY_CONFIG_DIR": "~/agy"},
+            ),
+        ):
+            with monkeypatch.context() as mp_case:
+                for key, val in extra_env.items():
+                    mp_case.setenv(key, val)
+                rc_case = cli.main(argv)
+                cap_case = capsys.readouterr()
+            assert rc_case == cli.EXIT_PROBLEM, (label, cap_case)
+            assert "unexpandable home prefix" in cap_case.err, (label, cap_case.err)
+            assert "Traceback" not in cap_case.err, (label, cap_case.err)
+            assert not (work_cwd / "relative-home").exists(), label
+            assert not (abs_agy / "plugins").exists(), label
+
+        # 2) Relative HOME: uninstall --antigravity-home ~/agy fails closed and never touches decoy under cwd/relative-home.
+        decoy_plugin = work_cwd / "relative-home" / "agy" / "plugins" / "pact"
+        decoy_plugin.mkdir(parents=True)
+        decoy_marker = decoy_plugin / "plugin.json"
+        decoy_marker.write_text('{"name":"pact"}\n', encoding="utf-8")
+        rc_un = cli.main(["uninstall", "antigravity", "--antigravity-home", "~/agy"])
+        cap_un = capsys.readouterr()
+        assert rc_un == cli.EXIT_PROBLEM, cap_un
+        assert "unexpandable home prefix" in cap_un.err, cap_un.err
+        assert decoy_marker.is_file()
+
+    # 3) Positive control: absolute HOME lets ~/agy and ~/state install & uninstall cleanly.
+    with monkeypatch.context() as mp_abs:
+        mp_abs.setenv("HOME", str(abs_home))
+        rc_ok_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                "~/agy",
+                "--state-root",
+                "~/state",
+                "--no-skills",
+                "--no-mcp",
+                "--json",
+            ]
+        )
+        cap_ok_inst = capsys.readouterr()
+        assert rc_ok_inst == cli.EXIT_OK, cap_ok_inst
+        inst_doc = json.loads(cap_ok_inst.out)
+        assert inst_doc["plugin_dir"] == str(abs_home / "agy" / "plugins" / "pact")
+        assert inst_doc["state_root"] == str(abs_home / "state")
+
+        rc_ok_un = cli.main(
+            ["uninstall", "antigravity", "--antigravity-home", "~/agy", "--json"]
+        )
+        cap_ok_un = capsys.readouterr()
+        assert rc_ok_un == cli.EXIT_OK, cap_ok_un
+        un_doc = json.loads(cap_ok_un.out)
+        assert un_doc["removed"] is True

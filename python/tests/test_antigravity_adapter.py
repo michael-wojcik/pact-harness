@@ -20527,7 +20527,18 @@ def test_cycle49_r49_c_s1_branch1_parity_and_r49_c_s2_multi_spec_and_single_spec
         ]
 
     # ── Part A: R49-C-S1 — Branch 1 (rootConversationId) parity with Branch 3 on stdin agentName ──
-    st_s1, board_s1, _lead_s1, alice_ctx_s1, cfg_s1 = _setup("s1-branch1")
+    # NIT-R50-01: register a second pact-backend-coder member ("bob") with its own unread message
+    # so Gate 2.5B unique-profile fallback returns [] and positive control (4) proves Branch 1
+    # stdin agentName adoption decisively (kills ablation B05).
+    st_s1, board_s1, lead_s1, alice_ctx_s1, cfg_s1 = _setup("s1-branch1")
+    bob_res_s1 = board_s1.add_member(lead_s1, name="bob", agent_type="pact-backend-coder")
+    bob_ctx_s1 = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": lead_s1["team"],
+        "actor": {"role": "teammate", "name": "bob", "token": bob_res_s1["token"]},
+    }
+    board_s1.send_message(lead_s1, to="bob", message="PRIVATE-bob-s1-branch1")
     cid_blocked = "bb490010-1111-4111-8111-000000000010"
     cid_named_bob = "bb490011-1111-4111-8111-000000000011"
     cid_placeholder = "bb490012-1111-4111-8111-000000000012"
@@ -20570,12 +20581,20 @@ def test_cycle49_r49_c_s1_branch1_parity_and_r49_c_s2_multi_spec_and_single_spec
     )
     resolve_conversation_role(st_s1, session_id=cid_spawn_win, project_dir=str(repo), now=9001.0)
 
-    for bad_cid in (cid_blocked, cid_named_bob, cid_placeholder, cid_unresolved, cid_spawn_win):
+    for bad_cid in (cid_blocked, cid_placeholder, cid_unresolved, cid_spawn_win):
         msgs = _preinv(cfg_s1, bad_cid, agentType="pact-backend-coder", agentName="alice")
         assert not any("PRIVATE-" in m for m in msgs), (bad_cid, msgs)
+    # Persisted named bob preserves bob (drains bob's own message) and NEVER steals alice!
+    bob_msgs = _preinv(cfg_s1, cid_named_bob, agentType="pact-backend-coder", agentName="alice")
+    assert not any("PRIVATE-alice-" in m for m in bob_msgs), bob_msgs
+    assert any("PRIVATE-bob-s1-branch1" in m for m in bob_msgs), bob_msgs
     assert len(board_s1.list_messages(alice_ctx_s1, unread_only=True)["messages"]) == 1
+    assert board_s1.list_messages(bob_ctx_s1, unread_only=True)["messages"] == []
 
-    # (4) Positive control: resolved nameless post_tool_use + stdin agentName="alice" adopts alice & drains!
+    # (4) Positive control: with BOTH alice and bob registered as pact-backend-coder (and each
+    # having an unread message), resolved nameless post_tool_use + stdin agentName="alice" adopts
+    # alice via Branch 1 and drains ONLY alice (leaving bob unread).
+    board_s1.send_message(lead_s1, to="bob", message="PRIVATE-bob-s1-control")
     record_spawned_children(
         st_s1,
         root_session_id=root_sid,
@@ -20585,7 +20604,9 @@ def test_cycle49_r49_c_s1_branch1_parity_and_r49_c_s2_multi_spec_and_single_spec
     )
     ok_msgs = _preinv(cfg_s1, cid_nameless_ok, agentName="alice")
     assert any("PRIVATE-alice-s1-branch1" in m for m in ok_msgs), ok_msgs
+    assert not any("PRIVATE-bob-" in m for m in ok_msgs), ok_msgs
     assert board_s1.list_messages(alice_ctx_s1, unread_only=True)["messages"] == []
+    assert len(board_s1.list_messages(bob_ctx_s1, unread_only=True)["messages"]) == 1
 
     # ── Part B: R49-C-S2 Scenario A — Multi-spec identical nameless & duplicate-name batches ──
     for lbl_a, specs_a, payload_a in (
@@ -20814,3 +20835,352 @@ def test_cycle49_r49_c_s1_branch1_parity_and_r49_c_s2_multi_spec_and_single_spec
     assert not any("PRIVATE-" in m for m in _preinv(cfg_c4b, c_nd2))
     assert any("PRIVATE-alice-s2b-unnamed-ndjson" in m for m in _preinv(cfg_c4b, c_nd1))
     assert board_c4b.list_messages(alice_ctx_c4b, unread_only=True)["messages"] == []
+
+
+# ─── Cycle 50 Regressions (R50-S1, R50-C-S1, R50-C-S2 bridge, R50-C-N1) ───────
+
+
+def test_cycle50_r50_s1_r50_c_s1_r50_c_s2_bridge_and_r50_c_n1(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R50-S1 (single-spec pre-merge self-conflict disambiguation), R50-C-S1 (claim_lead_role projectDir preservation), R50-C-S2 (bridge relative HOME tilde refusal), R50-C-N1 (lookup_skill 'skill' key)."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.mcp import board as board_mod
+
+    repo = tmp_path / "repo-r50"
+    repo.mkdir()
+    root_sid = "aa500001-1111-4111-8111-000000000001"
+    alice_spec = [{"TypeName": "pact-backend-coder", "Name": "alice"}]
+
+    def _setup(
+        label: str,
+    ) -> tuple[Path, Any, dict[str, Any], dict[str, Any], BridgeConfig]:
+        st = tmp_path / f"st-r50-{label}"
+        board = board_mod.Board(st, namespace="antigravity")
+        team = board.create_team(project_dir=str(repo), session_id=root_sid, team=f"team-{label}")
+        lead_ctx = {
+            "project_dir": str(repo),
+            "session_id": root_sid,
+            "team": team["team"]["name"],
+            "actor": {"role": "lead", "name": "team-lead", "token": team["token"]},
+        }
+        alice_res = board.add_member(lead_ctx, name="alice", agent_type="pact-backend-coder")
+        alice_ctx = {
+            "project_dir": str(repo),
+            "session_id": root_sid,
+            "team": team["team"]["name"],
+            "actor": {"role": "teammate", "name": "alice", "token": alice_res["token"]},
+        }
+        board.send_message(lead_ctx, to="alice", message=f"PRIVATE-alice-{label}")
+        cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="unknown",
+            plugin_root=plugin_root(),
+            state_root=st,
+            python=sys.executable,
+            warm_worker=False,
+        )
+        return st, board, lead_ctx, alice_ctx, cfg
+
+    def _preinv(
+        cfg: BridgeConfig,
+        conv_id: str,
+        *,
+        root_conv: str | None = root_sid,
+        cwd: str | None = str(repo),
+        include_cwd: bool = True,
+        **extra: Any,
+    ) -> list[str]:
+        err = io.StringIO()
+        frame = _base_frame(
+            "PreInvocation",
+            conversationId=conv_id,
+            lastUserInput=extra.pop("lastUserInput", "turn 1"),
+            **extra,
+        )
+        if root_conv is not None:
+            frame["rootConversationId"] = root_conv
+        if include_cwd and cwd is not None:
+            frame["cwd"] = cwd
+            frame["workspacePaths"] = [cwd]
+        else:
+            frame.pop("cwd", None)
+            frame.pop("workspacePaths", None)
+        out = handle_hook_payload(
+            frame,
+            cfg,
+            evaluator=lambda _ev: [],
+            stderr=err,
+        )
+        assert err.getvalue() == "", err.getvalue()
+        return [
+            s["systemMessage"]["systemMessage"]
+            for s in out.get("injectSteps", [])
+            if isinstance(s.get("systemMessage"), dict)
+        ]
+
+    # ── 1. R50-S1: Self-conflicting structured child hints in single-spec >1-slot spawns ──
+    c0 = "bb500010-1111-4111-8111-000000000010"
+    c1 = "bb500011-1111-4111-8111-000000000011"
+    fail_closed_cases: tuple[tuple[str, str], ...] = (
+        (
+            "unnamed-vs-name-conflicted-json",
+            json.dumps(
+                [
+                    {"conversationId": c0},
+                    {"conversationId": c1, "name": "bob"},
+                    {"conversationId": c1, "name": "carol"},
+                ]
+            ),
+        ),
+        (
+            "unnamed-vs-name-conflicted-ndjson",
+            (
+                f'{{"conversationId": "{c0}"}}\n'
+                f'{{"conversationId": "{c1}", "name": "bob"}}\n'
+                f'{{"conversationId": "{c1}", "name": "carol"}}\n'
+            ),
+        ),
+        (
+            "unnamed-vs-type-conflicted-json",
+            json.dumps(
+                [
+                    {"conversationId": c0},
+                    {"conversationId": c1, "typeName": "pact-backend-coder"},
+                    {"conversationId": c1, "typeName": "pact-auditor"},
+                ]
+            ),
+        ),
+        (
+            "unnamed-vs-type-conflicted-ndjson",
+            (
+                f'{{"conversationId": "{c0}"}}\n'
+                f'{{"conversationId": "{c1}", "typeName": "pact-backend-coder"}}\n'
+                f'{{"conversationId": "{c1}", "typeName": "pact-auditor"}}\n'
+            ),
+        ),
+        (
+            "typed-vs-name-conflicted",
+            json.dumps(
+                [
+                    {"conversationId": c0, "typeName": "pact-backend-coder"},
+                    {"conversationId": c1, "name": "bob"},
+                    {"conversationId": c1, "name": "carol"},
+                ]
+            ),
+        ),
+        (
+            "typed-vs-name-conflicted-with-type",
+            json.dumps(
+                [
+                    {"conversationId": c0, "typeName": "pact-backend-coder"},
+                    {"conversationId": c1, "name": "bob", "typeName": "pact-auditor"},
+                    {"conversationId": c1, "name": "carol", "typeName": "pact-auditor"},
+                ]
+            ),
+        ),
+        (
+            "alice-vs-conflicted-claiming-alice",
+            json.dumps(
+                [
+                    {"conversationId": c0, "name": "alice"},
+                    {"conversationId": c1, "name": "alice"},
+                    {"conversationId": c1, "name": "bob"},
+                ]
+            ),
+        ),
+        (
+            "alice-vs-blocked-claiming-alice",
+            json.dumps(
+                [
+                    {"conversationId": c0, "name": "alice"},
+                    {"conversationId": c1, "name": "alice"},
+                    {"conversationId": c1, "name": "team-lead"},
+                ]
+            ),
+        ),
+        (
+            "typed-vs-type-conflicted-claiming-shared-type",
+            json.dumps(
+                [
+                    {"conversationId": c0, "typeName": "pact-backend-coder"},
+                    {"conversationId": c1, "typeName": "pact-backend-coder"},
+                    {"conversationId": c1, "typeName": "pact-auditor"},
+                ]
+            ),
+        ),
+    )
+    for lbl, payload_text in fail_closed_cases:
+        st_fc, board_fc, _lead_fc, alice_ctx_fc, cfg_fc = _setup(lbl)
+        rec_fc = record_spawned_children(
+            st_fc,
+            root_session_id=root_sid,
+            child_specs=alice_spec,
+            result_text=payload_text,
+            project_dir=str(repo),
+        )
+        assert set(rec_fc) == {c0, c1}, (lbl, rec_fc)
+        roles_fc = json.loads(roles_state_path(st_fc).read_text(encoding="utf-8"))["sessions"]
+        for cid_fc in (c0, c1):
+            assert roles_fc[cid_fc]["identitySource"] == "unresolved", (lbl, cid_fc)
+            assert roles_fc[cid_fc]["resolved"] is False, (lbl, cid_fc)
+            assert not any("PRIVATE-" in m for m in _preinv(cfg_fc, cid_fc)), (lbl, cid_fc)
+        assert len(board_fc.list_messages(alice_ctx_fc, unread_only=True)["messages"]) == 1, lbl
+
+    # Positive non-competing controls: [alice, conflicted(bob+carol)] and
+    # [typed(pact-backend-coder), type-conflicted(pact-auditor+pact-security-engineer)]
+    for lbl_ok, payload_ok in (
+        (
+            "alice-vs-conflicted-noncompeting",
+            json.dumps(
+                [
+                    {"conversationId": c0, "name": "alice"},
+                    {"conversationId": c1, "name": "bob"},
+                    {"conversationId": c1, "name": "carol"},
+                ]
+            ),
+        ),
+        (
+            "typed-vs-type-conflicted-noncompeting",
+            json.dumps(
+                [
+                    {"conversationId": c0, "typeName": "pact-backend-coder"},
+                    {"conversationId": c1, "typeName": "pact-auditor"},
+                    {"conversationId": c1, "typeName": "pact-security-engineer"},
+                ]
+            ),
+        ),
+    ):
+        st_ok, board_ok, _lead_ok, alice_ctx_ok, cfg_ok = _setup(lbl_ok)
+        record_spawned_children(
+            st_ok,
+            root_session_id=root_sid,
+            child_specs=alice_spec,
+            result_text=payload_ok,
+            project_dir=str(repo),
+        )
+        roles_ok = json.loads(roles_state_path(st_ok).read_text(encoding="utf-8"))["sessions"]
+        assert roles_ok[c0]["agentName"] == "alice" and roles_ok[c0]["resolved"] is True, lbl_ok
+        assert roles_ok[c1]["identitySource"] == "unresolved" and roles_ok[c1]["resolved"] is False, lbl_ok
+        assert not any("PRIVATE-" in m for m in _preinv(cfg_ok, c1)), lbl_ok
+        assert any(f"PRIVATE-alice-{lbl_ok}" in m for m in _preinv(cfg_ok, c0)), lbl_ok
+        assert board_ok.list_messages(alice_ctx_ok, unread_only=True)["messages"] == [], lbl_ok
+
+    # ── 2. R50-C-S1: claim_lead_role() preserves persisted projectDir without cwd/workspacePaths ──
+    st_p, board_p, lead_ctx_p, alice_ctx_p, cfg_p = _setup("project-dir-preserve")
+    board_p.send_message(alice_ctx_p, to="team-lead", message="PRIVATE-lead-r50-s1")
+
+    # Initial lead bootstrap with cwd=repo persists projectDir
+    promoted_init, _ = claim_lead_role(
+        st_p, session_id=root_sid, project_dir=str(repo), mark_session_init=True
+    )
+    assert promoted_init == "lead"
+    expected_proj = str(repo.resolve())
+    roles_init = json.loads(roles_state_path(st_p).read_text(encoding="utf-8"))["sessions"]
+    assert roles_init[root_sid]["projectDir"] == expected_proj
+
+    # Re-bootstrap via PreToolUse(lookup_skill("pact-bootstrap")) WITHOUT cwd/workspacePaths
+    err_ptu = io.StringIO()
+    ptu_frame = _base_frame(
+        "PreToolUse",
+        conversationId=root_sid,
+        toolCall={"id": "t-r50-boot", "name": "lookup_skill", "args": {"skill_name": "pact-bootstrap"}},
+    )
+    ptu_frame.pop("cwd", None)
+    ptu_frame.pop("workspacePaths", None)
+    handle_hook_payload(ptu_frame, cfg_p, evaluator=lambda _ev: [], stderr=err_ptu)
+    assert err_ptu.getvalue() == "", err_ptu.getvalue()
+    roles_after_ptu = json.loads(roles_state_path(st_p).read_text(encoding="utf-8"))["sessions"]
+    assert roles_after_ptu[root_sid]["projectDir"] == expected_proj
+
+    # Re-bootstrap via PreInvocation("/pact-bootstrap", invocationNum=0) WITHOUT cwd/workspacePaths:
+    # preserves projectDir AND drains lead's board messages on THAT VERY SAME TURN!
+    lead_msgs = _preinv(
+        cfg_p,
+        root_sid,
+        root_conv=None,
+        include_cwd=False,
+        invocationNum=0,
+        lastUserInput="/pact-bootstrap",
+    )
+    roles_after_pi = json.loads(roles_state_path(st_p).read_text(encoding="utf-8"))["sessions"]
+    assert roles_after_pi[root_sid]["projectDir"] == expected_proj
+    assert any("PRIVATE-lead-r50-s1" in m for m in lead_msgs), lead_msgs
+    assert board_p.list_messages(lead_ctx_p, unread_only=True)["messages"] == []
+
+    # Worktree child spawned when PostToolUse omits cwd inherits lead's preserved projectDir
+    # and drains alice's board messages from /repo even when executing in /worktree-feature!
+    worktree_dir = tmp_path / "worktree-feature"
+    worktree_dir.mkdir()
+    c_wt = "cc500020-2222-4222-8222-000000000020"
+    record_spawned_children(
+        st_p,
+        root_session_id=root_sid,
+        child_specs=alice_spec,
+        result_text=json.dumps({"conversationId": c_wt}),
+        project_dir=None,
+    )
+    roles_wt = json.loads(roles_state_path(st_p).read_text(encoding="utf-8"))["sessions"]
+    assert roles_wt[c_wt]["projectDir"] == expected_proj
+    wt_msgs = _preinv(cfg_p, c_wt, cwd=str(worktree_dir))
+    assert any("PRIVATE-alice-project-dir-preserve" in m for m in wt_msgs), wt_msgs
+    assert board_p.list_messages(alice_ctx_p, unread_only=True)["messages"] == []
+
+    # ── 3. R50-C-S2 (bridge): relative HOME tilde expansion fails closed in config & CLI ──
+    cwd_rel = tmp_path / "cwd-r50-s2"
+    rel_home_dir = cwd_rel / "relative-home"
+    rel_home_dir.mkdir(parents=True)
+    planted_cfg = rel_home_dir / "pact-config.json"
+    planted_cfg.write_text(json.dumps({"mode": "off"}) + "\n", encoding="utf-8")
+    monkeypatch.chdir(cwd_rel)
+    monkeypatch.setenv("HOME", "relative-home")
+
+    with pytest.raises(ValueError, match="unexpandable home prefix"):
+        load_bridge_config("~/pact-config.json")
+    cli_err = bridge_mod._validate_cli_config_value("~/pact-config.json")
+    assert cli_err is not None and "unexpandable home prefix" in cli_err, cli_err
+
+    cli_stdout = io.StringIO()
+    cli_stderr = io.StringIO()
+    rc = bridge_mod.run_cli_hook(
+        ["--event", "PreInvocation", "--config", "~/pact-config.json"],
+        stdin=io.StringIO(json.dumps({"hookEvent": "PreInvocation", "conversationId": root_sid})),
+        stdout=cli_stdout,
+        stderr=cli_stderr,
+    )
+    assert rc != 0 or "unexpandable home prefix" in cli_stderr.getvalue(), (
+        rc,
+        cli_stdout.getvalue(),
+        cli_stderr.getvalue(),
+    )
+    assert "unexpandable home prefix" in cli_stderr.getvalue(), cli_stderr.getvalue()
+
+    # ── 4. R50-C-N1: lookup_skill normalizes 'skill' key (preserving skill_name > name > skill) ──
+    adapter = AntigravityAdapter()
+    for args_in, expected_skill in (
+        ({"skill": "pact:pact-pin-memory"}, "PACT:pin-memory"),
+        ({"skill": "pact:pact-prune-memory"}, "PACT:prune-memory"),
+        (
+            {"skill_name": "pact:pact-pin-memory", "name": "other", "skill": "other2"},
+            "PACT:pin-memory",
+        ),
+        (
+            {"skill_name": "   ", "name": "pact:pact-prune-memory", "skill": "other"},
+            "PACT:prune-memory",
+        ),
+        (
+            {"skill_name": "   ", "name": "", "skill": "pact:pact-pin-memory"},
+            "PACT:pin-memory",
+        ),
+    ):
+        evs = adapter.normalize_events(
+            _base_frame(
+                "PreToolUse",
+                conversationId=root_sid,
+                toolCall={"id": "t-r50-n1", "name": "lookup_skill", "args": args_in},
+            )
+        )
+        assert len(evs) == 1 and evs[0].tool is not None, (args_in, evs)
+        assert evs[0].tool.input["skill"] == expected_skill, (args_in, evs[0].tool.input)

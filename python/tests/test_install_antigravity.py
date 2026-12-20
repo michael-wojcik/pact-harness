@@ -9179,14 +9179,56 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
     assert not cmd_dir_ok.exists()
     assert cleanup_notes == []
 
-    # 4) R46-C-N3 / R49-C-N3: _render_rules_md computes orchestrator_count & singular/plural dynamically
-    for a_cnt, s_cnt, c_cnt, v_cnt, expected_phrase in (
-        (13, 12, 12, 20, "13 agents (1 orchestrator + 12 specialists), 32 skills"),
-        (5, 5, 12, 20, "5 agents (0 orchestrators + 5 specialists), 32 skills"),
-        (5, 3, 12, 20, "5 agents (2 orchestrators + 3 specialists), 32 skills"),
-        (2, 1, 1, 0, "2 agents (1 orchestrator + 1 specialist), 1 skill"),
-        (1, 0, 0, 1, "1 agent (1 orchestrator + 0 specialists), 1 skill"),
-        (1, 0, 0, 0, "1 agent (1 orchestrator + 0 specialists), 0 skills"),
+    # 4) R46-C-N3 / R49-C-N3 / R50-C-N3 / NIT-R50-02: _render_rules_md computes orchestrator_count & singular/plural dynamically
+    for a_cnt, s_cnt, c_cnt, v_cnt, expected_phrase, expected_step3 in (
+        (
+            13,
+            12,
+            12,
+            20,
+            "13 agents (1 orchestrator + 12 specialists), 32 skills, bundled",
+            "3. Delegate implementation to the 12 specialist subagents\n",
+        ),
+        (
+            5,
+            5,
+            12,
+            20,
+            "5 agents (0 orchestrators + 5 specialists), 32 skills, bundled",
+            "3. Delegate implementation to the 5 specialist subagents\n",
+        ),
+        (
+            5,
+            3,
+            12,
+            20,
+            "5 agents (2 orchestrators + 3 specialists), 32 skills, bundled",
+            "3. Delegate implementation to the 3 specialist subagents\n",
+        ),
+        (
+            2,
+            1,
+            1,
+            0,
+            "2 agents (1 orchestrator + 1 specialist), 1 skill, bundled",
+            "3. Delegate implementation to the 1 specialist subagent\n",
+        ),
+        (
+            1,
+            0,
+            0,
+            1,
+            "1 agent (1 orchestrator + 0 specialists), 1 skill, bundled",
+            "3. Delegate implementation to the 0 specialist subagents\n",
+        ),
+        (
+            1,
+            0,
+            0,
+            0,
+            "1 agent (1 orchestrator + 0 specialists), 0 skills, bundled",
+            "3. Delegate implementation to the 0 specialist subagents\n",
+        ),
     ):
         rendered = _render_rules_md(
             mode="shadow",
@@ -9201,7 +9243,25 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
             workflow_commands=("pact-bootstrap", "pact-orchestrate"),
         )
         assert expected_phrase in rendered, (a_cnt, s_cnt, c_cnt, v_cnt, rendered)
+        assert expected_step3 in rendered, (a_cnt, s_cnt, rendered)
         assert len(rendered.encode("utf-8")) <= MAX_RULE_BYTES
+        if c_cnt == 1 and v_cnt == 0:
+            assert "remaining 1 compiled PACT workflow as slash commands" in rendered
+            assert "1 bundled skill (0 copied vendored + 1 compiled command)" in rendered
+    singular_cov = _render_rules_md(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        include_mcp=True,
+        coverage_counts=(1, 1, 1, 1, 0, 1),
+        agent_count=2,
+        specialist_count=1,
+        command_count=0,
+        vendored_skill_count=1,
+        workflow_commands=(),
+    )
+    assert "(1 of 1 vendored hook module runs; 1 is disabled; 1 of 1 registration is reachable, 0 declared unsupported)" in singular_cov
+    assert "1 bundled skill (1 copied vendored + 0 compiled commands)" in singular_cov
 
 
 def test_r48_c_n2_newly_wrapped_command_skill_shifts_inline_code_links_to_depth_3(
@@ -9325,3 +9385,88 @@ def test_r49_c_n2_relativize_plugin_refs_shifts_bare_links_without_root_str(
     assert "`[Ref](../../reference/bar.md)`" in depth2_no_skills
     assert "[Agent](../../agents/worker.md)" in depth2_no_skills
     assert "[Skill](skills/demo/SKILL.md)" in depth2_no_skills
+
+
+def test_r50_c_s2_shim_config_path_rejects_relative_tilde_home(tmp_path: Path) -> None:
+    """R50-C-S2: generated scripts/pact-hook.py --config ~/pact-config.json fails closed when HOME is relative instead of resolving under cwd."""
+    plugin_dir = tmp_path / "r50-s2-plugin"
+    (plugin_dir / "scripts").mkdir(parents=True)
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+    shim_path.chmod(0o755)
+    # Default plugin config is enforcing so any fallback to default or invalid --config denies
+    (plugin_dir / CONFIG_NAME).write_text(
+        json.dumps({"mode": "enforce", "warmWorker": False}) + "\n", encoding="utf-8"
+    )
+
+    # Plant a permissive mode="off" config at <cwd>/relative-home/pact-config.json
+    work_cwd = tmp_path / "r50-s2-cwd"
+    rel_home_dir = work_cwd / "relative-home"
+    rel_home_dir.mkdir(parents=True)
+    (rel_home_dir / CONFIG_NAME).write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}) + "\n",
+        encoding="utf-8",
+    )
+
+    # Plant a genuinely valid mode="off" config under an absolute HOME for positive control
+    abs_home_dir = tmp_path / "r50-s2-abs-home"
+    abs_home_dir.mkdir(parents=True)
+    (abs_home_dir / CONFIG_NAME).write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}) + "\n",
+        encoding="utf-8",
+    )
+
+    broken_pkg_root = _make_broken_pact_harness_src(tmp_path, "r50-s2-broken-src")
+    base_broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    base_broken_env["PYTHONPATH"] = str(broken_pkg_root)
+    _assert_broken_pact_harness_shadows(base_broken_env)
+
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r50-s2",
+            "toolCall": {"name": "read_file", "args": {"Path": "/tmp/demo.txt"}},
+        }
+    )
+
+    # 1) Relative HOME: both `--config ~/pact-config.json` and `--config=~/pact-config.json`
+    #    must fail CLOSED (deny) rather than resolving relative-home/pact-config.json under cwd
+    rel_env = {**base_broken_env, "HOME": "relative-home"}
+    for cfg_args in (
+        ["--config", f"~/{CONFIG_NAME}"],
+        [f"--config=~/{CONFIG_NAME}"],
+        ["--config", f"~no_such_user_xyz/{CONFIG_NAME}"],
+    ):
+        proc = subprocess.run(
+            [sys.executable, "-P", str(shim_path), "--event", "PreToolUse", *cfg_args],
+            input=pretool_stdin,
+            capture_output=True,
+            text=True,
+            cwd=str(work_cwd),
+            env=rel_env,
+            timeout=15,
+        )
+        assert proc.returncode == 0, (cfg_args, proc.stderr)
+        assert "simulated broken pact_harness" in proc.stderr, (cfg_args, proc.stderr)
+        out = json.loads(proc.stdout.strip())
+        assert out["decision"] == "deny", (cfg_args, out)
+
+    # 2) Positive control: absolute HOME expands ~/pact-config.json cleanly and allows mode="off"
+    abs_env = {**base_broken_env, "HOME": str(abs_home_dir)}
+    for cfg_args in (
+        ["--config", f"~/{CONFIG_NAME}"],
+        [f"--config=~/{CONFIG_NAME}"],
+    ):
+        proc = subprocess.run(
+            [sys.executable, "-P", str(shim_path), "--event", "PreToolUse", *cfg_args],
+            input=pretool_stdin,
+            capture_output=True,
+            text=True,
+            cwd=str(work_cwd),
+            env=abs_env,
+            timeout=15,
+        )
+        assert proc.returncode == 0, (cfg_args, proc.stderr)
+        assert "simulated broken pact_harness" in proc.stderr, (cfg_args, proc.stderr)
+        out = json.loads(proc.stdout.strip())
+        assert out == {"decision": "allow"}, (cfg_args, out)

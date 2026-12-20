@@ -132,11 +132,12 @@ def test_antigravity_adapter_imports_no_other_concrete_adapter() -> None:
         "pact_harness.adapters.antigravity",
         "pact_harness.adapters.antigravity_bridge",
     }
-    antigravity = PACKAGE / "adapters" / "antigravity.py"
-    for target, _level in imports_of(antigravity):
-        assert target not in other_adapters and not any(
-            target.startswith(other + ".") for other in other_adapters
-        ), f"adapters/antigravity.py imports {target}; it must implement the ABI independently"
+    for rel_name in ("antigravity.py", "antigravity_bridge.py"):
+        module_path = PACKAGE / "adapters" / rel_name
+        for target, _level in imports_of(module_path):
+            assert target not in other_adapters and not any(
+                target.startswith(other + ".") for other in other_adapters
+            ), f"adapters/{rel_name} imports {target}; it must implement the ABI independently"
 
 
 def test_kimi_adapter_never_imports_another_concrete_adapter() -> None:

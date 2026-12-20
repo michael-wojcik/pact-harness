@@ -1003,11 +1003,11 @@ def normalize_tool_arguments(
         if "questions" not in args and "Questions" in args:
             args["questions"] = args["Questions"]
     elif native_name == "lookup_skill":
-        raw_skill = args.get("skill_name")
-        if not isinstance(raw_skill, str):
-            raw_skill = args.get("name")
-        if isinstance(raw_skill, str):
-            args["skill"] = _canonicalize_pin_skill_name(raw_skill)
+        for key in ("skill_name", "name", "skill"):
+            raw_skill = args.get(key)
+            if isinstance(raw_skill, str) and raw_skill.strip():
+                args["skill"] = _canonicalize_pin_skill_name(raw_skill)
+                break
     elif native_name == "lookup_skills":
         skill_names = args.get("skill_names")
         if isinstance(skill_names, list):

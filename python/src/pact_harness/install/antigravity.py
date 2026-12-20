@@ -665,9 +665,14 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "        return None\n"
         "    try:\n"
         "        expanded = Path(raw_val).expanduser()\n"
+        "        expanded_str = str(expanded)\n"
         "    except (OSError, RuntimeError, ValueError):\n"
         "        return None\n"
-        "    if _UNSAFE_PATH_CONTROL_RE.search(str(expanded)):\n"
+        '    if raw_val.startswith("~") and (\n'
+        '        expanded_str.startswith("~") or not expanded.is_absolute()\n'
+        "    ):\n"
+        "        return None\n"
+        "    if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):\n"
         "        return None\n"
         "    return expanded\n"
         "\n"
@@ -812,6 +817,12 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "            if reject_symlink and raw_val != stripped:\n"
         "                try:\n"
         "                    raw_expanded = Path(raw_val).expanduser()\n"
+        "                    raw_expanded_str = str(raw_expanded)\n"
+        '                    if raw_val.startswith("~") and (\n'
+        '                        raw_expanded_str.startswith("~")\n'
+        "                        or not raw_expanded.is_absolute()\n"
+        "                    ):\n"
+        '                        return f"invalid {label} path: unexpandable home prefix"\n'
         "                    if raw_expanded.is_symlink():\n"
         '                        return f"{label} path is a symlink"\n'
         "                    if reject_parent_symlink and raw_expanded.parent.is_symlink():\n"
@@ -867,6 +878,11 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    if reject_symlink and value != stripped:\n"
         "        try:\n"
         "            raw_expanded = Path(value).expanduser()\n"
+        "            raw_expanded_str = str(raw_expanded)\n"
+        '            if value.startswith("~") and (\n'
+        '                raw_expanded_str.startswith("~") or not raw_expanded.is_absolute()\n'
+        "            ):\n"
+        "                return False\n"
         "            if raw_expanded.is_symlink():\n"
         "                return False\n"
         "            if reject_parent_symlink and raw_expanded.parent.is_symlink():\n"
@@ -1284,6 +1300,19 @@ def _render_rules_md(
     ]
     workflow_list = ", ".join(f"`{cmd}`" for cmd in slash_commands)
     incompatible_label = ", ".join(f"`{gate}`" for gate in INCOMPATIBLE_ENFORCE_GATES)
+    orchestrator_count = max(0, agent_count - specialist_count)
+    agent_word = "agent" if agent_count == 1 else "agents"
+    orchestrator_word = "orchestrator" if orchestrator_count == 1 else "orchestrators"
+    specialist_word = "specialist" if specialist_count == 1 else "specialists"
+    subagent_word = "subagent" if specialist_count == 1 else "subagents"
+    skill_word = "skill" if total_skill_count == 1 else "skills"
+    command_word = "command" if command_count == 1 else "commands"
+    remaining_workflow_word = "workflow" if len(slash_commands) == 1 else "workflows"
+    module_word = "module" if total_modules == 1 else "modules"
+    run_verb = "runs" if run_modules == 1 else "run"
+    disabled_verb = "is" if disabled_modules == 1 else "are"
+    reg_word = "registration" if total_regs == 1 else "registrations"
+    reachable_verb = "is" if reachable_regs == 1 else "are"
     if skills_enabled:
         bootstrap_step = (
             "2. Run `/pact-bootstrap` (or `/pact:pact-bootstrap`) as your first action to\n"
@@ -1298,26 +1327,27 @@ def _render_rules_md(
             )
         elif slash_commands:
             skills_step = (
-                f"4. Invoke the remaining {len(slash_commands)} compiled PACT workflows "
-                f"as slash commands ({workflow_list}) or load any of the "
-                f"{total_skill_count} bundled skills ({vendored_skill_count} copied "
-                f"vendored + {command_count} compiled commands) by calling `read_file` "
-                "on `skills/<name>/SKILL.md` (and `references/full.md` when split for "
-                "Antigravity's 24,000-byte skill limit).\n"
+                f"4. Invoke the remaining {len(slash_commands)} compiled PACT "
+                f"{remaining_workflow_word} as slash commands ({workflow_list}) or load "
+                f"any of the {total_skill_count} bundled {skill_word} "
+                f"({vendored_skill_count} copied vendored + {command_count} compiled "
+                f"{command_word}) by calling `read_file` on `skills/<name>/SKILL.md` "
+                "(and `references/full.md` when split for Antigravity's 24,000-byte "
+                "skill limit).\n"
             )
         elif "pact-bootstrap" in workflow_commands:
             skills_step = (
                 "4. `/pact-bootstrap` (Step 2) is the only installed compiled PACT "
-                f"workflow command; load any of the {total_skill_count} bundled skills "
-                f"({vendored_skill_count} copied vendored + {command_count} compiled "
-                "commands) by calling `read_file` on `skills/<name>/SKILL.md` (and "
-                "`references/full.md` when split for Antigravity's 24,000-byte skill "
-                "limit).\n"
+                f"workflow command; load any of the {total_skill_count} bundled "
+                f"{skill_word} ({vendored_skill_count} copied vendored + {command_count} "
+                f"compiled {command_word}) by calling `read_file` on "
+                "`skills/<name>/SKILL.md` (and `references/full.md` when split for "
+                "Antigravity's 24,000-byte skill limit).\n"
             )
         elif command_count == 0:
             skills_step = (
                 "4. No compiled PACT workflow commands were installed; load any of the "
-                f"{total_skill_count} bundled skills ({vendored_skill_count} copied "
+                f"{total_skill_count} bundled {skill_word} ({vendored_skill_count} copied "
                 "vendored + 0 compiled commands) by calling `read_file` on "
                 "`skills/<name>/SKILL.md` (and `references/full.md` when split for "
                 "Antigravity's 24,000-byte skill limit).\n"
@@ -1325,10 +1355,11 @@ def _render_rules_md(
         else:
             skills_step = (
                 "4. Invoke installed compiled PACT workflows as slash commands or load "
-                f"any of the {total_skill_count} bundled skills ({vendored_skill_count} "
-                f"copied vendored + {command_count} compiled commands) by calling "
-                "`read_file` on `skills/<name>/SKILL.md` (and `references/full.md` when "
-                "split for Antigravity's 24,000-byte skill limit).\n"
+                f"any of the {total_skill_count} bundled {skill_word} "
+                f"({vendored_skill_count} copied vendored + {command_count} compiled "
+                f"{command_word}) by calling `read_file` on `skills/<name>/SKILL.md` "
+                "(and `references/full.md` when split for Antigravity's 24,000-byte "
+                "skill limit).\n"
             )
     else:
         bootstrap_step = (
@@ -1364,11 +1395,6 @@ def _render_rules_md(
         else "- **Diagnostics**: run `pact doctor --adapter antigravity` to inspect wired hooks,\n"
         "  plugin health, warm worker state, and the last session activation record.\n"
     )
-    orchestrator_count = max(0, agent_count - specialist_count)
-    agent_word = "agent" if agent_count == 1 else "agents"
-    orchestrator_word = "orchestrator" if orchestrator_count == 1 else "orchestrators"
-    specialist_word = "specialist" if specialist_count == 1 else "specialists"
-    skill_word = "skill" if total_skill_count == 1 else "skills"
     return (
         "# PACT Operating Guide (Antigravity)\n"
         "\n"
@@ -1400,7 +1426,7 @@ def _render_rules_md(
         "\n"
         "1. Launch the orchestrator persona with `agy --agent pact-orchestrator`.\n"
         f"{bootstrap_step}"
-        f"3. Delegate implementation to the {specialist_count} specialist subagents\n"
+        f"3. Delegate implementation to the {specialist_count} specialist {subagent_word}\n"
         "   installed under `agents/` via `invoke_subagent` rather than coding directly\n"
         "   as the orchestrator.\n"
         f"{skills_step}"
@@ -1438,9 +1464,9 @@ def _render_rules_md(
         "  `Stop`), and declares `SessionEnd`, `SubagentStart`, `SubagentStop`,\n"
         "  `TeammateIdle`, `TaskCompleted`, `PreCompact`, and `PostCompact` unsupported,\n"
         "  with no native task-board tools (`TaskCreate`/`TaskUpdate`)\n"
-        f"  ({run_modules} of {total_modules} vendored hook modules run; {disabled_modules} are "
-        f"disabled; {reachable_regs} of {total_regs} registrations are reachable, "
-        f"{unsupported_regs} declared unsupported).\n"
+        f"  ({run_modules} of {total_modules} vendored hook {module_word} {run_verb}; "
+        f"{disabled_modules} {disabled_verb} disabled; {reachable_regs} of {total_regs} "
+        f"{reg_word} {reachable_verb} reachable, {unsupported_regs} declared unsupported).\n"
         "- **No native task-board hooks**: Coordinate task state via the MCP PACT Board\n"
         "  (`pact_team_*`, `pact_task_*`, `pact_message_*`), `send_message`, and session\n"
         "  journals rather than relying on `TaskCompleted` or `TeammateIdle` triggers.\n"
