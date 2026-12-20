@@ -547,10 +547,10 @@ def _read_regular_file_for_simulation(
     """
     if not file_path or not file_path.strip():
         return None
-    target = _resolve_simulation_target(file_path, base_dir)
-    if target.is_symlink() or _has_symlink_ancestor(target, base_dir, extra_base_dirs=extra_base_dirs):
-        if raise_on_symlink or strict:
-            raise ClaudeMdSimulationError(f"refusing simulation on symlinked CLAUDE.md: {target}")
+    target = _prepare_simulation_target(
+        file_path, base_dir=base_dir, extra_base_dirs=extra_base_dirs, raise_on_symlink=raise_on_symlink, strict=strict,
+    )
+    if target is None:
         return None
     flags = (
         os.O_RDONLY
@@ -1792,17 +1792,81 @@ class AntigravityAdapter:
 
 
 def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
-    """Resolve a CLAUDE.md simulation path against ``~`` and ``base_dir`` without following symlinks."""
-    if file_path.startswith("~"):
+    """Resolve a CLAUDE.md simulation path against ``~`` and ``base_dir`` without following symlinks (R53-C-S2)."""
+    if "\x00" in file_path:
+        raise ClaudeMdSimulationError(
+            f"refusing simulation on CLAUDE.md path containing NUL byte: {file_path!r}"
+        )
+    if isinstance(base_dir, str) and "\x00" in base_dir:
+        raise ClaudeMdSimulationError(
+            f"refusing simulation on CLAUDE.md base_dir containing NUL byte: {base_dir!r}"
+        )
+    cleaned = file_path.strip()
+    if cleaned.startswith("~"):
         from ..paths import expand_tilde_path_strict
 
         try:
-            return expand_tilde_path_strict(file_path)
-        except (OSError, ValueError, RuntimeError):
-            return Path(file_path)
-    target = Path(file_path)
+            return expand_tilde_path_strict(cleaned)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ClaudeMdSimulationError(
+                f"refusing simulation on unexpandable home path: {file_path!r}: {exc}"
+            ) from exc
+    target = Path(cleaned)
     if not target.is_absolute() and base_dir:
-        target = Path(base_dir) / target
+        base_cleaned = base_dir.strip()
+        if base_cleaned.startswith("~"):
+            from ..paths import expand_tilde_path_strict
+
+            try:
+                base_path = expand_tilde_path_strict(base_cleaned)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise ClaudeMdSimulationError(
+                    f"refusing simulation on unexpandable base_dir path: {base_dir!r}: {exc}"
+                ) from exc
+        else:
+            base_path = Path(base_dir)
+        target = base_path / target
+    return target
+
+
+def _prepare_simulation_target(
+    file_path: str,
+    *,
+    base_dir: str | None,
+    extra_base_dirs: Sequence[str | None],
+    raise_on_symlink: bool,
+    strict: bool,
+) -> Path | None:
+    """Resolve and validate ``file_path`` for CLAUDE.md simulation, wrapping NUL/tilde/symlink errors (R53-C-S2)."""
+    for extra in extra_base_dirs:
+        if isinstance(extra, str) and "\x00" in extra:
+            if strict:
+                raise ClaudeMdSimulationError(
+                    f"refusing simulation on CLAUDE.md extra_base_dir containing NUL byte: {extra!r}"
+                )
+            return None
+    try:
+        target = _resolve_simulation_target(file_path, base_dir)
+    except ClaudeMdSimulationError:
+        if strict:
+            raise
+        return None
+    try:
+        is_sym = target.is_symlink() or _has_symlink_ancestor(
+            target, base_dir, extra_base_dirs=extra_base_dirs
+        )
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise ClaudeMdSimulationError(
+                f"refusing simulation on invalid CLAUDE.md path: {target}: {exc}"
+            ) from exc
+        return None
+    if is_sym:
+        if raise_on_symlink or strict:
+            raise ClaudeMdSimulationError(
+                f"refusing simulation on symlinked CLAUDE.md: {target}"
+            )
+        return None
     return target
 
 

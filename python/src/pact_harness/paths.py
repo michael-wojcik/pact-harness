@@ -185,9 +185,13 @@ def dev_link_file(
     environ = os.environ if env is None else env
     override = (environ.get("PACT_DEV_LINK") or "").strip()
     if override:
-        return _expanded(override, Path.home())
+        return expand_tilde_path_strict(override, env=environ)
     home_env = (environ.get("PACT_HOME") or "").strip()
-    home = _expanded(home_env, Path.home()) if home_env else Path.home()
+    home = (
+        expand_tilde_path_strict(home_env, env=environ)
+        if home_env
+        else resolve_safe_home(env=environ)
+    )
     return home / ".pact" / "pact-harness" / "dev-link.json"
 
 
@@ -195,16 +199,19 @@ def read_dev_link(*, env: Mapping[str, str] | None = None) -> Path | None:
     """Read the linked checkout, ignoring a link whose tree has gone."""
     import json
 
-    path = dev_link_file(env=env)
     try:
+        path = dev_link_file(env=env)
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError, RecursionError):
         return None
     recorded = data.get("pluginRoot") if isinstance(data, dict) else None
-    if not isinstance(recorded, str) or not recorded.strip():
+    if not isinstance(recorded, str) or not recorded.strip() or "\x00" in recorded:
         return None
-    candidate = plugin_dir(Path(recorded))
-    if not candidate.is_dir():
+    try:
+        candidate = plugin_dir(Path(recorded))
+        if not candidate.is_dir():
+            return None
+    except (OSError, ValueError):
         return None
     return candidate
 
@@ -234,7 +241,7 @@ def resolve_plugin_root(
     environ = os.environ if env is None else env
     override = (environ.get("PACT_PLUGIN_ROOT") or "").strip()
     if override:
-        return plugin_dir(_expanded(override, Path.home()))
+        return plugin_dir(expand_tilde_path_strict(override, env=environ))
     linked = read_dev_link(env=environ)
     if linked is not None:
         return linked

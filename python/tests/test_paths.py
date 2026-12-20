@@ -172,8 +172,54 @@ def test_find_harness_root_from_package() -> None:
     assert (root / "harness" / "pact-pin.json").is_file()
 
 
-def test_plugin_root_override_wins(tmp_path: Path) -> None:
+def test_plugin_root_override_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert paths.resolve_plugin_root(env={"PACT_PLUGIN_ROOT": str(tmp_path)}) == tmp_path
+
+    # R53-S1: dev_link_file, read_dev_link, and resolve_plugin_root route through
+    # resolve_safe_home / expand_tilde_path_strict (rejecting invalid HOME, honoring
+    # explicit env["HOME"], containing ~//<abs> inside $HOME, and degrading read_dev_link).
+    explicit_home = tmp_path / "explicit-home"
+    explicit_home.mkdir()
+    assert paths.dev_link_file(
+        env={"HOME": str(explicit_home), "PACT_DEV_LINK": "~//tmp/dev-link.json"}
+    ) == (explicit_home / "tmp" / "dev-link.json")
+    assert paths.dev_link_file(
+        env={"HOME": str(explicit_home), "PACT_HOME": "~//tmp/state"}
+    ) == (explicit_home / "tmp" / "state" / ".pact" / "pact-harness" / "dev-link.json")
+    assert paths.dev_link_file(env={"HOME": str(explicit_home)}) == (
+        explicit_home / ".pact" / "pact-harness" / "dev-link.json"
+    )
+    assert paths.resolve_plugin_root(
+        env={"HOME": str(explicit_home), "PACT_PLUGIN_ROOT": "~//tmp/plugin"}
+    ) == (explicit_home / "tmp" / "plugin")
+
+    for bad_home in ("", "   ", " /tmp/evil", "relative-home"):
+        with pytest.raises(ValueError):
+            paths.dev_link_file(env={"HOME": bad_home})
+        with pytest.raises(ValueError):
+            paths.dev_link_file(env={"HOME": bad_home, "PACT_DEV_LINK": "~/link.json"})
+        with pytest.raises(ValueError):
+            paths.dev_link_file(env={"HOME": bad_home, "PACT_HOME": "~/state"})
+        with pytest.raises(ValueError):
+            paths.resolve_plugin_root(env={"HOME": bad_home, "PACT_PLUGIN_ROOT": "~/plugin"})
+        assert paths.read_dev_link(env={"HOME": bad_home}) is None
+        assert paths.plugin_source(env={"HOME": bad_home}) == "vendored"
+
+    # Empty ambient HOME fails closed even when env omits "HOME", while read_dev_link degrades cleanly.
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", "")
+        with pytest.raises(ValueError):
+            paths.dev_link_file(env={})
+        with pytest.raises(ValueError):
+            paths.resolve_plugin_root(env={"PACT_PLUGIN_ROOT": "~/plugin"})
+        assert paths.read_dev_link(env={}) is None
+
+    # Corrupt/NUL pluginRoot recorded inside dev-link.json degrades cleanly to None.
+    bad_link = tmp_path / "bad-dev-link.json"
+    bad_link.write_text('{"pluginRoot": "/tmp/bad\\u0000root"}\n', encoding="utf-8")
+    assert paths.read_dev_link(env={"PACT_DEV_LINK": str(bad_link)}) is None
 
 
 def test_plugin_dir_accepts_either_shape(tmp_path: Path) -> None:

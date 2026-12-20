@@ -13602,8 +13602,14 @@ def test_cycle21_track1_regressions(
     norm_nul = bridge_mod._normalize_team_cwd("bad\x00dir")
     assert isinstance(norm_nul, str)
 
-    sim_target = ag_mod._resolve_simulation_target("~no_such_user_xyz/CLAUDE.md", str(repo))
-    assert isinstance(sim_target, Path)
+    with pytest.raises(ag_mod.ClaudeMdSimulationError, match="unexpandable home path"):
+        ag_mod._resolve_simulation_target("~no_such_user_xyz/CLAUDE.md", str(repo))
+    assert (
+        ag_mod._read_regular_file_for_simulation(
+            "~no_such_user_xyz/CLAUDE.md", base_dir=str(repo), strict=False
+        )
+        is None
+    )
     trusted = ag_mod._canonical_trusted_roots(["~no_such_user_xyz/repo", "bad\x00path", str(repo)])
     assert repo.resolve() in trusted
 
@@ -21682,7 +21688,7 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         assert len(board_b1.list_messages(swarm_ctx_b1, unread_only=True)["messages"]) == 1, tok
 
     # ── 2. R52-C-B2 / R52-A-S2: ALL 5 paths (a)-(e) ──
-    st_b2, board_b2, _l_b2, alice_ctx_b2, swarm_ctx_b2, cfg_b2 = _setup("b2-all")
+    st_b2, board_b2, lead_ctx_b2, alice_ctx_b2, swarm_ctx_b2, cfg_b2 = _setup("b2-all")
     rpath_b2 = roles_state_path(st_b2)
     # Seed roles file so we can inject tampered on-disk entries cleanly
     claim_lead_role(st_b2, session_id=root_sid, project_dir=str(repo))
@@ -21918,6 +21924,40 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         assert evs_bu[0].actor.type is None and evs_bu[0].actor.name is None, (bad_t, bad_n, evs_bu)
         assert "agent_type" not in leg_bu[0] and "agent_name" not in leg_bu[0], (bad_t, bad_n, leg_bu)
 
+    # MIN-R53-01: kill reverting explicit_role == "unknown" precedence over is_lead_agent_type
+    # (a) SessionStart with role="unknown", agentType="pact-orchestrator" stays quiet {} & NEVER pins lead
+    err_u_ss = io.StringIO()
+    ss_u_out = handle_hook_payload(
+        _base_frame(
+            "SessionStart",
+            conversationId=u_cid,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            role="unknown",
+            agentType="pact-orchestrator",
+            agentName="team-lead",
+        ),
+        cfg_b2,
+        evaluator=lambda _ev: [],
+        stderr=err_u_ss,
+    )
+    assert ss_u_out == {} and err_u_ss.getvalue() == "", (ss_u_out, err_u_ss.getvalue())
+    roles_after_u_ss = json.loads(rpath_b2.read_text(encoding="utf-8"))["sessions"]
+    assert u_cid not in roles_after_u_ss, roles_after_u_ss.get(u_cid)
+
+    # (b) PreInvocation for root_sid with role="unknown", agentType="pact-orchestrator" NEVER drains team-lead inbox
+    board_b2.send_message(alice_ctx_b2, to="team-lead", message="PRIVATE-lead-r53-min01")
+    u_lead_msgs, u_lead_evs, _u_lead_leg = _preinv(
+        cfg_b2,
+        root_sid,
+        root_conv=None,
+        role="unknown",
+        agentType="pact-orchestrator",
+    )
+    assert len(u_lead_evs) == 1 and u_lead_evs[0].actor.role == "unknown"
+    assert not any("PRIVATE-lead-r53-min01" in m for m in u_lead_msgs), u_lead_msgs
+    assert len(board_b2.list_messages(lead_ctx_b2, unread_only=True)["messages"]) == 1
+
     # ── 5. R52-B1: _resolve_state_root & live enforced PreToolUse deny under bad HOME + ~// containment ──
     evil_home = tmp_path / "evil-space-home"
     evil_home.mkdir()
@@ -21972,11 +22012,12 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
             assert resp["decision"] == "deny", (bad_home, resp)
             assert ag_mod._home_roots() == (None, None), bad_home
             assert ag_mod._trusted_roots(["~/repo"]) == (set(), ()), bad_home
-            assert ag_mod._resolve_simulation_target("~/bad/CLAUDE.md", str(repo)) == Path("~/bad/CLAUDE.md")
+            with pytest.raises(ag_mod.ClaudeMdSimulationError, match="unexpandable home path"):
+                ag_mod._resolve_simulation_target("~/bad/CLAUDE.md", str(repo))
     assert not (evil_home / ".pact").exists()
     assert not Path("/.pact").exists()
 
-    # ~//<abs> containment strictly inside $HOME
+    # ~//<abs> containment strictly inside $HOME + R53-C-S2 simulation path resolution hardening
     good_home = tmp_path / "good-home-r52"
     good_home.mkdir()
     with monkeypatch.context() as mp:
@@ -21986,4 +22027,95 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         )
         assert ag_mod._resolve_simulation_target("~//etc/CLAUDE.md", str(repo)) == (
             good_home / "etc" / "CLAUDE.md"
+        )
+        # (a) R53-C-S2: leading whitespace " ~/CLAUDE.md" resolves ~/CLAUDE.md and reads existing 25 pins
+        home_claude = good_home / "CLAUDE.md"
+        existing_25 = "".join(f"- pin-{i:02d}\n" for i in range(1, 26))
+        home_claude.write_text(existing_25, encoding="utf-8")
+        assert ag_mod._resolve_simulation_target(" ~/CLAUDE.md", str(repo)) == home_claude
+        evs_ws = adapter.normalize_events(
+            _base_frame(
+                "PreToolUse",
+                conversationId=root_sid,
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+                toolCall={
+                    "id": "t-r53-ws-home",
+                    "name": "write_file",
+                    "args": {
+                        "Path": " ~/CLAUDE.md",
+                        "Content": "- pin-26\n",
+                        "Append": True,
+                    },
+                },
+            ),
+            simulate_claude_md=True,
+        )
+        assert len(evs_ws) == 1 and evs_ws[0].tool is not None
+        assert evs_ws[0].tool.input["content"] == existing_25 + "- pin-26\n"
+
+    # (b) & (c) R53-C-S2: unexpandable ~ prefixes (with decoy ./~/CLAUDE.md in CWD) & embedded NUL bytes
+    decoy_cwd = tmp_path / "decoy-cwd-r53"
+    (decoy_cwd / "~").mkdir(parents=True)
+    (decoy_cwd / "~" / "CLAUDE.md").write_text("# decoy\n", encoding="utf-8")
+    st_s2 = tmp_path / "st-r53-s2"
+    cfg_shadow_pin = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=st_s2,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    cfg_enforce_pin = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check", "pin_caps_gate"),
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=st_s2,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    for env_home_val, bad_path in (
+        (str(good_home), "~nosuchuser_r53/CLAUDE.md"),
+        ("", "~/CLAUDE.md"),
+        (str(good_home), "/ws/bad\x00/CLAUDE.md"),
+    ):
+        with monkeypatch.context() as mp:
+            mp.chdir(decoy_cwd)
+            mp.setenv("HOME", env_home_val)
+            with pytest.raises(ag_mod.ClaudeMdSimulationError):
+                ag_mod._resolve_simulation_target(bad_path, str(repo))
+            assert (
+                ag_mod._read_regular_file_for_simulation(bad_path, base_dir=str(repo), strict=False)
+                is None
+            )
+            frame_s2 = _base_frame(
+                "PreToolUse",
+                conversationId=root_sid,
+                cwd=str(decoy_cwd),
+                workspacePaths=[str(decoy_cwd)],
+                toolCall={
+                    "id": "t-r53-s2",
+                    "name": "write_file",
+                    "args": {"Path": bad_path, "Content": "- new pin\n", "Append": True},
+                },
+            )
+            err_enf = io.StringIO()
+            out_enf = handle_hook_payload(frame_s2, cfg_enforce_pin, evaluator=lambda _ev: [], stderr=err_enf)
+            assert out_enf["decision"] == "deny", (env_home_val, bad_path, out_enf)
+            err_sh = io.StringIO()
+            out_sh = handle_hook_payload(frame_s2, cfg_shadow_pin, evaluator=lambda _ev: [], stderr=err_sh)
+            assert out_sh["decision"] == "allow", (env_home_val, bad_path, out_sh)
+    # extra_base_dirs NUL check (non-strict returns None; strict raises ClaudeMdSimulationError)
+    assert (
+        ag_mod._read_regular_file_for_simulation(
+            "CLAUDE.md", base_dir=str(repo), extra_base_dirs=["/ws/bad\x00"], strict=False
+        )
+        is None
+    )
+    with pytest.raises(ag_mod.ClaudeMdSimulationError, match="NUL byte"):
+        ag_mod._read_regular_file_for_simulation(
+            "CLAUDE.md", base_dir=str(repo), extra_base_dirs=["/ws/bad\x00"], strict=True
         )

@@ -675,29 +675,52 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    return event_hint\n"
         "\n"
         "\n"
-        "def _has_invalid_current_user_home(raw_val: str) -> bool:\n"
-        '    if raw_val == "~" or raw_val.startswith(("~/", "~\\\\")):\n'
-        '        env_home = os.environ.get("HOME")\n'
-        "        if env_home is not None and (\n"
-        "            not env_home.strip() or not Path(env_home).is_absolute()\n"
+        "def _resolve_safe_home() -> Path:\n"
+        '    os_home = os.environ.get("HOME")\n'
+        "    if os_home is not None:\n"
+        "        if not os_home.strip():\n"
+        '            raise ValueError("HOME is empty or whitespace")\n'
+        '        if "\\x00" in os_home or _UNSAFE_PATH_CONTROL_RE.search(os_home):\n'
+        '            raise ValueError("HOME contains unsafe control characters")\n'
+        "        if not Path(os_home).is_absolute():\n"
+        '            raise ValueError(f"home directory {os_home!r} is not absolute")\n'
+        "    resolved = Path.home()\n"
+        "    resolved_str = str(resolved)\n"
+        '    if "\\x00" in resolved_str or _UNSAFE_PATH_CONTROL_RE.search(resolved_str):\n'
+        '        raise ValueError("home directory contains unsafe control characters")\n'
+        "    if not resolved.is_absolute():\n"
+        '        raise ValueError(f"home directory {resolved_str!r} is not absolute")\n'
+        "    return resolved\n"
+        "\n"
+        "\n"
+        "def _expand_tilde_strict(raw_val: str) -> Path:\n"
+        '    if "\\x00" in raw_val or _UNSAFE_PATH_CONTROL_RE.search(raw_val):\n'
+        '        raise ValueError("path contains unsafe control characters")\n'
+        '    if raw_val == "~":\n'
+        "        return _resolve_safe_home()\n"
+        '    if raw_val.startswith(("~/", "~\\\\")):\n'
+        "        resolved_home = _resolve_safe_home()\n"
+        '        tail = raw_val[2:].lstrip("/\\\\")\n'
+        "        return resolved_home / tail if tail else resolved_home\n"
+        '    if raw_val.startswith("~"):\n'
+        "        expanded = Path(raw_val).expanduser()\n"
+        "        expanded_str = str(expanded)\n"
+        "        if (\n"
+        '            "\\x00" in expanded_str\n'
+        "            or _UNSAFE_PATH_CONTROL_RE.search(expanded_str)\n"
+        '            or expanded_str.startswith("~")\n'
+        "            or not expanded.is_absolute()\n"
         "        ):\n"
-        "            return True\n"
-        "    return False\n"
+        '            raise ValueError(f"unexpandable home prefix {raw_val!r}")\n'
+        "        return expanded\n"
+        "    return Path(raw_val)\n"
         "\n"
         "\n"
         "def _safe_expand_config_path(raw_val: str) -> Path | None:\n"
-        "    if _UNSAFE_PATH_CONTROL_RE.search(raw_val):\n"
-        "        return None\n"
-        "    if _has_invalid_current_user_home(raw_val):\n"
-        "        return None\n"
         "    try:\n"
-        "        expanded = Path(raw_val).expanduser()\n"
+        "        expanded = _expand_tilde_strict(raw_val)\n"
         "        expanded_str = str(expanded)\n"
         "    except (OSError, RuntimeError, ValueError):\n"
-        "        return None\n"
-        '    if raw_val.startswith("~") and (\n'
-        '        expanded_str.startswith("~") or not expanded.is_absolute()\n'
-        "    ):\n"
         "        return None\n"
         "    if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):\n"
         "        return None\n"
@@ -863,16 +886,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "            continue\n"
         '        if flag != "--python":\n'
         "            if reject_symlink and raw_val != stripped:\n"
-        "                if _has_invalid_current_user_home(raw_val):\n"
-        '                    return f"invalid {label} path: unexpandable home prefix"\n'
         "                try:\n"
-        "                    raw_expanded = Path(raw_val).expanduser()\n"
-        "                    raw_expanded_str = str(raw_expanded)\n"
-        '                    if raw_val.startswith("~") and (\n'
-        '                        raw_expanded_str.startswith("~")\n'
-        "                        or not raw_expanded.is_absolute()\n"
-        "                    ):\n"
-        '                        return f"invalid {label} path: unexpandable home prefix"\n'
+        "                    raw_expanded = _expand_tilde_strict(raw_val)\n"
         "                    if raw_expanded.is_symlink():\n"
         '                        return f"{label} path is a symlink"\n'
         "                    if reject_parent_symlink and raw_expanded.parent.is_symlink():\n"
@@ -881,17 +896,11 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         '                    return f"invalid {label} path"\n'
         "            if reject_dots and _has_dot_segments(stripped):\n"
         '                return f"refusing relative dot segment in {label}"\n'
-        "            if _has_invalid_current_user_home(stripped):\n"
-        '                return f"invalid {label} path: unexpandable home prefix"\n'
         "            try:\n"
-        "                expanded = Path(stripped).expanduser()\n"
+        "                expanded = _expand_tilde_strict(stripped)\n"
         "                expanded_str = str(expanded)\n"
         "            except (OSError, RuntimeError, ValueError):\n"
         '                return f"invalid {label} path"\n'
-        '            if stripped.startswith("~") and (\n'
-        '                expanded_str.startswith("~") or not expanded.is_absolute()\n'
-        "            ):\n"
-        '                return f"invalid {label} path: unexpandable home prefix"\n'
         "            if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):\n"
         '                return f"refusing unsafe expanded {label} path"\n'
         "            if reject_dots and _has_dot_segments(expanded_str):\n"
@@ -928,15 +937,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    if not stripped:\n"
         "        return True\n"
         "    if reject_symlink and value != stripped:\n"
-        "        if _has_invalid_current_user_home(value):\n"
-        "            return False\n"
         "        try:\n"
-        "            raw_expanded = Path(value).expanduser()\n"
-        "            raw_expanded_str = str(raw_expanded)\n"
-        '            if value.startswith("~") and (\n'
-        '                raw_expanded_str.startswith("~") or not raw_expanded.is_absolute()\n'
-        "            ):\n"
-        "                return False\n"
+        "            raw_expanded = _expand_tilde_strict(value)\n"
         "            if raw_expanded.is_symlink():\n"
         "                return False\n"
         "            if reject_parent_symlink and raw_expanded.parent.is_symlink():\n"
@@ -945,16 +947,10 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "            return False\n"
         "    if reject_dot_segments and _has_dot_segments(stripped):\n"
         "        return False\n"
-        "    if _has_invalid_current_user_home(stripped):\n"
-        "        return False\n"
         "    try:\n"
-        "        expanded = Path(stripped).expanduser()\n"
+        "        expanded = _expand_tilde_strict(stripped)\n"
         "        expanded_str = str(expanded)\n"
         "    except (OSError, RuntimeError, ValueError):\n"
-        "        return False\n"
-        '    if stripped.startswith("~") and (\n'
-        '        expanded_str.startswith("~") or not expanded.is_absolute()\n'
-        "    ):\n"
         "        return False\n"
         "    if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):\n"
         "        return False\n"

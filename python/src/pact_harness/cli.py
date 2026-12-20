@@ -247,9 +247,10 @@ def _schema_problems() -> list[str]:
     return problems
 
 
-def _agent_memory_root() -> Path:
+def _agent_memory_root(*, home: Path | None = None) -> Path:
     """The agent-memory root declared as P3 compat #4 (no contract amendment)."""
-    return Path.home() / ".claude" / "agent-memory"
+    resolved_home = home if home is not None else resolve_safe_home()
+    return resolved_home / ".claude" / "agent-memory"
 
 
 def _agent_memory_counts(root: Path) -> dict[str, Any]:
@@ -5657,8 +5658,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # describe DSH's platform reality); other adapters report null there.
     if adapter == "dsh":
         lifecycle = _lifecycle_report()
-        agent_memory_root = _agent_memory_root()
-        agent_memory = _agent_memory_counts(agent_memory_root)
+        if doctor_home is not None:
+            agent_memory_root = _agent_memory_root(home=doctor_home)
+            agent_memory = _agent_memory_counts(agent_memory_root)
+        else:
+            agent_memory_root = None
+            agent_memory = None
+            notes.append(
+                "agent memory unavailable: cannot resolve home directory: "
+                f"{doctor_home_err or 'invalid HOME'}"
+            )
         wake_ledger = _wake_ledger_report(effective_state.path)
     else:
         lifecycle = None
@@ -5673,10 +5682,24 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # no bridge decision may consult it, and the adapter still never calls
     # forge). A non-ready state adds exactly one warning; ready leaves the
     # doctor green. PACT_GH overrides the command path for the tests' fake gh.
-    github = _github_readiness(
-        (os.environ.get("PACT_GH") or "").strip() or "gh",
-        timeout_seconds=GITHUB_READINESS_TIMEOUT_SECONDS,
-    )
+    # Under an invalid HOME without an explicit PACT_GH stub, skip spawning
+    # system `gh` so Go's os.UserHomeDir() never creates relative `.local/state/gh`
+    # files inside CWD (R53-A-S1).
+    gh_override = (os.environ.get("PACT_GH") or "").strip()
+    if doctor_home is None and not gh_override:
+        github = {
+            "state": "unavailable",
+            "command": "gh",
+            "reason": (
+                "cannot resolve home directory: "
+                f"{_forge_display_text(doctor_home_err or 'invalid HOME', bound=240)}"
+            ),
+        }
+    else:
+        github = _github_readiness(
+            gh_override or "gh",
+            timeout_seconds=GITHUB_READINESS_TIMEOUT_SECONDS,
+        )
     if github["state"] != "ready":
         warnings.append(f"github readiness: {github['state']} -- {github['reason']}")
 
@@ -5726,12 +5749,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             compat_writes_display[class_id] = clean_entry
         else:
             compat_writes_display[class_id] = entry
-    try:
-        backlog_display: str | None = _sanitize_path_display(
-            str(resolve_backlog_dir()), bound=512
-        )
-    except (OSError, RuntimeError, ValueError):
-        backlog_display = None
+    if doctor_home is None:
+        backlog_display: str | None = None
+    else:
+        try:
+            backlog_display = _sanitize_path_display(
+                str(resolve_backlog_dir(home=doctor_home)), bound=512
+            )
+        except (OSError, RuntimeError, ValueError):
+            backlog_display = None
     plugin_root_display = (
         _sanitize_path_display(str(effective_plugin_root), bound=512)
         if effective_plugin_root is not None
@@ -5910,10 +5936,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     f"age={oldest.get('age_seconds')}s (warning, not an error)"
                 )
             memory_counts = payload["agent_memory"]
-            print(
-                f"agent memory : {payload['agent_memory_root']} "
-                f"({memory_counts['agents']} agent(s), {memory_counts['with_memory_index']} with MEMORY.md)"
-            )
+            if isinstance(memory_counts, dict):
+                print(
+                    f"agent memory : {payload['agent_memory_root']} "
+                    f"({memory_counts['agents']} agent(s), {memory_counts['with_memory_index']} with MEMORY.md)"
+                )
+            else:
+                print("agent memory : unavailable (cannot resolve home directory)")
             if mirror_payload is not None:
                 print(
                     f"task mirror  : {mirror_payload['path']} "

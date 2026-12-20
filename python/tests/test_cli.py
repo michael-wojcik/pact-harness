@@ -5178,18 +5178,25 @@ def test_cycle52_r52_s1_s2_s3_cli_tilde_env_doctor_plugin_root_and_home(
             for err in doc_ctrl["errors"]
         ), (ctrl_label, doc_ctrl["errors"])
 
-    # 4) B7: HOME="" / " /tmp/evil" / "relative-home" NEVER pass Path("/") or relative home
-    #    to resolve_memory_dir() or state_contract in _cmd_doctor().
+    # 4) B7 + R53-S2 + R53-A-S1: HOME="" / " /tmp/evil" / "relative-home" NEVER pass Path("/")
+    #    or relative home to resolve_memory_dir(), resolve_backlog_dir(), _agent_memory_root(),
+    #    or state_contract, and NEVER spawn system `gh` (zero CWD pollution) in _cmd_doctor().
     for bad_home_label, bad_home_val in (
         ("empty_home", ""),
         ("leading_space_home", " /tmp/evil"),
         ("relative_home", "relative-home"),
     ):
+        bad_home_cwd = tmp_path / f"bad_home_cwd_{bad_home_label}"
+        bad_home_cwd.mkdir()
         recorded_homes: list[tuple[str, Path | None]] = []
 
         def _spy_mem(*, home: Path | None = None) -> Path:
             recorded_homes.append(("memory", home))
             return paths.resolve_memory_dir(home=home)
+
+        def _spy_backlog(*, home: Path | None = None) -> Path:
+            recorded_homes.append(("backlog", home))
+            return paths.resolve_backlog_dir(home=home)
 
         def _spy_cp(**kwargs: Any) -> dict[str, Any]:
             recorded_homes.append(("contract_payload", kwargs.get("home")))
@@ -5200,10 +5207,13 @@ def test_cycle52_r52_s1_s2_s3_cli_tilde_env_doctor_plugin_root_and_home(
             return sc_mod.contract_problems(**kwargs)
 
         with monkeypatch.context() as mp_bh:
+            mp_bh.chdir(bad_home_cwd)
             mp_bh.setenv("HOME", bad_home_val)
             mp_bh.delenv("PACT_PLUGIN_ROOT", raising=False)
+            mp_bh.delenv("PACT_GH", raising=False)
             mp_bh.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy))
             mp_bh.setattr(cli, "resolve_memory_dir", _spy_mem)
+            mp_bh.setattr(cli, "resolve_backlog_dir", _spy_backlog)
             mp_bh.setattr(sc_mod, "contract_payload", _spy_cp)
             mp_bh.setattr(sc_mod, "contract_problems", _spy_cprob)
             rc_bh = cli.main(
@@ -5217,12 +5227,42 @@ def test_cycle52_r52_s1_s2_s3_cli_tilde_env_doctor_plugin_root_and_home(
                 ]
             )
             cap_bh = capsys.readouterr()
+
+            rc_dsh = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "dsh",
+                    "--state-root",
+                    str(abs_state),
+                    "--json",
+                ]
+            )
+            cap_dsh = capsys.readouterr()
+
+            # Text mode for DSH under invalid HOME must also succeed cleanly (no TypeError on None agent_memory).
+            rc_dsh_txt = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "dsh",
+                    "--state-root",
+                    str(abs_state),
+                ]
+            )
+            cap_dsh_txt = capsys.readouterr()
         assert rc_bh == cli.EXIT_OK, (bad_home_label, cap_bh)
         assert "Traceback" not in cap_bh.err, (bad_home_label, cap_bh.err)
         assert recorded_homes == [], (bad_home_label, recorded_homes)
+        assert list(bad_home_cwd.iterdir()) == [], (bad_home_label, list(bad_home_cwd.iterdir()))
         doc_bh = json.loads(cap_bh.out)
         assert doc_bh["memory_dir"] is None, (bad_home_label, doc_bh["memory_dir"])
+        assert doc_bh["backlog_dir"] is None, (bad_home_label, doc_bh["backlog_dir"])
         assert doc_bh["compat_writes"] == {}, (bad_home_label, doc_bh["compat_writes"])
+        assert doc_bh["github_readiness"]["state"] == "unavailable", (
+            bad_home_label,
+            doc_bh["github_readiness"],
+        )
         assert any("memory directory unavailable:" in n for n in doc_bh["notes"]), (
             bad_home_label,
             doc_bh["notes"],
@@ -5231,3 +5271,17 @@ def test_cycle52_r52_s1_s2_s3_cli_tilde_env_doctor_plugin_root_and_home(
             bad_home_label,
             doc_bh["notes"],
         )
+
+        assert rc_dsh == cli.EXIT_OK, (bad_home_label, cap_dsh)
+        assert "Traceback" not in cap_dsh.err, (bad_home_label, cap_dsh.err)
+        doc_dsh = json.loads(cap_dsh.out)
+        assert doc_dsh["agent_memory_root"] is None, (bad_home_label, doc_dsh["agent_memory_root"])
+        assert doc_dsh["agent_memory"] is None, (bad_home_label, doc_dsh["agent_memory"])
+        assert doc_dsh["backlog_dir"] is None, (bad_home_label, doc_dsh["backlog_dir"])
+        assert doc_dsh["github_readiness"]["state"] == "unavailable", (
+            bad_home_label,
+            doc_dsh["github_readiness"],
+        )
+        assert rc_dsh_txt == cli.EXIT_OK, (bad_home_label, cap_dsh_txt)
+        assert "Traceback" not in cap_dsh_txt.err, (bad_home_label, cap_dsh_txt.err)
+        assert "agent memory : unavailable" in cap_dsh_txt.out, (bad_home_label, cap_dsh_txt.out)

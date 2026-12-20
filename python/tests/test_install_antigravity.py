@@ -9855,6 +9855,7 @@ def test_cycle52_r52_c_s1_double_slash_and_r52_c_n1_1mib_shim_peek(
     for label, env_override, cfg_arg in (
         ("leading_space_home", {"HOME": f" {outside_abs}"}, f"~/{evil_outside_cfg.name}"),
         ("double_slash_contained", {"HOME": str(fake_home)}, f"~//{evil_outside_rel}"),
+        ("backslash_double_slash_contained", {"HOME": str(fake_home)}, f"~\\//{evil_outside_rel}"),
     ):
         proc_sec = subprocess.run(
             [sys.executable, "-P", str(shim_path), "--event", "PreToolUse", "--config", cfg_arg],
@@ -9950,3 +9951,197 @@ def test_cycle52_r52_c_s1_double_slash_and_r52_c_n1_1mib_shim_peek(
         if silent_proc.poll() is None:
             silent_proc.kill()
             silent_proc.wait(timeout=2.0)
+
+    # 3) R53-C-S1: 4-path equivalence across run_cli_hook, CLI antigravity hook, healthy shim,
+    #    and broken-import shim for backslash-tilde `~\...` paths + positive ~//<abs> containment
+    from pact_harness.adapters.antigravity_bridge import run_cli_hook
+
+    harness_root = paths.find_harness_root()
+    assert harness_root is not None
+    src_root = str((harness_root / "python" / "src").resolve())
+
+    healthy_shim_dir = tmp_path / "r53-healthy-plugin"
+    (healthy_shim_dir / "scripts").mkdir(parents=True)
+    healthy_shim = healthy_shim_dir / "scripts" / "pact-hook.py"
+    healthy_shim.write_text(shim_src, encoding="utf-8")
+    healthy_shim.chmod(0o755)
+    healthy_default_cfg = healthy_shim_dir / CONFIG_NAME
+    healthy_default_cfg.write_text(
+        json.dumps({"mode": "enforce", "warmWorker": False}) + "\n", encoding="utf-8"
+    )
+
+    home_off_cfg = fake_home / "off.json"
+    home_off_cfg.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}) + "\n",
+        encoding="utf-8",
+    )
+    bs_state_cfg = tmp_path / "r53-bs-state-cfg.json"
+    bs_state_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "off",
+                "enforceGates": [],
+                "warmWorker": False,
+                "stateRoot": "~\\state",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    healthy_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    healthy_env["PYTHONPATH"] = src_root
+    healthy_env["HOME"] = str(fake_home)
+
+    r53_pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r53-c-s1",
+            "toolCall": {"name": "read_file", "args": {"Path": "/tmp/demo.txt"}},
+        }
+    )
+
+    for case_label, case_argv in (
+        ("bs_config", ["--event", "PreToolUse", "--config", "~\\off.json"]),
+        ("bs_state_root_cfg", ["--event", "PreToolUse", "--config", str(bs_state_cfg)]),
+        (
+            "bs_state_root_cli",
+            ["--event", "PreToolUse", "--config", str(home_off_cfg), "--state-root", "~\\state"],
+        ),
+    ):
+        # Path 1: direct run_cli_hook
+        with monkeypatch.context() as mp:
+            mp.setenv("HOME", str(fake_home))
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            rc1 = run_cli_hook(
+                ["--config", str(healthy_default_cfg), *case_argv],
+                stdin=io.StringIO(r53_pretool_stdin),
+                stdout=out_buf,
+                stderr=err_buf,
+            )
+        assert rc1 == 0, (case_label, "run_cli_hook", err_buf.getvalue())
+        assert json.loads(out_buf.getvalue().strip()) == {"decision": "allow"}, (
+            case_label,
+            "run_cli_hook",
+            out_buf.getvalue(),
+        )
+
+        # Path 2: python -m pact_harness antigravity hook
+        proc2 = subprocess.run(
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "pact_harness",
+                "antigravity",
+                "hook",
+                "--config",
+                str(healthy_default_cfg),
+                *case_argv,
+            ],
+            input=r53_pretool_stdin,
+            capture_output=True,
+            text=True,
+            cwd=str(healthy_shim_dir),
+            env=healthy_env,
+            timeout=15,
+        )
+        assert proc2.returncode == 0, (case_label, "cli_hook", proc2.stderr)
+        assert json.loads(proc2.stdout.strip()) == {"decision": "allow"}, (
+            case_label,
+            "cli_hook",
+            proc2.stdout,
+        )
+
+        # Path 3: healthy ./scripts/pact-hook.py shim
+        proc3 = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", *case_argv],
+            input=r53_pretool_stdin,
+            capture_output=True,
+            text=True,
+            cwd=str(healthy_shim_dir),
+            env=healthy_env,
+            timeout=15,
+        )
+        assert proc3.returncode == 0, (case_label, "healthy_shim", proc3.stderr)
+        assert json.loads(proc3.stdout.strip()) == {"decision": "allow"}, (
+            case_label,
+            "healthy_shim",
+            proc3.stdout,
+        )
+
+        # Path 4: broken-import ./scripts/pact-hook.py shim
+        proc4 = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", *case_argv],
+            input=r53_pretool_stdin,
+            capture_output=True,
+            text=True,
+            cwd=str(shim_dir),
+            env=broken_env,
+            timeout=15,
+        )
+        assert proc4.returncode == 0, (case_label, "broken_shim", proc4.stderr)
+        assert "simulated broken pact_harness" in proc4.stderr, (
+            case_label,
+            "broken_shim",
+            proc4.stderr,
+        )
+        assert json.loads(proc4.stdout.strip()) == {"decision": "allow"}, (
+            case_label,
+            "broken_shim",
+            proc4.stdout,
+        )
+
+    # Positive ~//<abs> & ~\\//<abs> containment inside broken-import shim once planted under $HOME
+    contained_off = fake_home / evil_outside_rel
+    contained_off.parent.mkdir(parents=True, exist_ok=True)
+    contained_off.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}) + "\n",
+        encoding="utf-8",
+    )
+    for pos_label, pos_cfg in (
+        ("double_slash_inside_home", f"~//{evil_outside_rel}"),
+        ("bs_double_slash_inside_home", f"~\\//{evil_outside_rel}"),
+    ):
+        proc_pos = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse", "--config", pos_cfg],
+            input=r53_pretool_stdin,
+            capture_output=True,
+            text=True,
+            cwd=str(shim_dir),
+            env=broken_env,
+            timeout=15,
+        )
+        assert proc_pos.returncode == 0, (pos_label, proc_pos.stderr)
+        assert "simulated broken pact_harness" in proc_pos.stderr, (pos_label, proc_pos.stderr)
+        assert json.loads(proc_pos.stdout.strip()) == {"decision": "allow"}, (
+            pos_label,
+            proc_pos.stdout,
+        )
+
+    # Trailing-space backslash-tilde symlink still denied in broken-import shim
+    sym_bs_space = fake_home / "sym-bs "
+    sym_bs_space.symlink_to(outside_dir, target_is_directory=True)
+    proc_sym_bs = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            "./scripts/pact-hook.py",
+            "--event",
+            "PreToolUse",
+            "--config",
+            str(home_off_cfg),
+            "--state-root",
+            "~\\sym-bs ",
+        ],
+        input=r53_pretool_stdin,
+        capture_output=True,
+        text=True,
+        cwd=str(shim_dir),
+        env=broken_env,
+        timeout=15,
+    )
+    assert proc_sym_bs.returncode == 0, proc_sym_bs.stderr
+    assert "simulated broken pact_harness" in proc_sym_bs.stderr
+    assert json.loads(proc_sym_bs.stdout.strip())["decision"] == "deny", proc_sym_bs.stdout
