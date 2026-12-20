@@ -64,7 +64,7 @@ Installs a portable workspace plugin to `<target>/.agents/plugins/pact/` using
 > absolute paths into a git-tracked workspace tree, workspace installs rewrite
 > unbundled vendored helper script paths (for example `/pact-prune-memory` helper
 > commands) to `${PACT_PLUGIN_ROOT}/...`. Before running those commands directly,
-> set `PACT_PLUGIN_ROOT` from the `SessionStart` `Plugin root:` line or via
+> set `PACT_PLUGIN_ROOT` from the `SessionStart` `PACT plugin: ... (root: <path>)` line or via
 > `PACT_PLUGIN_ROOT="$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')" && export PACT_PLUGIN_ROOT`.
 
 ### Installer flags

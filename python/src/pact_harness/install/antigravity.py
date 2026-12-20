@@ -1438,7 +1438,7 @@ def _render_rules_md(
         "  rewrite unbundled vendored helper paths (such as `/pact-prune-memory`\n"
         "  scripts) to `${PACT_PLUGIN_ROOT}/...`. Before running those commands via\n"
         "  `run_command`, export `PACT_PLUGIN_ROOT` from the `SessionStart`\n"
-        "  `Plugin root:` line or:\n"
+        "  `PACT plugin: ... (root: <path>)` line or:\n"
         "  `PACT_PLUGIN_ROOT=\"$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')\"`.\n"
         if scope == "workspace"
         else ""
@@ -1724,7 +1724,7 @@ def _render_wrapped_skill_md(
     plugin_root_note = (
         f"> **Portable workspace note**: Before running `${{PACT_PLUGIN_ROOT}}/...` "
         f"commands in `{full_ref_rel}` via `run_command`, export `PACT_PLUGIN_ROOT` "
-        "from the `SessionStart` `Plugin root:` line or "
+        "from the `SessionStart` `PACT plugin: ... (root: <path>)` line or "
         "`PACT_PLUGIN_ROOT=\"$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')\"`."
         if portable_plugin_root_note
         else ""
@@ -2962,7 +2962,8 @@ def _copy_skill_tree(
     containment_root: Path | None = None,
     skip_top_names: frozenset[str] = frozenset(),
     previous_source_roots: Sequence[Path] = (),
-    md_transform: Callable[[str], str] | None = None,
+    md_transform: Callable[[str, int], str] | None = None,
+    base_depth: int = 0,
 ) -> list[str]:
     """Recursively copy ``src_dir`` into ``dst_dir`` as real files and directories (zero symlinks).
 
@@ -3055,7 +3056,7 @@ def _copy_skill_tree(
                         raise AntigravityInstallError(
                             f"vendored skill file {source_target} is not valid UTF-8: {exc}"
                         ) from exc
-                    transformed = md_transform(decoded)
+                    transformed = md_transform(decoded, base_depth + child_rel.count("/"))
                     if transformed != decoded:
                         data = transformed.encode("utf-8")
                 _write_bytes_nofollow(dst_child, data, mode=file_mode)
@@ -4312,15 +4313,12 @@ def _remove_owned_wrapped_vendored_skill(
     return False
 
 
-_CLAUDE_SKILL_DIR_ENV_RE = re.compile(
-    r"""os\.environ\[(?:"CLAUDE_SKILL_DIR"|'CLAUDE_SKILL_DIR')\]"""
+_CLAUDE_SKILL_REF_RE = re.compile(
+    r"""(?P<skill_env>os\.environ\[(?:"CLAUDE_SKILL_DIR"|'CLAUDE_SKILL_DIR')\])"""
+    r"""|(?P<skill_var>\$\{CLAUDE_SKILL_DIR\}|\$CLAUDE_SKILL_DIR(?![A-Za-z0-9_]))"""
+    r"""|(?P<plugin_var>\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_]))"""
 )
-_CLAUDE_SKILL_DIR_VAR_RE = re.compile(
-    r"\$\{CLAUDE_SKILL_DIR\}|\$CLAUDE_SKILL_DIR(?![A-Za-z0-9_])"
-)
-_CLAUDE_PLUGIN_ROOT_VAR_RE = re.compile(
-    r"\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_])"
-)
+_VENDORED_CMD_STEM_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def _rewrite_skill_dir_refs(
@@ -4330,11 +4328,14 @@ def _rewrite_skill_dir_refs(
     destination: Path,
     scope: str,
 ) -> str:
-    """Rewrite ``${CLAUDE_SKILL_DIR}`` / ``os.environ["CLAUDE_SKILL_DIR"]`` in vendored skill Markdown (R55-C-S1).
+    """Rewrite ``${CLAUDE_SKILL_DIR}`` / ``os.environ["CLAUDE_SKILL_DIR"]`` in vendored skill Markdown (R55-C-S1, R56-S1).
 
     Global installs substitute the installed absolute skill path under
     ``destination``; workspace installs substitute the portable repo-relative
     ``.agents/plugins/pact/skills/<skill>`` path (zero host-path leaks).
+    Uses a single combined regex pass so replacement values containing literal
+    ``$CLAUDE_PLUGIN_ROOT``, ``$CLAUDE_SKILL_DIR``, quotes, or backslashes are
+    never re-scanned or double-expanded.
     """
     if "CLAUDE_SKILL_DIR" not in text and "CLAUDE_PLUGIN_ROOT" not in text:
         return text
@@ -4344,19 +4345,54 @@ def _rewrite_skill_dir_refs(
     else:
         skill_dir_ref = str(destination / "skills" / skill_name)
         plugin_root_ref = str(destination)
-    rewritten = _CLAUDE_SKILL_DIR_ENV_RE.sub(
-        lambda _: json.dumps(skill_dir_ref),
-        text,
-    )
-    rewritten = _CLAUDE_SKILL_DIR_VAR_RE.sub(
-        lambda _: skill_dir_ref,
-        rewritten,
-    )
-    rewritten = _CLAUDE_PLUGIN_ROOT_VAR_RE.sub(
-        lambda _: plugin_root_ref,
-        rewritten,
-    )
-    return rewritten
+    skill_dir_json = json.dumps(skill_dir_ref)
+
+    def _replace(match: re.Match[str]) -> str:
+        if match.group("skill_env") is not None:
+            return skill_dir_json
+        if match.group("skill_var") is not None:
+            return skill_dir_ref
+        return plugin_root_ref
+
+    return _CLAUDE_SKILL_REF_RE.sub(_replace, text)
+
+
+def _rewrite_vendored_skill_command_links(
+    text: str,
+    *,
+    command_stem_map: Mapping[str, str] | None,
+    rel_depth: int,
+) -> str:
+    """Rewrite upstream ``../../commands/<stem>.md`` links in vendored skills to installed command skills (R56-C-S1).
+
+    At ``rel_depth=0`` (``skills/<skill>/SKILL.md``), upstream ``../../commands/<stem>.md``
+    rewrites to ``../<mapped>/SKILL.md``; at ``rel_depth=1``
+    (``skills/<skill>/references/<file>.md``), ``../../../commands/<stem>.md``
+    rewrites to ``../../<mapped>/SKILL.md`` (scaling by one ``../`` per level).
+    """
+    if not command_stem_map or "commands/" not in text:
+        return text
+    src_prefix = ("../" * (rel_depth + 2)) + "commands/"
+    dst_prefix = "../" * (rel_depth + 1)
+
+    def _transform(path_part: str) -> str:
+        clean = path_part
+        while clean.startswith("./"):
+            clean = clean[2:]
+        if not clean.startswith(src_prefix):
+            return path_part
+        rest = clean[len(src_prefix) :]
+        if "/" in rest or not rest.lower().endswith(".md"):
+            return path_part
+        stem = rest[:-3]
+        if not _VENDORED_CMD_STEM_RE.fullmatch(stem):
+            return path_part
+        mapped = command_stem_map.get(stem.lower())
+        if not mapped:
+            return path_part
+        return f"{dst_prefix}{mapped}/SKILL.md"
+
+    return _rewrite_markdown_links(text, _transform)
 
 
 def _install_wrapped_vendored_skill(
@@ -4369,7 +4405,7 @@ def _install_wrapped_vendored_skill(
     previous_source_roots: Sequence[Path],
     previous_tracked_files: Sequence[str] = (),
     command_stem_map: Mapping[str, str] | None = None,
-    md_transform: Callable[[str], str] | None = None,
+    md_transform: Callable[[str, int], str] | None = None,
 ) -> list[str]:
     """Populate a zero-symlink wrapped ``skills/<name>/`` dir whose ``SKILL.md`` stays ``<= 24,000`` bytes.
 
@@ -4398,6 +4434,7 @@ def _install_wrapped_vendored_skill(
         skip_top_names=frozenset({"SKILL.md", "references"}),
         previous_source_roots=previous_source_roots,
         md_transform=md_transform,
+        base_depth=0,
     )
 
     source_refs_dir = source_skill_dir / "references"
@@ -4411,6 +4448,7 @@ def _install_wrapped_vendored_skill(
                 containment_root=source_skill_dir,
                 previous_source_roots=previous_source_roots,
                 md_transform=md_transform,
+                base_depth=1,
             )
             for rel_file in ref_files:
                 written_files.append(f"references/{rel_file}")
@@ -4422,6 +4460,7 @@ def _install_wrapped_vendored_skill(
             containment_root=source_skill_dir,
             previous_source_roots=previous_source_roots,
             md_transform=md_transform,
+            base_depth=1,
         )
         for rel_file in ref_files:
             written_files.append(f"references/{rel_file}")
@@ -4448,7 +4487,7 @@ def _install_wrapped_vendored_skill(
             f"vendored skill file {source_skill_md} is not valid UTF-8: {exc}"
         ) from exc
     if md_transform is not None:
-        full_text = md_transform(full_text)
+        full_text = md_transform(full_text, 0)
     shifted_full = _shift_wrapped_skill_links(
         full_text,
         command_stem_map=command_stem_map,
@@ -5398,17 +5437,23 @@ def install_antigravity(
                     ) from exc
                 def _skill_md_transform(
                     text: str,
+                    rel_depth: int = 0,
                     *,
                     _skill_name: str = skill_name,
                 ) -> str:
-                    return _rewrite_skill_dir_refs(
+                    rewritten = _rewrite_skill_dir_refs(
                         text,
                         skill_name=_skill_name,
                         destination=destination,
                         scope=scope,
                     )
+                    return _rewrite_vendored_skill_command_links(
+                        rewritten,
+                        command_stem_map=command_stem_map,
+                        rel_depth=rel_depth,
+                    )
 
-                rewritten_skill_md_text = _skill_md_transform(skill_md_text)
+                rewritten_skill_md_text = _skill_md_transform(skill_md_text, 0)
                 front, body = split_frontmatter(rewritten_skill_md_text)
                 needs_wrap = len(rewritten_skill_md_text.encode("utf-8")) > MAX_SKILL_BODY_BYTES
 

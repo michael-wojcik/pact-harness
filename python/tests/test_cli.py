@@ -3151,16 +3151,24 @@ def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd
         cfg_path.write_text(orig_cfg_text, encoding="utf-8")
         mcp_path.write_text(orig_mcp_text, encoding="utf-8")
 
-    # R55-C-S2: explicit env={"HOME": sandbox_home, "ANTIGRAVITY_CONFIG_DIR": "~/agy"} with
-    # internally consistent "~/my-state" across pact-config.json stateRoot and mcp_config.json
-    # (--state-root, PACT_HOME, CLAUDE_CONFIG_DIR) MUST honor env["HOME"] (ignoring ambient
-    # os.environ["HOME"] = "/wrong_home" or "") with zero false mismatch warnings or config errors.
+    # R55-C-S2 + NIT-R56-01 (J18): explicit env={"HOME": sandbox_home, "ANTIGRAVITY_CONFIG_DIR": "~/agy"}
+    # with internally consistent tilde paths across pact-config.json (stateRoot, warmSocket, pluginRoot)
+    # and mcp_config.json (--state-root, --plugin-root, PACT_HOME, CLAUDE_CONFIG_DIR) MUST honor env["HOME"]
+    # (ignoring ambient os.environ["HOME"] = wrong_ambient or "") with zero errors, zero mismatch warnings,
+    # exact resolved _AntigravityPluginPaths, and zero pollution of wrong_ambient.
     from pact_harness.install.antigravity import install_antigravity
 
     sandbox_home = tmp_path / "r55-sandbox-home"
     sandbox_home.mkdir()
     sb_state = sandbox_home / "my-state"
     sb_state.mkdir()
+    sb_ws_dir = sb_state / "pact-harness"
+    sb_ws_dir.mkdir(mode=0o700)
+    sb_ws_dir.chmod(0o700)
+    sb_warm_sock = sb_ws_dir / "custom.sock"
+    sb_plugin = sandbox_home / "my-plugin"
+    (sb_plugin / "hooks").mkdir(parents=True)
+    (sb_plugin / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
     sb_agy = sandbox_home / "agy"
     sb_res = install_antigravity(
         source_plugin,
@@ -3172,6 +3180,8 @@ def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd
     sb_cfg_path = sb_res.plugin_dir / "pact-config.json"
     sb_cfg = json.loads(sb_cfg_path.read_text(encoding="utf-8"))
     sb_cfg["stateRoot"] = "~/my-state"
+    sb_cfg["warmSocket"] = "~/my-state/pact-harness/custom.sock"
+    sb_cfg["pluginRoot"] = "~/my-plugin"
     sb_cfg_path.write_text(json.dumps(sb_cfg, indent=2) + "\n", encoding="utf-8")
 
     sb_mcp_path = sb_res.plugin_dir / "mcp_config.json"
@@ -3180,6 +3190,16 @@ def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd
     sb_args = list(sb_pact_srv["args"])
     sb_sr_idx = sb_args.index("--state-root")
     sb_args[sb_sr_idx + 1] = "~/my-state"
+    if "--plugin-root" in sb_args:
+        sb_pr_idx = sb_args.index("--plugin-root")
+        sb_args[sb_pr_idx + 1] = "~/my-plugin"
+    elif any(arg.startswith("--plugin-root=") for arg in sb_args):
+        sb_args = [
+            "--plugin-root=~/my-plugin" if arg.startswith("--plugin-root=") else arg
+            for arg in sb_args
+        ]
+    else:
+        sb_args.extend(["--plugin-root", "~/my-plugin"])
     sb_pact_srv["args"] = sb_args
     sb_pact_srv["env"]["PACT_HOME"] = "~/my-state"
     sb_pact_srv["env"]["CLAUDE_CONFIG_DIR"] = "~/my-state"
@@ -3209,11 +3229,20 @@ def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd
             )
         assert ag_paths_s2.config_state_root == sb_state, (amb_label, ag_paths_s2)
         assert ag_paths_s2.effective_state_root == sb_state, (amb_label, ag_paths_s2)
+        assert ag_paths_s2.config_warm_socket == sb_warm_sock, (amb_label, ag_paths_s2)
+        assert ag_paths_s2.config_plugin_root == sb_plugin, (amb_label, ag_paths_s2)
         assert payload_s2["errors"] == [], (amb_label, payload_s2["errors"])
         assert not any(
-            w.startswith("antigravity_mcp_state_root_mismatch:")
+            w.startswith(
+                (
+                    "antigravity_mcp_state_root_mismatch:",
+                    "antigravity_mcp_plugin_root_mismatch:",
+                    "antigravity_config_invalid:",
+                )
+            )
             for w in payload_s2["warnings"]
         ), (amb_label, payload_s2["warnings"])
+        assert list(wrong_ambient.iterdir()) == [], (amb_label, list(wrong_ambient.iterdir()))
 
 
 def test_r41_c_s2_doctor_rejects_relative_and_symlink_state_roots_on_unpinned_install(

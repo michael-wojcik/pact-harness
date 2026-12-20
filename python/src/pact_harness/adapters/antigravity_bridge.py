@@ -4746,6 +4746,23 @@ def _is_stale_tree_error(error_msg: str) -> bool:
     return "outlived its plugin tree" in lowered or "stale-tree" in lowered
 
 
+def _is_worker_exiting_error(error_msg: str) -> bool:
+    lowered = error_msg.lower()
+    return "exiting before dispatch" in lowered or "worker-exiting" in lowered
+
+
+def _is_pre_dispatch_worker_exit(
+    response: Mapping[str, Any], error_msg: str
+) -> bool:
+    """True when the warm worker reported a pre-dispatch exit (safe to respawn/fallback)."""
+    return (
+        response.get("status") in ("stale-tree", "worker-exiting")
+        or response.get("pre_dispatch") is True
+        or _is_stale_tree_error(error_msg)
+        or _is_worker_exiting_error(error_msg)
+    )
+
+
 def _is_socket_connect_failure(error_msg: str) -> bool:
     """True when WarmTransport failed to connect (portable across Linux and macOS/BSD)."""
     lowered = error_msg.lower()
@@ -5145,6 +5162,12 @@ def _socket_matches_plugin_root(
     status, reply = _ping_warm_socket_info(socket_path, timeout_s=0.2)
     if status == "dead":
         return None
+    if (
+        status == "ok"
+        and isinstance(reply, dict)
+        and reply.get("status") in ("stale-tree", "worker-exiting")
+    ):
+        return None
     if status != "ok" or not isinstance(reply, dict) or reply.get("status") != "ok":
         return False
     return _plugin_roots_match(reply.get("plugin_root"), expected_plugin_root)
@@ -5203,12 +5226,21 @@ def _spawn_warm_worker_detached(
 
 
 def _wait_for_socket_release(
-    socket_path: Path, *, max_wait_s: float = WARM_STALE_WAIT_S
+    socket_path: Path,
+    *,
+    max_wait_s: float = WARM_STALE_WAIT_S,
+    previous_inode: tuple[int, int] | None = None,
 ) -> None:
-    """Wait briefly for an exiting stale-tree worker to unlink its socket."""
+    """Wait briefly for an exiting warm worker to unlink or rotate ``socket_path`` (R56-C-B1)."""
     deadline = time.monotonic() + max(max_wait_s, 0.0)
     while time.monotonic() < deadline:
-        if not os.path.lexists(str(socket_path)):
+        try:
+            cur_st = os.lstat(str(socket_path))
+        except FileNotFoundError:
+            return
+        except OSError:
+            return
+        if previous_inode is not None and (cur_st.st_dev, cur_st.st_ino) != previous_inode:
             return
         time.sleep(0.025)
 
@@ -5367,6 +5399,11 @@ def _ensure_warm_worker(
             )
             if match is False:
                 return False
+            try:
+                cur_st = os.lstat(str(socket_path))
+                cur_inode: tuple[int, int] | None = (cur_st.st_dev, cur_st.st_ino)
+            except OSError:
+                cur_inode = None
             ping_status, ping_reply = _ping_warm_socket_info(socket_path)
             if ping_status == "ok":
                 if (
@@ -5377,33 +5414,54 @@ def _ensure_warm_worker(
                     )
                 ):
                     return True
-                return False
-            if ping_status == "busy":
+                if isinstance(ping_reply, dict) and ping_reply.get("status") in (
+                    "stale-tree",
+                    "worker-exiting",
+                ):
+                    _wait_for_socket_release(
+                        socket_path,
+                        max_wait_s=min(WARM_STALE_WAIT_S, budget_s),
+                        previous_inode=cur_inode,
+                    )
+                    if os.path.lexists(str(socket_path)):
+                        if _validate_warm_socket(
+                            socket_path, state_root=state_root
+                        ) and _ping_warm_socket(
+                            socket_path,
+                            timeout_s=0.2,
+                            expected_plugin_root=plugin_root,
+                        ):
+                            return True
+                        return False
+                else:
+                    return False
+            elif ping_status == "busy":
                 # Live worker is busy handling a >250ms hook: NEVER unlink or
                 # spawn a duplicate worker; let this single hook fall back cold.
                 return False
-            # ping_status == "dead": only unlink if no live PID owns the identity record.
-            _rec_pid, pid_alive = _identity_pid_state(
-                socket_path, state_root=state_root
-            )
-            if pid_alive:
-                return False
-            try:
-                os.unlink(socket_path.name, dir_fd=sock_parent_fd)
-            except FileNotFoundError:
-                pass
-            ident_name = identity_record_path(socket_path).name
-            try:
-                ident_st = os.stat(
-                    ident_name, dir_fd=sock_parent_fd, follow_symlinks=False
+            else:
+                # ping_status == "dead": only unlink if no live PID owns the identity record.
+                _rec_pid, pid_alive = _identity_pid_state(
+                    socket_path, state_root=state_root
                 )
-            except FileNotFoundError:
-                ident_st = None
-            if ident_st is not None and stat.S_ISREG(ident_st.st_mode):
+                if pid_alive:
+                    return False
                 try:
-                    os.unlink(ident_name, dir_fd=sock_parent_fd)
+                    os.unlink(socket_path.name, dir_fd=sock_parent_fd)
                 except FileNotFoundError:
                     pass
+                ident_name = identity_record_path(socket_path).name
+                try:
+                    ident_st = os.stat(
+                        ident_name, dir_fd=sock_parent_fd, follow_symlinks=False
+                    )
+                except FileNotFoundError:
+                    ident_st = None
+                if ident_st is not None and stat.S_ISREG(ident_st.st_mode):
+                    try:
+                        os.unlink(ident_name, dir_fd=sock_parent_fd)
+                    except FileNotFoundError:
+                        pass
 
         try:
             proc = _spawn_warm_worker_detached(
@@ -5553,6 +5611,11 @@ def _evaluate_event(
             )
 
         if sock_ready:
+            try:
+                pre_st = os.lstat(str(socket_path))
+                prev_inode: tuple[int, int] | None = (pre_st.st_dev, pre_st.st_ino)
+            except OSError:
+                prev_inode = None
             response = _call_warm(socket_path)
             if response.get("status") == "ok" and isinstance(
                 response.get("envelope"), Mapping
@@ -5577,14 +5640,18 @@ def _evaluate_event(
                         retry_err = str(retry.get("error") or "warm worker retry failed")
                         if not _is_socket_connect_failure(
                             retry_err
-                        ) and not _is_stale_tree_error(retry_err):
+                        ) and not _is_pre_dispatch_worker_exit(retry, retry_err):
                             raise AntigravityBridgeError(retry_err)
                 _stderr_log(
                     stderr,
                     "pact-antigravity: warm worker unreachable; falling back to cold engine",
                 )
-            elif response.get("status") == "stale-tree" or _is_stale_tree_error(error_msg):
-                _wait_for_socket_release(socket_path, max_wait_s=WARM_STALE_WAIT_S)
+            elif _is_pre_dispatch_worker_exit(response, error_msg):
+                _wait_for_socket_release(
+                    socket_path,
+                    max_wait_s=WARM_STALE_WAIT_S,
+                    previous_inode=prev_inode,
+                )
                 if auto_spawn and resolved_plugin is not None:
                     if _ensure_warm_worker(
                         socket_path,
@@ -5601,11 +5668,9 @@ def _evaluate_event(
                         retry_err = str(
                             retry.get("error") or "warm worker stale-tree retry failed"
                         )
-                        if (
-                            retry.get("status") != "stale-tree"
-                            and not _is_socket_connect_failure(retry_err)
-                            and not _is_stale_tree_error(retry_err)
-                        ):
+                        if not _is_socket_connect_failure(
+                            retry_err
+                        ) and not _is_pre_dispatch_worker_exit(retry, retry_err):
                             raise AntigravityBridgeError(retry_err)
                 _stderr_log(
                     stderr,

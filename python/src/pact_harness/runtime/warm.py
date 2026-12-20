@@ -78,6 +78,12 @@ RESPONSE_GRACE_S = 5.0
 #: slowloris client cannot starve queued callers or block idle shutdown.
 DEFAULT_CLIENT_IO_TIMEOUT_S = 5.0
 
+#: Bounded shutdown backlog-drain limits in ``serve()`` (R56-C-B1): after
+#: unlinking the socket path, drain already-queued pre-dispatch connections with
+#: an explicit ``stale-tree`` or ``worker-exiting`` frame before closing.
+DRAIN_BUDGET_S = 1.0
+DRAIN_MAX_CONNECTIONS = 64
+
 #: Strict allowlist of per-request hook policy environment variables that a warm
 #: worker client may forward on ``evaluate`` calls (R5-B1). Never includes
 #: execution/search-path/state-root/credential variables (PYTHONPATH, LD_PRELOAD,
@@ -327,7 +333,33 @@ class WarmTransport:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(max(deadline - time.monotonic(), 1.0))
             client.connect(str(self.socket_path))
-            client.sendall(data)
+            try:
+                client.sendall(data)
+            except (BrokenPipeError, ConnectionResetError):
+                # R56-C-B1: if the worker already wrote a pre-dispatch exit frame
+                # (stale-tree / worker-exiting) before shutting down, recover it
+                # rather than treating graceful pre-dispatch exit as a hard crash.
+                buffered = b""
+                try:
+                    client.settimeout(0.25)
+                    while b"\n" not in buffered and len(buffered) < MAX_FRAME_BYTES:
+                        chunk = client.recv(65536)
+                        if not chunk:
+                            break
+                        buffered += chunk
+                except OSError:
+                    buffered = b""
+                if buffered:
+                    try:
+                        recovered = json.loads(buffered.split(b"\n", 1)[0])
+                    except (ValueError, UnicodeDecodeError):
+                        recovered = None
+                    if isinstance(recovered, dict) and recovered.get("status") in {
+                        "stale-tree",
+                        "worker-exiting",
+                    }:
+                        return recovered
+                raise
             chunks: list[bytes] = []
             while True:
                 chunk = client.recv(65536)
@@ -382,7 +414,15 @@ class WarmTransport:
             return {
                 "type": "evaluate",
                 "status": "error",
+                "pre_dispatch": True,
                 "error": "warm worker outlived its plugin tree; start a new worker",
+            }
+        if response.get("status") == "worker-exiting":
+            return {
+                "type": "evaluate",
+                "status": "error",
+                "pre_dispatch": True,
+                "error": "warm worker exiting before dispatch; start a new worker",
             }
         return response
 
@@ -434,6 +474,16 @@ class WarmTransport:
                 stderr=b"",
                 duration_ms=0,
                 launch_error="warm worker outlived its plugin tree; start a new worker",
+            )
+        if response.get("status") == "worker-exiting":
+            return HookResult(
+                hook=registration_script.stem,
+                script=registration_script,
+                exit=None,
+                stdout=b"",
+                stderr=b"",
+                duration_ms=0,
+                launch_error="warm worker exiting before dispatch; start a new worker",
             )
         return HookResult(
             hook=registration_script.stem,
@@ -661,6 +711,113 @@ def _validate_or_prepare_socket_parent(
         os.close(parent_fd)
 
 
+def _drain_backlog(
+    server: socket.socket,
+    *,
+    exit_reason: str,
+    started: Mapping[str, Any] | None = None,
+    stale_response: Mapping[str, Any] | None = None,
+    max_connections: int = DRAIN_MAX_CONNECTIONS,
+    budget_s: float = DRAIN_BUDGET_S,
+) -> int:
+    """Drain queued listen-backlog connections with an explicit pre-dispatch exit frame (R56-C-B1).
+
+    Called strictly AFTER unlinking ``socket_path`` so no new callers can enter
+    this socket's backlog. Reads each queued client's request line first so the
+    kernel receive buffer is consumed (preventing ``ECONNRESET`` on close) and
+    replies with ``stale-tree`` or ``worker-exiting`` without running any hook.
+    """
+    _ = started  # reserved for callers passing worker identity metadata
+    try:
+        server.setblocking(False)
+    except OSError:
+        return 0
+    overall_deadline = time.monotonic() + max(budget_s, 0.0)
+    drained = 0
+    for _ in range(max_connections):
+        remaining_total = overall_deadline - time.monotonic()
+        if remaining_total <= 0:
+            break
+        conn: socket.socket | None = None
+        while True:
+            try:
+                conn, _ = server.accept()
+                break
+            except InterruptedError:
+                continue
+            except (BlockingIOError, OSError):
+                conn = None
+                break
+        if conn is None:
+            break
+        with conn:
+            read_deadline = time.monotonic() + min(0.25, max(remaining_total, 0.01))
+            data = b""
+            eof_empty = False
+            try:
+                while b"\n" not in data:
+                    rem = read_deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    conn.settimeout(rem)
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        if not data:
+                            eof_empty = True
+                        break
+                    data += chunk
+                    if len(data) > MAX_FRAME_BYTES:
+                        break
+            except (TimeoutError, socket.timeout, OSError):
+                pass
+            if eof_empty:
+                continue
+            req_type = "evaluate"
+            if data:
+                try:
+                    req_obj = json.loads(data.split(b"\n", 1)[0])
+                    if (
+                        isinstance(req_obj, dict)
+                        and isinstance(req_obj.get("type"), str)
+                        and req_obj["type"].strip()
+                    ):
+                        req_type = req_obj["type"].strip()
+                except (ValueError, UnicodeDecodeError):
+                    pass
+            if exit_reason == "stale-tree" and isinstance(stale_response, Mapping):
+                reply: dict[str, Any] = dict(stale_response)
+                reply["type"] = req_type
+            else:
+                reply = {
+                    "type": req_type,
+                    "status": "worker-exiting",
+                    "reason": f"warm worker exiting ({exit_reason}) before dispatch",
+                }
+            payload = (json.dumps(reply) + "\n").encode("utf-8")
+            write_rem = overall_deadline - time.monotonic()
+            write_deadline = time.monotonic() + min(0.1, max(write_rem, 0.01))
+            try:
+                with memoryview(payload) as view:
+                    sent = 0
+                    while sent < len(payload):
+                        rem = write_deadline - time.monotonic()
+                        if rem <= 0:
+                            break
+                        conn.settimeout(rem)
+                        written = conn.send(view[sent:])
+                        if written <= 0:
+                            break
+                        sent += written
+            except (TimeoutError, socket.timeout, OSError):
+                pass
+            try:
+                conn.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            drained += 1
+    return drained
+
+
 def serve(
     socket_path: Path | str,
     plugin_root: Path,
@@ -714,8 +871,11 @@ def serve(
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     bound = False
+    listening = False
     bound_stat: os.stat_result | None = None
     previous_term = None
+    exit_reason = "shutdown"
+    stale_response: dict[str, Any] | None = None
     try:
         # Create the socket inode atomically at 0600 (umask 0177) so concurrent
         # _validate_warm_socket() calls never observe a transient 0755 window.
@@ -728,6 +888,7 @@ def serve(
         bound_stat = os.lstat(str(socket_path))
         os.chmod(socket_path, 0o600)
         server.listen(16)
+        listening = True
         if idle_timeout_val is not None:
             server.settimeout(idle_timeout_val)
         client_timeout_s = DEFAULT_CLIENT_IO_TIMEOUT_S
@@ -753,101 +914,130 @@ def serve(
             raise WarmTransportError(
                 f"identity record could not be written: {exc}"
             ) from exc
-        while True:
-            try:
-                connection, _ = server.accept()
-            except InterruptedError:
-                continue
-            except (TimeoutError, socket.timeout):
-                break
-            with connection:
-                read_deadline = time.monotonic() + client_timeout_s
-                timed_out_or_disconnected = False
-                data = b""
+        try:
+            while True:
                 try:
-                    while b"\n" not in data:
-                        remaining = read_deadline - time.monotonic()
-                        if remaining <= 0:
-                            timed_out_or_disconnected = True
-                            break
-                        connection.settimeout(remaining)
-                        chunk = connection.recv(65536)
-                        if not chunk:
-                            if not data:
-                                timed_out_or_disconnected = True
-                            break
-                        data += chunk
-                        if len(data) > MAX_FRAME_BYTES:
-                            break
-                except (TimeoutError, socket.timeout, OSError):
-                    timed_out_or_disconnected = True
-                if timed_out_or_disconnected:
+                    connection, _ = server.accept()
+                except InterruptedError:
                     continue
-                try:
-                    request = json.loads(data.split(b"\n", 1)[0])
-                    response = _handle(request, plugin_root, started)
-                except SystemExit:
-                    # SIGTERM delivers SystemExit; swallowing it as a request
-                    # error would keep the worker (and its record/socket) alive.
-                    raise
-                except BaseException as exc:  # noqa: BLE001 -- a bad request must not kill the worker
-                    response = {
-                        "exit": None,
-                        "stdout": "",
-                        "stderr": "",
-                        "duration_ms": 0,
-                        "timed_out": False,
-                        "launch_error": f"warm worker rejected the request: {type(exc).__name__}: {exc}",
-                    }
-                payload = (json.dumps(response) + "\n").encode("utf-8")
-                write_deadline = time.monotonic() + client_timeout_s
-                try:
-                    with memoryview(payload) as view:
-                        sent = 0
-                        while sent < len(payload):
-                            remaining = write_deadline - time.monotonic()
+                except (TimeoutError, socket.timeout):
+                    exit_reason = "idle-timeout"
+                    break
+                with connection:
+                    read_deadline = time.monotonic() + client_timeout_s
+                    timed_out_or_disconnected = False
+                    data = b""
+                    try:
+                        while b"\n" not in data:
+                            remaining = read_deadline - time.monotonic()
                             if remaining <= 0:
+                                timed_out_or_disconnected = True
                                 break
                             connection.settimeout(remaining)
-                            written = connection.send(view[sent:])
-                            if written <= 0:
+                            chunk = connection.recv(65536)
+                            if not chunk:
+                                if not data:
+                                    timed_out_or_disconnected = True
                                 break
-                            sent += written
-                except (TimeoutError, socket.timeout, OSError):
-                    pass
-                if response.get("status") == "stale-tree":
-                    # The tree changed under us; the imports and the cached
-                    # registry are stale, so stop serving and let the client
-                    # start a worker on the new tree.
-                    break
+                            data += chunk
+                            if len(data) > MAX_FRAME_BYTES:
+                                break
+                    except (TimeoutError, socket.timeout, OSError):
+                        timed_out_or_disconnected = True
+                    if timed_out_or_disconnected:
+                        continue
+                    try:
+                        request = json.loads(data.split(b"\n", 1)[0])
+                        response = _handle(request, plugin_root, started)
+                    except SystemExit:
+                        # SIGTERM delivers SystemExit; swallowing it as a request
+                        # error would keep the worker (and its record/socket) alive.
+                        raise
+                    except BaseException as exc:  # noqa: BLE001 -- a bad request must not kill the worker
+                        response = {
+                            "exit": None,
+                            "stdout": "",
+                            "stderr": "",
+                            "duration_ms": 0,
+                            "timed_out": False,
+                            "launch_error": f"warm worker rejected the request: {type(exc).__name__}: {exc}",
+                        }
+                    payload = (json.dumps(response) + "\n").encode("utf-8")
+                    write_deadline = time.monotonic() + client_timeout_s
+                    try:
+                        with memoryview(payload) as view:
+                            sent = 0
+                            while sent < len(payload):
+                                remaining = write_deadline - time.monotonic()
+                                if remaining <= 0:
+                                    break
+                                connection.settimeout(remaining)
+                                written = connection.send(view[sent:])
+                                if written <= 0:
+                                    break
+                                sent += written
+                    except (TimeoutError, socket.timeout, OSError):
+                        pass
+                    if response.get("status") == "stale-tree":
+                        # The tree changed under us; the imports and the cached
+                        # registry are stale, so stop serving and let the client
+                        # start a worker on the new tree.
+                        exit_reason = "stale-tree"
+                        stale_response = dict(response)
+                        break
+        except SystemExit:
+            exit_reason = "sigterm"
+            raise
     finally:
+        # Ignore re-entrant SIGTERM during shutdown so unlink + backlog drain +
+        # close always run to completion before restoring the previous handler.
         if previous_term is not None:
             try:
-                signal.signal(signal.SIGTERM, previous_term)
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
             except (ValueError, OSError):
                 pass
-        server.close()
-        remove_identity_record(socket_path, expected_pid=os.getpid())
-        if bound:
-            try:
-                cur_stat = os.lstat(str(socket_path))
-            except OSError:
-                cur_stat = None
-            if cur_stat is not None and (
-                (
-                    bound_stat is not None
-                    and (cur_stat.st_dev, cur_stat.st_ino)
-                    == (bound_stat.st_dev, bound_stat.st_ino)
-                )
-                or (
-                    bound_stat is None
-                    and stat.S_ISSOCK(cur_stat.st_mode)
-                    and (not hasattr(os, "getuid") or cur_stat.st_uid == os.getuid())
-                )
-            ):
+        try:
+            # Unlink socket_path FIRST (before removing the identity record and
+            # before draining the backlog) so no new caller can enqueue on this
+            # worker or observe a socket without its identity record, and a
+            # replacement worker's record is protected by expected_pid + inode.
+            if bound:
                 try:
-                    socket_path.unlink()
+                    cur_stat = os.lstat(str(socket_path))
                 except OSError:
+                    cur_stat = None
+                if cur_stat is not None and (
+                    (
+                        bound_stat is not None
+                        and (cur_stat.st_dev, cur_stat.st_ino)
+                        == (bound_stat.st_dev, bound_stat.st_ino)
+                    )
+                    or (
+                        bound_stat is None
+                        and stat.S_ISSOCK(cur_stat.st_mode)
+                        and (not hasattr(os, "getuid") or cur_stat.st_uid == os.getuid())
+                    )
+                ):
+                    try:
+                        socket_path.unlink()
+                    except OSError:
+                        pass
+            remove_identity_record(socket_path, expected_pid=os.getpid())
+            try:
+                if listening:
+                    _drain_backlog(
+                        server,
+                        exit_reason=exit_reason,
+                        started=started,
+                        stale_response=stale_response,
+                    )
+            finally:
+                server.close()
+        finally:
+            if previous_term is not None:
+                try:
+                    signal.signal(signal.SIGTERM, previous_term)
+                except (ValueError, OSError):
                     pass
 
 

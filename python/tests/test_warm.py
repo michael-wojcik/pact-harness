@@ -1081,3 +1081,363 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
                 rel_sub / "worker.sock", create_and_unlink=True
             )
             assert (rel_sub.stat().st_mode & 0o777) == 0o700
+
+        # 7) R56-C-B1: Graceful pre-dispatch shutdown & backlog drain (stale-tree,
+        #    idle-timeout, SIGTERM subprocess), plus _roundtrip recovery and
+        #    non-retry of genuine unframed ECONNRESET.
+        import errno
+        import json
+        import subprocess
+        import threading
+        import time
+
+        from pact_harness.runtime.warm import WarmTransport
+        from pact_harness.runtime.worker_identity import identity_record_path
+
+        # 7a) stale-tree: unlinks socket_path BEFORE draining backlog and replies
+        #     with status=="stale-tree" to every queued connection.
+        stale_tree = short_root / "r56-stale-tree"
+        stale_hooks = stale_tree / "hooks"
+        (stale_hooks / "shared").mkdir(parents=True)
+        (stale_hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+        (stale_hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+        marker_file = stale_hooks / "shared" / "marker.py"
+        marker_file.write_text("MARKER = 1\n", encoding="utf-8")
+        stale_sock = short_root / "r56-stale" / "pact-harness" / "worker.sock"
+
+        entered_hold = threading.Event()
+        release_hold = threading.Event()
+        drain_saw_unlinked: list[bool] = []
+        drain_counts: list[int] = []
+        real_handle = warm._handle
+        real_drain = warm._drain_backlog
+
+        def _holding_handle(req: dict[str, object], p_root: Path, started_id: object = None) -> dict[str, object]:
+            if req.get("hold") is True:
+                entered_hold.set()
+                release_hold.wait(timeout=5.0)
+            return real_handle(req, p_root, started_id)  # type: ignore[arg-type]
+
+        def _spy_drain(srv: socket.socket, **kwargs: object) -> int:
+            drain_saw_unlinked.append(not os.path.lexists(str(stale_sock)))
+            count = real_drain(srv, **kwargs)  # type: ignore[arg-type]
+            drain_counts.append(count)
+            return count
+
+        def _read_jsonl_frame(sock_obj: socket.socket) -> dict[str, object]:
+            sock_obj.settimeout(5.0)
+            buf = b""
+            while b"\n" not in buf:
+                chunk = sock_obj.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+            assert buf, "expected JSONL frame before EOF"
+            return json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+
+        with monkeypatch.context() as mp_stale:
+            mp_stale.setattr(warm, "_handle", _holding_handle)
+            mp_stale.setattr(warm, "_drain_backlog", _spy_drain)
+            serve_exc: list[BaseException] = []
+
+            def _run_stale_serve() -> None:
+                try:
+                    warm.serve(stale_sock, stale_tree, idle_timeout_s=5.0)
+                except BaseException as exc:  # noqa: BLE001
+                    serve_exc.append(exc)
+
+            stale_thread = threading.Thread(target=_run_stale_serve, daemon=True)
+            stale_thread.start()
+            hold_reply_box: list[dict[str, object]] = []
+            queued_socks: list[socket.socket] = []
+            try:
+                ready_deadline = time.monotonic() + 5.0
+                while time.monotonic() < ready_deadline:
+                    if stale_sock.exists() and identity_record_path(stale_sock).exists():
+                        break
+                    time.sleep(0.01)
+                assert stale_sock.exists(), serve_exc
+
+                def _send_hold_ping() -> None:
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as hc:
+                        hc.settimeout(5.0)
+                        hc.connect(str(stale_sock))
+                        hc.sendall(b'{"type":"ping","hold":true}\n')
+                        hold_reply_box.append(_read_jsonl_frame(hc))
+
+                hold_thread = threading.Thread(target=_send_hold_ping, daemon=True)
+                hold_thread.start()
+                assert entered_hold.wait(timeout=5.0), "worker did not enter held _handle"
+
+                # Mutate plugin tree while worker is mid-request, then enqueue 3 backlog callers.
+                marker_file.write_text("MARKER = 2\n", encoding="utf-8")
+                queued_payloads = [
+                    b'{"type":"evaluate","event":{}}\n',
+                    b'{"type":"ping"}\n',
+                    b'{"script":"/tmp/nonexistent.py"}\n',
+                ]
+                for q_payload in queued_payloads:
+                    qs = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    qs.settimeout(5.0)
+                    qs.connect(str(stale_sock))
+                    qs.sendall(q_payload)
+                    queued_socks.append(qs)
+
+                release_hold.set()
+                hold_thread.join(timeout=5.0)
+                assert len(hold_reply_box) == 1
+                assert hold_reply_box[0]["status"] == "stale-tree"
+
+                q_replies = [_read_jsonl_frame(qs) for qs in queued_socks]
+                assert q_replies[0]["status"] == "stale-tree", q_replies[0]
+                assert q_replies[0]["type"] == "evaluate", q_replies[0]
+                assert q_replies[1]["status"] == "stale-tree", q_replies[1]
+                assert q_replies[1]["type"] == "ping", q_replies[1]
+                assert q_replies[2]["status"] == "stale-tree", q_replies[2]
+            finally:
+                release_hold.set()
+                for qs in queued_socks:
+                    try:
+                        qs.close()
+                    except OSError:
+                        pass
+                stale_thread.join(timeout=5.0)
+
+        assert not serve_exc, serve_exc
+        assert drain_saw_unlinked == [True], drain_saw_unlinked
+        assert drain_counts == [3], drain_counts
+        assert not os.path.lexists(str(stale_sock))
+        assert not os.path.lexists(str(identity_record_path(stale_sock)))
+
+        # 7b) idle-timeout: real serve() unlinks socket and drains queued backlog with worker-exiting.
+        idle_sock = short_root / "r56-idle" / "pact-harness" / "worker.sock"
+        idle_queued: list[socket.socket] = []
+        idle_accept_calls = {"n": 0}
+        idle_drain_saw_unlinked: list[bool] = []
+
+        class _IdleRaceServerSocket(real_socket_cls):
+            def accept(self) -> tuple[socket.socket, object]:
+                idle_accept_calls["n"] += 1
+                if idle_accept_calls["n"] == 1:
+                    # Enqueue two real clients onto the listen backlog right as
+                    # idle-timeout fires, deterministically reproducing the race.
+                    for payload in (b'{"type":"evaluate","event":{}}\n', b'{"type":"ping"}\n'):
+                        qc = real_socket_cls(socket.AF_UNIX, socket.SOCK_STREAM)
+                        qc.settimeout(5.0)
+                        qc.connect(str(idle_sock))
+                        qc.sendall(payload)
+                        idle_queued.append(qc)
+                    raise TimeoutError("simulated idle-timeout right after client connect")
+                return super().accept()
+
+        def _spy_idle_drain(srv: socket.socket, **kwargs: object) -> int:
+            idle_drain_saw_unlinked.append(not os.path.lexists(str(idle_sock)))
+            return real_drain(srv, **kwargs)  # type: ignore[arg-type]
+
+        try:
+            with monkeypatch.context() as mp_idle:
+                mp_idle.setattr(warm.socket, "socket", _IdleRaceServerSocket)
+                mp_idle.setattr(warm, "_drain_backlog", _spy_idle_drain)
+                warm.serve(idle_sock, tree_root, idle_timeout_s=0.5)
+            assert idle_drain_saw_unlinked == [True], idle_drain_saw_unlinked
+            assert len(idle_queued) == 2
+            idle_r0 = _read_jsonl_frame(idle_queued[0])
+            idle_r1 = _read_jsonl_frame(idle_queued[1])
+            assert idle_r0["status"] == "worker-exiting", idle_r0
+            assert idle_r0["type"] == "evaluate", idle_r0
+            assert "idle-timeout" in str(idle_r0.get("reason", "")), idle_r0
+            assert idle_r1["status"] == "worker-exiting", idle_r1
+            assert idle_r1["type"] == "ping", idle_r1
+            assert not os.path.lexists(str(idle_sock))
+            assert not os.path.lexists(str(identity_record_path(idle_sock)))
+        finally:
+            for qc in idle_queued:
+                try:
+                    qc.close()
+                except OSError:
+                    pass
+
+        # 7c) Real subprocess SIGTERM: drains queued backlog connections with worker-exiting.
+        sigterm_sock = short_root / "r56-sigterm" / "pact-harness" / "worker.sock"
+        sub_env = dict(os.environ)
+        sub_env["PYTHONUNBUFFERED"] = "1"
+        pkg_src = str(Path(warm.__file__).resolve().parents[2])
+        existing_py = sub_env.get("PYTHONPATH", "")
+        sub_env["PYTHONPATH"] = pkg_src + (os.pathsep + existing_py if existing_py else "")
+        sigterm_proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "pact_harness",
+                "serve",
+                "--socket",
+                str(sigterm_sock),
+                "--plugin-root",
+                str(tree_root),
+                "--idle-timeout",
+                "30",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            env=sub_env,
+        )
+        sig_holder: socket.socket | None = None
+        sig_q1: socket.socket | None = None
+        sig_q2: socket.socket | None = None
+        try:
+            ready_deadline = time.monotonic() + 10.0
+            ping_ok = False
+            while time.monotonic() < ready_deadline:
+                if sigterm_proc.poll() is not None:
+                    break
+                if sigterm_sock.exists() and identity_record_path(sigterm_sock).exists():
+                    try:
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                            probe.settimeout(1.0)
+                            probe.connect(str(sigterm_sock))
+                            probe.sendall(b'{"type":"ping"}\n')
+                            probe_rep = _read_jsonl_frame(probe)
+                            if probe_rep.get("status") == "ok":
+                                ping_ok = True
+                                break
+                    except OSError:
+                        pass
+                time.sleep(0.025)
+            assert ping_ok, f"sigterm worker failed to start: rc={sigterm_proc.poll()}"
+
+            # Hold worker inside holder's recv() with an incomplete line so q1/q2 stay
+            # strictly queued in the kernel listen backlog when SIGTERM arrives.
+            sig_holder = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sig_holder.settimeout(5.0)
+            sig_holder.connect(str(sigterm_sock))
+            sig_holder.sendall(b'{"type":"evaluate"')
+            time.sleep(0.08)
+
+            sig_q1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sig_q1.settimeout(5.0)
+            sig_q1.connect(str(sigterm_sock))
+            sig_q1.sendall(b'{"type":"evaluate","event":{}}\n')
+
+            sig_q2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sig_q2.settimeout(5.0)
+            sig_q2.connect(str(sigterm_sock))
+            sig_q2.sendall(b'{"type":"ping"}\n')
+
+            sigterm_proc.terminate()
+            sig_r1 = _read_jsonl_frame(sig_q1)
+            sig_r2 = _read_jsonl_frame(sig_q2)
+            assert sig_r1["status"] == "worker-exiting", sig_r1
+            assert sig_r1["type"] == "evaluate", sig_r1
+            assert "sigterm" in str(sig_r1.get("reason", "")), sig_r1
+            assert sig_r2["status"] == "worker-exiting", sig_r2
+            assert sig_r2["type"] == "ping", sig_r2
+            assert "sigterm" in str(sig_r2.get("reason", "")), sig_r2
+
+            rc = sigterm_proc.wait(timeout=5.0)
+            assert rc == 0, rc
+            assert not os.path.lexists(str(sigterm_sock))
+            assert not os.path.lexists(str(identity_record_path(sigterm_sock)))
+        finally:
+            for sock_item in (sig_holder, sig_q1, sig_q2):
+                if sock_item is not None:
+                    try:
+                        sock_item.close()
+                    except OSError:
+                        pass
+            if sigterm_proc.poll() is None:
+                sigterm_proc.terminate()
+                try:
+                    sigterm_proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    sigterm_proc.kill()
+                    sigterm_proc.wait(timeout=5.0)
+            if sigterm_proc.stderr is not None:
+                sigterm_proc.stderr.close()
+
+        # 7d) WarmTransport._roundtrip() recovers buffered stale-tree / worker-exiting on
+        #     BrokenPipeError/ConnectionResetError, NEVER retries unframed ECONNRESET,
+        #     evaluate() emits pre_dispatch=True, and run() reports worker-exiting.
+        for exc_cls, frame_bytes, expected_err in (
+            (
+                BrokenPipeError,
+                b'{"type":"evaluate","status":"worker-exiting","reason":"warm worker exiting (sigterm) before dispatch"}\n',
+                "exiting before dispatch",
+            ),
+            (
+                ConnectionResetError,
+                b'{"type":"evaluate","status":"stale-tree","reason":"tree digest or pin changed"}\n',
+                "outlived its plugin tree",
+            ),
+        ):
+            class _BufferedExitClientSocket:
+                def __init__(self, *_a: object, **_kw: object) -> None:
+                    self._sent = False
+
+                def __enter__(self) -> "_BufferedExitClientSocket":
+                    return self
+
+                def __exit__(self, *_a: object) -> None:
+                    return None
+
+                def settimeout(self, _t: float) -> None:
+                    return None
+
+                def connect(self, _addr: str) -> None:
+                    return None
+
+                def sendall(self, _data: bytes) -> None:
+                    raise exc_cls("simulated early shutdown during sendall")
+
+                def recv(self, _n: int) -> bytes:
+                    if not self._sent:
+                        self._sent = True
+                        return frame_bytes
+                    return b""
+
+            with monkeypatch.context() as mp_rec:
+                mp_rec.setattr(warm.socket, "socket", _BufferedExitClientSocket)
+                tr = WarmTransport(short_root / "fake-buffered.sock")
+                eval_rep = tr.evaluate({"kind": "tool.pre"})
+                assert eval_rep["status"] == "error", eval_rep
+                assert eval_rep.get("pre_dispatch") is True, eval_rep
+                assert expected_err in str(eval_rep.get("error", "")), eval_rep
+
+                run_rep = tr.run(tree_root / "hooks" / "x.py", b"{}", env={}, python=sys.executable)
+                assert run_rep.exit is None
+                assert expected_err in str(run_rep.launch_error or ""), run_rep
+
+        # Unframed ConnectionResetError (no buffered pre-dispatch frame) MUST NOT set pre_dispatch.
+        class _UnframedResetClientSocket:
+            def __init__(self, *_a: object, **_kw: object) -> None:
+                pass
+
+            def __enter__(self) -> "_UnframedResetClientSocket":
+                return self
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+            def settimeout(self, _t: float) -> None:
+                return None
+
+            def connect(self, _addr: str) -> None:
+                return None
+
+            def sendall(self, _data: bytes) -> None:
+                raise ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+
+            def recv(self, _n: int) -> bytes:
+                raise ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+
+        with monkeypatch.context() as mp_rst:
+            mp_rst.setattr(warm.socket, "socket", _UnframedResetClientSocket)
+            tr_rst = WarmTransport(short_root / "fake-reset.sock")
+            with pytest.raises(ConnectionResetError):
+                tr_rst._roundtrip({"type": "evaluate"}, timeout_s=1.0)
+            rst_eval = tr_rst.evaluate({"kind": "tool.pre"})
+            assert rst_eval["status"] == "error", rst_eval
+            assert rst_eval.get("pre_dispatch") is None, rst_eval
+            assert "warm worker unreachable:" in str(rst_eval.get("error", "")), rst_eval
+        gc.collect()

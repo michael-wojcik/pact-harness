@@ -6620,23 +6620,290 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
                 "error": "warm worker outlived its plugin tree; start a new worker",
             }
 
-        monkeypatch.setattr(WarmTransport, "evaluate", _fake_stale_tree_eval)
-        monkeypatch.setattr(bridge_mod, "_ensure_warm_worker", lambda *a, **kw: False)
-        err_buf = io.StringIO()
-        fb_cfg = BridgeConfig(
+        with monkeypatch.context() as mp_fb:
+            mp_fb.setattr(WarmTransport, "evaluate", _fake_stale_tree_eval)
+            mp_fb.setattr(bridge_mod, "_ensure_warm_worker", lambda *a, **kw: False)
+            err_buf = io.StringIO()
+            fb_cfg = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_root(),
+                state_root=short_root / "st-fb",
+                python=sys.executable,
+                warm_socket=fallback_sock,
+                warm_worker=True,
+            )
+            fb_res = handle_hook_payload(commit_frame, fb_cfg, stderr=err_buf)
+        assert stale_tree_eval_calls["n"] == 1
+        assert fb_res["decision"] == "deny"
+        assert "falling back to cold engine" in err_buf.getvalue()
+
+        # 5. R56-C-B1: 6 concurrent benign PreToolUse calls across live stale-tree
+        #    turnover MUST all return allow (zero false fail-closed denials).
+        from concurrent.futures import ThreadPoolExecutor
+        import struct
+
+        benign_frame = _base_frame(
+            "PreToolUse",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_warm_benign",
+                "name": "run_command",
+                "args": {"CommandLine": "echo r56-ok"},
+            },
+        )
+        conc_sock = short_root / "conc-stale.sock"
+        conc_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_copy,
+            state_root=short_root / "st-conc",
+            python=sys.executable,
+            warm_socket=conc_sock,
+            warm_worker=True,
+        )
+        conc_old_pid: int | None = None
+        conc_new_pid: int | None = None
+        try:
+            warm_res = handle_hook_payload(benign_frame, conc_cfg)
+            assert warm_res["decision"] == "allow", warm_res
+            conc_ident = Path(str(conc_sock) + ".identity.json")
+            assert conc_ident.is_file()
+            conc_old_pid = json.loads(conc_ident.read_text(encoding="utf-8"))["pid"]
+
+            # Mutate plugin_copy/hooks/ to force stale-tree turnover right before a
+            # 6-way concurrent burst hits the retiring worker simultaneously.
+            hook_file = plugin_copy / "hooks" / "git_commit_check.py"
+            hook_file.write_text(
+                hook_file.read_text(encoding="utf-8") + "\n# r56-concurrent-stale-trigger\n",
+                encoding="utf-8",
+            )
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                futs = [
+                    pool.submit(handle_hook_payload, benign_frame, conc_cfg)
+                    for _ in range(6)
+                ]
+                burst_results = [fut.result(timeout=30.0) for fut in futs]
+
+            assert len(burst_results) == 6
+            for idx, b_res in enumerate(burst_results):
+                assert b_res["decision"] == "allow", (idx, b_res)
+            if conc_ident.is_file():
+                conc_new_pid = json.loads(conc_ident.read_text(encoding="utf-8"))["pid"]
+                assert conc_new_pid != conc_old_pid
+        finally:
+            _stop_worker_from_identity(conc_sock)
+            _reap_pid(conc_old_pid)
+            _reap_pid(conc_new_pid)
+
+        # 6. R56-C-B1: pre-dispatch worker-exiting (idle-timeout / SIGTERM drain)
+        #    triggers clean respawn/fallback and returns allow for benign PreToolUse.
+        exiting_sock = short_root / "worker-exiting.sock"
+        exiting_ident = Path(str(exiting_sock) + ".identity.json")
+        exiting_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        exiting_srv.bind(str(exiting_sock))
+        os.chmod(exiting_sock, 0o600)
+        exiting_srv.listen(4)
+        exiting_ident.write_text(
+            json.dumps({"pid": os.getpid(), "plugin_root": str(plugin_copy.resolve())}),
+            encoding="utf-8",
+        )
+        os.chmod(exiting_ident, 0o600)
+        exiting_served = threading.Event()
+
+        def _serve_one_worker_exiting() -> None:
+            try:
+                exiting_srv.settimeout(5.0)
+                conn, _ = exiting_srv.accept()
+                with conn:
+                    conn.settimeout(2.0)
+                    buf = b""
+                    while b"\n" not in buf:
+                        chunk = conn.recv(65536)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    try:
+                        exiting_sock.unlink()
+                    except OSError:
+                        pass
+                    try:
+                        exiting_ident.unlink()
+                    except OSError:
+                        pass
+                    conn.sendall(
+                        b'{"type":"evaluate","status":"worker-exiting","reason":"warm worker exiting (idle-timeout) before dispatch"}\n'
+                    )
+                    try:
+                        conn.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+            finally:
+                exiting_srv.close()
+                exiting_served.set()
+
+        exiting_thread = threading.Thread(target=_serve_one_worker_exiting, daemon=True)
+        exiting_thread.start()
+        exiting_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_copy,
+            state_root=short_root / "st-exiting",
+            python=sys.executable,
+            warm_socket=exiting_sock,
+            warm_worker=True,
+        )
+        try:
+            exiting_res = handle_hook_payload(benign_frame, exiting_cfg)
+            assert exiting_served.wait(timeout=5.0)
+            assert exiting_res["decision"] == "allow", exiting_res
+            assert exiting_ident.is_file()
+            replacement_pid = json.loads(exiting_ident.read_text(encoding="utf-8"))["pid"]
+            assert replacement_pid != os.getpid()
+        finally:
+            exiting_thread.join(timeout=5.0)
+            _stop_worker_from_identity(exiting_sock)
+
+        # 6b. R56-C-B1: _ensure_warm_worker() handles ping status=="worker-exiting"
+        #     by waiting for socket release and spawning a fresh worker.
+        ping_exit_sock = short_root / "ping-exiting.sock"
+        ping_exit_ident = Path(str(ping_exit_sock) + ".identity.json")
+        ping_exit_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        ping_exit_srv.bind(str(ping_exit_sock))
+        os.chmod(ping_exit_sock, 0o600)
+        ping_exit_srv.listen(4)
+        ping_exit_ident.write_text(
+            json.dumps({"pid": os.getpid(), "plugin_root": str(plugin_copy.resolve())}),
+            encoding="utf-8",
+        )
+        os.chmod(ping_exit_ident, 0o600)
+        ping_exit_served = threading.Event()
+
+        def _serve_one_ping_exiting() -> None:
+            try:
+                ping_exit_srv.settimeout(5.0)
+                conn, _ = ping_exit_srv.accept()
+                with conn:
+                    conn.settimeout(2.0)
+                    buf = b""
+                    while b"\n" not in buf:
+                        chunk = conn.recv(65536)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    conn.sendall(
+                        b'{"type":"ping","status":"worker-exiting","reason":"warm worker exiting (idle-timeout) before dispatch"}\n'
+                    )
+                    try:
+                        conn.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                # Brief delay before unlinking proves _wait_for_socket_release waits cleanly.
+                time.sleep(0.05)
+                try:
+                    ping_exit_sock.unlink()
+                except OSError:
+                    pass
+                try:
+                    ping_exit_ident.unlink()
+                except OSError:
+                    pass
+            finally:
+                ping_exit_srv.close()
+                ping_exit_served.set()
+
+        ping_exit_thread = threading.Thread(target=_serve_one_ping_exiting, daemon=True)
+        ping_exit_thread.start()
+        ping_exit_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_copy,
+            state_root=short_root / "st-ping-exit",
+            python=sys.executable,
+            warm_socket=ping_exit_sock,
+            warm_worker=True,
+        )
+        try:
+            ensured = bridge_mod._ensure_warm_worker(
+                ping_exit_sock,
+                config=ping_exit_cfg,
+                plugin_root=plugin_copy,
+                state_root=short_root / "st-ping-exit",
+                budget_s=5.0,
+            )
+            assert ping_exit_served.wait(timeout=5.0)
+            assert ensured is True
+            assert ping_exit_ident.is_file()
+            assert json.loads(ping_exit_ident.read_text(encoding="utf-8"))["pid"] != os.getpid()
+        finally:
+            ping_exit_thread.join(timeout=5.0)
+            _stop_worker_from_identity(ping_exit_sock)
+
+        # 7. R56-C-B1 security boundary: genuine unframed mid-hook crash (hard TCP/AF_UNIX
+        #    reset without a pre-dispatch exit frame) MUST STILL fail closed ("deny").
+        crash_sock = short_root / "mid-hook-crash.sock"
+        crash_ident = Path(str(crash_sock) + ".identity.json")
+        crash_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        crash_srv.bind(str(crash_sock))
+        os.chmod(crash_sock, 0o600)
+        crash_srv.listen(4)
+        crash_ident.write_text(
+            json.dumps({"pid": os.getpid(), "plugin_root": str(plugin_root().resolve())}),
+            encoding="utf-8",
+        )
+        os.chmod(crash_ident, 0o600)
+        crash_done = threading.Event()
+
+        def _serve_one_unframed_crash() -> None:
+            try:
+                crash_srv.settimeout(5.0)
+                conn, _ = crash_srv.accept()
+                try:
+                    conn.settimeout(2.0)
+                    buf = b""
+                    while b"\n" not in buf:
+                        chunk = conn.recv(65536)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    # Force hard reset / unframed EOF after request dispatch with NO reply frame.
+                    try:
+                        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    except OSError:
+                        pass
+                finally:
+                    conn.close()
+            finally:
+                crash_srv.close()
+                crash_done.set()
+
+        crash_thread = threading.Thread(target=_serve_one_unframed_crash, daemon=True)
+        crash_thread.start()
+        crash_cfg = BridgeConfig(
             mode="shadow",
             enforce_gates=("git_commit_check",),
             default_role="lead",
             plugin_root=plugin_root(),
-            state_root=short_root / "st-fb",
+            state_root=short_root / "st-crash",
             python=sys.executable,
-            warm_socket=fallback_sock,
+            warm_socket=crash_sock,
             warm_worker=True,
         )
-        fb_res = handle_hook_payload(commit_frame, fb_cfg, stderr=err_buf)
-        assert stale_tree_eval_calls["n"] == 1
-        assert fb_res["decision"] == "deny"
-        assert "falling back to cold engine" in err_buf.getvalue()
+        try:
+            crash_res = handle_hook_payload(benign_frame, crash_cfg)
+            assert crash_done.wait(timeout=5.0)
+            assert crash_res["decision"] == "deny", crash_res
+            assert "PACT harness unavailable" in str(crash_res.get("reason", "")), crash_res
+        finally:
+            crash_thread.join(timeout=5.0)
+            crash_sock.unlink(missing_ok=True)
+            crash_ident.unlink(missing_ok=True)
 
 
 # ─── Track B Round r01 Remediation Regressions (REM-07..REM-13) ──────────────
@@ -22195,6 +22462,14 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
     }
     r55_cfg_file.write_text(json.dumps(r55_doc) + "\n", encoding="utf-8")
     explicit_env = {"HOME": str(good_home)}
+    # NIT-R56-01 (J09): trailing-space tilde path + trailing-space symlink inside good_home
+    # ensure pre-strip L439 `expand_tilde_path_strict(raw_text, env=env)` executes and is
+    # non-vacuously verified under BOTH ambient HOME=wrong_home and HOME="".
+    r56_real_state = good_home / "real-state-r56"
+    r56_real_state.mkdir(exist_ok=True)
+    r56_sym_state = good_home / "sym-state-r56 "
+    if not r56_sym_state.is_symlink():
+        r56_sym_state.symlink_to(r56_real_state)
 
     for ambient_home in (str(wrong_home), ""):
         with monkeypatch.context() as mp:
@@ -22203,12 +22478,20 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
                 "~/my-state", "state_root", require_absolute=True, env=explicit_env
             ) == good_home / "my-state"
             assert bridge_mod._optional_path(
-                " ~/my-state ",
+                "~/my-state ",
                 "state_root",
                 reject_symlink=True,
                 require_absolute=True,
                 env=explicit_env,
             ) == good_home / "my-state"
+            with pytest.raises(ValueError, match="symlink"):
+                bridge_mod._optional_path(
+                    "~/sym-state-r56 ",
+                    "state_root",
+                    reject_symlink=True,
+                    require_absolute=True,
+                    env=explicit_env,
+                )
 
             parsed_cfg = bridge_mod.parse_bridge_config(
                 r55_doc, config_dir=Path("~/my-cfg"), env=explicit_env

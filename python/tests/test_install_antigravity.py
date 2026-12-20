@@ -5483,7 +5483,8 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in ws_rules
     assert "**Workspace `${PACT_PLUGIN_ROOT}` scripts**" in ws_rules
     assert "SessionStart" in ws_rules
-    assert "Plugin root:" in ws_rules
+    assert "PACT plugin: ... (root: <path>)" in ws_rules
+    assert "Plugin root:" not in ws_rules
     assert "resolve_plugin_root()" in ws_rules
     # R47-C-N1: workspace diagnostics direct operators to `agy plugin validate --strict .agents/plugins/pact`
     assert "agy plugin validate --strict .agents/plugins/pact" in ws_rules
@@ -5501,8 +5502,18 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert "${PACT_PLUGIN_ROOT}" in prune_full_md
     assert "Portable workspace note" in prune_skill_md
     assert "PACT_PLUGIN_ROOT" in prune_skill_md
-    assert "Plugin root:" in prune_skill_md
+    assert "PACT plugin: ... (root: <path>)" in prune_skill_md
+    assert "Plugin root:" not in prune_skill_md
     assert "resolve_plugin_root()" in prune_skill_md
+
+    # R56-C-N1: docs/platforms/antigravity.md also matches the live SessionStart line
+    harness_root = paths.find_harness_root()
+    assert harness_root is not None
+    agy_doc = (harness_root / "docs" / "platforms" / "antigravity.md").read_text(
+        encoding="utf-8"
+    )
+    assert "PACT plugin: ... (root: <path>)" in agy_doc
+    assert "Plugin root:" not in agy_doc
 
     # Wrapped command without ${PACT_PLUGIN_ROOT} does not add unnecessary workspace note
     compact_skill_md = (
@@ -5587,6 +5598,94 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     border_md_text = border_prefix + ("b" * border_pad) + "\n"
     assert len(border_md_text.encode("utf-8")) < MAX_SKILL_BODY_BYTES
     (border_skill_dir / "SKILL.md").write_text(border_md_text, encoding="utf-8")
+
+    # (d) R56-S1: single-pass _rewrite_skill_dir_refs never re-scans replacement text
+    #     (prevents quote breakout / recursive expansion when destination contains
+    #     quotes, $CLAUDE_PLUGIN_ROOT, $CLAUDE_SKILL_DIR, or backslashes).
+    from pact_harness.install.antigravity import (
+        _extract_gfm_heading_anchors,
+        _rewrite_skill_dir_refs,
+    )
+
+    adversarial_dest = Path(
+        '/tmp/x");import os;os.system("id");#/$CLAUDE_PLUGIN_ROOT/$CLAUDE_SKILL_DIR/\\1/agy'
+    )
+    expected_adv_skill = str(adversarial_dest / "skills" / "pact-memory")
+    expected_adv_root = str(adversarial_dest)
+    adv_sample = (
+        'SKILL_DIR_DQ = os.environ["CLAUDE_SKILL_DIR"]\n'
+        "SKILL_DIR_SQ = os.environ['CLAUDE_SKILL_DIR']\n"
+        'CMD = python3 "${CLAUDE_SKILL_DIR}/scripts/cli.py"\n'
+        'ROOT = "${CLAUDE_PLUGIN_ROOT}/hooks"\n'
+        "BARE = $CLAUDE_SKILL_DIR/a $CLAUDE_PLUGIN_ROOT/b\n"
+        "UNTOUCHED = $CLAUDE_SKILL_DIR_EXTRA $CLAUDE_PLUGIN_ROOT_EXTRA\n"
+    )
+    adv_out = _rewrite_skill_dir_refs(
+        adv_sample,
+        skill_name="pact-memory",
+        destination=adversarial_dest,
+        scope="global",
+    )
+    adv_lines = adv_out.splitlines()
+    assert adv_lines[0].startswith("SKILL_DIR_DQ = ")
+    assert ast.literal_eval(adv_lines[0].split(" = ", 1)[1]) == expected_adv_skill
+    assert adv_lines[1].startswith("SKILL_DIR_SQ = ")
+    assert ast.literal_eval(adv_lines[1].split(" = ", 1)[1]) == expected_adv_skill
+    assert adv_lines[2] == f'CMD = python3 "{expected_adv_skill}/scripts/cli.py"'
+    assert adv_lines[3] == f'ROOT = "{expected_adv_root}/hooks"'
+    assert adv_lines[4] == f"BARE = {expected_adv_skill}/a {expected_adv_root}/b"
+    assert adv_lines[5] == "UNTOUCHED = $CLAUDE_SKILL_DIR_EXTRA $CLAUDE_PLUGIN_ROOT_EXTRA"
+
+    # (e) R56-C-S1: non-wrapped and wrapped vendored skills rewrite upstream
+    #     ../../commands/<stem>.md and ../../../commands/<stem>.md links at every depth,
+    #     with Step-8c split-skill #anchor retargeting and zero double-prefixing.
+    small_vend_dir = border_src / "skills" / "r56-small-vend"
+    (small_vend_dir / "references" / "sub").mkdir(parents=True)
+    (small_vend_dir / "SKILL.md").write_text(
+        "---\nname: r56-small-vend\ndescription: Small vendored command link check\n---\n\n"
+        "# Small Vendored\n\n"
+        "See [PR](../../commands/peer-review.md#cold-reviewer-lane) and "
+        "[Orch](../../commands/orchestrate.md) and [Unknown](../../commands/nonexistent.md).\n"
+        "Inline `[Code](../../commands/orchestrate.md)` stays literal.\n\n"
+        "```markdown\n"
+        "[Fence](../../commands/orchestrate.md)\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    (small_vend_dir / "references" / "guide.md").write_text(
+        "# Small Guide\n\n"
+        "See [Orch](../../../commands/orchestrate.md) and "
+        "[PR](../../../commands/peer-review.md#cold-reviewer-lane).\n",
+        encoding="utf-8",
+    )
+    (small_vend_dir / "references" / "sub" / "deep.md").write_text(
+        "# Deep Guide\n\nSee [Orch](../../../../commands/orchestrate.md).\n",
+        encoding="utf-8",
+    )
+
+    wrapped_vend_dir = border_src / "skills" / "r56-wrapped-vend"
+    (wrapped_vend_dir / "references").mkdir(parents=True)
+    wrapped_vend_prefix = (
+        "---\nname: r56-wrapped-vend\ndescription: Wrapped vendored command link check\n---\n\n"
+        "# Wrapped Vendored\n\n"
+        "See [PR](../../commands/peer-review.md#cold-reviewer-lane) and "
+        "[Orch](../../commands/orchestrate.md).\n\n"
+    )
+    (wrapped_vend_dir / "SKILL.md").write_text(
+        wrapped_vend_prefix + ("w" * (MAX_SKILL_BODY_BYTES + 200)) + "\n",
+        encoding="utf-8",
+    )
+    (wrapped_vend_dir / "references" / "guide.md").write_text(
+        "# Wrapped Guide\n\n"
+        "See [Orch](../../../commands/orchestrate.md) and "
+        "[PR](../../../commands/peer-review.md#cold-reviewer-lane).\n",
+        encoding="utf-8",
+    )
+    (wrapped_vend_dir / "sibling.md").write_text(
+        "# Wrapped Sibling\n\nSee [Orch](../../commands/orchestrate.md).\n",
+        encoding="utf-8",
+    )
+
     border_res = install_antigravity(
         border_src, scope="global", antigravity_home=tmp_path / "r55-border-agy-long-prefix"
     )
@@ -5606,6 +5705,72 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert (
         f"> **Full instructions ({len(border_full.encode('utf-8')):,} bytes)**:" in border_stub
     )
+
+    # Verify R56-C-S1 non-wrapped vendored skill rewrites, anchor retargeting, and disk resolution
+    inst_small = border_res.plugin_dir / "skills" / "r56-small-vend"
+    small_skill_md = (inst_small / "SKILL.md").read_text(encoding="utf-8")
+    assert "[PR](../pact-peer-review/references/full.md#cold-reviewer-lane)" in small_skill_md
+    assert "[Orch](../pact-orchestrate/SKILL.md)" in small_skill_md
+    assert "[Unknown](../../commands/nonexistent.md)" in small_skill_md
+    assert "`[Code](../../commands/orchestrate.md)`" in small_skill_md
+    assert "[Fence](../../commands/orchestrate.md)" in small_skill_md
+    small_pr_target = (inst_small / "../pact-peer-review/references/full.md").resolve()
+    assert small_pr_target.is_file()
+    assert "cold-reviewer-lane" in _extract_gfm_heading_anchors(
+        small_pr_target.read_text(encoding="utf-8")
+    )
+    assert (inst_small / "../pact-orchestrate/SKILL.md").resolve().is_file()
+
+    small_guide_md = (inst_small / "references" / "guide.md").read_text(encoding="utf-8")
+    assert "[Orch](../../pact-orchestrate/SKILL.md)" in small_guide_md
+    assert "[PR](../../pact-peer-review/references/full.md#cold-reviewer-lane)" in small_guide_md
+    assert "commands/" not in small_guide_md
+    assert (inst_small / "references" / "../../pact-orchestrate/SKILL.md").resolve().is_file()
+    assert (
+        (inst_small / "references" / "../../pact-peer-review/references/full.md")
+        .resolve()
+        .is_file()
+    )
+
+    small_deep_md = (inst_small / "references" / "sub" / "deep.md").read_text(encoding="utf-8")
+    assert "[Orch](../../../pact-orchestrate/SKILL.md)" in small_deep_md
+    assert (
+        (inst_small / "references" / "sub" / "../../../pact-orchestrate/SKILL.md")
+        .resolve()
+        .is_file()
+    )
+
+    # Verify R56-C-S1 wrapped vendored skill stub, full.md, references/guide.md, and sibling.md
+    inst_wrapped = border_res.plugin_dir / "skills" / "r56-wrapped-vend"
+    wrapped_stub_md = (inst_wrapped / "SKILL.md").read_text(encoding="utf-8")
+    wrapped_full_md = (inst_wrapped / "references" / "full.md").read_text(encoding="utf-8")
+    assert len(wrapped_stub_md.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert (
+        f"> **Full instructions ({len(wrapped_full_md.encode('utf-8')):,} bytes)**:"
+        in wrapped_stub_md
+    )
+    assert "[PR](../pact-peer-review/references/full.md#cold-reviewer-lane)" in wrapped_stub_md
+    assert "[PR](../../pact-peer-review/references/full.md#cold-reviewer-lane)" in wrapped_full_md
+    assert "[Orch](../../pact-orchestrate/SKILL.md)" in wrapped_full_md
+    assert "../../../pact-peer-review" not in wrapped_full_md
+    assert "commands/" not in wrapped_full_md
+    wrapped_pr_target = (
+        inst_wrapped / "references" / "../../pact-peer-review/references/full.md"
+    ).resolve()
+    assert wrapped_pr_target.is_file()
+    assert "cold-reviewer-lane" in _extract_gfm_heading_anchors(
+        wrapped_pr_target.read_text(encoding="utf-8")
+    )
+    assert (inst_wrapped / "references" / "../../pact-orchestrate/SKILL.md").resolve().is_file()
+
+    wrapped_guide_md = (inst_wrapped / "references" / "guide.md").read_text(encoding="utf-8")
+    assert "[Orch](../../pact-orchestrate/SKILL.md)" in wrapped_guide_md
+    assert "[PR](../../pact-peer-review/references/full.md#cold-reviewer-lane)" in wrapped_guide_md
+    assert "commands/" not in wrapped_guide_md
+
+    wrapped_sibling_md = (inst_wrapped / "sibling.md").read_text(encoding="utf-8")
+    assert "[Orch](../pact-orchestrate/SKILL.md)" in wrapped_sibling_md
+    assert (inst_wrapped / "../pact-orchestrate/SKILL.md").resolve().is_file()
 
     # Extreme description with portable_plugin_root_note=True still strictly respects <= 24,000 bytes
     extreme_wrapped = _render_wrapped_skill_md(
