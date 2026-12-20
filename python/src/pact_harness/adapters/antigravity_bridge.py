@@ -2244,18 +2244,23 @@ def record_spawned_children(
 ) -> list[str]:
     """Persist spawned child UUID -> (agentType, agentName) mappings in antigravity-roles.json.
 
-    Enforces strict explicit-only attribution for heterogeneous multi-spec batches
-    (S5 Option A / R44-C-B1):
+    Enforces Lead-Authoritative Spec Identity (R45-C-B1 / R45-S1) and strict
+    explicit-only attribution for heterogeneous multi-spec batches (S5 Option A):
+      - Every resolved ``(agentType, agentName)`` persisted comes strictly from the
+        lead-authored ``child_specs`` — untrusted ``PostToolUse.result`` hints are
+        NEVER adopted or promoted into ``antigravity-roles.json``.
+      - Empty ``child_specs`` pins every extracted child safely as unresolved
+        non-lead (``agentType="pact-teammate"``, ``agentName=None``, ``resolved=False``).
       - Single-spec spawns (``len(child_specs) == 1``) and homogeneous multi-spec
         batches (all specs share the exact same ``(agentType, agentName)``) bind
-        deterministically to the shared spec identity (subject to explicit conflict
-        checks).
-      - Heterogeneous multi-spec batches bind a child to a spec IF AND ONLY IF its
-        structured result carries an explicit, unambiguous, globally 1-to-1
-        ``agentName`` or ``agentType`` match (rejecting self-conflicting duplicate
-        events for the same ``child_id``). Unnamed or ambiguous children are never
-        guessed by array index and are pinned safely as unresolved non-lead
-        teammates (``agentType="pact-teammate"``, ``agentName=None``, ``resolved=False``).
+        deterministically to the lead-authored spec unless an explicit ``typeName``
+        or self-conflicting duplicate-event conflict triggers an unresolved pin.
+      - Heterogeneous multi-spec batches bind a child to a lead-authored spec IF
+        AND ONLY IF its structured result carries an explicit, unambiguous, globally
+        1-to-1 ``agentName`` or ``agentType`` match (rejecting self-conflicting
+        duplicate events and cross-field named+nameless fallbacks). Unnamed or
+        ambiguous children are never guessed by array index and are pinned safely as
+        unresolved non-lead teammates.
 
     Merges cleanly into any placeholder entry written earlier during the ~23ms
     child SessionStart / parent PostToolUse race (Probe D2 / F-08) without ever
@@ -2336,8 +2341,8 @@ def record_spawned_children(
 
     def _match_explicit_spec(
         hint_type: str | None, hint_name: str | None
-    ) -> int | None:
-        """Return unique matching spec index for explicit (hint_type, hint_name), else None."""
+    ) -> tuple[int | None, bool]:
+        """Return ``(unique_spec_idx_or_None, explicit_conflict)`` for ``(hint_type, hint_name)``."""
         if hint_name is not None:
             exact = [
                 s_idx
@@ -2352,6 +2357,16 @@ def record_spawned_children(
                 and not _types_conflict(hint_type, s_type)
             ]
             if not candidates and hint_type is not None:
+                # R45-S1: if hint_name matches any named spec in child_specs, this child
+                # carries a cross-field conflict (named Spec A + conflicting typeName B)
+                # and must NOT fall back onto a nameless spec or poison spec_claim_counts.
+                hint_claims_named_spec = any(
+                    _names_match_exact(hint_name, s_name)
+                    or _names_match_slug(hint_name, s_name)
+                    for _s_type, s_name in spec_infos
+                )
+                if hint_claims_named_spec:
+                    return None, True
                 # Never steal a spec whose Name explicitly differs from hint_name;
                 # allow type-only fallback strictly against specs that omitted Name.
                 candidates = [
@@ -2361,62 +2376,69 @@ def record_spawned_children(
                     and s_type is not None
                     and not _types_conflict(hint_type, s_type)
                 ]
-            return candidates[0] if len(candidates) == 1 else None
+                if not candidates and all(
+                    s_type is not None and _types_conflict(hint_type, s_type)
+                    for s_type, _s_name in spec_infos
+                ):
+                    return None, True
+            return (candidates[0] if len(candidates) == 1 else None), False
         if hint_type is not None:
             candidates = [
                 s_idx
                 for s_idx, (s_type, _s_name) in enumerate(spec_infos)
                 if s_type is not None and not _types_conflict(hint_type, s_type)
             ]
-            return candidates[0] if len(candidates) == 1 else None
-        return None
+            if not candidates and all(
+                s_type is not None and _types_conflict(hint_type, s_type)
+                for s_type, _s_name in spec_infos
+            ):
+                return None, True
+            return (candidates[0] if len(candidates) == 1 else None), False
+        return None, False
 
-    resolved_assignments: list[tuple[str, str | None, str | None]] = []
+    # Each entry: (child_id, lead_spec_type, lead_spec_name, is_conflict)
+    resolved_assignments: list[tuple[str, str | None, str | None, bool]] = []
     if not spec_infos:
-        for child_key, key_slots in slots_by_key.items():
-            cid = canonical_id_by_key[child_key]
-            m_type, m_name, conflicted, _has_struct, _only_prose = _merge_child_hints(key_slots)
-            if conflicted:
-                resolved_assignments.append((cid, None, None))
-            else:
-                resolved_assignments.append((cid, m_type, m_name))
+        # Lead-Authoritative Spec Identity (R45-C-B1): empty child_specs NEVER adopts
+        # untrusted agentType/agentName from PostToolUse.result.
+        for child_key in slots_by_key:
+            resolved_assignments.append((canonical_id_by_key[child_key], None, None, False))
     else:
         homogeneous_specs = len(spec_infos) == 1 or len(set(spec_infos)) == 1
         if homogeneous_specs:
             # Single-spec spawn or homogeneous multi-spec batch: every spec carries
-            # the exact same (agentType, agentName), so deterministic binding is safe.
+            # the exact same lead-authored (agentType, agentName). Never adopt untrusted
+            # m_type/m_name from result_text, and ignore generic JSON "name"/"role" fields.
             shared_type, shared_name = spec_infos[0]
             for pos, (child_key, key_slots) in enumerate(slots_by_key.items()):
                 cid = canonical_id_by_key[child_key]
-                m_type, m_name, conflicted, _has_struct, only_prose = _merge_child_hints(key_slots)
+                m_type, _m_name, conflicted, _has_struct, only_prose = _merge_child_hints(
+                    key_slots
+                )
                 if pos < len(spec_infos):
-                    if conflicted:
-                        resolved_assignments.append((cid, None, None))
-                    elif _names_conflict(m_name, shared_name) or _types_conflict(
-                        m_type, shared_type
+                    if conflicted or (
+                        m_type is not None and _types_conflict(m_type, shared_type)
                     ):
-                        # Explicit conflict: pin non-lead under the slot's own sanitized identity
-                        # rather than misattributing shared_name/shared_type.
-                        resolved_assignments.append((cid, m_type, m_name))
+                        # Self-conflict or explicit typeName conflict: pin safely as
+                        # unresolved non-lead (resetting any provisional spawn-window type).
+                        resolved_assignments.append((cid, None, None, True))
                     else:
-                        resolved_assignments.append(
-                            (cid, shared_type or m_type, shared_name or m_name)
-                        )
+                        resolved_assignments.append((cid, shared_type, shared_name, False))
                 elif not only_prose:
                     # Excess explicit Tier 1a/1b/1c spawned child: pin as unresolved non-lead
                     # teammate while keeping Tier 2 prose regex fallback bounded to len(spec_infos).
-                    resolved_assignments.append((cid, None, None))
+                    resolved_assignments.append((cid, None, None, False))
         else:
-            # Heterogeneous multi-spec batch (S5 Option A — R44-C-B1):
+            # Heterogeneous multi-spec batch (S5 Option A / R45-C-B1 / R45-S1):
             # Pass 1 ONLY (strict explicit unambiguous identity match with global 1-to-1
-            # uniqueness and self-conflict rejection). Unnamed positional binding (Pass 2)
-            # is COMPLETELY DISABLED — every unmatched child pins safely as unresolved
-            # non-lead (agentType="pact-teammate", agentName=None, resolved=False).
+            # uniqueness and self-conflict rejection), binding strictly to lead-authored
+            # (s_type, s_name). Every unmatched child pins safely as unresolved non-lead.
             merged_by_key: dict[str, tuple[str | None, str | None, bool, bool, bool]] = {
                 child_key: _merge_child_hints(key_slots)
                 for child_key, key_slots in slots_by_key.items()
             }
             proposed_spec_by_key: dict[str, int] = {}
+            spec_conflict_by_key: dict[str, bool] = {}
             spec_claim_counts: dict[int, int] = {}
             for child_key, (
                 m_type,
@@ -2427,14 +2449,16 @@ def record_spawned_children(
             ) in merged_by_key.items():
                 if conflicted or not has_struct:
                     continue
-                matched_idx = _match_explicit_spec(m_type, m_name)
+                matched_idx, spec_conflict = _match_explicit_spec(m_type, m_name)
+                if spec_conflict:
+                    spec_conflict_by_key[child_key] = True
                 if matched_idx is not None:
                     proposed_spec_by_key[child_key] = matched_idx
                     spec_claim_counts[matched_idx] = spec_claim_counts.get(matched_idx, 0) + 1
 
             for pos, (
                 child_key,
-                (m_type, m_name, conflicted, _has_struct, only_prose),
+                (_m_type, _m_name, conflicted, _has_struct, only_prose),
             ) in enumerate(merged_by_key.items()):
                 cid = canonical_id_by_key[child_key]
                 matched_idx = proposed_spec_by_key.get(child_key)
@@ -2444,9 +2468,10 @@ def record_spawned_children(
                     and spec_claim_counts.get(matched_idx, 0) == 1
                 ):
                     s_type, s_name = spec_infos[matched_idx]
-                    resolved_assignments.append((cid, s_type or m_type, s_name or m_name))
+                    resolved_assignments.append((cid, s_type, s_name, False))
                 elif not only_prose or pos < len(spec_infos):
-                    resolved_assignments.append((cid, None, None))
+                    is_child_conflict = conflicted or spec_conflict_by_key.get(child_key, False)
+                    resolved_assignments.append((cid, None, None, is_child_conflict))
 
     if not resolved_assignments:
         return []
@@ -2463,7 +2488,7 @@ def record_spawned_children(
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
             sessions = state["sessions"]
-            for child_id, spec_type, spec_name in resolved_assignments:
+            for child_id, spec_type, spec_name, is_conflict in resolved_assignments:
                 child_key = _role_session_key(child_id)
                 existing = sessions.get(child_key)
                 if isinstance(existing, dict):
@@ -2489,10 +2514,17 @@ def record_spawned_children(
                     if isinstance(existing, dict)
                     else None
                 )
-                effective_type = spec_type or prev_type or TEAMMATE_FALLBACK_AGENT_TYPE
-                effective_name = spec_name or prev_name
                 was_resolved = bool(isinstance(existing, dict) and existing.get("resolved", False))
-                resolved_now = bool(spec_type or spec_name) or was_resolved
+                if is_conflict and (not was_resolved or prev_name is None):
+                    # Clear any provisional PreToolUse spawn-window type on explicit conflict
+                    # (note: spawn-window records set resolved=True with agentName=None).
+                    effective_type = TEAMMATE_FALLBACK_AGENT_TYPE
+                    effective_name = None
+                    resolved_now = False
+                else:
+                    effective_type = spec_type or prev_type or TEAMMATE_FALLBACK_AGENT_TYPE
+                    effective_name = spec_name or prev_name
+                    resolved_now = bool(spec_type or spec_name) or was_resolved
                 pinned_at = (
                     float(existing["pinnedAt"])
                     if isinstance(existing, dict)

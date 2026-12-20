@@ -2473,6 +2473,17 @@ def _doctor_antigravity_plugin_with_paths(
                             normalized_cfg_state = _normalize_config_path(
                                 raw_cfg_state, "stateRoot"
                             )
+                            try:
+                                cfg_state_st = os.lstat(normalized_cfg_state)
+                            except FileNotFoundError:
+                                cfg_state_st = None
+                            if cfg_state_st is not None and not stat.S_ISDIR(
+                                cfg_state_st.st_mode
+                            ):
+                                normalized_cfg_state = None
+                                raise AntigravityInstallError(
+                                    f"stateRoot path {raw_cfg_state} exists and is not a directory"
+                                )
                     except (AntigravityInstallError, ValueError, OSError) as exc:
                         if not any("state_root" in err or "stateRoot" in err for err in errors):
                             errors.append(
@@ -4272,20 +4283,148 @@ def _validate_pact_home_env(
             stripped_ph,
         )
     try:
-        expanded_is_symlink = expanded_ph.is_symlink()
+        expanded_st: os.stat_result | None = os.lstat(expanded_ph)
+    except FileNotFoundError:
+        expanded_st = None
     except OSError as exc:
         return (
             None,
             f"PACT_HOME cannot be inspected: {_forge_display_text(str(exc))}",
             expanded_text,
         )
-    if expanded_is_symlink:
-        return (
-            None,
-            f"PACT_HOME must not be a symlink: {_forge_display_text(expanded_text)}",
-            expanded_text,
-        )
+    if expanded_st is not None:
+        if stat.S_ISLNK(expanded_st.st_mode):
+            return (
+                None,
+                f"PACT_HOME must not be a symlink: {_forge_display_text(expanded_text)}",
+                expanded_text,
+            )
+        if not stat.S_ISDIR(expanded_st.st_mode):
+            return (
+                None,
+                f"PACT_HOME exists and is not a directory: {_forge_display_text(expanded_text)}",
+                expanded_text,
+            )
     return StateRoot(path=expanded_ph, source="PACT_HOME"), None, expanded_text
+
+
+def _peek_antigravity_pinned_state_root(
+    *,
+    env: Mapping[str, str] | None = None,
+    antigravity_home: Path | None = None,
+) -> Path | None:
+    """Best-effort nofollow lookup of a valid pinned ``stateRoot`` in ``pact-config.json`` (R45-C-B2/R45-C-S1).
+
+    Checks ``antigravity_home`` / ``ANTIGRAVITY_CONFIG_DIR`` first without
+    requiring ``Path.home()`` when an explicit override is set, and returns a
+    validated absolute, non-symlink, non-file ``Path`` (treating ``ENOENT`` as
+    valid). Any missing/invalid home, symlinked directory, or malformed config
+    returns ``None`` so callers fall back cleanly and surface exact diagnostics.
+    """
+    from .adapters.antigravity_bridge import _optional_path
+    from .install.antigravity import (
+        PLUGIN_NAME,
+        AntigravityInstallError,
+        _normalize_config_path,
+        resolve_antigravity_home,
+    )
+
+    environ = os.environ if env is None else env
+    if antigravity_home is not None:
+        agy_home = Path(antigravity_home)
+    else:
+        raw_env_agy = environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
+        if raw_env_agy and raw_env_agy != raw_env_agy.strip():
+            try:
+                if Path(raw_env_agy).expanduser().is_symlink():
+                    return None
+            except (OSError, RuntimeError, ValueError):
+                return None
+        try:
+            agy_home = resolve_antigravity_home(env=environ)
+        except (AntigravityInstallError, OSError, RuntimeError, ValueError):
+            return None
+
+    plugins_dir = agy_home / "plugins"
+    plugin_dir = plugins_dir / PLUGIN_NAME
+    if "\x00" in str(agy_home) or "\x00" in str(plugins_dir) or "\x00" in str(plugin_dir):
+        return None
+    try:
+        if agy_home.is_symlink() or plugins_dir.is_symlink() or plugin_dir.is_symlink():
+            return None
+    except OSError:
+        return None
+
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        home_fd = os.open(str(agy_home), dir_flags)
+    except (OSError, ValueError):
+        return None
+    try:
+        try:
+            plugins_fd = os.open("plugins", dir_flags, dir_fd=home_fd)
+        except (OSError, ValueError):
+            return None
+    finally:
+        try:
+            os.close(home_fd)
+        except OSError:
+            pass
+    try:
+        try:
+            dir_fd = os.open(PLUGIN_NAME, dir_flags, dir_fd=plugins_fd)
+        except (OSError, ValueError):
+            return None
+    finally:
+        try:
+            os.close(plugins_fd)
+        except OSError:
+            pass
+    try:
+        cfg_doc, cfg_err, cfg_exists = _read_plugin_json_nofollow(
+            dir_fd, "pact-config.json"
+        )
+    finally:
+        try:
+            os.close(dir_fd)
+        except OSError:
+            pass
+
+    if not cfg_exists or cfg_err is not None or not isinstance(cfg_doc, dict):
+        return None
+    raw_cfg_state = (
+        cfg_doc["stateRoot"]
+        if "stateRoot" in cfg_doc
+        else cfg_doc.get("state_root")
+    )
+    if not isinstance(raw_cfg_state, str) or not raw_cfg_state.strip():
+        return None
+    try:
+        opt_state = _optional_path(
+            raw_cfg_state,
+            "stateRoot",
+            reject_dot_segments=True,
+            reject_symlink=True,
+            require_absolute=True,
+        )
+        if opt_state is None:
+            return None
+        normalized = _normalize_config_path(raw_cfg_state, "stateRoot")
+    except (AntigravityInstallError, OSError, RuntimeError, ValueError):
+        return None
+    try:
+        st = os.lstat(normalized)
+    except FileNotFoundError:
+        return normalized
+    except OSError:
+        return None
+    if not stat.S_ISDIR(st.st_mode):
+        return None
+    return normalized
 
 
 def _resolve_validated_state_root(
@@ -4358,7 +4497,9 @@ def _resolve_validated_state_root(
             resolved.source,
         )
     try:
-        resolved_is_symlink = resolved.path.is_symlink()
+        resolved_st: os.stat_result | None = os.lstat(resolved.path)
+    except FileNotFoundError:
+        resolved_st = None
     except OSError as exc:
         return (
             None,
@@ -4366,13 +4507,21 @@ def _resolve_validated_state_root(
             resolved_text,
             resolved.source,
         )
-    if resolved_is_symlink:
-        return (
-            None,
-            f"resolved state root must not be a symlink: {_forge_display_text(resolved_text)}",
-            resolved_text,
-            resolved.source,
-        )
+    if resolved_st is not None:
+        if stat.S_ISLNK(resolved_st.st_mode):
+            return (
+                None,
+                f"resolved state root must not be a symlink: {_forge_display_text(resolved_text)}",
+                resolved_text,
+                resolved.source,
+            )
+        if not stat.S_ISDIR(resolved_st.st_mode):
+            return (
+                None,
+                f"resolved state root exists and is not a directory: {_forge_display_text(resolved_text)}",
+                resolved_text,
+                resolved.source,
+            )
     return resolved, None, resolved_text, resolved.source
 
 
@@ -4529,16 +4678,23 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         )
                     else:
                         try:
-                            sr_is_symlink = expanded_sr.is_symlink()
+                            sr_st: os.stat_result | None = os.lstat(expanded_sr)
+                        except FileNotFoundError:
+                            sr_st = None
                         except OSError as exc:
                             invalid_state_root_err = (
                                 "invalid_state_root: --state-root cannot be inspected: "
                                 f"{_forge_display_text(str(exc))}"
                             )
                         else:
-                            if sr_is_symlink:
+                            if sr_st is not None and stat.S_ISLNK(sr_st.st_mode):
                                 invalid_state_root_err = (
                                     "invalid_state_root: --state-root must not be a symlink: "
+                                    f"{_forge_display_text(expanded_sr_text)}"
+                                )
+                            elif sr_st is not None and not stat.S_ISDIR(sr_st.st_mode):
+                                invalid_state_root_err = (
+                                    "invalid_state_root: --state-root exists and is not a directory: "
                                     f"{_forge_display_text(expanded_sr_text)}"
                                 )
                             else:
@@ -4548,23 +4704,38 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     if invalid_state_root_err is None:
         if cli_state_root is not None:
             effective_state = StateRoot(path=cli_state_root, source="--state-root")
-        else:
-            resolved_sr, sr_err, sr_display, sr_source = _resolve_validated_state_root(
-                adapter
-            )
-            if sr_err is not None or resolved_sr is None:
-                invalid_state_root_display = sr_display
-                invalid_state_root_source = sr_source
-                invalid_state_root_err = (
-                    f"invalid_state_root: {sr_err or 'cannot resolve state root'}"
+        elif adapter == "antigravity":
+            pinned_state_root = _peek_antigravity_pinned_state_root(env=os.environ)
+            if pinned_state_root is not None:
+                effective_state = StateRoot(
+                    path=pinned_state_root, source="pact-config.json"
                 )
             else:
-                effective_state = resolved_sr
+                resolved_sr, sr_err, sr_display, sr_source = _resolve_validated_state_root(
+                    adapter
+                )
+                if sr_err is not None or resolved_sr is None:
+                    invalid_state_root_display = sr_display
+                    invalid_state_root_source = sr_source
+                    invalid_state_root_err = (
+                        f"invalid_state_root: {sr_err or 'cannot resolve state root'}"
+                    )
+                else:
+                    effective_state = resolved_sr
+        else:
+            try:
+                effective_state = resolve_state_root(adapter=adapter)
+            except (OSError, RuntimeError, ValueError) as exc:
+                invalid_state_root_display = ""
+                invalid_state_root_source = "default"
+                invalid_state_root_err = (
+                    f"invalid_state_root: cannot resolve state root: {_forge_display_text(str(exc))}"
+                )
 
     if invalid_state_root_err is not None or effective_state is None:
         early_errors = [*errors, invalid_state_root_err or "invalid_state_root: unavailable"]
         if args.json:
-            early_payload = {
+            early_payload: dict[str, Any] = {
                 "harness": __version__,
                 "contract": CONTRACT_VERSION,
                 "adapter": adapter,
@@ -4575,11 +4746,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     "path": _sanitize_path_display(invalid_state_root_display, bound=512),
                     "source": invalid_state_root_source,
                 },
-                "antigravity_plugin": None,
                 "errors": early_errors,
                 "warnings": warnings,
                 "notes": notes,
             }
+            if adapter == "antigravity":
+                early_payload["antigravity_plugin"] = None
             print(json.dumps(early_payload, indent=2, sort_keys=True))
         else:
             print(f"pact: {early_errors[-1]}", file=sys.stderr)
@@ -5186,56 +5358,32 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         contract_issues: list[str] = []
     else:
         try:
+            doctor_cwd = Path.cwd()
             contract = contract_payload(
                 state_root=effective_state.path,
                 env=os.environ,
                 home=doctor_home,
-                cwd=Path.cwd(),
+                cwd=doctor_cwd,
             )
             contract_issues = contract_problems(
                 state_root=effective_state.path,
                 env=os.environ,
                 home=doctor_home,
-                cwd=Path.cwd(),
+                cwd=doctor_cwd,
             )
-        except (PactHarnessError, OSError, RuntimeError, ValueError) as exc:
-            if isinstance(exc, PactHarnessError) and not any(
-                err.startswith("antigravity_home_invalid:") for err in errors
-            ):
-                errors.append(
-                    f"antigravity_home_invalid: {_forge_display_text(str(exc))}"
-                )
-            safe_env = {
-                key: value
-                for key, value in os.environ.items()
-                if key != "ANTIGRAVITY_CONFIG_DIR"
-            }
-            try:
-                contract = contract_payload(
-                    state_root=effective_state.path,
-                    env=safe_env,
-                    home=doctor_home,
-                    cwd=Path.cwd(),
-                )
-                contract_issues = contract_problems(
-                    state_root=effective_state.path,
-                    env=safe_env,
-                    home=doctor_home,
-                    cwd=Path.cwd(),
-                )
-            except (PactHarnessError, OSError, RuntimeError, ValueError) as retry_exc:
-                contract = _fallback_contract()
-                contract_issues = []
-                notes.append(
-                    "state contract checks skipped: "
-                    f"{_forge_display_text(str(retry_exc), bound=240)}"
-                )
-            else:
-                if not isinstance(exc, PactHarnessError):
-                    notes.append(
-                        "state contract checks retried without ANTIGRAVITY_CONFIG_DIR: "
-                        f"{_forge_display_text(str(exc), bound=240)}"
-                    )
+        except PactHarnessError as exc:
+            contract = _fallback_contract()
+            contract_issues = []
+            errors.append(
+                f"state_contract_error: {_forge_display_text(str(exc), bound=240)}"
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            contract = _fallback_contract()
+            contract_issues = []
+            notes.append(
+                "state contract checks skipped: "
+                f"{_forge_display_text(str(exc), bound=240)}"
+            )
     errors.extend(_sanitize_path_display(item, bound=512) for item in contract_issues)
 
     # The lifecycle/wake-ledger/agent-memory block is DSH-specific (its strings
@@ -5373,13 +5521,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             else activation_payload
         ),
         "activation_error": activation_error,
-        "antigravity_plugin": antigravity_plugin_payload,
         "kimi_code": kimi_code_payload,
         "transport": {"cold": True, "warm": warm_supported()},
         "errors": errors,
         "warnings": warnings,
         "notes": notes,
     }
+    if adapter == "antigravity":
+        payload["antigravity_plugin"] = antigravity_plugin_payload
     if forge is not None:
         payload["forge_readiness"] = forge
 
@@ -6047,11 +6196,21 @@ def _preflight_antigravity_install_args(
     normalized_state_root: Path | None = None
     raw_state_root = getattr(args, "state_root", None)
     if raw_state_root is not None:
+        from .adapters.antigravity_bridge import _optional_path
+
         try:
+            if str(raw_state_root).strip():
+                _optional_path(
+                    str(raw_state_root),
+                    "stateRoot",
+                    reject_dot_segments=True,
+                    reject_symlink=True,
+                    require_absolute=True,
+                )
             normalized_state_root = _normalize_config_path(raw_state_root, "stateRoot")
             state_exists = normalized_state_root.exists()
             state_is_dir = normalized_state_root.is_dir() if state_exists else True
-        except (AntigravityInstallError, OSError) as exc:
+        except (AntigravityInstallError, ValueError, OSError) as exc:
             return None, _forge_display_text(str(exc), bound=1024)
         if state_exists and not state_is_dir:
             return (
@@ -6059,29 +6218,44 @@ def _preflight_antigravity_install_args(
                 f"stateRoot {normalized_state_root} exists and is not a directory",
             )
     else:
-        env_state, pact_home_err, _ = _validate_pact_home_env()
-        if pact_home_err is not None:
-            return None, pact_home_err
-        if env_state is None and scope == "global":
-            raw_home_env = os.environ.get("HOME") or ""
-            if _has_unsafe_path_controls(raw_home_env):
-                return (
-                    None,
-                    "HOME must not contain NUL or control/bidi characters: "
-                    f"{_forge_display_text(raw_home_env)}",
+        wants_venv = bool(getattr(args, "venv", False))
+        is_reset = bool(getattr(args, "reset", False))
+        needs_ambient_state_root = False
+        if scope == "workspace":
+            needs_ambient_state_root = wants_venv
+        elif scope == "global":
+            if is_reset:
+                needs_ambient_state_root = True
+            else:
+                pinned_state_root = _peek_antigravity_pinned_state_root(
+                    env=os.environ,
+                    antigravity_home=normalized_agy_home,
                 )
-            if raw_home_env and _has_dot_segments(raw_home_env.strip()):
-                return (
-                    None,
-                    "HOME must not contain '.' or '..' segments: "
-                    f"{_forge_display_text(raw_home_env)}",
-                )
-            if raw_home_env.strip() and not Path(raw_home_env.strip()).is_absolute():
-                return (
-                    None,
-                    "HOME must be an absolute path: "
-                    f"{_forge_display_text(raw_home_env)}",
-                )
+                needs_ambient_state_root = pinned_state_root is None
+        if needs_ambient_state_root:
+            env_state, pact_home_err, _ = _validate_pact_home_env()
+            if pact_home_err is not None:
+                return None, pact_home_err
+            if env_state is None:
+                raw_home_env = os.environ.get("HOME") or ""
+                if _has_unsafe_path_controls(raw_home_env):
+                    return (
+                        None,
+                        "HOME must not contain NUL or control/bidi characters: "
+                        f"{_forge_display_text(raw_home_env)}",
+                    )
+                if raw_home_env and _has_dot_segments(raw_home_env.strip()):
+                    return (
+                        None,
+                        "HOME must not contain '.' or '..' segments: "
+                        f"{_forge_display_text(raw_home_env)}",
+                    )
+                if raw_home_env.strip() and not Path(raw_home_env.strip()).is_absolute():
+                    return (
+                        None,
+                        "HOME must be an absolute path: "
+                        f"{_forge_display_text(raw_home_env)}",
+                    )
 
     return (
         _NormalizedAntigravityInstallArgs(

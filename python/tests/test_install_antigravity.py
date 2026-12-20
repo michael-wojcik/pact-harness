@@ -3471,24 +3471,44 @@ def test_cold_n4_state_root_rejects_dot_segments_and_normalizes_relative_paths(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """COLD-N4: reject dot segments in state_root pre-flight (zero writes), normalize clean relative paths to absolute across config/MCP/result, and validate preserved paths."""
+    """COLD-N4 / R45-C-N1: reject dot-segment and relative state_root pre-flight (zero writes), expand ~/ and persist absolute paths across config/MCP/result, and validate preserved paths."""
     source = pin_plugin_root()
 
     # 1) Raw dot-segment paths fail pre-flight without writing any plugin files
     for bad_state in ("../pact-state", "./rel-state", "/tmp/a/../b", Path("/tmp/a/../b")):
         agy_home = tmp_path / f"agy-bad-{abs(hash(str(bad_state)))}"
         with pytest.raises(AntigravityInstallError, match="dot segments"):
+            preflight_install_destination(
+                scope="global", antigravity_home=agy_home, explicit_state_root=bad_state
+            )
+        with pytest.raises(AntigravityInstallError, match="dot segments"):
             install_antigravity(source, antigravity_home=agy_home, state_root=bad_state)
         assert not (agy_home / "plugins" / PLUGIN_NAME).exists(), bad_state
 
-    # 2) Clean relative path is absolutized against cwd and persisted identically everywhere
+    # 1b) R45-C-N1: clean relative state_root is also rejected pre-flight with zero writes
+    #     (1:1 parity with pact doctor, pact antigravity hook, and pact-config.json stateRoot)
     work_dir = tmp_path / "cwd-rel"
     work_dir.mkdir()
     monkeypatch.chdir(work_dir)
-    expected_abs = work_dir / "rel-state"
+    for rel_state in ("rel-state", Path("rel-state")):
+        agy_rel = tmp_path / f"agy-rel-reject-{type(rel_state).__name__}"
+        with pytest.raises(AntigravityInstallError, match="must be an absolute path"):
+            preflight_install_destination(
+                scope="global", antigravity_home=agy_rel, explicit_state_root=rel_state
+            )
+        with pytest.raises(AntigravityInstallError, match="must be an absolute path"):
+            install_antigravity(source, antigravity_home=agy_rel, state_root=rel_state)
+        assert not (agy_rel / "plugins" / PLUGIN_NAME).exists(), rel_state
+        assert not (work_dir / "rel-state").exists()
 
-    agy_home = tmp_path / "agy-rel"
-    result = install_antigravity(source, antigravity_home=agy_home, state_root="rel-state")
+    # 2) Tilde (~/) under an absolute HOME expands and persists identically everywhere
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    expected_abs = fake_home / "custom-state"
+
+    agy_home = tmp_path / "agy-tilde-abs"
+    result = install_antigravity(source, antigravity_home=agy_home, state_root="~/custom-state")
     assert result.state_root == expected_abs
     assert result.state_root.is_absolute()
 
@@ -8315,10 +8335,11 @@ def test_r43_c_n1_installed_markdown_fragment_anchors_resolve_to_split_reference
 
 def test_r44_c_b2_s1_anchor_retargeting_respects_ownership_permissions_and_nul_links(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """R44-C-B2 / R44-S1 / R44-C-N1: anchor retargeting strictly scopes to installer-owned Markdown files, preserves unowned user files & permissions (0o600/0o444), survives NUL-byte links, and retargets rules/AGENTS.md after Step 8b."""
+    """R44-C-B2 / R44-S1 / R44-C-N1 / MIN-R45-02: anchor retargeting strictly scopes to installer-owned Markdown files, preserves unowned user files & permissions (0o600/0o444), survives NUL-byte links, and end-to-end retargets & size-caps rules/AGENTS.md after Step 8b."""
     import shutil
-    from pact_harness.install.antigravity import _retarget_split_skill_anchors
+    from pact_harness.install import antigravity as agy_mod
 
     source = pin_plugin_root()
 
@@ -8404,24 +8425,53 @@ def test_r44_c_b2_s1_anchor_retargeting_respects_ownership_permissions_and_nul_l
         assert "[nul](a\x00b#sec)" in nul_installed
         assert "../skills/pact-agent-teams/references/full.md#handoff-format" in nul_installed
 
-        # R44-C-N1: rules/AGENTS.md retargets split-skill #anchor links while unowned rules/my-rule.md
-        # stays untouched.
-        rules_path = pdir / "rules" / "AGENTS.md"
-        rules_with_anchor = (
-            rules_path.read_text(encoding="utf-8")
-            + "\nSee [stall](../skills/pact-orchestrate/SKILL.md#agent-stall-detection).\n"
-        )
-        rules_path.write_text(rules_with_anchor, encoding="utf-8")
-        _retarget_split_skill_anchors(
-            pdir,
-            wrapped_skill_refs={"pact-orchestrate": "references/full.md"},
-            owned_md_files=[rules_path],
-            owned_skill_names={"pact-orchestrate"},
-        )
-        updated_rules = rules_path.read_text(encoding="utf-8")
+        # MIN-R45-02 (Z16 kill): end-to-end install_antigravity() retargets a split-skill #anchor
+        # emitted by _render_rules_md into rules/AGENTS.md (Step 8b -> Step 8c), while leaving
+        # unowned rules/my-rule.md byte-identical and mode 0o444.
+        orig_render_rules = agy_mod._render_rules_md
+
+        def _render_rules_with_split_anchor(*args: object, **kwargs: object) -> str:
+            return (
+                orig_render_rules(*args, **kwargs)
+                + "\nSee [stall](../skills/pact-orchestrate/SKILL.md#agent-stall-detection).\n"
+            )
+
+        with monkeypatch.context() as mp:
+            mp.setattr(agy_mod, "_render_rules_md", _render_rules_with_split_anchor)
+            install_antigravity(
+                synth_plugin,
+                scope="global",
+                antigravity_home=agy_home,
+                include_skills=True,
+                include_mcp=False,
+            )
+        updated_rules = (pdir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
         assert "../skills/pact-orchestrate/references/full.md#agent-stall-detection" in updated_rules
         assert (pdir / "rules" / "my-rule.md").read_text(encoding="utf-8") == protected_files[2][1]
         assert stat.S_IMODE((pdir / "rules" / "my-rule.md").lstat().st_mode) == 0o444
+
+        # MIN-R45-02 (Z17 kill): when Step 8b writes rules/AGENTS.md at MAX_RULE_BYTES - 1
+        # containing a split-skill #anchor and Step 8c retargeting pushes it over MAX_RULE_BYTES,
+        # install_antigravity() raises AntigravityInstallError.
+        def _render_rules_borderline_max(*args: object, **kwargs: object) -> str:
+            prefix = "# PACT Rules\n\nSee [stall](../skills/pact-orchestrate/SKILL.md#agent-stall-detection).\n"
+            pad = MAX_RULE_BYTES - 1 - len(prefix.encode("utf-8")) - 1
+            return prefix + ("r" * pad) + "\n"
+
+        z17_home = tmp_path / "agy-r45-z17"
+        with monkeypatch.context() as mp:
+            mp.setattr(agy_mod, "_render_rules_md", _render_rules_borderline_max)
+            with pytest.raises(
+                AntigravityInstallError,
+                match=r"retargeted rules/AGENTS\.md.*exceeding MAX_RULE_BYTES",
+            ):
+                install_antigravity(
+                    synth_plugin,
+                    scope="global",
+                    antigravity_home=z17_home,
+                    include_skills=True,
+                    include_mcp=False,
+                )
     finally:
         for path, _, _ in protected_files:
             if path.exists():
@@ -8628,3 +8678,174 @@ def test_r44_c_s1_s2_n1_post_retarget_wrapping_commonmark_fence_and_edge_cases(
     updated_max_stub = max_stub_path.read_text(encoding="utf-8")
     assert len(updated_max_stub.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
     assert f"> **Full instructions ({expected_new_bytes:,} bytes)**:" in updated_max_stub
+
+
+def test_r45_c_s3_n2_rerender_wrapped_stub_no_depth3_links_and_outline_commonmark_fence(
+    tmp_path: Path,
+) -> None:
+    """R45-C-S3 / R45-S2 / R45-C-N2: _rerender_wrapped_stub() never leaks depth-3 links from references/full*.md into depth-2 SKILL.md, and _extract_skill_outline() follows CommonMark §4.5 fences."""
+    import shutil
+    from pact_harness.install.antigravity import (
+        _extract_skill_outline,
+        _render_wrapped_skill_md,
+        _retarget_split_skill_anchors,
+    )
+
+    source = pin_plugin_root()
+
+    # 1) R45-C-S3 / R45-S2 (a): End-to-end install_antigravity() where a wrapped vendored skill
+    #    has references/guide.md + split-skill link in its overview AND an initial stub right at
+    #    23,995 bytes so Step 8c overview retargeting (+10 bytes -> 24,005 > 24,000) triggers
+    #    _rerender_wrapped_stub(). Depth-3 shifted links (guide.md, ../../pact-orchestrate/...)
+    #    MUST NOT leak into depth-2 skills/link-leak-skill/SKILL.md!
+    synth = tmp_path / "r45-s3-synth-plugin"
+    shutil.copytree(source, synth, symlinks=True)
+
+    leak_dir = synth / "skills" / "link-leak-skill"
+    (leak_dir / "references").mkdir(parents=True)
+    (leak_dir / "references" / "guide.md").write_text("# Companion Guide\n", encoding="utf-8")
+
+    leak_body_prefix = (
+        "# Link Leak Skill ([guide](references/guide.md))\n\n"
+        "See [guide](references/guide.md) and "
+        "[stall](../pact-orchestrate/SKILL.md#agent-stall-detection).\n\n"
+        "## Details\n\n"
+    )
+    leak_body = leak_body_prefix + ("content " * 3200) + "\n"
+    assert len(leak_body.encode("utf-8")) > MAX_SKILL_BODY_BYTES
+
+    # Compute shifted full.md byte count to size description so initial wrapped SKILL.md is 23,995 bytes
+    from pact_harness.install.antigravity import _shift_wrapped_skill_links
+
+    probe_full_prefix = "---\nname: link-leak-skill\ndescription: D\n---\n\n" + leak_body
+    # Probe stub size with a placeholder description, then pad description so rendered stub == 23,995 bytes
+    shifted_probe_len = len(_shift_wrapped_skill_links(probe_full_prefix).encode("utf-8"))
+    probe_stub = _render_wrapped_skill_md(
+        name="link-leak-skill",
+        description="D",
+        full_body=leak_body,
+        full_ref_rel="references/full.md",
+        full_ref_bytes=shifted_probe_len,
+    )
+    # Account for full_ref_bytes digit length stability (both ~26k-45k -> 6 chars with comma, e.g. 46,000)
+    desc_pad = (MAX_SKILL_BODY_BYTES - 5) - len(probe_stub.encode("utf-8"))
+    assert desc_pad > 0
+    tuned_desc = "D" + ("x" * desc_pad)
+    full_skill_src = f"---\nname: link-leak-skill\ndescription: {tuned_desc}\n---\n\n{leak_body}"
+    actual_shifted_bytes = len(_shift_wrapped_skill_links(full_skill_src).encode("utf-8"))
+    tuned_stub = _render_wrapped_skill_md(
+        name="link-leak-skill",
+        description=tuned_desc,
+        full_body=leak_body,
+        full_ref_rel="references/full.md",
+        full_ref_bytes=actual_shifted_bytes,
+    )
+    assert MAX_SKILL_BODY_BYTES - 8 <= len(tuned_stub.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert "../pact-orchestrate/SKILL.md#agent-stall-detection" in tuned_stub
+    (leak_dir / "SKILL.md").write_text(full_skill_src, encoding="utf-8")
+
+    agy_home = tmp_path / "agy-r45-s3"
+    res = install_antigravity(
+        synth,
+        scope="global",
+        antigravity_home=agy_home,
+        include_skills=True,
+        include_mcp=False,
+    )
+    installed_stub_path = res.plugin_dir / "skills" / "link-leak-skill" / "SKILL.md"
+    installed_full_path = res.plugin_dir / "skills" / "link-leak-skill" / "references" / "full.md"
+    installed_stub = installed_stub_path.read_text(encoding="utf-8")
+    installed_full = installed_full_path.read_text(encoding="utf-8")
+
+    assert len(installed_stub.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert (
+        f"> **Full instructions ({len(installed_full.encode('utf-8')):,} bytes)**:"
+        in installed_stub
+    )
+    # Zero depth-3 links leaked into depth-2 SKILL.md!
+    assert "(guide.md)" not in installed_stub
+    assert "(../../pact-orchestrate/" not in installed_stub
+    assert "(references/guide.md)" not in installed_stub
+    assert "# link-leak-skill" in installed_stub
+    # Meanwhile depth-3 references/full.md holds the properly shifted depth-3 links!
+    assert "(guide.md)" in installed_full
+    assert "(../../pact-orchestrate/references/full.md#agent-stall-detection)" in installed_full
+
+    # 2) R45-C-S3 / R45-S2 (b): digit-boundary 99,995 -> 100,005 refresh with depth-3 links in
+    #    BOTH title AND overview of references/full.md must NOT leak any depth-3 link into SKILL.md!
+    broot = tmp_path / "r45-s3-digit-boundary"
+    (broot / "skills" / "target-split" / "references").mkdir(parents=True)
+    (broot / "skills" / "target-split" / "SKILL.md").write_text(
+        "---\nname: target-split\ndescription: Target\n---\n\n# Target Split\n\n## Overview\n\nStub.\n",
+        encoding="utf-8",
+    )
+    (broot / "skills" / "target-split" / "references" / "full.md").write_text(
+        "# Target Split\n\n## Target Section\n\nDetails.\n",
+        encoding="utf-8",
+    )
+    (broot / "skills" / "max-leak" / "references").mkdir(parents=True)
+    shifted_full_prefix = (
+        "# Shifted Title ([guide](guide.md))\n\n"
+        "See [guide](guide.md) and [t](../../target-split/SKILL.md#target-section).\n\n"
+    )
+    full_99995 = shifted_full_prefix + ("q" * (99_995 - len(shifted_full_prefix.encode("utf-8")) - 1)) + "\n"
+    assert len(full_99995.encode("utf-8")) == 99_995
+    b_full = broot / "skills" / "max-leak" / "references" / "full.md"
+    b_full.write_text(full_99995, encoding="utf-8")
+
+    # Initial depth-2 stub right at 24,000 bytes
+    d2_body = "# Max Leak\n\nOverview text.\n"
+    base_d2 = _render_wrapped_skill_md(
+        name="max-leak",
+        description="A",
+        full_body=d2_body,
+        full_ref_rel="references/full.md",
+        full_ref_bytes=99_995,
+    )
+    exact_d2_desc = "A" + ("e" * (MAX_SKILL_BODY_BYTES - len(base_d2.encode("utf-8"))))
+    exact_d2_stub = _render_wrapped_skill_md(
+        name="max-leak",
+        description=exact_d2_desc,
+        full_body=d2_body,
+        full_ref_rel="references/full.md",
+        full_ref_bytes=99_995,
+    )
+    assert len(exact_d2_stub.encode("utf-8")) == MAX_SKILL_BODY_BYTES
+    b_stub = broot / "skills" / "max-leak" / "SKILL.md"
+    b_stub.write_text(exact_d2_stub, encoding="utf-8")
+
+    _retarget_split_skill_anchors(
+        broot,
+        wrapped_skill_refs={
+            "target-split": "references/full.md",
+            "max-leak": "references/full.md",
+        },
+        owned_md_files=[b_full, b_stub],
+        owned_skill_names={"target-split", "max-leak"},
+        command_skill_names={"max-leak"},
+    )
+    rerendered_stub = b_stub.read_text(encoding="utf-8")
+    assert len(rerendered_stub.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert "> **Full instructions (100,005 bytes)**:" in rerendered_stub
+    assert "(guide.md)" not in rerendered_stub
+    assert "../../target-split/" not in rerendered_stub
+    assert "# max-leak" in rerendered_stub
+
+    # 3) R45-C-N2: _extract_skill_outline() handles inline triple-backtick spans and ~~~ fences
+    outline_doc = (
+        "# Outline Title\n\n"
+        "```foo``` inline span stays in overview.\n\n"
+        "~~~\n"
+        "# Fake Fenced Title\n"
+        "## Fake Fenced Heading\n"
+        "~~~\n\n"
+        "## Section One\n\n"
+        "   ```python\n"
+        "## Fake Indented Backtick Heading\n"
+        "   ```\n\n"
+        "## Section Two\n"
+    )
+    title, excerpt, headings = _extract_skill_outline(outline_doc)
+    assert title == "# Outline Title"
+    assert "```foo``` inline span stays in overview." in excerpt
+    assert headings == ["Section One", "Section Two"]

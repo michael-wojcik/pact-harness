@@ -1517,17 +1517,25 @@ def _extract_skill_outline(full_body: str) -> tuple[str | None, str, list[str]]:
     excerpt_lines: list[str] = []
     excerpt_bytes = 0
     in_code_fence = False
+    fence_char = ""
+    fence_len = 0
     headings: list[str] = []
     collecting_excerpt = True
 
     for raw_line in full_body.splitlines():
+        if not in_code_fence:
+            fence_tok = _fence_open_token(raw_line)
+            if fence_tok is not None:
+                in_code_fence = True
+                fence_char = fence_tok[0]
+                fence_len = len(fence_tok)
+                collecting_excerpt = False
+                continue
+        else:
+            if _is_fence_close(raw_line, fence_char, fence_len):
+                in_code_fence = False
+            continue
         stripped = raw_line.strip()
-        if stripped.startswith("```"):
-            in_code_fence = not in_code_fence
-            collecting_excerpt = False
-            continue
-        if in_code_fence:
-            continue
         if stripped.startswith("# ") and title is None:
             title = stripped
             continue
@@ -1559,11 +1567,16 @@ def _render_wrapped_skill_md(
     full_ref_abs: Path | None = None,
     portable_plugin_root_note: bool = False,
     full_ref_bytes: int | None = None,
+    include_outline: bool = True,
 ) -> str:
     """Render a concise ``<= MAX_SKILL_BODY_BYTES`` total-UTF-8 wrapper pointing to relative ``references/full.md``.
 
     ``full_ref_abs`` is accepted solely for backward signature compatibility and
-    is never written into the generated Markdown (F-07 portability).
+    is never written into the generated Markdown (F-07 portability). When
+    ``include_outline`` is False (used when re-rendering a depth-2 stub from a
+    depth-3 ``references/full*.md`` file, R45-C-S3/R45-S2), no title, excerpt,
+    or heading text is extracted from ``full_body`` so depth-3 relative links
+    cannot leak into depth-2 ``SKILL.md``.
     """
     del full_ref_abs
     safe_name = _validate_safe_entry_name(name, "skill")
@@ -1582,22 +1595,9 @@ def _render_wrapped_skill_md(
             + "\n\n"
         )
 
-    title, excerpt, headings = _extract_skill_outline(full_body)
-    heading_line = title or f"# {safe_name}"
     reported_bytes = (
         full_ref_bytes if full_ref_bytes is not None else len(full_body.encode("utf-8"))
     )
-
-    parts: list[str] = [
-        heading_line,
-        "",
-        (
-            f"> **Full instructions ({reported_bytes:,} bytes)**: This skill exceeds "
-            f"Antigravity's {MAX_SKILL_BODY_BYTES:,}-byte inline `SKILL.md` limit. "
-            f"Before executing this workflow or applying this skill, call `read_file` on "
-            f"`{full_ref_rel}` in this skill directory to read the complete instructions."
-        ),
-    ]
     plugin_root_note = (
         f"> **Portable workspace note**: Before running `${{PACT_PLUGIN_ROOT}}/...` "
         f"commands in `{full_ref_rel}` via `run_command`, export `PACT_PLUGIN_ROOT` "
@@ -1606,19 +1606,35 @@ def _render_wrapped_skill_md(
         if portable_plugin_root_note
         else ""
     )
-    if plugin_root_note:
-        parts.extend(["", plugin_root_note])
-    if excerpt:
-        parts.extend(["", "## Overview", "", excerpt])
-    if headings:
-        parts.extend(["", "## Sections in Full Reference", ""])
-        parts.extend(f"- {heading}" for heading in headings)
-
     header_prefix = _build_header(clean_desc)
-    body = "\n".join(parts).rstrip() + "\n"
-    rendered = header_prefix + body
-    if len(rendered.encode("utf-8")) <= MAX_SKILL_BODY_BYTES:
-        return rendered
+
+    if include_outline:
+        title, excerpt, headings = _extract_skill_outline(full_body)
+        heading_line = title or f"# {safe_name}"
+        parts: list[str] = [
+            heading_line,
+            "",
+            (
+                f"> **Full instructions ({reported_bytes:,} bytes)**: This skill exceeds "
+                f"Antigravity's {MAX_SKILL_BODY_BYTES:,}-byte inline `SKILL.md` limit. "
+                f"Before executing this workflow or applying this skill, call `read_file` on "
+                f"`{full_ref_rel}` in this skill directory to read the complete instructions."
+            ),
+        ]
+        if plugin_root_note:
+            parts.extend(["", plugin_root_note])
+        if excerpt:
+            parts.extend(["", "## Overview", "", excerpt])
+        if headings:
+            parts.extend(["", "## Sections in Full Reference", ""])
+            parts.extend(f"- {heading}" for heading in headings)
+
+        body = "\n".join(parts).rstrip() + "\n"
+        rendered = header_prefix + body
+        if len(rendered.encode("utf-8")) <= MAX_SKILL_BODY_BYTES:
+            return rendered
+    else:
+        heading_line = f"# {safe_name}"
 
     header_only_parts: list[str] = [
         heading_line,
@@ -1857,8 +1873,9 @@ def _normalize_config_path(
     field_name: str,
     *,
     hint: str = "",
+    require_absolute: bool = False,
 ) -> Path:
-    """Validate and absolutize a configured path (reject controls, dot segments, symlinks)."""
+    """Validate and normalize a configured path (reject controls, dot segments, symlinks)."""
     raw_text = _assert_no_unsafe_path_control(raw_value, field_name, hint=hint)
     stripped = raw_text.strip()
     if not stripped:
@@ -1880,6 +1897,10 @@ def _normalize_config_path(
     _assert_no_unsafe_path_control(str(expanded), field_name, hint=hint)
     _assert_no_dot_segments(str(expanded), field_name, hint=hint)
     if not expanded.is_absolute():
+        if require_absolute:
+            raise AntigravityInstallError(
+                f"{field_name} must be an absolute path: {stripped!r}{hint}"
+            )
         cwd = Path.cwd()
         _assert_no_unsafe_path_control(str(cwd), field_name, hint=hint)
         _assert_no_dot_segments(str(cwd), field_name, hint=hint)
@@ -2495,7 +2516,7 @@ def preflight_install_destination(
     plugin_root: Path | str | None = None,
     reset: bool = False,
     enforce_gates: Sequence[str] | None = None,
-    explicit_state_root: Path | None = None,
+    explicit_state_root: Path | str | None = None,
     include_mcp: bool = True,
     include_skills: bool = True,
     env: Mapping[str, str] | None = None,
@@ -2519,6 +2540,16 @@ def preflight_install_destination(
         _validate_known_enforce_gates(
             normalized_enforce, known_gate_ids=known_gate_ids
         )
+    if explicit_state_root is not None:
+        normalized_explicit_state = _normalize_config_path(
+            explicit_state_root,
+            "stateRoot",
+            require_absolute=True,
+        )
+        if normalized_explicit_state.exists() and not normalized_explicit_state.is_dir():
+            raise AntigravityInstallError(
+                f"stateRoot {normalized_explicit_state} exists and is not a directory"
+            )
 
     resolved_plugin_root: Path | None = None
     compiled_playbook: Any | None = None
@@ -2658,6 +2689,7 @@ def preflight_install_destination(
                 existing_state_root,
                 "stateRoot",
                 hint=preserved_hint,
+                require_absolute=True,
             )
             if preserved_state_root.exists() and not preserved_state_root.is_dir():
                 raise AntigravityInstallError(
@@ -3480,9 +3512,6 @@ def _retarget_split_skill_anchors(
         declared_desc = (
             str(stub_front.get("description") or "").strip() or f"PACT {skill_name} skill"
         )
-        full_body = (
-            full_text if skill_name in cmd_skill_set else split_frontmatter(full_text)[1]
-        )
         needs_note = (
             "> **Portable workspace note**:" in existing_stub
             or (portable_workspace and "${PACT_PLUGIN_ROOT}" in full_text)
@@ -3490,10 +3519,11 @@ def _retarget_split_skill_anchors(
         return _render_wrapped_skill_md(
             name=declared_name,
             description=declared_desc,
-            full_body=full_body,
+            full_body="",
             full_ref_rel=full_ref_rel,
             portable_plugin_root_note=needs_note,
             full_ref_bytes=len(full_text.encode("utf-8")),
+            include_outline=False,
         )
 
     def _wrap_newly_oversized_skill(
@@ -4353,7 +4383,11 @@ def install_antigravity(
 
     explicit_state_root: Path | None = None
     if state_root is not None:
-        explicit_state_root = _normalize_config_path(state_root, "stateRoot")
+        explicit_state_root = _normalize_config_path(
+            state_root,
+            "stateRoot",
+            require_absolute=True,
+        )
         if explicit_state_root.exists() and not explicit_state_root.is_dir():
             raise AntigravityInstallError(
                 f"stateRoot {explicit_state_root} exists and is not a directory"
@@ -4536,6 +4570,7 @@ def install_antigravity(
                 existing_state_root,
                 "stateRoot",
                 hint="; run `pact install antigravity --reset` to restore the defaults",
+                require_absolute=True,
             )
             if effective_state_root.exists() and not effective_state_root.is_dir():
                 raise AntigravityInstallError(
