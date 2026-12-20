@@ -1,12 +1,12 @@
 {
   "schemaVersion": 2,
   "kind": "dsh-parity-evidence-manifest",
-  "generatedAtUtc": "2026-12-19T23:03:55Z",
+  "generatedAtUtc": "2026-12-20T04:00:00Z",
   "namespace": "docs/review/dsh-parity-remediation-2026-12-17/evidence",
   "oldNamespaceReadOnly": "docs/review/dsh-behavioral-parity-2026-12-16",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
-    "head": "01f1c1a55d35e8e68996e702cb4f10a0668d0ca9",
+    "head": "74288702aeb6c236ef6fea234014328bd58620bd",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -34,8 +34,8 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 157,
-    "sourceTreeSha256": "ca643ec9b02d7d6ea7b02904d3b84a5627c3afe1d0ae425b8722084e1c8789ef",
+    "sourceTreeStatusEntryCount": 183,
+    "sourceTreeSha256": "30e98ea94e93b05839db3e5010388bac1d0c97888470d78b0d5cbe4139040bac",
     "sourceTreeFileCount": 346,
     "sourceTreeScope": {
       "trackedAndUntrackedNonIgnoredPaths": 347,
@@ -145,7 +145,7 @@
       "path": "README.md",
       "kind": "file",
       "mode": "100644",
-      "sha256": "2310fa5f57a2936abfd2fdf4fce7030dbb455243c4d76c42389185a29165897b"
+      "sha256": "a4b7fe71ee9f2820b43f51177c59b21dab212a3fa6b39341ef004b649ad3bdb4"
     },
     {
       "path": "adapters/dsh/cordis.patch.yml",
@@ -163,7 +163,7 @@
       "path": "adapters/dsh/index.js",
       "kind": "file",
       "mode": "100644",
-      "sha256": "d5a1f8a8a23e5bf2af162a33bb46cf6c1bac30499b0a143d4eceda5e61f551bf"
+      "sha256": "c938b16891e31ea7cf0922525ec895fcb1978a67e01eec5a2a5a19bc41958bb2"
     },
     {
       "path": "adapters/dsh/lib/decisions.js",
@@ -235,7 +235,7 @@
       "path": "adapters/dsh/lib/tools.js",
       "kind": "file",
       "mode": "100644",
-      "sha256": "9f311a1f45ee32bc36c7af1e0ac68b509cf5d7d6f59e0eea365e502bda060059"
+      "sha256": "2f0a29358485369d41a798e8114fc731408047c46faf98f3d73150f9417c70e4"
     },
     {
       "path": "adapters/dsh/lib/worker.js",
@@ -391,7 +391,7 @@
       "path": "adapters/dsh/test/tool_normalization.test.js",
       "kind": "file",
       "mode": "100644",
-      "sha256": "ff6bb97747b86959e40d334788a46a793cdd3ff7f5e13579577826eb8ea0ea4a"
+      "sha256": "5318c34d69c4d7b2267697767d82543d5c5aaef43379d7f9ff077c790c11233d"
     },
     {
       "path": "adapters/dsh/test/turn_stop.test.js",
@@ -403,7 +403,7 @@
       "path": "adapters/dsh/test/turn_stopping.test.js",
       "kind": "file",
       "mode": "100644",
-      "sha256": "164424db6cad0fb49fcae16ebad60292370005619f84622f6a0b7376edcddb3e"
+      "sha256": "6c3b614754fd7dd726b7f1344682191a5fd223bb97357bcf97ecaecc56c003c3"
     },
     {
       "path": "adapters/dsh/test/wire.test.js",
@@ -505,13 +505,13 @@
       "path": "docs/conformance/claim-matrix.json",
       "kind": "file",
       "mode": "100644",
-      "sha256": "b03472b4f936aa5e21ef4678403d3da43e523445312af6ff193b26ccff0ee816"
+      "sha256": "1c23e9a956cab7d20ef4bb2c367dcb09b928966ad416d0b33db6509bdec4de02"
     },
     {
       "path": "docs/conformance/gate-matrix.json",
       "kind": "file",
       "mode": "100644",
-      "sha256": "70cebbd2540b31bc760b904886eab57e7bb97ae0230071fb75a6cc91c93127c5"
+      "sha256": "287e5a0065cda895de34c705e99791ec7532193c595a78f786e45a46cf61a5c3"
     },
     {
       "path": "docs/conformance/witness-bindings.json",
@@ -535,7 +535,7 @@
       "path": "docs/plans/dsh-behavioral-parity-remediation.md",
       "kind": "file",
       "mode": "100644",
-      "sha256": "9eade7c88cf60fd945a952657fa37b34559f861092984a758c834ae287871502"
+      "sha256": "795de0d9a0b98d7f71efcd73190aa8ed46845ad3f73b1b6b2ee468fa790717e8"
     },
     {
       "path": "docs/plans/dsh-plugin-inventory.md",
@@ -619,7 +619,7 @@
       "path": "docs/platforms/dsh.md",
       "kind": "file",
       "mode": "100644",
-      "sha256": "d9cadb6bd053086398e19bfc48b379d24f630b96ada24861ae116a2b0cd70ebb"
+      "sha256": "7e414448826cd31be555815ce129bd9c34fc84f720d2b7d081478c839ee4aa7c"
     },
     {
       "path": "docs/platforms/generic.md",
@@ -1501,7 +1501,7 @@
       "path": "python/tests/test_claim_matrix.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "4598b65f7fab1656986374b4d5eef1bc271f2754b378398bc2500b228889b114"
+      "sha256": "1ab6e4675d449b064ac7ee88a3231eef38bc64dd402c67ad1d9332def95f4f10"
     },
     {
       "path": "python/tests/test_claude_adapter.py",
@@ -1567,13 +1567,13 @@
       "path": "python/tests/test_docs_claims.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "e17d6085c00415698ca806b47e907972c21626f4f03de50f2e0d9e9ef50f8718"
+      "sha256": "da9fc70a4a25e58751d1f35ce8c7d313951d28c2aaa562735ecde4d782a0371c"
     },
     {
       "path": "python/tests/test_docs_evidence_ledger.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "832b00ca38ab522dce7bca10f8e33b391dd0ef2866c89c809f37be27d6686dc6"
+      "sha256": "64637686c185321c08da7f841a65fcd4ac907f7ce3d5e3e5cb9ad5498906cf37"
     },
     {
       "path": "python/tests/test_docs_unsupported.py",
@@ -1633,7 +1633,7 @@
       "path": "python/tests/test_gate_matrix.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "27a9dfdda6443dde5b23e472e8f2320f8d3c8e214ec48d3629dcec6bb67b971c"
+      "sha256": "a13fa0b736de01fca34fceffa2b60d21530f94c4b7e585072c8128a5a7d305be"
     },
     {
       "path": "python/tests/test_harvest.py",
@@ -2148,7 +2148,7 @@
   "receipts": {
     "EV-L1-001": {
       "path": "receipts/EV-L1-001.json",
-      "sha256": "c8a304705a16f8cdf17cb7fdfc86a479e62537a2be6087b49591511dd005303f",
+      "sha256": "596933b4973b8278a4753f4f2c08a949ded162a9829e3b59b118fb8358ec27df",
       "bytes": 9897,
       "lane": "L1",
       "rows": [
@@ -2159,7 +2159,7 @@
     },
     "EV-L1-002": {
       "path": "receipts/EV-L1-002.json",
-      "sha256": "ba21f909bf96817a608abe660b9358c9da9c4ee3d0a4982f6fdd28ae7dfaad6c",
+      "sha256": "0dca5337d591d04c3ff2bdf44f20dc7be972bb9d8145ceb8c872cdf97485c563",
       "bytes": 9828,
       "lane": "L1",
       "rows": [
@@ -2170,7 +2170,7 @@
     },
     "EV-L1-003": {
       "path": "receipts/EV-L1-003.json",
-      "sha256": "01c095532f976e64acd6711d6744d24f3a87fc754a2fc00ca95e0290eab662e8",
+      "sha256": "533bfc4183fe65843b622659c446eefb3becc54368b8e436efdf0398e00bb04b",
       "bytes": 18750,
       "lane": "L1",
       "rows": [
@@ -2181,7 +2181,7 @@
     },
     "EV-L1-004": {
       "path": "receipts/EV-L1-004.json",
-      "sha256": "7df65660f6677b68399fa2b14f3e10298d4e2b10a0534d5a4b254f6e0c8a1c90",
+      "sha256": "8aae75b175f17aea290fa7880f8324a990222c055dee72191e4bdfe307884d72",
       "bytes": 10562,
       "lane": "L1",
       "rows": [
@@ -2192,7 +2192,7 @@
     },
     "EV-L1-005": {
       "path": "receipts/EV-L1-005.json",
-      "sha256": "48800039c569a119cc2a3e46b519d830e6ab87b2ed4778caf1e358f28133d469",
+      "sha256": "ff8d130bf5440c3d6eb96b6ad7fe821df6fa0cb0e35ee1427595306efa98d6f3",
       "bytes": 10051,
       "lane": "L1",
       "rows": [
@@ -2203,8 +2203,8 @@
     },
     "EV-L1-006": {
       "path": "receipts/EV-L1-006.json",
-      "sha256": "4974e02e0d3b63419e6c681a1b3a609e54140cbc84a191c5128ab2745607a2d4",
-      "bytes": 374935,
+      "sha256": "6c2697fe1e757e4db244298ba2627d0274a4eaad377a24ec06c588dc946d7013",
+      "bytes": 497741,
       "lane": "L1",
       "rows": [
         "CLI-02-doctor-visibility"
@@ -2214,8 +2214,8 @@
     },
     "EV-L1-007": {
       "path": "receipts/EV-L1-007.json",
-      "sha256": "c3db5ad3e550b863e4eaf20e19184a2e96307d4d8f07dc43f941a17b47c85416",
-      "bytes": 374891,
+      "sha256": "497d49b281aa532cd8db67f1d91fcfb5e6b691cfb6c29a4ac9e8507ac9d7c98d",
+      "bytes": 497697,
       "lane": "L1",
       "rows": [
         "CLI-03-github-readiness-row"
@@ -2225,7 +2225,7 @@
     },
     "EV-L1-008": {
       "path": "receipts/EV-L1-008.json",
-      "sha256": "20b926a7182803b9fba5140e59652fb0264d1eebeec67dfca90c660e613ccd3a",
+      "sha256": "67b762391412eb33216bd044914432454f309ba3102e4b57a327e23b36697fbb",
       "bytes": 9922,
       "lane": "L1",
       "rows": [
@@ -2236,8 +2236,8 @@
     },
     "EV-L1-009": {
       "path": "receipts/EV-L1-009.json",
-      "sha256": "147dc1b22614e17740c7fc80179ddebe58b7a3d9b5093ffeb6606319e79a964b",
-      "bytes": 374886,
+      "sha256": "62d0fc302569c72c3d83b1e5f2eeda128b0367d35fcc4582e89ea8e862967028",
+      "bytes": 497692,
       "lane": "L1",
       "rows": [
         "ROADMAP-G58-forge-readiness"
@@ -2247,7 +2247,7 @@
     },
     "EV-L1-010": {
       "path": "receipts/EV-L1-010.json",
-      "sha256": "15902578cda8da19b243b99ff4039ce2a4280a68dcc04663c0e8935a83785aa7",
+      "sha256": "3abb3101065ccbbd3ca26e4bbae03238165ff8d7ba6b2ae7d61e252635dbdea9",
       "bytes": 9773,
       "lane": "L1",
       "rows": [
@@ -2258,7 +2258,7 @@
     },
     "EV-L1-011": {
       "path": "receipts/EV-L1-011.json",
-      "sha256": "a8dbb7a33db2ec4c91d28abff494d041aa05d31eae1f2d635ca11c97f60fb1cd",
+      "sha256": "6a11861131081efd69af39e79a71946229357bc3d34b8274c90ff78a755f5a19",
       "bytes": 9829,
       "lane": "L1",
       "rows": [
@@ -2269,7 +2269,7 @@
     },
     "EV-L1-012": {
       "path": "receipts/EV-L1-012.json",
-      "sha256": "3b9919cc74d4941a307b750fd1761be3111242c6d422100518dda029afa3e385",
+      "sha256": "e7a6debf145f01a83032fe11a31433b10113a34a87855b7a0504b9ef37744633",
       "bytes": 10007,
       "lane": "L1",
       "rows": [
@@ -2280,7 +2280,7 @@
     },
     "EV-L2-001": {
       "path": "receipts/EV-L2-001.json",
-      "sha256": "bedc1d2ed35bc59003a77e74a30683b4f4bf552dc0558145b1502108dd4dbbed",
+      "sha256": "bf6145e227f38c3607d04959ccf4d388af37ec28488781a1b97b1789884db008",
       "bytes": 13253,
       "lane": "L2",
       "rows": [
@@ -2291,7 +2291,7 @@
     },
     "EV-L2-002": {
       "path": "receipts/EV-L2-002.json",
-      "sha256": "aceccbf8c253e9b7a8ae628bd79633f15e58be4fd3f72a43a5866002a1632911",
+      "sha256": "f80aad9dbf7a94f8c29527b970d47ea53e4eb06edf6893eb70d63814366823a1",
       "bytes": 14464,
       "lane": "L2",
       "rows": [
@@ -2305,7 +2305,7 @@
     },
     "EV-L2-003": {
       "path": "receipts/EV-L2-003.json",
-      "sha256": "d170b1b7d317833a4afef4a75acd7995d9b0214f64b95c2dbf6a3cde2a0a90c1",
+      "sha256": "7a651ad4536bbd831406a4866eb1cdcce9bfe9cdd34df6a5cbac6e7efbb67d2f",
       "bytes": 15709,
       "lane": "L2",
       "rows": [
@@ -2318,7 +2318,7 @@
     },
     "EV-L2-004": {
       "path": "receipts/EV-L2-004.json",
-      "sha256": "a901fd24aec4b6b8d2ff59c271a8738a6367dd563075cfbf35095479986cbee5",
+      "sha256": "5b339aa699cda624799e8ba2d6776a86e4b7d8d8c4a8d1574902eaebccd835e7",
       "bytes": 13307,
       "lane": "L2",
       "rows": [
@@ -2329,7 +2329,7 @@
     },
     "EV-L2-005": {
       "path": "receipts/EV-L2-005.json",
-      "sha256": "b5b9330046838bc9d3c10ec0b31113c850cd04c16f233aced2d14d73ac841c54",
+      "sha256": "2a8018ba4ea6809df436cf1fc2dfea66af6884466ebcb555e9f21afce80e69b2",
       "bytes": 15166,
       "lane": "L2",
       "rows": [
@@ -2343,7 +2343,7 @@
     },
     "EV-L5-001": {
       "path": "receipts/EV-L5-001.json",
-      "sha256": "4a0fa2e06606fce6d135896ed4c3694cb420aabb7c6cc61847eacaa2a9d1cc33",
+      "sha256": "0317e39b1310dbf71d5dfdfde22b154716be7cc50d15adae3b552750a080453d",
       "bytes": 15757,
       "lane": "L5",
       "rows": [
@@ -2418,8 +2418,8 @@
     },
     "EV-L5-002": {
       "path": "receipts/EV-L5-002.json",
-      "sha256": "ba07c4251d100445ed10959de2dfa71473528ed7e1f7e78913db830b512d5ec6",
-      "bytes": 375221,
+      "sha256": "6de6e091463000a7c34eaa7c4cd3e920a24e0df6ef0b6c04bcc64944d84a05f6",
+      "bytes": 498027,
       "lane": "L5",
       "rows": [
         "TOOLS-01-catalog-compliance",
@@ -2431,7 +2431,7 @@
     },
     "EV-L5-003": {
       "path": "receipts/EV-L5-003.json",
-      "sha256": "cddbd45a520bc8044e05f677c38337ba8db56ef7d0e84f97834b981f8f9a3bbe",
+      "sha256": "c5f4f6cdad4120796b74dbc9e2954d3e53d785f2679f49f8ba1b5db13ff1543d",
       "bytes": 33103,
       "lane": "L5",
       "rows": [
@@ -2506,7 +2506,7 @@
     },
     "EV-L5-004": {
       "path": "receipts/EV-L5-004.json",
-      "sha256": "1fbda8d7368a72cca9237b3a3921df7c09020b9ed007c9ccc98c4c26807a3103",
+      "sha256": "c5c4a2664da4c44058137b068534840dddde2a35d2fcf22f6b363c0ab7857375",
       "bytes": 17039,
       "lane": "L5",
       "rows": [
@@ -2526,7 +2526,7 @@
     },
     "EV-L5-005": {
       "path": "receipts/EV-L5-005.json",
-      "sha256": "e70431a203d9f9a54928924938b2987150c5d2b99576ee9cb86ea0390a94c163",
+      "sha256": "b8a06133c75468c0539edc8f20eebdd3fba634bb302256d119468994dd217055",
       "bytes": 10349,
       "lane": "L5",
       "rows": [
@@ -2545,7 +2545,7 @@
     },
     "EV-L5-006": {
       "path": "receipts/EV-L5-006.json",
-      "sha256": "59b455c38a50ba86a785c83be470b1b710492e0f846c8f1968be9c427508a0c0",
+      "sha256": "a0b9327184a180e4c9a6a31d6de7147650d46c2db83f2b54cc73cd19d88bd923",
       "bytes": 11114,
       "lane": "L5",
       "rows": [
@@ -2561,7 +2561,7 @@
     },
     "EV-L5-007": {
       "path": "receipts/EV-L5-007.json",
-      "sha256": "5e5c58f70e93376c4df570fa4818c1c2e7763ec8213d5b69715f2827dbc0ddce",
+      "sha256": "8e370d1c22d6120f06bed7d8f51dc43bf9e884aec97da4b091e9979f81896e99",
       "bytes": 13611,
       "lane": "L5",
       "rows": [
@@ -2576,7 +2576,7 @@
     },
     "EV-L5-008": {
       "path": "receipts/EV-L5-008.json",
-      "sha256": "449aab068ed8d286bda559a2f2aa7bd31fb49a1e28908e88febc75fd053f4645",
+      "sha256": "7720d8f092cfb11b4674182dc64fc33ca8b5b0848f9e962f1df57dd0714de026",
       "bytes": 13140,
       "lane": "L5",
       "rows": [
@@ -2604,8 +2604,8 @@
     },
     "EV-L6-001": {
       "path": "receipts/EV-L6-001.json",
-      "sha256": "671a0bc98e20d8a34d5a8b85cf350a5a260d077ee3a8bbb74ae1e0bd520127d4",
-      "bytes": 10544,
+      "sha256": "c55d5e5a03534f39f1270669714e139667d39226d61fba1fa45dea596fd8d14f",
+      "bytes": 10545,
       "lane": "L6",
       "rows": [
         "PEER-ROSTER-INJECT"
@@ -2615,8 +2615,8 @@
     },
     "EV-L6-002": {
       "path": "receipts/EV-L6-002.json",
-      "sha256": "2e973ac205acf985a8f7fe9b0287ac9f50933fef338651b682db3b620802f11a",
-      "bytes": 10753,
+      "sha256": "68c37792350f2769d0952585dc645edc11119fa369f9db89d47fcadcbbc009df",
+      "bytes": 10754,
       "lane": "L6",
       "rows": [
         "PEER-ROSTER-WRITER"
@@ -2626,8 +2626,8 @@
     },
     "EV-L6-003": {
       "path": "receipts/EV-L6-003.json",
-      "sha256": "1eae55cc91b9db8dca38c7c27aa1062987e5c39507c848421b32ee5cd2d2df3b",
-      "bytes": 12029,
+      "sha256": "ff0ee18bd9d7abef591277dcdb5afc78035f48267f055479722ea382fc2754a1",
+      "bytes": 12030,
       "lane": "L6",
       "rows": [
         "PEER-ROSTER-WRITER",
@@ -2640,8 +2640,8 @@
     },
     "EV-L6-004": {
       "path": "receipts/EV-L6-004.json",
-      "sha256": "37b771b36d113e066d7bbe461d86640282ad30275fbf50e7073b61ea78ead120",
-      "bytes": 11196,
+      "sha256": "74270065c689da64047d97b43138dd744f00ce4b594561f36b7ee399eabf4620",
+      "bytes": 11197,
       "lane": "L6",
       "rows": [
         "PEER-TEAMMATE-IDLE"
@@ -2651,8 +2651,8 @@
     },
     "EV-L6-005": {
       "path": "receipts/EV-L6-005.json",
-      "sha256": "ccc99c63de422b838960aa3541f74b4cd0266530c28177c53d78590014ecfdae",
-      "bytes": 11848,
+      "sha256": "53356cb0fd2094200025e00343792343881a9c97d5b45b485bc2e2bf868882eb",
+      "bytes": 11849,
       "lane": "L6",
       "rows": [
         "PEER-MISSED-WAKE-SCAN"
@@ -2662,8 +2662,8 @@
     },
     "EV-L6-006": {
       "path": "receipts/EV-L6-006.json",
-      "sha256": "04a5d80198f401b5b1496fb3c5124c939806b3a956f84f37e8c814fdd9901923",
-      "bytes": 12786,
+      "sha256": "00568711668c8feb8719c2eda5d553b8705e53e0f0566509c719795f4b726b33",
+      "bytes": 12787,
       "lane": "L6",
       "rows": [
         "PEER-DELIVERABLE-WAIT"
@@ -2673,8 +2673,8 @@
     },
     "EV-L6-007": {
       "path": "receipts/EV-L6-007.json",
-      "sha256": "5bbbaef890bfde0809309eff301cd6f2d719ad184dac1d221b1d1281e7d972ff",
-      "bytes": 12683,
+      "sha256": "ba7670382c1f2fb85d1454a1b6c132087664b95149b1d5c45c72f53a7e8622a8",
+      "bytes": 12684,
       "lane": "L6",
       "rows": [
         "PEER-INBOX-WITNESS",
@@ -2685,8 +2685,8 @@
     },
     "EV-L7-001": {
       "path": "receipts/EV-L7-001.json",
-      "sha256": "5ecd80690c190a93c622e4102e067b0f40c635ebdcd3bf70d644c88702c1e603",
-      "bytes": 10033,
+      "sha256": "97188ab70697478341b2f36954c19682ed2d0637dd6538ff9727cf7c7585fbc2",
+      "bytes": 10034,
       "lane": "L7",
       "rows": [
         "HOOK-session_init",
@@ -2697,8 +2697,8 @@
     },
     "EV-L7-003": {
       "path": "receipts/EV-L7-003.json",
-      "sha256": "7714ed79149793033cd64ed850f6ec5cedd101e09d8b67c0311555946616dce1",
-      "bytes": 12247,
+      "sha256": "58d952c550b53e6b6f31fac70a36426f491e6cfd541ee0a0e8932af32a7cbe90",
+      "bytes": 12248,
       "lane": "L7",
       "rows": [
         "STATE-ROOT-CONTRACT"
@@ -2708,8 +2708,8 @@
     },
     "EV-L7-004": {
       "path": "receipts/EV-L7-004.json",
-      "sha256": "f2a105e8db2ea494bbce206f3db18cf7c7a246e300006dbda94d64351878a628",
-      "bytes": 13259,
+      "sha256": "d6cd9cf1c5ad3a7a2ab429d7a032219c60ec92b1136a49d1008dcab5817287b3",
+      "bytes": 13260,
       "lane": "L7",
       "rows": [
         "STATE-AGENT-MEMORY"
@@ -2719,7 +2719,7 @@
     },
     "EV-L7-005": {
       "path": "receipts/EV-L7-005.json",
-      "sha256": "2ff7766cddaea9ed0cd1634f8b1fbb92883a465e2672151fd7511b95893cd4d4",
+      "sha256": "79dcff116b261581ee724a0f299f7c83e0a5c532b77a3ceb339987eefd568e99",
       "bytes": 13253,
       "lane": "L7",
       "rows": [
@@ -2731,7 +2731,7 @@
     },
     "EV-L7-006": {
       "path": "receipts/EV-L7-006.json",
-      "sha256": "57ad1a4c21f4f6e92ac9bfd294a1ee4ad8c5dcc971f9a76e4ab5b91b16851e89",
+      "sha256": "276cce8e1606288c9f84cb4a7e9cb8b3c619fbb7171b84b2de8b4448de156fb1",
       "bytes": 11771,
       "lane": "L7",
       "rows": [
@@ -2742,7 +2742,7 @@
     },
     "EV-L7-007": {
       "path": "receipts/EV-L7-007.json",
-      "sha256": "149b3cc5d99736b803c831d71484bc924d33e0e6da1a3d1f1b0f21e13291cd14",
+      "sha256": "e41b4e139f3636f995d4caeb331e4912c7541ecf6868c51cadd0649176dc3d4d",
       "bytes": 13346,
       "lane": "L7",
       "rows": [
@@ -2753,7 +2753,7 @@
     },
     "EV-L7-008": {
       "path": "receipts/EV-L7-008.json",
-      "sha256": "e3641414b2d818f993589aff6fc738e46201aef8617990e5300a19488444e2b3",
+      "sha256": "9fb8f25b21bcd582b07e72ef04c83b1f8856a5d35915f5a71fb95509c52d91ac",
       "bytes": 11600,
       "lane": "L7",
       "rows": [
@@ -2764,8 +2764,8 @@
     },
     "EV-L9-001": {
       "path": "receipts/EV-L9-001.json",
-      "sha256": "8e72889e3579813cd70983458e67bb4cedd7f852743db23799267f6433534314",
-      "bytes": 9821,
+      "sha256": "37ba14cad4dc91d84819548c5fbf1f7dfe634c5d834a36499fa2567ee0c9c4b9",
+      "bytes": 9822,
       "lane": "L9",
       "rows": [
         "PLB-PERSONA"
@@ -2775,8 +2775,8 @@
     },
     "EV-L9-002": {
       "path": "receipts/EV-L9-002.json",
-      "sha256": "66750a60577396793560e68f4f807846a9ba9d8e10569971e09d6d708d2114d5",
-      "bytes": 9969,
+      "sha256": "d445885fc89311dfc8644b512b012e4374f6e3ea4c865eede6bf2b00ed40f744",
+      "bytes": 9970,
       "lane": "L9",
       "rows": [
         "PLB-COMMANDS"
@@ -2786,8 +2786,8 @@
     },
     "EV-L9-003": {
       "path": "receipts/EV-L9-003.json",
-      "sha256": "3f91b85db3f6060e15b4e08e2635733ec43bf1843dcc42493540c2ce1611589d",
-      "bytes": 10604,
+      "sha256": "dcb46b89b67f7664a9bce2f93972ed8912633b6c1a932370f4741f33145ae56d",
+      "bytes": 10605,
       "lane": "L9",
       "rows": [
         "PLB-SKILLS"
@@ -2797,8 +2797,8 @@
     },
     "EV-L9-004": {
       "path": "receipts/EV-L9-004.json",
-      "sha256": "27d901b63df3bc43129e97eb319cc438fd37cedf3644c9a5cfe2bfef8e34645c",
-      "bytes": 9845,
+      "sha256": "d251921079f7b9f987c813116077cc7a1a96034ff34f04f882fe047ffeb2750b",
+      "bytes": 9846,
       "lane": "L9",
       "rows": [
         "PLB-PROTOCOLS"
@@ -2808,8 +2808,8 @@
     },
     "EV-L9-005": {
       "path": "receipts/EV-L9-005.json",
-      "sha256": "629309dca3c2a0b267608296b17a3368d762d5a7e0a183ecb0b5871b79ac8871",
-      "bytes": 9976,
+      "sha256": "44ee1542785e08f3f3698421f7bbc1f4dd360275a9e13dbe6e1888383c561666",
+      "bytes": 9977,
       "lane": "L9",
       "rows": [
         "PLB-REFS-TEMPLATES"
@@ -2819,8 +2819,8 @@
     },
     "EV-L9-006": {
       "path": "receipts/EV-L9-006.json",
-      "sha256": "7895674645b8aebeaf212545e942a5dfd41436040d74e955c0ba074e42d8e16d",
-      "bytes": 9945,
+      "sha256": "18caf3f8fac69bb8e3cfcf31dc54111f919c6ecea01f4a8f692f663b8e0f0f89",
+      "bytes": 9946,
       "lane": "L9",
       "rows": [
         "PLB-SCRIPTS-BIN"
@@ -2830,8 +2830,8 @@
     },
     "EV-L9-007": {
       "path": "receipts/EV-L9-007.json",
-      "sha256": "25c72d10721aeb943858f2c3643f94d581b0fa58900fd4cd80f751564b530bd2",
-      "bytes": 10016,
+      "sha256": "07157c00d90b0485d83a14827ebf6ab3cbd216cf3bc3e065e6ada2c480f3adc7",
+      "bytes": 10017,
       "lane": "L9",
       "rows": [
         "PLB-SUPPORTING"
@@ -2841,8 +2841,8 @@
     },
     "EV-L9-008": {
       "path": "receipts/EV-L9-008.json",
-      "sha256": "45776bfbfd58bbef6a76b29acbb48ea3638f260e88a4a35cfe2da35284e66dcd",
-      "bytes": 9931,
+      "sha256": "d79fa695562b735a4e6573c0fd97082886c741c24f62a3c59de04531b823174a",
+      "bytes": 9932,
       "lane": "L9",
       "rows": [
         "PLB-BUNDLED-ASSETS"
@@ -2852,8 +2852,8 @@
     },
     "EV-L9-009": {
       "path": "receipts/EV-L9-009.json",
-      "sha256": "dbc7878d9128afc1cefc78f7fd8758708fbf236098ae8bab5645a457a7063050",
-      "bytes": 10208,
+      "sha256": "f7a64267ff126a5efa7662eccd0a7a04f5bbd8a9080b40c547e0242184bdadb9",
+      "bytes": 10209,
       "lane": "L9",
       "rows": [
         "PLB-DSH-NOTES"
@@ -2863,8 +2863,8 @@
     },
     "EV-L9-010": {
       "path": "receipts/EV-L9-010.json",
-      "sha256": "65577d479081c32f49224917761b89269ba77a23099deb6c52f36ea3a43ff937",
-      "bytes": 9969,
+      "sha256": "681ba2dc53a3c6a7252f56e5e4b1dede0a921783a58c21569a19e4c8843f1e9b",
+      "bytes": 9970,
       "lane": "L9",
       "rows": [
         "PLB-PLAN-MODE-BOUNDARY"
@@ -2874,8 +2874,8 @@
     },
     "EV-L9-011": {
       "path": "receipts/EV-L9-011.json",
-      "sha256": "ac83486e3955e8a0245ff2295a48674fa178e7581085d506c58ad59d9c562409",
-      "bytes": 10030,
+      "sha256": "27b97f914a9732450f9cc2842e8e0a1e517adaaac5c2412aa03c6eac632205fc",
+      "bytes": 10031,
       "lane": "L9",
       "rows": [
         "OPT-TELEGRAM"
@@ -2885,8 +2885,8 @@
     },
     "EV-L9-012": {
       "path": "receipts/EV-L9-012.json",
-      "sha256": "5920d07de089008cfecf7c2bebb357a4f20b16075e0629eb4d96cd79bcc7b485",
-      "bytes": 9978,
+      "sha256": "5392f309e6b3539b45c2997990e4bbc04c5477f79ae2d4310267039ec2c8b47b",
+      "bytes": 9979,
       "lane": "L9",
       "rows": [
         "OPT-N8N"
@@ -2896,8 +2896,8 @@
     },
     "EV-L9-013": {
       "path": "receipts/EV-L9-013.json",
-      "sha256": "8e3757135928451c59fe682eae5e6903e1c18ce080d336724367440df5770a18",
-      "bytes": 14364,
+      "sha256": "097e592243cc6de79bcf1e7bd6b658370f89a54038e1ce1283d4c575ed8117eb",
+      "bytes": 14365,
       "lane": "L9",
       "rows": [
         "OPT-N8N",
@@ -2918,8 +2918,8 @@
     },
     "EV-L9-014": {
       "path": "receipts/EV-L9-014.json",
-      "sha256": "40a686c13607fdbf515b3d8d464b1e233748b514a4a67e3920e4fe6bc47d127f",
-      "bytes": 12305,
+      "sha256": "8330e45e5411bb7b1a02043742df79d13801ce3e212fcca2398bc28911593d5a",
+      "bytes": 12306,
       "lane": "L9",
       "rows": [
         "PLB-PERSONA",
@@ -2934,8 +2934,8 @@
     },
     "EV-L10-001": {
       "path": "receipts/EV-L10-001.json",
-      "sha256": "775ec2f20ec2854c714fb52318694495eb2e0236a7f8521e807b02471a75d820",
-      "bytes": 11814,
+      "sha256": "4fec6be5c0c01c3e37875b048a3fda00efcc65985a8cb39744570f8489082324",
+      "bytes": 11815,
       "lane": "L10",
       "rows": [
         "NFR-01-state-permissions"
@@ -2945,8 +2945,8 @@
     },
     "EV-L10-002": {
       "path": "receipts/EV-L10-002.json",
-      "sha256": "11b95570f7d994861696c4c6065aeb2125d31f074834d6d2f7d77535741d4b52",
-      "bytes": 11541,
+      "sha256": "ea97021f467fe9c51bc9b1fc3d2ed9815680185290ff4ab5e56bde982e71e8f3",
+      "bytes": 11542,
       "lane": "L10",
       "rows": [
         "NFR-02-path-symlink-boundaries"
@@ -2956,8 +2956,8 @@
     },
     "EV-L10-003": {
       "path": "receipts/EV-L10-003.json",
-      "sha256": "f578682b805b5c7e4f575d17fef0ec5d529f22064656a85b15d8316fa3c05343",
-      "bytes": 11838,
+      "sha256": "c0d9d78934bbb07f563eef047be884837ee61f61b86520002e84df9e77e04da3",
+      "bytes": 11839,
       "lane": "L10",
       "rows": [
         "NFR-02-path-symlink-boundaries"
@@ -2967,8 +2967,8 @@
     },
     "EV-L10-004": {
       "path": "receipts/EV-L10-004.json",
-      "sha256": "10083eb4416fc4e71cc78d2d0764fe9fb2857a976b52e1112a5622a87e4d8857",
-      "bytes": 11302,
+      "sha256": "8c6bed0e467c0269cc4ebf80c33037de249767ff5f878e4543a7ce973b6ad1af",
+      "bytes": 11303,
       "lane": "L10",
       "rows": [
         "NFR-02-path-symlink-boundaries"
@@ -2978,8 +2978,8 @@
     },
     "EV-L10-005": {
       "path": "receipts/EV-L10-005.json",
-      "sha256": "45311c3d093d5fb91eed1353c7764ed6ff92c13f79530f915603c9366ca009c0",
-      "bytes": 14025,
+      "sha256": "d1893a7b9f38f3fcec0590eadb39580b91a08c64f6d0168022da50eab00b990d",
+      "bytes": 14027,
       "lane": "L10",
       "rows": [
         "NFR-03-sanitization-and-bounds"
@@ -2989,8 +2989,8 @@
     },
     "EV-L10-006": {
       "path": "receipts/EV-L10-006.json",
-      "sha256": "ca7d7dfc6ec928cae9f254b08984fad444fc69d44f9502a9b50c8d5cfd4b9c6b",
-      "bytes": 12112,
+      "sha256": "ece4f837851c0123e08a71cdfe9be1294ce00edf2c5787beea966a49ef90ce9f",
+      "bytes": 12113,
       "lane": "L10",
       "rows": [
         "NFR-03-sanitization-and-bounds"
@@ -3000,8 +3000,8 @@
     },
     "EV-L10-007": {
       "path": "receipts/EV-L10-007.json",
-      "sha256": "ca49a16606eec610334758ad1dd2b51a21afd15de934a60791a5d49cac17c0da",
-      "bytes": 12594,
+      "sha256": "f304eb7156e59be224f8fce8c8f9b99a45fb9fa55515aa1bff02aa599cbf72ca",
+      "bytes": 12595,
       "lane": "L10",
       "rows": [
         "NFR-04-worker-identity-integrity"
@@ -3011,8 +3011,8 @@
     },
     "EV-L10-008": {
       "path": "receipts/EV-L10-008.json",
-      "sha256": "febf49e048b08c3e6b0412ef9f47edc0a398921f04b485b9e1ca8cd0bab2c137",
-      "bytes": 10848,
+      "sha256": "6f1ca469ba3b4cb24a1bd70ec1cbe73c76df39c587021b4f7f24c719425dfdac",
+      "bytes": 10849,
       "lane": "L10",
       "rows": [
         "NFR-06-fail-direction"
@@ -3022,8 +3022,8 @@
     },
     "EV-L10-009": {
       "path": "receipts/EV-L10-009.json",
-      "sha256": "5731946abf98037e1932800b20a357aff74fc9212d5bb7d1e3effb1a528923e8",
-      "bytes": 15653,
+      "sha256": "290f474b049bb350a2d2ea05d96604bd19585d5e033887e4a2b7f915c7e95867",
+      "bytes": 15654,
       "lane": "L10",
       "rows": [
         "NFR-06-fail-direction",
@@ -3034,8 +3034,8 @@
     },
     "EV-L10-010": {
       "path": "receipts/EV-L10-010.json",
-      "sha256": "168e5d8058886b091f181cc53fc8c63f0e0edd72bd1c6868f283f5f0e4dd8fab",
-      "bytes": 10865,
+      "sha256": "3feab97360c2ab3f20ef228eb31156422952cc6e9fff622db0cf8e59a8fa3461",
+      "bytes": 10866,
       "lane": "L10",
       "rows": [
         "NFR-06-fail-direction"
@@ -3045,7 +3045,7 @@
     },
     "EV-L8-015": {
       "path": "receipts/EV-L8-015.json",
-      "sha256": "3a55c395e29022768ddfced966745e0e88dda022adaf29003c9eea5d8fff539e",
+      "sha256": "1713b399b0f00d04fcf993c123665d3d8003898cfb625a33965757a420012dde",
       "bytes": 16188,
       "lane": "L8",
       "rows": [
@@ -3056,7 +3056,7 @@
     },
     "EV-L8-016": {
       "path": "receipts/EV-L8-016.json",
-      "sha256": "613996c75a8feb02eea6a85c374be66bae2be0d06e6d1d066328260ce4cf5ff1",
+      "sha256": "66681fabe5eefd37458ba3cff0dc6e1877669b3e961d809da212b3b1f4831914",
       "bytes": 720151,
       "lane": "L8",
       "rows": [
@@ -3067,7 +3067,7 @@
     },
     "EV-L8-017": {
       "path": "receipts/EV-L8-017.json",
-      "sha256": "fed48587d1c7599744f795e13daea3c66d599ed915cef09a92d4892d23b0cf15",
+      "sha256": "a785eb94b94fa37717a07e6ea2fabff501b9a51aecf22ad4c113b3b6c6cd6d63",
       "bytes": 22744,
       "lane": "L8",
       "rows": [
@@ -3078,7 +3078,7 @@
     },
     "EV-L8-018": {
       "path": "receipts/EV-L8-018.json",
-      "sha256": "72aecbfd0cb7dafe3f34ace561bba1deb205c33aa32d6e48b16c2678f59cfc00",
+      "sha256": "70a0410bdb26c740a60568229ab225f42a0e8c58751ca1dcd1369def8da7f322",
       "bytes": 16857,
       "lane": "L8",
       "rows": [
@@ -3089,8 +3089,8 @@
     },
     "EV-L8-019": {
       "path": "receipts/EV-L8-019.json",
-      "sha256": "1fa8d81ac08af2af42e15aa48638aad4c30643ef05fa866ba635bbc14e05536d",
-      "bytes": 38559,
+      "sha256": "cae085554ee85ef47645e4d8dffd99b158f818bd29577390b043c89f5630af59",
+      "bytes": 38560,
       "lane": "L8",
       "rows": [
         "LIF-03-adoption-reconcile"
@@ -4465,8 +4465,8 @@
       "inventory": {
         "present": true,
         "fileCount": 10,
-        "totalBytes": 1396908,
-        "digest": "bb1e64c9eddc46f8f9b4c8d835afa61156d2d5b5da546cc9a594e9865c619cde",
+        "totalBytes": 1397079,
+        "digest": "a7f9fc4d969f17ab3cd458133e145771df74657aaaca46626c7138316850c689",
         "entries": [
           {
             "path": "runtime-witnesses/archive/scripts/3e5a65564d4ce1fd5c61822e7a642f171feb4e77f8509430f8e153aaaf61106e",
@@ -4486,37 +4486,37 @@
           {
             "path": "runtime-witnesses/audit.json",
             "bytes": 3384,
-            "sha256": "ee7f706efb8e2fe21492c151564b9093ca8b112dd3a664fe3343ba91dcc542ed"
+            "sha256": "1a92a18dd3ba3d1ad72c967603f92f0185fe58fecd188793d4203d551b4f54a8"
           },
           {
             "path": "runtime-witnesses/raw/d7-calls.stderr.txt",
-            "bytes": 8173,
-            "sha256": "84c90fcb74857b69bc8b2d11dac927def2d74f673e72ce176288b295cab5ce95"
+            "bytes": 8176,
+            "sha256": "040d79ed921714daee0f0607a9c06db1569231d5991d93f0b1b80736755ed748"
           },
           {
             "path": "runtime-witnesses/raw/d7-calls.trace.json",
             "bytes": 117264,
-            "sha256": "5f1ac1b6ba56a46a7f42d36dacdfbcf2e8d339c4d0e641ac906b74f72e38db2a"
+            "sha256": "035e565951143004121cc63affd2f71c366d6f5f695d7acdb4b0b17b4ad496b6"
           },
           {
             "path": "runtime-witnesses/raw/f01-arms.stderr.txt",
-            "bytes": 71275,
-            "sha256": "1946c0feacd9729bb184c5380b03b07301627634d2f6bd719e104797f4fe273d"
+            "bytes": 71296,
+            "sha256": "093f142ddd0c30a2038e702dd781c3054197328657ad04819a5796296d85e9f7"
           },
           {
             "path": "runtime-witnesses/raw/f01-arms.trace.json",
-            "bytes": 395910,
-            "sha256": "f8916820c38412151486be496360908d0d6743912bb17603cdc7dbcd068aeb04"
+            "bytes": 395918,
+            "sha256": "31907d25760e6ede7ab40d33381cac17fb9fc4c3acc6d6df85d7d2faeb1c7504"
           },
           {
             "path": "runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json",
-            "bytes": 193695,
-            "sha256": "12cf17184de0073f69f7c1b85730cd55196096ac992f1134f0cdd8f70a14d30f"
+            "bytes": 193697,
+            "sha256": "8c4b52718207cad6adf496b7c433e27b629c909818a6899aaea0a858f5981be4"
           },
           {
             "path": "runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json",
-            "bytes": 404380,
-            "sha256": "dfc405172c7797e085cd464f9345d1e3015f1768b4d3920806cfc88eb400ece5"
+            "bytes": 404517,
+            "sha256": "46cca9e1b5dc003e6a5a7143293ade32100b51a7a04f6d6633d30eb83c0094fb"
           }
         ]
       },
@@ -4529,7 +4529,7 @@
       "auditFile": {
         "path": "runtime-witnesses/audit.json",
         "bytes": 3384,
-        "sha256": "ee7f706efb8e2fe21492c151564b9093ca8b112dd3a664fe3343ba91dcc542ed"
+        "sha256": "1a92a18dd3ba3d1ad72c967603f92f0185fe58fecd188793d4203d551b4f54a8"
       }
     }
   ],
@@ -4618,50 +4618,50 @@
     "EV-AF01-ORIGINAL": {
       "receiptId": "EV-AF01-ORIGINAL",
       "path": "receipts/EV-AF01-ORIGINAL.json",
-      "bytes": 15983,
-      "sha256": "d3f4c4f014d5ab4e13042bf9a32bb1e6f7be90726306ec4aca0a453f762d1c74",
+      "bytes": 15984,
+      "sha256": "d617992e5e33da6f221b775877500c6ebbfa5c30956d49850db052999e5d72a2",
       "lane": "AF01"
     },
     "EV-AF01-RETRY": {
       "receiptId": "EV-AF01-RETRY",
       "path": "receipts/EV-AF01-RETRY.json",
-      "bytes": 17481,
-      "sha256": "57438aba3bbea46ba50f385fc319fd67ce27ba4be06ba74b0a725cc384985dc6",
+      "bytes": 17483,
+      "sha256": "995c3dca31d99abede48e4eec33bb663ad4c17da9993b2fb7d9666f65c3f76e9",
       "lane": "AF01"
     },
     "EV-BOUND-D08": {
       "receiptId": "EV-BOUND-D08",
       "path": "receipts/EV-BOUND-D08.json",
       "bytes": 29399,
-      "sha256": "d36c59624216e488c62e4c15b7e84bebd109aac65e16c6712d543bdcc075eef6",
+      "sha256": "0f71d221a76ee0fa625f3ce975d823594008288a895472352b15422227b24331",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-EVIDENCE": {
       "receiptId": "EV-BOUND-EVIDENCE",
       "path": "receipts/EV-BOUND-EVIDENCE.json",
       "bytes": 34609,
-      "sha256": "ea72e39fe564b2aebf323cd58eb5482d6c45ca744ac86c902ee2241e91e24421",
+      "sha256": "676daa06ddf111cc3966cc26854e07bab21220f16851867e43624b5c3c82fae4",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-F04": {
       "receiptId": "EV-BOUND-F04",
       "path": "receipts/EV-BOUND-F04.json",
-      "bytes": 63548,
-      "sha256": "52058979b9c8038a81e4ade7e9f398f0e29cbf5eab4c32ca9df5362d35f0297a",
+      "bytes": 63549,
+      "sha256": "8a80a57ad0a4b08fa52c4994ab1af94681f975ed825ffbf9107f405aa8aa47e0",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-F05": {
       "receiptId": "EV-BOUND-F05",
       "path": "receipts/EV-BOUND-F05.json",
       "bytes": 38119,
-      "sha256": "04ac2c3db49170758ac76d695007d61cadb44ed0b88bc40cb079d86672b1c752",
+      "sha256": "2fd4957af486ac28eedb2ded52a4f3eb0a1a3a3702d6f1494c7a7decd9e2738a",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-F07": {
       "receiptId": "EV-BOUND-F07",
       "path": "receipts/EV-BOUND-F07.json",
       "bytes": 98077,
-      "sha256": "6987fdd683d9a16cba89a766a58dbd884f7f46fd385fca4f8adb7f4d61ae828c",
+      "sha256": "f9f15aa92437062fca561483116ef787e13eb3d1894ddd31e3a14eadd1795e4e",
       "lane": "BOUNDARIES"
     }
   },
@@ -4669,14 +4669,14 @@
   "receiptInventory": {
     "algorithm": "sha256(JSON canonical entries)",
     "count": 75,
-    "digest": "ccd8ef37dc7e7f0df9fb1884defdc2d699974672dabf3c2e7814b36240eb5555",
+    "digest": "f9991049236f7fe8f6ac4ec114e5f2aaf08bedd314453a0ed042510980206911",
     "entries": [
       {
         "receiptId": "EV-AF01-ORIGINAL",
         "filenameStem": "EV-AF01-ORIGINAL",
         "path": "receipts/EV-AF01-ORIGINAL.json",
-        "bytes": 15983,
-        "sha256": "d3f4c4f014d5ab4e13042bf9a32bb1e6f7be90726306ec4aca0a453f762d1c74",
+        "bytes": 15984,
+        "sha256": "d617992e5e33da6f221b775877500c6ebbfa5c30956d49850db052999e5d72a2",
         "lane": "AF01",
         "family": "additive"
       },
@@ -4684,8 +4684,8 @@
         "receiptId": "EV-AF01-RETRY",
         "filenameStem": "EV-AF01-RETRY",
         "path": "receipts/EV-AF01-RETRY.json",
-        "bytes": 17481,
-        "sha256": "57438aba3bbea46ba50f385fc319fd67ce27ba4be06ba74b0a725cc384985dc6",
+        "bytes": 17483,
+        "sha256": "995c3dca31d99abede48e4eec33bb663ad4c17da9993b2fb7d9666f65c3f76e9",
         "lane": "AF01",
         "family": "additive"
       },
@@ -4694,7 +4694,7 @@
         "filenameStem": "EV-BOUND-D08",
         "path": "receipts/EV-BOUND-D08.json",
         "bytes": 29399,
-        "sha256": "d36c59624216e488c62e4c15b7e84bebd109aac65e16c6712d543bdcc075eef6",
+        "sha256": "0f71d221a76ee0fa625f3ce975d823594008288a895472352b15422227b24331",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4703,7 +4703,7 @@
         "filenameStem": "EV-BOUND-EVIDENCE",
         "path": "receipts/EV-BOUND-EVIDENCE.json",
         "bytes": 34609,
-        "sha256": "ea72e39fe564b2aebf323cd58eb5482d6c45ca744ac86c902ee2241e91e24421",
+        "sha256": "676daa06ddf111cc3966cc26854e07bab21220f16851867e43624b5c3c82fae4",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4711,8 +4711,8 @@
         "receiptId": "EV-BOUND-F04",
         "filenameStem": "EV-BOUND-F04",
         "path": "receipts/EV-BOUND-F04.json",
-        "bytes": 63548,
-        "sha256": "52058979b9c8038a81e4ade7e9f398f0e29cbf5eab4c32ca9df5362d35f0297a",
+        "bytes": 63549,
+        "sha256": "8a80a57ad0a4b08fa52c4994ab1af94681f975ed825ffbf9107f405aa8aa47e0",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4721,7 +4721,7 @@
         "filenameStem": "EV-BOUND-F05",
         "path": "receipts/EV-BOUND-F05.json",
         "bytes": 38119,
-        "sha256": "04ac2c3db49170758ac76d695007d61cadb44ed0b88bc40cb079d86672b1c752",
+        "sha256": "2fd4957af486ac28eedb2ded52a4f3eb0a1a3a3702d6f1494c7a7decd9e2738a",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4730,7 +4730,7 @@
         "filenameStem": "EV-BOUND-F07",
         "path": "receipts/EV-BOUND-F07.json",
         "bytes": 98077,
-        "sha256": "6987fdd683d9a16cba89a766a58dbd884f7f46fd385fca4f8adb7f4d61ae828c",
+        "sha256": "f9f15aa92437062fca561483116ef787e13eb3d1894ddd31e3a14eadd1795e4e",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4739,7 +4739,7 @@
         "filenameStem": "EV-L1-001",
         "path": "receipts/EV-L1-001.json",
         "bytes": 9897,
-        "sha256": "c8a304705a16f8cdf17cb7fdfc86a479e62537a2be6087b49591511dd005303f",
+        "sha256": "596933b4973b8278a4753f4f2c08a949ded162a9829e3b59b118fb8358ec27df",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4748,7 +4748,7 @@
         "filenameStem": "EV-L1-002",
         "path": "receipts/EV-L1-002.json",
         "bytes": 9828,
-        "sha256": "ba21f909bf96817a608abe660b9358c9da9c4ee3d0a4982f6fdd28ae7dfaad6c",
+        "sha256": "0dca5337d591d04c3ff2bdf44f20dc7be972bb9d8145ceb8c872cdf97485c563",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4757,7 +4757,7 @@
         "filenameStem": "EV-L1-003",
         "path": "receipts/EV-L1-003.json",
         "bytes": 18750,
-        "sha256": "01c095532f976e64acd6711d6744d24f3a87fc754a2fc00ca95e0290eab662e8",
+        "sha256": "533bfc4183fe65843b622659c446eefb3becc54368b8e436efdf0398e00bb04b",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4766,7 +4766,7 @@
         "filenameStem": "EV-L1-004",
         "path": "receipts/EV-L1-004.json",
         "bytes": 10562,
-        "sha256": "7df65660f6677b68399fa2b14f3e10298d4e2b10a0534d5a4b254f6e0c8a1c90",
+        "sha256": "8aae75b175f17aea290fa7880f8324a990222c055dee72191e4bdfe307884d72",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4775,7 +4775,7 @@
         "filenameStem": "EV-L1-005",
         "path": "receipts/EV-L1-005.json",
         "bytes": 10051,
-        "sha256": "48800039c569a119cc2a3e46b519d830e6ab87b2ed4778caf1e358f28133d469",
+        "sha256": "ff8d130bf5440c3d6eb96b6ad7fe821df6fa0cb0e35ee1427595306efa98d6f3",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4783,8 +4783,8 @@
         "receiptId": "EV-L1-006",
         "filenameStem": "EV-L1-006",
         "path": "receipts/EV-L1-006.json",
-        "bytes": 374935,
-        "sha256": "4974e02e0d3b63419e6c681a1b3a609e54140cbc84a191c5128ab2745607a2d4",
+        "bytes": 497741,
+        "sha256": "6c2697fe1e757e4db244298ba2627d0274a4eaad377a24ec06c588dc946d7013",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4792,8 +4792,8 @@
         "receiptId": "EV-L1-007",
         "filenameStem": "EV-L1-007",
         "path": "receipts/EV-L1-007.json",
-        "bytes": 374891,
-        "sha256": "c3db5ad3e550b863e4eaf20e19184a2e96307d4d8f07dc43f941a17b47c85416",
+        "bytes": 497697,
+        "sha256": "497d49b281aa532cd8db67f1d91fcfb5e6b691cfb6c29a4ac9e8507ac9d7c98d",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4802,7 +4802,7 @@
         "filenameStem": "EV-L1-008",
         "path": "receipts/EV-L1-008.json",
         "bytes": 9922,
-        "sha256": "20b926a7182803b9fba5140e59652fb0264d1eebeec67dfca90c660e613ccd3a",
+        "sha256": "67b762391412eb33216bd044914432454f309ba3102e4b57a327e23b36697fbb",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4810,8 +4810,8 @@
         "receiptId": "EV-L1-009",
         "filenameStem": "EV-L1-009",
         "path": "receipts/EV-L1-009.json",
-        "bytes": 374886,
-        "sha256": "147dc1b22614e17740c7fc80179ddebe58b7a3d9b5093ffeb6606319e79a964b",
+        "bytes": 497692,
+        "sha256": "62d0fc302569c72c3d83b1e5f2eeda128b0367d35fcc4582e89ea8e862967028",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4820,7 +4820,7 @@
         "filenameStem": "EV-L1-010",
         "path": "receipts/EV-L1-010.json",
         "bytes": 9773,
-        "sha256": "15902578cda8da19b243b99ff4039ce2a4280a68dcc04663c0e8935a83785aa7",
+        "sha256": "3abb3101065ccbbd3ca26e4bbae03238165ff8d7ba6b2ae7d61e252635dbdea9",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4829,7 +4829,7 @@
         "filenameStem": "EV-L1-011",
         "path": "receipts/EV-L1-011.json",
         "bytes": 9829,
-        "sha256": "a8dbb7a33db2ec4c91d28abff494d041aa05d31eae1f2d635ca11c97f60fb1cd",
+        "sha256": "6a11861131081efd69af39e79a71946229357bc3d34b8274c90ff78a755f5a19",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4838,7 +4838,7 @@
         "filenameStem": "EV-L1-012",
         "path": "receipts/EV-L1-012.json",
         "bytes": 10007,
-        "sha256": "3b9919cc74d4941a307b750fd1761be3111242c6d422100518dda029afa3e385",
+        "sha256": "e7a6debf145f01a83032fe11a31433b10113a34a87855b7a0504b9ef37744633",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4846,8 +4846,8 @@
         "receiptId": "EV-L10-001",
         "filenameStem": "EV-L10-001",
         "path": "receipts/EV-L10-001.json",
-        "bytes": 11814,
-        "sha256": "775ec2f20ec2854c714fb52318694495eb2e0236a7f8521e807b02471a75d820",
+        "bytes": 11815,
+        "sha256": "4fec6be5c0c01c3e37875b048a3fda00efcc65985a8cb39744570f8489082324",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4855,8 +4855,8 @@
         "receiptId": "EV-L10-002",
         "filenameStem": "EV-L10-002",
         "path": "receipts/EV-L10-002.json",
-        "bytes": 11541,
-        "sha256": "11b95570f7d994861696c4c6065aeb2125d31f074834d6d2f7d77535741d4b52",
+        "bytes": 11542,
+        "sha256": "ea97021f467fe9c51bc9b1fc3d2ed9815680185290ff4ab5e56bde982e71e8f3",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4864,8 +4864,8 @@
         "receiptId": "EV-L10-003",
         "filenameStem": "EV-L10-003",
         "path": "receipts/EV-L10-003.json",
-        "bytes": 11838,
-        "sha256": "f578682b805b5c7e4f575d17fef0ec5d529f22064656a85b15d8316fa3c05343",
+        "bytes": 11839,
+        "sha256": "c0d9d78934bbb07f563eef047be884837ee61f61b86520002e84df9e77e04da3",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4873,8 +4873,8 @@
         "receiptId": "EV-L10-004",
         "filenameStem": "EV-L10-004",
         "path": "receipts/EV-L10-004.json",
-        "bytes": 11302,
-        "sha256": "10083eb4416fc4e71cc78d2d0764fe9fb2857a976b52e1112a5622a87e4d8857",
+        "bytes": 11303,
+        "sha256": "8c6bed0e467c0269cc4ebf80c33037de249767ff5f878e4543a7ce973b6ad1af",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4882,8 +4882,8 @@
         "receiptId": "EV-L10-005",
         "filenameStem": "EV-L10-005",
         "path": "receipts/EV-L10-005.json",
-        "bytes": 14025,
-        "sha256": "45311c3d093d5fb91eed1353c7764ed6ff92c13f79530f915603c9366ca009c0",
+        "bytes": 14027,
+        "sha256": "d1893a7b9f38f3fcec0590eadb39580b91a08c64f6d0168022da50eab00b990d",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4891,8 +4891,8 @@
         "receiptId": "EV-L10-006",
         "filenameStem": "EV-L10-006",
         "path": "receipts/EV-L10-006.json",
-        "bytes": 12112,
-        "sha256": "ca7d7dfc6ec928cae9f254b08984fad444fc69d44f9502a9b50c8d5cfd4b9c6b",
+        "bytes": 12113,
+        "sha256": "ece4f837851c0123e08a71cdfe9be1294ce00edf2c5787beea966a49ef90ce9f",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4900,8 +4900,8 @@
         "receiptId": "EV-L10-007",
         "filenameStem": "EV-L10-007",
         "path": "receipts/EV-L10-007.json",
-        "bytes": 12594,
-        "sha256": "ca49a16606eec610334758ad1dd2b51a21afd15de934a60791a5d49cac17c0da",
+        "bytes": 12595,
+        "sha256": "f304eb7156e59be224f8fce8c8f9b99a45fb9fa55515aa1bff02aa599cbf72ca",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4909,8 +4909,8 @@
         "receiptId": "EV-L10-008",
         "filenameStem": "EV-L10-008",
         "path": "receipts/EV-L10-008.json",
-        "bytes": 10848,
-        "sha256": "febf49e048b08c3e6b0412ef9f47edc0a398921f04b485b9e1ca8cd0bab2c137",
+        "bytes": 10849,
+        "sha256": "6f1ca469ba3b4cb24a1bd70ec1cbe73c76df39c587021b4f7f24c719425dfdac",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4918,8 +4918,8 @@
         "receiptId": "EV-L10-009",
         "filenameStem": "EV-L10-009",
         "path": "receipts/EV-L10-009.json",
-        "bytes": 15653,
-        "sha256": "5731946abf98037e1932800b20a357aff74fc9212d5bb7d1e3effb1a528923e8",
+        "bytes": 15654,
+        "sha256": "290f474b049bb350a2d2ea05d96604bd19585d5e033887e4a2b7f915c7e95867",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4927,8 +4927,8 @@
         "receiptId": "EV-L10-010",
         "filenameStem": "EV-L10-010",
         "path": "receipts/EV-L10-010.json",
-        "bytes": 10865,
-        "sha256": "168e5d8058886b091f181cc53fc8c63f0e0edd72bd1c6868f283f5f0e4dd8fab",
+        "bytes": 10866,
+        "sha256": "3feab97360c2ab3f20ef228eb31156422952cc6e9fff622db0cf8e59a8fa3461",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4937,7 +4937,7 @@
         "filenameStem": "EV-L2-001",
         "path": "receipts/EV-L2-001.json",
         "bytes": 13253,
-        "sha256": "bedc1d2ed35bc59003a77e74a30683b4f4bf552dc0558145b1502108dd4dbbed",
+        "sha256": "bf6145e227f38c3607d04959ccf4d388af37ec28488781a1b97b1789884db008",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4946,7 +4946,7 @@
         "filenameStem": "EV-L2-002",
         "path": "receipts/EV-L2-002.json",
         "bytes": 14464,
-        "sha256": "aceccbf8c253e9b7a8ae628bd79633f15e58be4fd3f72a43a5866002a1632911",
+        "sha256": "f80aad9dbf7a94f8c29527b970d47ea53e4eb06edf6893eb70d63814366823a1",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4955,7 +4955,7 @@
         "filenameStem": "EV-L2-003",
         "path": "receipts/EV-L2-003.json",
         "bytes": 15709,
-        "sha256": "d170b1b7d317833a4afef4a75acd7995d9b0214f64b95c2dbf6a3cde2a0a90c1",
+        "sha256": "7a651ad4536bbd831406a4866eb1cdcce9bfe9cdd34df6a5cbac6e7efbb67d2f",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4964,7 +4964,7 @@
         "filenameStem": "EV-L2-004",
         "path": "receipts/EV-L2-004.json",
         "bytes": 13307,
-        "sha256": "a901fd24aec4b6b8d2ff59c271a8738a6367dd563075cfbf35095479986cbee5",
+        "sha256": "5b339aa699cda624799e8ba2d6776a86e4b7d8d8c4a8d1574902eaebccd835e7",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4973,7 +4973,7 @@
         "filenameStem": "EV-L2-005",
         "path": "receipts/EV-L2-005.json",
         "bytes": 15166,
-        "sha256": "b5b9330046838bc9d3c10ec0b31113c850cd04c16f233aced2d14d73ac841c54",
+        "sha256": "2a8018ba4ea6809df436cf1fc2dfea66af6884466ebcb555e9f21afce80e69b2",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4982,7 +4982,7 @@
         "filenameStem": "EV-L5-001",
         "path": "receipts/EV-L5-001.json",
         "bytes": 15757,
-        "sha256": "4a0fa2e06606fce6d135896ed4c3694cb420aabb7c6cc61847eacaa2a9d1cc33",
+        "sha256": "0317e39b1310dbf71d5dfdfde22b154716be7cc50d15adae3b552750a080453d",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -4990,8 +4990,8 @@
         "receiptId": "EV-L5-002",
         "filenameStem": "EV-L5-002",
         "path": "receipts/EV-L5-002.json",
-        "bytes": 375221,
-        "sha256": "ba07c4251d100445ed10959de2dfa71473528ed7e1f7e78913db830b512d5ec6",
+        "bytes": 498027,
+        "sha256": "6de6e091463000a7c34eaa7c4cd3e920a24e0df6ef0b6c04bcc64944d84a05f6",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5000,7 +5000,7 @@
         "filenameStem": "EV-L5-003",
         "path": "receipts/EV-L5-003.json",
         "bytes": 33103,
-        "sha256": "cddbd45a520bc8044e05f677c38337ba8db56ef7d0e84f97834b981f8f9a3bbe",
+        "sha256": "c5f4f6cdad4120796b74dbc9e2954d3e53d785f2679f49f8ba1b5db13ff1543d",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5009,7 +5009,7 @@
         "filenameStem": "EV-L5-004",
         "path": "receipts/EV-L5-004.json",
         "bytes": 17039,
-        "sha256": "1fbda8d7368a72cca9237b3a3921df7c09020b9ed007c9ccc98c4c26807a3103",
+        "sha256": "c5c4a2664da4c44058137b068534840dddde2a35d2fcf22f6b363c0ab7857375",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5018,7 +5018,7 @@
         "filenameStem": "EV-L5-005",
         "path": "receipts/EV-L5-005.json",
         "bytes": 10349,
-        "sha256": "e70431a203d9f9a54928924938b2987150c5d2b99576ee9cb86ea0390a94c163",
+        "sha256": "b8a06133c75468c0539edc8f20eebdd3fba634bb302256d119468994dd217055",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5027,7 +5027,7 @@
         "filenameStem": "EV-L5-006",
         "path": "receipts/EV-L5-006.json",
         "bytes": 11114,
-        "sha256": "59b455c38a50ba86a785c83be470b1b710492e0f846c8f1968be9c427508a0c0",
+        "sha256": "a0b9327184a180e4c9a6a31d6de7147650d46c2db83f2b54cc73cd19d88bd923",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5036,7 +5036,7 @@
         "filenameStem": "EV-L5-007",
         "path": "receipts/EV-L5-007.json",
         "bytes": 13611,
-        "sha256": "5e5c58f70e93376c4df570fa4818c1c2e7763ec8213d5b69715f2827dbc0ddce",
+        "sha256": "8e370d1c22d6120f06bed7d8f51dc43bf9e884aec97da4b091e9979f81896e99",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5045,7 +5045,7 @@
         "filenameStem": "EV-L5-008",
         "path": "receipts/EV-L5-008.json",
         "bytes": 13140,
-        "sha256": "449aab068ed8d286bda559a2f2aa7bd31fb49a1e28908e88febc75fd053f4645",
+        "sha256": "7720d8f092cfb11b4674182dc64fc33ca8b5b0848f9e962f1df57dd0714de026",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5053,8 +5053,8 @@
         "receiptId": "EV-L6-001",
         "filenameStem": "EV-L6-001",
         "path": "receipts/EV-L6-001.json",
-        "bytes": 10544,
-        "sha256": "671a0bc98e20d8a34d5a8b85cf350a5a260d077ee3a8bbb74ae1e0bd520127d4",
+        "bytes": 10545,
+        "sha256": "c55d5e5a03534f39f1270669714e139667d39226d61fba1fa45dea596fd8d14f",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5062,8 +5062,8 @@
         "receiptId": "EV-L6-002",
         "filenameStem": "EV-L6-002",
         "path": "receipts/EV-L6-002.json",
-        "bytes": 10753,
-        "sha256": "2e973ac205acf985a8f7fe9b0287ac9f50933fef338651b682db3b620802f11a",
+        "bytes": 10754,
+        "sha256": "68c37792350f2769d0952585dc645edc11119fa369f9db89d47fcadcbbc009df",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5071,8 +5071,8 @@
         "receiptId": "EV-L6-003",
         "filenameStem": "EV-L6-003",
         "path": "receipts/EV-L6-003.json",
-        "bytes": 12029,
-        "sha256": "1eae55cc91b9db8dca38c7c27aa1062987e5c39507c848421b32ee5cd2d2df3b",
+        "bytes": 12030,
+        "sha256": "ff0ee18bd9d7abef591277dcdb5afc78035f48267f055479722ea382fc2754a1",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5080,8 +5080,8 @@
         "receiptId": "EV-L6-004",
         "filenameStem": "EV-L6-004",
         "path": "receipts/EV-L6-004.json",
-        "bytes": 11196,
-        "sha256": "37b771b36d113e066d7bbe461d86640282ad30275fbf50e7073b61ea78ead120",
+        "bytes": 11197,
+        "sha256": "74270065c689da64047d97b43138dd744f00ce4b594561f36b7ee399eabf4620",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5089,8 +5089,8 @@
         "receiptId": "EV-L6-005",
         "filenameStem": "EV-L6-005",
         "path": "receipts/EV-L6-005.json",
-        "bytes": 11848,
-        "sha256": "ccc99c63de422b838960aa3541f74b4cd0266530c28177c53d78590014ecfdae",
+        "bytes": 11849,
+        "sha256": "53356cb0fd2094200025e00343792343881a9c97d5b45b485bc2e2bf868882eb",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5098,8 +5098,8 @@
         "receiptId": "EV-L6-006",
         "filenameStem": "EV-L6-006",
         "path": "receipts/EV-L6-006.json",
-        "bytes": 12786,
-        "sha256": "04a5d80198f401b5b1496fb3c5124c939806b3a956f84f37e8c814fdd9901923",
+        "bytes": 12787,
+        "sha256": "00568711668c8feb8719c2eda5d553b8705e53e0f0566509c719795f4b726b33",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5107,8 +5107,8 @@
         "receiptId": "EV-L6-007",
         "filenameStem": "EV-L6-007",
         "path": "receipts/EV-L6-007.json",
-        "bytes": 12683,
-        "sha256": "5bbbaef890bfde0809309eff301cd6f2d719ad184dac1d221b1d1281e7d972ff",
+        "bytes": 12684,
+        "sha256": "ba7670382c1f2fb85d1454a1b6c132087664b95149b1d5c45c72f53a7e8622a8",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5116,8 +5116,8 @@
         "receiptId": "EV-L7-001",
         "filenameStem": "EV-L7-001",
         "path": "receipts/EV-L7-001.json",
-        "bytes": 10033,
-        "sha256": "5ecd80690c190a93c622e4102e067b0f40c635ebdcd3bf70d644c88702c1e603",
+        "bytes": 10034,
+        "sha256": "97188ab70697478341b2f36954c19682ed2d0637dd6538ff9727cf7c7585fbc2",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5125,8 +5125,8 @@
         "receiptId": "EV-L7-003",
         "filenameStem": "EV-L7-003",
         "path": "receipts/EV-L7-003.json",
-        "bytes": 12247,
-        "sha256": "7714ed79149793033cd64ed850f6ec5cedd101e09d8b67c0311555946616dce1",
+        "bytes": 12248,
+        "sha256": "58d952c550b53e6b6f31fac70a36426f491e6cfd541ee0a0e8932af32a7cbe90",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5134,8 +5134,8 @@
         "receiptId": "EV-L7-004",
         "filenameStem": "EV-L7-004",
         "path": "receipts/EV-L7-004.json",
-        "bytes": 13259,
-        "sha256": "f2a105e8db2ea494bbce206f3db18cf7c7a246e300006dbda94d64351878a628",
+        "bytes": 13260,
+        "sha256": "d6cd9cf1c5ad3a7a2ab429d7a032219c60ec92b1136a49d1008dcab5817287b3",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5144,7 +5144,7 @@
         "filenameStem": "EV-L7-005",
         "path": "receipts/EV-L7-005.json",
         "bytes": 13253,
-        "sha256": "2ff7766cddaea9ed0cd1634f8b1fbb92883a465e2672151fd7511b95893cd4d4",
+        "sha256": "79dcff116b261581ee724a0f299f7c83e0a5c532b77a3ceb339987eefd568e99",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5153,7 +5153,7 @@
         "filenameStem": "EV-L7-006",
         "path": "receipts/EV-L7-006.json",
         "bytes": 11771,
-        "sha256": "57ad1a4c21f4f6e92ac9bfd294a1ee4ad8c5dcc971f9a76e4ab5b91b16851e89",
+        "sha256": "276cce8e1606288c9f84cb4a7e9cb8b3c619fbb7171b84b2de8b4448de156fb1",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5162,7 +5162,7 @@
         "filenameStem": "EV-L7-007",
         "path": "receipts/EV-L7-007.json",
         "bytes": 13346,
-        "sha256": "149b3cc5d99736b803c831d71484bc924d33e0e6da1a3d1f1b0f21e13291cd14",
+        "sha256": "e41b4e139f3636f995d4caeb331e4912c7541ecf6868c51cadd0649176dc3d4d",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5171,7 +5171,7 @@
         "filenameStem": "EV-L7-008",
         "path": "receipts/EV-L7-008.json",
         "bytes": 11600,
-        "sha256": "e3641414b2d818f993589aff6fc738e46201aef8617990e5300a19488444e2b3",
+        "sha256": "9fb8f25b21bcd582b07e72ef04c83b1f8856a5d35915f5a71fb95509c52d91ac",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5180,7 +5180,7 @@
         "filenameStem": "EV-L8-015",
         "path": "receipts/EV-L8-015.json",
         "bytes": 16188,
-        "sha256": "3a55c395e29022768ddfced966745e0e88dda022adaf29003c9eea5d8fff539e",
+        "sha256": "1713b399b0f00d04fcf993c123665d3d8003898cfb625a33965757a420012dde",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5189,7 +5189,7 @@
         "filenameStem": "EV-L8-016",
         "path": "receipts/EV-L8-016.json",
         "bytes": 720151,
-        "sha256": "613996c75a8feb02eea6a85c374be66bae2be0d06e6d1d066328260ce4cf5ff1",
+        "sha256": "66681fabe5eefd37458ba3cff0dc6e1877669b3e961d809da212b3b1f4831914",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5198,7 +5198,7 @@
         "filenameStem": "EV-L8-017",
         "path": "receipts/EV-L8-017.json",
         "bytes": 22744,
-        "sha256": "fed48587d1c7599744f795e13daea3c66d599ed915cef09a92d4892d23b0cf15",
+        "sha256": "a785eb94b94fa37717a07e6ea2fabff501b9a51aecf22ad4c113b3b6c6cd6d63",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5207,7 +5207,7 @@
         "filenameStem": "EV-L8-018",
         "path": "receipts/EV-L8-018.json",
         "bytes": 16857,
-        "sha256": "72aecbfd0cb7dafe3f34ace561bba1deb205c33aa32d6e48b16c2678f59cfc00",
+        "sha256": "70a0410bdb26c740a60568229ab225f42a0e8c58751ca1dcd1369def8da7f322",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5215,8 +5215,8 @@
         "receiptId": "EV-L8-019",
         "filenameStem": "EV-L8-019",
         "path": "receipts/EV-L8-019.json",
-        "bytes": 38559,
-        "sha256": "1fa8d81ac08af2af42e15aa48638aad4c30643ef05fa866ba635bbc14e05536d",
+        "bytes": 38560,
+        "sha256": "cae085554ee85ef47645e4d8dffd99b158f818bd29577390b043c89f5630af59",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5224,8 +5224,8 @@
         "receiptId": "EV-L9-001",
         "filenameStem": "EV-L9-001",
         "path": "receipts/EV-L9-001.json",
-        "bytes": 9821,
-        "sha256": "8e72889e3579813cd70983458e67bb4cedd7f852743db23799267f6433534314",
+        "bytes": 9822,
+        "sha256": "37ba14cad4dc91d84819548c5fbf1f7dfe634c5d834a36499fa2567ee0c9c4b9",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5233,8 +5233,8 @@
         "receiptId": "EV-L9-002",
         "filenameStem": "EV-L9-002",
         "path": "receipts/EV-L9-002.json",
-        "bytes": 9969,
-        "sha256": "66750a60577396793560e68f4f807846a9ba9d8e10569971e09d6d708d2114d5",
+        "bytes": 9970,
+        "sha256": "d445885fc89311dfc8644b512b012e4374f6e3ea4c865eede6bf2b00ed40f744",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5242,8 +5242,8 @@
         "receiptId": "EV-L9-003",
         "filenameStem": "EV-L9-003",
         "path": "receipts/EV-L9-003.json",
-        "bytes": 10604,
-        "sha256": "3f91b85db3f6060e15b4e08e2635733ec43bf1843dcc42493540c2ce1611589d",
+        "bytes": 10605,
+        "sha256": "dcb46b89b67f7664a9bce2f93972ed8912633b6c1a932370f4741f33145ae56d",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5251,8 +5251,8 @@
         "receiptId": "EV-L9-004",
         "filenameStem": "EV-L9-004",
         "path": "receipts/EV-L9-004.json",
-        "bytes": 9845,
-        "sha256": "27d901b63df3bc43129e97eb319cc438fd37cedf3644c9a5cfe2bfef8e34645c",
+        "bytes": 9846,
+        "sha256": "d251921079f7b9f987c813116077cc7a1a96034ff34f04f882fe047ffeb2750b",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5260,8 +5260,8 @@
         "receiptId": "EV-L9-005",
         "filenameStem": "EV-L9-005",
         "path": "receipts/EV-L9-005.json",
-        "bytes": 9976,
-        "sha256": "629309dca3c2a0b267608296b17a3368d762d5a7e0a183ecb0b5871b79ac8871",
+        "bytes": 9977,
+        "sha256": "44ee1542785e08f3f3698421f7bbc1f4dd360275a9e13dbe6e1888383c561666",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5269,8 +5269,8 @@
         "receiptId": "EV-L9-006",
         "filenameStem": "EV-L9-006",
         "path": "receipts/EV-L9-006.json",
-        "bytes": 9945,
-        "sha256": "7895674645b8aebeaf212545e942a5dfd41436040d74e955c0ba074e42d8e16d",
+        "bytes": 9946,
+        "sha256": "18caf3f8fac69bb8e3cfcf31dc54111f919c6ecea01f4a8f692f663b8e0f0f89",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5278,8 +5278,8 @@
         "receiptId": "EV-L9-007",
         "filenameStem": "EV-L9-007",
         "path": "receipts/EV-L9-007.json",
-        "bytes": 10016,
-        "sha256": "25c72d10721aeb943858f2c3643f94d581b0fa58900fd4cd80f751564b530bd2",
+        "bytes": 10017,
+        "sha256": "07157c00d90b0485d83a14827ebf6ab3cbd216cf3bc3e065e6ada2c480f3adc7",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5287,8 +5287,8 @@
         "receiptId": "EV-L9-008",
         "filenameStem": "EV-L9-008",
         "path": "receipts/EV-L9-008.json",
-        "bytes": 9931,
-        "sha256": "45776bfbfd58bbef6a76b29acbb48ea3638f260e88a4a35cfe2da35284e66dcd",
+        "bytes": 9932,
+        "sha256": "d79fa695562b735a4e6573c0fd97082886c741c24f62a3c59de04531b823174a",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5296,8 +5296,8 @@
         "receiptId": "EV-L9-009",
         "filenameStem": "EV-L9-009",
         "path": "receipts/EV-L9-009.json",
-        "bytes": 10208,
-        "sha256": "dbc7878d9128afc1cefc78f7fd8758708fbf236098ae8bab5645a457a7063050",
+        "bytes": 10209,
+        "sha256": "f7a64267ff126a5efa7662eccd0a7a04f5bbd8a9080b40c547e0242184bdadb9",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5305,8 +5305,8 @@
         "receiptId": "EV-L9-010",
         "filenameStem": "EV-L9-010",
         "path": "receipts/EV-L9-010.json",
-        "bytes": 9969,
-        "sha256": "65577d479081c32f49224917761b89269ba77a23099deb6c52f36ea3a43ff937",
+        "bytes": 9970,
+        "sha256": "681ba2dc53a3c6a7252f56e5e4b1dede0a921783a58c21569a19e4c8843f1e9b",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5314,8 +5314,8 @@
         "receiptId": "EV-L9-011",
         "filenameStem": "EV-L9-011",
         "path": "receipts/EV-L9-011.json",
-        "bytes": 10030,
-        "sha256": "ac83486e3955e8a0245ff2295a48674fa178e7581085d506c58ad59d9c562409",
+        "bytes": 10031,
+        "sha256": "27b97f914a9732450f9cc2842e8e0a1e517adaaac5c2412aa03c6eac632205fc",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5323,8 +5323,8 @@
         "receiptId": "EV-L9-012",
         "filenameStem": "EV-L9-012",
         "path": "receipts/EV-L9-012.json",
-        "bytes": 9978,
-        "sha256": "5920d07de089008cfecf7c2bebb357a4f20b16075e0629eb4d96cd79bcc7b485",
+        "bytes": 9979,
+        "sha256": "5392f309e6b3539b45c2997990e4bbc04c5477f79ae2d4310267039ec2c8b47b",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5332,8 +5332,8 @@
         "receiptId": "EV-L9-013",
         "filenameStem": "EV-L9-013",
         "path": "receipts/EV-L9-013.json",
-        "bytes": 14364,
-        "sha256": "8e3757135928451c59fe682eae5e6903e1c18ce080d336724367440df5770a18",
+        "bytes": 14365,
+        "sha256": "097e592243cc6de79bcf1e7bd6b658370f89a54038e1ce1283d4c575ed8117eb",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5341,13 +5341,13 @@
         "receiptId": "EV-L9-014",
         "filenameStem": "EV-L9-014",
         "path": "receipts/EV-L9-014.json",
-        "bytes": 12305,
-        "sha256": "40a686c13607fdbf515b3d8d464b1e233748b514a4a67e3920e4fe6bc47d127f",
+        "bytes": 12306,
+        "sha256": "8330e45e5411bb7b1a02043742df79d13801ce3e212fcca2398bc28911593d5a",
         "lane": "L9",
         "family": "owned_evidence_core"
       }
     ]
   },
   "receiptCountMeaning": "receiptCount/freshEquivalentCount/freshL8Count describe evidence-core-owned generated receipts; ownedReceiptCount + additiveReceiptCount = totalReceiptCount across shared receipts/*.json.",
-  "inventoryUpdatedAtUtc": "2026-12-19T23:20:12Z"
+  "inventoryUpdatedAtUtc": "2026-12-20T08:32:16Z"
 }

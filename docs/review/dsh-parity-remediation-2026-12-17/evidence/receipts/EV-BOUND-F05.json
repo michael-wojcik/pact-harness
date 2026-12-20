@@ -13,10 +13,10 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-19T23:09:08Z",
-  "endedAtUtc": "2026-12-19T23:09:12Z",
+  "startedAtUtc": "2026-12-20T08:15:51Z",
+  "endedAtUtc": "2026-12-20T08:15:55Z",
   "baseline": {
-    "head": "01f1c1a55d35e8e68996e702cb4f10a0668d0ca9",
+    "head": "74288702aeb6c236ef6fea234014328bd58620bd",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -103,8 +103,8 @@
         "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
       },
       "index.js": {
-        "bytes": 148576,
-        "sha256": "d5a1f8a8a23e5bf2af162a33bb46cf6c1bac30499b0a143d4eceda5e61f551bf"
+        "bytes": 150977,
+        "sha256": "c938b16891e31ea7cf0922525ec895fcb1978a67e01eec5a2a5a19bc41958bb2"
       },
       "lib/decisions.js": {
         "bytes": 29294,
@@ -147,8 +147,8 @@
         "sha256": "15bdb5ce9d30181ba45c9781354a1db231caf1b00272e0b0e6f0fa1b9ede12fe"
       },
       "lib/tools.js": {
-        "bytes": 54052,
-        "sha256": "9f311a1f45ee32bc36c7af1e0ac68b509cf5d7d6f59e0eea365e502bda060059"
+        "bytes": 54457,
+        "sha256": "2f0a29358485369d41a798e8114fc731408047c46faf98f3d73150f9417c70e4"
       },
       "lib/worker.js": {
         "bytes": 32137,
@@ -190,7 +190,7 @@
       ],
       "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
       "exitCode": 0,
-      "durationMs": 3252.9
+      "durationMs": 3632.3
     }
   ],
   "expected": {
@@ -358,8 +358,8 @@
           "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
         },
         "index.js": {
-          "bytes": 148576,
-          "sha256": "d5a1f8a8a23e5bf2af162a33bb46cf6c1bac30499b0a143d4eceda5e61f551bf"
+          "bytes": 150977,
+          "sha256": "c938b16891e31ea7cf0922525ec895fcb1978a67e01eec5a2a5a19bc41958bb2"
         },
         "lib/decisions.js": {
           "bytes": 29294,
@@ -402,8 +402,8 @@
           "sha256": "15bdb5ce9d30181ba45c9781354a1db231caf1b00272e0b0e6f0fa1b9ede12fe"
         },
         "lib/tools.js": {
-          "bytes": 54052,
-          "sha256": "9f311a1f45ee32bc36c7af1e0ac68b509cf5d7d6f59e0eea365e502bda060059"
+          "bytes": 54457,
+          "sha256": "2f0a29358485369d41a798e8114fc731408047c46faf98f3d73150f9417c70e4"
         },
         "lib/worker.js": {
           "bytes": 32137,
@@ -412,7 +412,7 @@
       }
     },
     "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
-    "timestamp": "2026-12-19T23:09:09.430Z",
+    "timestamp": "2026-12-20T08:15:52.229Z",
     "observation": {
       "boundary": "controlled synthetic canonical tools/pre-execute event through the real adapter wire and real pinned-hook worker; NOT a live installed-host invocation",
       "controlKind": "direct ctx.emit of a controlled synthetic canonical uppercase Write event (hook-frame-shaped fixture), evaluated by the real adapter listener and real pinned-hook worker",
@@ -570,8 +570,8 @@
   "rawArtifacts": [
     {
       "path": "boundaries/host-contract-report.json",
-      "bytes": 308228,
-      "sha256": "b14a9ec9c72127fca43b2b7e9865a06113862fabc0402d2475b422f06afa6965"
+      "bytes": 308229,
+      "sha256": "f5b1dc222a51603ba3faefd9f2c490b8190a242455201f23f26236fbd2727d45"
     }
   ],
   "controls": {

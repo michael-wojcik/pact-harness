@@ -24,7 +24,7 @@
           "source": "reconciled",
           "synthesized": true,
           "reason": "disposed-without-session_end",
-          "ts": "2026-12-19T23:03:54Z"
+          "ts": "2026-12-20T03:59:58Z"
         }
       ],
       "markers": [
@@ -97,7 +97,7 @@
           "source": "reconciled",
           "synthesized": true,
           "reason": "disposed-without-session_end",
-          "ts": "2026-12-19T23:03:54Z"
+          "ts": "2026-12-20T03:59:58Z"
         }
       ],
       "markers": [
@@ -151,7 +151,7 @@
             "source": "reconciled",
             "synthesized": true,
             "reason": "disposed-without-session_end",
-            "ts": "2026-12-19T23:03:54Z"
+            "ts": "2026-12-20T03:59:58Z"
           }
         ],
         "markers": [
@@ -193,7 +193,7 @@
           "source": "reconciled",
           "synthesized": true,
           "reason": "disposed-without-session_end",
-          "ts": "2026-12-19T23:03:54Z"
+          "ts": "2026-12-20T03:59:58Z"
         }
       ],
       "markers": [
@@ -328,11 +328,11 @@
           "v": 1,
           "type": "session_start",
           "session_id": "adopted-closed",
-          "project_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-3yz13vum/project",
+          "project_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-vv6vf3ik/project",
           "source": "adopted",
           "synthesized": true,
           "reason": "adopted-after-close",
-          "ts": "2026-12-19T23:03:54Z"
+          "ts": "2026-12-20T03:59:58Z"
         }
       ],
       "markers": [],
@@ -455,11 +455,11 @@
             "v": 1,
             "type": "session_start",
             "session_id": "adopt-fail",
-            "project_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-3yz13vum/project",
+            "project_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-vv6vf3ik/project",
             "source": "adopted",
             "synthesized": true,
             "reason": "adopted-after-close",
-            "ts": "2026-12-19T23:03:54Z"
+            "ts": "2026-12-20T03:59:59Z"
           }
         ]
       }
