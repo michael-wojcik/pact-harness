@@ -36,7 +36,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from .. import __version__
 from ..adapters.antigravity_bridge import (
@@ -1620,6 +1620,22 @@ def _render_wrapped_skill_md(
     if len(rendered.encode("utf-8")) <= MAX_SKILL_BODY_BYTES:
         return rendered
 
+    header_only_parts: list[str] = [
+        heading_line,
+        "",
+        (
+            f"> **Full instructions ({reported_bytes:,} bytes)**: This skill exceeds "
+            f"Antigravity's {MAX_SKILL_BODY_BYTES:,}-byte inline `SKILL.md` limit. "
+            f"Before executing this workflow or applying this skill, call `read_file` on "
+            f"`{full_ref_rel}` in this skill directory to read the complete instructions."
+        ),
+    ]
+    if plugin_root_note:
+        header_only_parts.extend(["", plugin_root_note])
+    rendered = header_prefix + "\n".join(header_only_parts).rstrip() + "\n"
+    if len(rendered.encode("utf-8")) <= MAX_SKILL_BODY_BYTES:
+        return rendered
+
     if plugin_root_note:
         minimal_with_note = (
             f"{heading_line}\n\n"
@@ -2964,6 +2980,32 @@ _FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
 _WRAPPED_CMD_LINK_RE = re.compile(r"^\.\./\.\./commands/([A-Za-z0-9_-]+)\.md$")
 
 
+def _fence_open_token(line: str) -> str | None:
+    """Return the CommonMark §4.5 opening fence token on ``line``, or None.
+
+    Backtick fence info strings cannot contain backticks (CommonMark §4.5), so
+    an inline triple-backtick code span such as `` ```foo``` `` does not open a
+    fenced code block.
+    """
+    open_match = _FENCE_OPEN_RE.match(line)
+    if open_match is None:
+        return None
+    tok = open_match.group(1)
+    if tok[0] == "`" and "`" in line[open_match.end() :]:
+        return None
+    return tok
+
+
+def _is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
+    """Return True if ``line`` closes an open fenced code block (CommonMark §4.5)."""
+    stripped = line.lstrip(" ")
+    return (
+        len(line) - len(stripped) <= 3
+        and stripped.startswith(fence_char * fence_len)
+        and stripped.rstrip("\r\n \t").strip(fence_char) == ""
+    )
+
+
 def _inline_code_ranges(line: str) -> list[tuple[int, int]]:
     """Return ``(start, end)`` spans for CommonMark inline backtick code spans."""
     ranges: list[tuple[int, int]] = []
@@ -3013,13 +3055,11 @@ def _rewrite_markdown_links(
     fence_len = 0
     for line in text.splitlines(keepends=True):
         if not in_fence:
-            open_match = _FENCE_OPEN_RE.match(line)
-            if open_match and not (
-                open_match.group(1)[0] == "`" and "`" in line[open_match.end() :]
-            ):
+            fence_tok = _fence_open_token(line)
+            if fence_tok is not None:
                 in_fence = True
-                fence_char = open_match.group(1)[0]
-                fence_len = len(open_match.group(1))
+                fence_char = fence_tok[0]
+                fence_len = len(fence_tok)
                 out.append(line)
                 continue
             if "](" not in line:
@@ -3061,12 +3101,7 @@ def _rewrite_markdown_links(
             out.append(_MD_LINK_RE.sub(_replace_match, line))
         else:
             out.append(line)
-            stripped = line.lstrip(" ")
-            if (
-                len(line) - len(stripped) <= 3
-                and stripped.startswith(fence_char * fence_len)
-                and stripped.rstrip("\r\n \t").strip(fence_char) == ""
-            ):
+            if _is_fence_close(line, fence_char, fence_len):
                 in_fence = False
     return "".join(out)
 
@@ -3197,12 +3232,11 @@ def _extract_gfm_heading_anchors(md_text: str) -> set[str]:
     fence_len = 0
     for line in md_text.splitlines():
         if not in_fence:
-            open_match = _FENCE_OPEN_RE.match(line)
-            if open_match:
-                tok = open_match.group(1)
+            fence_tok = _fence_open_token(line)
+            if fence_tok is not None:
                 in_fence = True
-                fence_char = tok[0]
-                fence_len = len(tok)
+                fence_char = fence_tok[0]
+                fence_len = len(fence_tok)
                 continue
             heading_match = _ATX_HEADING_RE.match(line)
             if heading_match:
@@ -3214,19 +3248,14 @@ def _extract_gfm_heading_anchors(md_text: str) -> set[str]:
                     counts[base] = 0
                     anchors.add(base)
         else:
-            stripped = line.lstrip(" ")
-            if (
-                len(line) - len(stripped) <= 3
-                and stripped.startswith(fence_char * fence_len)
-                and stripped.rstrip("\r\n \t").strip(fence_char) == ""
-            ):
+            if _is_fence_close(line, fence_char, fence_len):
                 in_fence = False
     return anchors
 
 
 def _rewrite_markdown_links_with_fragments(
     text: str,
-    transform: Any,
+    transform: Callable[[str, str], str],
 ) -> str:
     """Apply ``transform(path_part, fragment) -> new_path_part`` outside fences and inline code."""
     out: list[str] = []
@@ -3235,12 +3264,11 @@ def _rewrite_markdown_links_with_fragments(
     fence_len = 0
     for line in text.splitlines(keepends=True):
         if not in_fence:
-            open_match = _FENCE_OPEN_RE.match(line)
-            if open_match:
-                tok = open_match.group(1)
+            fence_tok = _fence_open_token(line)
+            if fence_tok is not None:
                 in_fence = True
-                fence_char = tok[0]
-                fence_len = len(tok)
+                fence_char = fence_tok[0]
+                fence_len = len(fence_tok)
                 out.append(line)
                 continue
             code_ranges = _inline_code_ranges(line)
@@ -3277,121 +3305,374 @@ def _rewrite_markdown_links_with_fragments(
             out.append(_MD_LINK_RE.sub(_replace_match, line))
         else:
             out.append(line)
-            stripped = line.lstrip(" ")
-            if (
-                len(line) - len(stripped) <= 3
-                and stripped.startswith(fence_char * fence_len)
-                and stripped.rstrip("\r\n \t").strip(fence_char) == ""
-            ):
+            if _is_fence_close(line, fence_char, fence_len):
                 in_fence = False
     return "".join(out)
+
+
+def _has_symlink_ancestor_within(path: Path, root: Path) -> bool:
+    """Return True if ``path`` or any intermediate component below ``root`` is a symlink."""
+    cur = path
+    while cur != root:
+        try:
+            if cur.is_symlink():
+                return True
+        except OSError:
+            return True
+        parent = cur.parent
+        if parent == cur:
+            return True
+        cur = parent
+    return False
+
+
+def _safe_resolve_within(path: Path, resolved_root: Path, root: Path) -> Path | None:
+    """Resolve ``path`` safely within ``root`` with zero symlink ancestors, or return None."""
+    if _has_symlink_ancestor_within(path, root):
+        return None
+    try:
+        resolved = path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if not resolved.is_relative_to(resolved_root):
+        return None
+    return resolved
+
+
+def _file_mode_or_default(path: Path, default: int = 0o644) -> int:
+    """Return existing permission bits of ``path`` without following symlinks."""
+    try:
+        return stat.S_IMODE(path.lstat().st_mode)
+    except OSError:
+        return default
 
 
 def _retarget_split_skill_anchors(
     destination: Path,
     *,
-    wrapped_skill_refs: Mapping[str, str],
+    wrapped_skill_refs: dict[str, str],
+    owned_md_files: Sequence[Path] | None = None,
+    owned_skill_names: Collection[str] | None = None,
+    owned_skill_files: dict[str, list[str]] | None = None,
+    wrapped_command_skills: list[str] | None = None,
+    wrapped_vendored_skills: list[str] | None = None,
+    command_skill_names: Collection[str] | None = None,
+    command_stem_map: Mapping[str, str] | None = None,
+    portable_workspace: bool = False,
+    previous_source_roots: Sequence[Path] = (),
 ) -> None:
-    """Retarget ``.../SKILL.md#<anchor>`` links pointing at split skills to ``references/full*.md#<anchor>`` (R43-C-N1).
+    """Retarget ``.../SKILL.md#<anchor>`` links pointing at split skills to ``references/full*.md#<anchor>`` (R43-C-N1 / R44-C-B2 / R44-C-S1).
 
-    When a split skill's own ``references/full*.md`` file changes byte length
-    after retargeting, refreshes the ``> **Full instructions (N bytes)**:``
-    header in its ``SKILL.md`` wrapper stub so reported sizes stay exact (R19-N2).
+    Operates strictly on installer-owned Markdown files (when ``owned_md_files``
+    is provided), never mutates unowned user files or skipped skills, guards
+    every ``.resolve()`` against NUL/symlink-loop errors, wraps any owned skill
+    whose ``SKILL.md`` crosses ``MAX_SKILL_BODY_BYTES`` after retargeting (with
+    fixed-point convergence across cross-skill links and manifest tracking), and
+    keeps wrapped ``SKILL.md`` headers strictly ``<= MAX_SKILL_BODY_BYTES`` with
+    exact ``Full instructions (N bytes)`` counts (R19-N2).
     """
     if not wrapped_skill_refs:
         return
-    resolved_dest = destination.resolve()
-    skills_root = destination / "skills"
-    if not skills_root.is_dir() or skills_root.is_symlink():
+    try:
+        resolved_dest = destination.resolve()
+    except (OSError, ValueError, RuntimeError):
         return
+    skills_root = destination / "skills"
+    resolved_skills_root = _safe_resolve_within(skills_root, resolved_dest, destination)
+    if resolved_skills_root is None or not skills_root.is_dir():
+        return
+
+    owned_skill_set: set[str] | None = (
+        set(owned_skill_names) if owned_skill_names is not None else None
+    )
+    cmd_skill_set: set[str] = (
+        set(command_skill_names) if command_skill_names is not None else set()
+    )
 
     # Map resolved SKILL.md -> (resolved_full_ref_path, stub_anchors, full_anchors)
     split_targets: dict[Path, tuple[Path, set[str], set[str]]] = {}
-    # Map resolved full_ref_path -> (wrapper_skill_md_path, original_utf8_bytes)
-    full_ref_wrappers: dict[Path, tuple[Path, int]] = {}
-    for skill_name, full_ref_rel in wrapped_skill_refs.items():
+    # Map resolved full_ref_path -> (skill_name, full_ref_rel, stub_path, original_utf8_bytes)
+    full_ref_wrappers: dict[Path, tuple[str, str, Path, int]] = {}
+    # Map resolved stub SKILL.md -> (skill_name, full_ref_rel, full_path)
+    stub_to_full: dict[Path, tuple[str, str, Path]] = {}
+
+    def _register_split_skill(skill_name: str, full_ref_rel: str) -> None:
+        if owned_skill_set is not None and skill_name not in owned_skill_set:
+            return
         skill_dir = skills_root / skill_name
+        if skill_dir.is_symlink() or not skill_dir.is_dir():
+            return
         stub_path = skill_dir / "SKILL.md"
         full_path = skill_dir / full_ref_rel
+        resolved_stub = _safe_resolve_within(stub_path, resolved_dest, destination)
+        resolved_full = _safe_resolve_within(full_path, resolved_dest, destination)
         if (
-            stub_path.is_symlink()
+            resolved_stub is None
+            or resolved_full is None
             or not stub_path.is_file()
-            or full_path.is_symlink()
             or not full_path.is_file()
         ):
-            continue
+            return
         try:
             stub_text = stub_path.read_text(encoding="utf-8")
             full_text = full_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
-            continue
-        resolved_stub = stub_path.resolve()
-        resolved_full = full_path.resolve()
+            return
         split_targets[resolved_stub] = (
             resolved_full,
             _extract_gfm_heading_anchors(stub_text),
             _extract_gfm_heading_anchors(full_text),
         )
-        full_ref_wrappers[resolved_full] = (stub_path, len(full_text.encode("utf-8")))
+        full_ref_wrappers[resolved_full] = (
+            skill_name,
+            full_ref_rel,
+            stub_path,
+            len(full_text.encode("utf-8")),
+        )
+        stub_to_full[resolved_stub] = (skill_name, full_ref_rel, full_path)
+
+    for skill_name, full_ref_rel in list(wrapped_skill_refs.items()):
+        _register_split_skill(skill_name, full_ref_rel)
 
     if not split_targets:
         return
 
     md_files: list[Path] = []
-    for subdir_name in ("agents", "protocols", "reference", "rules", "skills"):
-        subdir = destination / subdir_name
-        if not subdir.is_dir() or subdir.is_symlink():
-            continue
-        for candidate in sorted(subdir.rglob("*.md")):
-            if candidate.is_symlink() or not candidate.is_file():
-                continue
-            resolved_cand = candidate.resolve()
-            if not resolved_cand.is_relative_to(resolved_dest):
-                continue
-            md_files.append(candidate)
+    seen_md: set[Path] = set()
 
-    for md_file in md_files:
-        try:
-            original = md_file.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        md_parent = md_file.parent.resolve()
+    def _add_md_candidate(candidate: Path) -> None:
+        if candidate.suffix != ".md":
+            return
+        resolved_cand = _safe_resolve_within(candidate, resolved_dest, destination)
+        if resolved_cand is None or not candidate.is_file() or resolved_cand in seen_md:
+            return
+        seen_md.add(resolved_cand)
+        md_files.append(candidate)
 
-        def _transform_pair(
-            path_part: str,
-            fragment: str,
-            _parent: Path = md_parent,
-        ) -> str:
+    if owned_md_files is not None:
+        for candidate in owned_md_files:
+            _add_md_candidate(candidate)
+    else:
+        for subdir_name in ("agents", "protocols", "reference", "rules", "skills"):
+            subdir = destination / subdir_name
+            if _safe_resolve_within(subdir, resolved_dest, destination) is None:
+                continue
+            if not subdir.is_dir():
+                continue
+            for candidate in sorted(subdir.rglob("*.md")):
+                _add_md_candidate(candidate)
+
+    def _rerender_wrapped_stub(
+        skill_name: str,
+        full_ref_rel: str,
+        stub_path: Path,
+        full_text: str,
+    ) -> str:
+        existing_stub = stub_path.read_text(encoding="utf-8")
+        stub_front, _ = split_frontmatter(existing_stub)
+        raw_name = stub_front.get("name")
+        cand_name = raw_name.strip() if isinstance(raw_name, str) else ""
+        declared_name = (
+            cand_name
+            if cand_name and _SAFE_ENTRY_NAME_RE.fullmatch(cand_name)
+            else skill_name
+        )
+        declared_desc = (
+            str(stub_front.get("description") or "").strip() or f"PACT {skill_name} skill"
+        )
+        full_body = (
+            full_text if skill_name in cmd_skill_set else split_frontmatter(full_text)[1]
+        )
+        needs_note = (
+            "> **Portable workspace note**:" in existing_stub
+            or (portable_workspace and "${PACT_PLUGIN_ROOT}" in full_text)
+        )
+        return _render_wrapped_skill_md(
+            name=declared_name,
+            description=declared_desc,
+            full_body=full_body,
+            full_ref_rel=full_ref_rel,
+            portable_plugin_root_note=needs_note,
+            full_ref_bytes=len(full_text.encode("utf-8")),
+        )
+
+    def _wrap_newly_oversized_skill(
+        skill_name: str,
+        skill_md_path: Path,
+        updated_text: str,
+    ) -> Path:
+        skill_dir = skill_md_path.parent
+        refs_dir = skill_dir / "references"
+        if refs_dir.is_symlink():
+            if _is_owned_skill_link(refs_dir, previous_source_roots):
+                refs_dir.unlink()
+            else:
+                raise AntigravityInstallError(
+                    f"{refs_dir} is a foreign symlink; refusing to overwrite"
+                )
+        _ensure_real_dir(refs_dir)
+        os.chmod(refs_dir, 0o755)
+        full_ref_name = (
+            "full-skill.md"
+            if ((refs_dir / "full.md").exists() or (refs_dir / "full.md").is_symlink())
+            else "full.md"
+        )
+        full_ref_rel = f"references/{full_ref_name}"
+        full_dest = refs_dir / full_ref_name
+        if full_dest.is_symlink():
+            if _is_owned_skill_link(full_dest, previous_source_roots):
+                full_dest.unlink()
+            else:
+                raise AntigravityInstallError(
+                    f"{full_dest} is a foreign symlink; refusing to overwrite"
+                )
+        front, body = split_frontmatter(updated_text)
+        is_cmd = skill_name in cmd_skill_set
+        if is_cmd:
+            full_ref_text = _shift_wrapped_skill_links(
+                body.lstrip("\n"),
+                command_stem_map=command_stem_map,
+            )
+            if full_ref_text and not full_ref_text.endswith("\n"):
+                full_ref_text += "\n"
+        else:
+            full_ref_text = _shift_wrapped_skill_links(
+                updated_text,
+                command_stem_map=command_stem_map,
+            )
+        _write_text_nofollow(full_dest, full_ref_text, mode=0o644)
+
+        raw_name = front.get("name")
+        cand_name = raw_name.strip() if isinstance(raw_name, str) else ""
+        declared_name = (
+            cand_name
+            if cand_name and _SAFE_ENTRY_NAME_RE.fullmatch(cand_name)
+            else skill_name
+        )
+        declared_desc = (
+            str(front.get("description") or "").strip() or f"PACT {skill_name} skill"
+        )
+        needs_note = is_cmd and portable_workspace and "${PACT_PLUGIN_ROOT}" in full_ref_text
+        wrapper_md = _render_wrapped_skill_md(
+            name=declared_name,
+            description=declared_desc,
+            full_body=body,
+            full_ref_rel=full_ref_rel,
+            portable_plugin_root_note=needs_note,
+            full_ref_bytes=len(full_ref_text.encode("utf-8")),
+        )
+        _write_text_nofollow(
+            skill_md_path,
+            wrapper_md,
+            mode=_file_mode_or_default(skill_md_path),
+        )
+        wrapped_skill_refs[skill_name] = full_ref_rel
+        if is_cmd:
+            if wrapped_command_skills is not None and skill_name not in wrapped_command_skills:
+                wrapped_command_skills.append(skill_name)
+        else:
+            if (
+                wrapped_vendored_skills is not None
+                and skill_name not in wrapped_vendored_skills
+            ):
+                wrapped_vendored_skills.append(skill_name)
+            if owned_skill_files is not None:
+                tracked = set(owned_skill_files.get(skill_name, ()))
+                tracked.add(full_ref_rel)
+                tracked.add("SKILL.md")
+                owned_skill_files[skill_name] = sorted(tracked)
+        _register_split_skill(skill_name, full_ref_rel)
+        return full_dest
+
+    max_passes = (
+        len(owned_skill_set) if owned_skill_set is not None else len(wrapped_skill_refs)
+    ) + 2
+    for _ in range(max_passes):
+        changed_any = False
+        newly_wrapped_any = False
+        for md_file in list(md_files):
+            resolved_cand = _safe_resolve_within(md_file, resolved_dest, destination)
+            if resolved_cand is None or not md_file.is_file():
+                continue
+            md_parent = _safe_resolve_within(md_file.parent, resolved_dest, destination)
+            if md_parent is None:
+                continue
             try:
-                resolved_target = (_parent / path_part).resolve()
-            except OSError:
-                return path_part
-            if not resolved_target.is_relative_to(resolved_dest):
-                return path_part
-            entry = split_targets.get(resolved_target)
-            if entry is None:
-                return path_part
-            full_ref_path, stub_anchors, full_anchors = entry
-            frag_key = fragment.lower()
-            if frag_key in stub_anchors or frag_key not in full_anchors:
-                return path_part
-            return os.path.relpath(full_ref_path, start=_parent).replace(os.sep, "/")
+                original = md_file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
 
-        updated = _rewrite_markdown_links_with_fragments(original, _transform_pair)
-        if updated != original:
-            _write_text_nofollow(md_file, updated, mode=0o644)
-            wrapper_info = full_ref_wrappers.get(md_file.resolve())
-            if wrapper_info is not None:
-                stub_path, old_bytes = wrapper_info
-                new_bytes = len(updated.encode("utf-8"))
-                if new_bytes != old_bytes:
-                    stub_text = stub_path.read_text(encoding="utf-8")
-                    old_hdr = f"> **Full instructions ({old_bytes:,} bytes)**:"
-                    new_hdr = f"> **Full instructions ({new_bytes:,} bytes)**:"
-                    if old_hdr in stub_text:
-                        refreshed = stub_text.replace(old_hdr, new_hdr, 1)
-                        _write_text_nofollow(stub_path, refreshed, mode=0o644)
-                        full_ref_wrappers[md_file.resolve()] = (stub_path, new_bytes)
+            def _transform_pair(
+                path_part: str,
+                fragment: str,
+                _parent: Path = md_parent,
+            ) -> str:
+                try:
+                    resolved_target = (_parent / path_part).resolve()
+                except (OSError, ValueError, RuntimeError):
+                    return path_part
+                if not resolved_target.is_relative_to(resolved_dest):
+                    return path_part
+                entry = split_targets.get(resolved_target)
+                if entry is None:
+                    return path_part
+                full_ref_path, stub_anchors, full_anchors = entry
+                frag_key = fragment.lower()
+                if frag_key in stub_anchors or frag_key not in full_anchors:
+                    return path_part
+                return os.path.relpath(full_ref_path, start=_parent).replace(os.sep, "/")
+
+            updated = _rewrite_markdown_links_with_fragments(original, _transform_pair)
+            if updated == original:
+                continue
+            changed_any = True
+
+            file_mode = _file_mode_or_default(md_file)
+            is_top_skill_md = (
+                md_file.name == "SKILL.md"
+                and md_parent.parent == resolved_skills_root
+                and (owned_skill_set is None or md_file.parent.name in owned_skill_set)
+            )
+            if resolved_cand in stub_to_full:
+                w_skill, w_rel, w_full_path = stub_to_full[resolved_cand]
+                if len(updated.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
+                    try:
+                        full_text = w_full_path.read_text(encoding="utf-8")
+                    except (OSError, UnicodeDecodeError):
+                        full_text = ""
+                    updated = _rerender_wrapped_stub(w_skill, w_rel, md_file, full_text)
+                _write_text_nofollow(md_file, updated, mode=file_mode)
+                _register_split_skill(w_skill, w_rel)
+            elif is_top_skill_md and len(updated.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
+                new_full_dest = _wrap_newly_oversized_skill(
+                    md_file.parent.name, md_file, updated
+                )
+                _add_md_candidate(new_full_dest)
+                newly_wrapped_any = True
+            else:
+                _write_text_nofollow(md_file, updated, mode=file_mode)
+                wrapper_info = full_ref_wrappers.get(resolved_cand)
+                if wrapper_info is not None:
+                    w_skill, w_rel, stub_path, old_bytes = wrapper_info
+                    new_bytes = len(updated.encode("utf-8"))
+                    if new_bytes != old_bytes and stub_path.is_file() and not stub_path.is_symlink():
+                        stub_text = stub_path.read_text(encoding="utf-8")
+                        old_hdr = f"> **Full instructions ({old_bytes:,} bytes)**:"
+                        new_hdr = f"> **Full instructions ({new_bytes:,} bytes)**:"
+                        if old_hdr in stub_text:
+                            refreshed = stub_text.replace(old_hdr, new_hdr, 1)
+                            if len(refreshed.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
+                                refreshed = _rerender_wrapped_stub(
+                                    w_skill, w_rel, stub_path, updated
+                                )
+                            _write_text_nofollow(
+                                stub_path,
+                                refreshed,
+                                mode=_file_mode_or_default(stub_path),
+                            )
+                        _register_split_skill(w_skill, w_rel)
+        if not newly_wrapped_any and not changed_any:
+            break
 
 
 def _relativize_plugin_refs(
@@ -4973,21 +5254,6 @@ def install_antigravity(
             for prev_cmd in sorted(previous_command_set):
                 if prev_cmd not in current_command_names:
                     _remove_owned_command_skill(skills_dir / prev_cmd, notes)
-
-            # 8-post) R43-C-N1: retarget #anchor links pointing at split SKILL.md stubs
-            # to their corresponding references/full*.md targets (refreshing wrapper byte headers).
-            wrapped_skill_refs: dict[str, str] = {
-                cmd_name: "references/full.md" for cmd_name in wrapped_command_skills
-            }
-            for vend_name in wrapped_vendored_skills:
-                vend_files = owned_skill_files.get(vend_name, ())
-                if "references/full-skill.md" in vend_files:
-                    wrapped_skill_refs[vend_name] = "references/full-skill.md"
-                else:
-                    wrapped_skill_refs[vend_name] = "references/full.md"
-            _retarget_split_skill_anchors(
-                destination, wrapped_skill_refs=wrapped_skill_refs
-            )
         else:
             if skills_dir.is_dir():
                 for entry in sorted(skills_dir.iterdir(), key=lambda p: p.name):
@@ -5064,6 +5330,58 @@ def install_antigravity(
             )
         _ensure_real_dir(rules_dir)
         _write_text_nofollow(rules_path, rules_text)
+
+        # 8c) R43-C-N1 / R44-C-B2 / R44-C-S1 / R44-C-N1: retarget #anchor links pointing at
+        # split SKILL.md stubs to references/full*.md strictly across installer-owned Markdown
+        # files (including rules/AGENTS.md written in 8b, excluding unowned/skipped user files).
+        if include_skills:
+            wrapped_skill_refs: dict[str, str] = {
+                cmd_name: "references/full.md" for cmd_name in wrapped_command_skills
+            }
+            for vend_name in wrapped_vendored_skills:
+                vend_files = owned_skill_files.get(vend_name, ())
+                if "references/full-skill.md" in vend_files:
+                    wrapped_skill_refs[vend_name] = "references/full-skill.md"
+                else:
+                    wrapped_skill_refs[vend_name] = "references/full.md"
+            if wrapped_skill_refs:
+                owned_md_files: list[Path] = []
+                for rel_proto in bundled_protocols:
+                    if rel_proto.endswith(".md"):
+                        owned_md_files.append(protocols_dir / rel_proto)
+                for rel_ref in bundled_references:
+                    if rel_ref.endswith(".md"):
+                        owned_md_files.append(reference_dir / rel_ref)
+                for agent_name in generated_agents:
+                    owned_md_files.append(agents_dir / f"{agent_name}.md")
+                for vend_name in copied_vendored:
+                    for rel_skill_file in owned_skill_files.get(vend_name, ()):
+                        if rel_skill_file.endswith(".md"):
+                            owned_md_files.append(skills_dir / vend_name / rel_skill_file)
+                for cmd_name in generated_commands:
+                    owned_md_files.append(skills_dir / cmd_name / "SKILL.md")
+                    if cmd_name in wrapped_command_skills:
+                        owned_md_files.append(skills_dir / cmd_name / "references" / "full.md")
+                owned_md_files.append(rules_path)
+                _retarget_split_skill_anchors(
+                    destination,
+                    wrapped_skill_refs=wrapped_skill_refs,
+                    owned_md_files=owned_md_files,
+                    owned_skill_names=set(copied_vendored) | set(generated_commands),
+                    owned_skill_files=owned_skill_files,
+                    wrapped_command_skills=wrapped_command_skills,
+                    wrapped_vendored_skills=wrapped_vendored_skills,
+                    command_skill_names=generated_commands,
+                    command_stem_map=command_stem_map,
+                    portable_workspace=portable_ws,
+                    previous_source_roots=previous_source_roots,
+                )
+                post_rules_bytes = len(rules_path.read_bytes())
+                if post_rules_bytes > MAX_RULE_BYTES:
+                    raise AntigravityInstallError(
+                        f"retargeted rules/AGENTS.md is {post_rules_bytes} UTF-8 bytes, "
+                        f"exceeding MAX_RULE_BYTES ({MAX_RULE_BYTES})"
+                    )
 
         # 9) .pact-antigravity.json manifest (final complete inventory)
         manifest = _build_manifest_payload(

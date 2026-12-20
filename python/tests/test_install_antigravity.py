@@ -8149,9 +8149,10 @@ def test_r43_c_n1_installed_markdown_fragment_anchors_resolve_to_split_reference
             if mf:
                 tok = mf.group(1)
                 if not in_fence:
-                    in_fence, fc, fl = True, tok[0], len(tok)
-                    continue
-                if tok[0] == fc and len(tok) >= fl and not line[mf.end() :].strip():
+                    if not (tok[0] == "`" and "`" in line[mf.end() :]):
+                        in_fence, fc, fl = True, tok[0], len(tok)
+                        continue
+                elif tok[0] == fc and len(tok) >= fl and not line[mf.end() :].strip():
                     in_fence = False
                     continue
             if in_fence:
@@ -8250,9 +8251,10 @@ def test_r43_c_n1_installed_markdown_fragment_anchors_resolve_to_split_reference
                 if mf:
                     tok = mf.group(1)
                     if not in_fence:
-                        in_fence, fc, fl = True, tok[0], len(tok)
-                        continue
-                    if tok[0] == fc and len(tok) >= fl and not line[mf.end() :].strip():
+                        if not (tok[0] == "`" and "`" in line[mf.end() :]):
+                            in_fence, fc, fl = True, tok[0], len(tok)
+                            continue
+                    elif tok[0] == fc and len(tok) >= fl and not line[mf.end() :].strip():
                         in_fence = False
                         continue
                 if in_fence:
@@ -8309,3 +8311,320 @@ def test_r43_c_n1_installed_markdown_fragment_anchors_resolve_to_split_reference
         assert (pdir / "rules" / "AGENTS.md").stat().st_size <= 12_000, mode_label
         for skill_md in sorted((pdir / "skills").glob("*/SKILL.md")):
             assert skill_md.stat().st_size <= MAX_SKILL_BODY_BYTES, (mode_label, skill_md)
+
+
+def test_r44_c_b2_s1_anchor_retargeting_respects_ownership_permissions_and_nul_links(
+    tmp_path: Path,
+) -> None:
+    """R44-C-B2 / R44-S1 / R44-C-N1: anchor retargeting strictly scopes to installer-owned Markdown files, preserves unowned user files & permissions (0o600/0o444), survives NUL-byte links, and retargets rules/AGENTS.md after Step 8b."""
+    import shutil
+    from pact_harness.install.antigravity import _retarget_split_skill_anchors
+
+    source = pin_plugin_root()
+
+    # Build a synthetic plugin containing a malformed NUL-byte link in an owned protocol
+    # so we verify install_antigravity() never crashes on ValueError("embedded null byte").
+    synth_plugin = tmp_path / "r44-b2-synth-plugin"
+    shutil.copytree(source, synth_plugin, symlinks=True)
+    nul_proto = synth_plugin / "protocols" / "r44-nul-link.md"
+    nul_proto.write_text(
+        "# Malformed NUL Link\n\n"
+        "Malformed: [nul](a\x00b#sec) and valid: "
+        "[handoff](../skills/pact-agent-teams/SKILL.md#handoff-format).\n",
+        encoding="utf-8",
+    )
+
+    # Initial install with --no-skills so we can plant unowned user files + colliding skipped_skills
+    agy_home = tmp_path / "agy-r44-b2"
+    first = install_antigravity(
+        synth_plugin,
+        scope="global",
+        antigravity_home=agy_home,
+        include_skills=False,
+        include_mcp=False,
+    )
+    pdir = first.plugin_dir
+
+    # Plant unowned custom user files AND colliding skipped_skills with split-skill #anchor links
+    # and strict modes (0o600 and 0o444).
+    protected_files: list[tuple[Path, str, int]] = [
+        (
+            pdir / "skills" / "my-user-skill" / "SKILL.md",
+            "# User Skill\nSee [handoff](../pact-agent-teams/SKILL.md#handoff-format).\n",
+            0o600,
+        ),
+        (
+            pdir / "agents" / "my-agent.md",
+            "# User Agent\nSee [handoff](../skills/pact-agent-teams/SKILL.md#handoff-format).\n",
+            0o600,
+        ),
+        (
+            pdir / "rules" / "my-rule.md",
+            "# User Rule\nSee [stall](../skills/pact-orchestrate/SKILL.md#agent-stall-detection).\n",
+            0o444,
+        ),
+        (
+            pdir / "skills" / "pact-memory" / "SKILL.md",
+            "# Colliding User pact-memory\nSee [handoff](../pact-agent-teams/SKILL.md#handoff-format).\n",
+            0o600,
+        ),
+        (
+            pdir / "skills" / "n8n-code-javascript" / "SKILL.md",
+            "# Colliding User n8n\nSee [stall](../pact-orchestrate/SKILL.md#agent-stall-detection).\n",
+            0o444,
+        ),
+    ]
+    try:
+        for path, content, mode in protected_files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+            path.chmod(mode)
+
+        reinstalled = install_antigravity(
+            synth_plugin,
+            scope="global",
+            antigravity_home=agy_home,
+            include_skills=True,
+            include_mcp=False,
+        )
+        assert "pact-memory" in reinstalled.skipped_skills
+        assert "n8n-code-javascript" in reinstalled.skipped_skills
+
+        # Every unowned user file AND colliding skipped_skill stays byte-identical AND mode-identical!
+        for path, expected_content, expected_mode in protected_files:
+            assert path.read_text(encoding="utf-8") == expected_content, path
+            assert stat.S_IMODE(path.lstat().st_mode) == expected_mode, (
+                path,
+                oct(stat.S_IMODE(path.lstat().st_mode)),
+                oct(expected_mode),
+            )
+
+        # Owned protocol survived NUL-byte link AND still retargeted the valid split-skill link!
+        nul_installed = (pdir / "protocols" / "r44-nul-link.md").read_text(encoding="utf-8")
+        assert "[nul](a\x00b#sec)" in nul_installed
+        assert "../skills/pact-agent-teams/references/full.md#handoff-format" in nul_installed
+
+        # R44-C-N1: rules/AGENTS.md retargets split-skill #anchor links while unowned rules/my-rule.md
+        # stays untouched.
+        rules_path = pdir / "rules" / "AGENTS.md"
+        rules_with_anchor = (
+            rules_path.read_text(encoding="utf-8")
+            + "\nSee [stall](../skills/pact-orchestrate/SKILL.md#agent-stall-detection).\n"
+        )
+        rules_path.write_text(rules_with_anchor, encoding="utf-8")
+        _retarget_split_skill_anchors(
+            pdir,
+            wrapped_skill_refs={"pact-orchestrate": "references/full.md"},
+            owned_md_files=[rules_path],
+            owned_skill_names={"pact-orchestrate"},
+        )
+        updated_rules = rules_path.read_text(encoding="utf-8")
+        assert "../skills/pact-orchestrate/references/full.md#agent-stall-detection" in updated_rules
+        assert (pdir / "rules" / "my-rule.md").read_text(encoding="utf-8") == protected_files[2][1]
+        assert stat.S_IMODE((pdir / "rules" / "my-rule.md").lstat().st_mode) == 0o444
+    finally:
+        for path, _, _ in protected_files:
+            if path.exists():
+                path.chmod(0o644)
+
+
+def test_r44_c_s1_s2_n1_post_retarget_wrapping_commonmark_fence_and_edge_cases(
+    tmp_path: Path,
+) -> None:
+    """R44-C-S1 / R44-C-S2 / R44-N1 / NIT-R44-01: post-retarget 24 KB wrapping convergence, wrapped stub digit-boundary cap, CommonMark §4.5 inline backtick fences, and Y23 edge cases."""
+    import shutil
+    from pact_harness.install.antigravity import (
+        _extract_gfm_heading_anchors,
+        _render_wrapped_skill_md,
+        _retarget_split_skill_anchors,
+        _rewrite_markdown_links,
+    )
+
+    source = pin_plugin_root()
+
+    # 1) R44-C-S2 / R44-N1: CommonMark §4.5 inline triple-backtick line MUST NOT open a fence
+    cm_doc = (
+        "```foo``` inline triple-backtick span\n"
+        "## Real Heading\n"
+        "See [stall](../pact-orchestrate/SKILL.md#agent-stall-detection).\n"
+    )
+    assert "real-heading" in _extract_gfm_heading_anchors(cm_doc)
+    rewritten_cm = _rewrite_markdown_links(cm_doc, lambda p: p.replace("SKILL.md", "FULL.md"))
+    assert "../pact-orchestrate/FULL.md#agent-stall-detection" in rewritten_cm
+
+    # 2) R44-C-S1 (a): 23,999-byte unwrapped owned skill linking to a split skill grows to >24,000
+    #    bytes after retargeting -> wraps cleanly <=24,000 bytes, shifts links, updates manifest,
+    #    and converges cross-skill #anchor links into the newly wrapped skill on the fixed-point pass!
+    synth = tmp_path / "r44-s1-synth-plugin"
+    shutil.copytree(source, synth, symlinks=True)
+
+    borderline_dir = synth / "skills" / "borderline-skill"
+    borderline_dir.mkdir(parents=True)
+    borderline_prefix = (
+        "---\n"
+        "name: borderline-skill\n"
+        "description: Borderline skill right below 24000 bytes\n"
+        "---\n\n"
+        "# Borderline Skill\n\n"
+        "## Borderline Target\n\n"
+        "See [stall](../pact-orchestrate/SKILL.md#agent-stall-detection).\n"
+        "```foo``` inline triple-backtick line\n"
+        "## Heading After Inline Triple Backticks\n\n"
+    )
+    pad_len = MAX_SKILL_BODY_BYTES - 1 - len(borderline_prefix.encode("utf-8")) - 1
+    assert pad_len > 0
+    borderline_text = borderline_prefix + ("a" * pad_len) + "\n"
+    assert len(borderline_text.encode("utf-8")) == MAX_SKILL_BODY_BYTES - 1
+    (borderline_dir / "SKILL.md").write_text(borderline_text, encoding="utf-8")
+
+    # Caller skill referencing BOTH headings inside borderline-skill + Y23 edge cases (fences, inline code, #overview)
+    caller_dir = synth / "skills" / "caller-skill"
+    caller_dir.mkdir(parents=True)
+    (caller_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: caller-skill\n"
+        "description: Calls borderline skill and tests edge cases\n"
+        "---\n\n"
+        "# Caller Skill\n\n"
+        "Direct link: [bt](../borderline-skill/SKILL.md#borderline-target)\n"
+        "Inline backtick heading: [hb](../borderline-skill/SKILL.md#heading-after-inline-triple-backticks)\n"
+        "Stub-existing anchor stays on stub: [ov](../pact-orchestrate/SKILL.md#overview)\n"
+        "Inline code stays untouched: `[ic](../pact-orchestrate/SKILL.md#agent-stall-detection)`\n"
+        "```markdown\n"
+        "[fenced-bt](../pact-orchestrate/SKILL.md#agent-stall-detection)\n"
+        "```\n"
+        "~~~\n"
+        "[fenced-tilde](../pact-orchestrate/SKILL.md#agent-stall-detection)\n"
+        "~~~\n",
+        encoding="utf-8",
+    )
+
+    # Also test references/full-skill.md collision filename (NIT-R44-01 / Y23)
+    collision_dir = synth / "skills" / "collision-big-skill"
+    (collision_dir / "references").mkdir(parents=True)
+    (collision_dir / "references" / "full.md").write_text("# Pre-existing Full Ref\n", encoding="utf-8")
+    (collision_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: collision-big-skill\n"
+        "description: Oversized skill with existing references/full.md\n"
+        "---\n\n"
+        "# Collision Big Skill\n\n"
+        "## Deep Collision Anchor\n\n"
+        + ("word " * 5500)
+        + "\n",
+        encoding="utf-8",
+    )
+    (caller_dir / "references").mkdir(exist_ok=True)
+    (caller_dir / "references" / "extra.md").write_text(
+        "See [deep](../../collision-big-skill/SKILL.md#deep-collision-anchor).\n",
+        encoding="utf-8",
+    )
+
+    agy_home = tmp_path / "agy-r44-s1"
+    res = install_antigravity(
+        synth,
+        scope="global",
+        antigravity_home=agy_home,
+        include_skills=True,
+        include_mcp=False,
+    )
+    pdir = res.plugin_dir
+
+    # Verify borderline-skill wrapped cleanly <= 24,000 bytes with shifted link & exact byte header
+    b_stub = pdir / "skills" / "borderline-skill" / "SKILL.md"
+    b_full = pdir / "skills" / "borderline-skill" / "references" / "full.md"
+    assert b_stub.is_file() and b_full.is_file()
+    b_stub_bytes = b_stub.read_bytes()
+    b_full_text = b_full.read_text(encoding="utf-8")
+    b_full_bytes = len(b_full_text.encode("utf-8"))
+    assert len(b_stub_bytes) <= MAX_SKILL_BODY_BYTES
+    assert f"> **Full instructions ({b_full_bytes:,} bytes)**:" in b_stub_bytes.decode("utf-8")
+    assert "../../pact-orchestrate/references/full.md#agent-stall-detection" in b_full_text
+
+    # Manifest updated cleanly with newly wrapped borderline-skill
+    mf = json.loads((pdir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert "borderline-skill" in mf["wrappedSkillNames"]
+    assert "borderline-skill" in mf["wrappedVendoredSkillNames"]
+    assert "references/full.md" in mf["ownedSkillFiles"]["borderline-skill"]
+
+    # Fixed-point convergence: caller-skill retargeted BOTH links into newly wrapped borderline-skill
+    caller_text = (pdir / "skills" / "caller-skill" / "SKILL.md").read_text(encoding="utf-8")
+    assert "../borderline-skill/references/full.md#borderline-target" in caller_text
+    assert (
+        "../borderline-skill/references/full.md#heading-after-inline-triple-backticks"
+        in caller_text
+    )
+    # NIT-R44-01 (Y23): stub-existing #overview, inline code, and both fence styles preserved untouched
+    assert "[ov](../pact-orchestrate/SKILL.md#overview)" in caller_text
+    assert "`[ic](../pact-orchestrate/SKILL.md#agent-stall-detection)`" in caller_text
+    assert "[fenced-bt](../pact-orchestrate/SKILL.md#agent-stall-detection)" in caller_text
+    assert "[fenced-tilde](../pact-orchestrate/SKILL.md#agent-stall-detection)" in caller_text
+
+    # NIT-R44-01 (Y23): collision skill used references/full-skill.md and retargeted cleanly
+    extra_text = (pdir / "skills" / "caller-skill" / "references" / "extra.md").read_text(
+        encoding="utf-8"
+    )
+    assert "../../collision-big-skill/references/full-skill.md#deep-collision-anchor" in extra_text
+
+    # 3) R44-C-S1 (b): max-size wrapped stub whose references/full.md crosses the 99,995 -> 100,005
+    #    digit/comma boundary stays strictly <= MAX_SKILL_BODY_BYTES with exact (100,005 bytes) header!
+    boundary_root = tmp_path / "r44-s1-digit-boundary"
+    (boundary_root / "skills" / "target-split" / "references").mkdir(parents=True)
+    (boundary_root / "skills" / "target-split" / "SKILL.md").write_text(
+        "---\nname: target-split\ndescription: Target\n---\n\n# Target Split\n\n## Overview\n\nStub.\n",
+        encoding="utf-8",
+    )
+    (boundary_root / "skills" / "target-split" / "references" / "full.md").write_text(
+        "# Target Split\n\n## Target Section\n\nDetails.\n",
+        encoding="utf-8",
+    )
+
+    (boundary_root / "skills" / "max-stub" / "references").mkdir(parents=True)
+    full_prefix = "# Max Stub\n\nSee [t](../../target-split/SKILL.md#target-section).\n\n"
+    full_target_bytes = 99_995
+    full_pad = full_target_bytes - len(full_prefix.encode("utf-8")) - 1
+    full_initial = full_prefix + ("z" * full_pad) + "\n"
+    assert len(full_initial.encode("utf-8")) == 99_995
+    max_full_path = boundary_root / "skills" / "max-stub" / "references" / "full.md"
+    max_full_path.write_text(full_initial, encoding="utf-8")
+
+    # Craft a wrapped stub at exact 24,000 bytes (so adding 1 char from "99,995" -> "100,005" would
+    # exceed MAX_SKILL_BODY_BYTES without re-rendering via header_only_parts!).
+    base_stub = _render_wrapped_skill_md(
+        name="max-stub",
+        description="A",
+        full_body=full_initial,
+        full_ref_rel="references/full.md",
+        full_ref_bytes=99_995,
+    )
+    extra_desc_needed = MAX_SKILL_BODY_BYTES - len(base_stub.encode("utf-8"))
+    exact_desc = "A" + ("d" * extra_desc_needed)
+    exact_24k_stub = _render_wrapped_skill_md(
+        name="max-stub",
+        description=exact_desc,
+        full_body=full_initial,
+        full_ref_rel="references/full.md",
+        full_ref_bytes=99_995,
+    )
+    assert len(exact_24k_stub.encode("utf-8")) == MAX_SKILL_BODY_BYTES
+    assert "> **Full instructions (99,995 bytes)**:" in exact_24k_stub
+    max_stub_path = boundary_root / "skills" / "max-stub" / "SKILL.md"
+    max_stub_path.write_text(exact_24k_stub, encoding="utf-8")
+
+    _retarget_split_skill_anchors(
+        boundary_root,
+        wrapped_skill_refs={
+            "target-split": "references/full.md",
+            "max-stub": "references/full.md",
+        },
+        owned_md_files=[max_full_path, max_stub_path],
+        owned_skill_names={"target-split", "max-stub"},
+        command_skill_names={"max-stub"},
+    )
+    updated_max_full = max_full_path.read_text(encoding="utf-8")
+    assert "../../target-split/references/full.md#target-section" in updated_max_full
+    expected_new_bytes = len(updated_max_full.encode("utf-8"))
+    assert expected_new_bytes == 100_005
+    updated_max_stub = max_stub_path.read_text(encoding="utf-8")
+    assert len(updated_max_stub.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert f"> **Full instructions ({expected_new_bytes:,} bytes)**:" in updated_max_stub

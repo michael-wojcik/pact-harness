@@ -629,7 +629,7 @@ def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_
 
 
 def test_r43_c_s1_stalled_client_does_not_wedge_warm_worker_or_delay_idle_exit() -> None:
-    """R43-C-S1: Silent and slowloris clients hit a monotonic per-client I/O deadline so queued pings succeed and idle exit still fires cleanly."""
+    """R43-C-S1 / MIN-R44-02: Silent, slowloris, and stalled-reader clients hit monotonic I/O deadlines so queued pings succeed and idle exit fires cleanly."""
     import json
     import socket
     import subprocess
@@ -647,6 +647,11 @@ def test_r43_c_s1_stalled_client_does_not_wedge_warm_worker_or_delay_idle_exit()
         (hooks / "shared").mkdir(parents=True)
         (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
         (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+        big_hook = hooks / "big_reply.py"
+        big_hook.write_text(
+            "import sys\nsys.stdout.write('A' * (1024 * 1024))\n",
+            encoding="utf-8",
+        )
 
         def _spawn_idle_worker(sock_path: Path) -> subprocess.Popen[bytes]:
             sock_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -789,3 +794,75 @@ def test_r43_c_s1_stalled_client_does_not_wedge_warm_worker_or_delay_idle_exit()
             if solo_stalled is not None:
                 solo_stalled.close()
             _cleanup_worker(solo_proc)
+
+        # Scenario 4 (MIN-R44-02): stalled response reader — Client 1 requests a
+        # ~1.33 MiB base64-encoded script reply (>> Linux AF_UNIX SO_SNDBUF ~212 KiB)
+        # and never calls recv(). The worker's write_deadline must sever the blocked
+        # write promptly so Client 2's ping succeeds and idle shutdown still fires.
+        wr_sock = short_root / "ph-write-stall" / "pact-harness" / "worker.sock"
+        wr_id = identity_record_path(wr_sock)
+        wr_proc = _spawn_idle_worker(wr_sock)
+        stalled_reader: socket.socket | None = None
+        try:
+            stalled_reader = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            stalled_reader.settimeout(1.0)
+            stalled_reader.connect(str(wr_sock))
+            req_bytes = (
+                json.dumps(
+                    {
+                        "type": "script",
+                        "script": str(big_hook),
+                        "stdin": "",
+                        "env": {},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+            stalled_reader.sendall(req_bytes)
+
+            # Give the worker a beat to accept Client 1, fork big_reply.py, and
+            # enter the blocked send() loop before Client 2 queues behind it.
+            time.sleep(0.05)
+
+            t_wr_ping = time.monotonic()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client2:
+                client2.settimeout(2.0)
+                client2.connect(str(wr_sock))
+                client2.sendall(b'{"type":"ping"}\n')
+                wr_raw = b""
+                while b"\n" not in wr_raw:
+                    chunk = client2.recv(4096)
+                    if not chunk:
+                        break
+                    wr_raw += chunk
+            wr_ping_elapsed = time.monotonic() - t_wr_ping
+            assert wr_raw, "stalled-reader: Client 2 received empty response"
+            wr_reply = json.loads(wr_raw.split(b"\n", 1)[0].decode("utf-8"))
+            assert wr_reply.get("status") == "ok", wr_reply
+            assert wr_ping_elapsed < 1.5, wr_ping_elapsed
+
+            # Worker must exit cleanly on idle even while Client 1 stays open.
+            t_wr_idle = time.monotonic()
+            rc_wr = wr_proc.wait(timeout=2.0)
+            wr_idle_elapsed = time.monotonic() - t_wr_idle
+            assert rc_wr == 0, rc_wr
+            assert wr_idle_elapsed < 1.5, wr_idle_elapsed
+            assert not wr_sock.exists()
+            assert not wr_id.exists()
+
+            # Non-vacuity proof: drain Client 1 AFTER worker exit and verify the
+            # worker wrote a partial prefix into the kernel buffer and severed
+            # mid-frame at write_deadline rather than writing the entire >1 MiB frame.
+            partial_chunks: list[bytes] = []
+            while True:
+                chunk = stalled_reader.recv(65536)
+                if not chunk:
+                    break
+                partial_chunks.append(chunk)
+            partial = b"".join(partial_chunks)
+            assert 0 < len(partial) < 1024 * 1024, len(partial)
+            assert b"\n" not in partial
+        finally:
+            if stalled_reader is not None:
+                stalled_reader.close()
+            _cleanup_worker(wr_proc)

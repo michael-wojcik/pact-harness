@@ -6065,9 +6065,13 @@ def test_ws1_f08_root_conversation_id_race_upgrade_and_swarm_spawn(tmp_path: Pat
     assert roles_after["sessions"][swarm_child]["agentName"] == "swarm-w1"
     assert roles_after["sessions"][swarm_child]["rootSessionId"] == root_conv
 
-    # 6. Batch multi-subagent record_spawned_children maps both UUIDs positionally
+    # 6. Batch multi-subagent record_spawned_children (S5 Option A):
+    #    explicitly named heterogeneous results resolve deterministically; unnamed heterogeneous
+    #    results pin safely as unresolved non-lead teammates rather than guessing by array index.
     batch_c1 = "ee111111-4444-4444-8444-444444444444"
     batch_c2 = "ee222222-4444-4444-8444-444444444444"
+    batch_u1 = "ee333333-4444-4444-8444-444444444444"
+    batch_u2 = "ee444444-4444-4444-8444-444444444444"
     mapped = record_spawned_children(
         state_root,
         root_session_id=root_conv,
@@ -6075,7 +6079,10 @@ def test_ws1_f08_root_conversation_id_race_upgrade_and_swarm_spawn(tmp_path: Pat
             {"TypeName": "pact-backend-coder", "Name": "coder-a"},
             {"TypeName": "pact-test-engineer", "Name": "tester-b"},
         ],
-        result_text=f'{{"conversationId": "{batch_c1}"}}\n{{"conversationId": "{batch_c2}"}}',
+        result_text=(
+            f'{{"name": "coder-a", "conversationId": "{batch_c1}"}}\n'
+            f'{{"name": "tester-b", "conversationId": "{batch_c2}"}}'
+        ),
         project_dir="/workspace/repo",
     )
     assert mapped == [batch_c1, batch_c2]
@@ -6086,6 +6093,25 @@ def test_ws1_f08_root_conversation_id_race_upgrade_and_swarm_spawn(tmp_path: Pat
     assert resolve_conversation_role(state_root, session_id=batch_c2, root_session_id=root_conv)[:2] == (
         "teammate",
         "pact-test-engineer",
+    )
+    mapped_unnamed = record_spawned_children(
+        state_root,
+        root_session_id=root_conv,
+        child_specs=[
+            {"TypeName": "pact-backend-coder", "Name": "coder-a"},
+            {"TypeName": "pact-test-engineer", "Name": "tester-b"},
+        ],
+        result_text=f'{{"conversationId": "{batch_u1}"}}\n{{"conversationId": "{batch_u2}"}}',
+        project_dir="/workspace/repo",
+    )
+    assert mapped_unnamed == [batch_u1, batch_u2]
+    assert resolve_conversation_role(state_root, session_id=batch_u1, root_session_id=root_conv)[:2] == (
+        "teammate",
+        TEAMMATE_FALLBACK_AGENT_TYPE,
+    )
+    assert resolve_conversation_role(state_root, session_id=batch_u2, root_session_id=root_conv)[:2] == (
+        "teammate",
+        TEAMMATE_FALLBACK_AGENT_TYPE,
     )
 
     # 7. Legacy fallback (no rootConversationId) never overwrites an existing session entry
@@ -8508,8 +8534,8 @@ def test_cycle4_track2_regressions(tmp_path: Path) -> None:
         {
             "conversationId": root_long,
             "subagents": [
-                {"conversationId": f"v1/default/org/{child_a}"},
-                {"conversationId": child_b},
+                {"name": "coder-alpha", "conversationId": f"v1/default/org/{child_a}"},
+                {"name": "tester-beta", "conversationId": child_b},
             ],
         }
     )
@@ -11531,8 +11557,15 @@ def test_cycle15_track1_regressions(
             project_dir=str(repo_b1),
         )
         roles_s2_b = json.loads(roles_state_path(st_s2_b).read_text(encoding="utf-8"))
-        assert roles_s2_b["sessions"][batch_u1]["agentType"] == "pact-architect"
-        assert roles_s2_b["sessions"][batch_u2]["agentType"] == "pact-test-engineer"
+        # S5 Option A: unnamed heterogeneous multi-spec results pin safely as unresolved non-lead
+        # teammates (never guessing by array index) while filtering all prose placeholders.
+        for uid_b in (batch_u1, batch_u2):
+            assert roles_s2_b["sessions"][uid_b]["role"] == "teammate"
+            assert roles_s2_b["sessions"][uid_b]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+            assert roles_s2_b["sessions"][uid_b]["agentName"] is None
+            assert roles_s2_b["sessions"][uid_b]["resolved"] is False
+        for ph in ("none", "null", "unknown", "pending"):
+            assert ph not in roles_s2_b["sessions"]
 
     # ── 4. R15-S3: PACT_ANTIGRAVITY_WARM=1 overrides warm_worker=False (and =0 overrides True) ──
     with monkeypatch.context() as mp_warm:
@@ -12025,9 +12058,16 @@ def test_cycle16_track1_regressions(
             project_dir=str(repo_s3),
         )
         roles_n2 = json.loads(roles_state_path(st_n2).read_text(encoding="utf-8"))
-        assert roles_n2["sessions"][u1]["agentType"] == "pact-architect"
-        assert roles_n2["sessions"][u2]["agentType"] == "pact-test-engineer"
+        # S5 Option A: unnamed heterogeneous multi-spec results pin safely as unresolved non-lead
+        # teammates while filtering all omitted/absent/inherited placeholders.
+        for uid_n2 in (u1, u2):
+            assert roles_n2["sessions"][uid_n2]["role"] == "teammate"
+            assert roles_n2["sessions"][uid_n2]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+            assert roles_n2["sessions"][uid_n2]["agentName"] is None
+            assert roles_n2["sessions"][uid_n2]["resolved"] is False
         assert "omitted" not in roles_n2["sessions"]
+        assert "absent" not in roles_n2["sessions"]
+        assert "inherited" not in roles_n2["sessions"]
     # Structured JSON IDs (even alphabetic) remain accepted
     assert bridge_mod._extract_spawned_child_ids('{"conversationId": "childalpha"}') == ["childalpha"]
 
@@ -15561,8 +15601,8 @@ def test_cycle36_s1_spawn_extraction_multi_id_and_wrapper_fallthrough(
     r36_lead = "aa360000-1111-4111-8111-000000000000"
     multi_id_payload = {
         "subagents": [
-            {"conversationId": "child-conv-1", "agent_id": "agent-slot-1"},
-            {"conversationId": "child-conv-2", "agent_id": "agent-slot-2"},
+            {"name": "backend-coder", "conversationId": "child-conv-1", "agent_id": "agent-slot-1"},
+            {"name": "frontend-coder", "conversationId": "child-conv-2", "agent_id": "agent-slot-2"},
         ]
     }
     assert bridge_mod._extract_spawned_child_ids(multi_id_payload, exclude_id=r36_lead) == [
@@ -16790,7 +16830,7 @@ def test_cycle40_r40_c_s1_and_cycle41_r41_n1_batch_spawn_slot_isolation(
     )
     assert rec_r40_a == [r40_aud_id]
 
-    # (b) Slot 0 echoes parent root_id (unnamed) -> slot 1 still binds to auditor (index 1), NOT backend-coder
+    # (b) Slot 0 echoes parent root_id (unnamed) -> S5 Option A pins unnamed child safely as unresolved non-lead
     rec_r40_b = record_spawned_children(
         st_r40_s1,
         root_session_id=r40_root_sid,
@@ -16802,7 +16842,7 @@ def test_cycle40_r40_c_s1_and_cycle41_r41_n1_batch_spawn_slot_isolation(
     )
     assert rec_r40_b == [r40_aud_id2]
 
-    # (c) Slot 0 unnamed error -> slot 1 still binds to auditor (index 1)
+    # (c) Slot 0 unnamed error -> S5 Option A pins unnamed child safely as unresolved non-lead
     rec_r40_c = record_spawned_children(
         st_r40_s1,
         root_session_id=r40_root_sid,
@@ -16852,9 +16892,14 @@ def test_cycle40_r40_c_s1_and_cycle41_r41_n1_batch_spawn_slot_isolation(
     assert rec_r40_e == [r40_conflict_id]
 
     roles_r40 = json.loads(roles_state_path(st_r40_s1).read_text(encoding="utf-8"))["sessions"]
-    for cid_aud in (r40_aud_id, r40_aud_id2, r40_aud_id3, r40_ooo_aud, r40_conflict_id):
+    for cid_aud in (r40_aud_id, r40_ooo_aud, r40_conflict_id):
         assert roles_r40[cid_aud]["agentType"] == "pact-auditor", (cid_aud, roles_r40[cid_aud])
         assert roles_r40[cid_aud]["agentName"] == "auditor", (cid_aud, roles_r40[cid_aud])
+    for cid_unres in (r40_aud_id2, r40_aud_id3):
+        assert roles_r40[cid_unres]["role"] == "teammate", (cid_unres, roles_r40[cid_unres])
+        assert roles_r40[cid_unres]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+        assert roles_r40[cid_unres]["agentName"] is None
+        assert roles_r40[cid_unres]["resolved"] is False
     assert roles_r40[r40_ooo_back]["agentType"] == "pact-backend-coder"
     assert roles_r40[r40_ooo_back]["agentName"] == "backend-coder"
 
@@ -17067,30 +17112,51 @@ def test_cycle42_r42_c_b1_cross_tier_batch_slot_safety_and_excess_slots(
         resp = json.loads(out.getvalue())
         return [s["systemMessage"]["systemMessage"] for s in resp.get("injectSteps", [])]
 
-    # (a) Tier 1c NDJSON: slot-0 error + slot-1 UUID binds slot-1 to auditor (NOT backend-coder),
-    #     keeps backend-coder's unread private board message untouched (1 unread), and delivers auditor's!
+    # (a) Tier 1c NDJSON: named line binds cleanly to auditor (NOT backend-coder) while unnamed
+    #     slot-0 error + slot-1 UUID pins safely unresolved (S5 Option A), keeping backend-coder's
+    #     private unread board message untouched (1 unread)!
     root_nd = "aa420001-1111-4111-8111-000000000001"
     aud_nd = "bb420002-2222-4222-8222-000000000002"
+    aud_nd_unnamed = "bb420099-2222-4222-8222-000000000099"
     st_nd, board_nd, _lead_nd, back_nd_ctx, cfg_nd = _make_board_env("ndjson", root_nd)
-    ndjson_partial = (
+    ndjson_partial_named = (
         json.dumps({"status": "error", "error": "backend-coder spawn failed"})
         + "\n"
-        + json.dumps({"conversationId": aud_nd})
+        + json.dumps({"name": "auditor", "conversationId": aud_nd})
+    )
+    ndjson_partial_unnamed = (
+        json.dumps({"status": "error", "error": "backend-coder spawn failed"})
+        + "\n"
+        + json.dumps({"conversationId": aud_nd_unnamed})
     )
     assert (
         record_spawned_children(
             st_nd,
             root_session_id=root_nd,
             child_specs=batch_specs,
-            result_text=ndjson_partial,
+            result_text=ndjson_partial_named,
             project_dir=str(repo),
         )
         == [aud_nd]
+    )
+    assert (
+        record_spawned_children(
+            st_nd,
+            root_session_id=root_nd,
+            child_specs=batch_specs,
+            result_text=ndjson_partial_unnamed,
+            project_dir=str(repo),
+        )
+        == [aud_nd_unnamed]
     )
     roles_nd = json.loads(roles_state_path(st_nd).read_text(encoding="utf-8"))["sessions"]
     assert roles_nd[aud_nd]["agentType"] == "pact-auditor"
     assert roles_nd[aud_nd]["agentName"] == "auditor"
     assert roles_nd[aud_nd]["resolved"] is True
+    assert roles_nd[aud_nd_unnamed]["role"] == "teammate"
+    assert roles_nd[aud_nd_unnamed]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+    assert roles_nd[aud_nd_unnamed]["agentName"] is None
+    assert roles_nd[aud_nd_unnamed]["resolved"] is False
 
     aud_nd_msgs = _run_preinvocation(cfg_nd, aud_nd, root_nd)
     assert any("AUDITOR-ONLY-ndjson" in m for m in aud_nd_msgs), aud_nd_msgs
@@ -17227,16 +17293,17 @@ def test_cycle42_r42_c_b1_cross_tier_batch_slot_safety_and_excess_slots(
         == [arr_fail_id1]
     )
     roles_arr = json.loads(roles_state_path(st_arr).read_text(encoding="utf-8"))["sessions"]
-    assert roles_arr[arr_id0]["agentType"] == "pact-backend-coder"
-    assert roles_arr[arr_id0]["agentName"] == "backend-coder"
-    assert roles_arr[arr_id1]["agentType"] == "pact-auditor"
-    assert roles_arr[arr_id1]["agentName"] == "auditor"
+    # S5 Option A: JSON array of strings still emits at most 1 ID per non-list element (handoff ID excluded!),
+    # and on heterogeneous multi-spec batches unnamed elements pin safely as unresolved non-lead teammates.
+    for cid_arr in (arr_id0, arr_id1, arr_fail_id1):
+        assert roles_arr[cid_arr]["role"] == "teammate"
+        assert roles_arr[cid_arr]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+        assert roles_arr[cid_arr]["agentName"] is None
+        assert roles_arr[cid_arr]["resolved"] is False
     assert arr_handoff not in roles_arr
-    assert roles_arr[arr_fail_id1]["agentType"] == "pact-auditor"
-    assert roles_arr[arr_fail_id1]["agentName"] == "auditor"
 
     # (b2) Excluded-prefixed NDJSON string inside a JSON array element preserves its valid child ID
-    #      at that element's exact slot (never emits None when a valid child follows the excluded line)
+    #      (and when explicitly named, binds deterministically via Pass 1).
     arr_ep_0 = "ee421111-1111-4111-8111-000000000005"
     arr_ep_1 = "ff421111-1111-4111-8111-000000000006"
     assert (
@@ -17246,8 +17313,8 @@ def test_cycle42_r42_c_b1_cross_tier_batch_slot_safety_and_excess_slots(
             child_specs=batch_specs,
             result_text=json.dumps(
                 [
-                    f'{{"conversationId": "{root_nd}"}}\n{{"conversationId": "{arr_ep_0}"}}',
-                    f'{{"conversationId": "{arr_ep_1}"}}',
+                    f'{{"conversationId": "{root_nd}"}}\n{{"name": "backend-coder", "conversationId": "{arr_ep_0}"}}',
+                    f'{{"name": "auditor", "conversationId": "{arr_ep_1}"}}',
                 ]
             ),
             project_dir=str(repo),
@@ -17328,7 +17395,8 @@ def test_cycle42_r42_c_b1_cross_tier_batch_slot_safety_and_excess_slots(
     unread_flat = board_flat.list_messages(back_flat_ctx, unread_only=True)["messages"]
     assert len(unread_flat) == 1 and unread_flat[0]["message"] == "PRIVATE-BACKEND-flat"
 
-    # Positive controls for flat text: homogeneous 2-spec partial batch & matching-count 2-spec batch bind cleanly
+    # Flat text under S5 Option A: homogeneous 2-spec batch binds deterministically;
+    # unnamed heterogeneous 2-spec flat text pins safely as unresolved non-lead teammates.
     flat_hom = "bb420012-2222-4222-8222-000000000012"
     flat_match_0 = "bb420013-2222-4222-8222-000000000013"
     flat_match_1 = "bb420014-2222-4222-8222-000000000014"
@@ -17358,8 +17426,11 @@ def test_cycle42_r42_c_b1_cross_tier_batch_slot_safety_and_excess_slots(
     )
     roles_flat_ok = json.loads(roles_state_path(st_flat_ok).read_text(encoding="utf-8"))["sessions"]
     assert roles_flat_ok[flat_hom]["agentType"] == "pact-backend-coder"
-    assert roles_flat_ok[flat_match_0]["agentName"] == "backend-coder"
-    assert roles_flat_ok[flat_match_1]["agentName"] == "auditor"
+    for cid_fm in (flat_match_0, flat_match_1):
+        assert roles_flat_ok[cid_fm]["role"] == "teammate"
+        assert roles_flat_ok[cid_fm]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+        assert roles_flat_ok[cid_fm]["agentName"] is None
+        assert roles_flat_ok[cid_fm]["resolved"] is False
 
     # (d) Excess valid child IDs (slot_idx >= len(spec_infos)) across Tier 1a/1b/1c are pinned as
     #     unresolved non-lead teammates (never dropped to role="unknown"!), while Tier 2 prose stays bounded.
@@ -17446,13 +17517,12 @@ def test_cycle42_r42_c_b1_cross_tier_batch_slot_safety_and_excess_slots(
         == [ex_n0, ex_n1, ex_n2]
     )
     roles_ex = json.loads(roles_state_path(st_ex).read_text(encoding="utf-8"))["sessions"]
-    for matched_back in (ex_s0, ex_a0, ex_e0, ex_n_single0):
+    # Single-spec spawns bind slot 0 cleanly & pin excess Tier 1b/1c slots as unresolved non-lead;
+    # unnamed heterogeneous 2-spec batches pin all children safely as unresolved non-lead (zero drops!).
+    for matched_back in (ex_e0, ex_n_single0):
         assert roles_ex[matched_back]["agentType"] == "pact-backend-coder"
         assert roles_ex[matched_back]["agentName"] == "backend-coder"
-    for matched_aud in (ex_s1, ex_a1):
-        assert roles_ex[matched_aud]["agentType"] == "pact-auditor"
-        assert roles_ex[matched_aud]["agentName"] == "auditor"
-    for excess_id in (ex_s2, ex_a2, ex_e1, ex_n_single1, ex_n0, ex_n1, ex_n2):
+    for excess_id in (ex_s0, ex_s1, ex_s2, ex_a0, ex_a1, ex_a2, ex_e1, ex_n_single1, ex_n0, ex_n1, ex_n2):
         assert roles_ex[excess_id]["role"] == "teammate", excess_id
         assert roles_ex[excess_id]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE, excess_id
         assert roles_ex[excess_id]["agentName"] is None, excess_id
@@ -17760,8 +17830,8 @@ def test_cycle43_r43_c_b1_and_r43_s1_oversized_prefix_none_and_duplicate_child_s
         [c_aud],
     )
 
-    # (3) Positive controls: Pass 1 explicit name match STILL binds cleanly on duplicate/oversized streams,
-    #     exact-length [None, c1] binds slot 1, and full-prefix excess [c0, c1, extra] binds slots 0 & 1!
+    # (3) Positive controls under S5 Option A: Pass 1 explicit name match binds cleanly on duplicate/oversized
+    #     streams, while unnamed heterogeneous batches pin safely as unresolved non-lead teammates.
     st_pos = tmp_path / "st-r43-pos"
     p_be = "11430010-1111-4111-8111-000000000010"
     p_aud = "22430011-2222-4222-8222-000000000011"
@@ -17802,7 +17872,11 @@ def test_cycle43_r43_c_b1_and_r43_s1_oversized_prefix_none_and_duplicate_child_s
             root_session_id=root_b1,
             child_specs=batch_specs_2,
             result_text=json.dumps(
-                [{"conversationId": p_ex0}, {"conversationId": p_ex1}, {"conversationId": p_ex2}]
+                [
+                    {"name": "backend-coder", "conversationId": p_ex0},
+                    {"name": "auditor", "conversationId": p_ex1},
+                    {"conversationId": p_ex2},
+                ]
             ),
             project_dir=str(repo),
         )
@@ -17811,10 +17885,12 @@ def test_cycle43_r43_c_b1_and_r43_s1_oversized_prefix_none_and_duplicate_child_s
     roles_pos = json.loads(roles_state_path(st_pos).read_text(encoding="utf-8"))["sessions"]
     assert roles_pos[p_be]["agentName"] == "backend-coder"
     assert roles_pos[p_aud]["agentName"] == "auditor"
-    assert roles_pos[p_exact1]["agentName"] == "auditor"
+    assert roles_pos[p_exact1]["role"] == "teammate" and roles_pos[p_exact1]["agentName"] is None
+    assert roles_pos[p_exact1]["resolved"] is False
     assert roles_pos[p_ex0]["agentName"] == "backend-coder"
     assert roles_pos[p_ex1]["agentName"] == "auditor"
     assert roles_pos[p_ex2]["role"] == "teammate" and roles_pos[p_ex2]["agentName"] is None
+    assert roles_pos[p_ex2]["resolved"] is False
 
 
 def test_cycle43_r43_c_s2_non_boolean_continuation_active_string_false_does_not_suppress_stop(
@@ -17858,3 +17934,362 @@ def test_cycle43_r43_c_s2_non_boolean_continuation_active_string_false_does_not_
     ev_true = adapter.normalize(true_frame, default_role="lead")
     assert ev_true.payload["stop_hook_active"] is True
     assert handle_hook_payload(true_frame, cfg, evaluator=blocking_eval) == {"decision": "allow"}
+
+
+# ─── Cycle 44 Regressions (S5 Option A — R44-C-B1) ──────────────────────────
+
+
+def test_cycle44_r44_c_b1_option_a_strict_explicit_only_heterogeneous_batch_binding(
+    tmp_path: Path,
+) -> None:
+    """S5 Option A / R44-C-B1: strict explicit-only binding on heterogeneous multi-spec batches with end-to-end MCP board isolation."""
+    from pact_harness.mcp import board as board_mod
+
+    repo = tmp_path / "repo-r44"
+    repo.mkdir()
+    specs_2 = [
+        {"TypeName": "pact-backend-coder", "Name": "backend-coder"},
+        {"TypeName": "pact-auditor", "Name": "auditor"},
+    ]
+    specs_3 = [
+        {"TypeName": "pact-backend-coder", "Name": "backend-coder"},
+        {"TypeName": "pact-frontend-coder", "Name": "frontend-coder"},
+        {"TypeName": "pact-auditor", "Name": "auditor"},
+    ]
+
+    def _setup_board(
+        label: str, root_sid: str, specs: list[dict[str, str]]
+    ) -> tuple[Path, Any, dict[str, dict[str, Any]], Path]:
+        st = tmp_path / f"st-r44-{label}"
+        board = board_mod.Board(st, namespace="antigravity")
+        team = board.create_team(project_dir=str(repo), session_id=root_sid, team=f"team-{label}")
+        lead_ctx = {
+            "project_dir": str(repo),
+            "session_id": root_sid,
+            "team": team["team"]["name"],
+            "actor": {"role": "lead", "name": "team-lead", "token": team["token"]},
+        }
+        member_ctxs: dict[str, dict[str, Any]] = {}
+        for spec in specs:
+            m_name = spec["Name"]
+            m_res = board.add_member(lead_ctx, name=m_name, agent_type=spec["TypeName"])
+            board.send_message(lead_ctx, to=m_name, message=f"PRIVATE-{m_name}-{label}")
+            member_ctxs[m_name] = {
+                "project_dir": str(repo),
+                "session_id": root_sid,
+                "team": team["team"]["name"],
+                "actor": {"role": "teammate", "name": m_name, "token": m_res["token"]},
+            }
+        cfg_file = tmp_path / f"cfg-r44-{label}.json"
+        cfg_file.write_text(
+            json.dumps(
+                {
+                    "mode": "shadow",
+                    "enforceGates": ["git_commit_check"],
+                    "defaultRole": "unknown",
+                    "pluginRoot": str(plugin_root()),
+                    "stateRoot": str(st),
+                    "python": sys.executable,
+                    "warmWorker": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return st, board, member_ctxs, cfg_file
+
+    def _preinv_msgs(cfg_file: Path, conv_id: str, root_sid: str) -> list[str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        rc = run_cli_hook(
+            ["--config", str(cfg_file), "--event", "PreInvocation"],
+            stdin=io.StringIO(
+                json.dumps(
+                    _base_frame(
+                        "PreInvocation",
+                        conversationId=conv_id,
+                        rootConversationId=root_sid,
+                        lastUserInput="turn 1",
+                        cwd=str(repo),
+                        workspacePaths=[str(repo)],
+                    )
+                )
+            ),
+            stdout=out,
+            stderr=err,
+        )
+        assert rc == 0, err.getvalue()
+        assert err.getvalue() == ""
+        resp = json.loads(out.getvalue())
+        return [s["systemMessage"]["systemMessage"] for s in resp.get("injectSteps", [])]
+
+    root_sid = "aa440001-1111-4111-8111-000000000001"
+    c_be = "bb440002-2222-4222-8222-000000000002"
+    c_fe = "cc440003-3333-4333-8333-000000000003"
+    c_aud = "dd440004-4444-4444-8444-000000000004"
+
+    # (1) R44-C-B1 Vector 1: 2-element parent-echo + 1-survivor across all 4 representations
+    #     (JSON list, subagents dict, string array, NDJSON) -> c_be pins unresolved non-lead,
+    #     auditor's private MCP board message stays untouched (unread == 1)!
+    for vec_lbl, vec_payload in (
+        ("echo-list", json.dumps([{"conversationId": root_sid}, {"conversationId": c_be}])),
+        (
+            "echo-subagents",
+            json.dumps({"subagents": [{"conversationId": root_sid}, {"conversationId": c_be}]}),
+        ),
+        (
+            "echo-str-array",
+            json.dumps([f"Parent conversation_id: {root_sid}", f"Started conversation_id: {c_be}"]),
+        ),
+        (
+            "echo-ndjson",
+            f'{{"conversationId": "{root_sid}"}}\n{{"conversationId": "{c_be}"}}\n',
+        ),
+    ):
+        st, board, member_ctxs, cfg_file = _setup_board(vec_lbl, root_sid, specs_2)
+        assert (
+            record_spawned_children(
+                st,
+                root_session_id=root_sid,
+                child_specs=specs_2,
+                result_text=vec_payload,
+                project_dir=str(repo),
+            )
+            == [c_be]
+        )
+        roles = json.loads(roles_state_path(st).read_text(encoding="utf-8"))["sessions"]
+        assert roles[c_be]["role"] == "teammate", vec_lbl
+        assert roles[c_be]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE, vec_lbl
+        assert roles[c_be]["agentName"] is None, vec_lbl
+        assert roles[c_be]["resolved"] is False, vec_lbl
+        msgs = _preinv_msgs(cfg_file, c_be, root_sid)
+        assert not any("PRIVATE-" in m for m in msgs), (vec_lbl, msgs)
+        for m_name, m_ctx in member_ctxs.items():
+            unread = board.list_messages(m_ctx, unread_only=True)["messages"]
+            assert len(unread) == 1 and unread[0]["message"] == f"PRIVATE-{m_name}-{vec_lbl}"
+
+    # (2) R44-C-B1 Vector 2: Out-of-order partially named 3-spec batch
+    #     [{"name": "auditor", c_aud}, {c_be}, {c_fe}] -> c_aud binds to auditor and drains ONLY
+    #     auditor's inbox; BOTH unnamed c_be and c_fe pin unresolved non-lead; frontend-coder &
+    #     backend-coder private messages stay untouched (unread == 1 each)!
+    st_p3, board_p3, ctxs_p3, cfg_p3 = _setup_board("ooo-partial-3", root_sid, specs_3)
+    assert (
+        record_spawned_children(
+            st_p3,
+            root_session_id=root_sid,
+            child_specs=specs_3,
+            result_text=json.dumps(
+                [
+                    {"name": "auditor", "conversationId": c_aud},
+                    {"conversationId": c_be},
+                    {"conversationId": c_fe},
+                ]
+            ),
+            project_dir=str(repo),
+        )
+        == [c_aud, c_be, c_fe]
+    )
+    roles_p3 = json.loads(roles_state_path(st_p3).read_text(encoding="utf-8"))["sessions"]
+    assert roles_p3[c_aud]["agentType"] == "pact-auditor"
+    assert roles_p3[c_aud]["agentName"] == "auditor"
+    assert roles_p3[c_aud]["resolved"] is True
+    for unnamed_cid in (c_be, c_fe):
+        assert roles_p3[unnamed_cid]["role"] == "teammate"
+        assert roles_p3[unnamed_cid]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+        assert roles_p3[unnamed_cid]["agentName"] is None
+        assert roles_p3[unnamed_cid]["resolved"] is False
+        u_msgs = _preinv_msgs(cfg_p3, unnamed_cid, root_sid)
+        assert not any("PRIVATE-" in m for m in u_msgs), (unnamed_cid, u_msgs)
+    aud_p3_msgs = _preinv_msgs(cfg_p3, c_aud, root_sid)
+    assert any("PRIVATE-auditor-ooo-partial-3" in m for m in aud_p3_msgs), aud_p3_msgs
+    assert not any("PRIVATE-frontend-coder-" in m for m in aud_p3_msgs)
+    assert not any("PRIVATE-backend-coder-" in m for m in aud_p3_msgs)
+    for untouched_name in ("backend-coder", "frontend-coder"):
+        unread = board_p3.list_messages(ctxs_p3[untouched_name], unread_only=True)["messages"]
+        assert len(unread) == 1 and unread[0]["message"] == f"PRIVATE-{untouched_name}-ooo-partial-3"
+
+    # (3) Clean unnamed 2-spec heterogeneous [c_be, c_aud] (zero None/parent-echo slots) ->
+    #     BOTH pin unresolved non-lead (zero positional guesswork!) and neither steals any inbox.
+    st_u2, board_u2, ctxs_u2, cfg_u2 = _setup_board("clean-unnamed-2", root_sid, specs_2)
+    assert (
+        record_spawned_children(
+            st_u2,
+            root_session_id=root_sid,
+            child_specs=specs_2,
+            result_text=json.dumps([{"conversationId": c_be}, {"conversationId": c_aud}]),
+            project_dir=str(repo),
+        )
+        == [c_be, c_aud]
+    )
+    roles_u2 = json.loads(roles_state_path(st_u2).read_text(encoding="utf-8"))["sessions"]
+    for cid_u2 in (c_be, c_aud):
+        assert roles_u2[cid_u2]["role"] == "teammate"
+        assert roles_u2[cid_u2]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+        assert roles_u2[cid_u2]["agentName"] is None
+        assert roles_u2[cid_u2]["resolved"] is False
+        assert not any("PRIVATE-" in m for m in _preinv_msgs(cfg_u2, cid_u2, root_sid))
+    for m_name, m_ctx in ctxs_u2.items():
+        unread = board_u2.list_messages(m_ctx, unread_only=True)["messages"]
+        assert len(unread) == 1 and unread[0]["message"] == f"PRIVATE-{m_name}-clean-unnamed-2"
+
+    # (4) Conflicting explicit names/types for the SAME child_id AND two distinct child_ids claiming
+    #     the SAME spec -> all conflicted/ambiguous children pin safely unresolved non-lead, ZERO inbox theft!
+    st_cf, board_cf, ctxs_cf, cfg_cf = _setup_board("conflicts", root_sid, specs_2)
+    c_self_name = "ee440010-1111-4111-8111-000000000010"
+    c_self_xfield = "ee440011-1111-4111-8111-000000000011"
+    c_dup_a = "ee440012-1111-4111-8111-000000000012"
+    c_dup_b = "ee440013-1111-4111-8111-000000000013"
+    # Same child_id named both backend-coder and auditor across two events
+    assert (
+        record_spawned_children(
+            st_cf,
+            root_session_id=root_sid,
+            child_specs=specs_2,
+            result_text=json.dumps(
+                [
+                    {"name": "backend-coder", "conversationId": c_self_name},
+                    {"name": "auditor", "conversationId": c_self_name},
+                ]
+            ),
+            project_dir=str(repo),
+        )
+        == [c_self_name]
+    )
+    # Cross-field conflict on same child_id (name=backend-coder in event 1, typeName=pact-auditor in event 2)
+    assert (
+        record_spawned_children(
+            st_cf,
+            root_session_id=root_sid,
+            child_specs=specs_2,
+            result_text=json.dumps(
+                [
+                    {"name": "backend-coder", "conversationId": c_self_xfield},
+                    {"typeName": "pact-auditor", "conversationId": c_self_xfield},
+                ]
+            ),
+            project_dir=str(repo),
+        )
+        == [c_self_xfield]
+    )
+    # Two distinct child_ids both claiming backend-coder (global 1-to-1 unambiguity rejects both!)
+    assert (
+        record_spawned_children(
+            st_cf,
+            root_session_id=root_sid,
+            child_specs=specs_2,
+            result_text=json.dumps(
+                [
+                    {"name": "backend-coder", "conversationId": c_dup_a},
+                    {"name": "backend-coder", "conversationId": c_dup_b},
+                ]
+            ),
+            project_dir=str(repo),
+        )
+        == [c_dup_a, c_dup_b]
+    )
+    roles_cf = json.loads(roles_state_path(st_cf).read_text(encoding="utf-8"))["sessions"]
+    for bad_cid in (c_self_name, c_self_xfield, c_dup_a, c_dup_b):
+        assert roles_cf[bad_cid]["role"] == "teammate", bad_cid
+        assert roles_cf[bad_cid]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE, bad_cid
+        assert roles_cf[bad_cid]["agentName"] is None, bad_cid
+        assert roles_cf[bad_cid]["resolved"] is False, bad_cid
+        assert not any("PRIVATE-" in m for m in _preinv_msgs(cfg_cf, bad_cid, root_sid))
+    for m_name, m_ctx in ctxs_cf.items():
+        unread = board_cf.list_messages(m_ctx, unread_only=True)["messages"]
+        assert len(unread) == 1 and unread[0]["message"] == f"PRIVATE-{m_name}-conflicts"
+
+    # (5) Positive controls:
+    #     (5a) Single-spec invoke_subagent across ALL 4 tiers (1a JSON, 1b envelope, 1c NDJSON, 2 prose)
+    st_pos = tmp_path / "st-r44-pos"
+    single_spec = [{"TypeName": "pact-backend-coder", "Name": "backend-coder"}]
+    s1a = "11440020-1111-4111-8111-000000000020"
+    s1b = "11440021-1111-4111-8111-000000000021"
+    s1c = "11440022-1111-4111-8111-000000000022"
+    s2p = "11440023-1111-4111-8111-000000000023"
+    for cid_s, payload_s in (
+        (s1a, json.dumps({"conversationId": s1a})),
+        (s1b, f"Spawned conversation id: {s1b}"),
+        (s1c, f'{{"conversationId": "{root_sid}"}}\n{{"conversationId": "{s1c}"}}'),
+        (s2p, f"Subagent started with conversation_id={s2p}"),
+    ):
+        assert (
+            record_spawned_children(
+                st_pos,
+                root_session_id=root_sid,
+                child_specs=single_spec,
+                result_text=payload_s,
+                project_dir=str(repo),
+            )
+            == [cid_s]
+        )
+    #     (5b) Homogeneous multi-spec batch (2 identical specs) binds both children deterministically
+    h0 = "22440024-2222-4222-8222-000000000024"
+    h1 = "22440025-2222-4222-8222-000000000025"
+    assert (
+        record_spawned_children(
+            st_pos,
+            root_session_id=root_sid,
+            child_specs=[{"TypeName": "pact-backend-coder"}, {"TypeName": "pact-backend-coder"}],
+            result_text=json.dumps([{"conversationId": h0}, {"conversationId": h1}]),
+            project_dir=str(repo),
+        )
+        == [h0, h1]
+    )
+    roles_pos = json.loads(roles_state_path(st_pos).read_text(encoding="utf-8"))["sessions"]
+    for cid_s in (s1a, s1b, s1c, s2p):
+        assert roles_pos[cid_s]["agentType"] == "pact-backend-coder"
+        assert roles_pos[cid_s]["agentName"] == "backend-coder"
+        assert roles_pos[cid_s]["resolved"] is True
+    for cid_h in (h0, h1):
+        assert roles_pos[cid_h]["agentType"] == "pact-backend-coder"
+        assert roles_pos[cid_h]["resolved"] is True
+
+    #     (5c) Explicitly named (in-order & completion-ordered) + uniquely typed + consistent
+    #          unnamed+named lifecycle duplicate heterogeneous batches ALL bind & drain their own inboxes!
+    for pos_lbl, pos_payload in (
+        (
+            "named-inorder",
+            json.dumps(
+                [
+                    {"name": "backend-coder", "conversationId": c_be},
+                    {"name": "auditor", "conversationId": c_aud},
+                ]
+            ),
+        ),
+        (
+            "named-ooo-and-dup-lifecycle",
+            json.dumps(
+                [
+                    {"conversationId": c_aud, "event": "created"},
+                    {"name": "auditor", "conversationId": c_aud, "event": "ready"},
+                    {"name": "backend-coder", "conversationId": c_be, "event": "created"},
+                    {"name": "backend-coder", "conversationId": c_be, "event": "started"},
+                ]
+            ),
+        ),
+        (
+            "unique-typename",
+            json.dumps(
+                [
+                    {"typeName": "pact-auditor", "conversationId": c_aud},
+                    {"typeName": "pact-backend-coder", "conversationId": c_be},
+                ]
+            ),
+        ),
+    ):
+        st_ok, board_ok, ctxs_ok, cfg_ok = _setup_board(pos_lbl, root_sid, specs_2)
+        rec_ok = record_spawned_children(
+            st_ok,
+            root_session_id=root_sid,
+            child_specs=specs_2,
+            result_text=pos_payload,
+            project_dir=str(repo),
+        )
+        assert set(rec_ok) == {c_be, c_aud}, (pos_lbl, rec_ok)
+        be_msgs = _preinv_msgs(cfg_ok, c_be, root_sid)
+        assert any(f"PRIVATE-backend-coder-{pos_lbl}" in m for m in be_msgs), (pos_lbl, be_msgs)
+        assert not any(f"PRIVATE-auditor-{pos_lbl}" in m for m in be_msgs)
+        aud_msgs = _preinv_msgs(cfg_ok, c_aud, root_sid)
+        assert any(f"PRIVATE-auditor-{pos_lbl}" in m for m in aud_msgs), (pos_lbl, aud_msgs)
+        assert not any(f"PRIVATE-backend-coder-{pos_lbl}" in m for m in aud_msgs)
+        for m_ctx in ctxs_ok.values():
+            assert board_ok.list_messages(m_ctx, unread_only=True)["messages"] == []

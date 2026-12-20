@@ -162,7 +162,7 @@ def test_the_document_serialises(playbook, pin) -> None:
 def test_r43_c_b2_compile_playbook_rejects_escaping_agent_and_command_symlinks(
     tmp_path: Path,
 ) -> None:
-    """R43-C-B2: compile_playbook() enforces symlink containment on agents/, commands/, and skills/."""
+    """R43-C-B2 / MIN-R44-01: compile_playbook() enforces symlink containment on agents/, commands/, skills/, protocols/, and reference/."""
     outside_dir = tmp_path / "outside"
     outside_dir.mkdir()
     outside_agent = outside_dir / "secret-agent.md"
@@ -173,6 +173,15 @@ def test_r43_c_b2_compile_playbook_rejects_escaping_agent_and_command_symlinks(
     outside_cmd.write_text(
         "---\ndescription: secret\n---\nHOST_CMD_SECRET\n", encoding="utf-8"
     )
+    outside_skill_dir = outside_dir / "secret-skill"
+    outside_skill_dir.mkdir()
+    outside_skill_md = outside_skill_dir / "SKILL.md"
+    outside_skill_md.write_text(
+        "---\nname: secret-skill\ndescription: secret\n---\nHOST_SKILL_SECRET\n",
+        encoding="utf-8",
+    )
+    (outside_dir / "secret-proto.md").write_text("# Secret protocol\n", encoding="utf-8")
+    (outside_dir / "secret-ref.md").write_text("# Secret reference\n", encoding="utf-8")
 
     def _make_minimal_plugin(name: str) -> Path:
         root = tmp_path / name
@@ -223,3 +232,37 @@ def test_r43_c_b2_compile_playbook_rejects_escaping_agent_and_command_symlinks(
     (esc_cmds_dir / "commands").symlink_to(outside_dir, target_is_directory=True)
     with pytest.raises(PlaybookError, match="resolves outside"):
         compile_playbook(esc_cmds_dir, platform="antigravity")
+
+    # 5) MIN-R44-01: Escaping skills/ directory symlink
+    esc_skills_dir = _make_minimal_plugin("esc-skills-dir")
+    (esc_skills_dir / "skills").symlink_to(outside_dir, target_is_directory=True)
+    with pytest.raises(PlaybookError, match="resolves outside"):
+        compile_playbook(esc_skills_dir, platform="antigravity")
+
+    # 6) MIN-R44-01: Escaping skills/<name> directory symlink (outside_skill_dir has SKILL.md so glob matches)
+    esc_skill_subdir = _make_minimal_plugin("esc-skill-subdir")
+    (esc_skill_subdir / "skills").mkdir()
+    (esc_skill_subdir / "skills" / "evil-skill").symlink_to(
+        outside_skill_dir, target_is_directory=True
+    )
+    with pytest.raises(PlaybookError, match="resolves outside"):
+        compile_playbook(esc_skill_subdir, platform="antigravity")
+
+    # 7) MIN-R44-01: Escaping skills/<name>/SKILL.md file symlink
+    esc_skill_md = _make_minimal_plugin("esc-skill-md")
+    (esc_skill_md / "skills" / "ok-skill").mkdir(parents=True)
+    (esc_skill_md / "skills" / "ok-skill" / "SKILL.md").symlink_to(outside_skill_md)
+    with pytest.raises(PlaybookError, match="resolves outside"):
+        compile_playbook(esc_skill_md, platform="antigravity")
+
+    # 8) MIN-R44-01: Escaping protocols/ directory symlink
+    esc_protocols_dir = _make_minimal_plugin("esc-protocols-dir")
+    (esc_protocols_dir / "protocols").symlink_to(outside_dir, target_is_directory=True)
+    with pytest.raises(PlaybookError, match="resolves outside"):
+        compile_playbook(esc_protocols_dir, platform="antigravity")
+
+    # 9) MIN-R44-01: Escaping reference/ directory symlink
+    esc_reference_dir = _make_minimal_plugin("esc-reference-dir")
+    (esc_reference_dir / "reference").symlink_to(outside_dir, target_is_directory=True)
+    with pytest.raises(PlaybookError, match="resolves outside"):
+        compile_playbook(esc_reference_dir, platform="antigravity")

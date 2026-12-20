@@ -1854,13 +1854,12 @@ def _sanitize_teammate_agent_name(value: Any) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class _SpawnedChildSlot:
-    """One extracted spawn result slot preserving batch list positions (R40-C-S1 / R42-C-B1)."""
+    """One extracted spawn result entry carrying optional explicit identity metadata (R40-C-S1 / R44-C-B1)."""
 
     child_id: str | None
     agent_name: str | None = None
     agent_type: str | None = None
     structured: bool = False
-    positional_safe: bool = True
     from_prose_fallback: bool = False
 
 
@@ -1888,12 +1887,12 @@ def _result_type_and_name(mapping: Mapping[str, Any]) -> tuple[str | None, str |
 def _extract_spawned_child_slots(
     result_value: Any, *, exclude_id: str | None = None, _depth: int = 0
 ) -> list[_SpawnedChildSlot]:
-    """Extract slot-preserving child spawn records from PostToolUse(invoke_subagent|swarm) result.
+    """Extract child spawn entries with optional explicit identity metadata from PostToolUse results.
 
-    Preserves list-index positions (emitting ``child_id=None`` placeholders for failed,
-    placeholder, or excluded entries in structured batch containers) and carries optional
-    result ``agent_name`` / ``agent_type`` metadata so ``record_spawned_children()`` never
-    shifts a later batch child onto an earlier failed slot (R40-C-S1).
+    Carries optional structured ``agent_name`` / ``agent_type`` hints and distinguishes
+    Tier 2 prose regex fallback entries (``from_prose_fallback=True``) from explicit
+    Tier 1a/1b/1c host outputs so ``record_spawned_children()`` can enforce strict
+    explicit-only matching on heterogeneous multi-spec batches (S5 Option A / R44-C-B1).
     """
     exclude_key = _role_session_key(exclude_id) if exclude_id else None
 
@@ -1918,9 +1917,6 @@ def _extract_spawned_child_slots(
     def _filter_flat_candidates(
         raw_candidates: Sequence[str], *, from_prose_fallback: bool = False
     ) -> list[_SpawnedChildSlot]:
-        # Preserve duplicate flat candidates so record_spawned_children() detects
-        # duplicate-ID streams uniformly across all 4 tiers (R43-S1); _extract_spawned_child_ids()
-        # still deduplicates via its own seen set.
         ordered: list[_SpawnedChildSlot] = []
         for raw in raw_candidates:
             child_key, _ = _classify_candidate(raw)
@@ -1930,7 +1926,6 @@ def _extract_spawned_child_slots(
                 _SpawnedChildSlot(
                     child_id=child_key,
                     structured=False,
-                    positional_safe=False,
                     from_prose_fallback=from_prose_fallback,
                 )
             )
@@ -2057,7 +2052,6 @@ def _extract_spawned_child_slots(
                                         agent_name=first_slot.agent_name,
                                         agent_type=first_slot.agent_type,
                                         structured=first_slot.structured,
-                                        positional_safe=True,
                                         from_prose_fallback=False,
                                     )
                                 )
@@ -2154,22 +2148,6 @@ def _extract_spawned_child_slots(
                 return envelope_ordered, True
             json_line_has_valid = any(slot.child_id is not None for slot in json_line_slots)
             if json_line_has_valid or (saw_non_empty and all_lines_structured_json):
-                # Mark ALL Tier 1c NDJSON slots positional_safe=False (R42-C-B1 rev 2):
-                # exact-length NDJSON batches (len == len(spec_infos)) and single-spec
-                # spawns still bind via allow_unstructured_positional, while omitted-line
-                # or parent-prefixed mismatched-length NDJSON streams safely pin unnamed
-                # survivors as (child_id, None, None) without shifting sibling slots.
-                json_line_slots = [
-                    _SpawnedChildSlot(
-                        child_id=slot.child_id,
-                        agent_name=slot.agent_name,
-                        agent_type=slot.agent_type,
-                        structured=slot.structured,
-                        positional_safe=False,
-                        from_prose_fallback=slot.from_prose_fallback,
-                    )
-                    for slot in json_line_slots
-                ]
                 return json_line_slots, json_line_has_valid or json_line_saw_slot
 
             # Tier 2: embedded prose regex fallback when Tiers 1a-1c yield nothing.
@@ -2266,6 +2244,19 @@ def record_spawned_children(
 ) -> list[str]:
     """Persist spawned child UUID -> (agentType, agentName) mappings in antigravity-roles.json.
 
+    Enforces strict explicit-only attribution for heterogeneous multi-spec batches
+    (S5 Option A / R44-C-B1):
+      - Single-spec spawns (``len(child_specs) == 1``) and homogeneous multi-spec
+        batches (all specs share the exact same ``(agentType, agentName)``) bind
+        deterministically to the shared spec identity (subject to explicit conflict
+        checks).
+      - Heterogeneous multi-spec batches bind a child to a spec IF AND ONLY IF its
+        structured result carries an explicit, unambiguous, globally 1-to-1
+        ``agentName`` or ``agentType`` match (rejecting self-conflicting duplicate
+        events for the same ``child_id``). Unnamed or ambiguous children are never
+        guessed by array index and are pinned safely as unresolved non-lead
+        teammates (``agentType="pact-teammate"``, ``agentName=None``, ``resolved=False``).
+
     Merges cleanly into any placeholder entry written earlier during the ~23ms
     child SessionStart / parent PostToolUse race (Probe D2 / F-08) without ever
     demoting an existing lead record.
@@ -2279,21 +2270,19 @@ def record_spawned_children(
         root_key = raw_root_key
         root_clean = sanitize_session_id(root_session_id)
     raw_slots = _extract_spawned_child_slots(result_text, exclude_id=root_key)
-    seen_child_keys: set[str] = set()
-    has_duplicate_child_ids = False
-    indexed_valid_slots: list[tuple[int, _SpawnedChildSlot]] = []
-    for slot_idx, slot in enumerate(raw_slots):
+    slots_by_key: dict[str, list[_SpawnedChildSlot]] = {}
+    canonical_id_by_key: dict[str, str] = {}
+    for slot in raw_slots:
         if slot.child_id is None:
             continue
         child_key = _role_session_key(slot.child_id)
         if not child_key:
             continue
-        if child_key in seen_child_keys:
-            has_duplicate_child_ids = True
-            continue
-        seen_child_keys.add(child_key)
-        indexed_valid_slots.append((slot_idx, slot))
-    if not indexed_valid_slots:
+        if child_key not in slots_by_key:
+            slots_by_key[child_key] = []
+            canonical_id_by_key[child_key] = slot.child_id
+        slots_by_key[child_key].append(slot)
+    if not slots_by_key:
         return []
 
     def _type_norm(val: str | None) -> str | None:
@@ -2305,138 +2294,159 @@ def record_spawned_children(
     def _names_match_slug(a: str | None, b: str | None) -> bool:
         return bool(a and b and _normalize_member_name(a) == _normalize_member_name(b))
 
+    def _names_conflict(a: str | None, b: str | None) -> bool:
+        return bool(
+            a and b and not _names_match_exact(a, b) and not _names_match_slug(a, b)
+        )
+
     def _types_conflict(a: str | None, b: str | None) -> bool:
         na, nb = _type_norm(a), _type_norm(b)
         return bool(na and nb and na != nb)
+
+    def _merge_child_hints(
+        key_slots: Sequence[_SpawnedChildSlot],
+    ) -> tuple[str | None, str | None, bool, bool, bool]:
+        """Merge explicit identity hints across all events for one child_key."""
+        merged_type: str | None = None
+        merged_name: str | None = None
+        conflicted = False
+        has_structured = any(s.structured for s in key_slots)
+        only_prose = all(s.from_prose_fallback for s in key_slots)
+        for slot in key_slots:
+            if not slot.structured:
+                continue
+            if slot.agent_name is not None:
+                if merged_name is not None and _names_conflict(merged_name, slot.agent_name):
+                    conflicted = True
+                elif merged_name is None:
+                    merged_name = slot.agent_name
+            if slot.agent_type is not None:
+                if merged_type is not None and _types_conflict(merged_type, slot.agent_type):
+                    conflicted = True
+                elif merged_type is None:
+                    merged_type = slot.agent_type
+        if conflicted:
+            return None, None, True, has_structured, only_prose
+        return merged_type, merged_name, False, has_structured, only_prose
 
     spec_infos: list[tuple[str | None, str | None]] = [
         _spec_type_and_name(spec) if isinstance(spec, Mapping) else (None, None)
         for spec in child_specs
     ]
 
+    def _match_explicit_spec(
+        hint_type: str | None, hint_name: str | None
+    ) -> int | None:
+        """Return unique matching spec index for explicit (hint_type, hint_name), else None."""
+        if hint_name is not None:
+            exact = [
+                s_idx
+                for s_idx, (s_type, s_name) in enumerate(spec_infos)
+                if _names_match_exact(hint_name, s_name)
+                and not _types_conflict(hint_type, s_type)
+            ]
+            candidates = exact or [
+                s_idx
+                for s_idx, (s_type, s_name) in enumerate(spec_infos)
+                if _names_match_slug(hint_name, s_name)
+                and not _types_conflict(hint_type, s_type)
+            ]
+            if not candidates and hint_type is not None:
+                # Never steal a spec whose Name explicitly differs from hint_name;
+                # allow type-only fallback strictly against specs that omitted Name.
+                candidates = [
+                    s_idx
+                    for s_idx, (s_type, s_name) in enumerate(spec_infos)
+                    if s_name is None
+                    and s_type is not None
+                    and not _types_conflict(hint_type, s_type)
+                ]
+            return candidates[0] if len(candidates) == 1 else None
+        if hint_type is not None:
+            candidates = [
+                s_idx
+                for s_idx, (s_type, _s_name) in enumerate(spec_infos)
+                if s_type is not None and not _types_conflict(hint_type, s_type)
+            ]
+            return candidates[0] if len(candidates) == 1 else None
+        return None
+
     resolved_assignments: list[tuple[str, str | None, str | None]] = []
     if not spec_infos:
-        for _slot_idx, slot in indexed_valid_slots:
-            assert slot.child_id is not None
-            resolved_assignments.append((slot.child_id, slot.agent_type, slot.agent_name))
-    else:
-        claimed_spec_indices: set[int] = set()
-        matched_slot_to_spec: dict[int, int] = {}
-        # Pass 1: explicit name/role matching for structured result slots (handles out-of-order batches).
-        for pos, (slot_idx, slot) in enumerate(indexed_valid_slots):
-            if not slot.structured or not slot.agent_name:
-                continue
-            exact_matches = [
-                s_idx
-                for s_idx, (s_type, s_name) in enumerate(spec_infos)
-                if s_idx not in claimed_spec_indices
-                and _names_match_exact(slot.agent_name, s_name)
-                and not _types_conflict(slot.agent_type, s_type)
-            ]
-            candidates = exact_matches or [
-                s_idx
-                for s_idx, (s_type, s_name) in enumerate(spec_infos)
-                if s_idx not in claimed_spec_indices
-                and _names_match_slug(slot.agent_name, s_name)
-                and not _types_conflict(slot.agent_type, s_type)
-            ]
-            if len(candidates) == 1:
-                matched_slot_to_spec[pos] = candidates[0]
-                claimed_spec_indices.add(candidates[0])
-            elif len(candidates) > 1 and slot_idx in candidates:
-                matched_slot_to_spec[pos] = slot_idx
-                claimed_spec_indices.add(slot_idx)
-
-        homogeneous_specs = len(spec_infos) <= 1 or len(set(spec_infos)) == 1
-        # Universal heterogeneous positional-binding predicate (R43-C-B1 / R43-S1):
-        # never bind unnamed slots positionally on heterogeneous multi-spec batches
-        # when duplicate child IDs occurred, or when an oversized container carries
-        # any None/excluded placeholder inside raw_slots[:len(spec_infos)].
-        has_full_prefix = len(raw_slots) >= len(spec_infos) and all(
-            s.child_id is not None for s in raw_slots[: len(spec_infos)]
-        )
-        allow_unstructured_positional = homogeneous_specs or (
-            not has_duplicate_child_ids and len(raw_slots) == len(spec_infos)
-        )
-
-        # Pass 2: exact slot-index matching without ever shifting across failed/excluded None slots.
-        for pos, (slot_idx, slot) in enumerate(indexed_valid_slots):
-            assert slot.child_id is not None
-            if pos in matched_slot_to_spec:
-                s_type, s_name = spec_infos[matched_slot_to_spec[pos]]
-                resolved_assignments.append(
-                    (slot.child_id, s_type or slot.agent_type, s_name or slot.agent_name)
-                )
-                continue
-
-            can_bind_positionally = (
-                slot.positional_safe
-                and (
-                    homogeneous_specs
-                    or (not has_duplicate_child_ids and has_full_prefix)
-                )
-            ) or allow_unstructured_positional
-            # On a single-spec spawn that yielded exactly one valid child ID (e.g., an NDJSON
-            # stream with a leading echoed parent-envelope line before the sole child), there
-            # is no sibling spec to misattribute — target spec 0 (subject to explicit conflict checks).
-            target_idx = (
-                0
-                if (len(spec_infos) == 1 and len(indexed_valid_slots) == 1)
-                else slot_idx
-            )
-            if slot.structured:
-                if (
-                    can_bind_positionally
-                    and target_idx < len(spec_infos)
-                    and target_idx not in claimed_spec_indices
-                ):
-                    s_type, s_name = spec_infos[target_idx]
-                    name_conflict = bool(
-                        slot.agent_name
-                        and s_name
-                        and not _names_match_exact(slot.agent_name, s_name)
-                        and not _names_match_slug(slot.agent_name, s_name)
-                    )
-                    type_conflict = _types_conflict(slot.agent_type, s_type)
-                    if not name_conflict and not type_conflict:
-                        claimed_spec_indices.add(target_idx)
-                        resolved_assignments.append(
-                            (
-                                slot.child_id,
-                                s_type or slot.agent_type,
-                                s_name or slot.agent_name,
-                            )
-                        )
-                    else:
-                        # Explicit conflict: pin as non-lead under the slot's own sanitized identity,
-                        # NEVER silently misattributing another teammate's spec!
-                        resolved_assignments.append(
-                            (slot.child_id, slot.agent_type, slot.agent_name)
-                        )
-                elif slot.agent_name is not None or slot.agent_type is not None:
-                    resolved_assignments.append(
-                        (slot.child_id, slot.agent_type, slot.agent_name)
-                    )
-                else:
-                    # Positional spec was already claimed, positional binding is unsafe
-                    # (mixed non-JSON + NDJSON partial batch), or slot_idx >= len(spec_infos)
-                    # (excess valid spawned child): pin as unresolved non-lead teammate (R42-C-B1).
-                    resolved_assignments.append((slot.child_id, None, None))
+        for child_key, key_slots in slots_by_key.items():
+            cid = canonical_id_by_key[child_key]
+            m_type, m_name, conflicted, _has_struct, _only_prose = _merge_child_hints(key_slots)
+            if conflicted:
+                resolved_assignments.append((cid, None, None))
             else:
-                if (
-                    can_bind_positionally
-                    and target_idx < len(spec_infos)
-                    and target_idx not in claimed_spec_indices
-                ):
-                    claimed_spec_indices.add(target_idx)
-                    s_type, s_name = spec_infos[target_idx]
-                    resolved_assignments.append((slot.child_id, s_type, s_name))
-                elif not slot.from_prose_fallback or target_idx < len(spec_infos):
-                    # Either positional binding is unsafe (heterogeneous partial flat batch),
-                    # positional spec was already claimed (R41-N1), or slot_idx >= len(spec_infos)
-                    # on an explicit Tier 1a/1b/1c slot (R42-C-B1(d)): pin as unresolved non-lead
+                resolved_assignments.append((cid, m_type, m_name))
+    else:
+        homogeneous_specs = len(spec_infos) == 1 or len(set(spec_infos)) == 1
+        if homogeneous_specs:
+            # Single-spec spawn or homogeneous multi-spec batch: every spec carries
+            # the exact same (agentType, agentName), so deterministic binding is safe.
+            shared_type, shared_name = spec_infos[0]
+            for pos, (child_key, key_slots) in enumerate(slots_by_key.items()):
+                cid = canonical_id_by_key[child_key]
+                m_type, m_name, conflicted, _has_struct, only_prose = _merge_child_hints(key_slots)
+                if pos < len(spec_infos):
+                    if conflicted:
+                        resolved_assignments.append((cid, None, None))
+                    elif _names_conflict(m_name, shared_name) or _types_conflict(
+                        m_type, shared_type
+                    ):
+                        # Explicit conflict: pin non-lead under the slot's own sanitized identity
+                        # rather than misattributing shared_name/shared_type.
+                        resolved_assignments.append((cid, m_type, m_name))
+                    else:
+                        resolved_assignments.append(
+                            (cid, shared_type or m_type, shared_name or m_name)
+                        )
+                elif not only_prose:
+                    # Excess explicit Tier 1a/1b/1c spawned child: pin as unresolved non-lead
                     # teammate while keeping Tier 2 prose regex fallback bounded to len(spec_infos).
-                    resolved_assignments.append((slot.child_id, None, None))
+                    resolved_assignments.append((cid, None, None))
+        else:
+            # Heterogeneous multi-spec batch (S5 Option A — R44-C-B1):
+            # Pass 1 ONLY (strict explicit unambiguous identity match with global 1-to-1
+            # uniqueness and self-conflict rejection). Unnamed positional binding (Pass 2)
+            # is COMPLETELY DISABLED — every unmatched child pins safely as unresolved
+            # non-lead (agentType="pact-teammate", agentName=None, resolved=False).
+            merged_by_key: dict[str, tuple[str | None, str | None, bool, bool, bool]] = {
+                child_key: _merge_child_hints(key_slots)
+                for child_key, key_slots in slots_by_key.items()
+            }
+            proposed_spec_by_key: dict[str, int] = {}
+            spec_claim_counts: dict[int, int] = {}
+            for child_key, (
+                m_type,
+                m_name,
+                conflicted,
+                has_struct,
+                _only_prose,
+            ) in merged_by_key.items():
+                if conflicted or not has_struct:
+                    continue
+                matched_idx = _match_explicit_spec(m_type, m_name)
+                if matched_idx is not None:
+                    proposed_spec_by_key[child_key] = matched_idx
+                    spec_claim_counts[matched_idx] = spec_claim_counts.get(matched_idx, 0) + 1
+
+            for pos, (
+                child_key,
+                (m_type, m_name, conflicted, _has_struct, only_prose),
+            ) in enumerate(merged_by_key.items()):
+                cid = canonical_id_by_key[child_key]
+                matched_idx = proposed_spec_by_key.get(child_key)
+                if (
+                    not conflicted
+                    and matched_idx is not None
+                    and spec_claim_counts.get(matched_idx, 0) == 1
+                ):
+                    s_type, s_name = spec_infos[matched_idx]
+                    resolved_assignments.append((cid, s_type or m_type, s_name or m_name))
+                elif not only_prose or pos < len(spec_infos):
+                    resolved_assignments.append((cid, None, None))
 
     if not resolved_assignments:
         return []
