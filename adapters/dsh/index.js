@@ -1614,6 +1614,44 @@ function verifiedSessionIdOf(agent) {
   return id;
 }
 
+// Track in-flight turn-stopping continuations per verified raw session id.
+// Each handler owns a record in the current Set for that id. Session disposal
+// cancels every record in the Set and removes it from the Map; a record held
+// by a still-running old handler never creates a tombstone or deletes a newer
+// same-id Set. Completed handlers remove only their own record.
+function beginTurnStopContinuation(inFlightBySession, sessionId) {
+  if (!sessionId) return null;
+  let batch = inFlightBySession.get(sessionId);
+  if (!batch) {
+    batch = new Set();
+    inFlightBySession.set(sessionId, batch);
+  }
+  const continuation = { batch, cancelled: false };
+  batch.add(continuation);
+  return continuation;
+}
+
+function isTurnStopContinuationCancelled(continuation) {
+  return continuation !== null && continuation.cancelled === true;
+}
+
+function endTurnStopContinuation(inFlightBySession, sessionId, continuation) {
+  if (!continuation) return;
+  const current = inFlightBySession.get(sessionId);
+  if (current !== continuation.batch) return;
+  current.delete(continuation);
+  if (current.size === 0) inFlightBySession.delete(sessionId);
+}
+
+function cancelTurnStopContinuations(inFlightBySession, sessionId) {
+  if (!sessionId) return;
+  const batch = inFlightBySession.get(sessionId);
+  if (!batch) return;
+  for (const continuation of batch) continuation.cancelled = true;
+  batch.clear();
+  inFlightBySession.delete(sessionId);
+}
+
 const JOBS_LIST_TIMEOUT_MS = 1000;
 const BACKGROUND_TASK_FIELD_MAX = 512;
 
@@ -2323,8 +2361,10 @@ export function wire(ctx, settings, deps) {
   // One adapter continuation per turn: stop_hook_active reports that the
   // adapter already steered a continuation for this session+turn. The guard
   // resets when the turn id changes or a new user step arrives for a turn-less
-  // guard, and session disposal drops the session's retained entry.
+  // guard, and session disposal drops the session's retained entry and
+  // cancels every in-flight turn-stopping continuation for that raw id.
   const turnSteerState = new Map();
+  const turnStopsInFlight = new Map();
 
   // The team lead's session id, learned from the lead's agent/created or from a
   // team/task append (which the host writes to the lead's session only).
@@ -3016,9 +3056,8 @@ export function wire(ctx, settings, deps) {
     }
   });
 
-  ctx.on('agent/turn-stopping', async (payload) => {
+  const runTurnStopping = async (payload, sessionId, continuation) => {
     const agent = payload?.agent;
-    const sessionId = verifiedSessionIdOf(agent);
     const hasTurn = payload?.turn !== undefined && payload?.turn !== null && String(payload.turn) !== '';
     const turnKey = sessionId
       ? sessionId + (hasTurn ? ':turn:' + String(payload.turn) : ':__no_turn__')
@@ -3051,6 +3090,7 @@ export function wire(ctx, settings, deps) {
         }));
       } else {
         const listed = await listBackgroundJobs(service.service, sessionId);
+        if (isTurnStopContinuationCancelled(continuation)) return;
         if (!listed.ok) {
           deps.logger?.warn?.('pact-dsh: JOBS_SERVICE_UNAVAILABLE ' + JSON.stringify({
             code: 'JOBS_SERVICE_UNAVAILABLE',
@@ -3079,6 +3119,7 @@ export function wire(ctx, settings, deps) {
 
     const event = events.lifecycleEvent('turn.stop', agent, ctx, turnPayload);
     const envelope = await ask(deps, settings, event);
+    if (isTurnStopContinuationCancelled(continuation)) return;
     // At this boundary the host is already stopping. Only a turn_stop whose
     // own origin gate is enforcing suppresses steering (R17b B-1). A shadowed
     // origin is diagnostic-only: it never suppresses an enforced block's
@@ -3134,8 +3175,10 @@ export function wire(ctx, settings, deps) {
         return;
       }
       const boundedReason = decisions.boundAdvisoryText(enforcedBlock.reason, decisions.ADVISORY_TEXT_MAX_CHARS);
+      if (isTurnStopContinuationCancelled(continuation)) return;
       try {
         await steer.call(agent, deps.makeMessage(boundedReason));
+        if (isTurnStopContinuationCancelled(continuation)) return;
         if (sessionId && turnKey) turnSteerState.set(sessionId, { turnKey, steered: true });
       } catch (error) {
         deps.logger?.warn?.('pact-dsh: turn-end steer failed ' + JSON.stringify({
@@ -3145,6 +3188,16 @@ export function wire(ctx, settings, deps) {
       }
     } else if (block) {
       deps.logger?.warn?.(`pact-dsh: PACT would have refused the turn end: ${block.reason}`);
+    }
+  };
+
+  ctx.on('agent/turn-stopping', async (payload) => {
+    const sessionId = verifiedSessionIdOf(payload?.agent);
+    const continuation = beginTurnStopContinuation(turnStopsInFlight, sessionId);
+    try {
+      return await runTurnStopping(payload, sessionId, continuation);
+    } finally {
+      endTurnStopContinuation(turnStopsInFlight, sessionId, continuation);
     }
   });
 
@@ -3176,7 +3229,12 @@ export function wire(ctx, settings, deps) {
     // its id directly, so resolve it through the same verified helper used for
     // set/get without widening the accepted shape or touching other sessions.
     const disposedSessionId = verifiedSessionIdOf({ session });
-    if (disposedSessionId) turnSteerState.delete(disposedSessionId);
+    if (disposedSessionId) {
+      // Invalidate old continuations before deleting the retained guard; a
+      // late resumption must not steer or reinsert state for a reused id.
+      cancelTurnStopContinuations(turnStopsInFlight, disposedSessionId);
+      turnSteerState.delete(disposedSessionId);
+    }
     await ask(deps, settings, events.sessionEndEvent(session, ctx));
   });
 

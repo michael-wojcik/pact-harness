@@ -93,6 +93,21 @@ function makeHarness(t, opts = {}) {
   };
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+async function waitUntil(predicate, label) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.fail('timed out waiting for ' + label);
+}
+
 test('safe_service_cordis_proxy_get_only', async (t) => {
   const calls = [];
   const jobs = {
@@ -401,6 +416,156 @@ test('session_disposal_drops_only_its_own_retained_turn_steer_guard', async (t) 
   await h.ctx.emit('agent/turn-stopping', { agent: liveAgent, turn: 7 });
   assert.equal(h.seen.at(-1).payload.stop_hook_active, true);
   assert.equal(liveSteered.length, 1);
+});
+
+
+test('disposal_during_inflight_jobs_lookup_cancels_stale_steer_and_fresh_same_id_is_independent', async (t) => {
+  const jobsGate = deferred();
+  let jobLookups = 0;
+  const jobs = {
+    list: async (sessionId) => {
+      assert.equal(sessionId, RAW_SID);
+      jobLookups += 1;
+      return jobLookups === 1 ? jobsGate.promise : [];
+    },
+  };
+  const h = makeHarness(t, {
+    services: { jobs },
+    envelope: (event) => (event.kind === 'turn.stop' ? block('continue after jobs disposal') : empty()),
+  });
+  const oldStop = h.stop({ turn: 5 });
+  await waitUntil(() => jobLookups === 1, 'old jobs lookup');
+  await h.ctx.emit('session/disposed', { id: RAW_SID, header: { cwd: h.root } });
+  assert.equal(h.seen.at(-1).kind, 'session.end');
+  jobsGate.resolve([]);
+  await oldStop;
+  assert.equal(jobLookups, 1, 'a disposed continuation must not proceed to another lookup');
+  assert.equal(h.steered.length, 0, 'a disposed continuation must not steer after awaiting jobs');
+  assert.equal(h.seen.filter((event) => event.kind === 'turn.stop').length, 0);
+  // A fresh session reusing the same raw id and turn is independent: it sees
+  // no stale stop_hook_active guard and may be steered for its own turn.
+  await h.stop({ turn: 5 });
+  assert.equal(h.seen.at(-1).payload.stop_hook_active, false);
+  assert.equal(h.steered.length, 1);
+  assert.equal(jobLookups, 2);
+});
+
+test('disposal_while_old_turn_stop_awaits_ask_prevents_stale_steer_and_guard_resurrection', async (t) => {
+  const askGate = deferred();
+  let oldAsked = false;
+  const h = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    envelope: block('continue after ask disposal'),
+  });
+  h.deps.evaluate = async (event) => {
+    h.seen.push(event);
+    if (event.kind === 'turn.stop' && !oldAsked) {
+      oldAsked = true;
+      return askGate.promise;
+    }
+    return event.kind === 'turn.stop' ? block('continue after ask disposal') : empty();
+  };
+  const oldStop = h.stop({ turn: 7 });
+  await waitUntil(() => oldAsked, 'old ask entered');
+  await h.ctx.emit('session/disposed', { id: RAW_SID, header: { cwd: h.root } });
+  askGate.resolve(block('late old hook reply'));
+  await oldStop;
+  assert.equal(h.steered.length, 0, 'a disposed continuation must discard the late ask reply without steering');
+  await h.stop({ turn: 7 });
+  assert.equal(h.seen.at(-1).payload.stop_hook_active, false, 'the old completion must not resurrect a guard');
+  assert.equal(h.steered.length, 1, 'a fresh same-id session can steer for the same raw turn id');
+});
+
+test('disposal_while_old_steer_is_awaited_cannot_retract_it_but_prevents_guard_reinsertion', async (t) => {
+  const steerGate = deferred();
+  const steered = [];
+  const h = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    envelope: (event) => (event.kind === 'turn.stop' ? block('continue while steer pending') : empty()),
+    steer: async (message) => {
+      steered.push(message);
+      if (steered.length === 1) return steerGate.promise;
+      return undefined;
+    },
+  });
+  const oldStop = h.stop({ turn: 9 });
+  await waitUntil(() => steered.length === 1, 'old steer entered');
+  await h.ctx.emit('session/disposed', { id: RAW_SID, header: { cwd: h.root } });
+  // The host-visible steer was already dispatched before disposal and cannot
+  // be retracted, but completing it must not reintroduce a guard for the id.
+  steerGate.resolve();
+  await oldStop;
+  assert.equal(steered.length, 1, 'only the pre-disposal steer was dispatched');
+  await h.stop({ turn: 9 });
+  assert.equal(h.seen.at(-1).payload.stop_hook_active, false, 'old steer completion did not reinsert a guard');
+  assert.equal(steered.length, 2, 'fresh same-id turn steers normally after the old completion');
+  assert.equal(h.warnings.some((line) => line.includes('TURN_STEER_LOOP_GUARD')), false);
+});
+
+test('multiple_pending_old_continuations_are_cancelled_while_fresh_same_id_tracking_is_independent', async (t) => {
+  const oldGates = [deferred(), deferred()];
+  const freshGate = deferred();
+  let turnCalls = 0;
+  const h = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    envelope: block('continue tracked turn'),
+  });
+  h.deps.evaluate = async (event) => {
+    h.seen.push(event);
+    if (event.kind !== 'turn.stop') return empty();
+    turnCalls += 1;
+    if (turnCalls <= 2) return oldGates[turnCalls - 1].promise;
+    if (turnCalls === 3) return freshGate.promise;
+    return block('continue tracked turn');
+  };
+  const oldOne = h.stop({ turn: 4 });
+  const oldTwo = h.stop({ turn: 4 });
+  await waitUntil(() => turnCalls === 2, 'both old asks entered');
+  await h.ctx.emit('session/disposed', { id: RAW_SID, header: { cwd: h.root } });
+  // A fresh host session reuses the same raw id+turn while both old handlers
+  // remain pending. Old completion must neither steer nor drop fresh tracking.
+  const freshStop = h.stop({ turn: 4 });
+  await waitUntil(() => turnCalls === 3, 'fresh ask entered');
+  oldGates[0].resolve(block('late first old reply'));
+  oldGates[1].resolve(block('late second old reply'));
+  await Promise.all([oldOne, oldTwo]);
+  assert.equal(h.steered.length, 0, 'both disposed old handlers discard their late replies');
+  await h.ctx.emit('session/disposed', { id: RAW_SID, header: { cwd: h.root } });
+  freshGate.resolve(block('late fresh reply after its own disposal'));
+  await freshStop;
+  assert.equal(h.steered.length, 0, 'the fresh session still had its own in-flight tracking for its disposal');
+  await h.stop({ turn: 4 });
+  assert.equal(h.seen.at(-1).payload.stop_hook_active, false, 'no tombstone or resurrected guard suppresses the next session');
+  assert.equal(h.steered.length, 1, 'a later fresh same-id turn steers normally');
+});
+
+test('finishing_one_inflight_turn_stop_keeps_another_same_session_continuation_tracked', async (t) => {
+  const pendingGate = deferred();
+  let turnCalls = 0;
+  const h = makeHarness(t, {
+    services: { jobs: { list: async () => [] } },
+    envelope: block('continue tracked turn'),
+  });
+  h.deps.evaluate = async (event) => {
+    h.seen.push(event);
+    if (event.kind !== 'turn.stop') return empty();
+    turnCalls += 1;
+    if (turnCalls === 1) return pendingGate.promise;
+    if (turnCalls === 2) return empty();
+    return block('continue fresh after sibling cleanup');
+  };
+  const pendingOld = h.stop({ turn: 8 });
+  await waitUntil(() => turnCalls === 1, 'pending old ask entered');
+  // A sibling same-session invocation completes and runs its cleanup while
+  // the first invocation is still awaiting its hook reply.
+  await h.stop({ turn: 9 });
+  await h.ctx.emit('session/disposed', { id: RAW_SID, header: { cwd: h.root } });
+  pendingGate.resolve(block('late reply for still-tracked old turn'));
+  await pendingOld;
+  assert.equal(h.steered.length, 0, 'completing a sibling must not untrack a still-pending continuation');
+  await h.stop({ turn: 10 });
+  assert.equal(h.seen.at(-1).payload.stop_hook_active, false);
+  assert.equal(h.steered.length, 1);
 });
 
 test('shadow_logs_no_steer', async (t) => {

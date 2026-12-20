@@ -1143,17 +1143,20 @@ function answersByQuestion(input, value) {
     const customText = typeof rawCustom === 'string' && rawCustom.trim().length > 0
       ? rawCustom
       : null;
+    // Only omitted/undefined, null or a blank string custom is absent. Any
+    // other non-string custom is malformed, never a raw click beside a selection.
+    const malformedCustom = rawCustom !== undefined && rawCustom !== null && typeof rawCustom !== 'string';
     if (!selected.length && customText === null) continue;
     let normalized;
     if (customText !== null) {
       // Nonblank custom is always tagged, alone or alongside clicked labels.
       normalized = encodeCustomAnswer(selected, customText, globalOfferedLabels);
-    } else if (entry.provenSingleSelect && !entry.hasDuplicateOfferedLabels && singleRawSelection) {
-      // A raw selected-only answer is a click only when it names exactly one
-      // offered label of a proven single-select question with no duplicate
-      // offered labels. Mirror installed UI submission: an exact offered label
-      // stays untouched; otherwise only an unambiguous recommended-suffix
-      // restoration may map back to its single original offered label.
+    } else if (!malformedCustom && entry.provenSingleSelect && !entry.hasDuplicateOfferedLabels && singleRawSelection) {
+      // A raw selected answer with no malformed custom is a click only when it
+      // names exactly one offered label of a proven single-select question with
+      // no duplicate offered labels. Mirror installed UI submission: an exact
+      // offered label stays untouched; otherwise only an unambiguous
+      // recommended-suffix restoration may map back to its original label.
       const submitted = selectedSnapshot[0];
       let clickedLabel = null;
       if (entry.offeredLabels.has(submitted)) {
@@ -1167,9 +1170,10 @@ function answersByQuestion(input, value) {
         : encodeCollisionSafeAnswer(`[PACT selected] ${selected.join(', ')}`, globalOfferedLabels);
     } else {
       // Multi-select (including one clicked label), duplicate offered labels,
-      // unoffered or malformed selections are tagged and never equal an
-      // offered label on ANY question in the bundle, so pinned exact-label
-      // matching cannot mint from them.
+      // unoffered or malformed selections, and malformed non-string non-null
+      // custom beside a valid selection are tagged without serializing custom
+      // content. They never equal an offered label on ANY question in the
+      // bundle, so pinned exact-label matching cannot mint from them.
       normalized = encodeCollisionSafeAnswer(`[PACT selected] ${selected.join(', ')}`, globalOfferedLabels);
     }
     // defineProperty keeps keys such as __proto__ as own enumerable answers

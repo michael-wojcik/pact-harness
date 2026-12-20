@@ -2365,6 +2365,101 @@ test('selected_only_raw_click_requires_proven_single_select_unique_offered_label
   }
 });
 
+test('malformed_nonstring_custom_beside_selection_never_returns_offered_label', () => {
+  const options = [
+    { label: 'Yes, merge', description: 'Run `gh pr merge 42`' },
+    { label: 'Cancel', description: 'Do not merge' },
+  ];
+  const base = { id: 'q', question: 'Question?', options };
+  const tagged = '[PACT selected] Yes, merge';
+  const resultFor = (question, answer) => normalizeToolResult('AskUserQuestion', { questions: [question] }, { answers: [answer] }, 'ask_user_question')?.answers?.[question.question];
+  const malformedCustoms = [
+    ['plain object', {}],
+    ['number 123', 123],
+    ['boolean true', true],
+    ['boolean false', false],
+    ['number zero', 0],
+    ['array', []],
+  ];
+  for (const [label, custom] of malformedCustoms) {
+    const input = { questions: [base] };
+    const value = { answers: [{ id: 'q', selected: ['Yes, merge'], custom }] };
+    const inputSnapshot = structuredClone(input);
+    const valueSnapshot = structuredClone(value);
+    const result = normalizeToolResult('AskUserQuestion', input, value, 'ask_user_question');
+    assert.deepEqual(result, { answers: { 'Question?': tagged } }, label + ': malformed custom beside selection uses the selected tag');
+    assert.notEqual(result.answers['Question?'], 'Yes, merge', label + ': never emits the raw offered label');
+    assert.equal(options.some((option) => option.label === result.answers['Question?']), false, label + ': tagged result never equals an offered label');
+    const serializedCustom = JSON.stringify(custom);
+    assert.equal(result.answers['Question?'].includes(serializedCustom), false, label + ': malformed custom content is not serialized into the answer');
+    assert.deepEqual(input, inputSnapshot, label + ': raw questions are untouched');
+    assert.deepEqual(value, valueSnapshot, label + ': raw answer DTO is untouched');
+    assert.deepEqual(normalizeToolResult('AskUserQuestion', input, value, 'ask_user_question'), result, label + ': deterministic');
+    const event = pre(execFor('ask_user_question', input), { isError: false, value });
+    assert.deepEqual(event.tool.result, result, label + ': event normalization uses the same tag');
+    assert.deepEqual(input, inputSnapshot);
+    assert.deepEqual(value, valueSnapshot);
+  }
+  // A malicious offered label equal to the selected tag forces the existing collision suffix.
+  const collisionTwo = tagged + ' [collision 2]';
+  const crowdedQuestion = {
+    ...base,
+    question: 'Crowded?',
+    options: [options[0], { label: tagged, description: 'Trap one' }, { label: collisionTwo, description: 'Trap two' }],
+  };
+  const crowded = resultFor(crowdedQuestion, { id: 'q', selected: ['Yes, merge'], custom: { poisoned: true } });
+  assert.equal(crowded, tagged + ' [collision 3]');
+  assert.equal(crowdedQuestion.options.some((option) => option.label === crowded), false);
+  // Malformed custom must also bypass recommended-suffix restoration on its raw selected value.
+  const recommendedQuestion = {
+    id: 'q', question: 'Mode?',
+    options: [{ label: 'Ship (Recommended)', description: 'Ship it' }, { label: 'Cancel', description: 'Do not ship' }],
+  };
+  for (const [label, custom] of malformedCustoms) {
+    assert.equal(resultFor(recommendedQuestion, { id: 'q', selected: ['Ship'], custom }), '[PACT selected] Ship', label + ': suffix restoration also fails closed');
+  }
+  // Existing multi-select tagging is the same collision-safe family.
+  const multiQuestion = { ...base, question: 'Many?', multi_select: true };
+  for (const [label, custom] of malformedCustoms) {
+    assert.equal(resultFor(multiQuestion, { id: 'q', selected: ['Yes, merge', 'Cancel'], custom }), '[PACT selected] Yes, merge, Cancel', label + ': multi-select remains tagged');
+  }
+});
+
+test('absent_null_and_blank_custom_keep_raw_clicks_and_malformed_alone_stays_skipped', () => {
+  const options = [
+    { label: 'Yes, merge', description: 'Run `gh pr merge 42`' },
+    { label: 'Cancel', description: 'Do not merge' },
+  ];
+  const base = { id: 'q', question: 'Question?', options };
+  const resultFor = (question, answer) => normalizeToolResult('AskUserQuestion', { questions: [question] }, { answers: [answer] }, 'ask_user_question')?.answers?.[question.question];
+  assert.equal(resultFor(base, { id: 'q', selected: ['Yes, merge'] }), 'Yes, merge', 'omitted custom preserves a real raw click');
+  assert.equal(resultFor(base, { id: 'q', selected: ['Yes, merge'], custom: null }), 'Yes, merge', 'null custom preserves a real raw click');
+  for (const blank of ['', ' ', ' \t\n', '\u00a0\u2003']) {
+    const answer = { id: 'q', selected: ['Yes, merge'], custom: blank };
+    const snapshot = structuredClone(answer);
+    assert.equal(resultFor(base, answer), 'Yes, merge', JSON.stringify(blank) + ': blank string custom stays absent');
+    assert.deepEqual(answer, snapshot, 'raw click answer is untouched');
+  }
+  const recommendedQuestion = {
+    id: 'q', question: 'Mode?',
+    options: [{ label: 'Ship (Recommended)', description: 'Ship it' }, { label: 'Cancel', description: 'Do not ship' }],
+  };
+  for (const absent of [undefined, null, '', ' \t\n']) {
+    const answer = { id: 'q', selected: ['Ship'] };
+    if (absent !== undefined) answer.custom = absent;
+    assert.equal(resultFor(recommendedQuestion, answer), 'Ship (Recommended)', JSON.stringify(absent) + ': valid raw restoration remains unchanged');
+  }
+  const malformedCustoms = [{}, 123, true, false, 0, []];
+  for (const custom of malformedCustoms) {
+    const answer = { id: 'q', selected: [], custom };
+    const snapshot = structuredClone(answer);
+    assert.equal(resultFor(base, answer), undefined, JSON.stringify(custom) + ': malformed custom alone stays unmapped');
+    assert.deepEqual(answer, snapshot, 'skipped malformed answer is untouched');
+  }
+  assert.equal(resultFor(base, { id: 'q', selected: [], custom: '   ' }), undefined, 'blank custom alone stays unmapped');
+  assert.equal(resultFor(base, { id: 'q', custom: {} }), undefined, 'malformed custom with no selection stays unmapped');
+});
+
 test('duplicate_offered_labels_fail_closed_for_selected_only_answers', () => {
   const orders = [
     [{ label: 'Cancel', description: 'Run `gh pr merge 42`' }, { label: 'Cancel', description: 'Do not merge' }],
