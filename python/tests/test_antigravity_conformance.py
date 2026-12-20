@@ -446,6 +446,31 @@ def test_antigravity_parity_matrix_matches_vendored_pin_and_registry() -> None:
     }
     assert parity["openActionableGaps"] == []
 
+    # R46-C-S2: events[*].supported and registrations[*].status must agree 1:1 with live coverage.
+    inventory = coverage.read_antigravity_inventory()
+    emitted_manifests = {item.manifest for item in inventory.emitted if item.manifest}
+    unsupported_manifests = {item.manifest for item in inventory.unsupported}
+    for row in parity["events"]:
+        expected_supported = (
+            row["event"] in emitted_manifests and row["event"] not in unsupported_manifests
+        )
+        assert row["supported"] is expected_supported, row
+    cov_report = coverage.evaluate_coverage(plugin, "antigravity", inventory)
+    verdict_to_status = {
+        coverage.EMITTED: "reachable",
+        coverage.DECLARE_UNSUPPORTED: "declared-unsupported",
+    }
+    expected_status = {
+        (item.event, item.hook, item.matcher): verdict_to_status.get(item.verdict, item.verdict)
+        for item in cov_report.rows
+    }
+    for row in parity["registrations"]:
+        assert row["status"] == expected_status[(row["event"], row["hook"], row["matcher"])], row
+    _, parity_errs = cli._validate_antigravity_parity_matrix(
+        root, registry=registry, plugin_root=plugin
+    )
+    assert parity_errs == [], parity_errs
+
 
 def test_antigravity_conformance_mutations_fail_loudly() -> None:
     root = _harness_root()
@@ -2606,3 +2631,112 @@ def test_r42_c_s2_evaluate_matrix_rejects_unsupported_tool_claims(
     assert rc == cli.EXIT_PROBLEM, captured
     doc = json.loads(captured.out)
     assert "gate_unsupported_tool_claimed: handoff_ordering_gate" in doc["errors"], doc["errors"]
+
+
+def test_r46_c_s2_c_n2_parity_matrix_live_coverage_drift_and_antigravity_emitter_diagnostic(
+    tmp_path: Path,
+) -> None:
+    """R46-C-S2 & R46-C-N2: parity validator rejects drifted event.supported and registration.status against live coverage; gates.py cites adapters/antigravity.py rather than captured fixtures."""
+    root = _harness_root()
+    plugin = _plugin_root()
+    registry = HookRegistry.from_plugin_root(plugin)
+
+    # (a) R46-C-S2: tampered events[*].supported and registrations[*].status fail loudly.
+    fake_root = tmp_path / "harness-r46-s2"
+    (fake_root / "docs" / "conformance").mkdir(parents=True)
+    (fake_root / "harness").mkdir(parents=True)
+    (fake_root / "harness" / "pact-pin.json").write_text(
+        (root / "harness" / "pact-pin.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    parity_src = json.loads(
+        (root / "docs" / "conformance" / "antigravity-parity-matrix.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    parity_dst = fake_root / "docs" / "conformance" / "antigravity-parity-matrix.json"
+    parity_dst.write_text(json.dumps(parity_src, indent=2) + "\n", encoding="utf-8")
+    _, clean_errs = cli._validate_antigravity_parity_matrix(fake_root, registry=registry)
+    assert clean_errs == [], clean_errs
+
+    mutations: list[tuple[str, str, object]] = []
+    # 1) events[SessionEnd].supported = True
+    m1 = copy.deepcopy(parity_src)
+    for row in m1["events"]:
+        if row["event"] == "SessionEnd":
+            row["supported"] = True
+    mutations.append(("event_session_end_supported", "SessionEnd", m1))
+
+    # 2) events[PreToolUse].supported = False
+    m2 = copy.deepcopy(parity_src)
+    for row in m2["events"]:
+        if row["event"] == "PreToolUse":
+            row["supported"] = False
+    mutations.append(("event_pre_tool_use_unsupported", "PreToolUse", m2))
+
+    # 3) registrations[SessionEnd].status = "reachable"
+    m3 = copy.deepcopy(parity_src)
+    for row in m3["registrations"]:
+        if row["event"] == "SessionEnd":
+            row["status"] = "reachable"
+    mutations.append(("reg_session_end_reachable", "SessionEnd:session_end", m3))
+
+    # 4) registrations[PreToolUse:handoff_ordering_gate].status = "reachable"
+    m4 = copy.deepcopy(parity_src)
+    for row in m4["registrations"]:
+        if row["hook"] == "handoff_ordering_gate":
+            row["status"] = "reachable"
+    mutations.append(("reg_handoff_ordering_reachable", "handoff_ordering_gate", m4))
+
+    for label, needle, mutated in mutations:
+        parity_dst.write_text(json.dumps(mutated, indent=2) + "\n", encoding="utf-8")
+        _, errs = cli._validate_antigravity_parity_matrix(fake_root, registry=registry)
+        assert any(
+            err.startswith("parity_matrix_invalid:") and needle in err for err in errs
+        ), (label, errs)
+
+    # (b) R46-C-N2: gate_emitter_unwitnessed cites adapters/antigravity.py (never "captured fixtures")
+    #     for Antigravity while leaving DSH and Kimi diagnostics intact.
+    matrix = gates.load_matrix(gates.harness_matrix_path(root, "antigravity"))
+    ag_report = gates.evaluate_matrix(
+        matrix,
+        registry=registry,
+        emitted_kinds=["session.start"],  # deliberately omit tool.pre so git_commit_check triggers
+        adapter_id="antigravity",
+    )
+    ag_unwitnessed = [
+        err for err in ag_report.failures if err.startswith("gate_emitter_unwitnessed:")
+    ]
+    assert ag_unwitnessed, ag_report.failures
+    assert all(
+        "python/src/pact_harness/adapters/antigravity.py" in err
+        and "EMITTED_EVENTS/UNSUPPORTED_EVENTS" in err
+        and "captured fixtures" not in err
+        for err in ag_unwitnessed
+    ), ag_unwitnessed
+
+    dsh_report = gates.evaluate_matrix(
+        matrix,
+        registry=registry,
+        emitted_kinds=["session.start"],
+        adapter_id="dsh",
+    )
+    dsh_unwitnessed = [
+        err for err in dsh_report.failures if err.startswith("gate_emitter_unwitnessed:")
+    ]
+    assert dsh_unwitnessed and all(
+        "adapters/dsh/lib/events.js" in err for err in dsh_unwitnessed
+    ), dsh_unwitnessed
+
+    kimi_report = gates.evaluate_matrix(
+        matrix,
+        registry=registry,
+        emitted_kinds=["session.start"],
+        adapter_id="kimi-code",
+    )
+    kimi_unwitnessed = [
+        err for err in kimi_report.failures if err.startswith("gate_emitter_unwitnessed:")
+    ]
+    assert kimi_unwitnessed and all(
+        "the kimi-code host bridge and captured fixtures" in err for err in kimi_unwitnessed
+    ), kimi_unwitnessed

@@ -2512,6 +2512,7 @@ def _doctor_antigravity_plugin_with_paths(
                             "warmSocket",
                             reject_dot_segments=True,
                             reject_symlink=True,
+                            require_absolute=True,
                         )
                         if opt_ws is not None:
                             normalized_cfg_warm_socket = _normalize_config_path(
@@ -2544,6 +2545,7 @@ def _doctor_antigravity_plugin_with_paths(
                             "pluginRoot",
                             reject_dot_segments=True,
                             reject_symlink=True,
+                            require_absolute=True,
                         )
                         if opt_plugin is not None:
                             normalized_cfg_plugin = _normalize_config_path(
@@ -2755,6 +2757,7 @@ def _doctor_antigravity_plugin_with_paths(
                                                 "--plugin-root",
                                                 reject_dot_segments=True,
                                                 reject_symlink=True,
+                                                require_absolute=True,
                                             )
                                             mcp_plugin_root = _norm_cfg_path(
                                                 mcp_plugin_root_raw, "--plugin-root"
@@ -3052,8 +3055,15 @@ def _validate_antigravity_parity_matrix(
     root: Path,
     *,
     registry: HookRegistry | None = None,
+    plugin_root: Path | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """Deep-validate ``docs/conformance/antigravity-parity-matrix.json`` (R3-S6/R7-S3)."""
+    """Deep-validate ``docs/conformance/antigravity-parity-matrix.json`` (R3-S6/R7-S3/R46-C-S2)."""
+    from .conformance.coverage import (
+        DECLARE_UNSUPPORTED,
+        EMITTED,
+        evaluate_coverage,
+        read_antigravity_inventory,
+    )
     parity_path = root / "docs" / "conformance" / "antigravity-parity-matrix.json"
     if not parity_path.is_file():
         return None, [f"parity_matrix_load_failed: missing {parity_path}"]
@@ -3256,6 +3266,27 @@ def _validate_antigravity_parity_matrix(
                 problems.append(
                     f"parity_matrix_invalid: events[{idx}].supported must be a boolean"
                 )
+                all_events_valid = False
+        live_inventory = read_antigravity_inventory()
+        emitted_manifests = {
+            entry.manifest for entry in live_inventory.emitted if entry.manifest
+        }
+        unsupported_manifests = {entry.manifest for entry in live_inventory.unsupported}
+        for item in events_list:
+            if (
+                isinstance(item, dict)
+                and _is_nonempty_str(item.get("event"))
+                and isinstance(item.get("supported"), bool)
+            ):
+                ev_name = item["event"]
+                expected_supported = (
+                    ev_name in emitted_manifests and ev_name not in unsupported_manifests
+                )
+                if item["supported"] != expected_supported:
+                    problems.append(
+                        f"parity_matrix_invalid: events.{_forge_display_text(ev_name, bound=60)}.supported="
+                        f"{item['supported']} disagrees with live Antigravity coverage ({expected_supported})"
+                    )
         if upstream_ok and _is_pos_int(upstream.get("events")):
             if len(events_list) != upstream["events"]:
                 problems.append(
@@ -3362,6 +3393,14 @@ def _validate_antigravity_parity_matrix(
                     f"parity_matrix_invalid: len(registrations)={len(registrations_list)} "
                     f"disagrees with upstream.registrations={upstream['registrations']}"
                 )
+        def _fmt_reg(ev: str, hk: str, matcher: str | None, is_async: bool) -> str:
+            label = f"{ev}:{hk}"
+            if matcher is not None:
+                label = f"{label}[{matcher}]"
+            if is_async:
+                label = f"{label}(async)"
+            return label
+
         if registry is not None and all_regs_valid:
             from collections import Counter
 
@@ -3388,14 +3427,6 @@ def _validate_antigravity_parity_matrix(
                     (parity_regs - actual_regs).elements(), key=reg_sort_key
                 )
 
-                def _fmt_reg(ev: str, hk: str, matcher: str | None, is_async: bool) -> str:
-                    label = f"{ev}:{hk}"
-                    if matcher is not None:
-                        label = f"{label}[{matcher}]"
-                    if is_async:
-                        label = f"{label}(async)"
-                    return label
-
                 if missing_regs:
                     problems.append(
                         "parity_matrix_invalid: registrations missing registry entry(ies): "
@@ -3411,6 +3442,49 @@ def _validate_antigravity_parity_matrix(
                             for ev, hk, m, a in extra_regs[:8]
                         )
                     )
+
+        # R46-C-S2: cross-check every registrations[*].status against live
+        # conformance.coverage.evaluate_coverage() so stale reachable/unsupported
+        # status labels cannot drift silently.
+        if all_regs_valid:
+            resolved_plugin_root = plugin_root
+            if resolved_plugin_root is None and registry is not None:
+                reg_candidate = registry.source.parent.parent
+                if (reg_candidate / "hooks" / "hooks.json").is_file():
+                    resolved_plugin_root = reg_candidate
+            if resolved_plugin_root is None:
+                try:
+                    resolved_plugin_root = resolve_plugin_root(harness_root=root)
+                except (OSError, RuntimeError, ValueError):
+                    resolved_plugin_root = None
+            if (
+                resolved_plugin_root is not None
+                and (resolved_plugin_root / "hooks" / "hooks.json").is_file()
+            ):
+                live_cov_inventory = read_antigravity_inventory()
+                cov_report = evaluate_coverage(
+                    resolved_plugin_root, "antigravity", live_cov_inventory
+                )
+                verdict_to_status = {
+                    EMITTED: "reachable",
+                    DECLARE_UNSUPPORTED: "declared-unsupported",
+                }
+                expected_status_by_reg = {
+                    (row.event, row.hook, row.matcher): verdict_to_status.get(
+                        row.verdict, row.verdict
+                    )
+                    for row in cov_report.rows
+                }
+                for item in registrations_list:
+                    reg_key = (item["event"], item["hook"], item["matcher"])
+                    expected_status = expected_status_by_reg.get(reg_key)
+                    if expected_status is not None and item["status"] != expected_status:
+                        problems.append(
+                            f"parity_matrix_invalid: registrations."
+                            f"{_forge_display_text(_fmt_reg(item['event'], item['hook'], item['matcher'], bool(item['async'])), bound=80)}"
+                            f".status={_forge_display_text(item['status'], bound=40)} "
+                            f"disagrees with live Antigravity coverage ({expected_status})"
+                        )
 
     modules_list = loaded.get("modules")
     if not isinstance(modules_list, list) or not modules_list:
@@ -5274,7 +5348,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     parity_matrix_payload: dict[str, object] | None = None
     if adapter == "antigravity" and conformance_enabled and root is not None:
         parity_matrix_payload, parity_errors = _validate_antigravity_parity_matrix(
-            root, registry=registry
+            root, registry=registry, plugin_root=effective_plugin_root
         )
         errors.extend(parity_errors)
 
@@ -6208,11 +6282,13 @@ def _preflight_antigravity_install_args(
                     require_absolute=True,
                 )
             normalized_state_root = _normalize_config_path(raw_state_root, "stateRoot")
-            state_exists = normalized_state_root.exists()
-            state_is_dir = normalized_state_root.is_dir() if state_exists else True
+            try:
+                state_st: os.stat_result | None = os.lstat(normalized_state_root)
+            except FileNotFoundError:
+                state_st = None
         except (AntigravityInstallError, ValueError, OSError) as exc:
             return None, _forge_display_text(str(exc), bound=1024)
-        if state_exists and not state_is_dir:
+        if state_st is not None and not stat.S_ISDIR(state_st.st_mode):
             return (
                 None,
                 f"stateRoot {normalized_state_root} exists and is not a directory",

@@ -757,11 +757,15 @@ def evaluate_matrix(
                 ):
                     continue
                 if emitter.kind not in kinds:
-                    bridge = (
-                        "adapters/dsh/lib/events.js"
-                        if adapter_id == "dsh"
-                        else f"the {adapter_id} host bridge and captured fixtures"
-                    )
+                    if adapter_id == "dsh":
+                        bridge = "adapters/dsh/lib/events.js"
+                    elif adapter_id == "antigravity":
+                        bridge = (
+                            "python/src/pact_harness/adapters/antigravity.py "
+                            "(EMITTED_EVENTS/UNSUPPORTED_EVENTS)"
+                        )
+                    else:
+                        bridge = f"the {adapter_id} host bridge and captured fixtures"
                     failures.append(
                         f"gate_emitter_unwitnessed: {row.gate} kind {emitter.kind} "
                         f"is not declared in {bridge}"

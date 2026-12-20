@@ -4431,3 +4431,215 @@ def test_r45_c_b2_s1_s2_n1_doctor_install_state_root_precedence_and_non_agy_syml
         assert not any(
             err.startswith("antigravity_home_invalid:") for err in doc_sc["errors"]
         ), (test_adapter, target_attr, doc_sc["errors"])
+
+    # 6) MIN-R46-02 (W23) & R46-N1: Regular-file state root is rejected across unpinned PACT_HOME
+    #    (fresh install & doctor), doctor --state-root, pinned pact-config.json stateRoot, AND
+    #    <regfile>/child (ENOTDIR) fails pre-flight on `pact install antigravity --state-root`.
+    reg_file = tmp_path / "regular-state-file-r46"
+    reg_file.write_text("not a directory\n", encoding="utf-8")
+    empty_agy_r46 = tmp_path / "empty-agy-r46"
+    empty_agy_r46.mkdir()
+
+    # (a) Unpinned regular-file PACT_HOME on fresh install and doctor
+    with monkeypatch.context() as mp_rf:
+        mp_rf.setenv("PACT_HOME", str(reg_file))
+        mp_rf.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy_r46))
+        rc_rf_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(empty_agy_r46),
+                "--no-skills",
+                "--no-mcp",
+            ]
+        )
+        cap_rf_inst = capsys.readouterr()
+        assert rc_rf_inst == cli.EXIT_PROBLEM, cap_rf_inst
+        assert "not a directory" in cap_rf_inst.err.lower(), cap_rf_inst.err
+        assert not (empty_agy_r46 / "plugins").exists()
+
+        rc_rf_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_rf_doc = capsys.readouterr()
+        assert rc_rf_doc == cli.EXIT_PROBLEM, cap_rf_doc
+        doc_rf = json.loads(cap_rf_doc.out)
+        assert any(
+            err.startswith("invalid_state_root:") and "not a directory" in err
+            for err in doc_rf["errors"]
+        ), doc_rf["errors"]
+
+    # (b) Regular-file --state-root on doctor
+    rc_cli_rf = cli.main(
+        ["doctor", "--adapter", "antigravity", "--state-root", str(reg_file), "--json"]
+    )
+    cap_cli_rf = capsys.readouterr()
+    assert rc_cli_rf == cli.EXIT_PROBLEM, cap_cli_rf
+    doc_cli_rf = json.loads(cap_cli_rf.out)
+    assert any(
+        err.startswith("invalid_state_root:") and "not a directory" in err
+        for err in doc_cli_rf["errors"]
+    ), doc_cli_rf["errors"]
+
+    # (c) Regular-file pinned stateRoot in pact-config.json on doctor (not adopted)
+    cfg_path_r46 = res.plugin_dir / "pact-config.json"
+    orig_cfg_r46 = cfg_path_r46.read_text(encoding="utf-8")
+    try:
+        bad_file_cfg = json.loads(orig_cfg_r46)
+        bad_file_cfg["stateRoot"] = str(reg_file)
+        cfg_path_r46.write_text(json.dumps(bad_file_cfg, indent=2) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_cfg_rf:
+            mp_cfg_rf.setenv("PACT_HOME", str(pinned_state))
+            rc_cfg_rf = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_cfg_rf = capsys.readouterr()
+        assert rc_cfg_rf == cli.EXIT_PROBLEM, cap_cfg_rf
+        doc_cfg_rf = json.loads(cap_cfg_rf.out)
+        assert any(
+            err.startswith("antigravity_config_invalid:") and "not a directory" in err
+            for err in doc_cfg_rf["errors"]
+        ), doc_cfg_rf["errors"]
+        assert doc_cfg_rf["antigravity_plugin"]["config_state_root"] is None
+        assert doc_cfg_rf["antigravity_plugin"]["effective_state_root"] != str(reg_file)
+    finally:
+        cfg_path_r46.write_text(orig_cfg_r46, encoding="utf-8")
+
+    # (d) R46-N1: <regfile>/child (ENOTDIR) fails pre-flight on `pact install --state-root`
+    enotdir_agy = tmp_path / "enotdir-agy-r46"
+    enotdir_agy.mkdir()
+    rc_enotdir = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(enotdir_agy),
+            "--state-root",
+            str(reg_file / "child"),
+            "--venv",
+            "--no-skills",
+            "--no-mcp",
+        ]
+    )
+    cap_enotdir = capsys.readouterr()
+    assert rc_enotdir == cli.EXIT_PROBLEM, cap_enotdir
+    assert "Traceback" not in cap_enotdir.err
+    assert cap_enotdir.err.startswith("pact: "), cap_enotdir.err
+    assert not (enotdir_agy / "plugins").exists()
+
+
+def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R46-C-S1: pact doctor rejects relative or symlinked warmSocket/pluginRoot in pact-config.json and relative --plugin-root in mcp_config.json without resolving against cwd."""
+    home, _, _, res, source_plugin = _setup_antigravity_doctor_sandbox(
+        tmp_path, monkeypatch, include_mcp=True
+    )
+    plugin_dir = res.plugin_dir  # type: ignore[attr-defined]
+    cfg_path = plugin_dir / "pact-config.json"
+    mcp_path = plugin_dir / "mcp_config.json"
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+
+    # Create matching relative paths in cwd so any silent cwd fallback would mask the defect.
+    work_cwd = tmp_path / "cwd-r46-s1"
+    (work_cwd / "rel-sock-dir").mkdir(parents=True)
+    rel_plugin_dir = work_cwd / "rel-plugin"
+    (rel_plugin_dir / "hooks").mkdir(parents=True)
+    (rel_plugin_dir / "hooks" / "hooks.json").write_text(
+        (source_plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    real_sock_target = tmp_path / "real-sock-r46.sock"
+    real_sock_target.write_text("", encoding="utf-8")
+    sym_sock = tmp_path / "sym-worker-r46.sock"
+    sym_sock.symlink_to(real_sock_target)
+    sym_plugin = tmp_path / "sym-plugin-r46"
+    sym_plugin.symlink_to(source_plugin, target_is_directory=True)
+    monkeypatch.chdir(work_cwd)
+
+    try:
+        # 1) Relative and symlinked warmSocket in pact-config.json
+        for label, bad_ws, expected_frag in (
+            ("rel_warm_socket", "rel-sock-dir/worker.sock", "absolute"),
+            ("sym_warm_socket", str(sym_sock), "symlink"),
+        ):
+            cfg_path.write_text(
+                json.dumps({**orig_cfg, "warmSocket": bad_ws}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (label, cap)
+            doc = json.loads(cap.out)
+            assert any(
+                err.startswith("antigravity_config_invalid:") and expected_frag in err.lower()
+                for err in doc["errors"]
+            ), (label, doc["errors"])
+            assert doc["antigravity_plugin"]["config_warm_socket"] is None, label
+
+        # 2) Relative and symlinked pluginRoot in pact-config.json
+        for label, bad_pr, expected_frag in (
+            ("rel_plugin_root", "rel-plugin", "absolute"),
+            ("sym_plugin_root", str(sym_plugin), "symlink"),
+        ):
+            cfg_path.write_text(
+                json.dumps({**orig_cfg, "pluginRoot": bad_pr}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (label, cap)
+            doc = json.loads(cap.out)
+            assert any(
+                err.startswith("antigravity_config_invalid:") and expected_frag in err.lower()
+                for err in doc["errors"]
+            ), (label, doc["errors"])
+            assert doc["antigravity_plugin"]["config_plugin_root"] is None, label
+
+        cfg_path.write_text(json.dumps(orig_cfg, indent=2) + "\n", encoding="utf-8")
+
+        # 3) Relative --plugin-root in mcp_config.json args fails closed and skips MCP spawn
+        probe_calls: list[object] = []
+        rel_mcp = json.loads(json.dumps(orig_mcp))
+        mcp_args = list(rel_mcp["mcpServers"]["pact"]["args"])
+        idx = mcp_args.index("--plugin-root")
+        mcp_args[idx + 1] = "rel-plugin"
+        rel_mcp["mcpServers"]["pact"]["args"] = mcp_args
+        mcp_path.write_text(json.dumps(rel_mcp, indent=2) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_mcp:
+            mp_mcp.setattr(
+                cli,
+                "_probe_antigravity_mcp_server",
+                lambda *a, **kw: (probe_calls.append(a), {"ok": True, "tools": []})[1],
+            )
+            rc_mcp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_mcp = capsys.readouterr()
+        assert rc_mcp == cli.EXIT_PROBLEM, cap_mcp
+        doc_mcp = json.loads(cap_mcp.out)
+        assert any(
+            err.startswith("antigravity_mcp_plugin_root_missing:") and "absolute" in err.lower()
+            for err in doc_mcp["errors"]
+        ), doc_mcp["errors"]
+        assert doc_mcp["antigravity_plugin"]["mcp_probe"] is None
+        assert probe_calls == []
+
+        # 4) Positive control: tilde-expanded absolute warmSocket under valid HOME passes
+        mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+        (home / "warm-r46").mkdir()
+        cfg_path.write_text(
+            json.dumps({**orig_cfg, "warmSocket": "~/warm-r46/worker.sock"}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        rc_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_ok = capsys.readouterr()
+        assert rc_ok == cli.EXIT_OK, cap_ok
+        doc_ok = json.loads(cap_ok.out)
+        assert doc_ok["errors"] == [], doc_ok["errors"]
+        assert doc_ok["antigravity_plugin"]["config_warm_socket"] == str(
+            home / "warm-r46" / "worker.sock"
+        )
+    finally:
+        cfg_path.write_text(json.dumps(orig_cfg, indent=2) + "\n", encoding="utf-8")
+        mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")

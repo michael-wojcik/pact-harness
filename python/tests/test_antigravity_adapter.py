@@ -11817,21 +11817,36 @@ def test_cycle16_track1_regressions(
         real_ok.mkdir(mode=0o700)
         sym_p = short_root / "sym-p-c16"
         sym_p.symlink_to(real_ok)
-        for bad_sock in (Path("/tmp/pact-c16-missing-in-tmp.sock"), sym_p / "missing.sock"):
-            cfg_bad = BridgeConfig(
+        cfg_bad_tmp = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_copy,
+            state_root=short_root / "st-bad",
+            python=sys.executable,
+            warm_socket=Path("/tmp/pact-c16-missing-in-tmp.sock"),
+            warm_worker=True,
+        )
+        with monkeypatch.context() as mp:
+            mp.setenv(WARM_ENV_VAR, "1")
+            res_bad = handle_hook_payload(read_frame, cfg_bad_tmp)
+        assert res_bad["decision"] == "deny"
+        # R46-C-S1: symlinked warm_socket parent fails fast at BridgeConfig AND in _validate_warm_socket
+        with pytest.raises(ValueError, match="symlink"):
+            BridgeConfig(
                 mode="shadow",
                 enforce_gates=("git_commit_check",),
                 default_role="lead",
                 plugin_root=plugin_copy,
-                state_root=short_root / "st-bad",
+                state_root=short_root / "st-bad-sym",
                 python=sys.executable,
-                warm_socket=bad_sock,
+                warm_socket=sym_p / "missing.sock",
                 warm_worker=True,
             )
-            with monkeypatch.context() as mp:
-                mp.setenv(WARM_ENV_VAR, "1")
-                res_bad = handle_hook_payload(read_frame, cfg_bad)
-            assert res_bad["decision"] == "deny", bad_sock
+        with pytest.raises(UnsafeStatePathError):
+            _validate_warm_socket(
+                sym_p / "missing.sock", allow_missing_permissive_owned_parent=True
+            )
 
         # ── 2. R16-S2: warm.serve() preserves non-socket files, rejects foreign-owned socket, allows /var/run ancestor ──
         precious_dir = short_root / "precious-dir"
@@ -12455,6 +12470,37 @@ def test_cycle18_track1_regressions(
                 ("dangling_symlink", sym_planted),
             ):
                 st_b1 = short_root / f"st-b1-{label}"
+                if label == "dangling_symlink":
+                    # R46-C-S1: dangling symlink leaf fails fast at BridgeConfig AND in _ensure_warm_worker
+                    with pytest.raises(ValueError, match="symlink"):
+                        BridgeConfig(
+                            mode="shadow",
+                            enforce_gates=("git_commit_check",),
+                            default_role="lead",
+                            plugin_root=plugin_copy,
+                            state_root=st_b1,
+                            python=sys.executable,
+                            warm_socket=target_sock,
+                            warm_worker=True,
+                        )
+                    cfg_b1 = BridgeConfig(
+                        mode="shadow",
+                        enforce_gates=("git_commit_check",),
+                        default_role="lead",
+                        plugin_root=plugin_copy,
+                        state_root=st_b1,
+                        python=sys.executable,
+                        warm_worker=True,
+                    )
+                    with pytest.raises(UnsafeStatePathError, match="overly permissive"):
+                        bridge_mod._ensure_warm_worker(
+                            target_sock,
+                            config=cfg_b1,
+                            plugin_root=plugin_copy,
+                            state_root=st_b1,
+                        )
+                    assert stat.S_IMODE(perm_dir.stat().st_mode) == 0o777, label
+                    continue
                 cfg_b1 = BridgeConfig(
                     mode="shadow",
                     enforce_gates=("git_commit_check",),
@@ -12912,6 +12958,38 @@ def test_cycle19_track1_regressions(
                         ("home_abs", home_755 / "warm.sock", "overly permissive"),
                     ):
                         st_ch = short_root / f"st-{label}"
+                        if label == "cwd_rel":
+                            # R46-C-S1: bare relative warm_socket fails fast at BridgeConfig AND in _ensure_warm_worker
+                            with pytest.raises(ValueError, match="absolute path"):
+                                BridgeConfig(
+                                    mode="shadow",
+                                    enforce_gates=("git_commit_check",),
+                                    default_role="lead",
+                                    plugin_root=plugin_copy,
+                                    state_root=st_ch,
+                                    python=sys.executable,
+                                    warm_socket=bad_sock_p,
+                                    warm_worker=True,
+                                )
+                            cfg_ch = BridgeConfig(
+                                mode="shadow",
+                                enforce_gates=("git_commit_check",),
+                                default_role="lead",
+                                plugin_root=plugin_copy,
+                                state_root=st_ch,
+                                python=sys.executable,
+                                warm_worker=True,
+                            )
+                            with pytest.raises(UnsafeStatePathError, match=expected_match):
+                                bridge_mod._ensure_warm_worker(
+                                    bad_sock_p,
+                                    config=cfg_ch,
+                                    plugin_root=plugin_copy,
+                                    state_root=st_ch,
+                                )
+                            assert stat.S_IMODE(cwd_755.stat().st_mode) == 0o755, label
+                            assert stat.S_IMODE(home_755.stat().st_mode) == 0o755, label
+                            continue
                         cfg_ch = BridgeConfig(
                             mode="shadow",
                             enforce_gates=("git_commit_check",),
@@ -18652,12 +18730,32 @@ def test_cycle45_r45_c_b1_and_r45_s1_lead_authoritative_spec_identity_and_board_
         st_6, board_6, ctxs_6, cfg_6 = _setup_env(
             lbl_6, root_sid, [("coder-a", "pact-backend-coder")]
         )
+        # MIN-R46-01 (W9 kill): pre-populate a provisional PreToolUse spawn-window record for u1
+        # (agentType="pact-backend-coder", agentName=None, resolved=True) BEFORE
+        # record_spawned_children(); cross-field conflict MUST reset u1 to unresolved fallback!
+        record_spawn_window(
+            st_6,
+            lead_session_id=root_sid,
+            project_dir=str(repo),
+            agent_type="pact-backend-coder",
+            now=6000.0,
+        )
+        u1_prov_role, u1_prov_type, _ = resolve_conversation_role(
+            st_6, session_id=u1, project_dir=str(repo), now=6001.0
+        )
+        assert (u1_prov_role, u1_prov_type) == ("teammate", "pact-backend-coder"), lbl_6
+        pre_roles_6 = json.loads(roles_state_path(st_6).read_text(encoding="utf-8"))["sessions"]
+        assert pre_roles_6[u1]["agentType"] == "pact-backend-coder", lbl_6
+        assert pre_roles_6[u1]["agentName"] is None, lbl_6
+        assert pre_roles_6[u1]["resolved"] is True, lbl_6
+
         rec_6 = record_spawned_children(
             st_6,
             root_session_id=root_sid,
             child_specs=mixed_specs,
             result_text=payload_6,
             project_dir=str(repo),
+            now=6002.0,
         )
         assert rec_6 == [u0, u1, u2], (lbl_6, rec_6)
         roles_6 = json.loads(roles_state_path(st_6).read_text(encoding="utf-8"))["sessions"]
@@ -18681,3 +18779,389 @@ def test_cycle45_r45_c_b1_and_r45_s1_lead_authoritative_spec_identity_and_board_
         u0_msgs = _preinv_msgs(cfg_6, u0, root_sid)
         assert any(f"PRIVATE-coder-a-{lbl_6}" in m for m in u0_msgs), (lbl_6, u0_msgs)
         assert board_6.list_messages(ctxs_6["coder-a"], unread_only=True)["messages"] == []
+
+
+# ─── Cycle 46 Regressions (R46-C-B1 agentNameSource & R46-C-S1 Bridge Paths) ────
+
+
+def test_cycle46_r46_c_b1_agent_name_source_isolation_and_r46_c_s1_bridge_path_parity(
+    tmp_path: Path,
+) -> None:
+    """R46-C-B1 (explicit agentNameSource never steals/acks sibling inbox) & R46-C-S1 (warmSocket/pluginRoot parity)."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.mcp import board as board_mod
+
+    repo = tmp_path / "repo-r46"
+    repo.mkdir()
+    root_sid = "aa460001-1111-4111-8111-000000000001"
+
+    def _write_cfg(label: str, st: Path) -> Path:
+        cfg_file = tmp_path / f"cfg-r46-{label}.json"
+        cfg_file.write_text(
+            json.dumps(
+                {
+                    "mode": "shadow",
+                    "enforceGates": ["git_commit_check"],
+                    "defaultRole": "unknown",
+                    "pluginRoot": str(plugin_root()),
+                    "stateRoot": str(st),
+                    "python": sys.executable,
+                    "warmWorker": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return cfg_file
+
+    def _preinv(cfg_file: Path, conv_id: str) -> list[str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        rc = run_cli_hook(
+            ["--config", str(cfg_file), "--event", "PreInvocation"],
+            stdin=io.StringIO(
+                json.dumps(
+                    _base_frame(
+                        "PreInvocation",
+                        conversationId=conv_id,
+                        rootConversationId=root_sid,
+                        lastUserInput="turn 1",
+                        cwd=str(repo),
+                        workspacePaths=[str(repo)],
+                    )
+                )
+            ),
+            stdout=out,
+            stderr=err,
+        )
+        assert rc == 0, err.getvalue()
+        assert err.getvalue() == ""
+        resp = json.loads(out.getvalue())
+        return [s["systemMessage"]["systemMessage"] for s in resp.get("injectSteps", [])]
+
+    # ── Part A: R46-C-B1 — agentNameSource isolation & positive fallback controls ──
+    # A1: Explicit non-slug Name="Backend 1" (unregistered) & Name="api_worker" (removed)
+    #     plus explicit reserved Name="unknown" and legacy record lacking agentNameSource
+    #     MUST NEVER drain or destructively ack active backend-2's private unread message!
+    st_a1 = tmp_path / "st-r46-a1"
+    cfg_a1 = _write_cfg("a1", st_a1)
+    board_a1 = board_mod.Board(st_a1, namespace="antigravity")
+    team_a1 = board_a1.create_team(project_dir=str(repo), session_id=root_sid, team="team-r46-a1")
+    lead_a1 = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team_a1["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": team_a1["token"]},
+    }
+    b2_res = board_a1.add_member(lead_a1, name="backend-2", agent_type="pact-backend-coder")
+    b2_ctx = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team_a1["team"]["name"],
+        "actor": {"role": "teammate", "name": "backend-2", "token": b2_res["token"]},
+    }
+    # Register api-worker and then remove it to test the removed-member vector too
+    board_a1.add_member(lead_a1, name="api-worker", agent_type="pact-backend-coder")
+    board_a1.remove_member(lead_a1, name="api-worker")
+    board_a1.send_message(lead_a1, to="backend-2", message="PRIVATE-backend-2-r46-a1")
+
+    cid_space = "bb460010-1111-4111-8111-000000000010"
+    cid_under = "bb460011-1111-4111-8111-000000000011"
+    cid_resv = "bb460012-1111-4111-8111-000000000012"
+    cid_legacy = "bb460013-1111-4111-8111-000000000013"
+    cid_b2 = "bb460014-1111-4111-8111-000000000014"
+
+    for cid_exp, exp_name in (
+        (cid_space, "Backend 1"),
+        (cid_under, "api_worker"),
+        (cid_resv, "unknown"),
+    ):
+        assert (
+            record_spawned_children(
+                st_a1,
+                root_session_id=root_sid,
+                child_specs=[{"TypeName": "pact-backend-coder", "Name": exp_name}],
+                result_text=json.dumps({"conversationId": cid_exp}),
+                project_dir=str(repo),
+            )
+            == [cid_exp]
+        )
+
+    # Plant a legacy/untagged roles entry (no agentNameSource) with non-slug agentName="Backend 1"
+    rpath_a1 = roles_state_path(st_a1)
+    roles_doc_a1 = json.loads(rpath_a1.read_text(encoding="utf-8"))
+    for cid_exp, exp_name in (
+        (cid_space, "Backend 1"),
+        (cid_under, "api_worker"),
+        (cid_resv, "unknown"),
+    ):
+        assert roles_doc_a1["sessions"][cid_exp]["agentName"] == exp_name
+        assert roles_doc_a1["sessions"][cid_exp]["agentNameSource"] == "explicit"
+    roles_doc_a1["sessions"][cid_legacy] = {
+        "role": "teammate",
+        "agentType": "pact-backend-coder",
+        "agentName": "Backend 1",
+        "rootSessionId": root_sid,
+        "rootRoleKey": root_sid,
+        "leadSessionId": root_sid,
+        "projectDir": str(repo),
+        "pinnedAt": 1000.0,
+        "updatedAt": 1000.0,
+        "resolved": True,
+        "bootstrappedSessionInit": False,
+    }
+    rpath_a1.write_text(json.dumps(roles_doc_a1, indent=2) + "\n", encoding="utf-8")
+
+    for bad_cid in (cid_space, cid_under, cid_resv, cid_legacy):
+        assert not any("PRIVATE-" in m for m in _preinv(cfg_a1, bad_cid)), bad_cid
+    # Direct defense-in-depth call: explicit reserved name fails closed (no profile drop)
+    resv_steps, resv_ack = bridge_mod._drain_board_messages(
+        st_a1,
+        project_dir=str(repo),
+        board_session_id=root_sid,
+        role="teammate",
+        agent_type="pact-backend-coder",
+        agent_name="unknown",
+        agent_name_source="explicit",
+        stderr=io.StringIO(),
+    )
+    assert resv_steps == [] and resv_ack is None
+
+    # backend-2's private unread message MUST remain intact (unread == 1) until backend-2 runs!
+    unread_b2_before = board_a1.list_messages(b2_ctx, unread_only=True)["messages"]
+    assert len(unread_b2_before) == 1
+    assert unread_b2_before[0]["message"] == "PRIVATE-backend-2-r46-a1"
+
+    assert (
+        record_spawned_children(
+            st_a1,
+            root_session_id=root_sid,
+            child_specs=[{"TypeName": "pact-backend-coder", "Name": "backend-2"}],
+            result_text=json.dumps({"conversationId": cid_b2}),
+            project_dir=str(repo),
+        )
+        == [cid_b2]
+    )
+    b2_msgs = _preinv(cfg_a1, cid_b2)
+    assert any("PRIVATE-backend-2-r46-a1" in m for m in b2_msgs), b2_msgs
+    assert board_a1.list_messages(b2_ctx, unread_only=True)["messages"] == []
+
+    # A2: Explicit Name="secretary" on pact-secretary MUST NOT steal/ack active "scribe"'s inbox!
+    st_a2 = tmp_path / "st-r46-a2"
+    cfg_a2 = _write_cfg("a2", st_a2)
+    board_a2 = board_mod.Board(st_a2, namespace="antigravity")
+    team_a2 = board_a2.create_team(project_dir=str(repo), session_id=root_sid, team="team-r46-a2")
+    lead_a2 = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team_a2["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": team_a2["token"]},
+    }
+    scribe_res = board_a2.add_member(lead_a2, name="scribe", agent_type="pact-secretary")
+    scribe_ctx = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team_a2["team"]["name"],
+        "actor": {"role": "teammate", "name": "scribe", "token": scribe_res["token"]},
+    }
+    board_a2.send_message(lead_a2, to="scribe", message="PRIVATE-scribe-r46-a2")
+
+    cid_exp_sec = "bb460020-2222-4222-8222-000000000020"
+    assert (
+        record_spawned_children(
+            st_a2,
+            root_session_id=root_sid,
+            child_specs=[{"TypeName": "pact-secretary", "Name": "secretary"}],
+            result_text=json.dumps({"conversationId": cid_exp_sec}),
+            project_dir=str(repo),
+        )
+        == [cid_exp_sec]
+    )
+    roles_a2 = json.loads(roles_state_path(st_a2).read_text(encoding="utf-8"))["sessions"]
+    assert roles_a2[cid_exp_sec]["agentName"] == "secretary"
+    assert roles_a2[cid_exp_sec]["agentNameSource"] == "explicit"
+    assert not any("PRIVATE-" in m for m in _preinv(cfg_a2, cid_exp_sec))
+    unread_scribe = board_a2.list_messages(scribe_ctx, unread_only=True)["messages"]
+    assert len(unread_scribe) == 1 and unread_scribe[0]["message"] == "PRIVATE-scribe-r46-a2"
+
+    # A3: Positive controls — display Role="Backend Researcher" (agentNameSource="role") AND
+    #     nameless pact-secretary (agentNameSource="default_secretary") STILL fall back cleanly
+    #     to their unique active board member and ack cleanly!
+    cid_def_sec = "bb460021-2222-4222-8222-000000000021"
+    assert (
+        record_spawned_children(
+            st_a2,
+            root_session_id=root_sid,
+            child_specs=[{"TypeName": "pact-secretary"}],
+            result_text=json.dumps({"conversationId": cid_def_sec}),
+            project_dir=str(repo),
+        )
+        == [cid_def_sec]
+    )
+    roles_a2_after = json.loads(roles_state_path(st_a2).read_text(encoding="utf-8"))["sessions"]
+    assert roles_a2_after[cid_def_sec]["agentName"] == "secretary"
+    assert roles_a2_after[cid_def_sec]["agentNameSource"] == "default_secretary"
+    def_sec_msgs = _preinv(cfg_a2, cid_def_sec)
+    assert any("PRIVATE-scribe-r46-a2" in m for m in def_sec_msgs), def_sec_msgs
+    assert board_a2.list_messages(scribe_ctx, unread_only=True)["messages"] == []
+
+    board_a1.send_message(lead_a1, to="backend-2", message="PRIVATE-backend-2-role-fallback")
+    cid_role_only = "bb460022-2222-4222-8222-000000000022"
+    assert (
+        record_spawned_children(
+            st_a1,
+            root_session_id=root_sid,
+            child_specs=[{"TypeName": "pact-backend-coder", "Role": "Backend Researcher"}],
+            result_text=json.dumps({"conversationId": cid_role_only}),
+            project_dir=str(repo),
+        )
+        == [cid_role_only]
+    )
+    roles_a1_after = json.loads(roles_state_path(st_a1).read_text(encoding="utf-8"))["sessions"]
+    assert roles_a1_after[cid_role_only]["agentName"] == "Backend Researcher"
+    assert roles_a1_after[cid_role_only]["agentNameSource"] == "role"
+    role_msgs = _preinv(cfg_a1, cid_role_only)
+    assert any("PRIVATE-backend-2-role-fallback" in m for m in role_msgs), role_msgs
+    assert board_a1.list_messages(b2_ctx, unread_only=True)["messages"] == []
+
+    # ── Part B: R46-C-S1 (Bridge half) — warmSocket & pluginRoot absolute + symlink parity ──
+    r46_fs = tmp_path / "r46-s1"
+    r46_mount_real = r46_fs / "mount-real"
+    r46_sock_real_dir = r46_mount_real / "real-sock-dir"
+    r46_sock_real_dir.mkdir(parents=True)
+    r46_plugin_real = r46_mount_real / "pact-plugin"
+    (r46_plugin_real / "hooks").mkdir(parents=True)
+
+    r46_mount_sym = r46_fs / "mount-sym"
+    r46_mount_sym.symlink_to(r46_mount_real)
+    r46_sock_parent_sym = r46_fs / "sym-sock-parent"
+    r46_sock_parent_sym.symlink_to(r46_sock_real_dir)
+    r46_sock_leaf_sym = r46_sock_real_dir / "leaf-sym.sock"
+    r46_sock_leaf_sym.symlink_to(r46_sock_real_dir / "target.sock")
+    r46_sock_leaf_space_sym = r46_sock_real_dir / "leaf-space-sym.sock "
+    r46_sock_leaf_space_sym.symlink_to(r46_sock_real_dir / "target.sock")
+
+    r46_off_cfg = r46_fs / "off-config.json"
+    r46_off_cfg.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}),
+        encoding="utf-8",
+    )
+    r46_pre_stdin = json.dumps(
+        _base_frame(
+            "PreToolUse",
+            toolCall={"id": "t_r46_s1", "name": "run_command", "args": {"CommandLine": "ls"}},
+        )
+    )
+
+    good_mount_sock = r46_mount_sym / "real-sock-dir" / "ok.sock"
+    good_mount_plugin = r46_mount_sym / "pact-plugin"
+    # Positive controls: absolute paths under a symlinked grandparent mount dir remain allowed!
+    cfg_ok_mount = BridgeConfig(
+        mode="off",
+        warm_socket=good_mount_sock,
+        plugin_root=good_mount_plugin,
+        warm_worker=False,
+    )
+    assert cfg_ok_mount.warm_socket == good_mount_sock
+    assert cfg_ok_mount.plugin_root == good_mount_plugin
+    out_ok = io.StringIO()
+    rc_ok = run_cli_hook(
+        [
+            "--config",
+            str(r46_off_cfg),
+            "--event",
+            "PreToolUse",
+            "--warm-socket",
+            str(good_mount_sock),
+            "--plugin-root",
+            str(good_mount_plugin),
+        ],
+        stdin=io.StringIO(r46_pre_stdin),
+        stdout=out_ok,
+        stderr=io.StringIO(),
+    )
+    assert rc_ok == 0 and json.loads(out_ok.getvalue()) == {"decision": "allow"}
+
+    # Negative controls: relative warmSocket, leaf symlink, trailing-space leaf symlink, and
+    # immediate parent symlink all fail closed across BridgeConfig, load_bridge_config (mode="off"),
+    # --warm-socket, and shadowed duplicate --warm-socket!
+    for bad_lbl, bad_ws in (
+        ("rel_bare", "worker.sock"),
+        ("rel_nested", "sub/worker.sock"),
+        ("leaf_symlink", str(r46_sock_leaf_sym)),
+        ("leaf_symlink_trailing_space", str(r46_sock_leaf_space_sym)),
+        ("parent_symlink", str(r46_sock_parent_sym / "worker.sock")),
+    ):
+        with pytest.raises(ValueError):
+            BridgeConfig(warm_socket=bad_ws)
+        assert is_clean_hook_help_request(["--warm-socket", bad_ws, "--help"]) is False, bad_lbl
+        bad_ws_cfg = r46_fs / f"bad-ws-{bad_lbl}.json"
+        bad_ws_cfg.write_text(
+            json.dumps({"mode": "off", "warmSocket": bad_ws, "warmWorker": False}),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError):
+            load_bridge_config(bad_ws_cfg)
+        for argv_ws in (
+            ["--config", str(bad_ws_cfg), "--event", "PreToolUse"],
+            ["--config", str(r46_off_cfg), "--event", "PreToolUse", "--warm-socket", bad_ws],
+            [
+                "--config",
+                str(r46_off_cfg),
+                "--event",
+                "PreToolUse",
+                "--warm-socket",
+                bad_ws,
+                "--warm-socket",
+                str(good_mount_sock),
+            ],
+        ):
+            out_ws = io.StringIO()
+            rc_ws = run_cli_hook(
+                argv_ws,
+                stdin=io.StringIO(r46_pre_stdin),
+                stdout=out_ws,
+                stderr=io.StringIO(),
+            )
+            assert rc_ws == 0, (bad_lbl, argv_ws)
+            dec_ws = json.loads(out_ws.getvalue())
+            assert dec_ws["decision"] == "deny", (bad_lbl, argv_ws, dec_ws)
+            assert "PACT harness unavailable" in dec_ws["reason"], (bad_lbl, argv_ws, dec_ws)
+
+    # Negative controls: relative pluginRoot rejected across BridgeConfig, mode="off" config,
+    # --plugin-root, and shadowed duplicate --plugin-root!
+    for bad_lbl, bad_pr in (("rel_bare", "plugin"), ("rel_nested", "sub/plugin")):
+        with pytest.raises(ValueError):
+            BridgeConfig(plugin_root=bad_pr)
+        assert is_clean_hook_help_request(["--plugin-root", bad_pr, "--help"]) is False, bad_lbl
+        bad_pr_cfg = r46_fs / f"bad-pr-{bad_lbl}.json"
+        bad_pr_cfg.write_text(
+            json.dumps({"mode": "off", "pluginRoot": bad_pr, "warmWorker": False}),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError):
+            load_bridge_config(bad_pr_cfg)
+        for argv_pr in (
+            ["--config", str(bad_pr_cfg), "--event", "PreToolUse"],
+            ["--config", str(r46_off_cfg), "--event", "PreToolUse", "--plugin-root", bad_pr],
+            [
+                "--config",
+                str(r46_off_cfg),
+                "--event",
+                "PreToolUse",
+                "--plugin-root",
+                bad_pr,
+                "--plugin-root",
+                str(good_mount_plugin),
+            ],
+        ):
+            out_pr = io.StringIO()
+            rc_pr = run_cli_hook(
+                argv_pr,
+                stdin=io.StringIO(r46_pre_stdin),
+                stdout=out_pr,
+                stderr=io.StringIO(),
+            )
+            assert rc_pr == 0, (bad_lbl, argv_pr)
+            dec_pr = json.loads(out_pr.getvalue())
+            assert dec_pr["decision"] == "deny", (bad_lbl, argv_pr, dec_pr)
+            assert "PACT harness unavailable" in dec_pr["reason"], (bad_lbl, argv_pr, dec_pr)

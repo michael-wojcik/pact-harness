@@ -3542,10 +3542,38 @@ def test_cold_n4_state_root_rejects_dot_segments_and_normalizes_relative_paths(
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout.strip()) == {"decision": "allow"}
 
-    # 3) Preserved dot-segment stateRoot / warmSocket refused on global reinstall until --reset
+    # 3) Preserved dot-segment / relative / ENOTDIR stateRoot & warmSocket refused until --reset
     cfg["stateRoot"] = "../evil-preserved"
     result.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     with pytest.raises(AntigravityInstallError, match="dot segments"):
+        install_antigravity(source, antigravity_home=agy_home)
+
+    # NIT-R46-01 (W15c kill): preserved relative stateRoot fails both preflight & install
+    cfg["stateRoot"] = "rel-preserved"
+    result.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match="must be an absolute path"):
+        preflight_install_destination(scope="global", antigravity_home=agy_home)
+    with pytest.raises(AntigravityInstallError, match="must be an absolute path"):
+        install_antigravity(source, antigravity_home=agy_home)
+
+    # R46-N1: <regfile>/child (ENOTDIR) fails closed via os.lstat() on explicit & preserved stateRoot
+    reg_parent = tmp_path / "state-reg-parent"
+    reg_parent.write_text("regular-file\n", encoding="utf-8")
+    enotdir_state = reg_parent / "child"
+    agy_enotdir = tmp_path / "agy-enotdir"
+    with pytest.raises(AntigravityInstallError, match="not a valid directory path"):
+        preflight_install_destination(
+            scope="global", antigravity_home=agy_enotdir, explicit_state_root=enotdir_state
+        )
+    with pytest.raises(AntigravityInstallError, match="not a valid directory path"):
+        install_antigravity(source, antigravity_home=agy_enotdir, state_root=enotdir_state)
+    assert not (agy_enotdir / "plugins" / PLUGIN_NAME).exists()
+
+    cfg["stateRoot"] = str(enotdir_state)
+    result.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match="not a valid directory path"):
+        preflight_install_destination(scope="global", antigravity_home=agy_home)
+    with pytest.raises(AntigravityInstallError, match="not a valid directory path"):
         install_antigravity(source, antigravity_home=agy_home)
 
     cfg.pop("stateRoot")
@@ -8849,3 +8877,320 @@ def test_r45_c_s3_n2_rerender_wrapped_stub_no_depth3_links_and_outline_commonmar
     assert title == "# Outline Title"
     assert "```foo``` inline span stays in overview." in excerpt
     assert headings == ["Section One", "Section Two"]
+
+
+def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_orchestrator_count(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R46-C-S1 / R46-C-N1 / R46-C-N3: enforce absolute warmSocket/pluginRoot + warmSocket leaf/parent symlinks across installer & pure-stdlib shim, prevent orphaned command full-skill.md, and compute rules orchestrator_count dynamically."""
+    from pact_harness.install.antigravity import (
+        _remove_owned_command_skill,
+        _render_rules_md,
+        _retarget_split_skill_anchors,
+    )
+
+    source = pin_plugin_root()
+    fake_home = tmp_path / "r46-home"
+    (fake_home / "real-sub").mkdir(parents=True)
+    (fake_home / "real-plugin").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    work_dir = tmp_path / "r46-cwd"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+
+    # 1) R46-C-S1 (Installer): preserved relative warmSocket fails preflight & reinstall,
+    #    while ~/... under absolute HOME expands and persists cleanly.
+    agy_home = tmp_path / "r46-agy"
+    installed = install_antigravity(source, antigravity_home=agy_home)
+    cfg = json.loads(installed.config_path.read_text(encoding="utf-8"))
+    for rel_ws in ("worker.sock", "sub/worker.sock"):
+        cfg["warmSocket"] = rel_ws
+        installed.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        with pytest.raises(AntigravityInstallError, match="must be an absolute path"):
+            preflight_install_destination(scope="global", antigravity_home=agy_home)
+        with pytest.raises(AntigravityInstallError, match="must be an absolute path"):
+            install_antigravity(source, antigravity_home=agy_home)
+
+    cfg["warmSocket"] = "~/real-sub/custom.sock"
+    installed.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    preflight_install_destination(scope="global", antigravity_home=agy_home)
+    reinstalled = install_antigravity(source, antigravity_home=agy_home)
+    assert reinstalled.warm_socket == fake_home / "real-sub" / "custom.sock"
+    persisted_cfg = json.loads(reinstalled.config_path.read_text(encoding="utf-8"))
+    assert persisted_cfg["warmSocket"] == str(fake_home / "real-sub" / "custom.sock")
+
+    # 2) R46-C-S1 (Pure-stdlib shim under broken import): reject relative warmSocket/pluginRoot
+    #    and leaf/immediate-parent symlinks on warmSocket across mode="off" & mode="shadow"
+    #    enforceGates=[], while allowing valid absolute paths, ~/..., and R19-B1(b) mount symlinks.
+    shim_dir = tmp_path / "r46-shim-plugin"
+    (shim_dir / "scripts").mkdir(parents=True)
+    shim_path = shim_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+    shim_path.chmod(0o755)
+
+    broken_pkg_root = _make_broken_pact_harness_src(tmp_path, "r46-broken-src")
+    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+    broken_env["HOME"] = str(fake_home)
+    _assert_broken_pact_harness_shadows(broken_env)
+
+    real_dir = tmp_path / "r46-real-dir"
+    real_dir.mkdir()
+    sym_dir = tmp_path / "r46-sym-dir"
+    sym_dir.symlink_to(real_dir, target_is_directory=True)
+    mount_real = tmp_path / "r46-mount-real"
+    (mount_real / "nested").mkdir(parents=True)
+    mount_link = tmp_path / "r46-mount-link"
+    mount_link.symlink_to(mount_real, target_is_directory=True)
+    sym_sock = real_dir / "sym.sock"
+    sym_sock.symlink_to(real_dir / "target.sock")
+    sym_sock_space = real_dir / "sym-space.sock "
+    sym_sock_space.symlink_to(real_dir / "target.sock")
+
+    cfg_dir = tmp_path / "r46-shim-cfgs"
+    cfg_dir.mkdir()
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r46-shim",
+            "toolCall": {"name": "read_file", "args": {"Path": "/tmp/demo.txt"}},
+        }
+    )
+
+    base_modes: dict[str, dict[str, object]] = {
+        "off": {"mode": "off", "enforceGates": [], "warmWorker": False},
+        "shadow_empty": {"mode": "shadow", "enforceGates": [], "warmWorker": False},
+    }
+    for mode_tag, base_cfg in base_modes.items():
+        plain_cfg = cfg_dir / f"{mode_tag}-plain.json"
+        plain_cfg.write_text(json.dumps(base_cfg) + "\n", encoding="utf-8")
+
+        deny_cfg_patches: list[tuple[str, dict[str, object]]] = [
+            ("cfg_warm_rel", {"warmSocket": "worker.sock"}),
+            ("cfg_warm_rel_snake", {"warm_socket": "sub/worker.sock"}),
+            ("cfg_plugin_rel", {"pluginRoot": "rel/plugin"}),
+            ("cfg_plugin_rel_snake", {"plugin_root": "plugin"}),
+            ("cfg_warm_leaf_sym", {"warmSocket": str(sym_sock)}),
+            ("cfg_warm_leaf_space_sym", {"warmSocket": str(sym_sock_space)}),
+            ("cfg_warm_parent_sym", {"warmSocket": str(sym_dir / "worker.sock")}),
+            ("cfg_warm_parent_sym_space", {"warmSocket": f"{sym_dir / 'worker.sock'} "}),
+        ]
+        for label, patch in deny_cfg_patches:
+            case_cfg = cfg_dir / f"{mode_tag}-{label}.json"
+            case_cfg.write_text(json.dumps({**base_cfg, **patch}) + "\n", encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse", "--config", str(case_cfg)],
+                input=pretool_stdin,
+                capture_output=True,
+                text=True,
+                cwd=str(shim_dir),
+                env=broken_env,
+                timeout=15,
+            )
+            assert proc.returncode == 0, (mode_tag, label, proc.stderr)
+            assert "simulated broken pact_harness" in proc.stderr, (mode_tag, label, proc.stderr)
+            out = json.loads(proc.stdout.strip())
+            assert out["decision"] == "deny", (mode_tag, label, out)
+
+        deny_cli_cases: list[tuple[str, list[str]]] = [
+            ("cli_warm_rel", ["--warm-socket", "worker.sock"]),
+            ("cli_warm_rel_eq", ["--warm-socket=sub/worker.sock"]),
+            ("cli_plugin_rel", ["--plugin-root", "rel/plugin"]),
+            ("cli_plugin_rel_eq", ["--plugin-root=plugin"]),
+            ("cli_warm_leaf_sym", ["--warm-socket", str(sym_sock)]),
+            ("cli_warm_leaf_space_sym", ["--warm-socket", str(sym_sock_space)]),
+            ("cli_warm_parent_sym", ["--warm-socket", str(sym_dir / "worker.sock")]),
+            ("cli_warm_parent_sym_space", ["--warm-socket", f"{sym_dir / 'worker.sock'} "]),
+        ]
+        for label, extra_args in deny_cli_cases:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-P",
+                    "./scripts/pact-hook.py",
+                    "--event",
+                    "PreToolUse",
+                    "--config",
+                    str(plain_cfg),
+                    *extra_args,
+                ],
+                input=pretool_stdin,
+                capture_output=True,
+                text=True,
+                cwd=str(shim_dir),
+                env=broken_env,
+                timeout=15,
+            )
+            assert proc.returncode == 0, (mode_tag, label, proc.stderr)
+            assert "simulated broken pact_harness" in proc.stderr, (mode_tag, label, proc.stderr)
+            out = json.loads(proc.stdout.strip())
+            assert out["decision"] == "deny", (mode_tag, label, out)
+
+        allow_cases: list[tuple[str, dict[str, object], list[str]]] = [
+            (
+                "allow_abs_cfg",
+                {"warmSocket": str(real_dir / "worker.sock"), "pluginRoot": str(real_dir)},
+                [],
+            ),
+            (
+                "allow_tilde_cfg",
+                {"warmSocket": "~/real-sub/worker.sock", "pluginRoot": "~/real-plugin"},
+                [],
+            ),
+            (
+                "allow_grandparent_mount_sym_cfg",
+                {"warmSocket": str(mount_link / "nested" / "worker.sock")},
+                [],
+            ),
+            (
+                "allow_grandparent_mount_sym_cli",
+                {},
+                [
+                    "--warm-socket",
+                    str(mount_link / "nested" / "worker.sock"),
+                    "--plugin-root",
+                    "~/real-plugin",
+                ],
+            ),
+        ]
+        for label, patch, extra_args in allow_cases:
+            case_cfg = cfg_dir / f"{mode_tag}-{label}.json"
+            case_cfg.write_text(json.dumps({**base_cfg, **patch}) + "\n", encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-P",
+                    "./scripts/pact-hook.py",
+                    "--event",
+                    "PreToolUse",
+                    "--config",
+                    str(case_cfg),
+                    *extra_args,
+                ],
+                input=pretool_stdin,
+                capture_output=True,
+                text=True,
+                cwd=str(shim_dir),
+                env=broken_env,
+                timeout=15,
+            )
+            assert proc.returncode == 0, (mode_tag, label, proc.stderr)
+            assert "simulated broken pact_harness" in proc.stderr, (mode_tag, label, proc.stderr)
+            out = json.loads(proc.stdout.strip())
+            assert out == {"decision": "allow"}, (mode_tag, label, out)
+
+    # 3) R46-C-N1: Owned command skill wrapping fails closed on pre-existing symlink/dir at
+    #    references/full.md (or symlinked references/) with ZERO orphaned references/full-skill.md,
+    #    and clean wrap writes references/full.md + removes cleanly with zero orphans.
+    def _build_borderline_cmd_tree(root: Path) -> tuple[Path, Path]:
+        (root / "skills" / "target-split" / "references").mkdir(parents=True)
+        (root / "skills" / "target-split" / "SKILL.md").write_text(
+            "---\nname: target-split\ndescription: Target\n---\n\n# Target\n\nStub.\n",
+            encoding="utf-8",
+        )
+        (root / "skills" / "target-split" / "references" / "full.md").write_text(
+            "# Target\n\n## Long Anchor Target\n\nDetails.\n",
+            encoding="utf-8",
+        )
+        cmd_dir = root / "skills" / "cmd-border"
+        cmd_dir.mkdir(parents=True)
+        prefix = (
+            "---\nname: cmd-border\ndescription: Borderline command\n---\n\n"
+            "# Command Border\n\nSee [anchor](../target-split/SKILL.md#long-anchor-target).\n\n"
+        )
+        pad_len = MAX_SKILL_BODY_BYTES - len(prefix.encode("utf-8")) - 2
+        cmd_skill_md = cmd_dir / "SKILL.md"
+        cmd_skill_md.write_text(prefix + ("a" * pad_len) + "\n", encoding="utf-8")
+        assert len(cmd_skill_md.read_text(encoding="utf-8").encode("utf-8")) == MAX_SKILL_BODY_BYTES - 1
+        return cmd_dir, cmd_skill_md
+
+    # Case A: symlink at references/full.md
+    sym_root = tmp_path / "r46-n1-sym-full"
+    cmd_dir_sym, cmd_md_sym = _build_borderline_cmd_tree(sym_root)
+    (cmd_dir_sym / "references").mkdir()
+    outside_target = tmp_path / "r46-n1-outside.md"
+    outside_target.write_text("outside\n", encoding="utf-8")
+    (cmd_dir_sym / "references" / "full.md").symlink_to(outside_target)
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        _retarget_split_skill_anchors(
+            sym_root,
+            wrapped_skill_refs={"target-split": "references/full.md"},
+            owned_md_files=[cmd_md_sym],
+            owned_skill_names={"target-split", "cmd-border"},
+            command_skill_names={"cmd-border"},
+        )
+    assert not (cmd_dir_sym / "references" / "full-skill.md").exists()
+
+    # Case B: directory at references/full.md
+    dir_root = tmp_path / "r46-n1-dir-full"
+    cmd_dir_dir, cmd_md_dir = _build_borderline_cmd_tree(dir_root)
+    (cmd_dir_dir / "references" / "full.md").mkdir(parents=True)
+    with pytest.raises(AntigravityInstallError, match="directory"):
+        _retarget_split_skill_anchors(
+            dir_root,
+            wrapped_skill_refs={"target-split": "references/full.md"},
+            owned_md_files=[cmd_md_dir],
+            owned_skill_names={"target-split", "cmd-border"},
+            command_skill_names={"cmd-border"},
+        )
+    assert not (cmd_dir_dir / "references" / "full-skill.md").exists()
+
+    # Case C: symlink at references/ directory itself
+    refs_sym_root = tmp_path / "r46-n1-refs-sym"
+    cmd_dir_rs, cmd_md_rs = _build_borderline_cmd_tree(refs_sym_root)
+    (cmd_dir_rs / "references").symlink_to(real_dir, target_is_directory=True)
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        _retarget_split_skill_anchors(
+            refs_sym_root,
+            wrapped_skill_refs={"target-split": "references/full.md"},
+            owned_md_files=[cmd_md_rs],
+            owned_skill_names={"target-split", "cmd-border"},
+            command_skill_names={"cmd-border"},
+        )
+    assert not (real_dir / "full-skill.md").exists()
+
+    # Case D: clean wrap writes strictly references/full.md and removes with zero orphans
+    clean_root = tmp_path / "r46-n1-clean"
+    cmd_dir_ok, cmd_md_ok = _build_borderline_cmd_tree(clean_root)
+    wrapped_cmds: list[str] = []
+    _retarget_split_skill_anchors(
+        clean_root,
+        wrapped_skill_refs={"target-split": "references/full.md"},
+        owned_md_files=[cmd_md_ok],
+        owned_skill_names={"target-split", "cmd-border"},
+        command_skill_names={"cmd-border"},
+        wrapped_command_skills=wrapped_cmds,
+    )
+    assert wrapped_cmds == ["cmd-border"]
+    assert (cmd_dir_ok / "references" / "full.md").is_file()
+    assert not (cmd_dir_ok / "references" / "full-skill.md").exists()
+    assert len(cmd_md_ok.read_text(encoding="utf-8").encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    cleanup_notes: list[str] = []
+    assert _remove_owned_command_skill(cmd_dir_ok, cleanup_notes) is True
+    assert not cmd_dir_ok.exists()
+    assert cleanup_notes == []
+
+    # 4) R46-C-N3: _render_rules_md computes orchestrator_count & singular/plural dynamically
+    for a_cnt, s_cnt, expected_phrase in (
+        (13, 12, "13 agents (1 orchestrator + 12 specialists)"),
+        (5, 5, "5 agents (0 orchestrators + 5 specialists)"),
+        (5, 3, "5 agents (2 orchestrators + 3 specialists)"),
+        (2, 1, "2 agents (1 orchestrator + 1 specialist)"),
+        (1, 0, "1 agents (1 orchestrator + 0 specialists)"),
+    ):
+        rendered = _render_rules_md(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="unknown",
+            include_mcp=True,
+            coverage_counts=(21, 8, 29, 25, 10, 35),
+            agent_count=a_cnt,
+            specialist_count=s_cnt,
+            command_count=12,
+            vendored_skill_count=20,
+            workflow_commands=("pact-bootstrap", "pact-orchestrate"),
+        )
+        assert expected_phrase in rendered, (a_cnt, s_cnt, rendered)
+        assert len(rendered.encode("utf-8")) <= MAX_RULE_BYTES

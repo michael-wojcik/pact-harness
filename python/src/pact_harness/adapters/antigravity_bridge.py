@@ -402,6 +402,7 @@ def _optional_path(
     *,
     reject_dot_segments: bool = False,
     reject_symlink: bool = False,
+    reject_parent_symlink: bool = False,
     require_absolute: bool = False,
 ) -> Path | None:
     if value is None:
@@ -413,14 +414,22 @@ def _optional_path(
     stripped = raw_text.strip()
     if not stripped:
         return None
-    if reject_symlink and raw_text != stripped:
+    if (reject_symlink or reject_parent_symlink) and raw_text != stripped:
         try:
-            raw_is_symlink = Path(raw_text).expanduser().is_symlink()
+            raw_expanded = Path(raw_text).expanduser()
+            raw_is_symlink = raw_expanded.is_symlink() if reject_symlink else False
+            raw_parent_is_symlink = (
+                raw_expanded.parent.is_symlink() if reject_parent_symlink else False
+            )
         except (OSError, ValueError, RuntimeError) as exc:
             raise ValueError(f"invalid {name} path: {exc}") from exc
         if raw_is_symlink:
             raise ValueError(
                 f"{name} path {raw_text!r} is a symlink; refusing symlinked path"
+            )
+        if raw_parent_is_symlink:
+            raise ValueError(
+                f"{name} parent {raw_expanded.parent} is a symlink; refusing symlinked path"
             )
     if reject_dot_segments:
         _assert_no_dot_segments(stripped, error_cls=ValueError, label=name)
@@ -445,6 +454,15 @@ def _optional_path(
         if expanded_is_symlink:
             raise ValueError(
                 f"{name} path {expanded} is a symlink; refusing symlinked path"
+            )
+    if reject_parent_symlink:
+        try:
+            parent_is_symlink = expanded.parent.is_symlink()
+        except OSError as exc:
+            raise ValueError(f"invalid {name} parent path: {exc}") from exc
+        if parent_is_symlink:
+            raise ValueError(
+                f"{name} parent {expanded.parent} is a symlink; refusing symlinked path"
             )
     return expanded
 
@@ -557,6 +575,7 @@ class BridgeConfig:
                 "plugin_root",
                 reject_dot_segments=True,
                 reject_symlink=True,
+                require_absolute=True,
             ),
         )
         object.__setattr__(
@@ -573,7 +592,14 @@ class BridgeConfig:
         object.__setattr__(
             self,
             "warm_socket",
-            _optional_path(self.warm_socket, "warm_socket", reject_dot_segments=True),
+            _optional_path(
+                self.warm_socket,
+                "warm_socket",
+                reject_dot_segments=True,
+                reject_symlink=True,
+                reject_parent_symlink=True,
+                require_absolute=True,
+            ),
         )
         if self.python is not None:
             if not isinstance(self.python, str):
@@ -1810,6 +1836,7 @@ class _ResolvedIdentity:
     role: str
     agent_type: str | None = None
     agent_name: str | None = None
+    agent_name_source: str | None = None
     root_session_id: str | None = None
     root_role_key: str | None = None
     project_dir: str | None = None
@@ -1840,6 +1867,19 @@ def _window_lead_role_key(win: Mapping[str, Any]) -> str | None:
     if isinstance(raw, str) and raw.strip():
         return _role_session_key(raw)
     return None
+
+
+_AGENT_NAME_SOURCES: frozenset[str] = frozenset(
+    {"explicit", "role", "default_secretary"}
+)
+
+
+def _sanitize_agent_name_source(value: Any) -> str | None:
+    """Return a valid ``agentNameSource`` provenance tag, or None."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().lower()
+    return cleaned if cleaned in _AGENT_NAME_SOURCES else None
 
 
 def _sanitize_teammate_agent_name(value: Any) -> str | None:
@@ -2213,8 +2253,16 @@ def _first_nonblank(mapping: Mapping[str, Any], keys: Sequence[str]) -> str | No
     return None
 
 
-def _spec_type_and_name(spec: Mapping[str, Any]) -> tuple[str | None, str | None]:
-    """Extract sanitized (agent_type, agent_name) from one spawn spec."""
+def _spec_type_name_and_source(
+    spec: Mapping[str, Any],
+) -> tuple[str | None, str | None, str | None]:
+    """Extract sanitized ``(agent_type, agent_name, agent_name_source)`` from one spawn spec.
+
+    Records explicit provenance (R46-C-B1) so ``_drain_board_messages`` never allows an
+    explicit ``Name`` (even non-slug like ``"Backend 1"`` or ``"secretary"``) to fall back
+    to profile-only board draining, while display ``Role`` and synthesized ``default_secretary``
+    names continue to fall back cleanly to a unique active board member of that profile.
+    """
     raw_type = _first_nonblank(
         spec, ("TypeName", "subagent_type", "type_name", "agentType", "agent_type")
     )
@@ -2223,13 +2271,21 @@ def _spec_type_and_name(spec: Mapping[str, Any]) -> tuple[str | None, str | None
         _first_nonblank(spec, ("Name", "name", "agentName", "agent_name"))
     )
     role_name = _sanitize_teammate_agent_name(_first_nonblank(spec, ("Role", "role")))
-    agent_name = explicit_name or role_name
+    if explicit_name is not None:
+        return agent_type, explicit_name, "explicit"
     if (
         agent_type is not None
         and _strip_pact_namespace(agent_type).strip().lower() == _SECRETARY_AGENT_TYPE
-        and explicit_name is None
     ):
-        agent_name = _SECRETARY_MEMBER_NAME
+        return agent_type, _SECRETARY_MEMBER_NAME, "default_secretary"
+    if role_name is not None:
+        return agent_type, role_name, "role"
+    return agent_type, None, None
+
+
+def _spec_type_and_name(spec: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """Extract sanitized (agent_type, agent_name) from one spawn spec."""
+    agent_type, agent_name, _source = _spec_type_name_and_source(spec)
     return agent_type, agent_name
 
 
@@ -2334,8 +2390,8 @@ def record_spawned_children(
             return None, None, True, has_structured, only_prose
         return merged_type, merged_name, False, has_structured, only_prose
 
-    spec_infos: list[tuple[str | None, str | None]] = [
-        _spec_type_and_name(spec) if isinstance(spec, Mapping) else (None, None)
+    spec_infos: list[tuple[str | None, str | None, str | None]] = [
+        _spec_type_name_and_source(spec) if isinstance(spec, Mapping) else (None, None, None)
         for spec in child_specs
     ]
 
@@ -2346,13 +2402,13 @@ def record_spawned_children(
         if hint_name is not None:
             exact = [
                 s_idx
-                for s_idx, (s_type, s_name) in enumerate(spec_infos)
+                for s_idx, (s_type, s_name, _s_src) in enumerate(spec_infos)
                 if _names_match_exact(hint_name, s_name)
                 and not _types_conflict(hint_type, s_type)
             ]
             candidates = exact or [
                 s_idx
-                for s_idx, (s_type, s_name) in enumerate(spec_infos)
+                for s_idx, (s_type, s_name, _s_src) in enumerate(spec_infos)
                 if _names_match_slug(hint_name, s_name)
                 and not _types_conflict(hint_type, s_type)
             ]
@@ -2363,7 +2419,7 @@ def record_spawned_children(
                 hint_claims_named_spec = any(
                     _names_match_exact(hint_name, s_name)
                     or _names_match_slug(hint_name, s_name)
-                    for _s_type, s_name in spec_infos
+                    for _s_type, s_name, _s_src in spec_infos
                 )
                 if hint_claims_named_spec:
                     return None, True
@@ -2371,45 +2427,45 @@ def record_spawned_children(
                 # allow type-only fallback strictly against specs that omitted Name.
                 candidates = [
                     s_idx
-                    for s_idx, (s_type, s_name) in enumerate(spec_infos)
+                    for s_idx, (s_type, s_name, _s_src) in enumerate(spec_infos)
                     if s_name is None
                     and s_type is not None
                     and not _types_conflict(hint_type, s_type)
                 ]
                 if not candidates and all(
                     s_type is not None and _types_conflict(hint_type, s_type)
-                    for s_type, _s_name in spec_infos
+                    for s_type, _s_name, _s_src in spec_infos
                 ):
                     return None, True
             return (candidates[0] if len(candidates) == 1 else None), False
         if hint_type is not None:
             candidates = [
                 s_idx
-                for s_idx, (s_type, _s_name) in enumerate(spec_infos)
+                for s_idx, (s_type, _s_name, _s_src) in enumerate(spec_infos)
                 if s_type is not None and not _types_conflict(hint_type, s_type)
             ]
             if not candidates and all(
                 s_type is not None and _types_conflict(hint_type, s_type)
-                for s_type, _s_name in spec_infos
+                for s_type, _s_name, _s_src in spec_infos
             ):
                 return None, True
             return (candidates[0] if len(candidates) == 1 else None), False
         return None, False
 
-    # Each entry: (child_id, lead_spec_type, lead_spec_name, is_conflict)
-    resolved_assignments: list[tuple[str, str | None, str | None, bool]] = []
+    # Each entry: (child_id, lead_spec_type, lead_spec_name, lead_name_source, is_conflict)
+    resolved_assignments: list[tuple[str, str | None, str | None, str | None, bool]] = []
     if not spec_infos:
         # Lead-Authoritative Spec Identity (R45-C-B1): empty child_specs NEVER adopts
         # untrusted agentType/agentName from PostToolUse.result.
         for child_key in slots_by_key:
-            resolved_assignments.append((canonical_id_by_key[child_key], None, None, False))
+            resolved_assignments.append((canonical_id_by_key[child_key], None, None, None, False))
     else:
         homogeneous_specs = len(spec_infos) == 1 or len(set(spec_infos)) == 1
         if homogeneous_specs:
             # Single-spec spawn or homogeneous multi-spec batch: every spec carries
-            # the exact same lead-authored (agentType, agentName). Never adopt untrusted
-            # m_type/m_name from result_text, and ignore generic JSON "name"/"role" fields.
-            shared_type, shared_name = spec_infos[0]
+            # the exact same lead-authored (agentType, agentName, agentNameSource). Never adopt
+            # untrusted m_type/m_name from result_text, and ignore generic JSON "name"/"role" fields.
+            shared_type, shared_name, shared_source = spec_infos[0]
             for pos, (child_key, key_slots) in enumerate(slots_by_key.items()):
                 cid = canonical_id_by_key[child_key]
                 m_type, _m_name, conflicted, _has_struct, only_prose = _merge_child_hints(
@@ -2421,18 +2477,20 @@ def record_spawned_children(
                     ):
                         # Self-conflict or explicit typeName conflict: pin safely as
                         # unresolved non-lead (resetting any provisional spawn-window type).
-                        resolved_assignments.append((cid, None, None, True))
+                        resolved_assignments.append((cid, None, None, None, True))
                     else:
-                        resolved_assignments.append((cid, shared_type, shared_name, False))
+                        resolved_assignments.append(
+                            (cid, shared_type, shared_name, shared_source, False)
+                        )
                 elif not only_prose:
                     # Excess explicit Tier 1a/1b/1c spawned child: pin as unresolved non-lead
                     # teammate while keeping Tier 2 prose regex fallback bounded to len(spec_infos).
-                    resolved_assignments.append((cid, None, None, False))
+                    resolved_assignments.append((cid, None, None, None, False))
         else:
             # Heterogeneous multi-spec batch (S5 Option A / R45-C-B1 / R45-S1):
             # Pass 1 ONLY (strict explicit unambiguous identity match with global 1-to-1
             # uniqueness and self-conflict rejection), binding strictly to lead-authored
-            # (s_type, s_name). Every unmatched child pins safely as unresolved non-lead.
+            # (s_type, s_name, s_source). Every unmatched child pins safely as unresolved non-lead.
             merged_by_key: dict[str, tuple[str | None, str | None, bool, bool, bool]] = {
                 child_key: _merge_child_hints(key_slots)
                 for child_key, key_slots in slots_by_key.items()
@@ -2467,11 +2525,11 @@ def record_spawned_children(
                     and matched_idx is not None
                     and spec_claim_counts.get(matched_idx, 0) == 1
                 ):
-                    s_type, s_name = spec_infos[matched_idx]
-                    resolved_assignments.append((cid, s_type, s_name, False))
+                    s_type, s_name, s_src = spec_infos[matched_idx]
+                    resolved_assignments.append((cid, s_type, s_name, s_src, False))
                 elif not only_prose or pos < len(spec_infos):
                     is_child_conflict = conflicted or spec_conflict_by_key.get(child_key, False)
-                    resolved_assignments.append((cid, None, None, is_child_conflict))
+                    resolved_assignments.append((cid, None, None, None, is_child_conflict))
 
     if not resolved_assignments:
         return []
@@ -2488,7 +2546,13 @@ def record_spawned_children(
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             state = _load_roles_state_locked(path, dir_fd=dir_fd)
             sessions = state["sessions"]
-            for child_id, spec_type, spec_name, is_conflict in resolved_assignments:
+            for (
+                child_id,
+                spec_type,
+                spec_name,
+                spec_name_source,
+                is_conflict,
+            ) in resolved_assignments:
                 child_key = _role_session_key(child_id)
                 existing = sessions.get(child_key)
                 if isinstance(existing, dict):
@@ -2514,16 +2578,27 @@ def record_spawned_children(
                     if isinstance(existing, dict)
                     else None
                 )
+                prev_name_source = (
+                    _sanitize_agent_name_source(existing.get("agentNameSource"))
+                    if isinstance(existing, dict) and prev_name is not None
+                    else None
+                )
                 was_resolved = bool(isinstance(existing, dict) and existing.get("resolved", False))
                 if is_conflict and (not was_resolved or prev_name is None):
                     # Clear any provisional PreToolUse spawn-window type on explicit conflict
                     # (note: spawn-window records set resolved=True with agentName=None).
                     effective_type = TEAMMATE_FALLBACK_AGENT_TYPE
                     effective_name = None
+                    effective_name_source = None
                     resolved_now = False
                 else:
                     effective_type = spec_type or prev_type or TEAMMATE_FALLBACK_AGENT_TYPE
-                    effective_name = spec_name or prev_name
+                    if spec_name is not None:
+                        effective_name = spec_name
+                        effective_name_source = spec_name_source
+                    else:
+                        effective_name = prev_name
+                        effective_name_source = prev_name_source
                     resolved_now = bool(spec_type or spec_name) or was_resolved
                 pinned_at = (
                     float(existing["pinnedAt"])
@@ -2546,6 +2621,7 @@ def record_spawned_children(
                     "role": "teammate",
                     "agentType": effective_type,
                     "agentName": effective_name,
+                    "agentNameSource": effective_name_source,
                     "rootSessionId": root_clean,
                     "rootRoleKey": root_key,
                     "leadSessionId": root_clean,
@@ -2677,6 +2753,11 @@ def _resolve_conversation_identity(
                     if existing_root_key is None or existing_root_key == root_key:
                         stored_type = _sanitize_teammate_agent_type(existing.get("agentType"))
                         stored_name = _sanitize_teammate_agent_name(existing.get("agentName"))
+                        stored_name_source = (
+                            _sanitize_agent_name_source(existing.get("agentNameSource"))
+                            if stored_name is not None
+                            else None
+                        )
                         is_resolved = bool(existing.get("resolved", False))
                         entry_proj = _sanitize_project_dir(existing.get("projectDir"))
                         resolved_proj = (
@@ -2708,6 +2789,7 @@ def _resolve_conversation_identity(
                             role="teammate",
                             agent_type=stored_type or TEAMMATE_FALLBACK_AGENT_TYPE,
                             agent_name=stored_name,
+                            agent_name_source=stored_name_source,
                             root_session_id=root_clean,
                             root_role_key=root_key,
                             project_dir=resolved_proj,
@@ -2732,6 +2814,7 @@ def _resolve_conversation_identity(
                     "role": "teammate",
                     "agentType": TEAMMATE_FALLBACK_AGENT_TYPE,
                     "agentName": None,
+                    "agentNameSource": None,
                     "rootSessionId": root_clean,
                     "rootRoleKey": root_key,
                     "leadSessionId": root_clean,
@@ -2788,6 +2871,11 @@ def _resolve_conversation_identity(
                 if role == "teammate":
                     agent_type = _sanitize_teammate_agent_type(stored_type)
                     agent_name = _sanitize_teammate_agent_name(existing.get("agentName"))
+                    agent_name_source = (
+                        _sanitize_agent_name_source(existing.get("agentNameSource"))
+                        if agent_name is not None
+                        else None
+                    )
                 else:
                     agent_type = (
                         stored_type.strip()
@@ -2795,6 +2883,7 @@ def _resolve_conversation_identity(
                         else None
                     )
                     agent_name = None
+                    agent_name_source = None
                 stored_root_clean = _entry_root_session_id(existing) or root_clean
                 stored_root_key = _entry_root_role_key(existing) or root_key
                 root_entry = sessions.get(stored_root_key) if stored_root_key else None
@@ -2820,6 +2909,7 @@ def _resolve_conversation_identity(
                     role=role,
                     agent_type=agent_type,
                     agent_name=agent_name,
+                    agent_name_source=agent_name_source,
                     root_session_id=stored_root_clean,
                     root_role_key=stored_root_key,
                     project_dir=resolved_proj,
@@ -2874,6 +2964,7 @@ def _resolve_conversation_identity(
                         "role": "teammate",
                         "agentType": inferred_type,
                         "agentName": None,
+                        "agentNameSource": None,
                         "rootSessionId": latest_lead_clean,
                         "rootRoleKey": latest_lead_key,
                         "leadSessionId": latest_lead_clean,
@@ -5207,6 +5298,7 @@ def _drain_board_messages(
     role: str,
     agent_type: str | None,
     agent_name: str | None,
+    agent_name_source: str | None = None,
     stderr: TextIO | None = None,
 ) -> tuple[list[dict[str, Any]], Callable[[], None] | None]:
     """Drain unread Antigravity MCP board messages and return ``(steps, ack_callback)``.
@@ -5247,17 +5339,22 @@ def _drain_board_messages(
             else TEAMMATE_FALLBACK_AGENT_TYPE
         )
         raw_member = _sanitize_teammate_agent_name(agent_name)
+        normalized_source = _sanitize_agent_name_source(agent_name_source)
         if raw_member is not None and raw_member.strip():
             stripped_raw = raw_member.strip()
             slug_member = _normalize_member_name(stripped_raw)
             if slug_member in RESERVED_NAMES or is_lead_agent_type(slug_member):
+                if normalized_source == "explicit":
+                    # R46-C-B1: explicit reserved/lead names must fail closed rather than
+                    # dropping member_name to None and draining another member's inbox.
+                    return [], None
                 member_name = None
             else:
                 member_name = slug_member
-                fallback_to_profile = stripped_raw.lower() != slug_member or (
-                    actor_profile == _SECRETARY_AGENT_TYPE
-                    and slug_member == _SECRETARY_MEMBER_NAME
-                )
+                # R46-C-B1: allow profile-only fallback STRICTLY for display Role titles
+                # and synthesized default_secretary names — NEVER for explicit Name or
+                # missing/untrusted provenance.
+                fallback_to_profile = normalized_source in ("role", "default_secretary")
         else:
             member_name = None
 
@@ -5521,6 +5618,11 @@ def _handle_hook_with_ack(
             explicit_name = _sanitize_teammate_agent_name(payload.get("agentName"))
             eff_type = explicit_type or ident.agent_type or TEAMMATE_FALLBACK_AGENT_TYPE
             eff_name = explicit_name or ident.agent_name
+            eff_name_source = (
+                "explicit"
+                if explicit_name is not None
+                else (ident.agent_name_source if ident.agent_name is not None else None)
+            )
             root_for_team = ident.root_session_id or root_id or session_id
             root_role_key = ident.root_role_key or (
                 _role_session_key(raw_root_for_role) if raw_root_for_role else None
@@ -5535,6 +5637,7 @@ def _handle_hook_with_ack(
                 role="teammate",
                 agent_type=eff_type,
                 agent_name=eff_name,
+                agent_name_source=eff_name_source,
                 root_session_id=root_for_team,
                 root_role_key=root_role_key,
                 project_dir=ident.project_dir,
@@ -5590,6 +5693,7 @@ def _handle_hook_with_ack(
             agent_type = payload.get("agentType")
             explicit_role = payload.get("role")
             explicit_name = _sanitize_teammate_agent_name(payload.get("agentName"))
+            explicit_name_source = "explicit" if explicit_name is not None else None
             explicit_root_role_key = (
                 _role_session_key(raw_root_for_role) if raw_root_for_role else None
             )
@@ -5604,6 +5708,7 @@ def _handle_hook_with_ack(
                         role="teammate",
                         agent_type=_sanitize_teammate_agent_type(agent_type),
                         agent_name=explicit_name,
+                        agent_name_source=explicit_name_source,
                         root_session_id=p_root,
                         root_role_key=p_role_key,
                         project_dir=p_proj,
@@ -5617,6 +5722,7 @@ def _handle_hook_with_ack(
                         role="teammate",
                         agent_type=_sanitize_teammate_agent_type(agent_type),
                         agent_name=explicit_name,
+                        agent_name_source=explicit_name_source,
                         root_session_id=root_id,
                         root_role_key=explicit_root_role_key,
                         project_dir=t_proj,
@@ -5654,6 +5760,7 @@ def _handle_hook_with_ack(
                         role="teammate",
                         agent_type=_sanitize_teammate_agent_type(agent_type),
                         agent_name=explicit_name,
+                        agent_name_source=explicit_name_source,
                         root_session_id=root_id,
                         root_role_key=explicit_root_role_key,
                         project_dir=a_proj,
@@ -5816,6 +5923,7 @@ def _handle_hook_with_ack(
             role=effective_role,
             agent_type=ident.agent_type,
             agent_name=ident.agent_name,
+            agent_name_source=ident.agent_name_source,
             stderr=err_stream,
         )
         steps.extend(board_steps)
@@ -5895,6 +6003,7 @@ def _handle_hook_with_ack(
             role=ident.role,
             agent_type=ident.agent_type,
             agent_name=ident.agent_name,
+            agent_name_source=ident.agent_name_source,
             stderr=err_stream,
         )
         non_board_steps = list(steps)
@@ -5988,6 +6097,7 @@ def _handle_hook_with_ack(
             role=ident.role,
             agent_type=ident.agent_type,
             agent_name=ident.agent_name,
+            agent_name_source=ident.agent_name_source,
             stderr=err_stream,
         )
         steps.extend(board_steps)
@@ -6483,11 +6593,11 @@ _CLI_VALUE_OPTIONS: dict[str, str] = {
 }
 
 
-_CLI_OVERRIDE_SPECS: dict[str, tuple[str, bool, bool, bool]] = {
-    "--state-root": ("state_root", True, True, True),
-    "--warm-socket": ("warm_socket", True, False, False),
-    "--plugin-root": ("plugin_root", True, True, False),
-    "--python": ("python", False, False, False),
+_CLI_OVERRIDE_SPECS: dict[str, tuple[str, bool, bool, bool, bool]] = {
+    "--state-root": ("state_root", True, True, False, True),
+    "--warm-socket": ("warm_socket", True, True, True, True),
+    "--plugin-root": ("plugin_root", True, True, False, True),
+    "--python": ("python", False, False, False, False),
 }
 
 
@@ -6496,7 +6606,7 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
     spec = _CLI_OVERRIDE_SPECS.get(flag)
     if spec is None:
         return None
-    label, reject_dots, reject_sym, require_abs = spec
+    label, reject_dots, reject_sym, reject_parent_sym, require_abs = spec
     try:
         _assert_no_control_chars_in_path(raw_val, label)
         if raw_val.strip() and flag != "--python":
@@ -6505,6 +6615,7 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
                 label,
                 reject_dot_segments=reject_dots,
                 reject_symlink=reject_sym,
+                reject_parent_symlink=reject_parent_sym,
                 require_absolute=require_abs,
             )
     except ValueError as exc:

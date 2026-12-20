@@ -767,10 +767,10 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "def _validate_cli_overrides(argv: list[str]) -> str | None:\n"
         '    """Validate CLI path/python overrides matching BridgeConfig.__post_init__."""\n'
         "    override_flags = {\n"
-        '        "--state-root": ("state_root", True, True, True),\n'
-        '        "--warm-socket": ("warm_socket", True, False, False),\n'
-        '        "--plugin-root": ("plugin_root", True, True, False),\n'
-        '        "--python": ("python", False, False, False),\n'
+        '        "--state-root": ("state_root", True, True, True, False),\n'
+        '        "--warm-socket": ("warm_socket", True, True, True, True),\n'
+        '        "--plugin-root": ("plugin_root", True, True, True, False),\n'
+        '        "--python": ("python", False, False, False, False),\n'
         "    }\n"
         "    index = 0\n"
         "    while index < len(argv):\n"
@@ -796,7 +796,13 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "            index += 1\n"
         "        if flag is None or raw_val is None:\n"
         "            continue\n"
-        "        label, reject_dots, reject_symlink, require_absolute = override_flags[flag]\n"
+        "        (\n"
+        "            label,\n"
+        "            reject_dots,\n"
+        "            reject_symlink,\n"
+        "            require_absolute,\n"
+        "            reject_parent_symlink,\n"
+        "        ) = override_flags[flag]\n"
         "        if _UNSAFE_PATH_CONTROL_RE.search(raw_val):\n"
         '            return f"{label} contains unsafe control characters"\n'
         "        stripped = raw_val.strip()\n"
@@ -805,8 +811,11 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         '        if flag != "--python":\n'
         "            if reject_symlink and raw_val != stripped:\n"
         "                try:\n"
-        "                    if Path(raw_val).expanduser().is_symlink():\n"
+        "                    raw_expanded = Path(raw_val).expanduser()\n"
+        "                    if raw_expanded.is_symlink():\n"
         '                        return f"{label} path is a symlink"\n'
+        "                    if reject_parent_symlink and raw_expanded.parent.is_symlink():\n"
+        '                        return f"{label} parent path is a symlink"\n'
         "                except (OSError, RuntimeError, ValueError):\n"
         '                    return f"invalid {label} path"\n'
         "            if reject_dots and _has_dot_segments(stripped):\n"
@@ -830,6 +839,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "                try:\n"
         "                    if expanded.is_symlink():\n"
         '                        return f"{label} path is a symlink"\n'
+        "                    if reject_parent_symlink and expanded.parent.is_symlink():\n"
+        '                        return f"{label} parent path is a symlink"\n'
         "                except OSError:\n"
         '                    return f"invalid {label} path"\n'
         "    return None\n"
@@ -841,6 +852,7 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    reject_dot_segments: bool,\n"
         "    reject_symlink: bool = False,\n"
         "    require_absolute: bool = False,\n"
+        "    reject_parent_symlink: bool = False,\n"
         ") -> bool:\n"
         '    """Mirror antigravity_bridge._optional_path() validation in pure stdlib."""\n'
         "    if value is None:\n"
@@ -854,7 +866,10 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "        return True\n"
         "    if reject_symlink and value != stripped:\n"
         "        try:\n"
-        "            if Path(value).expanduser().is_symlink():\n"
+        "            raw_expanded = Path(value).expanduser()\n"
+        "            if raw_expanded.is_symlink():\n"
+        "                return False\n"
+        "            if reject_parent_symlink and raw_expanded.parent.is_symlink():\n"
         "                return False\n"
         "        except (OSError, RuntimeError, ValueError):\n"
         "            return False\n"
@@ -878,6 +893,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    if reject_symlink:\n"
         "        try:\n"
         "            if expanded.is_symlink():\n"
+        "                return False\n"
+        "            if reject_parent_symlink and expanded.parent.is_symlink():\n"
         "                return False\n"
         "        except OSError:\n"
         "            return False\n"
@@ -966,7 +983,10 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "\n"
         '    raw_plugin_root = raw["pluginRoot"] if "pluginRoot" in raw else raw.get("plugin_root")\n'
         "    if not _valid_optional_path(\n"
-        "        raw_plugin_root, reject_dot_segments=True, reject_symlink=True\n"
+        "        raw_plugin_root,\n"
+        "        reject_dot_segments=True,\n"
+        "        reject_symlink=True,\n"
+        "        require_absolute=True,\n"
         "    ):\n"
         "        return True\n"
         '    raw_state_root = raw["stateRoot"] if "stateRoot" in raw else raw.get("state_root")\n'
@@ -978,7 +998,13 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    ):\n"
         "        return True\n"
         '    raw_warm_socket = raw["warmSocket"] if "warmSocket" in raw else raw.get("warm_socket")\n'
-        "    if not _valid_optional_path(raw_warm_socket, reject_dot_segments=True):\n"
+        "    if not _valid_optional_path(\n"
+        "        raw_warm_socket,\n"
+        "        reject_dot_segments=True,\n"
+        "        reject_symlink=True,\n"
+        "        require_absolute=True,\n"
+        "        reject_parent_symlink=True,\n"
+        "    ):\n"
         "        return True\n"
         '    raw_python = raw.get("python")\n'
         "    if raw_python is not None and (\n"
@@ -1330,6 +1356,9 @@ def _render_rules_md(
         if scope == "workspace"
         else ""
     )
+    orchestrator_count = max(0, agent_count - specialist_count)
+    orchestrator_word = "orchestrator" if orchestrator_count == 1 else "orchestrators"
+    specialist_word = "specialist" if specialist_count == 1 else "specialists"
     return (
         "# PACT Operating Guide (Antigravity)\n"
         "\n"
@@ -1342,8 +1371,8 @@ def _render_rules_md(
         f"{gate_lines}"
         f"- **Default hook actor role**: `{default_role}`\n"
         f"{mcp_line}"
-        f"- **Packaged artifacts**: {agent_count} agents (1 orchestrator + "
-        f"{specialist_count} specialists), {total_skill_count} skills"
+        f"- **Packaged artifacts**: {agent_count} agents ({orchestrator_count} {orchestrator_word} + "
+        f"{specialist_count} {specialist_word}), {total_skill_count} skills"
         f"{skipped_skills_note}, bundled "
         "`protocols/`, and 6 lifecycle hooks in `hooks.json`.\n"
         "- **Install path note**: `ANTIGRAVITY_CONFIG_DIR` is a PACT installer\n"
@@ -1833,7 +1862,7 @@ def _assert_non_symlink_config_path(
         raise AntigravityInstallError(
             f"{field_name} path {path} is a symlink; refusing symlinked path{hint}"
         )
-    if field_name in ("warmSocket", "warm_socket"):
+    if field_name in ("warmSocket", "warm_socket", "--warm-socket"):
         try:
             is_parent_symlink = path.parent.is_symlink()
         except OSError as exc:
@@ -1873,7 +1902,7 @@ def _normalize_config_path(
     field_name: str,
     *,
     hint: str = "",
-    require_absolute: bool = False,
+    require_absolute: bool = True,
 ) -> Path:
     """Validate and normalize a configured path (reject controls, dot segments, symlinks)."""
     raw_text = _assert_no_unsafe_path_control(raw_value, field_name, hint=hint)
@@ -1882,16 +1911,7 @@ def _normalize_config_path(
         raise AntigravityInstallError(f"{field_name} must not be empty{hint}")
     if raw_text != stripped:
         raw_expanded = _safe_expanduser(raw_text, field_name, hint=hint)
-        try:
-            raw_is_symlink = raw_expanded.is_symlink()
-        except OSError as exc:
-            raise AntigravityInstallError(
-                f"{field_name} path {raw_text!r} is invalid ({exc}){hint}"
-            ) from exc
-        if raw_is_symlink:
-            raise AntigravityInstallError(
-                f"{field_name} path {raw_text!r} is a symlink; refusing symlinked path{hint}"
-            )
+        _assert_non_symlink_config_path(raw_expanded, field_name, hint=hint)
     _assert_no_dot_segments(stripped, field_name, hint=hint)
     expanded = _safe_expanduser(stripped, field_name, hint=hint)
     _assert_no_unsafe_path_control(str(expanded), field_name, hint=hint)
@@ -1907,6 +1927,27 @@ def _normalize_config_path(
         expanded = cwd / expanded
     _assert_non_symlink_config_path(expanded, field_name, hint=hint)
     return expanded
+
+
+def _assert_state_root_dir_or_missing(
+    path: Path,
+    field_name: str = "stateRoot",
+    *,
+    hint: str = "",
+) -> None:
+    """Verify ``path`` is either missing or a real directory via ``os.lstat()`` (R46-N1)."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise AntigravityInstallError(
+            f"{field_name} {path} is not a valid directory path ({exc}){hint}"
+        ) from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise AntigravityInstallError(
+            f"{field_name} {path} exists and is not a directory{hint}"
+        )
 
 
 def _assert_contained_destination(
@@ -2546,10 +2587,7 @@ def preflight_install_destination(
             "stateRoot",
             require_absolute=True,
         )
-        if normalized_explicit_state.exists() and not normalized_explicit_state.is_dir():
-            raise AntigravityInstallError(
-                f"stateRoot {normalized_explicit_state} exists and is not a directory"
-            )
+        _assert_state_root_dir_or_missing(normalized_explicit_state, "stateRoot")
 
     resolved_plugin_root: Path | None = None
     compiled_playbook: Any | None = None
@@ -2691,16 +2729,17 @@ def preflight_install_destination(
                 hint=preserved_hint,
                 require_absolute=True,
             )
-            if preserved_state_root.exists() and not preserved_state_root.is_dir():
-                raise AntigravityInstallError(
-                    f"preserved stateRoot {preserved_state_root} is not a directory; "
-                    "run `pact install antigravity --reset` to restore the defaults"
-                )
+            _assert_state_root_dir_or_missing(
+                preserved_state_root,
+                "preserved stateRoot",
+                hint=preserved_hint,
+            )
         if existing_warm_socket is not None:
             normalized_warm = _normalize_config_path(
                 existing_warm_socket,
                 "warmSocket",
                 hint=preserved_hint,
+                require_absolute=True,
             )
             if normalized_warm.exists() and normalized_warm.is_dir():
                 raise AntigravityInstallError(
@@ -3533,31 +3572,58 @@ def _retarget_split_skill_anchors(
     ) -> Path:
         skill_dir = skill_md_path.parent
         refs_dir = skill_dir / "references"
-        if refs_dir.is_symlink():
-            if _is_owned_skill_link(refs_dir, previous_source_roots):
-                refs_dir.unlink()
-            else:
-                raise AntigravityInstallError(
-                    f"{refs_dir} is a foreign symlink; refusing to overwrite"
-                )
-        _ensure_real_dir(refs_dir)
-        os.chmod(refs_dir, 0o755)
-        full_ref_name = (
-            "full-skill.md"
-            if ((refs_dir / "full.md").exists() or (refs_dir / "full.md").is_symlink())
-            else "full.md"
-        )
-        full_ref_rel = f"references/{full_ref_name}"
-        full_dest = refs_dir / full_ref_name
-        if full_dest.is_symlink():
-            if _is_owned_skill_link(full_dest, previous_source_roots):
-                full_dest.unlink()
-            else:
-                raise AntigravityInstallError(
-                    f"{full_dest} is a foreign symlink; refusing to overwrite"
-                )
-        front, body = split_frontmatter(updated_text)
         is_cmd = skill_name in cmd_skill_set
+        if is_cmd:
+            # R46-C-N1: Owned command skills have no vendored references/ files and
+            # every preflight/shrink/uninstall path exclusively owns references/full.md.
+            # Fail closed on pre-existing symlinks or non-regular entries rather than
+            # falling back to an untracked references/full-skill.md.
+            _assert_absent_or_real_dir(refs_dir, "command skill references directory")
+            _ensure_real_dir(refs_dir)
+            os.chmod(refs_dir, 0o755)
+            full_ref_name = "full.md"
+            full_ref_rel = f"references/{full_ref_name}"
+            full_dest = refs_dir / full_ref_name
+            _assert_absent_or_non_dir_file(full_dest, "command skill full reference")
+            try:
+                st_full = os.lstat(full_dest)
+            except FileNotFoundError:
+                st_full = None
+            except OSError as exc:
+                raise AntigravityInstallError(
+                    f"{full_dest} is invalid ({exc}); refusing to overwrite "
+                    "command skill full reference"
+                ) from exc
+            if st_full is not None and not stat.S_ISREG(st_full.st_mode):
+                raise AntigravityInstallError(
+                    f"{full_dest} is not a regular file; refusing to overwrite "
+                    "command skill full reference"
+                )
+        else:
+            if refs_dir.is_symlink():
+                if _is_owned_skill_link(refs_dir, previous_source_roots):
+                    refs_dir.unlink()
+                else:
+                    raise AntigravityInstallError(
+                        f"{refs_dir} is a foreign symlink; refusing to overwrite"
+                    )
+            _ensure_real_dir(refs_dir)
+            os.chmod(refs_dir, 0o755)
+            full_ref_name = (
+                "full-skill.md"
+                if ((refs_dir / "full.md").exists() or (refs_dir / "full.md").is_symlink())
+                else "full.md"
+            )
+            full_ref_rel = f"references/{full_ref_name}"
+            full_dest = refs_dir / full_ref_name
+            if full_dest.is_symlink():
+                if _is_owned_skill_link(full_dest, previous_source_roots):
+                    full_dest.unlink()
+                else:
+                    raise AntigravityInstallError(
+                        f"{full_dest} is a foreign symlink; refusing to overwrite"
+                    )
+        front, body = split_frontmatter(updated_text)
         if is_cmd:
             full_ref_text = _shift_wrapped_skill_links(
                 body.lstrip("\n"),
@@ -4010,6 +4076,7 @@ def _parse_preserved_config(
         ("warmSocket", "warm_socket"),
         config_path,
         reject_symlink=True,
+        require_absolute=True,
     )
 
     raw_python = raw.get("python")
@@ -4388,10 +4455,7 @@ def install_antigravity(
             "stateRoot",
             require_absolute=True,
         )
-        if explicit_state_root.exists() and not explicit_state_root.is_dir():
-            raise AntigravityInstallError(
-                f"stateRoot {explicit_state_root} exists and is not a directory"
-            )
+        _assert_state_root_dir_or_missing(explicit_state_root, "stateRoot")
 
     base, destination, rel_parts = _resolve_base_and_destination(
         scope=scope,
@@ -4572,11 +4636,11 @@ def install_antigravity(
                 hint="; run `pact install antigravity --reset` to restore the defaults",
                 require_absolute=True,
             )
-            if effective_state_root.exists() and not effective_state_root.is_dir():
-                raise AntigravityInstallError(
-                    f"preserved stateRoot {effective_state_root} is not a directory; "
-                    "run `pact install antigravity --reset` to restore the defaults"
-                )
+            _assert_state_root_dir_or_missing(
+                effective_state_root,
+                "preserved stateRoot",
+                hint="; run `pact install antigravity --reset` to restore the defaults",
+            )
         else:
             effective_state_root = None
 
@@ -4585,6 +4649,7 @@ def install_antigravity(
                 existing_warm_socket,
                 "warmSocket",
                 hint="; run `pact install antigravity --reset` to restore the defaults",
+                require_absolute=True,
             )
             if effective_warm_socket.exists() and effective_warm_socket.is_dir():
                 raise AntigravityInstallError(
