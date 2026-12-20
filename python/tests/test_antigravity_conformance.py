@@ -2829,7 +2829,7 @@ def test_r48_s1_corrupt_hooks_json_variants_raise_registry_error_and_keep_doctor
 
     payload_cases: list[tuple[str, bytes]] = [
         ("invalid_utf8", b"\xff\xfe\xfd\x80"),
-        ("deep_recursion", ("[" * 2000 + "]" * 2000).encode("utf-8")),
+        ("deep_recursion", ("[" * 12000 + "]" * 12000).encode("utf-8")),
         ("huge_int_str_digits", _timeout_payload("9" * 5000)),
         ("timeout_float_overflow", _timeout_payload("1" + ("0" * 400))),
         ("timeout_nan", _timeout_payload("NaN")),
@@ -2854,8 +2854,10 @@ def test_r48_s1_corrupt_hooks_json_variants_raise_registry_error_and_keep_doctor
     cases.append(("symlink_eloop", eloop_plugin))
 
     for label, case_plugin in cases:
-        with pytest.raises(RegistryError):
+        with pytest.raises(RegistryError) as exc_info:
             HookRegistry.from_plugin_root(case_plugin)
+        if label == "deep_recursion":
+            assert "hook registry unreadable:" in str(exc_info.value), str(exc_info.value)
 
         with monkeypatch.context() as mp_doc:
             for var in list(os.environ):

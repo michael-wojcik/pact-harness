@@ -1365,8 +1365,10 @@ def _render_rules_md(
         "  plugin health, warm worker state, and the last session activation record.\n"
     )
     orchestrator_count = max(0, agent_count - specialist_count)
+    agent_word = "agent" if agent_count == 1 else "agents"
     orchestrator_word = "orchestrator" if orchestrator_count == 1 else "orchestrators"
     specialist_word = "specialist" if specialist_count == 1 else "specialists"
+    skill_word = "skill" if total_skill_count == 1 else "skills"
     return (
         "# PACT Operating Guide (Antigravity)\n"
         "\n"
@@ -1379,8 +1381,8 @@ def _render_rules_md(
         f"{gate_lines}"
         f"- **Default hook actor role**: `{default_role}`\n"
         f"{mcp_line}"
-        f"- **Packaged artifacts**: {agent_count} agents ({orchestrator_count} {orchestrator_word} + "
-        f"{specialist_count} {specialist_word}), {total_skill_count} skills"
+        f"- **Packaged artifacts**: {agent_count} {agent_word} ({orchestrator_count} {orchestrator_word} + "
+        f"{specialist_count} {specialist_word}), {total_skill_count} {skill_word}"
         f"{skipped_skills_note}, bundled "
         "`protocols/`, and 6 lifecycle hooks in `hooks.json`.\n"
         "- **Install path note**: `ANTIGRAVITY_CONFIG_DIR` is a PACT installer\n"
@@ -3809,45 +3811,47 @@ def _relativize_plugin_refs(
     ``skills/...`` links are emitted.
     """
     root_str = str(resolved_plugin_root).rstrip("/")
-    if not root_str or root_str not in body:
+    has_root = bool(root_str and root_str in body)
+    if not has_root and link_depth <= 0:
         return body
 
-    rewritten = body
-    if include_skills:
-        script_re = re.compile(
-            re.escape(root_str) + r"/skills/([A-Za-z0-9][A-Za-z0-9._-]*)/scripts/"
-        )
-        if portable_workspace:
-            script_prefix = f".agents/plugins/{PLUGIN_NAME}/skills"
-        elif installed_plugin_dir is not None:
-            script_prefix = f"{str(installed_plugin_dir.resolve()).rstrip('/')}/skills"
-        else:
-            script_prefix = "skills"
-        rewritten = script_re.sub(
-            lambda match: f"{script_prefix}/{match.group(1)}/scripts/",
-            rewritten,
-        )
-
-        cmd_re = re.compile(re.escape(root_str) + r"/commands/([A-Za-z0-9_-]+)\.md")
-
-        def _replace_cmd_ref(match: re.Match[str]) -> str:
-            stem_l = match.group(1).lower()
-            if command_stem_map is not None:
-                mapped = command_stem_map.get(stem_l)
-                if mapped:
-                    return f"skills/{mapped}/SKILL.md"
-                return match.group(0)
-            skill_name = stem_l if stem_l.startswith("pact-") else f"pact-{stem_l}"
-            return f"skills/{skill_name}/SKILL.md"
-
-        rewritten = cmd_re.sub(_replace_cmd_ref, rewritten)
     relativized_subdirs = (
         ("protocols", "reference", "skills", "agents")
         if include_skills
         else ("protocols", "reference", "agents")
     )
-    for subdir in relativized_subdirs:
-        rewritten = rewritten.replace(f"{root_str}/{subdir}/", f"{subdir}/")
+    rewritten = body
+    if has_root:
+        if include_skills:
+            script_re = re.compile(
+                re.escape(root_str) + r"/skills/([A-Za-z0-9][A-Za-z0-9._-]*)/scripts/"
+            )
+            if portable_workspace:
+                script_prefix = f".agents/plugins/{PLUGIN_NAME}/skills"
+            elif installed_plugin_dir is not None:
+                script_prefix = f"{str(installed_plugin_dir.resolve()).rstrip('/')}/skills"
+            else:
+                script_prefix = "skills"
+            rewritten = script_re.sub(
+                lambda match: f"{script_prefix}/{match.group(1)}/scripts/",
+                rewritten,
+            )
+
+            cmd_re = re.compile(re.escape(root_str) + r"/commands/([A-Za-z0-9_-]+)\.md")
+
+            def _replace_cmd_ref(match: re.Match[str]) -> str:
+                stem_l = match.group(1).lower()
+                if command_stem_map is not None:
+                    mapped = command_stem_map.get(stem_l)
+                    if mapped:
+                        return f"skills/{mapped}/SKILL.md"
+                    return match.group(0)
+                skill_name = stem_l if stem_l.startswith("pact-") else f"pact-{stem_l}"
+                return f"skills/{skill_name}/SKILL.md"
+
+            rewritten = cmd_re.sub(_replace_cmd_ref, rewritten)
+        for subdir in relativized_subdirs:
+            rewritten = rewritten.replace(f"{root_str}/{subdir}/", f"{subdir}/")
     if link_depth > 0:
         depth_prefix = "../" * link_depth
         dir_prefixes = tuple(f"{subdir}/" for subdir in relativized_subdirs)
@@ -3862,7 +3866,7 @@ def _relativize_plugin_refs(
             _shift_plugin_root_link,
             include_inline_code=True,
         )
-    if portable_workspace:
+    if has_root and portable_workspace:
         rewritten = rewritten.replace(f"{root_str}/", "${PACT_PLUGIN_ROOT}/")
         rewritten = rewritten.replace(root_str, "${PACT_PLUGIN_ROOT}")
     return rewritten

@@ -667,13 +667,19 @@ def serve(
     """Run the warm worker until interrupted or idle for ``idle_timeout_s`` seconds."""
     if not warm_supported():
         raise WarmTransportError("the warm transport requires os.fork")
+    idle_timeout_val: float | None = None
     if idle_timeout_s is not None:
-        if (
-            isinstance(idle_timeout_s, bool)
-            or not isinstance(idle_timeout_s, (int, float))
-            or not math.isfinite(idle_timeout_s)
-            or idle_timeout_s <= 0
-        ):
+        if isinstance(idle_timeout_s, bool) or not isinstance(idle_timeout_s, (int, float)):
+            raise ValueError(
+                f"idle_timeout_s must be a positive finite number or None, got {idle_timeout_s!r}"
+            )
+        try:
+            idle_timeout_val = float(idle_timeout_s)
+        except OverflowError as exc:
+            raise ValueError(
+                f"idle_timeout_s must be a positive finite number or None, got {idle_timeout_s!r}"
+            ) from exc
+        if not math.isfinite(idle_timeout_val) or idle_timeout_val <= 0:
             raise ValueError(
                 f"idle_timeout_s must be a positive finite number or None, got {idle_timeout_s!r}"
             )
@@ -704,29 +710,32 @@ def serve(
     socket_path = Path(socket_path)
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    # Create the socket inode atomically at 0600 (umask 0177) so concurrent
-    # _validate_warm_socket() calls never observe a transient 0755 window.
-    old_umask = os.umask(0o177)
-    try:
-        server.bind(str(socket_path))
-    finally:
-        os.umask(old_umask)
-    bound_stat = os.lstat(str(socket_path))
-    os.chmod(socket_path, 0o600)
-    server.listen(16)
-    if idle_timeout_s is not None:
-        server.settimeout(float(idle_timeout_s))
-    client_timeout_s = DEFAULT_CLIENT_IO_TIMEOUT_S
-    if idle_timeout_s is not None:
-        client_timeout_s = min(
-            DEFAULT_CLIENT_IO_TIMEOUT_S,
-            max(0.05, float(idle_timeout_s) * 0.5),
-        )
-    # SIGTERM must run the cleanup: an unhandled signal skips finally blocks and
-    # would leave the identity record (and the socket) behind, which the doctor
-    # would then read as a live worker. Raising SystemExit unwinds the finally.
+    bound = False
+    bound_stat: os.stat_result | None = None
     previous_term = None
     try:
+        # Create the socket inode atomically at 0600 (umask 0177) so concurrent
+        # _validate_warm_socket() calls never observe a transient 0755 window.
+        old_umask = os.umask(0o177)
+        try:
+            server.bind(str(socket_path))
+            bound = True
+        finally:
+            os.umask(old_umask)
+        bound_stat = os.lstat(str(socket_path))
+        os.chmod(socket_path, 0o600)
+        server.listen(16)
+        if idle_timeout_val is not None:
+            server.settimeout(idle_timeout_val)
+        client_timeout_s = DEFAULT_CLIENT_IO_TIMEOUT_S
+        if idle_timeout_val is not None:
+            client_timeout_s = min(
+                DEFAULT_CLIENT_IO_TIMEOUT_S,
+                max(0.05, idle_timeout_val * 0.5),
+            )
+        # SIGTERM must run the cleanup: an unhandled signal skips finally blocks and
+        # would leave the identity record (and the socket) behind, which the doctor
+        # would then read as a live worker. Raising SystemExit unwinds the finally.
         try:
             previous_term = signal.signal(signal.SIGTERM, _terminate_worker)
         except (ValueError, OSError):
@@ -816,18 +825,27 @@ def serve(
                 pass
         server.close()
         remove_identity_record(socket_path, expected_pid=os.getpid())
-        try:
-            cur_stat = os.lstat(str(socket_path))
-        except FileNotFoundError:
-            cur_stat = None
-        if cur_stat is not None and (cur_stat.st_dev, cur_stat.st_ino) == (
-            bound_stat.st_dev,
-            bound_stat.st_ino,
-        ):
+        if bound:
             try:
-                socket_path.unlink()
-            except FileNotFoundError:
-                pass
+                cur_stat = os.lstat(str(socket_path))
+            except OSError:
+                cur_stat = None
+            if cur_stat is not None and (
+                (
+                    bound_stat is not None
+                    and (cur_stat.st_dev, cur_stat.st_ino)
+                    == (bound_stat.st_dev, bound_stat.st_ino)
+                )
+                or (
+                    bound_stat is None
+                    and stat.S_ISSOCK(cur_stat.st_mode)
+                    and (not hasattr(os, "getuid") or cur_stat.st_uid == os.getuid())
+                )
+            ):
+                try:
+                    socket_path.unlink()
+                except OSError:
+                    pass
 
 
 def _handle(

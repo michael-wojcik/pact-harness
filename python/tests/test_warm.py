@@ -968,3 +968,74 @@ def test_r47_c_s2_git_discovery_across_filesystem_forwarded_per_request(
             }, seen_cleared
         finally:
             handle.stop()
+
+
+def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R49-C-N1: warm.serve() rejects invalid idle_timeout_s pre-bind and cleans up socket fd + dead socket file if chmod/listen/bind fails."""
+    import gc
+    import socket
+
+    with tempfile.TemporaryDirectory(prefix="warm-r49-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = short_root / "tree"
+        hooks = tree_root / "hooks"
+        (hooks / "shared").mkdir(parents=True)
+        (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+        (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+
+        monkeypatch.setattr(warm, "warm_import", lambda _hooks_dir: 0)
+
+        # 1) Invalid idle_timeout_s values fail pre-bind with zero socket file or fd leak.
+        bad_sock = short_root / "ph-bad-timeout" / "pact-harness" / "worker.sock"
+        for bad_timeout in (-1.0, 0.0, float("nan"), float("inf"), 10**400):
+            with pytest.raises(ValueError, match="idle_timeout_s"):
+                warm.serve(bad_sock, tree_root, idle_timeout_s=bad_timeout)
+            assert not bad_sock.exists(), bad_timeout
+        gc.collect()
+
+        # 2) Injected OSError in os.chmod after server.bind() closes fd and unlinks socket.
+        chmod_sock = short_root / "ph-chmod" / "pact-harness" / "worker.sock"
+        orig_chmod = os.chmod
+
+        def _failing_chmod(path: os.PathLike[str] | str, mode: int, *args: object, **kwargs: object) -> None:
+            if Path(path) == chmod_sock:
+                raise OSError("injected chmod failure")
+            orig_chmod(path, mode, *args, **kwargs)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_chmod:
+            mp_chmod.setattr(warm.os, "chmod", _failing_chmod)
+            with pytest.raises(OSError, match="injected chmod failure"):
+                warm.serve(chmod_sock, tree_root, idle_timeout_s=0.3)
+        assert not chmod_sock.exists()
+        gc.collect()
+
+        # 3) Injected OSError in server.listen after server.bind() + os.chmod() closes fd and unlinks socket.
+        listen_sock = short_root / "ph-listen" / "pact-harness" / "worker.sock"
+        real_socket_cls = socket.socket
+
+        class _FailingListenSocket(real_socket_cls):
+            def listen(self, *args: object, **kwargs: object) -> None:
+                raise OSError("injected listen failure")
+
+        with monkeypatch.context() as mp_listen:
+            mp_listen.setattr(warm.socket, "socket", _FailingListenSocket)
+            with pytest.raises(OSError, match="injected listen failure"):
+                warm.serve(listen_sock, tree_root, idle_timeout_s=0.3)
+        assert not listen_sock.exists()
+        gc.collect()
+
+        # 4) Injected OSError in server.bind closes socket fd cleanly without ResourceWarning.
+        bind_sock = short_root / "ph-bind" / "pact-harness" / "worker.sock"
+
+        class _FailingBindSocket(real_socket_cls):
+            def bind(self, *args: object, **kwargs: object) -> None:
+                raise OSError("injected bind failure")
+
+        with monkeypatch.context() as mp_bind:
+            mp_bind.setattr(warm.socket, "socket", _FailingBindSocket)
+            with pytest.raises(OSError, match="injected bind failure"):
+                warm.serve(bind_sock, tree_root, idle_timeout_s=0.3)
+        assert not bind_sock.exists()
+        gc.collect()

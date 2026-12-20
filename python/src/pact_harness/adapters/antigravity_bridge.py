@@ -2351,18 +2351,20 @@ def record_spawned_children(
 ) -> list[str]:
     """Persist spawned child UUID -> (agentType, agentName) mappings in antigravity-roles.json.
 
-    Enforces Lead-Authoritative Spec Identity (R45-C-B1 / R45-S1) and strict
-    explicit-only attribution for heterogeneous multi-spec batches (S5 Option A):
+    Enforces Lead-Authoritative Spec Identity (R45-C-B1 / R45-S1 / R49-C-S2) and
+    strict explicit-only attribution for ALL multi-spec batches (S5 Option A):
       - Every resolved ``(agentType, agentName)`` persisted comes strictly from the
         lead-authored ``child_specs`` — untrusted ``PostToolUse.result`` hints are
         NEVER adopted or promoted into ``antigravity-roles.json``.
       - Empty ``child_specs`` pins every extracted child safely as unresolved
         non-lead (``agentType="pact-teammate"``, ``agentName=None``, ``resolved=False``).
-      - Single-spec spawns (``len(child_specs) == 1``) and homogeneous multi-spec
-        batches (all specs share the exact same ``(agentType, agentName)``) bind
-        deterministically to the lead-authored spec unless an explicit ``typeName``
-        or self-conflicting duplicate-event conflict triggers an unresolved pin.
-      - Heterogeneous multi-spec batches bind a child to a lead-authored spec IF
+      - Single-spec spawns (``len(child_specs) == 1``) bind deterministically when
+        a single child is returned (unless an explicit ``typeName`` or self-conflict
+        triggers an unresolved pin); when ``>1`` child slots appear on a single-spec
+        spawn with structured names/types, disambiguates strictly by unique matching
+        slot and refuses positional ``pos == 0`` misattribution on conflicting names.
+      - ALL multi-spec batches (``len(child_specs) > 1``, including identical
+        nameless or duplicate-name specs) bind a child to a lead-authored spec IF
         AND ONLY IF its structured result carries an explicit, unambiguous, globally
         1-to-1 ``agentName`` or ``agentType`` match (rejecting self-conflicting
         duplicate events and cross-field named+nameless fallbacks). Unnamed or
@@ -2516,43 +2518,150 @@ def record_spawned_children(
         for child_key in slots_by_key:
             resolved_assignments.append((canonical_id_by_key[child_key], None, None, None, False))
     else:
-        homogeneous_specs = len(spec_infos) == 1 or len(set(spec_infos)) == 1
-        if homogeneous_specs:
-            # Single-spec spawn or homogeneous multi-spec batch: every spec carries
-            # the exact same lead-authored (agentType, agentName, agentNameSource). Never adopt
-            # untrusted m_type/m_name from result_text, and ignore generic JSON "name"/"role" fields.
+        single_spec = len(spec_infos) == 1
+        if single_spec:
+            # Single-spec spawn (len(spec_infos) == 1, R49-C-S2):
+            # - Single extracted child: bind strictly to lead-authored
+            #   (shared_type, shared_name, shared_source) unless conflicted or explicit
+            #   m_type conflicts (preserving benign single-child domain JSON "name" fields).
+            # - Multiple extracted children (>1 slots): disambiguate structured named/typed
+            #   results cleanly and refuse positional pos==0 misattribution when structured
+            #   names are present without a unique match to shared_name!
             shared_type, shared_name, shared_source = spec_infos[0]
-            for pos, (child_key, key_slots) in enumerate(slots_by_key.items()):
-                cid = canonical_id_by_key[child_key]
-                (
+            merged_single: dict[
+                str, tuple[str | None, str | None, bool, bool, bool, bool]
+            ] = {
+                child_key: _merge_child_hints(key_slots)
+                for child_key, key_slots in slots_by_key.items()
+            }
+            if len(merged_single) == 1:
+                child_key, (
                     m_type,
                     _m_name,
                     conflicted,
                     _has_struct,
-                    only_prose,
+                    _only_prose,
                     _name_blocked,
-                ) = _merge_child_hints(key_slots)
-                if pos < len(spec_infos):
-                    if conflicted or (
-                        m_type is not None and _types_conflict(m_type, shared_type)
-                    ):
-                        # Self-conflict or explicit typeName conflict: pin safely as
-                        # unresolved non-lead (resetting any provisional spawn-window type).
-                        resolved_assignments.append((cid, None, None, None, True))
-                    else:
-                        resolved_assignments.append(
-                            (cid, shared_type, shared_name, shared_source, False)
-                        )
-                elif not only_prose:
-                    # Excess explicit Tier 1a/1b/1c spawned child: pin as unresolved non-lead
-                    # teammate while keeping Tier 2 prose regex fallback bounded to len(spec_infos).
-                    resolved_assignments.append((cid, None, None, None, False))
+                ) = next(iter(merged_single.items()))
+                cid = canonical_id_by_key[child_key]
+                if conflicted or (
+                    m_type is not None and _types_conflict(m_type, shared_type)
+                ):
+                    resolved_assignments.append((cid, None, None, None, True))
+                else:
+                    resolved_assignments.append(
+                        (cid, shared_type, shared_name, shared_source, False)
+                    )
+            else:
+                any_named = any(
+                    has_struct and (m_name is not None or name_blocked)
+                    for _mt, m_name, _cf, has_struct, _op, name_blocked in merged_single.values()
+                )
+                any_typed = any(
+                    has_struct and m_type is not None
+                    for m_type, _mn, _cf, has_struct, _op, _nb in merged_single.values()
+                )
+                winner_key: str | None = None
+                use_winner_mode = False
+                if shared_name is not None and any_named:
+                    use_winner_mode = True
+                    exact_matches = [
+                        ck
+                        for ck, (
+                            m_type,
+                            m_name,
+                            conflicted,
+                            has_struct,
+                            _only_prose,
+                            name_blocked,
+                        ) in merged_single.items()
+                        if has_struct
+                        and not conflicted
+                        and not name_blocked
+                        and m_name is not None
+                        and not (m_type is not None and _types_conflict(m_type, shared_type))
+                        and _names_match_exact(m_name, shared_name)
+                    ]
+                    matched_keys = exact_matches or [
+                        ck
+                        for ck, (
+                            m_type,
+                            m_name,
+                            conflicted,
+                            has_struct,
+                            _only_prose,
+                            name_blocked,
+                        ) in merged_single.items()
+                        if has_struct
+                        and not conflicted
+                        and not name_blocked
+                        and m_name is not None
+                        and not (m_type is not None and _types_conflict(m_type, shared_type))
+                        and _names_match_slug(m_name, shared_name)
+                    ]
+                    if len(matched_keys) == 1:
+                        winner_key = matched_keys[0]
+                elif shared_type is not None and any_typed:
+                    use_winner_mode = True
+                    type_matched = [
+                        ck
+                        for ck, (
+                            m_type,
+                            _m_name,
+                            conflicted,
+                            has_struct,
+                            _only_prose,
+                            name_blocked,
+                        ) in merged_single.items()
+                        if has_struct
+                        and not conflicted
+                        and not name_blocked
+                        and m_type is not None
+                        and not _types_conflict(m_type, shared_type)
+                    ]
+                    if len(type_matched) == 1:
+                        winner_key = type_matched[0]
+                elif any_named:
+                    # Nameless single-spec spawn returned >1 children carrying structured
+                    # names without a disambiguating typeName: refuse positional guessing.
+                    use_winner_mode = True
+
+                for pos, (
+                    child_key,
+                    (m_type, _m_name, conflicted, _has_struct, only_prose, name_blocked),
+                ) in enumerate(merged_single.items()):
+                    cid = canonical_id_by_key[child_key]
+                    is_slot_conflict = (
+                        conflicted
+                        or name_blocked
+                        or (m_type is not None and _types_conflict(m_type, shared_type))
+                    )
+                    if use_winner_mode:
+                        if child_key == winner_key:
+                            resolved_assignments.append(
+                                (cid, shared_type, shared_name, shared_source, False)
+                            )
+                        elif not only_prose or pos < 1:
+                            resolved_assignments.append(
+                                (cid, None, None, None, is_slot_conflict)
+                            )
+                    elif pos < 1:
+                        if is_slot_conflict:
+                            resolved_assignments.append((cid, None, None, None, True))
+                        else:
+                            resolved_assignments.append(
+                                (cid, shared_type, shared_name, shared_source, False)
+                            )
+                    elif not only_prose:
+                        # Excess explicit Tier 1a/1b/1c spawned child: pin as unresolved
+                        # non-lead teammate while keeping Tier 2 prose regex bounded to 1.
+                        resolved_assignments.append((cid, None, None, None, False))
         else:
-            # Heterogeneous multi-spec batch (S5 Option A / R45-C-B1 / R45-S1 / R47-C-B2):
-            # Pass 1 ONLY (strict explicit unambiguous identity match with global 1-to-1
-            # uniqueness and self-conflict/lead-impersonation rejection), binding strictly to
-            # lead-authored (s_type, s_name, s_source). Every unmatched child pins safely as
-            # unresolved non-lead.
+            # Multi-spec batch (len(spec_infos) > 1, S5 Option A / R45-C-B1 / R45-S1 /
+            # R47-C-B2 / R49-C-S2): Pass 1 ONLY (strict explicit unambiguous identity match
+            # with global 1-to-1 uniqueness and self-conflict/lead-impersonation rejection),
+            # including identical nameless or duplicate-name batches. Every unmatched or
+            # ambiguous child pins safely as unresolved non-lead.
             merged_by_key: dict[
                 str, tuple[str | None, str | None, bool, bool, bool, bool]
             ] = {
@@ -5839,11 +5948,23 @@ def _handle_hook_with_ack(
                 eff_name_source: str | None = "explicit_blocked"
                 eff_resolved = False
                 eff_identity_source = "unresolved"
-            elif explicit_name is not None:
+            elif ident.agent_name_source == "explicit_blocked":
+                # R49-C-S1: preserve persisted fail-closed explicit_blocked unconditionally;
+                # stdin agentName MUST NEVER clear or override it.
+                eff_name = None
+                eff_name_source = "explicit_blocked"
+                eff_resolved = False
+                eff_identity_source = ident.identity_source
+            elif explicit_name is not None and ident.agent_name is None:
+                # R49-C-S1: align Branch 1 with Branch 3 — adopt explicit stdin name only
+                # when persisted agent_name is absent, preserving ident.resolved and
+                # ident.identity_source so unresolved/spawn_window/placeholder entries
+                # remain blocked by Gate 2.1 while resolved nameless post_tool_use
+                # records adopt the explicit name cleanly.
                 eff_name = explicit_name
                 eff_name_source = "explicit"
-                eff_resolved = True
-                eff_identity_source = "stdin_explicit"
+                eff_resolved = ident.resolved
+                eff_identity_source = ident.identity_source
             else:
                 eff_name = ident.agent_name
                 eff_name_source = ident.agent_name_source

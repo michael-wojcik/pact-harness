@@ -9179,13 +9179,14 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
     assert not cmd_dir_ok.exists()
     assert cleanup_notes == []
 
-    # 4) R46-C-N3: _render_rules_md computes orchestrator_count & singular/plural dynamically
-    for a_cnt, s_cnt, expected_phrase in (
-        (13, 12, "13 agents (1 orchestrator + 12 specialists)"),
-        (5, 5, "5 agents (0 orchestrators + 5 specialists)"),
-        (5, 3, "5 agents (2 orchestrators + 3 specialists)"),
-        (2, 1, "2 agents (1 orchestrator + 1 specialist)"),
-        (1, 0, "1 agents (1 orchestrator + 0 specialists)"),
+    # 4) R46-C-N3 / R49-C-N3: _render_rules_md computes orchestrator_count & singular/plural dynamically
+    for a_cnt, s_cnt, c_cnt, v_cnt, expected_phrase in (
+        (13, 12, 12, 20, "13 agents (1 orchestrator + 12 specialists), 32 skills"),
+        (5, 5, 12, 20, "5 agents (0 orchestrators + 5 specialists), 32 skills"),
+        (5, 3, 12, 20, "5 agents (2 orchestrators + 3 specialists), 32 skills"),
+        (2, 1, 1, 0, "2 agents (1 orchestrator + 1 specialist), 1 skill"),
+        (1, 0, 0, 1, "1 agent (1 orchestrator + 0 specialists), 1 skill"),
+        (1, 0, 0, 0, "1 agent (1 orchestrator + 0 specialists), 0 skills"),
     ):
         rendered = _render_rules_md(
             mode="shadow",
@@ -9195,11 +9196,11 @@ def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_
             coverage_counts=(21, 8, 29, 25, 10, 35),
             agent_count=a_cnt,
             specialist_count=s_cnt,
-            command_count=12,
-            vendored_skill_count=20,
+            command_count=c_cnt,
+            vendored_skill_count=v_cnt,
             workflow_commands=("pact-bootstrap", "pact-orchestrate"),
         )
-        assert expected_phrase in rendered, (a_cnt, s_cnt, rendered)
+        assert expected_phrase in rendered, (a_cnt, s_cnt, c_cnt, v_cnt, rendered)
         assert len(rendered.encode("utf-8")) <= MAX_RULE_BYTES
 
 
@@ -9277,3 +9278,50 @@ def test_r48_c_n2_newly_wrapped_command_skill_shifts_inline_code_links_to_depth_
     vend_full_text = vend_full.read_text(encoding="utf-8")
     assert "`[guide](../../protocols/pact-workflows.md)`" in vend_full_text
     assert "[anchor](../../target-split/references/full.md#long-anchor-target)" in vend_full_text
+
+
+def test_r49_c_n2_relativize_plugin_refs_shifts_bare_links_without_root_str(
+    tmp_path: Path,
+) -> None:
+    """R49-C-N2: _relativize_plugin_refs() shifts bare plugin-root-relative Markdown links when link_depth > 0 even when root_str does not appear in body."""
+    from pact_harness.install.antigravity import _relativize_plugin_refs
+
+    fake_root = tmp_path / "absent-plugin-root"
+    body = (
+        "Read [Guide](protocols/foo.md) and `[Ref](reference/bar.md)` "
+        "plus [Skill](skills/demo/SKILL.md) and [Agent](agents/worker.md).\n"
+        "```markdown\n"
+        "[Fenced](protocols/foo.md)\n"
+        "```\n"
+    )
+    assert str(fake_root) not in body
+
+    # link_depth=0 returns body unchanged
+    depth0 = _relativize_plugin_refs(body, fake_root, link_depth=0)
+    assert depth0 == body
+
+    # link_depth=1 (agents/*.md) shifts regular and inline-code links by ../
+    depth1 = _relativize_plugin_refs(body, fake_root, link_depth=1)
+    assert "[Guide](../protocols/foo.md)" in depth1
+    assert "`[Ref](../reference/bar.md)`" in depth1
+    assert "[Skill](../skills/demo/SKILL.md)" in depth1
+    assert "[Agent](../agents/worker.md)" in depth1
+    assert "[Fenced](protocols/foo.md)" in depth1
+
+    # link_depth=2 (skills/<cmd>/SKILL.md) shifts by ../../, and portable_workspace does not corrupt empty/missing root_str
+    depth2 = _relativize_plugin_refs(body, fake_root, link_depth=2, portable_workspace=True)
+    assert "[Guide](../../protocols/foo.md)" in depth2
+    assert "`[Ref](../../reference/bar.md)`" in depth2
+    assert "[Skill](../../skills/demo/SKILL.md)" in depth2
+    assert "[Agent](../../agents/worker.md)" in depth2
+    assert "[Fenced](protocols/foo.md)" in depth2
+    assert "${PACT_PLUGIN_ROOT}" not in depth2
+
+    # include_skills=False shifts protocols/reference/agents while leaving skills/ untouched
+    depth2_no_skills = _relativize_plugin_refs(
+        body, fake_root, include_skills=False, link_depth=2
+    )
+    assert "[Guide](../../protocols/foo.md)" in depth2_no_skills
+    assert "`[Ref](../../reference/bar.md)`" in depth2_no_skills
+    assert "[Agent](../../agents/worker.md)" in depth2_no_skills
+    assert "[Skill](skills/demo/SKILL.md)" in depth2_no_skills
