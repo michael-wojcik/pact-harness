@@ -142,7 +142,16 @@ class KimiCodeAdapter:
             if event.tool.result is not None:
                 frame["tool_response"] = dict(event.tool.result)
             if event.tool.error is not None:
-                frame["error"] = dict(event.tool.error)
+                # ABI / F-01: keep the legacy failure boundary byte-identical to
+                # DshAdapter. Emit a string message with a typed fail-closed
+                # interrupt flag; anything without a string message contributes
+                # no error or interrupt key, so the hook cannot retire on it.
+                error = event.tool.error
+                message = error.get("message") if isinstance(error, Mapping) else None
+                if isinstance(message, str):
+                    frame["error"] = message
+                    interrupt = error.get("is_interrupt")
+                    frame["is_interrupt"] = interrupt if isinstance(interrupt, bool) else True
             frame["tool_use_id"] = event.tool.call_id
 
         if event.task is not None:

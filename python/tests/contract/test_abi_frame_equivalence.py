@@ -105,6 +105,94 @@ def test_failure_interrupt_flag_is_fail_closed_and_matches_the_spec_host(
     assert event.tool.error == error
 
 
+_KIMI_FAILURE_CASES = [
+    pytest.param({"message": "command failed"}, "command failed", True, id="missing-flag"),
+    pytest.param(
+        {"message": "command failed", "is_interrupt": True}, "command failed", True, id="true-flag"
+    ),
+    pytest.param(
+        {"message": "command failed", "is_interrupt": False}, "command failed", False, id="false-flag"
+    ),
+    pytest.param(
+        {"message": "command failed", "is_interrupt": "yes"}, "command failed", True, id="string-flag"
+    ),
+    pytest.param(
+        {"message": "command failed", "is_interrupt": 1}, "command failed", True, id="one-flag"
+    ),
+    pytest.param(
+        {"message": "command failed", "is_interrupt": 0}, "command failed", True, id="zero-flag"
+    ),
+    pytest.param(
+        {"message": "command failed", "is_interrupt": None}, "command failed", True, id="null-flag"
+    ),
+    pytest.param(
+        {"message": "", "is_interrupt": False}, "", False, id="blank-string-message"
+    ),
+    pytest.param(
+        {"message": " \t\n", "is_interrupt": False}, " \t\n", False, id="whitespace-string-message"
+    ),
+    pytest.param(
+        {"message": "boom", "is_interrupt": False, "code": "X", "exit_code": 7},
+        "boom",
+        False,
+        id="extra-metadata-not-leaked",
+    ),
+    pytest.param({}, None, None, id="missing-message"),
+    pytest.param({"is_interrupt": False}, None, None, id="flag-without-message"),
+    pytest.param({"message": None, "is_interrupt": False}, None, None, id="null-message"),
+    pytest.param({"message": 123, "is_interrupt": False}, None, None, id="integer-message"),
+    pytest.param({"message": True, "is_interrupt": False}, None, None, id="boolean-message"),
+    pytest.param({"message": ["not", "a", "string"]}, None, None, id="list-message"),
+    pytest.param({"message": {"nested": "object"}}, None, None, id="object-message"),
+]
+
+
+@pytest.mark.parametrize(("error", "expected_error", "expected_interrupt"), _KIMI_FAILURE_CASES)
+def test_kimi_failure_projection_matches_the_dsh_fail_closed_contract(
+    error, expected_error, expected_interrupt
+) -> None:
+    base = kimi_event("tool.fail")
+    assert base.tool is not None
+    event = replace(base, tool=replace(base.tool, error=error))
+
+    normalized = KimiCodeAdapter().normalize(event.to_dict())
+    kimi_frame = KimiCodeAdapter().legacy_stdin(normalized)
+    dsh_frame = DshAdapter().legacy_stdin(event)
+
+    assert kimi_frame.data == dsh_frame.data
+    decoded = json.loads(kimi_frame.data.decode("utf-8"))
+    assert decoded["hook_event_name"] == "PostToolUseFailure"
+    if expected_error is None:
+        assert not ({"error", "is_interrupt"} & set(decoded))
+    else:
+        assert decoded["error"] == expected_error
+        assert type(decoded["error"]) is str
+        assert decoded["is_interrupt"] is expected_interrupt
+    # The canonical event retains the original mapping untouched.
+    assert event.tool.error == error
+
+
+@pytest.mark.parametrize(
+    "error",
+    ["command failed", 7, True, ["failed"], {"boom": 1}.keys()],
+    ids=["string", "integer", "boolean", "list", "mapping-view"],
+)
+def test_kimi_nonmapping_error_is_omitted_like_dsh(error) -> None:
+    event = kimi_event("tool.fail")
+    assert event.tool is not None
+    # ToolRef rejects this shape at the contract boundary; bypass validation
+    # only to pin the adapters' defensive projection for a malformed event.
+    object.__setattr__(event.tool, "error", error)
+
+    kimi_frame = KimiCodeAdapter().legacy_stdin(event)
+    dsh_frame = DshAdapter().legacy_stdin(event)
+
+    assert kimi_frame.data == dsh_frame.data
+    decoded = json.loads(kimi_frame.data.decode("utf-8"))
+    assert decoded["hook_event_name"] == "PostToolUseFailure"
+    assert not ({"error", "is_interrupt"} & set(decoded))
+
+
 @pytest.mark.parametrize("kind,event", NEUTRAL_EVENTS, ids=[kind for kind, _ in NEUTRAL_EVENTS])
 def test_env_maps_match_for_every_adapter(kind, event, tmp_path: Path) -> None:
     ctx = context(tmp_path)
