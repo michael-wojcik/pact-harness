@@ -5477,7 +5477,7 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     workspace.mkdir(parents=True, exist_ok=True)
     ws_res = install_antigravity(source, scope="workspace", target=workspace)
 
-    # (a) rules/AGENTS.md documents PACT_PLUGIN_ROOT next to CLAUDE_CONFIG_DIR and stays <= 24,000 bytes
+    # (a) rules/AGENTS.md documents PACT_PLUGIN_ROOT next to CLAUDE_CONFIG_DIR and stays <= MAX_RULE_BYTES
     ws_rules = ws_res.rules_path.read_text(encoding="utf-8")
     assert len(ws_rules.encode("utf-8")) <= MAX_RULE_BYTES
     assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in ws_rules
@@ -5485,6 +5485,10 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert "SessionStart" in ws_rules
     assert "Plugin root:" in ws_rules
     assert "resolve_plugin_root()" in ws_rules
+    # R47-C-N1: workspace diagnostics direct operators to `agy plugin validate --strict .agents/plugins/pact`
+    assert "agy plugin validate --strict .agents/plugins/pact" in ws_rules
+    assert "global install and session activation record" in ws_rules
+    assert "run `pact doctor --adapter antigravity` to inspect wired hooks" not in ws_rules
 
     # (b) wrapped pact-prune-memory/SKILL.md includes concise portable PACT_PLUGIN_ROOT note
     prune_skill_md = (
@@ -5518,12 +5522,15 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
             for needle in forbidden_host_paths:
                 assert needle not in content, f"leaked {needle!r} into {file_path}"
 
-    # Global install omits workspace-specific PACT_PLUGIN_ROOT bullets/notes
+    # Global install omits workspace-specific PACT_PLUGIN_ROOT bullets/notes and keeps pact doctor diagnostics
     global_res = install_antigravity(
         source, scope="global", antigravity_home=tmp_path / "agy-global-r15-s4"
     )
     global_rules = global_res.rules_path.read_text(encoding="utf-8")
+    assert len(global_rules.encode("utf-8")) <= MAX_RULE_BYTES
     assert "**Workspace `${PACT_PLUGIN_ROOT}` scripts**" not in global_rules
+    assert "run `pact doctor --adapter antigravity` to inspect wired hooks," in global_rules
+    assert "agy plugin validate --strict .agents/plugins/pact" not in global_rules
     global_prune_md = (
         global_res.plugin_dir / "skills" / "pact-prune-memory" / "SKILL.md"
     ).read_text(encoding="utf-8")

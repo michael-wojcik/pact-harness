@@ -4504,24 +4504,38 @@ def test_r45_c_b2_s1_s2_n1_doctor_install_state_root_precedence_and_non_agy_syml
     finally:
         cfg_path_r46.write_text(orig_cfg_r46, encoding="utf-8")
 
-    # (d) R46-N1: <regfile>/child (ENOTDIR) fails pre-flight on `pact install --state-root`
+    # (d) R46-N1 / NIT-R47-01: <regfile>/child (ENOTDIR) fails pre-flight on
+    #     `pact install --state-root --venv` BEFORE ensure_venv is ever invoked.
+    from pact_harness.install import venv as venv_mod
+
     enotdir_agy = tmp_path / "enotdir-agy-r46"
     enotdir_agy.mkdir()
-    rc_enotdir = cli.main(
-        [
-            "install",
-            "antigravity",
-            "--antigravity-home",
-            str(enotdir_agy),
-            "--state-root",
-            str(reg_file / "child"),
-            "--venv",
-            "--no-skills",
-            "--no-mcp",
-        ]
-    )
-    cap_enotdir = capsys.readouterr()
+    ensure_venv_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    orig_ensure_venv = venv_mod.ensure_venv
+
+    def _spy_ensure_venv(*args: object, **kwargs: object) -> object:
+        ensure_venv_calls.append((args, kwargs))
+        return orig_ensure_venv(*args, **kwargs)
+
+    with monkeypatch.context() as mp_enotdir:
+        mp_enotdir.setattr(venv_mod, "ensure_venv", _spy_ensure_venv)
+        rc_enotdir = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(enotdir_agy),
+                "--state-root",
+                str(reg_file / "child"),
+                "--venv",
+                "--no-skills",
+                "--no-mcp",
+            ]
+        )
+        cap_enotdir = capsys.readouterr()
     assert rc_enotdir == cli.EXIT_PROBLEM, cap_enotdir
+    assert ensure_venv_calls == [], f"ensure_venv should not run on ENOTDIR preflight: {ensure_venv_calls}"
+    assert "venv creation failed" not in cap_enotdir.err.lower(), cap_enotdir.err
     assert "Traceback" not in cap_enotdir.err
     assert cap_enotdir.err.startswith("pact: "), cap_enotdir.err
     assert not (enotdir_agy / "plugins").exists()

@@ -866,3 +866,105 @@ def test_r43_c_s1_stalled_client_does_not_wedge_warm_worker_or_delay_idle_exit()
             if stalled_reader is not None:
                 stalled_reader.close()
             _cleanup_worker(wr_proc)
+
+
+def test_r47_c_s2_git_discovery_across_filesystem_forwarded_per_request(
+    tmp_path: Path,
+) -> None:
+    """R47-C-S2: GIT_DISCOVERY_ACROSS_FILESYSTEM is allowlisted, forwarded per-request through the warm worker, and cleared when omitted."""
+    import json
+
+    assert "GIT_DISCOVERY_ACROSS_FILESYSTEM" in warm.WARM_PER_REQUEST_ENV_KEYS
+    assert "GIT_CEILING_DIRECTORIES" in warm.WARM_PER_REQUEST_ENV_KEYS
+
+    with tempfile.TemporaryDirectory(prefix="warm-r47-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = short_root / "tree"
+        hooks = tree_root / "hooks"
+        (hooks / "shared").mkdir(parents=True)
+        (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+        probe_script = hooks / "env_probe.py"
+        probe_script.write_text(
+            "import json, os, sys\n"
+            "payload = {\n"
+            '    "git_discovery": os.environ.get("GIT_DISCOVERY_ACROSS_FILESYSTEM"),\n'
+            '    "git_ceiling": os.environ.get("GIT_CEILING_DIRECTORIES"),\n'
+            '    "unlisted": os.environ.get("UNLISTED_PROBE"),\n'
+            "}\n"
+            'sys.stdout.write(json.dumps({"systemMessage": json.dumps(payload)}))\n',
+            encoding="utf-8",
+        )
+        (hooks / "hooks.json").write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "Edit",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/env_probe.py"',
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Seed a stale value in the worker's own base_env to prove per-request clearing too.
+        worker_env = package_env()
+        worker_env["GIT_DISCOVERY_ACROSS_FILESYSTEM"] = "stale-worker"
+        handle = warm.spawn_worker(
+            python=sys.executable,
+            plugin_root=tree_root,
+            socket_path=short_root / "worker.sock",
+            base_env=worker_env,
+        )
+        try:
+            state_dir = tmp_path / "state"
+            state_dir.mkdir()
+
+            def _extract_probe(resp: dict) -> dict:
+                assert resp["status"] == "ok", resp
+                for directive in resp["envelope"]["directives"]:
+                    text = directive.get("text")
+                    if isinstance(text, str) and '"git_discovery"' in text:
+                        return json.loads(text)
+                raise AssertionError(f"probe directive missing from envelope: {resp!r}")
+
+            # 1) Explicit per-request override forwards GIT_DISCOVERY_ACROSS_FILESYSTEM & GIT_CEILING_DIRECTORIES
+            #    while stripping non-allowlisted UNLISTED_PROBE.
+            resp_set = handle.transport.evaluate(
+                dsh_event(tmp_path),
+                state_root=str(state_dir),
+                env_overrides={
+                    "GIT_DISCOVERY_ACROSS_FILESYSTEM": "1",
+                    "GIT_CEILING_DIRECTORIES": str(tmp_path),
+                    "UNLISTED_PROBE": "must-not-forward",
+                },
+            )
+            seen_set = _extract_probe(resp_set)
+            assert seen_set == {
+                "git_discovery": "1",
+                "git_ceiling": str(tmp_path),
+                "unlisted": None,
+            }, seen_set
+
+            # 2) Omitting GIT_DISCOVERY_ACROSS_FILESYSTEM in env_overrides clears the worker's stale value.
+            resp_cleared = handle.transport.evaluate(
+                dsh_event(tmp_path),
+                state_root=str(state_dir),
+                env_overrides={},
+            )
+            seen_cleared = _extract_probe(resp_cleared)
+            assert seen_cleared == {
+                "git_discovery": None,
+                "git_ceiling": None,
+                "unlisted": None,
+            }, seen_cleared
+        finally:
+            handle.stop()

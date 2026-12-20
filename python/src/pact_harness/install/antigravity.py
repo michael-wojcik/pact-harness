@@ -1356,6 +1356,14 @@ def _render_rules_md(
         if scope == "workspace"
         else ""
     )
+    diagnostics_line = (
+        "- **Diagnostics**: run `agy plugin validate --strict .agents/plugins/pact` to\n"
+        "  verify workspace plugin health (`pact doctor --adapter antigravity` inspects\n"
+        "  the global install and session activation record).\n"
+        if scope == "workspace"
+        else "- **Diagnostics**: run `pact doctor --adapter antigravity` to inspect wired hooks,\n"
+        "  plugin health, warm worker state, and the last session activation record.\n"
+    )
     orchestrator_count = max(0, agent_count - specialist_count)
     orchestrator_word = "orchestrator" if orchestrator_count == 1 else "orchestrators"
     specialist_word = "specialist" if specialist_count == 1 else "specialists"
@@ -1384,8 +1392,7 @@ def _render_rules_md(
         '  the command with `CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"` so CLI\n'
         "  helpers share state with PACT hooks and the MCP server.\n"
         f"{workspace_plugin_root_line}"
-        "- **Diagnostics**: run `pact doctor --adapter antigravity` to inspect wired hooks,\n"
-        "  plugin health, warm worker state, and the last session activation record.\n"
+        f"{diagnostics_line}"
         "\n"
         "## Starting a PACT Session\n"
         "\n"

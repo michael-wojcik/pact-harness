@@ -89,6 +89,7 @@ WARM_PER_REQUEST_ENV_KEYS: frozenset[str] = frozenset(
         "PACT_DISPATCH_INLINE_MISSION_MODE",
         "PACT_DISPATCH_VARIETY_MODE",
         "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
     }
 )
 
@@ -1067,14 +1068,22 @@ class WarmWorkerProcess:
     transport: WarmTransport
 
     def stop(self) -> None:
-        """Ask the worker to exit and reap it."""
-        if self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=5)
+        """Ask the worker to exit, reap it, and close stdio pipes."""
+        try:
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=5)
+        finally:
+            for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
 
 def spawn_worker(
@@ -1116,7 +1125,10 @@ def spawn_worker(
         if process.poll() is not None:
             stderr = b""
             if process.stderr is not None:
-                stderr = process.stderr.read() or b""
+                try:
+                    stderr = process.stderr.read() or b""
+                finally:
+                    process.stderr.close()
             raise WarmTransportError(
                 "warm worker exited during startup: "
                 + stderr.decode("utf-8", errors="replace").strip()
@@ -1134,8 +1146,12 @@ def spawn_worker(
             except OSError:
                 pass
         time.sleep(0.05)
-    process.kill()
-    process.wait(timeout=5)
+    try:
+        process.kill()
+        process.wait(timeout=5)
+    finally:
+        if process.stderr is not None:
+            process.stderr.close()
     raise WarmTransportError("warm worker did not accept a connection in time")
 
 

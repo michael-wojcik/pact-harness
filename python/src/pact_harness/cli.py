@@ -3061,6 +3061,7 @@ def _validate_antigravity_parity_matrix(
     from .conformance.coverage import (
         DECLARE_UNSUPPORTED,
         EMITTED,
+        CoverageError,
         evaluate_coverage,
         read_antigravity_inventory,
     )
@@ -3462,29 +3463,36 @@ def _validate_antigravity_parity_matrix(
                 and (resolved_plugin_root / "hooks" / "hooks.json").is_file()
             ):
                 live_cov_inventory = read_antigravity_inventory()
-                cov_report = evaluate_coverage(
-                    resolved_plugin_root, "antigravity", live_cov_inventory
-                )
-                verdict_to_status = {
-                    EMITTED: "reachable",
-                    DECLARE_UNSUPPORTED: "declared-unsupported",
-                }
-                expected_status_by_reg = {
-                    (row.event, row.hook, row.matcher): verdict_to_status.get(
-                        row.verdict, row.verdict
+                try:
+                    cov_report = evaluate_coverage(
+                        resolved_plugin_root, "antigravity", live_cov_inventory
                     )
-                    for row in cov_report.rows
-                }
-                for item in registrations_list:
-                    reg_key = (item["event"], item["hook"], item["matcher"])
-                    expected_status = expected_status_by_reg.get(reg_key)
-                    if expected_status is not None and item["status"] != expected_status:
-                        problems.append(
-                            f"parity_matrix_invalid: registrations."
-                            f"{_forge_display_text(_fmt_reg(item['event'], item['hook'], item['matcher'], bool(item['async'])), bound=80)}"
-                            f".status={_forge_display_text(item['status'], bound=40)} "
-                            f"disagrees with live Antigravity coverage ({expected_status})"
+                except (CoverageError, PactHarnessError, OSError) as exc:
+                    problems.append(
+                        "parity_matrix_invalid: cannot compute live registration coverage: "
+                        f"{_forge_display_text(str(exc), bound=120)}"
+                    )
+                else:
+                    verdict_to_status = {
+                        EMITTED: "reachable",
+                        DECLARE_UNSUPPORTED: "declared-unsupported",
+                    }
+                    expected_status_by_reg = {
+                        (row.event, row.hook, row.matcher): verdict_to_status.get(
+                            row.verdict, row.verdict
                         )
+                        for row in cov_report.rows
+                    }
+                    for item in registrations_list:
+                        reg_key = (item["event"], item["hook"], item["matcher"])
+                        expected_status = expected_status_by_reg.get(reg_key)
+                        if expected_status is not None and item["status"] != expected_status:
+                            problems.append(
+                                f"parity_matrix_invalid: registrations."
+                                f"{_forge_display_text(_fmt_reg(item['event'], item['hook'], item['matcher'], bool(item['async'])), bound=80)}"
+                                f".status={_forge_display_text(item['status'], bound=40)} "
+                                f"disagrees with live Antigravity coverage ({expected_status})"
+                            )
 
     modules_list = loaded.get("modules")
     if not isinstance(modules_list, list) or not modules_list:

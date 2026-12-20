@@ -8380,16 +8380,33 @@ def test_cycle3_track_b_regressions(
     assert ack_mixed is not None
     ack_mixed()
 
-    # 3b. Reserved names ("lead", "team-lead", "UNKNOWN") drop member_name=None -> profile binding delivers!
+    # 3b. Reserved names ("lead", "team-lead", "UNKNOWN"): untagged (None) and explicit
+    #     fail closed (R47-C-B2/R47-S1) leaving coder-1's unread message intact, while
+    #     explicitly display-Role-sourced ("role") preserves unique-profile fallback cleanly!
     for reserved_name in ("lead", "team-lead", "UNKNOWN"):
         marker = f"hello reserved {reserved_name}"
         board.send_message(lead_ctx, to="coder-1", message=marker)
+        for blocked_src in (None, "explicit"):
+            err_blk = io.StringIO()
+            steps_blk, ack_blk = bridge_mod._drain_board_messages(
+                st_board,
+                role="teammate",
+                agent_type="pact-backend-coder",
+                agent_name=reserved_name,
+                agent_name_source=blocked_src,
+                project_dir=str(proj_board),
+                board_session_id=board_sid,
+                stderr=err_blk,
+            )
+            assert err_blk.getvalue() == ""
+            assert steps_blk == [] and ack_blk is None, (reserved_name, blocked_src)
         err_res = io.StringIO()
         steps_res, ack_res = bridge_mod._drain_board_messages(
             st_board,
             role="teammate",
             agent_type="pact-backend-coder",
             agent_name=reserved_name,
+            agent_name_source="role",
             project_dir=str(proj_board),
             board_session_id=board_sid,
             stderr=err_res,
@@ -8769,6 +8786,7 @@ def test_cycle5_track1_regressions(
             "PACT_DISPATCH_INLINE_MISSION_MODE",
             "PACT_DISPATCH_VARIETY_MODE",
             "GIT_CEILING_DIRECTORIES",
+            "GIT_DISCOVERY_ACROSS_FILESYSTEM",
         }
     )
 
@@ -18502,7 +18520,8 @@ def test_cycle45_r45_c_b1_and_r45_s1_lead_authoritative_spec_identity_and_board_
     )
     assert (prov_role, prov_type) == ("teammate", "pact-backend-coder")
     pre_roles_1 = json.loads(roles_state_path(st_1).read_text(encoding="utf-8"))["sessions"]
-    assert pre_roles_1[c1_prov]["resolved"] is True
+    assert pre_roles_1[c1_prov]["resolved"] is False
+    assert pre_roles_1[c1_prov]["identitySource"] == "spawn_window"
     assert pre_roles_1[c1_prov]["agentName"] is None
 
     for cid_1 in (c1_fresh, c1_prov):
@@ -18747,7 +18766,8 @@ def test_cycle45_r45_c_b1_and_r45_s1_lead_authoritative_spec_identity_and_board_
         pre_roles_6 = json.loads(roles_state_path(st_6).read_text(encoding="utf-8"))["sessions"]
         assert pre_roles_6[u1]["agentType"] == "pact-backend-coder", lbl_6
         assert pre_roles_6[u1]["agentName"] is None, lbl_6
-        assert pre_roles_6[u1]["resolved"] is True, lbl_6
+        assert pre_roles_6[u1]["resolved"] is False, lbl_6
+        assert pre_roles_6[u1]["identitySource"] == "spawn_window", lbl_6
 
         rec_6 = record_spawned_children(
             st_6,
@@ -19165,3 +19185,921 @@ def test_cycle46_r46_c_b1_agent_name_source_isolation_and_r46_c_s1_bridge_path_p
             dec_pr = json.loads(out_pr.getvalue())
             assert dec_pr["decision"] == "deny", (bad_lbl, argv_pr, dec_pr)
             assert "PACT harness unavailable" in dec_pr["reason"], (bad_lbl, argv_pr, dec_pr)
+
+
+# ─── Cycle 47 Regressions (imPACT Identity Contract: R47-C-B1/B2/S1/S2) ──────
+
+
+def test_cycle47_r47_c_b1_spawn_window_and_post_tool_use_reset_board_isolation(
+    tmp_path: Path,
+) -> None:
+    """R47-C-B1 Paths A & B + Swarm pact-teammate isolation: provisional spawn-window, placeholder, and unresolved entries never steal/ack sibling inboxes."""
+    from pact_harness.mcp import board as board_mod
+
+    repo = tmp_path / "repo-r47-b1"
+    repo.mkdir()
+    root_sid = "aa470001-1111-4111-8111-000000000001"
+
+    def _setup(
+        label: str, members: list[tuple[str, str]]
+    ) -> tuple[Path, Any, dict[str, dict[str, Any]], BridgeConfig]:
+        st = tmp_path / f"st-r47-b1-{label}"
+        board = board_mod.Board(st, namespace="antigravity")
+        team = board.create_team(project_dir=str(repo), session_id=root_sid, team=f"team-{label}")
+        lead_ctx = {
+            "project_dir": str(repo),
+            "session_id": root_sid,
+            "team": team["team"]["name"],
+            "actor": {"role": "lead", "name": "team-lead", "token": team["token"]},
+        }
+        ctxs: dict[str, dict[str, Any]] = {}
+        for m_name, m_type in members:
+            m_res = board.add_member(lead_ctx, name=m_name, agent_type=m_type)
+            board.send_message(lead_ctx, to=m_name, message=f"PRIVATE-{m_name}-{label}")
+            ctxs[m_name] = {
+                "project_dir": str(repo),
+                "session_id": root_sid,
+                "team": team["team"]["name"],
+                "actor": {"role": "teammate", "name": m_name, "token": m_res["token"]},
+            }
+        cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="unknown",
+            plugin_root=plugin_root(),
+            state_root=st,
+            python=sys.executable,
+            warm_worker=False,
+        )
+        return st, board, ctxs, cfg
+
+    def _hook_texts(
+        cfg: BridgeConfig,
+        hook_event: str,
+        conv_id: str,
+        *,
+        root_conv: str | None = None,
+    ) -> list[str]:
+        kwargs: dict[str, Any] = {
+            "conversationId": conv_id,
+            "cwd": str(repo),
+            "workspacePaths": [str(repo)],
+        }
+        if root_conv is not None:
+            kwargs["rootConversationId"] = root_conv
+        if hook_event == "PreInvocation":
+            kwargs["lastUserInput"] = "turn 1"
+        err = io.StringIO()
+        out = handle_hook_payload(
+            _base_frame(hook_event, **kwargs),
+            cfg,
+            evaluator=lambda _ev: [],
+            stderr=err,
+        )
+        assert err.getvalue() == "", (hook_event, err.getvalue())
+        return [
+            s["systemMessage"]["systemMessage"]
+            for s in out.get("injectSteps", [])
+            if isinstance(s.get("systemMessage"), dict)
+        ]
+
+    # ── 1. R47-C-B1 Path A: Immediate spawn-window theft blocked on SessionStart, PreInvocation, PostInvocation ──
+    for lbl_a, spawn_args in (
+        (
+            "single-bob",
+            {"TypeName": "pact-backend-coder", "Name": "bob", "Prompt": "work"},
+        ),
+        (
+            "batch-same-type",
+            {
+                "Subagents": [
+                    {"TypeName": "pact-backend-coder", "Name": "alice", "Prompt": "a"},
+                    {"TypeName": "pact-backend-coder", "Name": "bob", "Prompt": "b"},
+                ]
+            },
+        ),
+    ):
+        st_a, board_a, ctxs_a, cfg_a = _setup(lbl_a, [("alice", "pact-backend-coder")])
+        claim_lead_role(st_a, session_id=root_sid, project_dir=str(repo))
+        # Parent PreToolUse opens the 5s spawn window with unambiguous agentType="pact-backend-coder"
+        pre_res = handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                conversationId=root_sid,
+                rootConversationId=root_sid,
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+                toolCall={"id": f"t_{lbl_a}", "name": "invoke_subagent", "args": spawn_args},
+            ),
+            cfg_a,
+            evaluator=lambda _ev: [],
+        )
+        assert pre_res == {"decision": "allow"}
+        bob_cid = "bb470010-1111-4111-8111-000000000010"
+        # Child fires SessionStart, PreInvocation, and PostInvocation WITHOUT rootConversationId
+        for ev_name in ("SessionStart", "PreInvocation", "PostInvocation"):
+            texts = _hook_texts(cfg_a, ev_name, bob_cid, root_conv=None)
+            assert not any("PRIVATE-" in t for t in texts), (lbl_a, ev_name, texts)
+        roles_a = json.loads(roles_state_path(st_a).read_text(encoding="utf-8"))["sessions"]
+        assert roles_a[bob_cid]["identitySource"] == "spawn_window", lbl_a
+        assert roles_a[bob_cid]["resolved"] is False, lbl_a
+        assert roles_a[bob_cid]["agentType"] == "pact-backend-coder", lbl_a
+        unread_a = board_a.list_messages(ctxs_a["alice"], unread_only=True)["messages"]
+        assert len(unread_a) == 1 and unread_a[0]["message"] == f"PRIVATE-alice-{lbl_a}"
+
+        # Tampered on-disk {"identitySource": "spawn_window", "resolved": true} STILL fails closed!
+        rpath_a = roles_state_path(st_a)
+        doc_tamp = json.loads(rpath_a.read_text(encoding="utf-8"))
+        doc_tamp["sessions"][bob_cid]["resolved"] = True
+        rpath_a.write_text(json.dumps(doc_tamp, indent=2) + "\n", encoding="utf-8")
+        for rc_opt in (None, root_sid):
+            tamp_texts = _hook_texts(cfg_a, "PreInvocation", bob_cid, root_conv=rc_opt)
+            assert not any("PRIVATE-" in t for t in tamp_texts), (lbl_a, rc_opt, tamp_texts)
+        unread_tamp = board_a.list_messages(ctxs_a["alice"], unread_only=True)["messages"]
+        assert len(unread_tamp) == 1
+
+    # ── 2. R47-C-B1 Path B: PostToolUse with is_conflict=False unconditionally resets spawn_window (Case T2) ──
+    bob_b_cid = "bb470020-2222-4222-8222-000000000020"
+    extra_lead_cid = "bb470021-2222-4222-8222-000000000021"
+    for lbl_b, child_specs_b, result_b in (
+        (
+            "hetero-bare-uuids",
+            [
+                {"TypeName": "pact-backend-coder", "Name": "alice"},
+                {"TypeName": "pact-backend-coder", "Name": "bob"},
+            ],
+            json.dumps([{"conversationId": bob_b_cid}]),
+        ),
+        (
+            "empty-specs",
+            [],
+            json.dumps({"conversationId": bob_b_cid}),
+        ),
+        (
+            "excess-child",
+            [{"TypeName": "pact-backend-coder", "Name": "alice"}],
+            json.dumps([{"conversationId": extra_lead_cid}, {"conversationId": bob_b_cid}]),
+        ),
+        (
+            "lead-typename",
+            [{"TypeName": "pact-orchestrator"}],
+            json.dumps({"conversationId": bob_b_cid}),
+        ),
+    ):
+        st_b, board_b, ctxs_b, cfg_b = _setup(lbl_b, [("alice", "pact-backend-coder")])
+        record_spawn_window(
+            st_b,
+            lead_session_id=root_sid,
+            project_dir=str(repo),
+            agent_type="pact-backend-coder",
+            now=2000.0,
+        )
+        resolve_conversation_role(st_b, session_id=bob_b_cid, project_dir=str(repo), now=2001.0)
+        rec_b = record_spawned_children(
+            st_b,
+            root_session_id=root_sid,
+            child_specs=child_specs_b,
+            result_text=result_b,
+            project_dir=str(repo),
+            now=2002.0,
+        )
+        assert bob_b_cid in rec_b, (lbl_b, rec_b)
+        roles_b = json.loads(roles_state_path(st_b).read_text(encoding="utf-8"))["sessions"]
+        assert roles_b[bob_b_cid]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE, lbl_b
+        assert roles_b[bob_b_cid]["agentName"] is None, lbl_b
+        assert roles_b[bob_b_cid]["agentNameSource"] is None, lbl_b
+        assert roles_b[bob_b_cid]["identitySource"] == "unresolved", lbl_b
+        assert roles_b[bob_b_cid]["resolved"] is False, lbl_b
+        assert not any("PRIVATE-" in t for t in _hook_texts(cfg_b, "PreInvocation", bob_b_cid, root_conv=root_sid))
+        unread_b = board_b.list_messages(ctxs_b["alice"], unread_only=True)["messages"]
+        assert len(unread_b) == 1 and unread_b[0]["message"] == f"PRIVATE-alice-{lbl_b}"
+
+    # Case T1 zero provisional carryover: PostToolUse(swarm, action="add", name="bob") does NOT
+    # inherit provisional agentType="pact-backend-coder" from a prior spawn_window!
+    st_sw, board_sw, ctxs_sw, cfg_sw = _setup("swarm-add-bob", [("alice", "pact-backend-coder")])
+    claim_lead_role(st_sw, session_id=root_sid, project_dir=str(repo))
+    swarm_bob_cid = "bb470022-2222-4222-8222-000000000022"
+    record_spawn_window(
+        st_sw,
+        lead_session_id=root_sid,
+        project_dir=str(repo),
+        agent_type="pact-backend-coder",
+        now=2100.0,
+    )
+    resolve_conversation_role(st_sw, session_id=swarm_bob_cid, project_dir=str(repo), now=2101.0)
+    handle_hook_payload(
+        _base_frame(
+            "PostToolUse",
+            conversationId=root_sid,
+            rootConversationId=root_sid,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            result=json.dumps({"conversationId": swarm_bob_cid}),
+            toolCall={
+                "id": "t_swarm_add_bob",
+                "name": "swarm",
+                "args": {"action": "add", "name": "bob", "prompt": "help"},
+            },
+        ),
+        cfg_sw,
+        evaluator=lambda _ev: [],
+    )
+    roles_sw = json.loads(roles_state_path(st_sw).read_text(encoding="utf-8"))["sessions"]
+    assert roles_sw[swarm_bob_cid]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE
+    assert roles_sw[swarm_bob_cid]["agentName"] == "bob"
+    assert roles_sw[swarm_bob_cid]["agentNameSource"] == "explicit"
+    assert roles_sw[swarm_bob_cid]["identitySource"] == "post_tool_use"
+    assert roles_sw[swarm_bob_cid]["resolved"] is True
+    assert not any("PRIVATE-" in t for t in _hook_texts(cfg_sw, "PreInvocation", swarm_bob_cid, root_conv=root_sid))
+    assert len(board_sw.list_messages(ctxs_sw["alice"], unread_only=True)["messages"]) == 1
+
+    # ── 3. Swarm Worker (pact-teammate) Isolation: placeholder, unresolved, unnamed pact-teammate vs named swarm-w1 ──
+    st_pt, board_pt, ctxs_pt, cfg_pt = _setup("swarm-w1", [("swarm-w1", "pact-teammate")])
+    cid_ph = "cc470030-3333-4333-8333-000000000030"
+    cid_unr = "cc470031-3333-4333-8333-000000000031"
+    cid_unnamed_pt = "cc470032-3333-4333-8333-000000000032"
+    cid_named_pt = "cc470033-3333-4333-8333-000000000033"
+
+    # (a) 23ms race placeholder
+    assert not any("PRIVATE-" in t for t in _hook_texts(cfg_pt, "PreInvocation", cid_ph, root_conv=root_sid))
+    # (b) unresolved child (empty specs)
+    record_spawned_children(
+        st_pt,
+        root_session_id=root_sid,
+        child_specs=[],
+        result_text=json.dumps({"conversationId": cid_unr}),
+        project_dir=str(repo),
+    )
+    assert not any("PRIVATE-" in t for t in _hook_texts(cfg_pt, "PreInvocation", cid_unr, root_conv=root_sid))
+    # (c) authoritative unnamed pact-teammate (profile_only_allowed=False because actor_profile=="pact-teammate")
+    record_spawned_children(
+        st_pt,
+        root_session_id=root_sid,
+        child_specs=[{"TypeName": "pact-teammate"}],
+        result_text=json.dumps({"conversationId": cid_unnamed_pt}),
+        project_dir=str(repo),
+    )
+    assert not any(
+        "PRIVATE-" in t for t in _hook_texts(cfg_pt, "PreInvocation", cid_unnamed_pt, root_conv=root_sid)
+    )
+    roles_pt = json.loads(roles_state_path(st_pt).read_text(encoding="utf-8"))["sessions"]
+    assert roles_pt[cid_ph]["identitySource"] == "placeholder" and roles_pt[cid_ph]["resolved"] is False
+    assert roles_pt[cid_unr]["identitySource"] == "unresolved" and roles_pt[cid_unr]["resolved"] is False
+    assert (
+        roles_pt[cid_unnamed_pt]["identitySource"] == "post_tool_use"
+        and roles_pt[cid_unnamed_pt]["resolved"] is True
+        and roles_pt[cid_unnamed_pt]["agentName"] is None
+    )
+    assert len(board_pt.list_messages(ctxs_pt["swarm-w1"], unread_only=True)["messages"]) == 1
+
+    # (d) Positive control: named swarm-w1 drains & acks cleanly!
+    record_spawned_children(
+        st_pt,
+        root_session_id=root_sid,
+        child_specs=[{"TypeName": "pact-teammate", "Name": "swarm-w1"}],
+        result_text=json.dumps({"conversationId": cid_named_pt}),
+        project_dir=str(repo),
+    )
+    named_texts = _hook_texts(cfg_pt, "PreInvocation", cid_named_pt, root_conv=root_sid)
+    assert any("PRIVATE-swarm-w1-swarm-w1" in t for t in named_texts), named_texts
+    assert board_pt.list_messages(ctxs_pt["swarm-w1"], unread_only=True)["messages"] == []
+
+
+def test_cycle47_r47_c_b2_and_r47_s1_lead_impersonation_and_legacy_board_isolation(
+    tmp_path: Path,
+) -> None:
+    """R47-C-B2 & R47-S1: lead-impersonating Name/agentName/Role (incl. NFKC/underscore/namespace) and untagged legacy records fail closed against real Board."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.mcp import board as board_mod
+
+    repo = tmp_path / "repo-r47-b2"
+    repo.mkdir()
+    root_sid = "aa470002-1111-4111-8111-000000000002"
+
+    st = tmp_path / "st-r47-b2"
+    board = board_mod.Board(st, namespace="antigravity")
+    team = board.create_team(project_dir=str(repo), session_id=root_sid, team="team-r47-b2")
+    lead_ctx = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": team["token"]},
+    }
+    alice_res = board.add_member(lead_ctx, name="alice", agent_type="pact-backend-coder")
+    scribe_res = board.add_member(lead_ctx, name="scribe", agent_type="pact-secretary")
+    alice_ctx = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team["team"]["name"],
+        "actor": {"role": "teammate", "name": "alice", "token": alice_res["token"]},
+    }
+    scribe_ctx = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team["team"]["name"],
+        "actor": {"role": "teammate", "name": "scribe", "token": scribe_res["token"]},
+    }
+    board.send_message(lead_ctx, to="alice", message="PRIVATE-alice-r47-b2")
+    board.send_message(lead_ctx, to="scribe", message="PRIVATE-scribe-r47-b2")
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=st,
+        python=sys.executable,
+        warm_worker=False,
+    )
+
+    def _preinv(conv_id: str, **extra: Any) -> list[str]:
+        err = io.StringIO()
+        out = handle_hook_payload(
+            _base_frame(
+                "PreInvocation",
+                conversationId=conv_id,
+                lastUserInput="turn 1",
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+                **extra,
+            ),
+            cfg,
+            evaluator=lambda _ev: [],
+            stderr=err,
+        )
+        assert err.getvalue() == "", err.getvalue()
+        return [
+            s["systemMessage"]["systemMessage"]
+            for s in out.get("injectSteps", [])
+            if isinstance(s.get("systemMessage"), dict)
+        ]
+
+    lead_variants = (
+        "pact-orchestrator",
+        "PACT:pact-orchestrator",
+        "pact:pact-orchestrator",
+        "Pact:PACT-ORCHESTRATOR",
+        "pact_orchestrator",
+        "PACT:pact_orchestrator",
+        "\uff30\uff21\uff23\uff34\uff1a\uff50\uff41\uff43\uff54\uff0d\uff4f\uff52\uff43\uff48\uff45\uff53\uff54\uff52\uff41\uff54\uff4f\uff52",
+    )
+
+    # ── Part 1: Lead-impersonating Name / agentName / Role across ALL 8 attack vectors (a)-(h) ──
+    for idx, variant in enumerate(lead_variants, start=1):
+        assert bridge_mod._is_lead_impersonating_name(variant) is True, variant
+
+        # (a) single-spec Name, (b) pact-secretary + Name (no default_secretary fallthrough),
+        # (c) Name + Role (no role fallthrough), (d) Role lead-impersonation
+        spec_cases = (
+            ("a", [{"TypeName": "pact-backend-coder", "Name": variant}]),
+            ("b", [{"TypeName": "pact-secretary", "Name": variant}]),
+            ("c", [{"TypeName": "pact-backend-coder", "Name": variant, "Role": "Backend Coder"}]),
+            ("d", [{"TypeName": "pact-backend-coder", "Role": variant}]),
+        )
+        for sub_i, (sub_lbl, sp) in enumerate(spec_cases, start=1):
+            cid = f"dd4700{idx:02d}-1111-4111-8111-0000000000{sub_i:02d}"
+            assert (
+                record_spawned_children(
+                    st,
+                    root_session_id=root_sid,
+                    child_specs=sp,
+                    result_text=json.dumps({"conversationId": cid}),
+                    project_dir=str(repo),
+                )
+                == [cid]
+            )
+            roles = json.loads(roles_state_path(st).read_text(encoding="utf-8"))["sessions"]
+            assert roles[cid]["agentName"] is None, (variant, sub_lbl)
+            assert roles[cid]["agentNameSource"] == "explicit_blocked", (variant, sub_lbl)
+            assert roles[cid]["identitySource"] == "post_tool_use", (variant, sub_lbl)
+            assert not any("PRIVATE-" in m for m in _preinv(cid, rootConversationId=root_sid))
+
+        # (e) heterogeneous batch result {"name": variant, "typeName": "pact-backend-coder"} MUST NOT steal alice!
+        cid_e = f"dd4700{idx:02d}-2222-4222-8222-000000000005"
+        assert (
+            record_spawned_children(
+                st,
+                root_session_id=root_sid,
+                child_specs=[
+                    {"TypeName": "pact-backend-coder", "Name": "alice"},
+                    {"TypeName": "pact-auditor", "Name": "auditor"},
+                ],
+                result_text=json.dumps(
+                    [{"name": variant, "typeName": "pact-backend-coder", "conversationId": cid_e}]
+                ),
+                project_dir=str(repo),
+            )
+            == [cid_e]
+        )
+        roles_e = json.loads(roles_state_path(st).read_text(encoding="utf-8"))["sessions"]
+        assert roles_e[cid_e]["identitySource"] == "unresolved", variant
+        assert roles_e[cid_e]["resolved"] is False, variant
+        assert not any("PRIVATE-" in m for m in _preinv(cid_e, rootConversationId=root_sid))
+
+        # (f) Explicit stdin frames across Branches 1, 2, and 3
+        cid_f1 = f"dd4700{idx:02d}-3333-4333-8333-000000000001"
+        cid_f2 = f"dd4700{idx:02d}-3333-4333-8333-000000000002"
+        cid_f3 = f"dd4700{idx:02d}-3333-4333-8333-000000000003"
+        # Branch 1 (deterministic subagent): agentName=variant and agentType=variant
+        assert not any(
+            "PRIVATE-" in m
+            for m in _preinv(
+                cid_f1,
+                rootConversationId=root_sid,
+                agentType="pact-backend-coder",
+                agentName=variant,
+            )
+        )
+        assert not any(
+            "PRIVATE-" in m
+            for m in _preinv(cid_f1, rootConversationId=root_sid, agentType=variant)
+        )
+        # Branch 2 (_frame_has_explicit_identity): parentConversationId & role="teammate"
+        assert not any(
+            "PRIVATE-" in m
+            for m in _preinv(
+                cid_f2,
+                parentConversationId=root_sid,
+                agentType="pact-backend-coder",
+                agentName=variant,
+            )
+        )
+        assert not any(
+            "PRIVATE-" in m
+            for m in _preinv(
+                cid_f2,
+                rootConversationId=cid_f2,
+                role="teammate",
+                agentType=variant,
+            )
+        )
+        # Branch 3 (persisted resolved nameless teammate + stdin agentName=variant)
+        record_spawned_children(
+            st,
+            root_session_id=root_sid,
+            child_specs=[{"TypeName": "pact-backend-coder"}],
+            result_text=json.dumps({"conversationId": cid_f3}),
+            project_dir=str(repo),
+        )
+        assert not any("PRIVATE-" in m for m in _preinv(cid_f3, agentName=variant))
+
+        # (g) Direct _drain_board_messages across ALL agent_name_source values (name & type)
+        for src_val in (None, "explicit", "explicit_blocked", "role", "default_secretary"):
+            s_nm, a_nm = bridge_mod._drain_board_messages(
+                st,
+                project_dir=str(repo),
+                board_session_id=root_sid,
+                role="teammate",
+                agent_type="pact-backend-coder",
+                agent_name=variant,
+                agent_name_source=src_val,
+                resolved=True,
+                identity_source="direct",
+                stderr=io.StringIO(),
+            )
+            assert s_nm == [] and a_nm is None, (variant, src_val)
+            s_tp, a_tp = bridge_mod._drain_board_messages(
+                st,
+                project_dir=str(repo),
+                board_session_id=root_sid,
+                role="teammate",
+                agent_type=variant,
+                agent_name="alice",
+                agent_name_source=src_val,
+                resolved=True,
+                identity_source="direct",
+                stderr=io.StringIO(),
+            )
+            assert s_tp == [] and a_tp is None, (variant, src_val)
+
+        # (h) Tampered on-disk antigravity-roles.json with lead-impersonating agentName
+        cid_h = f"dd4700{idx:02d}-4444-4444-8444-000000000008"
+        rpath = roles_state_path(st)
+        doc_h = json.loads(rpath.read_text(encoding="utf-8"))
+        doc_h["sessions"][cid_h] = {
+            "role": "teammate",
+            "agentType": "pact-backend-coder",
+            "agentName": variant,
+            "agentNameSource": "role",
+            "identitySource": "post_tool_use",
+            "rootSessionId": root_sid,
+            "rootRoleKey": root_sid,
+            "leadSessionId": root_sid,
+            "projectDir": str(repo),
+            "pinnedAt": 1000.0,
+            "updatedAt": 1000.0,
+            "resolved": True,
+            "bootstrappedSessionInit": False,
+        }
+        rpath.write_text(json.dumps(doc_h, indent=2) + "\n", encoding="utf-8")
+        assert not any("PRIVATE-" in m for m in _preinv(cid_h, rootConversationId=root_sid))
+        assert not any("PRIVATE-" in m for m in _preinv(cid_h))
+
+    # ── Part 2: Untagged Legacy Records & Tampered on-disk identitySource ──
+    rpath = roles_state_path(st)
+    doc_leg = json.loads(rpath.read_text(encoding="utf-8"))
+    legacy_bad_cids: list[str] = []
+    for r_idx, resv_name in enumerate(
+        ("unknown", "lead", "team-lead", "main", "user", "peer", "external", "solo"),
+        start=1,
+    ):
+        cid_r = f"ee4700{r_idx:02d}-5555-4555-8555-000000000001"
+        legacy_bad_cids.append(cid_r)
+        doc_leg["sessions"][cid_r] = {
+            "role": "teammate",
+            "agentType": "pact-backend-coder",
+            "agentName": resv_name,
+            "rootSessionId": root_sid,
+            "rootRoleKey": root_sid,
+            "leadSessionId": root_sid,
+            "projectDir": str(repo),
+            "pinnedAt": 1000.0,
+            "updatedAt": 1000.0,
+            "resolved": True,
+            "bootstrappedSessionInit": False,
+        }
+    # Nameless legacy records (resolved=True AND omitted "resolved"), plus tampered identitySource
+    # ("direct", "stdin_explicit") and tampered reserved+default_secretary
+    extra_bad_entries = [
+        (
+            "ee470091-5555-4555-8555-000000000091",
+            {"agentName": None, "resolved": True},
+        ),
+        (
+            "ee470092-5555-4555-8555-000000000092",
+            {"agentName": None},
+        ),
+        (
+            "ee470093-5555-4555-8555-000000000093",
+            {"agentName": None, "identitySource": "direct", "resolved": True},
+        ),
+        (
+            "ee470094-5555-4555-8555-000000000094",
+            {"agentName": None, "identitySource": "stdin_explicit", "resolved": True},
+        ),
+        (
+            "ee470095-5555-4555-8555-000000000095",
+            {
+                "agentName": "unknown",
+                "agentNameSource": "default_secretary",
+                "identitySource": "post_tool_use",
+                "resolved": True,
+            },
+        ),
+    ]
+    for cid_x, extra_fields in extra_bad_entries:
+        legacy_bad_cids.append(cid_x)
+        doc_leg["sessions"][cid_x] = {
+            "role": "teammate",
+            "agentType": "pact-backend-coder",
+            "rootSessionId": root_sid,
+            "rootRoleKey": root_sid,
+            "leadSessionId": root_sid,
+            "projectDir": str(repo),
+            "pinnedAt": 1000.0,
+            "updatedAt": 1000.0,
+            "bootstrappedSessionInit": False,
+            **extra_fields,
+        }
+    # Positive control: legacy concrete record (missing identitySource/agentNameSource) for "alice"
+    cid_leg_alice = "ee470099-5555-4555-8555-000000000099"
+    doc_leg["sessions"][cid_leg_alice] = {
+        "role": "teammate",
+        "agentType": "pact-backend-coder",
+        "agentName": "alice",
+        "rootSessionId": root_sid,
+        "rootRoleKey": root_sid,
+        "leadSessionId": root_sid,
+        "projectDir": str(repo),
+        "pinnedAt": 1000.0,
+        "updatedAt": 1000.0,
+        "resolved": True,
+        "bootstrappedSessionInit": False,
+    }
+    rpath.write_text(json.dumps(doc_leg, indent=2) + "\n", encoding="utf-8")
+
+    for bad_cid in legacy_bad_cids:
+        assert not any("PRIVATE-" in m for m in _preinv(bad_cid, rootConversationId=root_sid)), bad_cid
+        assert not any("PRIVATE-" in m for m in _preinv(bad_cid)), bad_cid
+
+    # Both alice and scribe MUST STILL have unread == 1 after EVERY attack vector above!
+    assert len(board.list_messages(alice_ctx, unread_only=True)["messages"]) == 1
+    assert len(board.list_messages(scribe_ctx, unread_only=True)["messages"]) == 1
+
+    # Positive control 1: legacy concrete agentName="alice" drains & acks ONLY alice!
+    leg_msgs = _preinv(cid_leg_alice, rootConversationId=root_sid)
+    assert any("PRIVATE-alice-r47-b2" in m for m in leg_msgs), leg_msgs
+    assert not any("PRIVATE-scribe-" in m for m in leg_msgs), leg_msgs
+    assert board.list_messages(alice_ctx, unread_only=True)["messages"] == []
+    assert len(board.list_messages(scribe_ctx, unread_only=True)["messages"]) == 1
+
+    # Positive control 2 (Row 9b): authoritative display Role="Lead" (no explicit Name) drains unique alice!
+    board.send_message(lead_ctx, to="alice", message="PRIVATE-alice-role-lead-row9b")
+    cid_role_lead = "ee47009a-5555-4555-8555-00000000009a"
+    record_spawned_children(
+        st,
+        root_session_id=root_sid,
+        child_specs=[{"TypeName": "pact-backend-coder", "Role": "Lead"}],
+        result_text=json.dumps({"conversationId": cid_role_lead}),
+        project_dir=str(repo),
+    )
+    row9b_msgs = _preinv(cid_role_lead, rootConversationId=root_sid)
+    assert any("PRIVATE-alice-role-lead-row9b" in m for m in row9b_msgs), row9b_msgs
+    assert board.list_messages(alice_ctx, unread_only=True)["messages"] == []
+
+
+def test_cycle47_r47_c_s1_preinvocation_pending_queue_deferral_on_terminate(
+    tmp_path: Path,
+) -> None:
+    """R47-C-S1: PreInvocation terminationBehavior='terminate' preserves both pending-queue JSONL and unread board messages for the next active turn."""
+    from pact_harness.mcp import board as board_mod
+
+    repo = tmp_path / "repo-r47-s1"
+    repo.mkdir()
+    st = tmp_path / "st-r47-s1"
+    root_sid = "aa470003-1111-4111-8111-000000000003"
+    child_sid = "bb470003-1111-4111-8111-000000000003"
+
+    board = board_mod.Board(st, namespace="antigravity")
+    team = board.create_team(project_dir=str(repo), session_id=root_sid, team="team-r47-s1")
+    lead_ctx = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": team["token"]},
+    }
+    coder_res = board.add_member(lead_ctx, name="coder-1", agent_type="pact-backend-coder")
+    coder_ctx = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team["team"]["name"],
+        "actor": {"role": "teammate", "name": "coder-1", "token": coder_res["token"]},
+    }
+    record_spawned_children(
+        st,
+        root_session_id=root_sid,
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "coder-1"}],
+        result_text=json.dumps({"conversationId": child_sid}),
+        project_dir=str(repo),
+    )
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"pin_staleness_gate": "enforce"},
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=st,
+        python=sys.executable,
+        warm_worker=False,
+    )
+
+    # (1) Enforced terminate on invocationNum=0 preserves pending-queue JSONL AND board unread,
+    #     then subsequent allowed invocationNum=0 delivers in exact order [*pending, *board, *directives]!
+    enqueue_pending_steps(st, child_sid, [{"systemMessage": {"systemMessage": "PENDING-STEP-1"}}])
+    board.send_message(lead_ctx, to="coder-1", message="BOARD-MSG-1")
+    q_path = pending_queue_path(st, child_sid)
+    assert q_path.is_file()
+
+    term_out = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_sid,
+            rootConversationId=root_sid,
+            invocationNum=0,
+            lastUserInput="blocked turn",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+        evaluator=lambda _ev: [Directive.block("blocked before model runs", gate="pin_staleness_gate")],
+    )
+    assert term_out.get("terminationBehavior") == "terminate"
+    term_msgs = [
+        s.get("systemMessage", {}).get("systemMessage", "")
+        for s in term_out.get("injectSteps", [])
+    ]
+    assert not any("PENDING-STEP-1" in m for m in term_msgs), term_msgs
+    assert not any("BOARD-MSG-1" in m for m in term_msgs), term_msgs
+    assert q_path.is_file(), "pending queue MUST NOT be unlinked when PreInvocation terminates"
+    assert len(board.list_messages(coder_ctx, unread_only=True)["messages"]) == 1
+
+    ok_out = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_sid,
+            rootConversationId=root_sid,
+            invocationNum=0,
+            lastUserInput="allowed turn",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+        evaluator=lambda _ev: [Directive.inject("DIRECTIVE-CTX-1", target="user", source="pact")],
+    )
+    assert "terminationBehavior" not in ok_out
+    ok_msgs = [s["systemMessage"]["systemMessage"] for s in ok_out.get("injectSteps", [])]
+    assert len(ok_msgs) == 3, ok_msgs
+    assert "PENDING-STEP-1" in ok_msgs[0]
+    assert "BOARD-MSG-1" in ok_msgs[1]
+    assert "DIRECTIVE-CTX-1" in ok_msgs[2]
+    assert not q_path.exists()
+    assert board.list_messages(coder_ctx, unread_only=True)["messages"] == []
+
+    # (2) Enforced terminate followed by invocationNum=1 (not events path) ALSO drains both in exact order!
+    enqueue_pending_steps(st, child_sid, [{"systemMessage": {"systemMessage": "PENDING-STEP-2"}}])
+    board.send_message(lead_ctx, to="coder-1", message="BOARD-MSG-2")
+    assert q_path.is_file()
+    term_out_2 = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_sid,
+            rootConversationId=root_sid,
+            invocationNum=0,
+            lastUserInput="blocked turn 2",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+        evaluator=lambda _ev: [Directive.block("blocked 2", gate="pin_staleness_gate")],
+    )
+    assert term_out_2.get("terminationBehavior") == "terminate"
+    assert q_path.is_file()
+    assert len(board.list_messages(coder_ctx, unread_only=True)["messages"]) == 1
+
+    inv1_out = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=child_sid,
+            rootConversationId=root_sid,
+            invocationNum=1,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg,
+        evaluator=lambda _ev: [],
+    )
+    inv1_msgs = [s["systemMessage"]["systemMessage"] for s in inv1_out.get("injectSteps", [])]
+    assert len(inv1_msgs) == 2, inv1_msgs
+    assert "PENDING-STEP-2" in inv1_msgs[0]
+    assert "BOARD-MSG-2" in inv1_msgs[1]
+    assert not q_path.exists()
+    assert board.list_messages(coder_ctx, unread_only=True)["messages"] == []
+
+    # (3) Enforced block on /pact-bootstrap preserves pre-existing pending steps AND re-queues late_steps!
+    boot_sid = "aa470004-4444-4444-8444-000000000004"
+    st_boot = tmp_path / "st-r47-s1-boot"
+    cfg_boot = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        gates={"pin_staleness_gate": "enforce"},
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=st_boot,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    enqueue_pending_steps(st_boot, boot_sid, [{"systemMessage": {"systemMessage": "PRE-BOOT-PENDING"}}])
+    boot_q = pending_queue_path(st_boot, boot_sid)
+    assert boot_q.is_file()
+
+    def _boot_eval(ev: Any) -> list[Directive]:
+        if ev.kind == "session.start":
+            return [Directive.inject("LATE-SESSION-START-STEP", target="user", source="session_init")]
+        return [Directive.block("blocked during bootstrap", gate="pin_staleness_gate")]
+
+    boot_term = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=boot_sid,
+            rootConversationId=boot_sid,
+            invocationNum=0,
+            lastUserInput="/pact-bootstrap",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg_boot,
+        evaluator=_boot_eval,
+    )
+    assert boot_term.get("terminationBehavior") == "terminate"
+    boot_term_msgs = [
+        s.get("systemMessage", {}).get("systemMessage", "")
+        for s in boot_term.get("injectSteps", [])
+    ]
+    assert not any("PRE-BOOT-PENDING" in m for m in boot_term_msgs)
+    assert not any("LATE-SESSION-START-STEP" in m for m in boot_term_msgs)
+    assert boot_q.is_file()
+
+    boot_next = handle_hook_payload(
+        _base_frame(
+            "PreInvocation",
+            conversationId=boot_sid,
+            rootConversationId=boot_sid,
+            invocationNum=1,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+        ),
+        cfg_boot,
+        evaluator=lambda _ev: [],
+    )
+    boot_next_msgs = [s["systemMessage"]["systemMessage"] for s in boot_next.get("injectSteps", [])]
+    assert len(boot_next_msgs) == 2, boot_next_msgs
+    assert "PRE-BOOT-PENDING" in boot_next_msgs[0]
+    assert "LATE-SESSION-START-STEP" in boot_next_msgs[1]
+    assert not boot_q.exists()
+
+
+def test_cycle47_r47_c_s2_git_discovery_per_request_zero_ambient_bleed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R47-C-S2: GIT_DISCOVERY_ACROSS_FILESYSTEM is forwarded strictly per-request via WARM_PER_REQUEST_ENV_KEYS and NEVER baked into detached warm-worker ambient env."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.runtime import warm as warm_mod
+
+    assert "GIT_DISCOVERY_ACROSS_FILESYSTEM" in warm_mod.WARM_PER_REQUEST_ENV_KEYS
+    assert "GIT_DISCOVERY_ACROSS_FILESYSTEM" not in bridge_mod._WARM_WORKER_ALLOWED_ENV_KEYS
+    assert "GIT_CEILING_DIRECTORIES" not in bridge_mod._WARM_WORKER_ALLOWED_ENV_KEYS
+
+    st = tmp_path / "st-r47-s2"
+    sock = tmp_path / "r47-s2.sock"
+    monkeypatch.setenv("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1")
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+
+    # (1) _spawn_warm_worker_detached MUST NOT bake GIT_DISCOVERY_ACROSS_FILESYSTEM into worker ambient env
+    captured_popen_env: dict[str, str] = {}
+
+    class _FakeProc:
+        pid = 999999
+
+    def _spy_popen(*args: Any, **kwargs: Any) -> _FakeProc:
+        captured_popen_env.update(kwargs.get("env") or {})
+        return _FakeProc()
+
+    monkeypatch.setattr(subprocess, "Popen", _spy_popen)
+    bridge_mod._spawn_warm_worker_detached(
+        python_exe=sys.executable,
+        plugin_root=plugin_root(),
+        state_root=st,
+        socket_path=sock,
+    )
+    assert "GIT_DISCOVERY_ACROSS_FILESYSTEM" not in captured_popen_env
+    assert "GIT_CEILING_DIRECTORIES" not in captured_popen_env
+
+    # (2) _evaluate_event MUST forward GIT_DISCOVERY_ACROSS_FILESYSTEM per-request via env_overrides
+    captured_overrides: dict[str, str] = {}
+
+    def _spy_warm_eval(
+        self: Any,
+        event_dict: dict[str, Any],
+        *,
+        adapter: str,
+        state_root: str | None = None,
+        timeout_s: float = 5.0,
+        env_overrides: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        captured_overrides.update(env_overrides or {})
+        env_obj = EnvelopeV1(
+            meta=EnvelopeMeta(
+                hook="session_init",
+                event="session.start",
+                adapter="antigravity",
+                tier=Tier.T2,
+            ),
+            directives=(),
+        )
+        return {"status": "ok", "envelope": env_obj.to_dict()}
+
+    monkeypatch.setattr(bridge_mod, "_validate_warm_socket", lambda *a, **kw: True)
+    monkeypatch.setattr(bridge_mod, "_socket_matches_plugin_root", lambda *a, **kw: True)
+    monkeypatch.setattr(bridge_mod.WarmTransport, "evaluate", _spy_warm_eval)
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st,
+        python=sys.executable,
+        warm_socket=sock,
+        warm_worker=False,
+    )
+    adapter = AntigravityAdapter()
+    ev = adapter.normalize(
+        _base_frame(
+            "SessionStart",
+            conversationId="aa470005-5555-4555-8555-000000000005",
+            rootConversationId="aa470005-5555-4555-8555-000000000005",
+            cwd=str(tmp_path),
+            workspacePaths=[str(tmp_path)],
+        ),
+        default_role="lead",
+    )
+    directives = bridge_mod._evaluate_event(
+        ev,
+        cfg,
+        state_root=st,
+        adapter=adapter,
+    )
+    assert directives == ()
+    assert captured_overrides.get("GIT_DISCOVERY_ACROSS_FILESYSTEM") == "1"
+    assert captured_overrides.get("GIT_CEILING_DIRECTORIES") == str(tmp_path)

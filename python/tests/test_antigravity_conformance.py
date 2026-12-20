@@ -2740,3 +2740,39 @@ def test_r46_c_s2_c_n2_parity_matrix_live_coverage_drift_and_antigravity_emitter
     assert kimi_unwitnessed and all(
         "the kimi-code host bridge and captured fixtures" in err for err in kimi_unwitnessed
     ), kimi_unwitnessed
+
+
+def test_r47_s2_doctor_reports_corrupt_hooks_json_without_unhandled_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R47-S2: corrupt PACT_PLUGIN_ROOT hooks/hooks.json fails doctor cleanly with structured JSON parity_matrix_invalid coverage diagnostic and zero traceback."""
+    home = tmp_path / "home-r47-s2"
+    state = tmp_path / "state-r47-s2"
+    agy_cfg = tmp_path / "agy-r47-s2"
+    corrupt_plugin = tmp_path / "corrupt-plugin-r47-s2"
+    for directory in (home, state, agy_cfg, corrupt_plugin / "hooks"):
+        directory.mkdir(parents=True)
+    (corrupt_plugin / "hooks" / "hooks.json").write_text("{not valid json\n", encoding="utf-8")
+
+    with monkeypatch.context() as mp_doc:
+        for var in list(os.environ):
+            if var == "PACT_GH":
+                continue
+            if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+                mp_doc.delenv(var, raising=False)
+        mp_doc.setenv("HOME", str(home))
+        mp_doc.setenv("PACT_HOME", str(state))
+        mp_doc.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+        mp_doc.setenv("PACT_PLUGIN_ROOT", str(corrupt_plugin))
+        rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        captured = capsys.readouterr()
+
+    assert rc == cli.EXIT_PROBLEM, captured
+    assert "Traceback" not in captured.err
+    doc = json.loads(captured.out)
+    assert any(
+        err.startswith("parity_matrix_invalid: cannot compute live registration coverage:")
+        for err in doc["errors"]
+    ), doc["errors"]
