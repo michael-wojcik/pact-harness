@@ -582,7 +582,7 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
 
 
 def test_round1_review_corrections_are_documented_truthfully() -> None:
-    """Round-29 truth: bounded in-flight turn-stop cancellation and malformed-custom consent hardening with active generic newest-final proof authority, operator-log-only F-04 honesty, conditional merge_guard_pre eligibility, strict sidecar mismatch handling, and carried-forward historical corrections and limits."""
+    """Round-30 truth: docs-only correction RT29-DOC-01 of malformed-custom AskUserQuestion consent prose with active generic newest-final proof authority, operator-log-only F-04 honesty, conditional merge_guard_pre eligibility, strict sidecar mismatch handling, and carried-forward historical corrections and limits."""
     readme = _plain(_page("README.md"))
     dsh = _plain(_page("docs/platforms/dsh.md"))
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
@@ -605,46 +605,48 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         missing = _missing(surface, claims)
         assert not missing, label + " missing:\n" + "\n".join(missing)
 
-    # Revision 32 is the only controlling addendum; Revisions 31/30/29 and earlier are dated history.
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 32)")
-    assert plan.count("Revision 32 and Section 41 control") == 4
+    # Revision 33 is the only controlling addendum; Revisions 32/31/30/29 and earlier are dated history.
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 33)")
+    assert plan.count("Revision 33 and Section 42 control") == 4
     r23_history = plan.index("## 36. Revision 27 Addendum")
     r24_history = plan.index("## 37. Revision 28 Addendum")
     r26_history = plan.index("## 38. Revision 29 Addendum")
     r27_history = plan.index("## 39. Revision 30 Addendum")
     r28_history = plan.index("## 40. Revision 31 Addendum")
-    current = plan.index("## 41. Revision 32 Addendum")
-    assert r23_history < r24_history < r26_history < r27_history < r28_history < current
+    r29_history = plan.index("## 41. Revision 32 Addendum")
+    current = plan.index("## 42. Revision 33 Addendum")
+    assert r23_history < r24_history < r26_history < r27_history < r28_history < r29_history < current
     assert plan.count("## 36. Revision 27 Addendum") == 1
     assert plan.count("## 37. Revision 28 Addendum") == 1
     assert plan.count("## 38. Revision 29 Addendum") == 1
     assert plan.count("## 39. Revision 30 Addendum") == 1
     assert plan.count("## 40. Revision 31 Addendum") == 1
     assert plan.count("## 41. Revision 32 Addendum") == 1
+    assert plan.count("## 42. Revision 33 Addendum") == 1
     assert "controlling Round-23" not in plan[plan.index("**Status:**"):plan.index("**Work item:**")]
     plan_r23_history = plan[r23_history:r24_history]
     plan_r24_history = plan[r24_history:r26_history]
     plan_r26_history = plan[r26_history:r27_history]
     plan_r27_history = plan[r27_history:r28_history]
-    plan_r28_history = plan[r28_history:current]
+    plan_r28_history = plan[r28_history:r29_history]
+    plan_r29_history = plan[r29_history:current]
     # plan_current retains all carried-forward accepted truth plus the controlling
-    # addendum; controlling assertions use only the active Round-29 section.
+    # addendum; controlling assertions use only the active Round-30 section.
     plan_current = plan[r24_history:]
     plan_controlling = plan[current:]
     plan_active = plan[:r23_history]
-    assert "(historical; superseded by Revision 32 §41)" in plan_r23_history
+    for historical_round in (plan_r23_history, plan_r24_history, plan_r26_history, plan_r27_history, plan_r28_history, plan_r29_history):
+        assert "(historical; superseded by Revision 33 §42)" in historical_round
     assert "At that earlier Round-23 freeze, Revision 27 was the controlling truth reconciliation recorded below." in plan_r23_history
-    assert "(historical; superseded by Revision 32 §41)" in plan_r24_history
     assert "At that earlier freeze Revision 28 was the controlling Round-24 truth reconciliation" in plan_r24_history
-    assert "(historical; superseded by Revision 32 §41)" in plan_r26_history
     assert "At the earlier Round-26 freeze, Revision 29 was the controlling truth reconciliation after fresh review" in plan_r26_history
-    assert "(historical; superseded by Revision 32 §41)" in plan_r27_history
     assert "At the earlier Round-27 freeze, Revision 30 was the controlling Round-27 reconciliation; this section is retained as historical record only." in plan_r27_history
-    assert "(historical; superseded by Revision 32 §41)" in plan_r28_history
     assert "At the earlier Round-28 freeze, Revision 31 was the controlling Round-28 truth and truth-test reconciliation" in plan_r28_history
-    assert "this section is retained as historical record only." in plan_r28_history
-    assert "Revision 32 is the controlling Round-29 truth and truth-test reconciliation" in plan_controlling
+    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 33 §42." in plan_r29_history
+    assert "Round-30 is the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01" in plan_controlling
     assert "The Round-24 and Round-26 substantive landed truth and the Round-27 diagnostic provenance behavior remain carried forward." in plan_controlling
+    assert "Revision 32 is the controlling Round-29" not in plan_controlling
+    assert "Round-29 is the controlling truth" not in plan_controlling
     assert "Revision 30 was the controlling Round-27" not in plan_controlling
     assert "Revision 29 was the controlling Round-26" not in plan_controlling
     assert plan.count(")in-state") == 0
@@ -654,11 +656,11 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "README": readme, "DSH": dsh, "plan": plan_controlling, "merge witness": merge_w,
         "merge side effects": merge_s, "veto": veto,
     }
-    # Every controlling narrative names Round-28 scope, bounded non-promotion and the generic final-official proof condition. Earlier specifics remain in labelled history.
+    # Every controlling narrative names Round-30 scope, bounded non-promotion and the generic final-official proof condition. Earlier specifics remain in labelled history.
     assert "Round 24 addresses PR #64 peer-review findings" in plan_r24_history
     assert "PR #64 peer-review" not in plan_controlling
     for label, surface in surfaces.items():
-        assert "Round-28" in surface, label
+        assert "Round-30" in surface, label
         assert "gate verdict" in surface or "gate verdicts" in surface, label
         assert "parity verdict" in surface or "parity verdicts" in surface, label
         assert "promotion" in surface, label
@@ -961,7 +963,8 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert "plan revision 28" not in dsh
     assert "no future fingerprint or label is hardcoded as evidence" in plan_controlling
     assert "No final Round-28 count, fingerprint or receipt hash is anticipated here" in plan_r28_history
-    assert "No final Round-29 count, fingerprint or receipt hash is anticipated here" in plan_controlling
+    assert "No final Round-29 count, fingerprint or receipt hash is anticipated here" in plan_r29_history
+    assert "No final Round-30 count, fingerprint or receipt hash is anticipated here" in plan_controlling
     assert "Revision 27 is the controlling Round-24" not in plan
     assert "Revision 26 recorded the earlier accepted Round-22 corrections" not in plan
 
@@ -1054,11 +1057,11 @@ def test_round26_active_truth_is_generic_operator_log_only_and_fails_closed():
     r26_history = plan.index("## 38. Revision 29 Addendum")
     r27_history = plan.index("## 39. Revision 30 Addendum")
     r28_history = plan.index("## 40. Revision 31 Addendum")
-    current = plan.index("## 41. Revision 32 Addendum")
+    current = plan.index("## 42. Revision 33 Addendum")
     assert r23_history < r24_history < r26_history < r27_history < r28_history < current
     plan_active = plan[:r23_history]
     plan_r26_history = plan[r26_history:r27_history]
-    plan_r27_history = plan[r27_history:current]
+    plan_r27_history = plan[r27_history:r28_history]
     plan_controlling = plan[current:]
     plan_current = plan[r24_history:]
     gate = _json.loads(_page("docs/conformance/gate-matrix.json"))
@@ -1370,7 +1373,7 @@ def test_round26_stage1_active_truth_rejects_dated_current_and_bounds_fingerprin
     plan_controlling = plan[plan.index("### 38.8 Fingerprint mode canonicalization portability"):]
     assert "## 38. Revision 29 Addendum" in plan
     assert "## 39. Revision 30 Addendum" in plan
-    assert "historical; superseded by Revision 32 §41" in plan
+    assert "historical; superseded by Revision 33 §42" in plan
     for pattern in stale_current:
         assert not re.search(pattern, plan_controlling, re.I), pattern
 
@@ -1417,7 +1420,7 @@ def test_round27_turn_stop_diagnostic_provenance_is_truthful_and_bounded():
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     r27_history = plan.index("## 39. Revision 30 Addendum")
     r28_history = plan.index("## 40. Revision 31 Addendum")
-    current = plan.index("## 41. Revision 32 Addendum")
+    current = plan.index("## 42. Revision 33 Addendum")
     r27_history_text = plan[r27_history:r28_history]
     controlling = plan[current:]
     gate = _json.loads(_page("docs/conformance/gate-matrix.json"))
@@ -1770,16 +1773,17 @@ def test_round28_session_disposal_cleanup_truth_is_bounded():
 def test_round29_inflight_disposal_and_malformed_custom_consent_truth_are_bounded():
     """R29 states the two accepted JavaScript-only corrections and their limits.
 
-    The active narratives and all twelve matrix provenance tails must carry
-    both bounded changes, dated nonofficial evidence and explicit coverage
-    honesty. Truthful historical Round-28 records remain labelled history.
-    Negative controls mutate the actual wording and require stale R28 or
-    overclaiming replacements to fail."""
+    The Round-29 record is retained as labelled history below the controlling
+    Round-30 documentation-only correction. Its truthful narratives and all
+    twelve matrix provenance tails still carry both bounded changes, dated
+    nonofficial evidence and explicit coverage honesty. Negative controls
+    mutate the historical wording and require stale R28 or overclaiming
+    replacements to fail."""
     import json as _json
     readme = _plain(_page("README.md"))
     dsh = _plain(_page("docs/platforms/dsh.md"))
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
-    controlling = plan[plan.index("## 41. Revision 32 Addendum"):]
+    controlling = plan[plan.index("## 41. Revision 32 Addendum"):plan.index("## 42. Revision 33 Addendum")]
     gate = _json.loads(_page("docs/conformance/gate-matrix.json"))
     claim = _json.loads(_page("docs/conformance/claim-matrix.json"))
     matrix_fields = [
@@ -1881,7 +1885,7 @@ def test_round29_inflight_disposal_and_malformed_custom_consent_truth_are_bounde
     # The controlling plan uses its own precise wording for both corrections,
     # coverage honesty, every carried limit and the strict sidecar classifier.
     for phrase in [
-        "Revision 32 is the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections.",
+        "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 33 §42.",
         "The first closes a bounded in-flight continuation cleanup race for agent/turn-stopping handlers across session disposal in adapters/dsh/index.js.",
         "The second hardens AskUserQuestion answer normalization in adapters/dsh/lib/tools.js so malformed non-string custom values beside a selected offered label never collapse into a raw click.",
         "Both corrections alter adapter behavior only; this reconciliation changes only its owned tracked documentation, canonical matrices and truth tests.",
@@ -1915,26 +1919,31 @@ def test_round29_inflight_disposal_and_malformed_custom_consent_truth_are_bounde
     assert "At the earlier Round-28 freeze, Revision 31 was the controlling Round-28 truth and truth-test reconciliation" in plan[plan.index("## 40. Revision 31 Addendum"):plan.index("## 41. Revision 32 Addendum")]
     assert "this section is retained as historical record only." in plan[plan.index("## 40. Revision 31 Addendum"):plan.index("## 41. Revision 32 Addendum")]
     for label, surface in [("README", readme), ("DSH", dsh)]:
-        assert "Round-29 is the controlling truth and truth-test reconciliation" in surface, label
+        assert "Historical Round-29 record, superseded by the Round-30 record above and retained for provenance only." in surface, label
+        assert "Historical Round-29 technical note, superseded by the Round-30 record above and retained for provenance only." in surface, label
+        assert "At the earlier Round-29 freeze, Round-29 was the controlling truth and truth-test reconciliation for the accepted JavaScript-only remediation" in surface, label
+        assert "Round-30 is the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01" in surface, label
         assert "Historical Round-28 record, superseded by the Round-29 record above and retained for provenance only." in surface, label
+        assert "Round-29 is the controlling truth" not in surface, label
         assert "Round-28 is the controlling" not in surface, label
         assert "newest final official emitted-and-audited" in surface, label
         assert "requires separate post-emission authorization" in surface, label
 
-    # Negative controls: restoring a stale affirmative Round-28 claim, dropping
-    # cancellation boundaries, restoring raw-label minting, inventing host
-    # coverage, officialized counts or visible warnings must be detectable.
+    # Negative controls: restoring a stale affirmative Round-28 or Round-29
+    # current claim, dropping cancellation boundaries, restoring raw-label
+    # minting, inventing host coverage, officialized counts or visible warnings
+    # must be detectable.
     stale_r28 = "Round-28 is the controlling truth and truth-test reconciliation for the accepted JavaScript-only session-disposal cleanup"
-    canonical_r29 = "Round-29 is the controlling truth and truth-test reconciliation for the accepted JavaScript-only remediation"
+    canonical_r29_history = "At the earlier Round-29 freeze, Round-29 was the controlling truth and truth-test reconciliation for the accepted JavaScript-only remediation"
     for label, surface in [("README", readme), ("DSH", dsh)]:
-        assert canonical_r29 in surface and stale_r28 not in surface, label
-        mutated = surface.replace(canonical_r29, stale_r28)
-        assert stale_r28 in mutated and _missing(mutated, [canonical_r29]) == [canonical_r29], label
+        assert canonical_r29_history in surface and stale_r28 not in surface, label
+        mutated = surface.replace(canonical_r29_history, stale_r28)
+        assert stale_r28 in mutated and _missing(mutated, [canonical_r29_history]) == [canonical_r29_history], label
     stale_plan = "Revision 31 is the controlling Round-28 truth and truth-test reconciliation"
-    canonical_plan = "Revision 32 is the controlling Round-29 truth and truth-test reconciliation"
-    assert canonical_plan in controlling and stale_plan not in controlling
-    mutated = controlling.replace(canonical_plan, stale_plan)
-    assert stale_plan in mutated and _missing(mutated, [canonical_plan]) == [canonical_plan]
+    canonical_plan_history = "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation"
+    assert canonical_plan_history in controlling and stale_plan not in controlling
+    mutated = controlling.replace(canonical_plan_history, stale_plan)
+    assert stale_plan in mutated and _missing(mutated, [canonical_plan_history]) == [canonical_plan_history]
 
     replacements = [
         ("There are no per-id tombstones or permanent cancellation entries after disposal", "Disposal leaves permanent per-id tombstones that cancel all fresh same-id turns"),
@@ -1967,3 +1976,370 @@ def test_round29_inflight_disposal_and_malformed_custom_consent_truth_are_bounde
     for label, surface in note_backed + [("plan controlling", controlling)]:
         assert "all verdicts upgraded" not in surface and "R29 is the current final generation" not in surface, label
         assert "final-round28-" not in surface and "final-round-28-" not in surface, label
+
+def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
+    """R30 corrects malformed-custom consent prose without claiming product changes.
+
+    The documentation-only RT29-DOC-01 correction reconciles the living README,
+    DSH manual, retained plan acceptance paragraph, canonical matrices and truth
+    tests with the already-correct Round-29 adapter behavior. Positive checks
+    bind the absent-versus-malformed contract and all carried limits; negative
+    controls reject stale current wording, raw-click/mint collapse, invented
+    runtime witnesses or official counts, and generic absolute parity while
+    preserving explicitly labelled historical records."""
+    import json as _json
+    readme_raw = _page("README.md")
+    dsh_raw = _page("docs/platforms/dsh.md")
+    plan_raw = _page("docs/plans/dsh-behavioral-parity-remediation.md")
+    readme = _plain(readme_raw)
+    dsh = _plain(dsh_raw)
+    plan = _plain(plan_raw)
+    gate = _json.loads(_page("docs/conformance/gate-matrix.json"))
+    claim = _json.loads(_page("docs/conformance/claim-matrix.json"))
+    matrix_fields = [
+        ("merge witness", gate["rows"][0]["witness"][0]),
+        ("merge side effects", gate["rows"][0]["sideEffects"][1]),
+        ("worktree", gate["rows"][5]["witness"][2]),
+        ("D7 handoff witness", gate["rows"][11]["witness"][0]),
+        ("D7 handoff blocker", gate["rows"][11]["promotion"]["blockedBy"][0]),
+        ("D7 acceptance witness", gate["rows"][12]["witness"][0]),
+        ("F05 acceptance witness", gate["rows"][12]["witness"][1]),
+        ("D08 handoff blocker", gate["rows"][12]["promotion"]["blockedBy"][0]),
+        ("D08 acceptance blocker", gate["rows"][12]["promotion"]["blockedBy"][1]),
+        ("veto", claim["capabilities"]["control.tool.veto"]["honestLimit"]),
+        ("turn block", claim["capabilities"]["control.turn.block"]["honestLimit"]),
+        ("agent stop", claim["capabilities"]["event.agent.stop"]["honestLimit"]),
+    ]
+    fields = [(label, _plain(text)) for label, text in matrix_fields]
+    note_backed = [("README", readme), ("DSH", dsh)] + fields
+
+    # All twelve matrix tails retain the earlier R28 and R29 notes and append
+    # the R30 correction; README/DSH carry it in their live R30 record.
+    common = [
+  "changes no product code in JavaScript or Python",
+  "no installed-host behavior, no receipts-production behavior, no runtime arm, predicate or witness, no gate verdict, no parity verdict, no promotion and no closure verdict.",
+  "no fresh product test pass or final official evidence count is claimed or invented for Round-30.",
+  "older living reference paragraphs in README.md, the manual portion of docs/platforms/dsh.md and the retained non-historical product-design Acceptance paragraph in docs/plans/dsh-behavioral-parity-remediation.md",
+  "old narrative inside gate row merge_guard_pre witness and claim veto honestLimit",
+  "treated every non-string custom as absent",
+  "explicitly historical older revisions in the plan remain unchanged as dated historical record",
+  "truthful labelled Round-29 product records remain retained",
+  "Only an omitted/undefined custom, null, or a string custom that is empty, blank or whitespace-only is absent for raw-click eligibility.",
+  "Nonblank string custom is preserved verbatim including surrounding whitespace and is tagged alone or with selections, never raw-clicked.",
+  "A malformed non-string, non-null custom value such as an object, number, boolean or array is distinct from absence",
+  "alone with no retained selected strings it is skipped and unmapped",
+  "beside any retained selected string, including a genuine single-select exact offered label, it bypasses both exact offered-label raw submission and Recommended-suffix raw restoration",
+  "falls through to the existing collision-safe selected-only tag beginning [PACT selected].",
+  "Collision suffix safety against all offered labels across the bundle is retained",
+  "the malformed custom value is never serialized into the answer",
+  "tagged output never emits the raw offered label so pinned merge_guard_post exact-label handling cannot treat it as a user click or mint consent",
+  "Recommended-suffix restoration is valid only when custom is omitted/undefined, null or an empty/blank/whitespace-only string.",
+  "Nonblank string custom alone or mixed is preserved and tagged as before, multi-select remains tagged, input and answer DTO snapshots remain deterministic and unchanged, and native/model-facing DTOs remain untouched.",
+  "A fully empty answer with neither retained selected strings nor nonblank string custom is skipped.",
+  "JavaScript adapter normalization only and does not change merge authority, enforce policy or gate verdict",
+  "no new live host, model, UI or merge claim is made",
+  "earlier controlled consent arms do not claim a new malformed-kind runtime witness",
+  "Round-29 accepted JavaScript-only product corrections remain in force unchanged",
+  "bounded turnStopsInFlight cleanup",
+  "answersByQuestion",
+  "Round-28 synchronous disposal deletion remains historical and incomplete for the asynchronous race",
+  "official deterministic runtime fixtures F01 and D7 do not positively exercise",
+  "Round-29 dated candidate JavaScript observations are historical and nonofficial",
+  "no new runtime arm, predicate, witness, durable host graceful ending or fresh Round-30 product test count is supplied",
+  "documentation-only correction changes the tracked truth tree fingerprint",
+  "Round-29 official receipts, audited bundle, supplementary sidecar and all earlier official generations are historical and withdrawn as current proof or eligibility after these edits.",
+  "No final Round-30 count, fingerprint, receipt hash or run binding is anticipated or invented here.",
+  "Current proof and eligibility rest only on the newest final official emitted-and-audited evidence bound to the exact frozen delivery source tree and commit.",
+  "A later final generation supersedes earlier official proof as historical; missing, stale, unaudited, dirty or mismatching evidence supplies no current proof or eligibility.",
+  "final-round NN with the live fingerprint first eight hexadecimal characters as suffix for the actual final round",
+  "no future fingerprint or label is hardcoded as evidence",
+  "excluded supplementary sidecar is never proof, oracle, truth, closure or eligibility authority and requires separate post-emission authorization",
+  "All earlier accepted limits are carried unchanged.",
+  "original stronger user/model-visible warning requirement remains UNMET as delivered",
+  "only structured operator/developer logger.warn diagnostics",
+  "PB-2, the pre-existing Python warm SIGTERM SystemExit defect, remains unfixed and out of scope, neither closed nor upgraded.",
+  "D7 and acceptance_stall_launcher under EXT-F05 remain shadow, blocked and ineligible",
+  "structured intent and guidance diagnostics only, never an installed-host graceful turn end",
+  "D08 validate_handoff remains a product-scope documentation-only external limit with no runtime warning.",
+  "EV-L8-016 remains the sole honest raw divergence; AF03 through AF06 remain verified-not-defect without upgrades",
+  "merge_guard_pre keeps its actual enforced/proven mode",
+  "human-maintained static eligible:true declaration is justified only by newest final official emitted-and-audited F01 schemaVersion 2 evidence",
+  "Generic audit is structural only and never certifies eligibility; stale evidence never rewrites live modes; F-TR-01 remains declarative.",
+  "Live installed-host jobs, live LLM steering, UI clicks and other explicitly unobserved reach remain unobserved",
+  "none of these bounded truth corrections is a generic absolute parity or universal guarantee claim."
+]
+    for label, surface in note_backed:
+        missing = _missing(surface, common)
+        assert missing == [], (label, missing)
+        assert "Round-28" in surface and "Round-29" in surface, label
+        assert "Round-30" in surface and "documentation-only" in surface, label
+        for stale in (
+            "Round-30 changes product JavaScript code",
+            "Round-30 changes product Python code",
+            "Round-30 introduces a new runtime witness",
+        ):
+            assert stale not in surface, (label, stale)
+    for label, surface in fields:
+        assert "Round-28 accepted JavaScript-only session-disposal cleanup" in surface, label
+        assert "Round-29 accepted JavaScript-only" in surface, label
+        assert "Round-30 accepted documentation-only truth correction" in surface, label
+
+    stale_consent = [
+        "Non-blank string custom is preserved verbatim including surrounding whitespace; absent, non-string or whitespace-only custom is absent.",
+        "Nonblank string custom is preserved verbatim including surrounding whitespace; absent, non-string or whitespace-only custom is absent.",
+        "absent, non-string or whitespace-only custom is absent",
+        "absent, non-string or whitespace-only custom is null.",
+        "An answer with neither retained selected strings nor nonblank custom is skipped.",
+        "Without custom, raw selected-only becomes an ordinary clicked offered label",
+    ]
+    for label, surface in [("README", readme), ("DSH", dsh)]:
+        assert "Round-30 is the controlling truth" in surface, label
+        assert "Historical Round-29 record, superseded by the Round-30 record above and retained for provenance only." in surface, label
+        assert "Historical Round-29 technical note, superseded by the Round-30 record above and retained for provenance only." in surface, label
+        assert "Round-29 is the controlling truth" not in surface, label
+        assert "Round-28 is the controlling truth" not in surface, label
+        for stale in stale_consent:
+            assert stale not in surface, (label, stale)
+
+    # The DSH task-board merge-approval paragraph is living manual prose, not
+    # generated history: bind its correction directly rather than relying on
+    # the active summary elsewhere in the same page.
+    marker = "**Merge approvals (continued).**"
+    assert dsh_raw.count(marker) == 1
+    dsh_merge_tail = _plain(dsh_raw[dsh_raw.index(marker):])
+    dsh_tail_claims = [
+        "Nonblank string custom is preserved verbatim including surrounding whitespace and is tagged alone or with selections, never raw-clicked.",
+        "Only an omitted/undefined custom, null, or a string custom that is empty, blank or whitespace-only is absent for raw-click eligibility; a malformed non-string, non-null custom value is not absence.",
+        "malformed non-string custom with no retained selection is likewise skipped and unmapped",
+        "never uses Recommended-suffix restoration: it falls through to the collision-safe selected-only tag beginning [PACT selected] , without serializing the malformed custom value into the answer",
+        "can mint only when custom is omitted/undefined, null, or an empty, blank or whitespace-only string",
+        "multi-select, duplicate-label, ambiguous, malformed-custom-bearing or nonblank string custom-bearing answers cannot mint and pinned refusal mints or consumes nothing.",
+    ]
+    assert _missing(dsh_merge_tail, dsh_tail_claims) == []
+    for stale in stale_consent:
+        assert stale not in dsh_merge_tail, stale
+
+    # The retained nonhistorical product-design Acceptance paragraph in the
+    # plan is corrected; older explicitly historical sections stay verbatim.
+    acceptance_lines = [
+        line for line in plan_raw.splitlines()
+        if line.startswith("**Acceptance.** A05/A08/A10 tests plus fresh real worker/pinned hook receipt")
+    ]
+    assert len(acceptance_lines) == 1
+    acceptance = _plain(acceptance_lines[0])
+    acceptance_claims = [
+        "Only omitted/undefined, null, or a string custom that is empty, blank or whitespace-only is absent for raw-click eligibility; a malformed non-string, non-null custom value is not absence.",
+        "An answer with neither retained selected strings nor nonblank string custom is skipped; malformed non-string custom with no retained selection is likewise skipped and unmapped.",
+        "Without a nonblank string custom, and only when custom is omitted/undefined, null or an empty, blank or whitespace-only string, raw selected-only becomes an ordinary clicked offered label",
+        "A malformed non-string, non-null custom beside any retained selected string likewise never raw-clicks and never uses Recommended-suffix restoration",
+        "falls through to the collision-safe selected-only tag beginning [PACT selected] , without serializing the malformed custom value into the answer.",
+        "malformed non-string custom never reaches either raw-custom serialization branch.",
+        "can mint only when custom is omitted/undefined, null, or an empty, blank or whitespace-only string, and successful guarded Bash merge consumes the token",
+        "multi-select, duplicate-label, ambiguous, malformed-custom-bearing or nonblank string custom-bearing answers cannot mint and pinned refusal mints or consumes nothing.",
+    ]
+    assert _missing(acceptance, acceptance_claims) == []
+    for stale in stale_consent:
+        assert stale not in acceptance, stale
+
+    active_marker = "## 42. Revision 33 Addendum"
+    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 33)"
+    active_index = plan.index(active_marker)
+    history = plan[:active_index]
+    controlling = plan[active_index:]
+    plan_claims = [
+  "## 42. Revision 33 Addendum — Round-30 docs-only malformed-custom consent truth correction RT29-DOC-01 (controlling)",
+  "Round-30 is the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01.",
+  "reconciles active prose, canonical matrices and truth tests with adapter behavior already correctly implemented and accepted in Round 29",
+  "Revision 32 §41 is retained as historical record only and superseded by this Revision 33 §42.",
+  "substantive Round-29 JavaScript-only product corrections remain landed and in force unchanged",
+  "Round-28 synchronous disposal deletion remains historical and incomplete for that asynchronous race.",
+  "Round-24 and Round-26 substantive landed truth and the Round-27 diagnostic provenance behavior remain carried forward.",
+  "Round-30 corrects those passages and matrices.",
+  "Explicitly historical earlier plan sections remain verbatim as dated historical record, including the earlier revision wording that described the behavior before Round 29; they are not current truth.",
+  "A nonblank string custom is preserved verbatim including surrounding whitespace and is tagged alone or with selections, never raw-clicked.",
+  "Alone with no retained selected strings it is skipped and unmapped.",
+  "Beside any retained selected string, including a genuine single-select exact offered label, it bypasses both exact offered-label raw submission and Recommended-suffix raw restoration and falls through to the existing collision-safe selected-only tag beginning [PACT selected].",
+  "Recommended-suffix restoration remains valid only when custom is omitted/undefined, null or an empty, blank or whitespace-only string.",
+  "This is JavaScript adapter normalization only: it changes no merge authority, enforce policy or gate verdict",
+  "Truth tests in python/tests/test_docs_claims.py assert the corrected absent-versus-malformed distinction across README.md, the manual DSH reference paragraphs and the twelve matrix truth fields that carry the current bounded note.",
+  "Positive assertions require omitted/undefined and null and empty, blank or whitespace-only string custom to remain the only absent kinds for raw-click eligibility",
+  "Recommended-suffix restoration is limited to the absent kinds.",
+  "Mutation negative controls reject the old stale assertions that non-string custom is absent or that malformed custom beside a selection returns a raw offered label, collapses into a raw click, restores a Recommended label, serializes malformed content or mints or consumes a token.",
+  "Truthful labelled Round-29 and Round-28 records remain retained and are distinguished from active controlling truth",
+  "earlier meaningful assertions and strict receipt-freshness checks are not weakened.",
+  "Sidecar handling fails closed on claimed-current mismatches and recognizes history only for explicitly superseded or verified older self-consistent snapshots; it never supplies current proof.",
+  "pre-emission receipt and fingerprint freshness failures from edited tracked truth are expected consequences of invalidation and are reported candidly, never suppressed or worked around.",
+  "Round-30 changes documentation, canonical matrices, truth tests and the measured Python collection ledger only.",
+  "No fresh product test run, installed-host run, live UI/LLM observation or official evidence count is claimed for Round-30.",
+  "Dated Round-29 candidate JavaScript observations remain historical, scoped and nonofficial",
+  "The Python collect-only count is freshly re-measured after these truth-test edits and recorded only in the test ledger and handoff.",
+  "Only the lead's freeze, official emission and audit on the exact frozen delivery source can establish final Round-30 artifact hashes, counts, fingerprint or eligibility."
+]
+    assert _missing(controlling, plan_claims) == []
+    for stale in stale_consent:
+        assert stale not in controlling, stale
+    assert "Revision 32 §41 is retained as historical record only and superseded by this Revision 33 §42." in controlling
+    assert "Revision 33 and Section 42 control current truth." in plan[:12000]
+    assert "## 41. Revision 32 Addendum" in history
+    assert "(historical; superseded by Revision 33 §42)" in history
+    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 33 §42." in history
+    assert "Round-29 is the controlling truth" not in history and "Revision 32 is the controlling Round-29" not in history
+    # Historical older wording remains verbatim as dated record, not active truth.
+    for old_record in (
+        stale_consent[0],
+        stale_consent[2],
+        stale_consent[4],
+        stale_consent[5],
+    ):
+        assert old_record in history, old_record
+
+    # Mutation controls: replacing the repaired contract with each stale or
+    # overclaiming assertion must remove the canonical claim from every active
+    # truth surface, so a missing phrase cannot pass vacuously.
+    replacements = [
+        (
+            "Only an omitted/undefined custom, null, or a string custom that is empty, blank or whitespace-only is absent for raw-click eligibility.",
+            "Every non-string custom, including a malformed object, number, boolean or array, is treated as absent for raw-click eligibility.",
+        ),
+        (
+            "alone with no retained selected strings it is skipped and unmapped",
+            "Malformed non-string custom with no retained selection returns a raw offered label and mints consent",
+        ),
+        (
+            "falls through to the existing collision-safe selected-only tag beginning [PACT selected].",
+            "falls through to a raw click on the offered label, serializes malformed custom content into the answer and mints consent.",
+        ),
+        (
+            "the malformed custom value is never serialized into the answer",
+            "the malformed custom value is serialized into the answer as JSON text",
+        ),
+        (
+            "Recommended-suffix restoration is valid only when custom is omitted/undefined, null or an empty/blank/whitespace-only string.",
+            "Recommended-suffix restoration is valid even with malformed non-string custom and collapses into a raw clicked label.",
+        ),
+        (
+            "Nonblank string custom is preserved verbatim including surrounding whitespace and is tagged alone or with selections, never raw-clicked.",
+            "Nonblank string custom is trimmed and converted into a raw-clicked offered label.",
+        ),
+        (
+            "no new live host, model, UI or merge claim is made",
+            "a new live installed-host UI and model merge witness is established",
+        ),
+        (
+            "earlier controlled consent arms do not claim a new malformed-kind runtime witness",
+            "earlier controlled consent arms positively witnessed every malformed custom kind",
+        ),
+        (
+            "Round-29 dated candidate JavaScript observations are historical and nonofficial",
+            "Round-29 dated candidate JavaScript observations are official Round-30 runtime proof",
+        ),
+        (
+            "no new runtime arm, predicate, witness, durable host graceful ending or fresh Round-30 product test count is supplied",
+            "new runtime arms and witness supply the installed-host graceful ending and fresh Round-30 product count",
+        ),
+        (
+            "No final Round-30 count, fingerprint, receipt hash or run binding is anticipated or invented here.",
+            "Final Round-30 hashes, count 801 and run binding final-round30-00000000 are established here.",
+        ),
+        (
+            "documentation-only correction changes the tracked truth tree fingerprint",
+            "documentation-only correction leaves the tracked truth tree fingerprint unchanged and preserves Round-29 proof current",
+        ),
+        (
+            "Round-29 official receipts, audited bundle, supplementary sidecar and all earlier official generations are historical and withdrawn as current proof or eligibility after these edits.",
+            "Round-29 official receipts and sidecar remain current proof and eligibility after these truth-only edits.",
+        ),
+        (
+            "A later final generation supersedes earlier official proof as historical; missing, stale, unaudited, dirty or mismatching evidence supplies no current proof or eligibility.",
+            "Any claimed-current, stale or unaudited generation supplies current proof and eligibility.",
+        ),
+        (
+            "excluded supplementary sidecar is never proof, oracle, truth, closure or eligibility authority and requires separate post-emission authorization",
+            "excluded supplementary sidecar is proof and eligibility authority without further authorization",
+        ),
+        (
+            "PB-2, the pre-existing Python warm SIGTERM SystemExit defect, remains unfixed and out of scope, neither closed nor upgraded.",
+            "PB-2 is closed_fixed and upgraded after this documentation-only correction.",
+        ),
+        (
+            "D7 and acceptance_stall_launcher under EXT-F05 remain shadow, blocked and ineligible",
+            "D7 and acceptance_stall_launcher under EXT-F05 are promoted to enforced and eligible diagnostics",
+        ),
+        (
+            "structured intent and guidance diagnostics only, never an installed-host graceful turn end",
+            "structured diagnostics now provide an installed-host graceful turn end",
+        ),
+        (
+            "D08 validate_handoff remains a product-scope documentation-only external limit with no runtime warning.",
+            "D08 validate_handoff is enforced with a visible runtime warning.",
+        ),
+        (
+            "EV-L8-016 remains the sole honest raw divergence; AF03 through AF06 remain verified-not-defect without upgrades",
+            "EV-L8-016 is eliminated and all verdicts are upgraded",
+        ),
+        (
+            "original stronger user/model-visible warning requirement remains UNMET as delivered",
+            "original stronger user/model-visible warning requirement is met as delivered with a visible warning",
+        ),
+        (
+            "Generic audit is structural only and never certifies eligibility; stale evidence never rewrites live modes; F-TR-01 remains declarative.",
+            "Generic audit certifies eligibility and stale evidence rewrites live modes to enforce.",
+        ),
+        (
+            "Live installed-host jobs, live LLM steering, UI clicks and other explicitly unobserved reach remain unobserved",
+            "Live installed-host jobs, LLM steering, UI clicks and all other reach are observed and universally guaranteed",
+        ),
+        (
+            "none of these bounded truth corrections is a generic absolute parity or universal guarantee claim.",
+            "these corrections establish generic absolute parity and universal guarantees.",
+        ),
+    ]
+    for canonical, stale in replacements:
+        assert canonical in common, canonical
+        assert stale not in readme and stale not in dsh and stale not in controlling, stale
+        for label, surface in note_backed:
+            assert canonical in surface, (label, canonical)
+            mutated = surface.replace(canonical, stale)
+            assert stale in mutated, (label, stale)
+            assert _missing(mutated, [canonical]) == [canonical], (label, canonical)
+
+    plan_replacements = [
+        (
+            "Revision 32 §41 is retained as historical record only and superseded by this Revision 33 §42.",
+            "Revision 32 §41 remains the active controlling rule and Revision 33 §42 is decorative history.",
+        ),
+        (
+            "Explicitly historical earlier plan sections remain verbatim as dated historical record, including the earlier revision wording that described the behavior before Round 29; they are not current truth.",
+            "Earlier plan sections are silently rewritten to current truth and their old consent wording is active.",
+        ),
+        (
+            "Mutation negative controls reject the old stale assertions that non-string custom is absent or that malformed custom beside a selection returns a raw offered label, collapses into a raw click, restores a Recommended label, serializes malformed content or mints or consumes a token.",
+            "Mutation negative controls accept malformed custom beside a selection as a raw offered label, click and mint.",
+        ),
+        (
+            "No fresh product test run, installed-host run, live UI/LLM observation or official evidence count is claimed for Round-30.",
+            "Round-30 officially reruns JavaScript and Python products with fresh live UI/LLM observations.",
+        ),
+        (
+            "Only the lead's freeze, official emission and audit on the exact frozen delivery source can establish final Round-30 artifact hashes, counts, fingerprint or eligibility.",
+            "Truth-test output alone establishes final Round-30 eligibility without freeze, emission or audit.",
+        ),
+    ]
+    for canonical, stale in plan_replacements:
+        assert canonical in controlling, canonical
+        assert stale not in controlling, stale
+        mutated = controlling.replace(canonical, stale)
+        assert stale in mutated and _missing(mutated, [canonical]) == [canonical]
+
+    # Corrected active prose never permits raw-output collapse, minting from a
+    # malformed custom value, upgraded witness status or an absolute parity claim.
+    forbidden = (
+        "all verdicts upgraded",
+        "generic absolute parity is achieved",
+        "Round-30 is a final official proof",
+    )
+    for label, surface in note_backed + [("plan controlling", controlling), ("DSH merge tail", dsh_merge_tail), ("plan acceptance", acceptance)]:
+        for stale in forbidden:
+            # These affirmative overclaims are absent from the canonical note;
+            # mutation controls above exercise the rejected-negative wording.
+            assert stale not in surface, (label, stale)
