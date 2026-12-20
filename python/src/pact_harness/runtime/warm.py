@@ -461,10 +461,12 @@ def _inside(path: Path, root: Path) -> bool:
 
 
 def _is_cwd_or_home(directory: Path) -> bool:
-    """True when ``directory`` resolves to the process CWD or user home directory."""
+    """True when ``directory`` resolves to the filesystem root, process CWD, or user home directory."""
     try:
         resolved = directory.resolve()
     except (OSError, ValueError, RuntimeError):
+        return True
+    if resolved == Path(resolved.anchor):
         return True
     try:
         if resolved == Path.cwd().resolve():
@@ -472,7 +474,7 @@ def _is_cwd_or_home(directory: Path) -> bool:
     except (OSError, ValueError, RuntimeError):
         pass
     try:
-        if resolved == Path.home().resolve():
+        if resolved == resolve_safe_home().resolve():
             return True
     except (OSError, ValueError, RuntimeError):
         pass

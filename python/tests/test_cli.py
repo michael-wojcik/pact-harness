@@ -3056,7 +3056,9 @@ def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """R41-C-S2(a): pact-config.json with relative stateRoot fails closed with antigravity_config_invalid (no duplicate), NEVER adopts <cwd>/<rel>, and emits zero spurious antigravity_mcp_state_root_mismatch."""
-    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=True)
+    _, _, _, res, source_plugin = _setup_antigravity_doctor_sandbox(
+        tmp_path, monkeypatch, include_mcp=True
+    )
     cfg_path = res.plugin_dir / "pact-config.json"  # type: ignore[attr-defined]
     orig_cfg_text = cfg_path.read_text(encoding="utf-8")
     try:
@@ -3148,6 +3150,70 @@ def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd
     finally:
         cfg_path.write_text(orig_cfg_text, encoding="utf-8")
         mcp_path.write_text(orig_mcp_text, encoding="utf-8")
+
+    # R55-C-S2: explicit env={"HOME": sandbox_home, "ANTIGRAVITY_CONFIG_DIR": "~/agy"} with
+    # internally consistent "~/my-state" across pact-config.json stateRoot and mcp_config.json
+    # (--state-root, PACT_HOME, CLAUDE_CONFIG_DIR) MUST honor env["HOME"] (ignoring ambient
+    # os.environ["HOME"] = "/wrong_home" or "") with zero false mismatch warnings or config errors.
+    from pact_harness.install.antigravity import install_antigravity
+
+    sandbox_home = tmp_path / "r55-sandbox-home"
+    sandbox_home.mkdir()
+    sb_state = sandbox_home / "my-state"
+    sb_state.mkdir()
+    sb_agy = sandbox_home / "agy"
+    sb_res = install_antigravity(
+        source_plugin,
+        antigravity_home=sb_agy,
+        state_root=sb_state,
+        include_skills=False,
+        include_mcp=True,
+    )
+    sb_cfg_path = sb_res.plugin_dir / "pact-config.json"
+    sb_cfg = json.loads(sb_cfg_path.read_text(encoding="utf-8"))
+    sb_cfg["stateRoot"] = "~/my-state"
+    sb_cfg_path.write_text(json.dumps(sb_cfg, indent=2) + "\n", encoding="utf-8")
+
+    sb_mcp_path = sb_res.plugin_dir / "mcp_config.json"
+    sb_mcp = json.loads(sb_mcp_path.read_text(encoding="utf-8"))
+    sb_pact_srv = sb_mcp["mcpServers"]["pact"]
+    sb_args = list(sb_pact_srv["args"])
+    sb_sr_idx = sb_args.index("--state-root")
+    sb_args[sb_sr_idx + 1] = "~/my-state"
+    sb_pact_srv["args"] = sb_args
+    sb_pact_srv["env"]["PACT_HOME"] = "~/my-state"
+    sb_pact_srv["env"]["CLAUDE_CONFIG_DIR"] = "~/my-state"
+    sb_mcp_path.write_text(json.dumps(sb_mcp, indent=2) + "\n", encoding="utf-8")
+
+    explicit_s2_env = {
+        "HOME": str(sandbox_home),
+        "ANTIGRAVITY_CONFIG_DIR": "~/agy",
+    }
+    wrong_ambient = tmp_path / "wrong-ambient-home"
+    wrong_ambient.mkdir()
+    for amb_label, amb_home in (
+        ("ambient_wrong_home", str(wrong_ambient)),
+        ("ambient_empty_home", ""),
+    ):
+        with monkeypatch.context() as mp_s2:
+            mp_s2.setenv("HOME", amb_home)
+            mp_s2.setattr(
+                cli,
+                "_probe_antigravity_mcp_server",
+                lambda *a, **kw: {"ok": True, "initialized": True, "tools": ["pact_status"]},
+            )
+            peeked = cli._peek_antigravity_pinned_state_root(env=explicit_s2_env)
+            assert peeked == sb_state, (amb_label, peeked)
+            payload_s2, ag_paths_s2 = cli._doctor_antigravity_plugin_with_paths(
+                sb_state, env=explicit_s2_env
+            )
+        assert ag_paths_s2.config_state_root == sb_state, (amb_label, ag_paths_s2)
+        assert ag_paths_s2.effective_state_root == sb_state, (amb_label, ag_paths_s2)
+        assert payload_s2["errors"] == [], (amb_label, payload_s2["errors"])
+        assert not any(
+            w.startswith("antigravity_mcp_state_root_mismatch:")
+            for w in payload_s2["warnings"]
+        ), (amb_label, payload_s2["warnings"])
 
 
 def test_r41_c_s2_doctor_rejects_relative_and_symlink_state_roots_on_unpinned_install(

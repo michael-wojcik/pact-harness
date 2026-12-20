@@ -2962,6 +2962,7 @@ def _copy_skill_tree(
     containment_root: Path | None = None,
     skip_top_names: frozenset[str] = frozenset(),
     previous_source_roots: Sequence[Path] = (),
+    md_transform: Callable[[str], str] | None = None,
 ) -> list[str]:
     """Recursively copy ``src_dir`` into ``dst_dir`` as real files and directories (zero symlinks).
 
@@ -3047,6 +3048,16 @@ def _copy_skill_tree(
                     source_target,
                     allow_verified_symlink=False,
                 )
+                if md_transform is not None and child_name.lower().endswith(".md"):
+                    try:
+                        decoded = data.decode("utf-8")
+                    except UnicodeDecodeError as exc:
+                        raise AntigravityInstallError(
+                            f"vendored skill file {source_target} is not valid UTF-8: {exc}"
+                        ) from exc
+                    transformed = md_transform(decoded)
+                    if transformed != decoded:
+                        data = transformed.encode("utf-8")
                 _write_bytes_nofollow(dst_child, data, mode=file_mode)
                 written_rel_files.append(child_rel)
             else:
@@ -4301,6 +4312,53 @@ def _remove_owned_wrapped_vendored_skill(
     return False
 
 
+_CLAUDE_SKILL_DIR_ENV_RE = re.compile(
+    r"""os\.environ\[(?:"CLAUDE_SKILL_DIR"|'CLAUDE_SKILL_DIR')\]"""
+)
+_CLAUDE_SKILL_DIR_VAR_RE = re.compile(
+    r"\$\{CLAUDE_SKILL_DIR\}|\$CLAUDE_SKILL_DIR(?![A-Za-z0-9_])"
+)
+_CLAUDE_PLUGIN_ROOT_VAR_RE = re.compile(
+    r"\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_])"
+)
+
+
+def _rewrite_skill_dir_refs(
+    text: str,
+    *,
+    skill_name: str,
+    destination: Path,
+    scope: str,
+) -> str:
+    """Rewrite ``${CLAUDE_SKILL_DIR}`` / ``os.environ["CLAUDE_SKILL_DIR"]`` in vendored skill Markdown (R55-C-S1).
+
+    Global installs substitute the installed absolute skill path under
+    ``destination``; workspace installs substitute the portable repo-relative
+    ``.agents/plugins/pact/skills/<skill>`` path (zero host-path leaks).
+    """
+    if "CLAUDE_SKILL_DIR" not in text and "CLAUDE_PLUGIN_ROOT" not in text:
+        return text
+    if scope == "workspace":
+        skill_dir_ref = f".agents/plugins/{PLUGIN_NAME}/skills/{skill_name}"
+        plugin_root_ref = f".agents/plugins/{PLUGIN_NAME}"
+    else:
+        skill_dir_ref = str(destination / "skills" / skill_name)
+        plugin_root_ref = str(destination)
+    rewritten = _CLAUDE_SKILL_DIR_ENV_RE.sub(
+        lambda _: json.dumps(skill_dir_ref),
+        text,
+    )
+    rewritten = _CLAUDE_SKILL_DIR_VAR_RE.sub(
+        lambda _: skill_dir_ref,
+        rewritten,
+    )
+    rewritten = _CLAUDE_PLUGIN_ROOT_VAR_RE.sub(
+        lambda _: plugin_root_ref,
+        rewritten,
+    )
+    return rewritten
+
+
 def _install_wrapped_vendored_skill(
     *,
     source_skill_dir: Path,
@@ -4311,6 +4369,7 @@ def _install_wrapped_vendored_skill(
     previous_source_roots: Sequence[Path],
     previous_tracked_files: Sequence[str] = (),
     command_stem_map: Mapping[str, str] | None = None,
+    md_transform: Callable[[str], str] | None = None,
 ) -> list[str]:
     """Populate a zero-symlink wrapped ``skills/<name>/`` dir whose ``SKILL.md`` stays ``<= 24,000`` bytes.
 
@@ -4338,6 +4397,7 @@ def _install_wrapped_vendored_skill(
         containment_root=source_skill_dir,
         skip_top_names=frozenset({"SKILL.md", "references"}),
         previous_source_roots=previous_source_roots,
+        md_transform=md_transform,
     )
 
     source_refs_dir = source_skill_dir / "references"
@@ -4350,6 +4410,7 @@ def _install_wrapped_vendored_skill(
                 refs_dir,
                 containment_root=source_skill_dir,
                 previous_source_roots=previous_source_roots,
+                md_transform=md_transform,
             )
             for rel_file in ref_files:
                 written_files.append(f"references/{rel_file}")
@@ -4360,6 +4421,7 @@ def _install_wrapped_vendored_skill(
             refs_dir,
             containment_root=source_skill_dir,
             previous_source_roots=previous_source_roots,
+            md_transform=md_transform,
         )
         for rel_file in ref_files:
             written_files.append(f"references/{rel_file}")
@@ -4385,6 +4447,8 @@ def _install_wrapped_vendored_skill(
         raise AntigravityInstallError(
             f"vendored skill file {source_skill_md} is not valid UTF-8: {exc}"
         ) from exc
+    if md_transform is not None:
+        full_text = md_transform(full_text)
     shifted_full = _shift_wrapped_skill_links(
         full_text,
         command_stem_map=command_stem_map,
@@ -5332,8 +5396,21 @@ def install_antigravity(
                     raise AntigravityInstallError(
                         f"vendored skill file {skill_md_path} is not valid UTF-8: {exc}"
                     ) from exc
-                front, body = split_frontmatter(skill_md_text)
-                needs_wrap = len(skill_md_bytes) > MAX_SKILL_BODY_BYTES
+                def _skill_md_transform(
+                    text: str,
+                    *,
+                    _skill_name: str = skill_name,
+                ) -> str:
+                    return _rewrite_skill_dir_refs(
+                        text,
+                        skill_name=_skill_name,
+                        destination=destination,
+                        scope=scope,
+                    )
+
+                rewritten_skill_md_text = _skill_md_transform(skill_md_text)
+                front, body = split_frontmatter(rewritten_skill_md_text)
+                needs_wrap = len(rewritten_skill_md_text.encode("utf-8")) > MAX_SKILL_BODY_BYTES
 
                 prev_files = previous_owned_skill_files.get(skill_name, ())
                 if not needs_wrap:
@@ -5346,6 +5423,7 @@ def install_antigravity(
                         dest_entry,
                         containment_root=resolved_skill_dir,
                         previous_source_roots=previous_source_roots,
+                        md_transform=_skill_md_transform,
                     )
                     if prev_files:
                         _prune_stale_tracked_files(dest_entry, prev_files, written)
@@ -5361,6 +5439,7 @@ def install_antigravity(
                         previous_source_roots=previous_source_roots,
                         previous_tracked_files=prev_files,
                         command_stem_map=command_stem_map,
+                        md_transform=_skill_md_transform,
                     )
                     copied_vendored.append(skill_name)
                     wrapped_vendored_skills.append(skill_name)

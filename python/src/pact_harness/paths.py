@@ -276,7 +276,7 @@ def resolve_kimi_code_home(
     override = (environ.get("KIMI_CODE_HOME") or "").strip()
     if override:
         return expand_tilde_path_strict(override, env=environ, home=home)
-    resolved_home = resolve_safe_home(env=environ) if home is None else home
+    resolved_home = resolve_safe_home(env=environ, home=home)
     return resolved_home / ".kimi-code"
 
 
@@ -310,9 +310,9 @@ def resolve_state_root(
                 path=expand_tilde_path_strict(config_override, env=environ, home=home),
                 source="CLAUDE_CONFIG_DIR",
             )
-        resolved_home = resolve_safe_home(env=environ) if home is None else home
+        resolved_home = resolve_safe_home(env=environ, home=home)
         return StateRoot(path=resolved_home / ".claude", source="claude-code default")
-    resolved_home = resolve_safe_home(env=environ) if home is None else home
+    resolved_home = resolve_safe_home(env=environ, home=home)
     return StateRoot(path=resolved_home / ".pact", source="adapter default")
 
 
@@ -322,13 +322,13 @@ def resolve_memory_dir(*, home: Path | None = None) -> Path:
     Deliberately independent of the state root and of the adapter; see this
     module's docstring.
     """
-    resolved_home = resolve_safe_home() if home is None else home
+    resolved_home = resolve_safe_home(home=home)
     return resolved_home / ".claude" / "pact-memory"
 
 
 def resolve_backlog_dir(*, home: Path | None = None) -> Path:
     """The backlog's directory, also pinned upstream to the home."""
-    resolved_home = resolve_safe_home() if home is None else home
+    resolved_home = resolve_safe_home(home=home)
     return resolved_home / ".claude" / "pact-backlog"
 
 

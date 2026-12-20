@@ -1065,3 +1065,19 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
 
             mp_sr.setenv("HOME", str(valid_home))
             assert warm._default_state_root() == valid_home / ".pact"
+
+        # 6) R55-C-N1: _is_cwd_or_home() uses resolve_safe_home() so relative HOME="<subdir>"
+        #    does NOT misclassify cwd / subdir as $HOME and permits 0o755 -> 0o700 tightening.
+        rel_cwd = short_root / "rel-home-cwd"
+        rel_sub = rel_cwd / "pact-harness"
+        rel_sub.mkdir(parents=True)
+        rel_sub.chmod(0o755)
+        with monkeypatch.context() as mp_rel_home:
+            mp_rel_home.chdir(rel_cwd)
+            mp_rel_home.setenv("HOME", "pact-harness")
+            assert warm._is_cwd_or_home(rel_sub) is False
+            assert warm._is_cwd_or_home(Path("/")) is True
+            warm._validate_or_prepare_socket_parent(
+                rel_sub / "worker.sock", create_and_unlink=True
+            )
+            assert (rel_sub.stat().st_mode & 0o777) == 0o700

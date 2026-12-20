@@ -5536,6 +5536,77 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     ).read_text(encoding="utf-8")
     assert "Portable workspace note" not in global_prune_md
 
+    # (c) R55-C-S1: all ${CLAUDE_SKILL_DIR} & os.environ["CLAUDE_SKILL_DIR"] references in
+    #     vendored skill Markdown (43 sites in pact-memory) are rewritten on both global and
+    #     workspace installs, while non-.md scripts stay byte-identical to vendor.
+    vendor_cli_bytes = (source / "skills" / "pact-memory" / "scripts" / "cli.py").read_bytes()
+    for scope_label, install_res, expected_skill_dir in (
+        ("workspace", ws_res, f".agents/plugins/{PLUGIN_NAME}/skills/pact-memory"),
+        ("global", global_res, str(global_res.plugin_dir / "skills" / "pact-memory")),
+    ):
+        for md_file in sorted((install_res.plugin_dir / "skills").rglob("*.md")):
+            md_text = md_file.read_text(encoding="utf-8")
+            assert "CLAUDE_SKILL_DIR" not in md_text, (scope_label, md_file)
+            assert "${CLAUDE_PLUGIN_ROOT}" not in md_text, (scope_label, md_file)
+        mem_full = (
+            install_res.plugin_dir / "skills" / "pact-memory" / "references" / "full.md"
+        ).read_text(encoding="utf-8")
+        mem_patterns = (
+            install_res.plugin_dir
+            / "skills"
+            / "pact-memory"
+            / "references"
+            / "memory-patterns.md"
+        ).read_text(encoding="utf-8")
+        expected_cli_ref = f"{expected_skill_dir}/scripts/cli.py"
+        assert mem_full.count(expected_cli_ref) == 24, (scope_label, mem_full.count(expected_cli_ref))
+        assert expected_skill_dir in mem_full
+        assert mem_patterns.count(expected_cli_ref) == 15, (
+            scope_label,
+            mem_patterns.count(expected_cli_ref),
+        )
+        assert mem_patterns.count(f"SKILL_DIR = {json.dumps(expected_skill_dir)}") == 3, scope_label
+        installed_cli_bytes = (
+            install_res.plugin_dir / "skills" / "pact-memory" / "scripts" / "cli.py"
+        ).read_bytes()
+        assert installed_cli_bytes == vendor_cli_bytes, scope_label
+
+    # Borderline vendored skill crossing 24,000 bytes AFTER ${CLAUDE_SKILL_DIR} expansion wraps cleanly
+    import shutil
+
+    border_src = tmp_path / "r55-border-src"
+    shutil.copytree(source, border_src, symlinks=True)
+    border_skill_dir = border_src / "skills" / "r55-border-skill"
+    border_skill_dir.mkdir(parents=True)
+    border_prefix = (
+        "---\nname: r55-border-skill\ndescription: Borderline skill-dir expansion\n---\n\n"
+        "# Border Skill\n\n"
+        'Run `python3 "${CLAUDE_SKILL_DIR}/scripts/tool.py"`.\n\n'
+    )
+    border_pad = MAX_SKILL_BODY_BYTES - len(border_prefix.encode("utf-8")) - 10
+    border_md_text = border_prefix + ("b" * border_pad) + "\n"
+    assert len(border_md_text.encode("utf-8")) < MAX_SKILL_BODY_BYTES
+    (border_skill_dir / "SKILL.md").write_text(border_md_text, encoding="utf-8")
+    border_res = install_antigravity(
+        border_src, scope="global", antigravity_home=tmp_path / "r55-border-agy-long-prefix"
+    )
+    border_stub = (
+        border_res.plugin_dir / "skills" / "r55-border-skill" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    border_full = (
+        border_res.plugin_dir / "skills" / "r55-border-skill" / "references" / "full.md"
+    ).read_text(encoding="utf-8")
+    assert len(border_stub.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert "CLAUDE_SKILL_DIR" not in border_stub
+    assert "CLAUDE_SKILL_DIR" not in border_full
+    assert (
+        str(border_res.plugin_dir / "skills" / "r55-border-skill" / "scripts" / "tool.py")
+        in border_full
+    )
+    assert (
+        f"> **Full instructions ({len(border_full.encode('utf-8')):,} bytes)**:" in border_stub
+    )
+
     # Extreme description with portable_plugin_root_note=True still strictly respects <= 24,000 bytes
     extreme_wrapped = _render_wrapped_skill_md(
         name="pact-prune-memory",
@@ -8904,9 +8975,10 @@ def test_r45_c_s3_n2_rerender_wrapped_stub_no_depth3_links_and_outline_commonmar
         "   # Real Three-Space ATX Title\n\n"
         "## Real Section Heading\n"
     )
-    ind_title, _ind_excerpt, ind_headings = _extract_skill_outline(indented_fence_doc)
+    ind_title, ind_excerpt, ind_headings = _extract_skill_outline(indented_fence_doc)
     assert ind_title == "# Real Three-Space ATX Title"
     assert ind_headings == ["Real Section Heading"]
+    assert "```python" not in ind_excerpt and "Ignorance-dependent dispatch" not in ind_excerpt
 
     # Real installed vendored PACT v4.9.5 wrapped command skills emit clean titles (never
     # the 12-space `# Ignorance-dependent dispatch:` code comment) across every wrapped skill.

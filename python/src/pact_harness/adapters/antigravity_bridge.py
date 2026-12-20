@@ -405,10 +405,15 @@ def _assert_no_control_chars_in_path(raw: str, name: str) -> None:
             )
 
 
-def _expand_path_strict(raw_text: str, *, label: str) -> Path:
-    """Expand ``~`` in ``raw_text`` via ``paths.expand_tilde_path_strict`` (R50-C-S2 / R51-B-S1 / R52-B1)."""
+def _expand_path_strict(
+    raw_text: str,
+    *,
+    label: str,
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    """Expand ``~`` in ``raw_text`` via ``paths.expand_tilde_path_strict`` (R50-C-S2 / R51-B-S1 / R52-B1 / R55-C-S2)."""
     try:
-        return expand_tilde_path_strict(raw_text)
+        return expand_tilde_path_strict(raw_text, env=env)
     except ValueError as exc:
         raise ValueError(
             f"invalid {label} path: unexpandable home prefix {raw_text!r}"
@@ -425,6 +430,7 @@ def _optional_path(
     reject_symlink: bool = False,
     reject_parent_symlink: bool = False,
     require_absolute: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> Path | None:
     if value is None:
         return None
@@ -436,7 +442,7 @@ def _optional_path(
     if not stripped:
         return None
     if (reject_symlink or reject_parent_symlink) and raw_text != stripped:
-        raw_expanded = _expand_path_strict(raw_text, label=name)
+        raw_expanded = _expand_path_strict(raw_text, label=name, env=env)
         try:
             raw_is_symlink = raw_expanded.is_symlink() if reject_symlink else False
             raw_parent_is_symlink = (
@@ -454,7 +460,7 @@ def _optional_path(
             )
     if reject_dot_segments:
         _assert_no_dot_segments(stripped, error_cls=ValueError, label=name)
-    expanded = _expand_path_strict(stripped, label=name)
+    expanded = _expand_path_strict(stripped, label=name, env=env)
     _assert_no_control_chars_in_path(str(expanded), name)
     if reject_dot_segments:
         _assert_no_dot_segments(expanded, error_cls=ValueError, label=name)
@@ -681,6 +687,7 @@ def parse_bridge_config(
     *,
     config_dir: Path | None = None,
     source: str = "pact-config.json",
+    env: Mapping[str, str] | None = None,
 ) -> BridgeConfig:
     """Validate and construct a ``BridgeConfig`` from an already-parsed JSON mapping.
 
@@ -714,6 +721,36 @@ def parse_bridge_config(
     raw_warm_worker = data.get("warmWorker", data.get("warm_worker", True))
     warm_worker = True if raw_warm_worker is None else raw_warm_worker
 
+    if env is not None:
+        # R55-C-S2: pre-expand tilde paths against caller-supplied env before
+        # BridgeConfig.__post_init__ runs so ambient os.environ["HOME"] is never consulted.
+        plugin_root = _optional_path(
+            plugin_root,
+            "plugin_root",
+            reject_dot_segments=True,
+            reject_symlink=True,
+            require_absolute=True,
+            env=env,
+        )
+        state_root = _optional_path(
+            state_root,
+            "state_root",
+            reject_dot_segments=True,
+            reject_symlink=True,
+            require_absolute=True,
+            env=env,
+        )
+        warm_socket = _optional_path(
+            warm_socket,
+            "warm_socket",
+            reject_dot_segments=True,
+            reject_symlink=True,
+            reject_parent_symlink=True,
+            require_absolute=True,
+            env=env,
+        )
+        config_dir = _optional_path(config_dir, "config_dir", env=env)
+
     return BridgeConfig(
         mode=mode,
         enforce_gates=tuple(raw_enforced) if isinstance(raw_enforced, list) else raw_enforced,
@@ -728,11 +765,15 @@ def parse_bridge_config(
     )
 
 
-def load_bridge_config(path: Path | str) -> BridgeConfig:
+def load_bridge_config(
+    path: Path | str,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> BridgeConfig:
     """Load and validate a BridgeConfig from a regular, bounded JSON config file."""
     raw_text_path = str(path)
     _assert_no_control_chars_in_path(raw_text_path, "config")
-    config_path = _expand_path_strict(raw_text_path, label="config")
+    config_path = _expand_path_strict(raw_text_path, label="config", env=env)
     _assert_no_control_chars_in_path(str(config_path), "config")
     raw_bytes = _open_read_regular_safe(config_path, max_bytes=MAX_CONFIG_BYTES)
     raw_text = raw_bytes.decode("utf-8")
@@ -753,6 +794,7 @@ def load_bridge_config(path: Path | str) -> BridgeConfig:
         data,
         config_dir=resolved_config_dir,
         source=str(config_path),
+        env=env,
     )
 
 

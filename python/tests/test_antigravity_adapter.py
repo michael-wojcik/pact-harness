@@ -22177,3 +22177,51 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
             frame_bd, cfg_shadow_pin, evaluator=lambda _ev: [], stderr=err_bd_sh
         )
         assert out_bd_sh["decision"] == "allow", (bad_base_dir, out_bd_sh)
+
+    # R55-C-S2 (bridge): explicit env= overrides ambient HOME (both wrong_home and empty "")
+    wrong_home = tmp_path / "wrong-home-r55"
+    wrong_home.mkdir()
+    r55_cfg_dir = good_home / "my-cfg"
+    r55_cfg_dir.mkdir(parents=True, exist_ok=True)
+    r55_cfg_file = r55_cfg_dir / "pact-config.json"
+    r55_doc = {
+        "mode": "shadow",
+        "enforceGates": ["git_commit_check"],
+        "defaultRole": "unknown",
+        "stateRoot": "~/my-state",
+        "pluginRoot": "~/my-plugin",
+        "warmSocket": "~/my-sock",
+        "warmWorker": False,
+    }
+    r55_cfg_file.write_text(json.dumps(r55_doc) + "\n", encoding="utf-8")
+    explicit_env = {"HOME": str(good_home)}
+
+    for ambient_home in (str(wrong_home), ""):
+        with monkeypatch.context() as mp:
+            mp.setenv("HOME", ambient_home)
+            assert bridge_mod._optional_path(
+                "~/my-state", "state_root", require_absolute=True, env=explicit_env
+            ) == good_home / "my-state"
+            assert bridge_mod._optional_path(
+                " ~/my-state ",
+                "state_root",
+                reject_symlink=True,
+                require_absolute=True,
+                env=explicit_env,
+            ) == good_home / "my-state"
+
+            parsed_cfg = bridge_mod.parse_bridge_config(
+                r55_doc, config_dir=Path("~/my-cfg"), env=explicit_env
+            )
+            assert parsed_cfg.state_root == good_home / "my-state", ambient_home
+            assert parsed_cfg.plugin_root == good_home / "my-plugin", ambient_home
+            assert parsed_cfg.warm_socket == good_home / "my-sock", ambient_home
+            assert parsed_cfg.config_dir == good_home / "my-cfg", ambient_home
+
+            loaded_cfg = load_bridge_config("~/my-cfg/pact-config.json", env=explicit_env)
+            assert loaded_cfg.state_root == good_home / "my-state", ambient_home
+            assert loaded_cfg.plugin_root == good_home / "my-plugin", ambient_home
+            assert loaded_cfg.warm_socket == good_home / "my-sock", ambient_home
+            assert loaded_cfg.config_dir == r55_cfg_dir.resolve(), ambient_home
+
+    assert list(wrong_home.iterdir()) == []

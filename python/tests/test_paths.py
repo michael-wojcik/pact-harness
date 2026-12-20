@@ -265,6 +265,20 @@ def test_plugin_root_override_wins(
             with pytest.raises(ValueError):
                 paths.resolve_backlog_dir()
 
+    # R55-W-N1: explicit relative/leading-space/NUL home= is symmetrically rejected across
+    # resolve_kimi_code_home, resolve_state_root, resolve_memory_dir, and resolve_backlog_dir.
+    for bad_explicit_home in (Path("relative-home"), Path(" /tmp/evil"), Path("/tmp/bad\x00home")):
+        with pytest.raises(ValueError):
+            paths.resolve_kimi_code_home(env={}, home=bad_explicit_home)
+        with pytest.raises(ValueError):
+            paths.resolve_state_root(adapter="antigravity", env={}, home=bad_explicit_home)
+        with pytest.raises(ValueError):
+            paths.resolve_state_root(adapter="claude-code", env={}, home=bad_explicit_home)
+        with pytest.raises(ValueError):
+            paths.resolve_memory_dir(home=bad_explicit_home)
+        with pytest.raises(ValueError):
+            paths.resolve_backlog_dir(home=bad_explicit_home)
+
 
 def test_plugin_dir_accepts_either_shape(tmp_path: Path) -> None:
     repo_root = tmp_path / "repo"

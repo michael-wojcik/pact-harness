@@ -2451,6 +2451,7 @@ def _doctor_antigravity_plugin_with_paths(
                     cfg_doc,
                     config_dir=plugin_dir,
                     source=str(plugin_dir / "pact-config.json"),
+                    env=environ,
                 )
             except (ValueError, OSError, PactHarnessError) as exc:
                 errors.append(
@@ -2480,10 +2481,11 @@ def _doctor_antigravity_plugin_with_paths(
                             reject_dot_segments=True,
                             reject_symlink=True,
                             require_absolute=True,
+                            env=environ,
                         )
                         if opt_state is not None:
                             normalized_cfg_state = _normalize_config_path(
-                                raw_cfg_state, "stateRoot"
+                                raw_cfg_state, "stateRoot", env=environ
                             )
                             try:
                                 cfg_state_st = os.lstat(normalized_cfg_state)
@@ -2525,10 +2527,11 @@ def _doctor_antigravity_plugin_with_paths(
                             reject_dot_segments=True,
                             reject_symlink=True,
                             require_absolute=True,
+                            env=environ,
                         )
                         if opt_ws is not None:
                             normalized_cfg_warm_socket = _normalize_config_path(
-                                raw_cfg_warm_socket, "warmSocket"
+                                raw_cfg_warm_socket, "warmSocket", env=environ
                             )
                     except (AntigravityInstallError, ValueError, OSError) as exc:
                         if not any("warm_socket" in err or "warmSocket" in err for err in errors):
@@ -2558,10 +2561,11 @@ def _doctor_antigravity_plugin_with_paths(
                             reject_dot_segments=True,
                             reject_symlink=True,
                             require_absolute=True,
+                            env=environ,
                         )
                         if opt_plugin is not None:
                             normalized_cfg_plugin = _normalize_config_path(
-                                raw_cfg_plugin, "pluginRoot"
+                                raw_cfg_plugin, "pluginRoot", env=environ
                             )
                     except (AntigravityInstallError, ValueError, OSError) as exc:
                         if not any("plugin_root" in err or "pluginRoot" in err for err in errors):
@@ -2770,9 +2774,12 @@ def _doctor_antigravity_plugin_with_paths(
                                                 reject_dot_segments=True,
                                                 reject_symlink=True,
                                                 require_absolute=True,
+                                                env=environ,
                                             )
                                             mcp_plugin_root = _norm_cfg_path(
-                                                mcp_plugin_root_raw, "--plugin-root"
+                                                mcp_plugin_root_raw,
+                                                "--plugin-root",
+                                                env=environ,
                                             )
                                             mcp_plugin_ok = mcp_plugin_root.is_dir() and (
                                                 mcp_plugin_root / "hooks" / "hooks.json"
@@ -2803,10 +2810,12 @@ def _doctor_antigravity_plugin_with_paths(
                                                 reject_dot_segments=True,
                                                 reject_symlink=True,
                                                 require_absolute=True,
+                                                env=environ,
                                             )
                                             mcp_arg_state_root = _norm_cfg_path(
                                                 mcp_state_root_raw,
                                                 "mcp_config.json --state-root",
+                                                env=environ,
                                             )
                                         except (_AgInstallErr, ValueError, OSError) as exc:
                                             errors.append(
@@ -4637,10 +4646,11 @@ def _peek_antigravity_pinned_state_root(
             reject_dot_segments=True,
             reject_symlink=True,
             require_absolute=True,
+            env=environ,
         )
         if opt_state is None:
             return None
-        normalized = _normalize_config_path(raw_cfg_state, "stateRoot")
+        normalized = _normalize_config_path(raw_cfg_state, "stateRoot", env=environ)
     except (AntigravityInstallError, OSError, RuntimeError, ValueError):
         return None
     try:
