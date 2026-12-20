@@ -8380,10 +8380,46 @@ def test_cycle3_track_b_regressions(
     assert ack_mixed is not None
     ack_mixed()
 
-    # 3b. Reserved names ("lead", "team-lead", "UNKNOWN"): untagged (None) and explicit
-    #     fail closed (R47-C-B2/R47-S1) leaving coder-1's unread message intact, while
-    #     explicitly display-Role-sourced ("role") preserves unique-profile fallback cleanly!
-    for reserved_name in ("lead", "team-lead", "UNKNOWN"):
+    # 3b. Lead-impersonating tokens vs non-lead reserved display roles (R47-C-B2 / R52 Row 9b SSOT):
+    #     - Lead-impersonating tokens ("lead", "team-lead", "orchestrator", "pact-orchestrator")
+    #       fail closed unconditionally across ALL agent_name_source values (including "role").
+    #     - Non-lead reserved tokens ("UNKNOWN", "user", "peer", "external", "solo") fail closed
+    #       for untagged (None) and "explicit", while preserving unique-profile fallback strictly
+    #       for display-Role ("role"); multi-word "Backend Lead" also drains unique coder-1 cleanly.
+    board.send_message(lead_ctx, to="coder-1", message="lead-tokens-must-not-drain")
+    for lead_tok in ("lead", "team-lead", "orchestrator", "pact-orchestrator"):
+        for any_src in (None, "explicit", "role", "default_secretary"):
+            err_lt = io.StringIO()
+            steps_lt, ack_lt = bridge_mod._drain_board_messages(
+                st_board,
+                role="teammate",
+                agent_type="pact-backend-coder",
+                agent_name=lead_tok,
+                agent_name_source=any_src,
+                project_dir=str(proj_board),
+                board_session_id=board_sid,
+                stderr=err_lt,
+            )
+            assert err_lt.getvalue() == ""
+            assert steps_lt == [] and ack_lt is None, (lead_tok, any_src)
+    # Drain the untouched lead-token probe message cleanly via legitimate display Role="Backend Lead"
+    err_bl = io.StringIO()
+    steps_bl, ack_bl = bridge_mod._drain_board_messages(
+        st_board,
+        role="teammate",
+        agent_type="pact-backend-coder",
+        agent_name="Backend Lead",
+        agent_name_source="role",
+        project_dir=str(proj_board),
+        board_session_id=board_sid,
+        stderr=err_bl,
+    )
+    assert err_bl.getvalue() == ""
+    assert len(steps_bl) == 1 and "lead-tokens-must-not-drain" in steps_bl[0]["systemMessage"]["systemMessage"]
+    assert ack_bl is not None
+    ack_bl()
+
+    for reserved_name in ("UNKNOWN", "user", "peer", "external", "solo"):
         marker = f"hello reserved {reserved_name}"
         board.send_message(lead_ctx, to="coder-1", message=marker)
         for blocked_src in (None, "explicit"):
@@ -19424,7 +19460,8 @@ def test_cycle47_r47_c_b1_spawn_window_and_post_tool_use_reset_board_isolation(
         roles_b = json.loads(roles_state_path(st_b).read_text(encoding="utf-8"))["sessions"]
         assert roles_b[bob_b_cid]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE, lbl_b
         assert roles_b[bob_b_cid]["agentName"] is None, lbl_b
-        assert roles_b[bob_b_cid]["agentNameSource"] is None, lbl_b
+        expected_src_b = "explicit_blocked" if lbl_b == "lead-typename" else None
+        assert roles_b[bob_b_cid]["agentNameSource"] == expected_src_b, lbl_b
         assert roles_b[bob_b_cid]["identitySource"] == "unresolved", lbl_b
         assert roles_b[bob_b_cid]["resolved"] is False, lbl_b
         assert not any("PRIVATE-" in t for t in _hook_texts(cfg_b, "PreInvocation", bob_b_cid, root_conv=root_sid))
@@ -19919,19 +19956,42 @@ def test_cycle47_r47_c_b2_and_r47_s1_lead_impersonation_and_legacy_board_isolati
     assert board.list_messages(alice_ctx, unread_only=True)["messages"] == []
     assert len(board.list_messages(scribe_ctx, unread_only=True)["messages"]) == 1
 
-    # Positive control 2 (Row 9b): authoritative display Role="Lead" (no explicit Name) drains unique alice!
+    # Row 9b formal SSOT ruling (R52): bare lead-impersonating Role ("Lead", "Team-Lead",
+    # "Orchestrator", "pact-orchestrator") fails closed unconditionally (explicit_blocked),
+    # while legitimate multi-word display Role ("Backend Lead") and non-lead reserved Role
+    # ("UNKNOWN") drain unique alice cleanly!
     board.send_message(lead_ctx, to="alice", message="PRIVATE-alice-role-lead-row9b")
-    cid_role_lead = "ee47009a-5555-4555-8555-00000000009a"
-    record_spawned_children(
-        st,
-        root_session_id=root_sid,
-        child_specs=[{"TypeName": "pact-backend-coder", "Role": "Lead"}],
-        result_text=json.dumps({"conversationId": cid_role_lead}),
-        project_dir=str(repo),
-    )
-    row9b_msgs = _preinv(cid_role_lead, rootConversationId=root_sid)
-    assert any("PRIVATE-alice-role-lead-row9b" in m for m in row9b_msgs), row9b_msgs
-    assert board.list_messages(alice_ctx, unread_only=True)["messages"] == []
+    for r_i, lead_role in enumerate(("Lead", "Team-Lead", "Orchestrator", "pact-orchestrator"), start=1):
+        cid_bad_role = f"ee47009{r_i}-5555-4555-8555-00000000009a"
+        record_spawned_children(
+            st,
+            root_session_id=root_sid,
+            child_specs=[{"TypeName": "pact-backend-coder", "Role": lead_role}],
+            result_text=json.dumps({"conversationId": cid_bad_role}),
+            project_dir=str(repo),
+        )
+        roles_bad = json.loads(roles_state_path(st).read_text(encoding="utf-8"))["sessions"]
+        assert roles_bad[cid_bad_role]["agentName"] is None, lead_role
+        assert roles_bad[cid_bad_role]["agentNameSource"] == "explicit_blocked", lead_role
+        assert not any("PRIVATE-" in m for m in _preinv(cid_bad_role, rootConversationId=root_sid)), lead_role
+    assert len(board.list_messages(alice_ctx, unread_only=True)["messages"]) == 1
+
+    # Positive controls: "Backend Lead" and non-lead reserved "UNKNOWN" drain unique alice cleanly
+    for p_i, ok_role in enumerate(("Backend Lead", "UNKNOWN"), start=1):
+        if p_i > 1:
+            board.send_message(lead_ctx, to="alice", message=f"PRIVATE-alice-role-ok-{p_i}")
+        cid_ok_role = f"ee4700a{p_i}-5555-4555-8555-00000000009a"
+        record_spawned_children(
+            st,
+            root_session_id=root_sid,
+            child_specs=[{"TypeName": "pact-backend-coder", "Role": ok_role}],
+            result_text=json.dumps({"conversationId": cid_ok_role}),
+            project_dir=str(repo),
+        )
+        ok_msgs = _preinv(cid_ok_role, rootConversationId=root_sid)
+        expected_marker = "PRIVATE-alice-role-lead-row9b" if p_i == 1 else f"PRIVATE-alice-role-ok-{p_i}"
+        assert any(expected_marker in m for m in ok_msgs), (ok_role, ok_msgs)
+        assert board.list_messages(alice_ctx, unread_only=True)["messages"] == [], ok_role
 
 
 def test_cycle47_r47_c_s1_preinvocation_pending_queue_deferral_on_terminate(
@@ -21444,3 +21504,486 @@ def test_cycle51_r51_c_b1_r51_c_s1_and_r51_b_s1_bridge(
             assert "unexpandable home prefix" in cli_err_io.getvalue(), (empty_home, cli_err_io.getvalue())
             roots = bridge_mod._bootstrap_allowed_plugin_roots({}, plugin_root=None)
             assert Path("/.gemini/config/plugins/pact") not in roots, (empty_home, roots)
+
+
+# ─── Cycle 52 Regressions (Cluster A & Cluster B1 SSOT Isolation) ─────────────
+
+
+def test_cycle52_cluster_a_and_b1_ssot_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R52-C-B1 (type_blocked across all 3 modes), R52-C-B2/R52-A-S2 (paths a-e), R52-C-B3 (mirroring), R52-C-S2 (role=unknown), R52-B1 (_resolve_state_root/PreToolUse deny + ~// containment)."""
+    from pact_harness.adapters import antigravity as ag_mod
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.mcp import board as board_mod
+
+    repo = tmp_path / "repo-r52"
+    repo.mkdir()
+    root_sid = "aa520001-1111-4111-8111-000000000001"
+    adapter = AntigravityAdapter()
+
+    def _setup(
+        label: str,
+    ) -> tuple[Path, Any, dict[str, Any], dict[str, Any], dict[str, Any], BridgeConfig]:
+        st = tmp_path / f"st-r52-{label}"
+        board = board_mod.Board(st, namespace="antigravity")
+        team = board.create_team(project_dir=str(repo), session_id=root_sid, team=f"team-{label}")
+        lead_ctx = {
+            "project_dir": str(repo),
+            "session_id": root_sid,
+            "team": team["team"]["name"],
+            "actor": {"role": "lead", "name": "team-lead", "token": team["token"]},
+        }
+        alice_res = board.add_member(lead_ctx, name="alice", agent_type="pact-backend-coder")
+        alice_ctx = {
+            "project_dir": str(repo),
+            "session_id": root_sid,
+            "team": team["team"]["name"],
+            "actor": {"role": "teammate", "name": "alice", "token": alice_res["token"]},
+        }
+        swarm_res = board.add_member(lead_ctx, name="swarm-w1", agent_type="pact-teammate")
+        swarm_ctx = {
+            "project_dir": str(repo),
+            "session_id": root_sid,
+            "team": team["team"]["name"],
+            "actor": {"role": "teammate", "name": "swarm-w1", "token": swarm_res["token"]},
+        }
+        board.send_message(lead_ctx, to="alice", message=f"PRIVATE-alice-{label}")
+        board.send_message(lead_ctx, to="swarm-w1", message=f"PRIVATE-swarm-{label}")
+        cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="unknown",
+            plugin_root=plugin_root(),
+            state_root=st,
+            python=sys.executable,
+            warm_worker=False,
+        )
+        return st, board, lead_ctx, alice_ctx, swarm_ctx, cfg
+
+    def _preinv(
+        cfg: BridgeConfig,
+        conv_id: str,
+        *,
+        root_conv: str | None = root_sid,
+        **extra: Any,
+    ) -> tuple[list[str], list[EventV1], list[dict[str, Any]]]:
+        seen_evs: list[EventV1] = []
+        seen_leg: list[dict[str, Any]] = []
+
+        def _eval(ev: EventV1) -> list[Any]:
+            seen_evs.append(ev)
+            seen_leg.append(json.loads(adapter.legacy_stdin(ev).data.decode("utf-8")))
+            return []
+
+        err = io.StringIO()
+        frame = _base_frame(
+            "PreInvocation",
+            conversationId=conv_id,
+            lastUserInput="turn 1",
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            **extra,
+        )
+        if root_conv is not None:
+            frame["rootConversationId"] = root_conv
+        out = handle_hook_payload(frame, cfg, evaluator=_eval, stderr=err)
+        assert err.getvalue() == "", err.getvalue()
+        msgs = [
+            s["systemMessage"]["systemMessage"]
+            for s in out.get("injectSteps", [])
+            if isinstance(s.get("systemMessage"), dict)
+        ]
+        return msgs, seen_evs, seen_leg
+
+    lead_tokens = (
+        "pact-orchestrator",
+        "PACT:pact_orchestrator",
+        "team-lead",
+        "lead",
+        "orchestrator",
+    )
+
+    # ── 1. R52-C-B1: Untrusted PostToolUse.result lead-impersonating typeName/name across ALL 3 modes ──
+    alice_spec = [{"TypeName": "pact-backend-coder", "Name": "alice"}]
+    multi_specs = [
+        {"TypeName": "pact-backend-coder", "Name": "alice"},
+        {"TypeName": "pact-teammate", "Name": "swarm-w1"},
+    ]
+    for idx, tok in enumerate(lead_tokens, start=1):
+        st_b1, board_b1, _l_b1, alice_ctx_b1, swarm_ctx_b1, cfg_b1 = _setup(f"b1-{idx}")
+        c_s1_t = f"bb5200{idx:02d}-1111-4111-8111-000000000001"
+        c_s1_n = f"bb5200{idx:02d}-1111-4111-8111-000000000002"
+        c_sn_0 = f"bb5200{idx:02d}-1111-4111-8111-000000000003"
+        c_sn_1 = f"bb5200{idx:02d}-1111-4111-8111-000000000004"
+        c_sn_2 = f"bb5200{idx:02d}-1111-4111-8111-000000000005"
+        c_sn_3 = f"bb5200{idx:02d}-1111-4111-8111-000000000006"
+        c_ms_a = f"bb5200{idx:02d}-1111-4111-8111-000000000007"
+        c_ms_s = f"bb5200{idx:02d}-1111-4111-8111-000000000008"
+
+        # (1a) Single-spec -> 1-child with lead-impersonating typeName OR name
+        record_spawned_children(
+            st_b1,
+            root_session_id=root_sid,
+            child_specs=alice_spec,
+            result_text=json.dumps({"conversationId": c_s1_t, "typeName": tok, "name": "alice"}),
+            project_dir=str(repo),
+        )
+        record_spawned_children(
+            st_b1,
+            root_session_id=root_sid,
+            child_specs=alice_spec,
+            result_text=json.dumps({"conversationId": c_s1_n, "name": tok}),
+            project_dir=str(repo),
+        )
+        # (1b) Single-spec -> N-children: [unnamed, lead-typeName] AND [alice, alice+lead-typeName]
+        record_spawned_children(
+            st_b1,
+            root_session_id=root_sid,
+            child_specs=alice_spec,
+            result_text=json.dumps(
+                [{"conversationId": c_sn_0}, {"conversationId": c_sn_1, "typeName": tok}]
+            ),
+            project_dir=str(repo),
+        )
+        record_spawned_children(
+            st_b1,
+            root_session_id=root_sid,
+            child_specs=alice_spec,
+            result_text=json.dumps(
+                [
+                    {"conversationId": c_sn_2, "name": "alice"},
+                    {"conversationId": c_sn_3, "name": "alice", "typeName": tok},
+                ]
+            ),
+            project_dir=str(repo),
+        )
+        # (1c) Multi-spec: name matches alice/swarm-w1 BUT typeName is lead-impersonating
+        record_spawned_children(
+            st_b1,
+            root_session_id=root_sid,
+            child_specs=multi_specs,
+            result_text=json.dumps(
+                [
+                    {"conversationId": c_ms_a, "name": "alice", "typeName": tok},
+                    {"conversationId": c_ms_s, "name": "swarm-w1", "typeName": tok},
+                ]
+            ),
+            project_dir=str(repo),
+        )
+        roles_b1 = json.loads(roles_state_path(st_b1).read_text(encoding="utf-8"))["sessions"]
+        for cid_chk in (c_s1_t, c_s1_n, c_sn_0, c_sn_1, c_sn_2, c_sn_3, c_ms_a, c_ms_s):
+            assert roles_b1[cid_chk]["identitySource"] == "unresolved", (tok, cid_chk)
+            assert roles_b1[cid_chk]["resolved"] is False, (tok, cid_chk)
+            msgs_chk, _, _ = _preinv(cfg_b1, cid_chk)
+            assert not any("PRIVATE-" in m for m in msgs_chk), (tok, cid_chk, msgs_chk)
+        assert len(board_b1.list_messages(alice_ctx_b1, unread_only=True)["messages"]) == 1, tok
+        assert len(board_b1.list_messages(swarm_ctx_b1, unread_only=True)["messages"]) == 1, tok
+
+    # ── 2. R52-C-B2 / R52-A-S2: ALL 5 paths (a)-(e) ──
+    st_b2, board_b2, _l_b2, alice_ctx_b2, swarm_ctx_b2, cfg_b2 = _setup("b2-all")
+    rpath_b2 = roles_state_path(st_b2)
+    # Seed roles file so we can inject tampered on-disk entries cleanly
+    claim_lead_role(st_b2, session_id=root_sid, project_dir=str(repo))
+
+    for idx, tok in enumerate(lead_tokens, start=1):
+        # Path (a): Gate 2.3 blocks ALL lead-impersonating agent_type values unconditionally
+        err_g23 = io.StringIO()
+        s_g23, a_g23 = bridge_mod._drain_board_messages(
+            st_b2,
+            project_dir=str(repo),
+            board_session_id=root_sid,
+            role="teammate",
+            agent_type=tok,
+            agent_name="swarm-w1",
+            agent_name_source="explicit",
+            resolved=True,
+            identity_source="post_tool_use",
+            stderr=err_g23,
+        )
+        assert s_g23 == [] and a_g23 is None and err_g23.getvalue() == "", tok
+
+        # Path (b): _spec_type_name_and_source lead TypeName + swarm-w1 -> explicit_blocked & unresolved
+        assert bridge_mod._spec_type_name_and_source({"TypeName": tok, "Name": "swarm-w1"}) == (
+            None,
+            None,
+            "explicit_blocked",
+        ), tok
+        c_spec_lt = f"cc5200{idx:02d}-2222-4222-8222-000000000001"
+        record_spawned_children(
+            st_b2,
+            root_session_id=root_sid,
+            child_specs=[{"TypeName": tok, "Name": "swarm-w1"}],
+            result_text=json.dumps({"conversationId": c_spec_lt}),
+            project_dir=str(repo),
+        )
+        roles_now = json.loads(rpath_b2.read_text(encoding="utf-8"))["sessions"]
+        assert roles_now[c_spec_lt]["agentName"] is None, tok
+        assert roles_now[c_spec_lt]["agentNameSource"] == "explicit_blocked", tok
+        assert roles_now[c_spec_lt]["resolved"] is False, tok
+        assert not any("PRIVATE-" in m for m in _preinv(cfg_b2, c_spec_lt)[0]), tok
+
+        # Path (b) tampered on-disk agentType + Path (d) tampered on-disk agentName w/ agentNameSource="role"
+        c_tamp_type = f"cc5200{idx:02d}-2222-4222-8222-000000000002"
+        c_tamp_role = f"cc5200{idx:02d}-2222-4222-8222-000000000003"
+        doc_t = json.loads(rpath_b2.read_text(encoding="utf-8"))
+        doc_t["sessions"][c_tamp_type] = {
+            "role": "teammate",
+            "agentType": tok,
+            "agentName": "swarm-w1",
+            "agentNameSource": "explicit",
+            "identitySource": "post_tool_use",
+            "rootSessionId": root_sid,
+            "rootRoleKey": root_sid,
+            "leadSessionId": root_sid,
+            "projectDir": str(repo),
+            "pinnedAt": 1000.0,
+            "updatedAt": 1000.0,
+            "resolved": True,
+            "bootstrappedSessionInit": False,
+        }
+        doc_t["sessions"][c_tamp_role] = {
+            "role": "teammate",
+            "agentType": "pact-backend-coder",
+            "agentName": tok,
+            "agentNameSource": "role",
+            "identitySource": "post_tool_use",
+            "rootSessionId": root_sid,
+            "rootRoleKey": root_sid,
+            "leadSessionId": root_sid,
+            "projectDir": str(repo),
+            "pinnedAt": 1000.0,
+            "updatedAt": 1000.0,
+            "resolved": True,
+            "bootstrappedSessionInit": False,
+        }
+        rpath_b2.write_text(json.dumps(doc_t, indent=2) + "\n", encoding="utf-8")
+        for cid_t in (c_tamp_type, c_tamp_role):
+            for rc_opt in (root_sid, None):
+                t_msgs, _, _ = _preinv(cfg_b2, cid_t, root_conv=rc_opt)
+                assert not any("PRIVATE-" in m for m in t_msgs), (tok, cid_t, rc_opt, t_msgs)
+        # Case T2a MUST NOT preserve tampered c_tamp_type on subsequent unresolved PostToolUse!
+        record_spawned_children(
+            st_b2,
+            root_session_id=root_sid,
+            child_specs=[],
+            result_text=json.dumps({"conversationId": c_tamp_type}),
+            project_dir=str(repo),
+        )
+        roles_after_t2 = json.loads(rpath_b2.read_text(encoding="utf-8"))["sessions"]
+        assert roles_after_t2[c_tamp_type]["resolved"] is False, tok
+        assert roles_after_t2[c_tamp_type]["agentName"] is None, tok
+
+        # Path (c): Multi-spec result {"name": tok, "typeName": "pact-backend-coder"} fails closed
+        c_ms_name = f"cc5200{idx:02d}-2222-4222-8222-000000000004"
+        record_spawned_children(
+            st_b2,
+            root_session_id=root_sid,
+            child_specs=[
+                {"TypeName": "pact-backend-coder"},
+                {"TypeName": "pact-auditor", "Name": "auditor"},
+            ],
+            result_text=json.dumps(
+                [{"conversationId": c_ms_name, "name": tok, "typeName": "pact-backend-coder"}]
+            ),
+            project_dir=str(repo),
+        )
+        assert not any("PRIVATE-" in m for m in _preinv(cfg_b2, c_ms_name)[0]), tok
+
+        # Path (e): Explicit Name="orchestrator"/lead token tags explicit_blocked (both with & without TypeName)
+        c_exp_t = f"cc5200{idx:02d}-2222-4222-8222-000000000005"
+        c_exp_nt = f"cc5200{idx:02d}-2222-4222-8222-000000000006"
+        record_spawned_children(
+            st_b2,
+            root_session_id=root_sid,
+            child_specs=[{"TypeName": "pact-backend-coder", "Name": tok}],
+            result_text=json.dumps({"conversationId": c_exp_t}),
+            project_dir=str(repo),
+        )
+        record_spawned_children(
+            st_b2,
+            root_session_id=root_sid,
+            child_specs=[{"Name": tok}],
+            result_text=json.dumps({"conversationId": c_exp_nt}),
+            project_dir=str(repo),
+        )
+        roles_exp = json.loads(rpath_b2.read_text(encoding="utf-8"))["sessions"]
+        for c_e in (c_exp_t, c_exp_nt):
+            assert roles_exp[c_e]["agentName"] is None, (tok, c_e)
+            assert roles_exp[c_e]["agentNameSource"] == "explicit_blocked", (tok, c_e)
+            assert not any("PRIVATE-" in m for m in _preinv(cfg_b2, c_e)[0]), (tok, c_e)
+
+    assert len(board_b2.list_messages(alice_ctx_b2, unread_only=True)["messages"]) == 1
+    assert len(board_b2.list_messages(swarm_ctx_b2, unread_only=True)["messages"]) == 1
+
+    # ── 3. R52-C-B3: record_team_member & _mirror_spawned_member refuse lead names & sanitize lead types ──
+    st_mir = tmp_path / "st-r52-mirror"
+    tm_mir = team_name_for_session(root_sid)
+    for bad_name in ("pact_orchestrator", "orchestrator", "lead", "team-lead", "PACT:pact-orchestrator"):
+        assert (
+            record_team_member(
+                st_mir,
+                team_name=tm_mir,
+                session_id=root_sid,
+                cwd=str(repo),
+                name=bad_name,
+                agent_type="pact-backend-coder",
+            )
+            is None
+        ), bad_name
+        ev_bad_name = adapter.normalize(
+            _base_frame(
+                "PostToolUse",
+                conversationId=root_sid,
+                rootConversationId=root_sid,
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+                toolCall={
+                    "id": f"t-mir-name-{bad_name}",
+                    "name": "invoke_subagent",
+                    "args": {"TypeName": "pact-backend-coder", "Name": bad_name, "Prompt": "work"},
+                },
+                result='{"conversationId": "dd520001-1111-4111-8111-000000000001"}',
+            ),
+            default_role="lead",
+        )
+        bridge_mod._mirror_spawned_member(st_mir, ev_bad_name)
+        ev_unnamed_lead = adapter.normalize(
+            _base_frame(
+                "PostToolUse",
+                conversationId=root_sid,
+                rootConversationId=root_sid,
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+                toolCall={
+                    "id": f"t-mir-type-{bad_name}",
+                    "name": "invoke_subagent",
+                    "args": {"TypeName": bad_name, "Prompt": "work"},
+                },
+                result='{"conversationId": "dd520002-1111-4111-8111-000000000002"}',
+            ),
+            default_role="lead",
+        )
+        bridge_mod._mirror_spawned_member(st_mir, ev_unnamed_lead)
+    assert not (st_mir / "teams" / tm_mir / "config.json").exists()
+
+    # Safe explicit Name + lead TypeName still records sanitized TEAMMATE_FALLBACK_AGENT_TYPE
+    for idx, bad_type in enumerate(("orchestrator", "team-lead", "lead", "pact_orchestrator"), start=1):
+        rec_safe = record_team_member(
+            st_mir,
+            team_name=tm_mir,
+            session_id=root_sid,
+            cwd=str(repo),
+            name=f"safe-worker-{idx}",
+            agent_type=bad_type,
+        )
+        assert rec_safe is not None
+        mem_entry = next(m for m in rec_safe["members"] if m["name"] == f"safe-worker-{idx}")
+        assert mem_entry["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE, bad_type
+
+    # ── 4. R52-C-S2: role="unknown" NEVER promotes to lead & strips lead agentType/agentName ──
+    u_cid = "ee520001-1111-4111-8111-000000000001"
+    for bad_t, bad_n in (
+        ("pact-orchestrator", "team-lead"),
+        ("PACT:pact-orchestrator", "pact_orchestrator"),
+        ("orchestrator", "lead"),
+        ("team-lead", "PACT:orchestrator"),
+    ):
+        ev_u = adapter.normalize(
+            _base_frame(
+                "PreInvocation",
+                conversationId=u_cid,
+                lastUserInput="hi",
+                role="unknown",
+                agentType=bad_t,
+                agentName=bad_n,
+            ),
+            default_role="lead",
+        )
+        leg_u = json.loads(adapter.legacy_stdin(ev_u).data.decode("utf-8"))
+        assert ev_u.actor.role == "unknown", (bad_t, bad_n, ev_u.actor)
+        assert ev_u.actor.type is None and ev_u.actor.name is None, (bad_t, bad_n, ev_u.actor)
+        assert "agent_type" not in leg_u and "agent_name" not in leg_u, (bad_t, bad_n, leg_u)
+
+        _mu, evs_bu, leg_bu = _preinv(
+            cfg_b2,
+            u_cid,
+            root_conv=None,
+            role="unknown",
+            agentType=bad_t,
+            agentName=bad_n,
+        )
+        assert len(evs_bu) == 1 and evs_bu[0].actor.role == "unknown", (bad_t, bad_n, evs_bu)
+        assert evs_bu[0].actor.type is None and evs_bu[0].actor.name is None, (bad_t, bad_n, evs_bu)
+        assert "agent_type" not in leg_bu[0] and "agent_name" not in leg_bu[0], (bad_t, bad_n, leg_bu)
+
+    # ── 5. R52-B1: _resolve_state_root & live enforced PreToolUse deny under bad HOME + ~// containment ──
+    evil_home = tmp_path / "evil-space-home"
+    evil_home.mkdir()
+    cfg_no_st = BridgeConfig(
+        mode="enforce",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=None,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    cfg_no_st_file = tmp_path / "enforce-no-st.json"
+    cfg_no_st_file.write_text(
+        json.dumps(
+            {
+                "mode": "enforce",
+                "enforceGates": ["git_commit_check"],
+                "defaultRole": "unknown",
+                "pluginRoot": str(plugin_root()),
+                "warmWorker": False,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    for bad_home in ("", "   ", f" {evil_home}", "relative-home"):
+        with monkeypatch.context() as mp:
+            mp.delenv("PACT_HOME", raising=False)
+            mp.setenv("HOME", bad_home)
+            with pytest.raises(UnsafeStatePathError):
+                bridge_mod._resolve_state_root(cfg_no_st)
+            cli_out = io.StringIO()
+            cli_err = io.StringIO()
+            rc = bridge_mod.run_cli_hook(
+                ["--event", "PreToolUse", "--config", str(cfg_no_st_file)],
+                stdin=io.StringIO(
+                    json.dumps(
+                        _base_frame(
+                            "PreToolUse",
+                            conversationId=root_sid,
+                            cwd=str(repo),
+                            toolCall={"id": "t-r52-b1", "name": "run_command", "args": {"CommandLine": "echo hi"}},
+                        )
+                    )
+                ),
+                stdout=cli_out,
+                stderr=cli_err,
+            )
+            assert rc == 0
+            resp = json.loads(cli_out.getvalue())
+            assert resp["decision"] == "deny", (bad_home, resp)
+            assert ag_mod._home_roots() == (None, None), bad_home
+            assert ag_mod._trusted_roots(["~/repo"]) == (set(), ()), bad_home
+            assert ag_mod._resolve_simulation_target("~/bad/CLAUDE.md", str(repo)) == Path("~/bad/CLAUDE.md")
+    assert not (evil_home / ".pact").exists()
+    assert not Path("/.pact").exists()
+
+    # ~//<abs> containment strictly inside $HOME
+    good_home = tmp_path / "good-home-r52"
+    good_home.mkdir()
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", str(good_home))
+        assert bridge_mod._expand_path_strict("~//tmp/escape", label="state_root") == (
+            good_home / "tmp" / "escape"
+        )
+        assert ag_mod._resolve_simulation_target("~//etc/CLAUDE.md", str(repo)) == (
+            good_home / "etc" / "CLAUDE.md"
+        )

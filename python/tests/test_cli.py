@@ -4991,3 +4991,243 @@ def test_r50_c_s2_cli_antigravity_paths_reject_relative_tilde_home(
             assert not any(
                 "relative-home" in p or "decoy-root-sym " in p for p in probed_symlinks
             ), (pad_label, probed_symlinks)
+
+
+def test_cycle52_r52_s1_s2_s3_cli_tilde_env_doctor_plugin_root_and_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Cycle 52 (R52-S1/S2/S3/N1 + B7): strict env['HOME'] expansion, ~// containment, doctor parity-matrix plugin-root fail-closed, NUL PACT_PLUGIN_ROOT, and safe doctor_home."""
+    from pact_harness import state_contract as sc_mod
+
+    ambient_home = tmp_path / "ambient-home"
+    ambient_home.mkdir()
+    explicit_home = tmp_path / "explicit-home"
+    explicit_home.mkdir()
+    abs_state = tmp_path / "abs-state"
+    abs_state.mkdir()
+    empty_agy = tmp_path / "empty-agy"
+    empty_agy.mkdir()
+
+    # 1) R52-S1: _expand_cli_tilde_path & _resolve_validated_state_root honor explicit env["HOME"]
+    #    and fail closed when env={} while ambient os.environ["HOME"] == "" or leading-space HOME.
+    with monkeypatch.context() as mp_env:
+        mp_env.setenv("HOME", str(ambient_home))
+        exp_custom, err_custom = cli._expand_cli_tilde_path(
+            "~/plugin", env={"HOME": str(explicit_home)}
+        )
+        assert err_custom is None and exp_custom == explicit_home / "plugin"
+
+        exp_bare, err_bare = cli._expand_cli_tilde_path(
+            "~", env={"HOME": str(explicit_home)}
+        )
+        assert err_bare is None and exp_bare == explicit_home
+
+        exp_lead_ws, err_lead_ws = cli._expand_cli_tilde_path(
+            "~/plugin", env={"HOME": " /tmp/evil"}
+        )
+        assert exp_lead_ws is None and err_lead_ws is not None
+        assert "unexpandable home prefix" in err_lead_ws
+
+        sr_explicit, sr_err, _, _ = cli._resolve_validated_state_root(
+            "antigravity", env={"HOME": str(explicit_home)}
+        )
+        assert sr_err is None and sr_explicit is not None
+        assert sr_explicit.path == explicit_home / ".pact"
+
+        sr_ws, sr_ws_err, _, _ = cli._resolve_validated_state_root(
+            "antigravity", env={"HOME": " /tmp/evil"}
+        )
+        assert sr_ws is None and sr_ws_err is not None
+        assert "HOME must be an absolute path" in sr_ws_err
+
+    with monkeypatch.context() as mp_empty:
+        mp_empty.setenv("HOME", "")
+        exp_empty, err_empty = cli._expand_cli_tilde_path("~/plugin", env={})
+        assert exp_empty is None and err_empty is not None
+        assert "unexpandable home prefix" in err_empty
+
+        sr_empty, sr_empty_err, _, _ = cli._resolve_validated_state_root(
+            "antigravity", env={}
+        )
+        assert sr_empty is None and sr_empty_err is not None
+        assert "HOME must be a non-empty absolute path" in sr_empty_err
+
+    # 2) R52-S2 / R52-N1: ~//<abs> stays strictly inside $HOME across CLI & paths helpers,
+    #    and paths._probe handles NUL bytes cleanly.
+    for raw_double in ("~//etc/escape", "~///tmp/escape", "~\\//etc/escape"):
+        exp_dbl, err_dbl = cli._expand_cli_tilde_path(
+            raw_double, env={"HOME": str(explicit_home)}
+        )
+        assert err_dbl is None and exp_dbl is not None, (raw_double, err_dbl)
+        assert exp_dbl.is_relative_to(explicit_home), (raw_double, exp_dbl)
+        assert exp_dbl not in {Path("/etc/escape"), Path("/tmp/escape")}
+
+    with monkeypatch.context() as mp_dbl:
+        mp_dbl.setenv("HOME", str(explicit_home))
+        resolved_pr = paths.resolve_plugin_root(
+            env={"PACT_PLUGIN_ROOT": "~//tmp/escape"}
+        )
+        assert resolved_pr == explicit_home / "tmp" / "escape"
+        resolved_sr = paths.resolve_state_root(
+            adapter="antigravity",
+            env={"PACT_HOME": "~//tmp/escape"},
+            home=explicit_home,
+        )
+        assert resolved_sr.path == explicit_home / "tmp" / "escape"
+        v_pr, v_pr_err, v_pr_invalid = cli._resolve_validated_env_plugin_root(
+            harness_root=None,
+            env={"HOME": str(explicit_home), "PACT_PLUGIN_ROOT": "~//tmp/escape"},
+        )
+        assert v_pr_err is None and v_pr_invalid is False
+        assert v_pr == explicit_home / "tmp" / "escape"
+    assert paths._probe("/usr/bin/python3\x00bad") is None
+
+    # 3) R52-S3: _cmd_doctor with invalid tilde PACT_PLUGIN_ROOT + planted CWD hooks/hooks.json
+    #    NEVER calls resolve_plugin_root() and NEVER reads CWD hooks inside parity validator;
+    #    NUL-byte & ANSI PACT_PLUGIN_ROOT return clean JSON EXIT_PROBLEM without traceback.
+    work_cwd = tmp_path / "work-cwd-r52-s3"
+    (work_cwd / "relative-home" / "plugin" / "hooks").mkdir(parents=True)
+    (work_cwd / "relative-home" / "plugin" / "hooks" / "hooks.json").write_text(
+        "{corrupt json planted in relative-home", encoding="utf-8"
+    )
+    (work_cwd / "hooks").mkdir(parents=True)
+    (work_cwd / "hooks" / "hooks.json").write_text(
+        "{corrupt json planted in cwd", encoding="utf-8"
+    )
+    real_harness_root = paths.find_harness_root()
+    assert real_harness_root is not None
+
+    with monkeypatch.context() as mp_s3:
+        mp_s3.chdir(work_cwd)
+        mp_s3.setenv("HOME", "relative-home")
+        mp_s3.setenv("PACT_PLUGIN_ROOT", "~/plugin")
+        mp_s3.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy))
+        resolve_calls: list[dict[str, object]] = []
+        orig_resolve_pr = cli.resolve_plugin_root
+
+        def _spy_resolve_pr(*args: object, **kwargs: object) -> Path | None:
+            resolve_calls.append({"args": args, "kwargs": kwargs})
+            return orig_resolve_pr(*args, **kwargs)
+
+        mp_s3.setattr(cli, "resolve_plugin_root", _spy_resolve_pr)
+        rc_s3 = cli.main(
+            [
+                "doctor",
+                "--adapter",
+                "antigravity",
+                "--state-root",
+                str(abs_state),
+                "--json",
+            ]
+        )
+        cap_s3 = capsys.readouterr()
+        assert rc_s3 == cli.EXIT_PROBLEM, cap_s3
+        assert "Traceback" not in cap_s3.err, cap_s3.err
+        assert resolve_calls == [], f"resolve_plugin_root must not run on invalid tilde: {resolve_calls}"
+        doc_s3 = json.loads(cap_s3.out)
+        assert doc_s3["plugin_root"] is None
+        assert any(
+            "plugin root invalid: PACT_PLUGIN_ROOT" in err and "unexpandable home prefix" in err
+            for err in doc_s3["errors"]
+        ), doc_s3["errors"]
+        assert not any(
+            "cannot compute live registration coverage" in err for err in doc_s3["errors"]
+        ), doc_s3["errors"]
+
+        # Direct _validate_antigravity_parity_matrix(..., allow_resolve_plugin_root=True)
+        # ALSO guards via _resolve_validated_env_plugin_root and never calls resolve_plugin_root.
+        _, direct_errs = cli._validate_antigravity_parity_matrix(
+            real_harness_root, registry=None, plugin_root=None
+        )
+        assert resolve_calls == [], f"parity validator called raw resolve_plugin_root: {resolve_calls}"
+        assert not any("cannot compute live registration coverage" in e for e in direct_errs), direct_errs
+
+    for ctrl_label, bad_pr in (
+        ("nul_plugin_root", "/tmp/x\x00y"),
+        ("ansi_plugin_root", "/tmp/x\x1b[31my"),
+    ):
+        with monkeypatch.context() as mp_ctrl:
+            mp_ctrl.setenv("HOME", str(explicit_home))
+            mp_ctrl.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy))
+            # os.environ rejects embedded NUL on Linux; inject via monkeypatched environ mapping if needed.
+            if "\x00" in bad_pr:
+                fake_env = dict(os.environ)
+                fake_env["PACT_PLUGIN_ROOT"] = bad_pr
+                mp_ctrl.setattr(cli.os, "environ", fake_env)
+            else:
+                mp_ctrl.setenv("PACT_PLUGIN_ROOT", bad_pr)
+            rc_ctrl = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    str(abs_state),
+                    "--json",
+                ]
+            )
+            cap_ctrl = capsys.readouterr()
+        assert rc_ctrl == cli.EXIT_PROBLEM, (ctrl_label, cap_ctrl)
+        assert "Traceback" not in cap_ctrl.err, (ctrl_label, cap_ctrl.err)
+        doc_ctrl = json.loads(cap_ctrl.out)
+        assert doc_ctrl["plugin_root"] is None, (ctrl_label, doc_ctrl["plugin_root"])
+        assert any(
+            "plugin root invalid: PACT_PLUGIN_ROOT must not contain NUL or control/bidi characters" in err
+            for err in doc_ctrl["errors"]
+        ), (ctrl_label, doc_ctrl["errors"])
+
+    # 4) B7: HOME="" / " /tmp/evil" / "relative-home" NEVER pass Path("/") or relative home
+    #    to resolve_memory_dir() or state_contract in _cmd_doctor().
+    for bad_home_label, bad_home_val in (
+        ("empty_home", ""),
+        ("leading_space_home", " /tmp/evil"),
+        ("relative_home", "relative-home"),
+    ):
+        recorded_homes: list[tuple[str, Path | None]] = []
+
+        def _spy_mem(*, home: Path | None = None) -> Path:
+            recorded_homes.append(("memory", home))
+            return paths.resolve_memory_dir(home=home)
+
+        def _spy_cp(**kwargs: Any) -> dict[str, Any]:
+            recorded_homes.append(("contract_payload", kwargs.get("home")))
+            return sc_mod.contract_payload(**kwargs)
+
+        def _spy_cprob(**kwargs: Any) -> list[str]:
+            recorded_homes.append(("contract_problems", kwargs.get("home")))
+            return sc_mod.contract_problems(**kwargs)
+
+        with monkeypatch.context() as mp_bh:
+            mp_bh.setenv("HOME", bad_home_val)
+            mp_bh.delenv("PACT_PLUGIN_ROOT", raising=False)
+            mp_bh.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy))
+            mp_bh.setattr(cli, "resolve_memory_dir", _spy_mem)
+            mp_bh.setattr(sc_mod, "contract_payload", _spy_cp)
+            mp_bh.setattr(sc_mod, "contract_problems", _spy_cprob)
+            rc_bh = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    str(abs_state),
+                    "--json",
+                ]
+            )
+            cap_bh = capsys.readouterr()
+        assert rc_bh == cli.EXIT_OK, (bad_home_label, cap_bh)
+        assert "Traceback" not in cap_bh.err, (bad_home_label, cap_bh.err)
+        assert recorded_homes == [], (bad_home_label, recorded_homes)
+        doc_bh = json.loads(cap_bh.out)
+        assert doc_bh["memory_dir"] is None, (bad_home_label, doc_bh["memory_dir"])
+        assert doc_bh["compat_writes"] == {}, (bad_home_label, doc_bh["compat_writes"])
+        assert any("memory directory unavailable:" in n for n in doc_bh["notes"]), (
+            bad_home_label,
+            doc_bh["notes"],
+        )
+        assert any("state contract home-pinned checks skipped:" in n for n in doc_bh["notes"]), (
+            bad_home_label,
+            doc_bh["notes"],
+        )

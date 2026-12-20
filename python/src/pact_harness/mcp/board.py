@@ -39,8 +39,23 @@ HOST_DRAIN_MAX_BYTES = 8 * 1024 * 1024
 HOST_MESSAGE_FIELDS = ("id", "from", "message", "text", "payload", "task_id", "timestamp")
 STATE_VERSION = 1
 NAME_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+LEAD_AGENT_TYPE = "pact-orchestrator"
+LEAD_IMPERSONATING_TOKENS: frozenset[str] = frozenset(
+    {LEAD_AGENT_TYPE, "team-lead", "lead", "orchestrator"}
+)
 RESERVED_NAMES = frozenset(
-    {"team-lead", "main", "lead", "user", "peer", "external", "unknown", "solo"}
+    {
+        "team-lead",
+        "main",
+        "lead",
+        "orchestrator",
+        "pact-orchestrator",
+        "user",
+        "peer",
+        "external",
+        "unknown",
+        "solo",
+    }
 )
 TEACHBACK_FIELDS = (
     "understanding",
@@ -83,6 +98,41 @@ class BoardError(ValueError):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def strip_pact_namespace(value: str) -> str:
+    """Strip one optional leading ``PACT:``/``pact:`` plugin namespace prefix."""
+    return value[5:] if len(value) >= 5 and value[:5].lower() == "pact:" else value
+
+
+def is_lead_impersonating_value(value: Any) -> bool:
+    """Return True if ``value`` impersonates a lead persona across NFKC/namespace/slug forms.
+
+    Matches all four canonical lead persona tokens (``pact-orchestrator``,
+    ``team-lead``, ``lead``, ``orchestrator``) after NFKC normalization,
+    optional ``PACT:``/``pact:`` namespace stripping, casefolding, and
+    non-alphanumeric-to-hyphen slug collapse (covering underscore, space,
+    punctuation, mixed-case, and fullwidth Unicode variants).
+    """
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    if not cleaned:
+        return False
+    nfkc = unicodedata.normalize("NFKC", cleaned).strip()
+    if not nfkc:
+        return False
+    for candidate in (nfkc, strip_pact_namespace(nfkc).strip()):
+        if not candidate:
+            continue
+        folded = candidate.casefold()
+        if folded in LEAD_IMPERSONATING_TOKENS:
+            return True
+        slug = re.sub(r"[^a-z0-9-]+", "-", folded)
+        slug = re.sub(r"-+", "-", slug).strip("-")
+        if slug in LEAD_IMPERSONATING_TOKENS:
+            return True
+    return False
 
 
 def _now() -> str:
@@ -249,6 +299,11 @@ def _validate_actor_record(value: Any, label: str) -> None:
         _require_text(actor.get(field), f"{label}.{field}")
     if actor["role"] not in {"lead", "teammate"}:
         raise BoardError("malformed_state", f"{label}.role is invalid")
+    if actor["role"] == "teammate":
+        if is_lead_impersonating_value(actor["name"]):
+            raise BoardError("malformed_state", f"{label}.name cannot impersonate lead")
+        if is_lead_impersonating_value(actor["agent_type"]):
+            raise BoardError("malformed_state", f"{label}.agent_type cannot impersonate lead")
     _require_boolean(actor.get("active"), f"{label}.active")
     if actor.get("joined_at") is not None:
         _require_text(actor["joined_at"], f"{label}.joined_at")
@@ -871,8 +926,13 @@ class Board:
     ) -> dict[str, Any]:
         normalized = _slug(name)
         normalized_type = _agent_type(agent_type)
-        if normalized_type == "pact-orchestrator":
-            raise BoardError("invalid_agent_type", "teammates cannot bind the orchestrator profile")
+        if is_lead_impersonating_value(normalized):
+            raise BoardError("reserved_name", f"name is reserved: {normalized}")
+        if is_lead_impersonating_value(normalized_type):
+            raise BoardError(
+                "invalid_agent_type",
+                "teammates cannot bind a lead-impersonating profile",
+            )
         token = _new_token()
 
         def add(state: dict[str, Any]) -> dict[str, Any]:

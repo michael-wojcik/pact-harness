@@ -9482,15 +9482,19 @@ def test_cycle51_r51_c_b2_safe_home_and_r51_b_s1_empty_home(
     valid_home = tmp_path / "r51-valid-home"
     valid_home.mkdir()
 
-    # 1) R51-C-B2 / R51-S1: resolve_antigravity_home rejects relative/empty/whitespace HOME
-    #    via os.environ, explicit env mapping, and explicit relative home=, while keeping
-    #    absolute overrides and unset HOME (pwd lookup) working.
-    for bad_home in ("relative-home", "", "   "):
+    # 1) R51-C-B2 / R51-S1 / NIT-R52-01 (D18): _safe_expanduser and resolve_antigravity_home
+    #    reject relative/empty/whitespace/leading-space HOME via os.environ, explicit env mapping,
+    #    and explicit relative home=, while keeping absolute overrides and unset HOME working.
+    from pact_harness.install.antigravity import _safe_expanduser
+
+    for bad_home in ("relative-home", "", "   ", " /tmp/evil"):
         with monkeypatch.context() as mp:
             mp.setenv("HOME", bad_home)
             for agy_env in ({}, {"ANTIGRAVITY_CONFIG_DIR": "~"}, {"ANTIGRAVITY_CONFIG_DIR": "~/agy"}):
                 with pytest.raises(AntigravityInstallError):
                     resolve_antigravity_home(env=agy_env)
+            with pytest.raises(AntigravityInstallError, match="unexpandable home prefix"):
+                _safe_expanduser("~/tmp/foo", "antigravity_home")
             assert (
                 resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": str(abs_override)})
                 == abs_override
@@ -9498,6 +9502,8 @@ def test_cycle51_r51_c_b2_safe_home_and_r51_b_s1_empty_home(
         # Explicit env mapping with bad HOME fails even when os.environ["HOME"] is valid
         with monkeypatch.context() as mp:
             mp.setenv("HOME", str(valid_home))
+            with pytest.raises(AntigravityInstallError, match="unexpandable home prefix"):
+                _safe_expanduser("~/tmp/foo", "antigravity_home", env={"HOME": bad_home})
             for agy_env in (
                 {"HOME": bad_home},
                 {"HOME": bad_home, "ANTIGRAVITY_CONFIG_DIR": "~"},
@@ -9506,6 +9512,14 @@ def test_cycle51_r51_c_b2_safe_home_and_r51_b_s1_empty_home(
                 with pytest.raises(AntigravityInstallError):
                     resolve_antigravity_home(env=agy_env)
 
+    # Positive controls for _safe_expanduser with explicit env and ambient HOME
+    assert _safe_expanduser("~/tmp/foo", "antigravity_home", env={"HOME": str(valid_home)}) == (
+        valid_home / "tmp" / "foo"
+    )
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", str(valid_home))
+        assert _safe_expanduser("~/tmp/foo", "antigravity_home") == valid_home / "tmp" / "foo"
+
     # Explicit valid HOME in env mapping is honored
     assert (
         resolve_antigravity_home(
@@ -9513,9 +9527,10 @@ def test_cycle51_r51_c_b2_safe_home_and_r51_b_s1_empty_home(
         )
         == valid_home / "agy"
     )
-    # Explicit relative home= argument is rejected
-    with pytest.raises(AntigravityInstallError, match="not absolute"):
-        resolve_antigravity_home(env={}, home=Path("relative-home"))
+    # Explicit relative and leading-space home= arguments are rejected
+    for bad_home_arg in ("relative-home", " /tmp/evil", "", "   "):
+        with pytest.raises(AntigravityInstallError):
+            resolve_antigravity_home(env={}, home=Path(bad_home_arg))
     # Unset HOME falls back cleanly to POSIX pwd lookup
     with monkeypatch.context() as mp:
         mp.delenv("HOME", raising=False)
@@ -9715,3 +9730,223 @@ def test_cycle51_r51_c_b2_safe_home_and_r51_b_s1_empty_home(
     assert proc_unset.returncode == 0, proc_unset.stderr
     assert "simulated broken pact_harness" in proc_unset.stderr
     assert json.loads(proc_unset.stdout.strip()) == {"decision": "allow"}
+
+
+def test_cycle52_r52_c_s1_double_slash_and_r52_c_n1_1mib_shim_peek(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R52-C-S1/R52-S2/R52-N1 & R52-C-N1: keep ~//<abs> strictly contained inside $HOME across installer APIs and upgrade generated pure-stdlib shim peek to bounded 1 MiB."""
+    import ast
+    import time
+
+    from pact_harness.install.antigravity import _safe_expanduser
+
+    source = pin_plugin_root()
+    fake_home = tmp_path / "r52-home"
+    fake_home.mkdir()
+    outside_dir = tmp_path / "r52-outside"
+    outside_dir.mkdir()
+    outside_abs = str(outside_dir.resolve())
+    outside_rel = outside_abs.lstrip("/")
+    expected_inside = fake_home / outside_rel
+
+    # 1) R52-C-S1 / R52-S2 / R52-N1: ~//<abs>, ~///<abs>, ~\\//<abs> stay strictly inside $HOME
+    double_slash_variants = (
+        f"~//{outside_rel}",
+        f"~///{outside_rel}",
+        f"~\\//{outside_rel}",
+    )
+    for variant in double_slash_variants:
+        # Explicit env={"HOME": ...}
+        assert _safe_expanduser(variant, "antigravity_home", env={"HOME": str(fake_home)}) == (
+            expected_inside
+        )
+        assert (
+            resolve_antigravity_home(
+                env={"HOME": str(fake_home), "ANTIGRAVITY_CONFIG_DIR": variant}
+            )
+            == expected_inside
+        )
+        # Ambient os.environ["HOME"]
+        with monkeypatch.context() as mp:
+            mp.setenv("HOME", str(fake_home))
+            assert _safe_expanduser(variant, "antigravity_home") == expected_inside
+            assert (
+                resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": variant})
+                == expected_inside
+            )
+
+    # End-to-end install_antigravity() and uninstall_antigravity() with ~//<abs> never touch outside_dir
+    outside_sentinel = outside_dir / "plugins" / PLUGIN_NAME
+    assert not outside_sentinel.exists()
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", str(fake_home))
+        mp.setenv("ANTIGRAVITY_CONFIG_DIR", f"~//{outside_rel}")
+        res_env = install_antigravity(source, antigravity_home=None)
+        assert res_env.plugin_dir == expected_inside / "plugins" / PLUGIN_NAME
+        assert (expected_inside / "plugins" / PLUGIN_NAME / MANIFEST_NAME).is_file()
+        assert not outside_sentinel.exists()
+
+        # Plant an independent valid install at outside_dir so uninstall proves it ONLY deletes inside $HOME
+        outside_installed = install_antigravity(source, antigravity_home=outside_dir)
+        assert (outside_installed.plugin_dir / MANIFEST_NAME).is_file()
+
+        uninstalled = uninstall_antigravity(antigravity_home=None)
+        assert uninstalled.plugin_dir == expected_inside / "plugins" / PLUGIN_NAME
+        assert not (expected_inside / "plugins" / PLUGIN_NAME).exists()
+        # Outside install must remain completely untouched
+        assert (outside_installed.plugin_dir / MANIFEST_NAME).is_file()
+
+    # Also verify explicit env={"HOME": ...} on install/uninstall with antigravity_home="~//<abs>"
+    res_explicit = install_antigravity(
+        source,
+        antigravity_home=f"~//{outside_rel}",
+        env={"HOME": str(fake_home)},
+    )
+    assert res_explicit.plugin_dir == expected_inside / "plugins" / PLUGIN_NAME
+    assert (expected_inside / "plugins" / PLUGIN_NAME / MANIFEST_NAME).is_file()
+    uninstall_explicit = uninstall_antigravity(
+        antigravity_home=f"~//{outside_rel}",
+        env={"HOME": str(fake_home)},
+    )
+    assert uninstall_explicit.plugin_dir == expected_inside / "plugins" / PLUGIN_NAME
+    assert not (expected_inside / "plugins" / PLUGIN_NAME).exists()
+    assert (outside_installed.plugin_dir / MANIFEST_NAME).is_file()
+
+    # 2) R52-C-N1: Pure-stdlib AST check on rendered hook shim (non_stdlib == [])
+    shim_src = _render_hook_shim(None)
+    shim_ast = ast.parse(shim_src)
+    shim_imports: set[str] = set()
+    for node in ast.walk(shim_ast):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                shim_imports.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            shim_imports.add(node.module.split(".")[0])
+    non_stdlib = sorted(
+        mod for mod in shim_imports if mod not in sys.stdlib_module_names and mod != "pact_harness"
+    )
+    assert non_stdlib == [], non_stdlib
+
+    # Set up deterministic broken-import shim plugin with enforcing pact-config.json
+    shim_dir = tmp_path / "r52-shim-plugin"
+    (shim_dir / "scripts").mkdir(parents=True)
+    shim_path = shim_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(shim_src, encoding="utf-8")
+    shim_path.chmod(0o755)
+    (shim_dir / CONFIG_NAME).write_text(
+        json.dumps({"mode": "enforce", "warmWorker": False}) + "\n", encoding="utf-8"
+    )
+
+    broken_pkg_root = _make_broken_pact_harness_src(tmp_path, "r52-broken-src")
+    broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    broken_env["PYTHONPATH"] = str(broken_pkg_root)
+    broken_env["HOME"] = str(fake_home)
+    _assert_broken_pact_harness_shadows(broken_env)
+
+    # Also verify shim denies leading-space HOME=" /tmp/evil" and does not escape on ~//<abs>
+    evil_outside_cfg = outside_dir / "evil-off.json"
+    evil_outside_cfg.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}) + "\n",
+        encoding="utf-8",
+    )
+    evil_outside_rel = str(evil_outside_cfg.resolve()).lstrip("/")
+    for label, env_override, cfg_arg in (
+        ("leading_space_home", {"HOME": f" {outside_abs}"}, f"~/{evil_outside_cfg.name}"),
+        ("double_slash_contained", {"HOME": str(fake_home)}, f"~//{evil_outside_rel}"),
+    ):
+        proc_sec = subprocess.run(
+            [sys.executable, "-P", str(shim_path), "--event", "PreToolUse", "--config", cfg_arg],
+            input="{}",
+            capture_output=True,
+            text=True,
+            cwd=str(shim_dir),
+            env={**broken_env, **env_override},
+            timeout=15,
+        )
+        assert proc_sec.returncode == 0, (label, proc_sec.stderr)
+        assert "simulated broken pact_harness" in proc_sec.stderr, (label, proc_sec.stderr)
+        assert json.loads(proc_sec.stdout.strip())["decision"] == "deny", (label, proc_sec.stdout)
+
+    # 2a) Valid ~16 KiB JSON payload where "hookEventName": "PreToolUse" appears AFTER byte 8,192
+    #     (--event omitted) -> shim peeks full <= 1 MiB JSON and emits fail-closed deny at exit 0
+    late_event_payload = json.dumps(
+        {
+            "conversationId": "conv-r52-late-event",
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "echo " + ("p" * 16_000)},
+            },
+            "hookEventName": "PreToolUse",
+        }
+    )
+    assert late_event_payload.index('"hookEventName"') > 8192
+    proc_16k = subprocess.run(
+        [sys.executable, "-P", str(shim_path)],
+        input=late_event_payload,
+        capture_output=True,
+        text=True,
+        cwd=str(shim_dir),
+        env=broken_env,
+        timeout=15,
+    )
+    assert proc_16k.returncode == 0, proc_16k.stderr
+    assert "simulated broken pact_harness" in proc_16k.stderr
+    out_16k = json.loads(proc_16k.stdout.strip())
+    assert out_16k["decision"] == "deny", out_16k
+    assert out_16k["reason"].startswith("PACT harness unavailable:")
+
+    # 2b) Oversized > 1 MiB payload with leading "hookEventName": "PreToolUse" -> fails closed
+    #     promptly via 4 KiB head-prefix fallback without hanging
+    oversized_payload = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "z" * 1_100_000}},
+        }
+    )
+    assert len(oversized_payload.encode("utf-8")) > 1_048_576
+    t0_over = time.monotonic()
+    proc_over = subprocess.run(
+        [sys.executable, "-P", str(shim_path)],
+        input=oversized_payload,
+        capture_output=True,
+        text=True,
+        cwd=str(shim_dir),
+        env=broken_env,
+        timeout=15,
+    )
+    elapsed_over = time.monotonic() - t0_over
+    assert proc_over.returncode == 0, proc_over.stderr
+    assert "simulated broken pact_harness" in proc_over.stderr
+    assert elapsed_over < 5.0, elapsed_over
+    out_over = json.loads(proc_over.stdout.strip())
+    assert out_over["decision"] == "deny", out_over
+
+    # 2c) Silent open stdin pipe without --event -> exits 0 promptly returning {}
+    t0_silent = time.monotonic()
+    silent_proc = subprocess.Popen(
+        [sys.executable, "-P", str(shim_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=str(shim_dir),
+        env=broken_env,
+    )
+    try:
+        rc_silent = silent_proc.wait(timeout=5.0)
+        elapsed_silent = time.monotonic() - t0_silent
+        silent_out = silent_proc.stdout.read() if silent_proc.stdout else ""
+        silent_err = silent_proc.stderr.read() if silent_proc.stderr else ""
+        assert rc_silent == 0, silent_err
+        assert elapsed_silent < 2.0, elapsed_silent
+        assert "simulated broken pact_harness" in silent_err
+        assert json.loads(silent_out.strip()) == {}
+    finally:
+        for stream in (silent_proc.stdin, silent_proc.stdout, silent_proc.stderr):
+            if stream is not None:
+                stream.close()
+        if silent_proc.poll() is None:
+            silent_proc.kill()
+            silent_proc.wait(timeout=2.0)

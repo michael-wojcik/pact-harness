@@ -14,10 +14,12 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .paths import (
+    _expanded as _expand_tilde,
     is_temp_root,
     resolve_backlog_dir,
     resolve_compat_root,
     resolve_memory_dir,
+    resolve_safe_home,
 )
 
 CONTRACT_ARTIFACT = "docs/state-contract.md"
@@ -357,7 +359,7 @@ def resolved_compat_writes(
     CLAUDE_PROJECT_DIR (or the cwd).
     """
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else Path(home)
+    resolved_home = resolve_safe_home(env=environ) if home is None else Path(home)
     base = Path.cwd() if cwd is None else Path(cwd)
     project = _project_dir(environ, base, resolved_home)
     test_memory_text = (environ.get("PACT_TEST_MEMORY_DIR") or "").strip()
@@ -384,12 +386,7 @@ def resolved_compat_writes(
 
 def _expand(value: str, home: Path) -> Path:
     """Expand ~ against the caller-supplied home, not the process environment."""
-    text = value.strip()
-    if text == "~":
-        return home
-    if text.startswith("~/"):
-        return home / text[2:]
-    return Path(text)
+    return _expand_tilde(value, home)
 
 
 def _project_dir(environ: Mapping[str, str], cwd: Path, home: Path) -> Path:
@@ -416,7 +413,7 @@ def resolve_row(
     ``resolve_plugin_target(scope="workspace", target=...)``.
     """
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else Path(home)
+    resolved_home = resolve_safe_home(env=environ) if home is None else Path(home)
     base = Path.cwd() if cwd is None else Path(cwd)
     state = Path(state_root)
     # C7: one resolver per HOST row, not a second copy of its rules.
@@ -524,7 +521,7 @@ def contract_problems(
        root: the D2 test-only override is being used as a production channel.
     """
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else Path(home)
+    resolved_home = resolve_safe_home(env=environ) if home is None else Path(home)
     state = Path(state_root)
     problems: list[str] = []
     memory_dir = state / "memory"

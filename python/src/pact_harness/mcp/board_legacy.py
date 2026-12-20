@@ -23,7 +23,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Mapping
 
-from .board import BoardError, _validate_namespace
+from ..paths import resolve_safe_home
+from .board import BoardError, _validate_namespace, is_lead_impersonating_value
 from .board_journal import VALID_NAMESPACES
 
 FILE_MODE = 0o600
@@ -62,30 +63,24 @@ def _safe_component(value: Any, label: str) -> str:
 
 
 def _is_cwd_or_home(directory: Path) -> bool:
-    """True when ``directory`` resolves to the process CWD or user home directory."""
+    """True when ``directory`` resolves to the filesystem root, process CWD, or user home directory."""
     try:
         resolved = directory.resolve()
     except (OSError, ValueError, RuntimeError):
+        return True
+    if resolved == Path(resolved.anchor):
         return True
     try:
         if resolved == Path.cwd().resolve():
             return True
     except (OSError, ValueError, RuntimeError):
         pass
-    candidates: list[Path] = []
     try:
-        candidates.append(Path.home())
+        safe_home = resolve_safe_home()
+        if resolved == safe_home.resolve():
+            return True
     except (OSError, ValueError, RuntimeError):
         pass
-    raw_home = os.environ.get("HOME", "").strip()
-    if raw_home:
-        candidates.append(Path(raw_home))
-    for candidate in candidates:
-        try:
-            if resolved == candidate.resolve():
-                return True
-        except (OSError, ValueError, RuntimeError):
-            pass
     return False
 
 
@@ -886,11 +881,20 @@ class LegacyTransaction:
         if not isinstance(raw_name, str) or not raw_name.strip():
             raise BoardError("malformed_state", f"legacy bridge member name is invalid: {relative}")
         name = _safe_component(raw_name, "member name")
-        if name == lead_name:
+        if (
+            name == lead_name
+            or is_lead_impersonating_value(raw_name)
+            or is_lead_impersonating_value(name)
+        ):
             raise BoardError("malformed_state", f"legacy bridge member cannot impersonate lead: {relative}")
         agent_type = entry.get("agentType")
         if not isinstance(agent_type, str) or not agent_type.strip():
             raise BoardError("malformed_state", f"legacy bridge member agentType is invalid: {relative}")
+        if is_lead_impersonating_value(agent_type):
+            raise BoardError(
+                "malformed_state",
+                f"legacy bridge member agentType cannot impersonate lead: {relative}",
+            )
         joined_at = entry.get("joinedAt")
         if type(joined_at) is not int or joined_at < 0:
             raise BoardError("malformed_state", f"legacy bridge member joinedAt is invalid: {relative}")

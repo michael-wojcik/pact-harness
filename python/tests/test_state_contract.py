@@ -627,3 +627,114 @@ def test_r23_c_s1_resolve_row_is_lazy_for_antigravity_config_dir(tmp_path: Path)
             state_contract.resolve_row(
                 "Antigravity plugin (host config)", state_root=state, env=bad_env, home=home
             )
+
+
+def test_cycle52_r52_n1_tilde_double_slash_contained_in_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cycle 52 (R52-N1/R52-S2/B1/B2): ~//<abs> stays strictly inside home across paths & state_contract, and home=None uses resolve_safe_home."""
+    from pact_harness import paths
+
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    other_home = tmp_path / "other-home"
+    other_home.mkdir()
+    state = tmp_path / "state"
+    state.mkdir()
+
+    # 1) Direct _expand / _expanded containment across ~//, ~///, ~\//, ~\\
+    for raw_val, expected_rel in (
+        ("~//etc/escape", Path("etc/escape")),
+        ("~///tmp/escape", Path("tmp/escape")),
+        ("~\\//tmp/escape", Path("tmp/escape")),
+        ("~\\\\etc/escape", Path("etc/escape")),
+        ("~/", Path(".")),
+        ("~//", Path(".")),
+        ("~\\", Path(".")),
+        ("~", Path(".")),
+        ("~/sub/dir", Path("sub/dir")),
+    ):
+        expected = fake_home if expected_rel == Path(".") else fake_home / expected_rel
+        assert paths._expanded(raw_val, fake_home) == expected, raw_val
+        assert state_contract._expand(raw_val, fake_home) == expected, raw_val
+        assert paths.expand_tilde_path_strict(raw_val, home=fake_home) == expected, raw_val
+
+    assert paths._expanded("/abs/path", fake_home) == Path("/abs/path")
+    assert state_contract._expand("rel/path", fake_home) == Path("rel/path")
+
+    # 2) End-to-end state_contract & paths env expansion never escapes home on ~//<abs>
+    escape_env = {
+        "CLAUDE_PROJECT_DIR": "~//etc/escape",
+        "PACT_TEST_MEMORY_DIR": "~//tmp/escape",
+        "PACT_HOME": "~//tmp/escape",
+    }
+    writes = state_contract.resolved_compat_writes(env=escape_env, home=fake_home, cwd=tmp_path)
+    assert writes["project-memory"].path == fake_home / "etc" / "escape" / ".claude" / "CLAUDE.md"
+    assert writes["memory-db"].path == fake_home / "tmp" / "escape" / "memory.db"
+    assert state_contract.resolve_row(
+        "project memory", state_root=state, env=escape_env, home=fake_home, cwd=tmp_path
+    ) == (fake_home / "etc" / "escape" / ".claude" / "CLAUDE.md",)
+    assert (
+        paths.resolve_state_root(
+            adapter="antigravity", env=escape_env, home=fake_home
+        ).path
+        == fake_home / "tmp" / "escape"
+    )
+
+    # 3) resolve_safe_home & state_contract home=None enforce strict HOME invariants
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", str(other_home))
+        assert paths.resolve_safe_home(env={"HOME": str(fake_home)}) == fake_home
+        writes_env = state_contract.resolved_compat_writes(
+            env={"HOME": str(fake_home)}, cwd=tmp_path
+        )
+        assert writes_env["backlog"].path == fake_home / ".claude" / "pact-backlog"
+        assert state_contract.resolve_row(
+            "backlog", state_root=state, env={"HOME": str(fake_home)}, cwd=tmp_path
+        ) == (fake_home / ".claude" / "pact-backlog",)
+        assert state_contract.contract_problems(
+            state_root=state, env={"HOME": str(fake_home)}, cwd=tmp_path
+        ) == []
+
+    for bad_home in ("", "   ", " /tmp/evil", "relative-home", "/tmp/bad\x00home"):
+        with pytest.raises(ValueError):
+            paths.resolve_safe_home(env={"HOME": bad_home})
+        with pytest.raises(ValueError):
+            paths.resolve_safe_home(home=bad_home)
+        with pytest.raises(ValueError):
+            state_contract.resolved_compat_writes(env={"HOME": bad_home}, cwd=tmp_path)
+        with pytest.raises(ValueError):
+            state_contract.resolve_row("backlog", state_root=state, env={"HOME": bad_home}, cwd=tmp_path)
+        with pytest.raises(ValueError):
+            state_contract.contract_problems(state_root=state, env={"HOME": bad_home}, cwd=tmp_path)
+
+    # Empty ambient os.environ["HOME"] fails closed even when explicit env omits "HOME"
+    with monkeypatch.context() as mp_amb:
+        mp_amb.setenv("HOME", "")
+        with pytest.raises(ValueError):
+            paths.resolve_safe_home(env={})
+        with pytest.raises(ValueError):
+            paths.expand_tilde_path_strict("~/cfg", env={})
+
+    # Lead refinement: valid ambient os.environ["HOME"] still falls through to Path.home()
+    # so monkeypatched/OS Path.home() errors surface, while explicit env["HOME"] bypasses Path.home().
+    with monkeypatch.context() as mp_home_err:
+        mp_home_err.setenv("HOME", str(other_home))
+
+        def _boom_home(cls: type[Path] = Path) -> Path:
+            raise RuntimeError("Could not determine home directory.")
+
+        mp_home_err.setattr(Path, "home", classmethod(_boom_home))
+        assert paths.resolve_safe_home(env={"HOME": str(fake_home)}) == fake_home
+        with pytest.raises(RuntimeError, match="Could not determine home directory"):
+            paths.resolve_safe_home(env={})
+        with pytest.raises(RuntimeError, match="Could not determine home directory"):
+            paths.resolve_safe_home(env=os.environ)
+        with pytest.raises(RuntimeError, match="Could not determine home directory"):
+            paths.expand_tilde_path_strict("~/cfg", env=os.environ)
+
+    # 4) Frozen state-contract count pins remain exact
+    assert len(state_contract.CONTRACT) == 27
+    assert len(state_contract.COMPAT_WRITES) == 4
+    assert len(state_contract.AUDITOR_ALLOWED_TOP) == 17

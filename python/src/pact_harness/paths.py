@@ -50,9 +50,100 @@ def _expanded(value: str, home: Path) -> Path:
     text = value.strip()
     if text == "~":
         return home
-    if text.startswith("~/"):
-        return home / text[2:]
+    if text.startswith(("~/", "~\\")):
+        tail = text[2:].lstrip("/\\")
+        return home / tail if tail else home
     return Path(text)
+
+
+def resolve_safe_home(
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> Path:
+    """Resolve user home directory strictly, rejecting empty, whitespace, NUL, or non-absolute values.
+
+    Precedence:
+      1. Explicit ``home`` parameter (validated as non-empty, NUL-free, and absolute without stripping).
+      2. Explicit ``env["HOME"]`` when ``env is not None and env is not os.environ and "HOME" in env``
+         (never delegates to ``os.environ`` or ``Path.home()``).
+      3. Ambient ``os.environ["HOME"]`` validation (including when ``env is None``, ``env is os.environ``,
+         or ``env`` omits ``"HOME"``), followed by ``Path.home()`` so monkeypatched or OS home-lookup errors
+         still surface cleanly while invalid ambient ``HOME`` values fail closed before ``Path.home()`` runs.
+
+    ``Path(raw_home).is_absolute()`` is tested on the unstripped string so leading-whitespace
+    values like ``HOME=" /tmp/evil"`` fail closed as non-absolute rather than resolving to ``/tmp/evil``.
+    """
+    if home is not None:
+        raw_home = os.fspath(home)
+        if not isinstance(raw_home, str) or not raw_home.strip():
+            raise ValueError("HOME is empty or whitespace")
+        if "\x00" in raw_home:
+            raise ValueError("HOME must not contain NUL byte")
+        candidate = Path(raw_home)
+        if not candidate.is_absolute():
+            raise ValueError(f"home directory {raw_home!r} is not absolute")
+        return candidate
+
+    if env is not None and env is not os.environ and "HOME" in env:
+        env_home = env["HOME"]
+        if not isinstance(env_home, str) or not env_home.strip():
+            raise ValueError("HOME is empty or whitespace")
+        if "\x00" in env_home:
+            raise ValueError("HOME must not contain NUL byte")
+        candidate = Path(env_home)
+        if not candidate.is_absolute():
+            raise ValueError(f"home directory {env_home!r} is not absolute")
+        return candidate
+
+    os_home = os.environ.get("HOME")
+    if os_home is not None:
+        if not os_home.strip():
+            raise ValueError("HOME is empty or whitespace")
+        if "\x00" in os_home:
+            raise ValueError("HOME must not contain NUL byte")
+        candidate = Path(os_home)
+        if not candidate.is_absolute():
+            raise ValueError(f"home directory {os_home!r} is not absolute")
+
+    resolved = Path.home()
+    if "\x00" in str(resolved):
+        raise ValueError("home directory must not contain NUL byte")
+    if not resolved.is_absolute():
+        raise ValueError(f"home directory {str(resolved)!r} is not absolute")
+    return resolved
+
+
+def expand_tilde_path_strict(
+    raw_value: Path | str,
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> Path:
+    """Expand ``~`` strictly against validated ``HOME`` without escaping ``$HOME`` on ``~//<abs>``.
+
+    Raises:
+      - ``ValueError``: NUL byte, empty/whitespace/relative/leading-space ``HOME``, or unexpanded/non-absolute ``~`` result.
+      - ``RuntimeError`` / ``OSError``: OS/pwd failure when expanding an explicit ``~user`` prefix (e.g. unknown user).
+    """
+    raw_text = os.fspath(raw_value)
+    if not isinstance(raw_text, str):
+        raise ValueError(f"path must be a string or Path, got {type(raw_value).__name__}")
+    if "\x00" in raw_text:
+        raise ValueError("path must not contain NUL byte")
+    if raw_text == "~":
+        return resolve_safe_home(env=env, home=home)
+    if raw_text.startswith(("~/", "~\\")):
+        resolved_home = resolve_safe_home(env=env, home=home)
+        tail = raw_text[2:].lstrip("/\\")
+        return resolved_home / tail if tail else resolved_home
+    if raw_text.startswith("~"):
+        expanded = Path(raw_text).expanduser()
+        expanded_text = str(expanded)
+        if "\x00" in expanded_text or expanded_text.startswith("~") or not expanded.is_absolute():
+            raise ValueError(f"unexpandable home prefix {raw_text!r}")
+        return expanded
+    return Path(raw_text)
 
 
 def find_harness_root(start: Path | None = None) -> Path | None:
@@ -320,7 +411,7 @@ def _probe(executable: str) -> tuple[int, int, int] | None:
             check=False,
             env=probe_env,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if completed.returncode != 0:
         return None

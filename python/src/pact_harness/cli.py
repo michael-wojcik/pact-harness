@@ -42,6 +42,7 @@ from .errors import PactHarnessError, VendorError
 from .journal_lifecycle import scan_journals, session_journals
 from .paths import (
     StateRoot,
+    expand_tilde_path_strict,
     find_harness_root,
     plugin_dir,
     plugin_source,
@@ -51,6 +52,7 @@ from .paths import (
     resolve_memory_dir,
     resolve_plugin_root,
     resolve_python,
+    resolve_safe_home,
     resolve_state_root,
 )
 from .runtime.decode import sanitize_directive_text
@@ -2845,7 +2847,9 @@ def _doctor_antigravity_plugin_with_paths(
                         resolved_pact: Path | None = None
                         resolved_claude: Path | None = None
                         try:
-                            resolved_eff = effective_state_root.expanduser().resolve()
+                            resolved_eff = expand_tilde_path_strict(
+                                effective_state_root, env=environ
+                            ).resolve()
                         except (OSError, RuntimeError, ValueError):
                             resolved_eff = effective_state_root
 
@@ -2919,7 +2923,9 @@ def _doctor_antigravity_plugin_with_paths(
                         # pact-config.json stateRoot, effective_state_root, and env PACT_HOME/CLAUDE_CONFIG_DIR.
                         if mcp_arg_state_root is not None:
                             try:
-                                resolved_arg_state = mcp_arg_state_root.expanduser().resolve()
+                                resolved_arg_state = expand_tilde_path_strict(
+                                    mcp_arg_state_root, env=environ
+                                ).resolve()
                             except (OSError, RuntimeError, ValueError):
                                 resolved_arg_state = mcp_arg_state_root
                             if raw_config_state_root is None:
@@ -2932,7 +2938,9 @@ def _doctor_antigravity_plugin_with_paths(
                                     mcp_shape_ok = False
                             else:
                                 try:
-                                    resolved_cfg_state = raw_config_state_root.expanduser().resolve()
+                                    resolved_cfg_state = expand_tilde_path_strict(
+                                        raw_config_state_root, env=environ
+                                    ).resolve()
                                 except (OSError, RuntimeError, ValueError):
                                     resolved_cfg_state = raw_config_state_root
                                 if resolved_arg_state != resolved_cfg_state:
@@ -3053,6 +3061,7 @@ def _validate_antigravity_parity_matrix(
     *,
     registry: HookRegistry | None = None,
     plugin_root: Path | None = None,
+    allow_resolve_plugin_root: bool = True,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Deep-validate ``docs/conformance/antigravity-parity-matrix.json`` (R3-S6/R7-S3/R46-C-S2)."""
     from .conformance.coverage import (
@@ -3450,11 +3459,10 @@ def _validate_antigravity_parity_matrix(
                 reg_candidate = registry.source.parent.parent
                 if (reg_candidate / "hooks" / "hooks.json").is_file():
                     resolved_plugin_root = reg_candidate
-            if resolved_plugin_root is None:
-                try:
-                    resolved_plugin_root = resolve_plugin_root(harness_root=root)
-                except (OSError, RuntimeError, ValueError):
-                    resolved_plugin_root = None
+            if resolved_plugin_root is None and allow_resolve_plugin_root:
+                resolved_plugin_root, _, _ = _resolve_validated_env_plugin_root(
+                    harness_root=root
+                )
             if (
                 resolved_plugin_root is not None
                 and (resolved_plugin_root / "hooks" / "hooks.json").is_file()
@@ -4285,37 +4293,128 @@ def _expand_cli_tilde_path(
     *,
     env: Mapping[str, str] | None = None,
 ) -> tuple[Path | None, str | None]:
-    """Expand ``~`` strictly on ``raw``; reject empty/whitespace/relative HOME or unexpandable tilde (R51-B-S1/R51-S2).
+    """Expand ``~`` strictly on ``raw`` via SSOT ``paths.expand_tilde_path_strict`` (R51-B-S1/R52-S1/R52-C-S1).
 
-    Returns ``(expanded_path, error_suffix)``. When ``raw`` starts with ``~``
-    or ``~/``/``~\\``, an empty/whitespace or relative ``HOME`` fails closed
-    immediately before ``Path.expanduser()`` can silently resolve to ``/`` or CWD.
+    Returns ``(expanded_path, error_suffix)``. Honors explicit ``env["HOME"]``,
+    rejects empty/whitespace/relative/leading-space ``HOME`` before ``Path.home()``,
+    and keeps ``~//<abs>`` contained inside ``$HOME``.
     """
-    environ = os.environ if env is None else env
-    if raw == "~" or raw.startswith(("~/", "~\\")):
-        env_home = environ.get("HOME")
-        if env_home is not None:
-            if not env_home or not env_home.strip() or not Path(env_home).is_absolute():
-                return (
-                    None,
-                    f"has unexpandable home prefix: {_forge_display_text(raw)}",
-                )
     try:
-        expanded = Path(raw).expanduser()
-    except (OSError, RuntimeError, ValueError) as exc:
-        return (
-            None,
-            f"cannot expand home directory: {_forge_display_text(str(exc))}",
-        )
-    expanded_text = str(expanded)
-    if raw.startswith("~") and (
-        expanded_text.startswith("~") or not expanded.is_absolute()
-    ):
+        expanded = expand_tilde_path_strict(raw, env=env)
+    except ValueError:
         return (
             None,
             f"has unexpandable home prefix: {_forge_display_text(raw)}",
         )
+    except (OSError, RuntimeError) as exc:
+        return (
+            None,
+            f"cannot expand home directory: {_forge_display_text(str(exc))}",
+        )
     return expanded, None
+
+
+def _resolve_validated_env_plugin_root(
+    *,
+    harness_root: Path | None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[Path | None, str | None, bool]:
+    """Validate ``PACT_PLUGIN_ROOT`` before resolving the plugin tree (R51-A-S1/R52-S3).
+
+    Returns ``(plugin_root, error_message, plugin_env_invalid)``. Rejects NUL/control/bidi
+    characters and unexpandable tilde prefixes on ``PACT_PLUGIN_ROOT`` BEFORE invoking
+    ``resolve_plugin_root()`` or ``plugin_dir()``, and guards all filesystem probes so
+    malformed env overrides never leak unhandled tracebacks or fall back to CWD/root.
+    """
+    environ = os.environ if env is None else env
+    raw_plugin_raw = environ.get("PACT_PLUGIN_ROOT") or ""
+    if raw_plugin_raw and _has_unsafe_path_controls(raw_plugin_raw):
+        return (
+            None,
+            "plugin root invalid: PACT_PLUGIN_ROOT must not contain NUL or control/bidi characters: "
+            f"{_forge_display_text(raw_plugin_raw)}",
+            True,
+        )
+    raw_plugin_env = raw_plugin_raw.strip()
+    if raw_plugin_raw.startswith("~") or raw_plugin_env.startswith("~"):
+        plugin_tilde_target = (
+            raw_plugin_raw if raw_plugin_raw.startswith("~") else raw_plugin_env
+        )
+        expanded_plugin, plugin_tilde_err = _expand_cli_tilde_path(
+            plugin_tilde_target, env=environ
+        )
+        if (
+            plugin_tilde_err is None
+            and raw_plugin_raw != raw_plugin_env
+            and raw_plugin_env.startswith("~")
+        ):
+            expanded_plugin, plugin_tilde_err = _expand_cli_tilde_path(
+                raw_plugin_env, env=environ
+            )
+        if plugin_tilde_err is not None or expanded_plugin is None:
+            return (
+                None,
+                "plugin root invalid: PACT_PLUGIN_ROOT "
+                f"{plugin_tilde_err or 'cannot expand home directory'}",
+                True,
+            )
+        if _has_unsafe_path_controls(str(expanded_plugin)):
+            return (
+                None,
+                "plugin root invalid: PACT_PLUGIN_ROOT expands to unsafe control characters: "
+                f"{_forge_display_text(str(expanded_plugin))}",
+                True,
+            )
+        try:
+            return plugin_dir(expanded_plugin), None, False
+        except (OSError, RuntimeError, ValueError) as exc:
+            return (
+                None,
+                f"plugin root invalid: PACT_PLUGIN_ROOT {_forge_display_text(str(exc))}",
+                True,
+            )
+
+    try:
+        resolved = resolve_plugin_root(
+            env=None if env is None else environ,
+            harness_root=harness_root,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        if raw_plugin_env:
+            expanded_plugin_env, plugin_tilde_err = _expand_cli_tilde_path(
+                raw_plugin_env, env=environ
+            )
+            if plugin_tilde_err is not None or expanded_plugin_env is None:
+                return (
+                    None,
+                    "plugin root invalid: PACT_PLUGIN_ROOT "
+                    f"{plugin_tilde_err or _forge_display_text(str(exc))}",
+                    True,
+                )
+            if _has_unsafe_path_controls(str(expanded_plugin_env)):
+                return (
+                    None,
+                    "plugin root invalid: PACT_PLUGIN_ROOT expands to unsafe control characters: "
+                    f"{_forge_display_text(str(expanded_plugin_env))}",
+                    True,
+                )
+            try:
+                return plugin_dir(expanded_plugin_env), None, False
+            except (OSError, RuntimeError, ValueError) as dir_exc:
+                return (
+                    None,
+                    f"plugin root invalid: PACT_PLUGIN_ROOT {_forge_display_text(str(dir_exc))}",
+                    True,
+                )
+        if harness_root is not None:
+            try:
+                vendor_dir = harness_root / "vendor" / "pact-plugin"
+                if vendor_dir.is_dir():
+                    return plugin_dir(vendor_dir), None, False
+            except (OSError, RuntimeError, ValueError):
+                return None, None, False
+        return None, None, False
+    return resolved, None, False
 
 
 def _validate_pact_home_env(
@@ -4567,7 +4666,7 @@ def _resolve_validated_state_root(
     if env_state is not None:
         return env_state, None, env_display, "PACT_HOME"
 
-    raw_home = environ.get("HOME")
+    raw_home = environ.get("HOME") if "HOME" in environ else os.environ.get("HOME")
     if raw_home is not None:
         if _has_unsafe_path_controls(raw_home):
             return (
@@ -4577,33 +4676,61 @@ def _resolve_validated_state_root(
                 raw_home,
                 "default",
             )
-        stripped_home = raw_home.strip()
-        if not stripped_home:
+        if not raw_home.strip():
             return (
                 None,
                 "HOME must be a non-empty absolute path",
                 raw_home,
                 "default",
             )
-        if _has_dot_segments(stripped_home):
+        if _has_dot_segments(raw_home):
             return (
                 None,
                 "HOME must not contain '.' or '..' segments: "
-                f"{_forge_display_text(stripped_home)}",
-                stripped_home,
+                f"{_forge_display_text(raw_home)}",
+                raw_home,
                 "default",
             )
-        if not Path(stripped_home).is_absolute():
+        if not Path(raw_home).is_absolute():
             return (
                 None,
                 "HOME must be an absolute path: "
-                f"{_forge_display_text(stripped_home)}",
-                stripped_home,
+                f"{_forge_display_text(raw_home)}",
+                raw_home,
                 "default",
             )
 
     try:
-        resolved = resolve_state_root(adapter=adapter, env=environ)
+        validated_home = resolve_safe_home(env=environ)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return (
+            None,
+            f"cannot resolve state root: {_forge_display_text(str(exc))}",
+            raw_home or "",
+            "default",
+        )
+    validated_home_text = str(validated_home)
+    if _has_unsafe_path_controls(validated_home_text):
+        return (
+            None,
+            "HOME must not contain NUL or control/bidi characters: "
+            f"{_forge_display_text(validated_home_text)}",
+            validated_home_text,
+            "default",
+        )
+    if _has_dot_segments(validated_home_text):
+        return (
+            None,
+            "HOME must not contain '.' or '..' segments: "
+            f"{_forge_display_text(validated_home_text)}",
+            validated_home_text,
+            "default",
+        )
+
+    try:
+        resolved = resolve_state_root(
+            adapter=adapter, env=environ, home=validated_home
+        )
     except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,
@@ -4686,44 +4813,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     root = find_harness_root()
     pin_payload: dict[str, Any] | None = None
     vendor_payload: dict[str, Any] | None = None
-    raw_plugin_raw = os.environ.get("PACT_PLUGIN_ROOT") or ""
-    raw_plugin_env = raw_plugin_raw.strip()
-    plugin_env_invalid = False
-    if raw_plugin_raw.startswith("~") or raw_plugin_env.startswith("~"):
-        plugin_tilde_target = (
-            raw_plugin_raw if raw_plugin_raw.startswith("~") else raw_plugin_env
-        )
-        _, plugin_tilde_err = _expand_cli_tilde_path(plugin_tilde_target)
-        if (
-            plugin_tilde_err is None
-            and raw_plugin_raw != raw_plugin_env
-            and raw_plugin_env.startswith("~")
-        ):
-            _, plugin_tilde_err = _expand_cli_tilde_path(raw_plugin_env)
-        if plugin_tilde_err is not None:
-            plugin = None
-            plugin_env_invalid = True
-            errors.append(f"plugin root invalid: PACT_PLUGIN_ROOT {plugin_tilde_err}")
-    if not plugin_env_invalid:
-        try:
-            plugin = resolve_plugin_root(harness_root=root)
-        except (OSError, RuntimeError, ValueError) as exc:
-            if raw_plugin_env:
-                expanded_plugin_env, plugin_tilde_err = _expand_cli_tilde_path(
-                    raw_plugin_env
-                )
-                if plugin_tilde_err is not None or expanded_plugin_env is None:
-                    plugin = None
-                    errors.append(
-                        "plugin root invalid: PACT_PLUGIN_ROOT "
-                        f"{plugin_tilde_err or _forge_display_text(str(exc))}"
-                    )
-                else:
-                    plugin = plugin_dir(expanded_plugin_env)
-            elif root is not None and (root / "vendor" / "pact-plugin").is_dir():
-                plugin = plugin_dir(root / "vendor" / "pact-plugin")
-            else:
-                plugin = None
+    plugin, plugin_env_err, _plugin_env_invalid = _resolve_validated_env_plugin_root(
+        harness_root=root
+    )
+    if plugin_env_err is not None:
+        errors.append(plugin_env_err)
     from .dev import git_dirty
 
     try:
@@ -5434,7 +5528,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     parity_matrix_payload: dict[str, object] | None = None
     if adapter == "antigravity" and conformance_enabled and root is not None:
         parity_matrix_payload, parity_errors = _validate_antigravity_parity_matrix(
-            root, registry=registry, plugin_root=effective_plugin_root
+            root,
+            registry=registry,
+            plugin_root=effective_plugin_root,
+            allow_resolve_plugin_root=False,
         )
         errors.extend(parity_errors)
 
@@ -5474,25 +5571,40 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "the G-21 amendment is void and the fallback tools are required"
             )
 
+    doctor_home: Path | None
+    doctor_home_err: str | None = None
     try:
-        memory = resolve_memory_dir()
+        doctor_home = resolve_safe_home()
     except (OSError, RuntimeError, ValueError) as exc:
+        doctor_home = None
+        doctor_home_err = _forge_display_text(str(exc))
+
+    if doctor_home is None:
         memory_display: str | None = None
         notes.append(
             "memory directory unavailable: cannot resolve home directory: "
-            f"{_forge_display_text(str(exc))}"
+            f"{doctor_home_err or 'invalid HOME'}"
         )
     else:
-        memory_display = _sanitize_path_display(str(memory), bound=512)
         try:
-            memory_exists = memory.is_dir()
-        except (OSError, ValueError):
-            memory_exists = False
-        if not memory_exists:
+            memory = resolve_memory_dir(home=doctor_home)
+        except (OSError, RuntimeError, ValueError) as exc:
+            memory_display = None
             notes.append(
-                f"memory directory not created yet: {memory_display} "
-                "(upstream creates it on first memory use)"
+                "memory directory unavailable: cannot resolve home directory: "
+                f"{_forge_display_text(str(exc))}"
             )
+        else:
+            memory_display = _sanitize_path_display(str(memory), bound=512)
+            try:
+                memory_exists = memory.is_dir()
+            except (OSError, ValueError):
+                memory_exists = False
+            if not memory_exists:
+                notes.append(
+                    f"memory directory not created yet: {memory_display} "
+                    "(upstream creates it on first memory use)"
+                )
 
     from .state_contract import CONTRACT, CONTRACT_ARTIFACT, contract_payload, contract_problems
 
@@ -5504,16 +5616,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "contract_artifact": CONTRACT_ARTIFACT,
         }
 
-    try:
-        doctor_home: Path | None = Path.home()
-    except (OSError, RuntimeError, ValueError) as exc:
-        doctor_home = None
+    if doctor_home is None:
         notes.append(
             "state contract home-pinned checks skipped: cannot resolve home directory: "
-            f"{_forge_display_text(str(exc))}"
+            f"{doctor_home_err or 'invalid HOME'}"
         )
-
-    if doctor_home is None:
         contract = _fallback_contract()
         contract_issues: list[str] = []
     else:
@@ -6411,16 +6518,15 @@ def _preflight_antigravity_install_args(
                             "HOME must not contain NUL or control/bidi characters: "
                             f"{_forge_display_text(raw_home_env)}",
                         )
-                    stripped_home_env = raw_home_env.strip()
-                    if not stripped_home_env:
+                    if not raw_home_env.strip():
                         return None, "HOME must be a non-empty absolute path"
-                    if _has_dot_segments(stripped_home_env):
+                    if _has_dot_segments(raw_home_env):
                         return (
                             None,
                             "HOME must not contain '.' or '..' segments: "
                             f"{_forge_display_text(raw_home_env)}",
                         )
-                    if not Path(stripped_home_env).is_absolute():
+                    if not Path(raw_home_env).is_absolute():
                         return (
                             None,
                             "HOME must be an absolute path: "

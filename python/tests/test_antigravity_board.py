@@ -3243,3 +3243,245 @@ def test_r25_b1_trailing_hyphen_sibling_bridge_mirror_coexists_while_foreign_and
         ),
         "legacy_root_unowned",
     )
+
+
+def test_cycle52_r52_c_b3_board_and_legacy_reject_lead_impersonation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cycle 52 (R52-C-B3 + B3): Cluster A SSOT rejects lead impersonation across Board, _validate_actor_record, and LegacyTransaction, and _is_cwd_or_home uses resolve_safe_home + root guard."""
+    from pact_harness.mcp import board as board_mod
+    from pact_harness.mcp import board_legacy as legacy_mod
+
+    # 1) Cluster A SSOT truth table (NFKC, PACT:/pact: namespace, slug collapse, non-false-positives)
+    assert board_mod.LEAD_AGENT_TYPE == "pact-orchestrator"
+    assert board_mod.LEAD_IMPERSONATING_TOKENS == frozenset(
+        {"pact-orchestrator", "team-lead", "lead", "orchestrator"}
+    )
+    assert {"orchestrator", "pact-orchestrator"}.issubset(board_mod.RESERVED_NAMES)
+    assert board_mod.strip_pact_namespace("PACT:pact-orchestrator") == "pact-orchestrator"
+    assert board_mod.strip_pact_namespace("pact:team-lead") == "team-lead"
+    assert board_mod.strip_pact_namespace("worker-1") == "worker-1"
+
+    for lead_token in (
+        "pact-orchestrator",
+        "PACT:pact-orchestrator",
+        "pact:pact-orchestrator",
+        "Pact:PACT-ORCHESTRATOR",
+        "pact_orchestrator",
+        "PACT:pact_orchestrator",
+        "pact--orchestrator",
+        "\uff30\uff21\uff23\uff34\uff1a\uff50\uff41\uff43\uff54\uff0d\uff4f\uff52\uff43\uff48\uff45\uff53\uff54\uff52\uff41\uff54\uff4f\uff52",
+        "team-lead",
+        "Team_Lead",
+        "team lead",
+        "team--lead",
+        "PACT:team-lead",
+        "lead",
+        "Lead",
+        "LEAD",
+        "\uff4c\uff45\uff41\uff44",
+        "orchestrator",
+        "Orchestrator",
+        "PACT:orchestrator",
+        "_orchestrator_",
+    ):
+        assert board_mod.is_lead_impersonating_value(lead_token) is True, lead_token
+
+    for safe_token in (
+        "pact-backend-coder",
+        "pact-teammate",
+        "Backend Lead",
+        "Tech Lead",
+        "lead-coder",
+        "alice",
+        "secretary",
+        "unknown",
+        "user",
+        "peer",
+        "external",
+        "solo",
+        "main",
+        "",
+        "   ",
+        None,
+        123,
+    ):
+        assert board_mod.is_lead_impersonating_value(safe_token) is False, safe_token
+
+    # 2) Board.add_member rejects all lead-impersonating names (reserved_name) & profiles (invalid_agent_type)
+    state_root = tmp_path / "board-state"
+    project_dir = tmp_path / "proj-c52"
+    project_dir.mkdir()
+    board = Board(state_root, namespace="antigravity")
+    created = board.create_team(
+        project_dir,
+        "c52-session-1",
+        "c52-team",
+        legacy_root=str(state_root),
+    )
+    lead_ctx = {
+        "project_dir": str(project_dir),
+        "session_id": "c52-session-1",
+        "team": "c52-team",
+        "actor": {"role": "lead", "name": "team-lead", "token": created["token"]},
+    }
+    for bad_name in ("orchestrator", "pact-orchestrator", "lead", "team-lead", "pact--orchestrator", "team--lead"):
+        with pytest.raises(BoardError) as exc_name:
+            board.add_member(lead_ctx, bad_name, "pact-backend-coder")
+        assert exc_name.value.code == "reserved_name", (bad_name, exc_name.value.code)
+
+    for bad_type in ("pact-orchestrator", "orchestrator", "team-lead", "lead", "pact--orchestrator", "team--lead"):
+        with pytest.raises(BoardError) as exc_type:
+            board.add_member(lead_ctx, "worker-safe", bad_type)
+        assert exc_type.value.code == "invalid_agent_type", (bad_type, exc_type.value.code)
+
+    # Positive control: multi-word lead-coder / backend-lead succeeds
+    added = board.add_member(lead_ctx, "backend-lead", "pact-backend-coder")
+    assert added["actor"]["name"] == "backend-lead"
+
+    # 3) _validate_actor_record allows canonical lead but rejects tampered teammate actors
+    base_actor = {
+        "id": "actor-1",
+        "name": "team-lead",
+        "role": "lead",
+        "agent_type": "pact-orchestrator",
+        "token_hash": "hash-abc",
+        "active": True,
+        "joined_at": None,
+    }
+    board_mod._validate_actor_record(base_actor, "lead")
+
+    for bad_name in ("orchestrator", "pact-orchestrator", "lead", "team-lead", "pact--orchestrator"):
+        tampered = {**base_actor, "role": "teammate", "name": bad_name, "agent_type": "pact-backend-coder"}
+        with pytest.raises(BoardError) as exc_actor_name:
+            board_mod._validate_actor_record(tampered, "member")
+        assert exc_actor_name.value.code == "malformed_state", bad_name
+
+    for bad_type in (
+        "pact-orchestrator",
+        "PACT:pact-orchestrator",
+        "pact_orchestrator",
+        "team-lead",
+        "lead",
+        "orchestrator",
+        "\uff50\uff41\uff43\uff54\uff0d\uff4f\uff52\uff43\uff48\uff45\uff53\uff54\uff52\uff41\uff54\uff4f\uff52",
+    ):
+        tampered = {**base_actor, "role": "teammate", "name": "worker-1", "agent_type": bad_type}
+        with pytest.raises(BoardError) as exc_actor_type:
+            board_mod._validate_actor_record(tampered, "member")
+        assert exc_actor_type.value.code == "malformed_state", bad_type
+
+    # 4) LegacyTransaction._normalize_bridge_member rejects lead-impersonating names & agentTypes
+    from pact_harness.adapters.antigravity_bridge import ensure_team
+
+    canonical_proj = project_dir.resolve()
+    dummy_state = {
+        "project": {"canonical_path": str(canonical_proj)},
+        "teams": {},
+    }
+    txn = LegacyTransaction(state_root, dummy_state, namespace="antigravity")
+    for bad_name in ("pact-orchestrator", "orchestrator", "lead", "team-lead", "pact--orchestrator"):
+        with pytest.raises(BoardError) as exc_leg_name:
+            txn._normalize_bridge_member(
+                {
+                    "name": bad_name,
+                    "agentType": "pact-backend-coder",
+                    "cwd": str(canonical_proj),
+                    "joinedAt": 1,
+                    "mirroredBy": "antigravity-bridge",
+                },
+                team_name="session-c52",
+                lead_name="team-lead",
+                canonical_project_path=canonical_proj,
+                relative="teams/session-c52/config.json",
+            )
+        assert exc_leg_name.value.code == "malformed_state", bad_name
+
+    for bad_type in (
+        "pact-orchestrator",
+        "PACT:pact-orchestrator",
+        "pact_orchestrator",
+        "team-lead",
+        "lead",
+        "orchestrator",
+        "\uff50\uff41\uff43\uff54\uff0d\uff4f\uff52\uff43\uff48\uff45\uff53\uff54\uff52\uff41\uff54\uff4f\uff52",
+    ):
+        with pytest.raises(BoardError) as exc_leg_type:
+            txn._normalize_bridge_member(
+                {
+                    "name": "worker-1",
+                    "agentType": bad_type,
+                    "cwd": str(canonical_proj),
+                    "joinedAt": 1,
+                    "mirroredBy": "antigravity-bridge",
+                },
+                team_name="session-c52",
+                lead_name="team-lead",
+                canonical_project_path=canonical_proj,
+                relative="teams/session-c52/config.json",
+            )
+        assert exc_leg_type.value.code == "malformed_state", bad_type
+
+    # End-to-end adoption of bridge-mirrored team config rejects lead-impersonating agentType
+    adopt_root = tmp_path / "adopt-c52"
+    adopt_team = "session-c52b3000"
+    ensure_team(adopt_root, team_name=adopt_team, session_id="c52b3000", cwd=str(canonical_proj))
+    cfg_path = adopt_root / "teams" / adopt_team / "config.json"
+    cfg_doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg_doc["members"].append(
+        {
+            "agentId": f"sneaky@{adopt_team}",
+            "name": "sneaky",
+            "agentType": "PACT:pact-orchestrator",
+            "cwd": str(canonical_proj),
+            "joinedAt": 1,
+            "backendType": "in-process",
+            "mirroredBy": "antigravity-bridge",
+        }
+    )
+    cfg_path.write_text(json.dumps(cfg_doc, indent=2) + "\n", encoding="utf-8")
+    cfg_path.chmod(0o600)
+    with pytest.raises(BoardError) as exc_e2e:
+        Board(adopt_root, namespace="antigravity").create_team(
+            canonical_proj,
+            "c52b3000",
+            adopt_team,
+            legacy_root=str(adopt_root),
+        )
+    assert exc_e2e.value.code == "malformed_state"
+
+    # Positive control: safe mirrored worker adopts cleanly
+    cfg_doc["members"][-1]["agentType"] = "pact-backend-coder"
+    cfg_path.write_text(json.dumps(cfg_doc, indent=2) + "\n", encoding="utf-8")
+    cfg_path.chmod(0o600)
+    adopted = Board(adopt_root, namespace="antigravity").create_team(
+        canonical_proj,
+        "c52b3000",
+        adopt_team,
+        legacy_root=str(adopt_root),
+    )
+    assert adopted["team"]["name"] == adopt_team
+    merged_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert any(
+        m.get("name") == "sneaky" and m.get("agentType") == "pact-backend-coder"
+        for m in merged_cfg["members"]
+    )
+
+    # 5) B3: board_legacy._is_cwd_or_home guards filesystem root anchor & rejects relative HOME
+    work_cwd = tmp_path / "work-cwd"
+    work_cwd.mkdir()
+    rel_home_dir = work_cwd / "rel-home"
+    rel_home_dir.mkdir()
+    valid_home = tmp_path / "valid-home"
+    valid_home.mkdir()
+    with monkeypatch.context() as mp:
+        mp.chdir(work_cwd)
+        mp.setenv("HOME", "")
+        assert legacy_mod._is_cwd_or_home(Path("/")) is True
+        mp.setenv("HOME", "rel-home")
+        assert legacy_mod._is_cwd_or_home(Path("/")) is True
+        assert legacy_mod._is_cwd_or_home(rel_home_dir) is False
+        mp.setenv("HOME", str(valid_home))
+        assert legacy_mod._is_cwd_or_home(valid_home) is True
+        assert legacy_mod._is_cwd_or_home(work_cwd) is True

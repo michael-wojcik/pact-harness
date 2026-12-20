@@ -49,7 +49,7 @@ from ..adapters.antigravity_bridge import (
     MATRIX_GATE_IDS,
 )
 from ..errors import PactHarnessError, VendorError
-from ..paths import find_harness_root
+from ..paths import expand_tilde_path_strict, find_harness_root, resolve_safe_home
 from ..playbook.compile import PlaybookError, compile_playbook, split_frontmatter
 from ..playbook.model import Command, Persona
 from ..vendor import load_pin
@@ -256,47 +256,13 @@ def _safe_home(
     hint: str = "",
     env: Mapping[str, str] | None = None,
 ) -> Path:
-    """Resolve user home directory, rejecting empty/whitespace or relative ``HOME`` (R51-C-B2/R51-B-S1)."""
-    if env is not None and "HOME" in env:
-        env_home = env["HOME"]
-        if not env_home.strip():
-            raise AntigravityInstallError(
-                f"cannot expand home directory in {field_name}: "
-                f"HOME is empty or whitespace{hint}"
-            )
-        resolved = Path(env_home)
-        if not resolved.is_absolute():
-            raise AntigravityInstallError(
-                f"cannot expand home directory in {field_name}: "
-                f"home directory {env_home!r} is not absolute{hint}"
-            )
-        return resolved
-
-    os_home = os.environ.get("HOME")
-    if os_home is not None:
-        if not os_home.strip():
-            raise AntigravityInstallError(
-                f"cannot expand home directory in {field_name}: "
-                f"HOME is empty or whitespace{hint}"
-            )
-        if not Path(os_home).is_absolute():
-            raise AntigravityInstallError(
-                f"cannot expand home directory in {field_name}: "
-                f"home directory {os_home!r} is not absolute{hint}"
-            )
-
+    """Resolve user home directory strictly via ``paths.resolve_safe_home`` (R51-C-B2/R52-C-S1)."""
     try:
-        resolved = Path.home()
+        return resolve_safe_home(env=env)
     except (OSError, RuntimeError, ValueError) as exc:
         raise AntigravityInstallError(
             f"cannot expand home directory in {field_name}: {exc}{hint}"
         ) from exc
-    if not resolved.is_absolute():
-        raise AntigravityInstallError(
-            f"cannot expand home directory in {field_name}: "
-            f"home directory {str(resolved)!r} is not absolute{hint}"
-        )
-    return resolved
 
 
 def _safe_expanduser(
@@ -306,37 +272,19 @@ def _safe_expanduser(
     hint: str = "",
     env: Mapping[str, str] | None = None,
 ) -> Path:
-    """Expand ``~`` on ``raw_value``, rejecting empty/relative ``HOME`` or unexpandable prefixes (R51-B-S1)."""
+    """Expand ``~`` strictly via ``paths.expand_tilde_path_strict`` without escaping ``$HOME`` (R51-B-S1/R52-C-S1)."""
     raw_text = os.fspath(raw_value)
-    if isinstance(raw_text, str) and (
-        raw_text == "~" or raw_text.startswith(("~/", "~\\"))
-    ):
-        has_explicit_home = env is not None and "HOME" in env
-        env_home = env["HOME"] if has_explicit_home else os.environ.get("HOME")
-        if env_home is not None:
-            if not env_home.strip() or not Path(env_home).is_absolute():
-                raise AntigravityInstallError(
-                    f"cannot expand home directory in {field_name}: "
-                    f"unexpandable home prefix {raw_text!r}{hint}"
-                )
-            if has_explicit_home:
-                return Path(env_home) / raw_text[2:] if len(raw_text) > 2 else Path(env_home)
     try:
-        expanded = Path(raw_value).expanduser()
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise AntigravityInstallError(
-            f"cannot expand home directory in {field_name}: {exc}{hint}"
-        ) from exc
-    if (
-        isinstance(raw_text, str)
-        and raw_text.startswith("~")
-        and (str(expanded).startswith("~") or not expanded.is_absolute())
-    ):
+        return expand_tilde_path_strict(raw_value, env=env)
+    except ValueError as exc:
         raise AntigravityInstallError(
             f"cannot expand home directory in {field_name}: "
             f"unexpandable home prefix {raw_text!r}{hint}"
-        )
-    return expanded
+        ) from exc
+    except (OSError, RuntimeError) as exc:
+        raise AntigravityInstallError(
+            f"cannot expand home directory in {field_name}: {exc}{hint}"
+        ) from exc
 
 
 def resolve_antigravity_home(
@@ -360,20 +308,21 @@ def resolve_antigravity_home(
         _assert_no_parent_traversal(override, "ANTIGRAVITY_CONFIG_DIR")
 
     def _validated_home() -> Path:
-        candidate = _safe_home("home", env=env) if home is None else Path(home)
+        try:
+            candidate = resolve_safe_home(env=env, home=home)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise AntigravityInstallError(
+                f"cannot expand home directory in home: {exc}"
+            ) from exc
         _assert_no_unsafe_path_control(candidate, "home")
         _assert_no_parent_traversal(candidate, "home")
-        if not candidate.is_absolute():
-            raise AntigravityInstallError(
-                f"cannot expand home directory in home: "
-                f"home directory {str(candidate)!r} is not absolute"
-            )
         return candidate
 
     if override == "~":
         return _validated_home()
     if override.startswith(("~/", "~\\")):
-        return _validated_home() / override[2:]
+        tail = override[2:].lstrip("/\\")
+        return _validated_home() / tail if tail else _validated_home()
     if override:
         expanded_override = _safe_expanduser(override, "ANTIGRAVITY_CONFIG_DIR", env=env)
         _assert_no_unsafe_path_control(str(expanded_override), "ANTIGRAVITY_CONFIG_DIR")
@@ -653,6 +602,7 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "import select\n"
         "import stat\n"
         "import sys\n"
+        "import time\n"
         "from pathlib import Path\n"
         "\n"
         f"_CHECKOUT_SRC = {src_literal}\n"
@@ -664,7 +614,9 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         f"_VALID_ROLES = {valid_roles_literal}\n"
         "_MAX_CONFIG_BYTES = 262144\n"
         "_MAX_REASON_CHARS = 400\n"
-        "_STDIN_PEEK_BYTES = 4096\n"
+        "_MAX_STDIN_PEEK_BYTES = 1048576\n"
+        "_STDIN_PREFIX_BYTES = 4096\n"
+        "_STDIN_READ_CHUNK_BYTES = 65536\n"
         "\n"
         "_ANSI_CSI_RE = re.compile(r\"\\x1b\\[[0-?]*[ -/]*[@-~]\")\n"
         "_ANSI_OSC_RE = re.compile(r\"\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)?\")\n"
@@ -804,35 +756,56 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "\n"
         "\n"
         "def _peek_event_from_stdin() -> str | None:\n"
-        '    """Non-blocking peek of stdin (up to 4 KiB) when --event was omitted."""\n'
+        '    """Non-blocking bounded 1 MiB peek of stdin when --event was omitted."""\n'
+        "    try:\n"
+        "        if sys.stdin.isatty():\n"
+        "            return None\n"
+        "    except Exception:\n"
+        "        pass\n"
         "    try:\n"
         "        fd = sys.stdin.fileno()\n"
         "    except Exception:\n"
         "        return None\n"
-        "    try:\n"
-        "        ready, _, _ = select.select([fd], [], [], 0.05)\n"
-        "    except Exception:\n"
+        "    limit = _MAX_STDIN_PEEK_BYTES + 1\n"
+        "    deadline = time.monotonic() + 0.25\n"
+        "    chunks: list[bytes] = []\n"
+        "    total = 0\n"
+        "    while total < limit:\n"
+        "        remaining_time = deadline - time.monotonic()\n"
+        "        if remaining_time <= 0.0:\n"
+        "            break\n"
+        "        wait_s = min(0.05 if not chunks else 0.02, remaining_time)\n"
+        "        try:\n"
+        "            ready, _, _ = select.select([fd], [], [], wait_s)\n"
+        "        except Exception:\n"
+        "            break\n"
+        "        if not ready:\n"
+        "            break\n"
+        "        try:\n"
+        "            chunk = os.read(fd, min(_STDIN_READ_CHUNK_BYTES, limit - total))\n"
+        "        except Exception:\n"
+        "            break\n"
+        "        if not chunk:\n"
+        "            break\n"
+        "        chunks.append(chunk)\n"
+        "        total += len(chunk)\n"
+        "    if not chunks:\n"
         "        return None\n"
-        "    if not ready:\n"
-        "        return None\n"
-        "    try:\n"
-        "        chunk = os.read(fd, _STDIN_PEEK_BYTES)\n"
-        "    except Exception:\n"
-        "        return None\n"
-        "    if not chunk:\n"
-        "        return None\n"
-        '    text = chunk.decode("utf-8", errors="replace")\n'
-        "    try:\n"
-        "        parsed = json.loads(text)\n"
-        "    except Exception:\n"
-        "        parsed = None\n"
-        "    if isinstance(parsed, dict):\n"
-        '        hook_name = parsed.get("hookEventName")\n'
-        "        if isinstance(hook_name, str) and hook_name.strip():\n"
-        "            return hook_name.strip()\n"
-        "    if _PRETOOLUSE_HINT_RE.search(text):\n"
+        '    raw_bytes = b"".join(chunks)\n'
+        '    head_prefix = raw_bytes[:_STDIN_PREFIX_BYTES].decode("utf-8", errors="replace")\n'
+        "    if len(raw_bytes) <= _MAX_STDIN_PEEK_BYTES:\n"
+        '        text = raw_bytes.decode("utf-8", errors="replace")\n'
+        "        try:\n"
+        "            parsed = json.loads(text)\n"
+        "        except Exception:\n"
+        "            parsed = None\n"
+        "        if isinstance(parsed, dict):\n"
+        '            hook_name = parsed.get("hookEventName")\n'
+        "            if isinstance(hook_name, str) and hook_name.strip():\n"
+        "                return hook_name.strip()\n"
+        "    if _PRETOOLUSE_HINT_RE.search(head_prefix):\n"
         '        return "PreToolUse"\n'
-        "    if _STOP_HINT_RE.search(text):\n"
+        "    if _STOP_HINT_RE.search(head_prefix):\n"
         '        return "Stop"\n'
         "    return None\n"
         "\n"

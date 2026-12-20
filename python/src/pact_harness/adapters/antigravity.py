@@ -1090,22 +1090,22 @@ def _actor_from_frame(frame: Mapping[str, Any], *, default_role: str) -> ActorRe
     if parent_conv is not None or is_child_by_root or explicit_role == "teammate":
         role = "teammate"
         resolved_type = None if _is_lead_impersonating_actor_value(agent_type) else agent_type
+    elif explicit_role == "unknown":
+        role = "unknown"
+        resolved_type = None if _is_lead_impersonating_actor_value(agent_type) else agent_type
     elif is_lead_agent_type(agent_type):
         role = "lead"
         resolved_type = LEAD_AGENT_TYPE
     elif explicit_role == "lead":
         role = "lead"
         resolved_type = agent_type if agent_type is not None else LEAD_AGENT_TYPE
-    elif explicit_role == "unknown":
-        role = "unknown"
-        resolved_type = agent_type
     elif agent_type is not None:
         role = "teammate"
         resolved_type = None if _is_lead_impersonating_actor_value(agent_type) else agent_type
     else:
         role = default_role
         resolved_type = LEAD_AGENT_TYPE if default_role == "lead" else None
-    resolved_name = None if (role == "teammate" and _is_lead_impersonating_actor_value(agent_name)) else agent_name
+    resolved_name = None if (role != "lead" and _is_lead_impersonating_actor_value(agent_name)) else agent_name
     return ActorRef(
         role=role,
         name=resolved_name,
@@ -1665,7 +1665,7 @@ class AntigravityAdapter:
             "agent_type": _agent_type_for(event),
             "agent_name": (
                 None
-                if event.actor.role == "teammate"
+                if event.actor.role != "lead"
                 and _is_lead_impersonating_actor_value(event.actor.name)
                 else event.actor.name
             ),
@@ -1791,39 +1791,35 @@ class AntigravityAdapter:
         return cumulative_args, sim_hunks
 
 
-def _has_empty_env_home(raw_text: str) -> bool:
-    """True when ``raw_text`` uses ``~`` / ``~/`` while ``HOME`` is explicitly empty/whitespace."""
-    if raw_text == "~" or raw_text.startswith(("~/", "~\\")):
-        env_home = os.environ.get("HOME")
-        if env_home is not None and not env_home.strip():
-            return True
-    return False
-
-
 def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
     """Resolve a CLAUDE.md simulation path against ``~`` and ``base_dir`` without following symlinks."""
-    target = Path(file_path)
-    if file_path.startswith("~") and not _has_empty_env_home(file_path):
+    if file_path.startswith("~"):
+        from ..paths import expand_tilde_path_strict
+
         try:
-            target = target.expanduser()
+            return expand_tilde_path_strict(file_path)
         except (OSError, ValueError, RuntimeError):
-            pass
+            return Path(file_path)
+    target = Path(file_path)
     if not target.is_absolute() and base_dir:
         target = Path(base_dir) / target
     return target
 
 
 def _trusted_roots(roots: Sequence[str | None]) -> tuple[set[Path], tuple[Path, ...]]:
-    """Return ``(canonical_roots, raw_roots)`` for non-empty non-root workspace dirs (R32-S2)."""
+    """Return ``(canonical_roots, raw_roots)`` for non-empty non-root workspace dirs (R32-S2 / R52-B1)."""
+    from ..paths import expand_tilde_path_strict
+
     resolved_set: set[Path] = set()
     raw_list: list[Path] = []
     for raw in roots:
         if not isinstance(raw, str) or not raw.strip():
             continue
-        if _has_empty_env_home(raw.strip()):
-            continue
+        cleaned_raw = raw.strip()
         try:
-            expanded = Path(raw).expanduser()
+            expanded = expand_tilde_path_strict(
+                cleaned_raw if cleaned_raw.startswith("~") else raw
+            )
         except (OSError, ValueError, RuntimeError):
             continue
         if (
@@ -1847,9 +1843,11 @@ def _canonical_trusted_roots(roots: Sequence[str | None]) -> set[Path]:
 
 
 def _home_roots() -> tuple[Path | None, Path | None]:
-    """Return ``(canonical_home, raw_home)`` for ``~/.claude/...`` mount matching (R32-S2)."""
+    """Return ``(canonical_home, raw_home)`` for ``~/.claude/...`` mount matching (R32-S2 / R52-B1)."""
+    from ..paths import resolve_safe_home
+
     try:
-        raw_home = Path.home()
+        raw_home = resolve_safe_home()
     except (OSError, ValueError, RuntimeError):
         return None, None
     if raw_home == Path(raw_home.anchor):
@@ -1993,29 +1991,11 @@ class ClaudeMdSimulationError(ValueError):
     """Raised when pre-tool CLAUDE.md disk simulation refuses a symlink, non-regular, unreadable, or >256 KiB target (R30-S2)."""
 
 
-_LEAD_IMPERSONATING_ACTOR_TOKENS: frozenset[str] = frozenset(
-    {LEAD_AGENT_TYPE, "team-lead", "lead", "orchestrator"}
-)
-
-
 def _is_lead_impersonating_actor_value(value: Any) -> bool:
-    """Return True if ``value`` impersonates a lead persona across NFKC/namespace/slug forms (R51-C-S1)."""
-    if not isinstance(value, str):
-        return False
-    cleaned = value.strip()
-    if not cleaned:
-        return False
-    import unicodedata
+    """Return True if ``value`` impersonates a lead persona across NFKC/namespace/slug forms (R51-C-S1 / R52 SSOT)."""
+    from ..mcp.board import is_lead_impersonating_value
 
-    nfkc = unicodedata.normalize("NFKC", cleaned).strip()
-    if is_lead_agent_type(cleaned) or is_lead_agent_type(nfkc):
-        return True
-    for candidate in (nfkc, _strip_pact_namespace(nfkc).strip()):
-        slug = re.sub(r"[^a-z0-9-]+", "-", candidate.casefold())
-        slug = re.sub(r"-+", "-", slug).strip("-")
-        if slug in _LEAD_IMPERSONATING_ACTOR_TOKENS:
-            return True
-    return False
+    return is_lead_impersonating_value(value)
 
 
 def normalize_events(

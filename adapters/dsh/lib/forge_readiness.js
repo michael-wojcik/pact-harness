@@ -59,11 +59,11 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home = os
   }
   if (!raw) return path.join(String(home), '.pact');
   if (raw === '~') return String(home);
-  if (raw.startsWith('~/')) {
-    const remainder = raw.slice(2);
-    // Match pathlib: home / '/x' is '/x' (an absolute tail rebases), while
-    // path.join(home, '/x') would keep the home prefix under Node.
-    return remainder.startsWith('/') ? remainder : path.join(String(home), remainder);
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    const tail = raw.slice(2).replace(/^[/\\]+/, '');
+    // Match pact_harness.paths._expanded (and POSIX expanduser): strip leading
+    // separators after `~/` so `~//x` stays strictly contained inside home.
+    return tail ? path.join(String(home), tail) : String(home);
   }
   return raw;
 }
