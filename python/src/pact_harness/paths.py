@@ -146,6 +146,27 @@ def expand_tilde_path_strict(
     return Path(raw_text)
 
 
+def is_cwd_or_home(directory: Path) -> bool:
+    """True when ``directory`` resolves to the filesystem root, process CWD, or user home directory."""
+    try:
+        resolved = directory.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return True
+    if resolved == Path(resolved.anchor):
+        return True
+    try:
+        if resolved == Path.cwd().resolve():
+            return True
+    except (OSError, ValueError, RuntimeError):
+        pass
+    try:
+        if resolved == resolve_safe_home().resolve():
+            return True
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return False
+
+
 def find_harness_root(start: Path | None = None) -> Path | None:
     """Walk upward for the directory that holds the pin and the vendored tree."""
     current = (start or Path(__file__)).resolve()

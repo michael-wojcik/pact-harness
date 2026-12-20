@@ -32,6 +32,7 @@ import { writeForgeReadinessRecord } from '../lib/forge_readiness.js';
 import {
   HarnessWorker,
   ensurePrivateHarnessDir,
+  isCwdOrHome,
   socketPathFor,
 } from '../lib/worker.js';
 
@@ -2988,6 +2989,255 @@ test('R38-S3: recordActivation, writeForgeReadinessRecord, socketPathFor, and Ha
     assert.equal(fs.existsSync(path.join(cleanRoot, 'pact-harness', 'dsh-activation.json')), true);
     assert.equal(fs.existsSync(path.join(cleanRoot, 'pact-harness', 'forge-readiness.json')), true);
   } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('R57-C-S1: worker isCwdOrHome / ensurePrivateHarnessDir ignores invalid relative or whitespace HOME, preserves valid absolute HOME, and refuses filesystem root', () => {
+  const scratch = fs.mkdtempSync(path.join('/tmp', 'pact-dsh-r57-s1-'));
+  const previousHome = process.env.HOME;
+  const previousCwd = process.cwd();
+  try {
+    // 1) Relative HOME="pact-harness" with cwd == <root> must NOT block tightening legacy 0o755 <root>/pact-harness/.
+    const relRoot = path.join(scratch, 'rel-root');
+    const relDir = path.join(relRoot, 'pact-harness');
+    fs.mkdirSync(relDir, { recursive: true });
+    fs.chmodSync(relDir, 0o755);
+    process.chdir(relRoot);
+    process.env.HOME = 'pact-harness';
+    assert.equal(isCwdOrHome(relDir), false);
+    ensurePrivateHarnessDir(relDir);
+    assert.equal(fs.statSync(relDir).mode & 0o7777, 0o700);
+
+    // 2) Leading-whitespace, trailing-whitespace, empty, and whitespace-only HOME values
+    //    must NOT match or block tightening legacy 0o755 <root>/pact-harness/.
+    for (const [tag, makeHome] of [
+      ['leading-ws', (dir) => ` ${dir}`],
+      ['trailing-ws', (dir) => `${dir} `],
+      ['empty', () => ''],
+      ['blank', () => '   '],
+    ]) {
+      const wsRoot = path.join(scratch, tag);
+      const wsDir = path.join(wsRoot, 'pact-harness');
+      fs.mkdirSync(wsDir, { recursive: true });
+      fs.chmodSync(wsDir, 0o755);
+      process.env.HOME = makeHome(wsDir);
+      assert.equal(isCwdOrHome(wsDir), false, `${tag} HOME must not match`);
+      ensurePrivateHarnessDir(wsDir);
+      assert.equal(fs.statSync(wsDir).mode & 0o7777, 0o700, `${tag} dir must tighten to 0o700`);
+    }
+
+    // 3) Valid absolute HOME="<root>/pact-harness" STILL refuses to tighten (0o755 preserved).
+    const validRoot = path.join(scratch, 'valid-home');
+    const validDir = path.join(validRoot, 'pact-harness');
+    fs.mkdirSync(validDir, { recursive: true });
+    fs.chmodSync(validDir, 0o755);
+    process.env.HOME = validDir;
+    assert.equal(isCwdOrHome(validDir), true);
+    assert.throws(
+      () => ensurePrivateHarnessDir(validDir),
+      /refusing overly permissive pact-harness directory mode 0o755/,
+    );
+    assert.equal(fs.statSync(validDir).mode & 0o7777, 0o755);
+
+    // 4) Filesystem root '/' is refused cleanly by both isCwdOrHome and ensurePrivateHarnessDir.
+    assert.equal(isCwdOrHome('/'), true);
+    assert.throws(() => ensurePrivateHarnessDir('/'), /refusing (socket|pact-harness) directory/);
+  } finally {
+    process.chdir(previousCwd);
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('R57-C-B1: HarnessWorker handles SIGTERM-drained stale-tree responses cleanly in #start and #evaluateOnce', async () => {
+  const scratch = fs.mkdtempSync(path.join('/tmp', 'pact-dsh-r57-b1-'));
+  const fakeWorkerBin = path.join(scratch, 'fake-worker.cjs');
+  const workers = [];
+  const sampleEvent = {
+    v: 1,
+    id: 'evt_r57_b1',
+    kind: 'tool.pre',
+    at: new Date().toISOString(),
+    adapter: 'dsh',
+    session: { id: 'sess-r57-b1', cwd: scratch, project_dir: scratch },
+    actor: { role: 'lead', name: 'lead', type: 'pact-orchestrator' },
+    tool: { canonical: 'Bash', native: 'bash', input: { command: 'echo ok' } },
+  };
+  fs.writeFileSync(
+    fakeWorkerBin,
+    [
+      `#!${process.execPath}`,
+      "'use strict';",
+      "const fs = require('node:fs');",
+      "const net = require('node:net');",
+      "const sockIdx = process.argv.indexOf('--socket');",
+      'const socketPath = sockIdx >= 0 ? process.argv[sockIdx + 1] : "";',
+      'const countFile = process.env.FAKE_COUNT_FILE;',
+      'const mode = process.env.FAKE_MODE;',
+      'const evalSignal = process.env.FAKE_EVAL_SIGNAL;',
+      'let gen = 1;',
+      'try {',
+      "  gen = Number(fs.readFileSync(countFile, 'utf8').trim()) + 1;",
+      '} catch {}',
+      'fs.writeFileSync(countFile, String(gen));',
+      'try { fs.unlinkSync(socketPath); } catch {}',
+      'let pendingEvalSocket = null;',
+      'const server = net.createServer((socket) => {',
+      "  let buf = '';",
+      "  socket.setEncoding('utf8');",
+      "  socket.on('data', (chunk) => {",
+      '    buf += chunk;',
+      "    const nl = buf.indexOf('\\n');",
+      '    if (nl === -1) return;',
+      '    const req = JSON.parse(buf.slice(0, nl));',
+      "    buf = buf.slice(nl + 1);",
+      "    if (req.type === 'ping') {",
+      "      if ((mode === 'ping-stale-direct' || mode === 'ping-stale-respawn') && gen === 1) {",
+      '        socket.end(JSON.stringify({',
+      "          type: 'ping',",
+      "          status: 'stale-tree',",
+      "          reason: 'warm worker exiting (sigterm) before dispatch',",
+      "        }) + '\\n');",
+      '        server.close(() => process.exit(0));',
+      '        return;',
+      '      }',
+      "      socket.end(JSON.stringify({ type: 'ping', status: 'ok', gen }) + '\\n');",
+      '      return;',
+      '    }',
+      "    if (req.type === 'evaluate') {",
+      "      if (mode === 'eval-stale-respawn' && gen === 1) {",
+      '        socket.end(JSON.stringify({',
+      "          type: 'evaluate',",
+      "          status: 'stale-tree',",
+      "          reason: 'warm worker exiting (sigterm) before dispatch',",
+      "        }) + '\\n');",
+      '        server.close(() => process.exit(0));',
+      '        return;',
+      '      }',
+      "      if (mode === 'eval-stale-stopped' && gen === 1) {",
+      '        pendingEvalSocket = socket;',
+      "        if (evalSignal) fs.writeFileSync(evalSignal, 'ready');",
+      '        return;',
+      '      }',
+      '      socket.end(JSON.stringify({',
+      "        type: 'evaluate',",
+      "        status: 'ok',",
+      '        envelope: { v: 1, directives: [], meta: { gen } },',
+      "      }) + '\\n');",
+      '    }',
+      '  });',
+      '});',
+      "process.on('SIGTERM', () => {",
+      '  if (pendingEvalSocket) {',
+      '    const sock = pendingEvalSocket;',
+      '    pendingEvalSocket = null;',
+      '    sock.end(JSON.stringify({',
+      "      type: 'evaluate',",
+      "      status: 'stale-tree',",
+      "      reason: 'warm worker exiting (sigterm) before dispatch',",
+      "    }) + '\\n', () => server.close(() => process.exit(0)));",
+      '    return;',
+      '  }',
+      '  server.close(() => process.exit(0));',
+      '});',
+      'server.listen(socketPath);',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  try {
+    // 1) #start: direct start() rejects a SIGTERM-drained ping stale-tree reply (never accepts exiting worker).
+    const directState = path.join(scratch, 'state-ping-direct');
+    const directWorker = new HarnessWorker({
+      python: fakeWorkerBin,
+      stateRoot: directState,
+      startTimeoutMs: 5000,
+      timeoutMs: 5000,
+      env: {
+        ...process.env,
+        FAKE_MODE: 'ping-stale-direct',
+        FAKE_COUNT_FILE: path.join(scratch, 'count-ping-direct'),
+      },
+    });
+    workers.push(directWorker);
+    await assert.rejects(
+      () => directWorker.start(),
+      (err) => err?.staleTree === true,
+      '#start must reject SIGTERM-drained ping stale-tree with a staleTree error',
+    );
+    assert.equal(directWorker.generation, 1);
+
+    // 2) #start via evaluate(): respawns generation 2 cleanly on SIGTERM-drained ping stale-tree.
+    const pingRespawnState = path.join(scratch, 'state-ping-respawn');
+    const pingWorker = new HarnessWorker({
+      python: fakeWorkerBin,
+      stateRoot: pingRespawnState,
+      startTimeoutMs: 5000,
+      timeoutMs: 5000,
+      env: {
+        ...process.env,
+        FAKE_MODE: 'ping-stale-respawn',
+        FAKE_COUNT_FILE: path.join(scratch, 'count-ping-respawn'),
+      },
+    });
+    workers.push(pingWorker);
+    const pingEnv = await pingWorker.evaluate(sampleEvent);
+    assert.deepEqual(pingEnv, { v: 1, directives: [], meta: { gen: 2 } });
+    assert.equal(pingWorker.generation, 2);
+    assert.equal(pingWorker.respawns, 1);
+
+    // 3) #evaluateOnce: respawns generation 2 cleanly on SIGTERM-drained evaluate stale-tree (no 'no envelope' throw).
+    const evalRespawnState = path.join(scratch, 'state-eval-respawn');
+    const evalWorker = new HarnessWorker({
+      python: fakeWorkerBin,
+      stateRoot: evalRespawnState,
+      startTimeoutMs: 5000,
+      timeoutMs: 5000,
+      env: {
+        ...process.env,
+        FAKE_MODE: 'eval-stale-respawn',
+        FAKE_COUNT_FILE: path.join(scratch, 'count-eval-respawn'),
+      },
+    });
+    workers.push(evalWorker);
+    const evalEnv = await evalWorker.evaluate(sampleEvent);
+    assert.deepEqual(evalEnv, { v: 1, directives: [], meta: { gen: 2 } });
+    assert.equal(evalWorker.generation, 2);
+    assert.equal(evalWorker.respawns, 1);
+
+    // 4) Stopped worker receiving SIGTERM-drained evaluate stale-tree refuses to retry or respawn.
+    const stoppedState = path.join(scratch, 'state-eval-stopped');
+    const evalSignal = path.join(scratch, 'eval-in-flight');
+    const stoppedWorker = new HarnessWorker({
+      python: fakeWorkerBin,
+      stateRoot: stoppedState,
+      startTimeoutMs: 5000,
+      timeoutMs: 5000,
+      env: {
+        ...process.env,
+        FAKE_MODE: 'eval-stale-stopped',
+        FAKE_COUNT_FILE: path.join(scratch, 'count-eval-stopped'),
+        FAKE_EVAL_SIGNAL: evalSignal,
+      },
+    });
+    workers.push(stoppedWorker);
+    const pendingEval = stoppedWorker.evaluate(sampleEvent);
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(evalSignal) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(fs.existsSync(evalSignal), true, 'gen-1 worker must receive evaluate before stop()');
+    stoppedWorker.stop();
+    await assert.rejects(
+      () => pendingEval,
+      /worker was stopped during evaluation; not retrying/,
+    );
+    assert.equal(stoppedWorker.generation, 1);
+    assert.equal(stoppedWorker.respawns, 0);
+  } finally {
+    for (const worker of workers) worker.stop();
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 });

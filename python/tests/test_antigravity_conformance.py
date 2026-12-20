@@ -679,6 +679,55 @@ def test_doctor_antigravity_installed_plugin_health_symlinks_and_config_drift(
         for err in doc_hooks["errors"]
     ), doc_hooks["errors"]
 
+    # R57-C-S2: fresh `install_antigravity(..., mode="enforce")` with no activation
+    # record yet (activation=None) MUST emit ZERO `gate_mode_drift:` warnings, while
+    # an explicit activation record `{"gates": {}}` alongside a profile gate override
+    # MUST still emit `gate_mode_drift: dispatch_gate patch=shadow activation=absent`.
+    assert not act_path.exists()
+    install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_config,
+        state_root=state,
+        home=home,
+        env=os.environ,
+        mode="enforce",
+        reset=True,
+        include_skills=False,
+        include_mcp=False,
+    )
+    code_enf = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_enf = json.loads(capsys.readouterr().out)
+    assert code_enf == 0, doc_enf["errors"]
+    assert doc_enf["errors"] == []
+    assert doc_enf["activation"] is None
+    assert doc_enf["antigravity_plugin"]["profile_settings"]["mode"] == "enforce"
+    assert doc_enf["antigravity_plugin"]["profile_settings"]["gates"], doc_enf["antigravity_plugin"]
+    assert not any(
+        w.startswith("gate_mode_drift:") for w in doc_enf["warnings"]
+    ), doc_enf["warnings"]
+
+    ag_matrix = gates.load_matrix(gates.harness_matrix_path(_harness_root(), "antigravity"))
+    rep_no_act = gates.evaluate_matrix(
+        ag_matrix,
+        profile={"mode": "enforce", "gates": {"dispatch_gate": "shadow"}},
+        activation=None,
+        adapter_id="antigravity",
+    )
+    assert not any(
+        w.startswith("gate_mode_drift:") for w in rep_no_act.warnings
+    ), rep_no_act.warnings
+    rep_empty_act = gates.evaluate_matrix(
+        ag_matrix,
+        profile={"mode": "enforce", "gates": {"dispatch_gate": "shadow"}},
+        activation={"gates": {}},
+        adapter_id="antigravity",
+    )
+    assert (
+        "gate_mode_drift: dispatch_gate patch=shadow activation=absent"
+        in rep_empty_act.warnings
+    ), rep_empty_act.warnings
+
 
 def test_doctor_antigravity_no_mcp_and_broken_mcp_probe_and_corrupt_configs(
     tmp_path: Path,

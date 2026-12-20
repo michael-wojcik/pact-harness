@@ -279,6 +279,26 @@ def test_plugin_root_override_wins(
         with pytest.raises(ValueError):
             paths.resolve_backlog_dir(home=bad_explicit_home)
 
+    # R57-C-N1: unified pure-stdlib is_cwd_or_home guards filesystem root, CWD,
+    # valid HOME, and rejects relative HOME via resolve_safe_home().
+    cwd_dir = tmp_path / "r57-cwd"
+    rel_sub = cwd_dir / "rel-sub"
+    valid_home_dir = tmp_path / "r57-home"
+    other_dir = tmp_path / "r57-other"
+    rel_sub.mkdir(parents=True)
+    valid_home_dir.mkdir()
+    other_dir.mkdir()
+    assert paths.is_cwd_or_home(Path("/")) is True
+    with monkeypatch.context() as mp_cwd:
+        mp_cwd.chdir(cwd_dir)
+        mp_cwd.setenv("HOME", str(valid_home_dir))
+        assert paths.is_cwd_or_home(Path("/")) is True
+        assert paths.is_cwd_or_home(cwd_dir) is True
+        assert paths.is_cwd_or_home(valid_home_dir) is True
+        assert paths.is_cwd_or_home(other_dir) is False
+        mp_cwd.setenv("HOME", "rel-sub")
+        assert paths.is_cwd_or_home(rel_sub) is False
+
 
 def test_plugin_dir_accepts_either_shape(tmp_path: Path) -> None:
     repo_root = tmp_path / "repo"

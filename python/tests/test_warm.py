@@ -1189,6 +1189,18 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
                 assert hold_reply_box[0]["status"] == "stale-tree"
 
                 q_replies = [_read_jsonl_frame(qs) for qs in queued_socks]
+                abi_stale_tree_keys = {
+                    "type",
+                    "status",
+                    "error",
+                    "started_digest",
+                    "current_digest",
+                    "pin",
+                    "current_pin",
+                    "reason",
+                }
+                for q_rep in q_replies:
+                    assert set(q_rep.keys()) <= abi_stale_tree_keys, q_rep
                 assert q_replies[0]["status"] == "stale-tree", q_replies[0]
                 assert q_replies[0]["type"] == "evaluate", q_replies[0]
                 assert q_replies[1]["status"] == "stale-tree", q_replies[1]
@@ -1209,7 +1221,8 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
         assert not os.path.lexists(str(stale_sock))
         assert not os.path.lexists(str(identity_record_path(stale_sock)))
 
-        # 7b) idle-timeout: real serve() unlinks socket and drains queued backlog with worker-exiting.
+        # 7b) idle-timeout: real serve() unlinks socket and drains queued backlog with
+        #     ABI-compatible status=="stale-tree" + exiting reason (R57-C-B1).
         idle_sock = short_root / "r56-idle" / "pact-harness" / "worker.sock"
         idle_queued: list[socket.socket] = []
         idle_accept_calls = {"n": 0}
@@ -1243,11 +1256,18 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
             assert len(idle_queued) == 2
             idle_r0 = _read_jsonl_frame(idle_queued[0])
             idle_r1 = _read_jsonl_frame(idle_queued[1])
-            assert idle_r0["status"] == "worker-exiting", idle_r0
+            assert set(idle_r0.keys()) <= abi_stale_tree_keys, idle_r0
+            assert set(idle_r1.keys()) <= abi_stale_tree_keys, idle_r1
+            assert idle_r0["status"] == "stale-tree", idle_r0
             assert idle_r0["type"] == "evaluate", idle_r0
-            assert "idle-timeout" in str(idle_r0.get("reason", "")), idle_r0
-            assert idle_r1["status"] == "worker-exiting", idle_r1
+            assert str(idle_r0.get("reason", "")).startswith(
+                "warm worker exiting (idle-timeout) before dispatch"
+            ), idle_r0
+            assert idle_r1["status"] == "stale-tree", idle_r1
             assert idle_r1["type"] == "ping", idle_r1
+            assert str(idle_r1.get("reason", "")).startswith(
+                "warm worker exiting (idle-timeout) before dispatch"
+            ), idle_r1
             assert not os.path.lexists(str(idle_sock))
             assert not os.path.lexists(str(identity_record_path(idle_sock)))
         finally:
@@ -1257,7 +1277,7 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
                 except OSError:
                     pass
 
-        # 7c) Real subprocess SIGTERM: drains queued backlog connections with worker-exiting.
+        # 7c) Real subprocess SIGTERM: drains queued backlog with ABI-compatible status=="stale-tree".
         sigterm_sock = short_root / "r56-sigterm" / "pact-harness" / "worker.sock"
         sub_env = dict(os.environ)
         sub_env["PYTHONUNBUFFERED"] = "1"
@@ -1328,12 +1348,18 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
             sigterm_proc.terminate()
             sig_r1 = _read_jsonl_frame(sig_q1)
             sig_r2 = _read_jsonl_frame(sig_q2)
-            assert sig_r1["status"] == "worker-exiting", sig_r1
+            assert set(sig_r1.keys()) <= abi_stale_tree_keys, sig_r1
+            assert set(sig_r2.keys()) <= abi_stale_tree_keys, sig_r2
+            assert sig_r1["status"] == "stale-tree", sig_r1
             assert sig_r1["type"] == "evaluate", sig_r1
-            assert "sigterm" in str(sig_r1.get("reason", "")), sig_r1
-            assert sig_r2["status"] == "worker-exiting", sig_r2
+            assert str(sig_r1.get("reason", "")).startswith(
+                "warm worker exiting (sigterm) before dispatch"
+            ), sig_r1
+            assert sig_r2["status"] == "stale-tree", sig_r2
             assert sig_r2["type"] == "ping", sig_r2
-            assert "sigterm" in str(sig_r2.get("reason", "")), sig_r2
+            assert str(sig_r2.get("reason", "")).startswith(
+                "warm worker exiting (sigterm) before dispatch"
+            ), sig_r2
 
             rc = sigterm_proc.wait(timeout=5.0)
             assert rc == 0, rc
@@ -1356,19 +1382,19 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
             if sigterm_proc.stderr is not None:
                 sigterm_proc.stderr.close()
 
-        # 7d) WarmTransport._roundtrip() recovers buffered stale-tree / worker-exiting on
-        #     BrokenPipeError/ConnectionResetError, NEVER retries unframed ECONNRESET,
-        #     evaluate() emits pre_dispatch=True, and run() reports worker-exiting.
+        # 7d) WarmTransport._roundtrip() recovers ONLY buffered ABI status=="stale-tree" on
+        #     BrokenPipeError/ConnectionResetError, NEVER retries unframed/non-stale-tree resets,
+        #     evaluate() emits pre_dispatch=True, and run() distinguishes exiting vs stale-tree.
         for exc_cls, frame_bytes, expected_err in (
             (
                 BrokenPipeError,
-                b'{"type":"evaluate","status":"worker-exiting","reason":"warm worker exiting (sigterm) before dispatch"}\n',
-                "exiting before dispatch",
+                b'{"type":"evaluate","status":"stale-tree","reason":"warm worker exiting (sigterm) before dispatch"}\n',
+                "warm worker exiting before dispatch; start a new worker",
             ),
             (
                 ConnectionResetError,
                 b'{"type":"evaluate","status":"stale-tree","reason":"tree digest or pin changed"}\n',
-                "outlived its plugin tree",
+                "warm worker outlived its plugin tree; start a new worker",
             ),
         ):
             class _BufferedExitClientSocket:
@@ -1402,11 +1428,133 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
                 eval_rep = tr.evaluate({"kind": "tool.pre"})
                 assert eval_rep["status"] == "error", eval_rep
                 assert eval_rep.get("pre_dispatch") is True, eval_rep
-                assert expected_err in str(eval_rep.get("error", "")), eval_rep
+                assert eval_rep.get("error") == expected_err, eval_rep
 
                 run_rep = tr.run(tree_root / "hooks" / "x.py", b"{}", env={}, python=sys.executable)
                 assert run_rep.exit is None
-                assert expected_err in str(run_rep.launch_error or ""), run_rep
+                assert run_rep.launch_error == expected_err, run_rep
+
+        # Non-ABI status (e.g. legacy "worker-exiting") or deeply nested JSON (R57-S1)
+        # MUST NOT be recovered as pre_dispatch on BrokenPipeError.
+        # CPython 3.12's C _json scanner has a higher C recursion limit than sys.getrecursionlimit(),
+        # so use depth 12000 (24 KB << MAX_FRAME_BYTES) and assert non-vacuously that json.loads raises RecursionError.
+        deep_nested_bytes = (("[" * 12000) + ("]" * 12000) + "\n").encode("utf-8")
+        with pytest.raises(RecursionError):
+            json.loads(deep_nested_bytes)
+        for non_abi_frame in (
+            b'{"type":"evaluate","status":"worker-exiting","reason":"warm worker exiting (sigterm) before dispatch"}\n',
+            deep_nested_bytes,
+        ):
+            class _NonAbiClientSocket:
+                def __init__(self, *_a: object, **_kw: object) -> None:
+                    self._sent = False
+
+                def __enter__(self) -> "_NonAbiClientSocket":
+                    return self
+
+                def __exit__(self, *_a: object) -> None:
+                    return None
+
+                def settimeout(self, _t: float) -> None:
+                    return None
+
+                def connect(self, _addr: str) -> None:
+                    return None
+
+                def sendall(self, _data: bytes) -> None:
+                    raise BrokenPipeError("simulated non-ABI reset during sendall")
+
+                def recv(self, _n: int) -> bytes:
+                    if not self._sent:
+                        self._sent = True
+                        return non_abi_frame
+                    return b""
+
+            with monkeypatch.context() as mp_non_abi:
+                mp_non_abi.setattr(warm.socket, "socket", _NonAbiClientSocket)
+                tr_na = WarmTransport(short_root / "fake-non-abi.sock")
+                with pytest.raises(BrokenPipeError):
+                    tr_na._roundtrip({"type": "evaluate"}, timeout_s=1.0)
+                na_eval = tr_na.evaluate({"kind": "tool.pre"})
+                assert na_eval["status"] == "error", na_eval
+                assert na_eval.get("pre_dispatch") is None, na_eval
+
+        # R57-S1: normal recv() returning deeply nested JSON triggers RecursionError
+        # caught cleanly by WarmTransport.evaluate() and WarmTransport.run().
+        class _DeepNestedResponseSocket:
+            def __init__(self, *_a: object, **_kw: object) -> None:
+                self._sent = False
+
+            def __enter__(self) -> "_DeepNestedResponseSocket":
+                return self
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+            def settimeout(self, _t: float) -> None:
+                return None
+
+            def connect(self, _addr: str) -> None:
+                return None
+
+            def sendall(self, _data: bytes) -> None:
+                return None
+
+            def recv(self, _n: int) -> bytes:
+                if not self._sent:
+                    self._sent = True
+                    return deep_nested_bytes
+                return b""
+
+        with monkeypatch.context() as mp_deep:
+            mp_deep.setattr(warm.socket, "socket", _DeepNestedResponseSocket)
+            tr_deep = WarmTransport(short_root / "fake-deep.sock")
+            deep_eval = tr_deep.evaluate({"kind": "tool.pre"})
+            assert deep_eval["status"] == "error", deep_eval
+            assert deep_eval.get("pre_dispatch") is None, deep_eval
+            assert "warm worker unreachable:" in str(deep_eval.get("error", "")), deep_eval
+            deep_run = tr_deep.run(tree_root / "hooks" / "x.py", b"{}", env={}, python=sys.executable)
+            assert deep_run.exit is None
+            assert "warm worker unreachable:" in str(deep_run.launch_error or ""), deep_run
+
+        # 7e) R57-S1: deeply nested JSON frame in _drain_backlog() MUST NOT raise
+        #     RecursionError or starve subsequent queued clients.
+        r57_sock = short_root / "r57-deep-drain.sock"
+        r57_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        r57_c1: socket.socket | None = None
+        r57_c2: socket.socket | None = None
+        try:
+            r57_srv.bind(str(r57_sock))
+            r57_srv.listen(4)
+            r57_c1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            r57_c1.settimeout(5.0)
+            r57_c1.connect(str(r57_sock))
+            r57_c1.sendall(deep_nested_bytes)
+
+            r57_c2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            r57_c2.settimeout(5.0)
+            r57_c2.connect(str(r57_sock))
+            r57_c2.sendall(b'{"type":"evaluate","event":{}}\n')
+
+            r57_sock.unlink()
+            drained_n = warm._drain_backlog(r57_srv, exit_reason="sigterm")
+            assert drained_n == 2, drained_n
+            r57_rep1 = _read_jsonl_frame(r57_c1)
+            r57_rep2 = _read_jsonl_frame(r57_c2)
+            assert r57_rep1["status"] == "stale-tree", r57_rep1
+            assert set(r57_rep1.keys()) <= abi_stale_tree_keys, r57_rep1
+            assert r57_rep2["status"] == "stale-tree", r57_rep2
+            assert r57_rep2["type"] == "evaluate", r57_rep2
+            assert set(r57_rep2.keys()) <= abi_stale_tree_keys, r57_rep2
+        finally:
+            for item in (r57_c1, r57_c2):
+                if item is not None:
+                    try:
+                        item.close()
+                    except OSError:
+                        pass
+            r57_srv.close()
+            r57_sock.unlink(missing_ok=True)
 
         # Unframed ConnectionResetError (no buffered pre-dispatch frame) MUST NOT set pre_dispatch.
         class _UnframedResetClientSocket:

@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..errors import PactHarnessError
-from ..paths import expand_tilde_path_strict, resolve_safe_home
+from ..paths import expand_tilde_path_strict, is_cwd_or_home, resolve_safe_home
 from .launch import HookResult
 import signal
 
@@ -78,9 +78,9 @@ RESPONSE_GRACE_S = 5.0
 #: slowloris client cannot starve queued callers or block idle shutdown.
 DEFAULT_CLIENT_IO_TIMEOUT_S = 5.0
 
-#: Bounded shutdown backlog-drain limits in ``serve()`` (R56-C-B1): after
+#: Bounded shutdown backlog-drain limits in ``serve()`` (R56-C-B1 / R57-C-B1): after
 #: unlinking the socket path, drain already-queued pre-dispatch connections with
-#: an explicit ``stale-tree`` or ``worker-exiting`` frame before closing.
+#: an ABI-compatible ``stale-tree`` frame before closing.
 DRAIN_BUDGET_S = 1.0
 DRAIN_MAX_CONNECTIONS = 64
 
@@ -336,9 +336,9 @@ class WarmTransport:
             try:
                 client.sendall(data)
             except (BrokenPipeError, ConnectionResetError):
-                # R56-C-B1: if the worker already wrote a pre-dispatch exit frame
-                # (stale-tree / worker-exiting) before shutting down, recover it
-                # rather than treating graceful pre-dispatch exit as a hard crash.
+                # R56-C-B1 / R57-C-B1 / R57-S1: if the worker already wrote a
+                # pre-dispatch ``stale-tree`` exit frame before shutting down,
+                # recover it rather than treating graceful exit as a hard crash.
                 buffered = b""
                 try:
                     client.settimeout(0.25)
@@ -352,12 +352,9 @@ class WarmTransport:
                 if buffered:
                     try:
                         recovered = json.loads(buffered.split(b"\n", 1)[0])
-                    except (ValueError, UnicodeDecodeError):
+                    except (ValueError, UnicodeDecodeError, RecursionError):
                         recovered = None
-                    if isinstance(recovered, dict) and recovered.get("status") in {
-                        "stale-tree",
-                        "worker-exiting",
-                    }:
+                    if isinstance(recovered, dict) and recovered.get("status") == "stale-tree":
                         return recovered
                 raise
             chunks: list[bytes] = []
@@ -405,24 +402,31 @@ class WarmTransport:
             }
         try:
             response = self._roundtrip(request, effective_timeout)
-        except (OSError, socket.timeout, json.JSONDecodeError, WarmTransportError) as exc:
+        except (
+            OSError,
+            socket.timeout,
+            json.JSONDecodeError,
+            RecursionError,
+            WarmTransportError,
+        ) as exc:
             return {"type": "evaluate", "status": "error", "error": f"warm worker unreachable: {exc}"}
         if response.get("status") == "stale-tree":
-            # The DSH bridge respawns; this Python transport has no respawn
-            # policy, so it reports the condition explicitly instead of
-            # returning a stale success.
+            # Both DSH and Kimi Code recognize "stale-tree" as the published
+            # pre-dispatch respawn wire status (R57-C-B1). Distinguish graceful
+            # shutdown exits via the reason prefix while marking pre_dispatch.
+            reason = str(response.get("reason") or "")
+            if reason.startswith("warm worker exiting"):
+                return {
+                    "type": "evaluate",
+                    "status": "error",
+                    "pre_dispatch": True,
+                    "error": "warm worker exiting before dispatch; start a new worker",
+                }
             return {
                 "type": "evaluate",
                 "status": "error",
                 "pre_dispatch": True,
                 "error": "warm worker outlived its plugin tree; start a new worker",
-            }
-        if response.get("status") == "worker-exiting":
-            return {
-                "type": "evaluate",
-                "status": "error",
-                "pre_dispatch": True,
-                "error": "warm worker exiting before dispatch; start a new worker",
             }
         return response
 
@@ -455,7 +459,7 @@ class WarmTransport:
                 duration_ms=0,
                 launch_error=str(exc),
             )
-        except (OSError, socket.timeout, json.JSONDecodeError) as exc:
+        except (OSError, socket.timeout, json.JSONDecodeError, RecursionError) as exc:
             return HookResult(
                 hook=registration_script.stem,
                 script=registration_script,
@@ -466,16 +470,12 @@ class WarmTransport:
                 launch_error=f"warm worker unreachable: {exc}",
             )
         if response.get("status") == "stale-tree":
-            return HookResult(
-                hook=registration_script.stem,
-                script=registration_script,
-                exit=None,
-                stdout=b"",
-                stderr=b"",
-                duration_ms=0,
-                launch_error="warm worker outlived its plugin tree; start a new worker",
+            reason = str(response.get("reason") or "")
+            launch_err = (
+                "warm worker exiting before dispatch; start a new worker"
+                if reason.startswith("warm worker exiting")
+                else "warm worker outlived its plugin tree; start a new worker"
             )
-        if response.get("status") == "worker-exiting":
             return HookResult(
                 hook=registration_script.stem,
                 script=registration_script,
@@ -483,7 +483,7 @@ class WarmTransport:
                 stdout=b"",
                 stderr=b"",
                 duration_ms=0,
-                launch_error="warm worker exiting before dispatch; start a new worker",
+                launch_error=launch_err,
             )
         return HookResult(
             hook=registration_script.stem,
@@ -510,25 +510,7 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-def _is_cwd_or_home(directory: Path) -> bool:
-    """True when ``directory`` resolves to the filesystem root, process CWD, or user home directory."""
-    try:
-        resolved = directory.resolve()
-    except (OSError, ValueError, RuntimeError):
-        return True
-    if resolved == Path(resolved.anchor):
-        return True
-    try:
-        if resolved == Path.cwd().resolve():
-            return True
-    except (OSError, ValueError, RuntimeError):
-        pass
-    try:
-        if resolved == resolve_safe_home().resolve():
-            return True
-    except (OSError, ValueError, RuntimeError):
-        pass
-    return False
+_is_cwd_or_home = is_cwd_or_home
 
 
 def _validate_or_prepare_socket_parent(
@@ -725,7 +707,7 @@ def _drain_backlog(
     Called strictly AFTER unlinking ``socket_path`` so no new callers can enter
     this socket's backlog. Reads each queued client's request line first so the
     kernel receive buffer is consumed (preventing ``ECONNRESET`` on close) and
-    replies with ``stale-tree`` or ``worker-exiting`` without running any hook.
+    replies with an ABI-compatible ``stale-tree`` frame without running any hook.
     """
     _ = started  # reserved for callers passing worker identity metadata
     try:
@@ -782,7 +764,7 @@ def _drain_backlog(
                         and req_obj["type"].strip()
                     ):
                         req_type = req_obj["type"].strip()
-                except (ValueError, UnicodeDecodeError):
+                except (ValueError, UnicodeDecodeError, RecursionError):
                     pass
             if exit_reason == "stale-tree" and isinstance(stale_response, Mapping):
                 reply: dict[str, Any] = dict(stale_response)
@@ -790,7 +772,7 @@ def _drain_backlog(
             else:
                 reply = {
                     "type": req_type,
-                    "status": "worker-exiting",
+                    "status": "stale-tree",
                     "reason": f"warm worker exiting ({exit_reason}) before dispatch",
                 }
             payload = (json.dumps(reply) + "\n").encode("utf-8")

@@ -810,14 +810,17 @@ def evaluate_matrix(
 
     # Drift is bidirectional: an entry only one side names is drift too,
     # otherwise an edit that ADDS or REMOVES a gate reads as agreement.
-    for gate_id in sorted(set(profile_table) | set(activation_table)):
-        patch_value = profile_table.get(gate_id, "absent")
-        activation_value = activation_table.get(gate_id, "absent")
-        if patch_value != activation_value:
-            warnings.append(
-                f"gate_mode_drift: {gate_id} "
-                f"patch={patch_value} activation={activation_value}"
-            )
+    # Only compare when both a profile and an activation record exist: a fresh
+    # install with activation=None has no recorded runtime truth to drift from.
+    if isinstance(profile, Mapping) and isinstance(activation, Mapping):
+        for gate_id in sorted(set(profile_table) | set(activation_table)):
+            patch_value = profile_table.get(gate_id, "absent")
+            activation_value = activation_table.get(gate_id, "absent")
+            if patch_value != activation_value:
+                warnings.append(
+                    f"gate_mode_drift: {gate_id} "
+                    f"patch={patch_value} activation={activation_value}"
+                )
     if isinstance(profile, Mapping) and "__global__" in activation_modes:
         patch_mode = profile.get("mode")
         recorded_mode = activation_modes["__global__"]

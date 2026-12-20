@@ -60,6 +60,7 @@ from ..errors import PactHarnessError
 from ..mcp.board import is_lead_impersonating_value
 from ..paths import (
     expand_tilde_path_strict,
+    is_cwd_or_home,
     resolve_plugin_root,
     resolve_safe_home,
     resolve_state_root,
@@ -4742,13 +4743,15 @@ def _auto_spawn_enabled(config: BridgeConfig) -> bool:
 
 
 def _is_stale_tree_error(error_msg: str) -> bool:
-    lowered = error_msg.lower()
-    return "outlived its plugin tree" in lowered or "stale-tree" in lowered
+    lowered = error_msg.strip().lower()
+    return lowered == "stale-tree" or lowered.startswith(
+        "warm worker outlived its plugin tree"
+    )
 
 
 def _is_worker_exiting_error(error_msg: str) -> bool:
-    lowered = error_msg.lower()
-    return "exiting before dispatch" in lowered or "worker-exiting" in lowered
+    lowered = error_msg.strip().lower()
+    return lowered.startswith("warm worker exiting before dispatch")
 
 
 def _is_pre_dispatch_worker_exit(
@@ -4756,7 +4759,7 @@ def _is_pre_dispatch_worker_exit(
 ) -> bool:
     """True when the warm worker reported a pre-dispatch exit (safe to respawn/fallback)."""
     return (
-        response.get("status") in ("stale-tree", "worker-exiting")
+        response.get("status") == "stale-tree"
         or response.get("pre_dispatch") is True
         or _is_stale_tree_error(error_msg)
         or _is_worker_exiting_error(error_msg)
@@ -4828,23 +4831,7 @@ def _resolve_state_root(config: BridgeConfig) -> Path:
     return _validate_runtime_state_root(default_root, label="state_root")
 
 
-def _is_cwd_or_home(directory: Path) -> bool:
-    """True when ``directory`` resolves to the process CWD or user home directory."""
-    try:
-        resolved = directory.resolve()
-    except (OSError, ValueError, RuntimeError):
-        return True
-    try:
-        if resolved == Path.cwd().resolve():
-            return True
-    except (OSError, ValueError, RuntimeError):
-        pass
-    try:
-        if resolved == resolve_safe_home().resolve():
-            return True
-    except (OSError, ValueError, RuntimeError):
-        pass
-    return False
+_is_cwd_or_home = is_cwd_or_home
 
 
 def _warm_socket_parent_anchor(parent_dir: Path, state_root: Path | None) -> Path:
@@ -5165,7 +5152,7 @@ def _socket_matches_plugin_root(
     if (
         status == "ok"
         and isinstance(reply, dict)
-        and reply.get("status") in ("stale-tree", "worker-exiting")
+        and reply.get("status") == "stale-tree"
     ):
         return None
     if status != "ok" or not isinstance(reply, dict) or reply.get("status") != "ok":
@@ -5414,10 +5401,7 @@ def _ensure_warm_worker(
                     )
                 ):
                     return True
-                if isinstance(ping_reply, dict) and ping_reply.get("status") in (
-                    "stale-tree",
-                    "worker-exiting",
-                ):
+                if isinstance(ping_reply, dict) and ping_reply.get("status") == "stale-tree":
                     _wait_for_socket_release(
                         socket_path,
                         max_wait_s=min(WARM_STALE_WAIT_S, budget_s),

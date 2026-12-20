@@ -6736,7 +6736,7 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
                     except OSError:
                         pass
                     conn.sendall(
-                        b'{"type":"evaluate","status":"worker-exiting","reason":"warm worker exiting (idle-timeout) before dispatch"}\n'
+                        b'{"type":"evaluate","status":"stale-tree","reason":"warm worker exiting (idle-timeout) before dispatch"}\n'
                     )
                     try:
                         conn.shutdown(socket.SHUT_WR)
@@ -6769,8 +6769,8 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
             exiting_thread.join(timeout=5.0)
             _stop_worker_from_identity(exiting_sock)
 
-        # 6b. R56-C-B1: _ensure_warm_worker() handles ping status=="worker-exiting"
-        #     by waiting for socket release and spawning a fresh worker.
+        # 6b. R56-C-B1 / R57-C-B1: _ensure_warm_worker() handles ping status=="stale-tree"
+        #     (idle-timeout / SIGTERM drain) by waiting for socket release and spawning a fresh worker.
         ping_exit_sock = short_root / "ping-exiting.sock"
         ping_exit_ident = Path(str(ping_exit_sock) + ".identity.json")
         ping_exit_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -6797,7 +6797,7 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
                             break
                         buf += chunk
                     conn.sendall(
-                        b'{"type":"ping","status":"worker-exiting","reason":"warm worker exiting (idle-timeout) before dispatch"}\n'
+                        b'{"type":"ping","status":"stale-tree","reason":"warm worker exiting (idle-timeout) before dispatch"}\n'
                     )
                     try:
                         conn.shutdown(socket.SHUT_WR)
@@ -6904,6 +6904,153 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
             crash_thread.join(timeout=5.0)
             crash_sock.unlink(missing_ok=True)
             crash_ident.unlink(missing_ok=True)
+
+        # 8. R57-S2 security boundary: post-dispatch error messages containing injected
+        #    substrings ("stale-tree", "worker-exiting", "exiting before dispatch") without
+        #    pre_dispatch=True MUST fail closed (deny, 0 retries, 0 cold fallback).
+        injected_err = "OSError: '/tmp/stale-tree/worker-exiting/exiting before dispatch/x'"
+        assert bridge_mod._is_stale_tree_error(injected_err) is False
+        assert bridge_mod._is_worker_exiting_error(injected_err) is False
+        assert (
+            bridge_mod._is_pre_dispatch_worker_exit(
+                {"type": "evaluate", "status": "error", "error": injected_err},
+                injected_err,
+            )
+            is False
+        )
+        assert bridge_mod._is_stale_tree_error("stale-tree") is True
+        assert (
+            bridge_mod._is_stale_tree_error(
+                "warm worker outlived its plugin tree; start a new worker"
+            )
+            is True
+        )
+        assert (
+            bridge_mod._is_worker_exiting_error(
+                "warm worker exiting before dispatch; start a new worker"
+            )
+            is True
+        )
+        s2_sock = short_root / "s2-injected-err.sock"
+        s2_dummy = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s2_dummy.bind(str(s2_sock))
+        os.chmod(s2_sock, 0o600)
+        s2_dummy.close()
+        s2_ident = Path(str(s2_sock) + ".identity.json")
+        s2_ident.write_text(
+            json.dumps({"pid": os.getpid(), "plugin_root": str(plugin_root().resolve())}),
+            encoding="utf-8",
+        )
+        os.chmod(s2_ident, 0o600)
+        s2_counts = {"eval": 0, "ensure": 0, "cold": 0}
+
+        def _fake_injected_eval(self: WarmTransport, *a: Any, **kw: Any) -> dict[str, Any]:
+            s2_counts["eval"] += 1
+            return {"type": "evaluate", "status": "error", "error": injected_err}
+
+        def _spy_ensure(*a: Any, **kw: Any) -> bool:
+            s2_counts["ensure"] += 1
+            return False
+
+        orig_engine_eval = bridge_mod.engine_evaluate
+
+        def _spy_cold(*a: Any, **kw: Any) -> Any:
+            s2_counts["cold"] += 1
+            return orig_engine_eval(*a, **kw)
+
+        s2_stderr = io.StringIO()
+        try:
+            with monkeypatch.context() as mp_s2:
+                mp_s2.setattr(WarmTransport, "evaluate", _fake_injected_eval)
+                mp_s2.setattr(bridge_mod, "_ensure_warm_worker", _spy_ensure)
+                mp_s2.setattr(bridge_mod, "engine_evaluate", _spy_cold)
+                s2_cfg = BridgeConfig(
+                    mode="shadow",
+                    enforce_gates=("git_commit_check",),
+                    default_role="lead",
+                    plugin_root=plugin_root(),
+                    state_root=short_root / "st-s2",
+                    python=sys.executable,
+                    warm_socket=s2_sock,
+                    warm_worker=True,
+                )
+                s2_res = handle_hook_payload(benign_frame, s2_cfg, stderr=s2_stderr)
+            assert s2_res["decision"] == "deny", s2_res
+            assert "PACT harness unavailable" in str(s2_res.get("reason", "")), s2_res
+            assert s2_counts == {"eval": 1, "ensure": 0, "cold": 0}, s2_counts
+            assert "falling back to cold engine" not in s2_stderr.getvalue()
+        finally:
+            s2_sock.unlink(missing_ok=True)
+            s2_ident.unlink(missing_ok=True)
+
+        # 9. NIT-R57-01 (K08 & K11): inode-rotation fast return in _wait_for_socket_release()
+        #    and status=="stale-tree" -> None in _socket_matches_plugin_root() when .identity.json is absent.
+        k08_s1 = short_root / "k08-s1.sock"
+        k08_s2 = short_root / "k08-s2.sock"
+        k08_sock1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        k08_sock2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            k08_sock1.bind(str(k08_s1))
+            k08_sock2.bind(str(k08_s2))
+            st_old = os.lstat(str(k08_s1))
+            st_new = os.lstat(str(k08_s2))
+            old_inode = (st_old.st_dev, st_old.st_ino)
+            assert old_inode != (st_new.st_dev, st_new.st_ino)
+            os.replace(k08_s2, k08_s1)
+            t_wait0 = time.monotonic()
+            bridge_mod._wait_for_socket_release(
+                k08_s1, max_wait_s=1.0, previous_inode=old_inode
+            )
+            elapsed_wait = time.monotonic() - t_wait0
+            assert elapsed_wait < 0.2, elapsed_wait
+        finally:
+            k08_sock1.close()
+            k08_sock2.close()
+            k08_s1.unlink(missing_ok=True)
+            k08_s2.unlink(missing_ok=True)
+
+        k11_sock = short_root / "k11-ping-no-ident.sock"
+        k11_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        k11_srv.bind(str(k11_sock))
+        os.chmod(k11_sock, 0o600)
+        k11_srv.listen(4)
+        k11_served = threading.Event()
+
+        def _serve_one_k11_ping() -> None:
+            try:
+                k11_srv.settimeout(5.0)
+                conn, _ = k11_srv.accept()
+                with conn:
+                    conn.settimeout(2.0)
+                    buf = b""
+                    while b"\n" not in buf:
+                        chunk = conn.recv(65536)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    conn.sendall(
+                        b'{"type":"ping","status":"stale-tree","reason":"warm worker exiting (idle-timeout) before dispatch"}\n'
+                    )
+                    try:
+                        conn.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+            finally:
+                k11_srv.close()
+                k11_served.set()
+
+        k11_thread = threading.Thread(target=_serve_one_k11_ping, daemon=True)
+        k11_thread.start()
+        try:
+            assert not Path(str(k11_sock) + ".identity.json").exists()
+            k11_match = bridge_mod._socket_matches_plugin_root(
+                k11_sock, plugin_root(), state_root=short_root / "st-k11"
+            )
+            assert k11_served.wait(timeout=5.0)
+            assert k11_match is None, k11_match
+        finally:
+            k11_thread.join(timeout=5.0)
+            k11_sock.unlink(missing_ok=True)
 
 
 # ─── Track B Round r01 Remediation Regressions (REM-07..REM-13) ──────────────
@@ -13818,6 +13965,8 @@ def test_cycle21_track1_regressions(
         _check_pretooluse_read_allows("~/foo.txt", conv_id="c21-nohome-boom-1")
         assert bridge_mod._is_cwd_or_home(tmp_path) is False
         assert warm_mod._is_cwd_or_home(tmp_path) is False
+        assert bridge_mod._is_cwd_or_home(Path("/")) is True
+        assert warm_mod._is_cwd_or_home(Path("/")) is True
         assert ag_mod._canonical_home_root() is None
         assert isinstance(
             bridge_mod._bootstrap_allowed_plugin_roots(

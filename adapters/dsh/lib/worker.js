@@ -40,32 +40,44 @@ const CHILD_EXIT_TIMEOUT_MS = 5000;
 //: gate; the bound only stops a pathological tree that keeps changing.
 export const MAX_TREE_RETRIES = 4;
 
-/** True when `directory` resolves to process CWD or user HOME (fail-closed on realpath errors). */
-function isCwdOrHome(directory) {
+/** Resolve user home directory strictly, aligned with Python `paths.resolve_safe_home()`. */
+function resolveSafeHome() {
+  const isValidHome = (raw) =>
+    typeof raw === 'string' &&
+    raw.length > 0 &&
+    raw.trim() === raw &&
+    !raw.includes('\0') &&
+    path.isAbsolute(raw);
+  if (Object.prototype.hasOwnProperty.call(process.env, 'HOME') && process.env.HOME !== undefined) {
+    const raw = process.env.HOME;
+    return isValidHome(raw) ? raw : null;
+  }
+  try {
+    const osHome = os.homedir();
+    return isValidHome(osHome) ? osHome : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when `directory` resolves to filesystem root, process CWD, or user HOME (fail-closed on realpath errors). */
+export function isCwdOrHome(directory) {
   let resolved;
   try {
     resolved = realpathSync(directory);
   } catch {
     return true;
   }
+  if (path.parse(resolved).root === resolved) return true;
   try {
     if (resolved === realpathSync(process.cwd())) return true;
   } catch {
     // ignore unreadable cwd
   }
-  const homeCandidates = [];
-  try {
-    const osHome = os.homedir();
-    if (osHome) homeCandidates.push(osHome);
-  } catch {
-    // ignore homedir lookup errors
-  }
-  if (typeof process.env.HOME === 'string' && process.env.HOME.trim()) {
-    homeCandidates.push(process.env.HOME.trim());
-  }
-  for (const candidate of homeCandidates) {
+  const safeHome = resolveSafeHome();
+  if (safeHome !== null) {
     try {
-      if (resolved === realpathSync(candidate)) return true;
+      if (resolved === realpathSync(safeHome)) return true;
     } catch {
       // ignore unresolvable home candidate
     }

@@ -23,7 +23,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..paths import resolve_safe_home
+from ..paths import is_cwd_or_home
 from .board import BoardError, _validate_namespace, is_lead_impersonating_value
 from .board_journal import VALID_NAMESPACES
 
@@ -62,26 +62,7 @@ def _safe_component(value: Any, label: str) -> str:
     return value
 
 
-def _is_cwd_or_home(directory: Path) -> bool:
-    """True when ``directory`` resolves to the filesystem root, process CWD, or user home directory."""
-    try:
-        resolved = directory.resolve()
-    except (OSError, ValueError, RuntimeError):
-        return True
-    if resolved == Path(resolved.anchor):
-        return True
-    try:
-        if resolved == Path.cwd().resolve():
-            return True
-    except (OSError, ValueError, RuntimeError):
-        pass
-    try:
-        safe_home = resolve_safe_home()
-        if resolved == safe_home.resolve():
-            return True
-    except (OSError, ValueError, RuntimeError):
-        pass
-    return False
+_is_cwd_or_home = is_cwd_or_home
 
 
 def _encoded(value: Any) -> bytes:
