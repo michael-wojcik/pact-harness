@@ -10,15 +10,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
 from pact_harness import paths
+from pact_harness.adapters.claude_code import ClaudeCodeAdapter
+from pact_harness.adapters.kimi_code import SUPPORTED_KINDS, KimiCodeAdapter
 from pact_harness.conformance import gates
+from pact_harness.engine import EngineConfig, evaluate
 from pact_harness.conformance.coverage import bridge_inventory_paths, read_bridge_inventory
 from pact_harness.runtime.registry import HookRegistry
 
@@ -45,6 +50,109 @@ def registry() -> HookRegistry:
     return HookRegistry.from_plugin_root(plugin_root())
 
 
+def kimi_matrix() -> gates.GateMatrix:
+    return gates.load_matrix(
+        harness_root() / "docs" / "conformance" / "kimi-code-gate-matrix.json"
+    )
+
+
+def _clean_gate_env(tmp_path: Path) -> dict[str, str]:
+    return {
+        "HOME": str(tmp_path / "home"),
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+
+def _gate_verdicts(adapter, event, plugin: Path, state: Path, tmp_path: Path):
+    config = EngineConfig(
+        adapter_id=adapter.id,
+        plugin_root=plugin,
+        state_root=state,
+        python=sys.executable,
+        base_env=_clean_gate_env(tmp_path),
+    )
+    return evaluate(event, config, adapter=adapter)
+
+
+def _assert_kimi_real_gate_witnesses(tmp_path: Path) -> None:
+    """Direct Claude/Kimi vendored verdicts plus the real native deny renderer."""
+    plugin = plugin_root()
+    host_root = harness_root() / "adapters" / "kimi-code"
+    assert (host_root / "pact_kimi" / "events.py").is_file()
+    sys.path.insert(0, str(host_root))
+    try:
+        from pact_kimi.events import normalize as normalize_kimi
+        from pact_kimi.render import render_success
+    finally:
+        sys.path.pop(0)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / ".env").write_text("API_KEY=sk-live-secret\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", ".env"], cwd=repo, check=True)
+    cases = (
+        ("merge_guard_pre", "git push --force origin main", "approval"),
+        ("git_commit_check", 'git commit -m "test"', ".env"),
+    )
+    for gate, command, reason_fragment in cases:
+        native = {
+            "hook_event_name": "PreToolUse",
+            "session_id": "sess-kimi-gate",
+            "client_type": "acp",
+            "cwd": str(repo),
+            "tool_call_id": "call-kimi-gate",
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        }
+        document = normalize_kimi(
+            native,
+            actor={"role": "lead", "name": "lead", "type": "pact-orchestrator"},
+            now="2026-12-12T01:00:00Z",
+        )
+        kimi_adapter = KimiCodeAdapter()
+        kimi_event = kimi_adapter.normalize(document)
+        kimi_envelope = _gate_verdicts(
+            kimi_adapter, kimi_event, plugin, tmp_path / f"{gate}-kimi-state", tmp_path
+        )
+        claude_adapter = ClaudeCodeAdapter()
+        claude_event = claude_adapter.normalize(
+            {
+                "hook_event_name": "PreToolUse",
+                "session_id": "sess-kimi-gate",
+                "cwd": str(repo),
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+                "agent_type": "pact-orchestrator",
+                "tool_use_id": "call-kimi-gate",
+            }
+        )
+        claude_envelope = _gate_verdicts(
+            claude_adapter, claude_event, plugin, tmp_path / f"{gate}-claude-state", tmp_path
+        )
+        kimi_verdicts = [
+            (item.kind, item.rule, item.reason)
+            for item in kimi_envelope.directives
+            if item.rule == gate
+        ]
+        claude_verdicts = [
+            (item.kind, item.rule, item.reason)
+            for item in claude_envelope.directives
+            if item.rule == gate
+        ]
+        assert kimi_verdicts == claude_verdicts, (gate, kimi_verdicts, claude_verdicts)
+        assert len(kimi_verdicts) == 1 and kimi_verdicts[0][0] == "deny"
+        assert reason_fragment.lower() in (kimi_verdicts[0][2] or "").lower()
+        rendered = render_success(
+            native,
+            {"envelope": kimi_envelope.to_dict(), "host": {"directives": []}},
+            mode="enforce",
+        )
+        assert rendered.exit_code == 2
+        assert rendered.output["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
 def test_the_matrix_has_the_fifteen_declared_rows() -> None:
     loaded = matrix()
     assert len(loaded.rows) == 15
@@ -69,10 +177,34 @@ def test_the_matrix_has_the_fifteen_declared_rows() -> None:
     }
     assert set(loaded.by_id["native_dispatch"].events) == {"agent.spawn.pre", "tool.pre"}
 
+    kimi = kimi_matrix()
+    assert len(kimi.rows) == 14
+    assert len(kimi.gates()) == 13
+    assert len(kimi.policies()) == 1
+    assert set(kimi.gate_ids()) == set(loaded.gate_ids()) - {"run_code_capability"}
+    assert kimi.by_id["native_dispatch"].module == "adapters/kimi-code/pact_kimi/identity.py"
+    for gate in ("bootstrap_gate", "acceptance_stall_launcher"):
+        assert {emitter.kind for emitter in kimi.by_id[gate].emitters} == {
+            "tool.pre", "agent.spawn.pre"
+        }
+
 
 def test_hook_rows_match_the_vendored_registry() -> None:
     report = gates.evaluate_matrix(matrix(), registry=registry())
     assert report.failures == (), report.failures
+    kimi_report = gates.evaluate_matrix(
+        kimi_matrix(),
+        registry=registry(),
+        emitted_kinds=SUPPORTED_KINDS,
+        emitted_hooks={
+            "tool.pre": "PreToolUse",
+            "agent.spawn.pre": "PreToolUse",
+            "turn.stop": "Stop",
+            "agent.stop": "SubagentStop",
+        },
+    )
+    assert kimi_report.failures == (), kimi_report.failures
+    assert kimi_report.enforced == ("merge_guard_pre", "git_commit_check", "native_dispatch")
 
 
 def test_every_control_surface_registration_has_a_row() -> None:
@@ -80,7 +212,7 @@ def test_every_control_surface_registration_has_a_row() -> None:
     assert not any(failure.startswith("unregistered_control_surface:") for failure in report.failures)
 
 
-def test_enforced_rows_have_proven_parity_and_a_named_witness() -> None:
+def test_enforced_rows_have_proven_parity_and_a_named_witness(tmp_path: Path) -> None:
     loaded = matrix()
     for row in loaded.rows:
         if row.mode == "enforce":
@@ -90,6 +222,14 @@ def test_enforced_rows_have_proven_parity_and_a_named_witness() -> None:
         "merge_guard_pre",
         "git_commit_check",
     ]
+    kimi = kimi_matrix()
+    for row in kimi.rows:
+        if row.mode == "enforce":
+            assert row.parity == "proven", row.gate
+            assert row.witness and row.promotion.eligible, row.gate
+        else:
+            assert not row.promotion.eligible and row.promotion.blocked_by, row.gate
+    _assert_kimi_real_gate_witnesses(tmp_path)
 
 
 def test_promotion_policy_is_machine_readable() -> None:
@@ -251,6 +391,10 @@ def test_the_docs_block_equals_the_rendered_matrix() -> None:
     block = gates.extract_docs_block(docs)
     assert block is not None, "docs/platforms/dsh.md has no gate-matrix block"
     assert block == gates.render_markdown(matrix()).rstrip("\n")
+    kimi_docs = (root / "docs" / "platforms" / "kimi-code.md").read_text(encoding="utf-8")
+    kimi_block = gates.extract_docs_block(kimi_docs)
+    assert kimi_block is not None, "docs/platforms/kimi-code.md has no gate-matrix block"
+    assert kimi_block == gates.render_markdown(kimi_matrix()).rstrip("\n")
 
 
 def test_gate_markdown_is_generated_and_a_hand_edit_is_rejected() -> None:

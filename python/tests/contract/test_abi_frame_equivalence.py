@@ -3,7 +3,8 @@
 For the same neutral pact.event.v1, the spec-only host synthesises byte-equal
 stdin and an equal child environment to the DSH adapter. The Claude Code
 adapter is pinned to the same environment contract, including for a frame whose
-raw fields differ from the normalised event.
+raw fields differ from the normalised event. Kimi is pinned to the same frame
+bytes and environment for every event kind its host bridge can emit.
 """
 
 from __future__ import annotations
@@ -20,10 +21,12 @@ from pact_harness import paths
 from pact_harness.adapters.base import AdapterContext
 from pact_harness.adapters.claude_code import ClaudeCodeAdapter
 from pact_harness.adapters.dsh import DshAdapter
+from pact_harness.adapters.kimi_code import KimiCodeAdapter
+from pact_harness.contract import ToolRef
 from pact_harness.runtime.env import build_hook_env
 from spec_only_host import SpecOnlyAdapter
 
-from abi_fixtures import NEUTRAL_EVENTS
+from abi_fixtures import KIMI_EVENTS, NEUTRAL_EVENTS, kimi_agent_resume_event, kimi_event
 
 
 def plugin_root() -> Path:
@@ -106,10 +109,101 @@ def test_failure_interrupt_flag_is_fail_closed_and_matches_the_spec_host(
 def test_env_maps_match_for_every_adapter(kind, event, tmp_path: Path) -> None:
     ctx = context(tmp_path)
     expected = expected_env(ctx, event)
-    for adapter in (SpecOnlyAdapter(), DshAdapter(), ClaudeCodeAdapter()):
+    for adapter in (SpecOnlyAdapter(), DshAdapter(), ClaudeCodeAdapter(), KimiCodeAdapter()):
         produced = adapter.hook_env(event, ctx)
         assert dict(produced.values) == expected
         assert produced.suppressed == ("CLAUDE_ENV_FILE", "CLAUDE_CODE_TASK_LIST_ID")
+
+
+@pytest.mark.parametrize("kind,event", KIMI_EVENTS, ids=[kind for kind, _ in KIMI_EVENTS])
+def test_kimi_frame_bytes_match_the_neutral_contract_for_every_supported_kind(kind, event) -> None:
+    normalized = KimiCodeAdapter().normalize(event.to_dict())
+    kimi_frame = KimiCodeAdapter().legacy_stdin(normalized)
+    neutral_frame = DshAdapter().legacy_stdin(event)
+    assert normalized.raw["future_native_field"] == {"preserved": True}
+    assert kimi_frame.data == neutral_frame.data
+    assert kimi_frame.source == "kimi-code-synthesized"
+
+
+@pytest.mark.parametrize("normalized_call_id", [None, "toolu_normalized"], ids=["absent", "present"])
+def test_kimi_spawn_frame_bytes_use_only_normalized_call_identity(
+    normalized_call_id: str | None,
+) -> None:
+    event = kimi_event("agent.spawn.pre")
+    if normalized_call_id is not None:
+        event = replace(
+            event,
+            payload={**event.payload, "normalized_call_id": normalized_call_id},
+        )
+    normalized = KimiCodeAdapter().normalize(event.to_dict())
+    kimi_frame = KimiCodeAdapter().legacy_stdin(normalized)
+
+    expected_event = event
+    if normalized_call_id is not None:
+        expected_event = replace(
+            event,
+            kind="tool.pre",
+            tool=ToolRef(
+                canonical="Agent",
+                native="Agent",
+                input={
+                    key: event.payload[key]
+                    for key in (
+                        "subagent_type",
+                        "name",
+                        "prompt",
+                        "description",
+                        "run_in_background",
+                    )
+                },
+                call_id=normalized_call_id,
+            ),
+        )
+    neutral_frame = DshAdapter().legacy_stdin(expected_event)
+
+    assert kimi_frame.data == neutral_frame.data
+    assert b"raw:spawn/1" not in kimi_frame.data
+    decoded = json.loads(kimi_frame.data)
+    assert decoded.get("tool_use_id") == normalized_call_id
+    assert "tool_call_id" not in decoded
+    assert "normalized_call_id" not in decoded
+
+
+@pytest.mark.parametrize("resume", [None, "agent-0"], ids=["absent", "present"])
+def test_kimi_agent_resume_frame_bytes_match_the_ordered_neutral_contract(
+    resume: str | None,
+) -> None:
+    event = kimi_agent_resume_event(resume)
+    normalized = KimiCodeAdapter().normalize(event.to_dict())
+    kimi_frame = KimiCodeAdapter().legacy_stdin(normalized)
+    tool_input = {"prompt": "M4-RESUME-SECOND", "description": "Second child"}
+    if resume is not None:
+        tool_input["resume"] = resume
+    expected_event = replace(
+        event,
+        kind="tool.pre",
+        tool=ToolRef(
+            canonical="Agent",
+            native="Agent",
+            input=tool_input,
+            call_id="toolu_agent_resume",
+        ),
+    )
+    expected_frame = json.loads(DshAdapter().legacy_stdin(expected_event).data)
+    if resume is not None:
+        expected_frame["resume"] = resume
+    expected_data = json.dumps(
+        expected_frame, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+
+    assert kimi_frame.data == expected_data
+    decoded = json.loads(kimi_frame.data)
+    assert list(decoded["tool_input"]) == list(tool_input)
+    assert "subagent_type" not in decoded["tool_input"]
+    assert decoded.get("resume") == resume
+    assert decoded["tool_use_id"] == "toolu_agent_resume"
+    assert "tool_call_id" not in decoded
+    assert b"call_agent_resume" not in kimi_frame.data
 
 
 def test_claude_env_uses_the_normalised_event_not_the_raw_frame(tmp_path: Path) -> None:

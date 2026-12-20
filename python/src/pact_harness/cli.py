@@ -38,6 +38,7 @@ from .paths import (
     plugin_dir,
     plugin_source,
     resolve_backlog_dir,
+    resolve_kimi_code_home,
     resolve_memory_dir,
     resolve_plugin_root,
     resolve_python,
@@ -1235,6 +1236,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
 
     state = resolve_state_root(adapter=adapter)
+    kimi_code_payload: dict[str, Any] | None = None
+    if adapter == "kimi-code":
+        from .install.kimi_code import doctor_kimi_code
+
+        kimi_code_payload = doctor_kimi_code(
+            kimi_home=resolve_kimi_code_home(),
+            state_root=state.path,
+            env=os.environ,
+        )
+        errors.extend(kimi_code_payload["errors"])
+        warnings.extend(kimi_code_payload["warnings"])
+        notes.extend(kimi_code_payload["notes"])
 
     # ALERT fix: a warm worker that outlived its plugin tree still caches the
     # old imports and registry, so report live workers whose identity differs
@@ -1318,28 +1331,34 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         except PactHarnessError:
             applicability_payload = None
 
+    adapter_definition = get_adapter(adapter) if implemented else None
+    tool_catalog_declaration = getattr(adapter_definition, "tool_catalog", None)
+    claim_declaration = getattr(adapter_definition, "claim_matrix", None)
+    conformance_enabled = implemented and adapter in {"dsh", "kimi-code"}
+
     event_coverage_payload: dict[str, object] | None = None
-    if adapter == "dsh" and root is not None and plugin is not None:
+    if adapter in {"dsh", "kimi-code"} and root is not None and plugin is not None:
         from .conformance.coverage import (
             CoverageError,
             bridge_inventory_paths,
             evaluate_coverage,
             read_bridge_inventory,
+            read_kimi_bridge_inventory,
             summarize,
         )
 
-        events_js, tools_js = bridge_inventory_paths(root)
         try:
-            report = evaluate_coverage(
-                plugin, adapter, read_bridge_inventory(events_js, tools_js)
-            )
-        except CoverageError as exc:
-            # An installed wheel need not ship adapters/dsh, and node may be
-            # absent: the evidence is unreadable, not the platform broken. One
-            # warning keeps the doctor usable while saying the check did not run.
-            warnings.append(f"event coverage unavailable: {exc}")
-        except PactHarnessError as exc:
-            warnings.append(f"event coverage unavailable: {exc}")
+            if adapter == "dsh":
+                events_js, tools_js = bridge_inventory_paths(root)
+                inventory = read_bridge_inventory(events_js, tools_js)
+            else:
+                inventory = read_kimi_bridge_inventory(root)
+            report = evaluate_coverage(plugin, adapter, inventory)
+        except (CoverageError, PactHarnessError) as exc:
+            if adapter == "dsh":
+                warnings.append(f"event coverage unavailable: {exc}")
+            else:
+                errors.append(f"event_coverage_load_failed: {exc}")
         else:
             event_coverage_payload = summarize(report)
             for declaration in report.unsupported:
@@ -1348,7 +1367,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     matrix_obj: Any = None
     matrix_error: str | None = None
-    if adapter == "dsh":
+    if conformance_enabled:
         from .conformance.gates import GateMatrixError, harness_matrix_path, load_matrix
 
         if root is None:
@@ -1356,11 +1375,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             warnings.append(f"gate matrix unavailable: {matrix_error}")
         else:
             try:
-                matrix_obj = load_matrix(harness_matrix_path(root))
+                matrix_path = (
+                    harness_matrix_path(root)
+                    if adapter == "dsh"
+                    else harness_matrix_path(root, adapter)
+                )
+                matrix_obj = load_matrix(matrix_path)
             except GateMatrixError as exc:
-                # In a checkout an unreadable/corrupt matrix is a broken SSOT,
-                # not a missing optional: the doctor fails (S3). The wheel path
-                # above stays warning-only.
                 matrix_error = str(exc)
                 errors.append(f"gate_matrix_load_failed: {exc}")
 
@@ -1373,6 +1394,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
         except (OSError, ValueError) as exc:
             activation_error = f"cannot read {activation_path}: {exc}"
+    elif adapter == "kimi-code" and isinstance(kimi_code_payload, dict):
+        managed_gates = kimi_code_payload.get("gates")
+        if isinstance(managed_gates, dict) and managed_gates.get("mode") in {"shadow", "enforce"}:
+            activation_payload = {
+                "mode": managed_gates["mode"],
+                "activatedAt": "validated managed-plugin configuration",
+            }
 
     profile_settings: Mapping[str, Any] | None = None
     if matrix_obj is not None:
@@ -1398,6 +1426,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 f"gate_profile_ambiguous: multiple pact-harness profiles found ({names}); "
                 "gate drift is not compared -- pass --profile to pact mode"
             )
+    if adapter == "kimi-code" and isinstance(activation_payload, dict):
+        profile_settings = {"mode": activation_payload.get("mode")}
 
     gates_payload: dict[str, object] | None = None
     if matrix_obj is not None:
@@ -1444,54 +1474,81 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             profile=profile_settings,
             activation=activation_payload,
             env=gate_env,
+            adapter_id=adapter,
         )
         gates_payload = summarize_gates(gates_report)
         errors.extend(gates_report.failures)
         warnings.extend(gates_report.warnings)
 
     tool_catalog_payload: dict[str, object] | None = None
-    if adapter == "dsh" and root is not None and implemented:
+    if conformance_enabled and root is not None:
         from .conformance.catalog import ToolCatalogError, evaluate_catalog_path
         from .conformance.catalog import summarize as summarize_catalog
 
-        declaration = getattr(get_adapter(adapter), "tool_catalog", None)
-        if not isinstance(declaration, str) or not declaration.strip():
+        if not isinstance(tool_catalog_declaration, str) or not tool_catalog_declaration.strip():
             warnings.append("tool catalog unavailable: the adapter declares no tool catalog")
         else:
-            catalog_file = Path(declaration)
+            catalog_file = Path(tool_catalog_declaration)
             if not catalog_file.is_absolute():
                 catalog_file = root / catalog_file
             live_tools: list[str] | None = None
             live_scope: str | None = None
-            if isinstance(activation_payload, dict):
+            if adapter == "dsh" and isinstance(activation_payload, dict):
                 tools_record = activation_payload.get("tools")
                 if isinstance(tools_record, dict) and isinstance(tools_record.get("names"), list):
                     live_tools = [str(name) for name in tools_record["names"]]
                     scope_value = tools_record.get("scope")
-                    # P6 §2.6: a legacy record has no scope field; None keeps
-                    # the old per-row drift behaviour plus a provenance note.
                     live_scope = scope_value if isinstance(scope_value, str) else None
+            elif isinstance(kimi_code_payload, dict):
+                tools_record = kimi_code_payload.get("tool_claims")
+                if isinstance(tools_record, dict) and isinstance(tools_record.get("tools"), list):
+                    live_tools = [
+                        f"mcp__pact__{name}"
+                        for name in tools_record["tools"]
+                        if isinstance(name, str)
+                    ]
+            observed_tools = (
+                event_coverage_payload.get("native_tools")
+                if isinstance(event_coverage_payload, dict)
+                else None
+            )
+            observed_names = (
+                [str(name) for name in observed_tools]
+                if isinstance(observed_tools, list)
+                else None
+            )
             try:
                 catalog_report = evaluate_catalog_path(
                     catalog_file,
                     matrix=matrix_obj,
                     live_tools=live_tools,
                     live_scope=live_scope,
+                    adapter_id=adapter,
+                    observed_tools=observed_names,
+                    live_channel="bridge" if adapter == "kimi-code" else None,
+                    live_drift_is_error=adapter == "kimi-code",
                 )
             except ToolCatalogError as exc:
-                warnings.append(f"tool catalog unavailable: {exc}")
+                if adapter == "dsh":
+                    warnings.append(f"tool catalog unavailable: {exc}")
+                else:
+                    errors.append(f"tool_catalog_load_failed: {exc}")
             else:
                 tool_catalog_payload = summarize_catalog(catalog_report)
                 errors.extend(catalog_report.failures)
                 warnings.extend(catalog_report.warnings)
 
     claim_matrix_payload: dict[str, object] | None = None
-    if adapter == "dsh" and root is not None and implemented:
-        from .conformance.claims import ClaimMatrixError, evaluate_claim_matrix
-        from .conformance.claims import read_claim_matrix
+    if conformance_enabled and root is not None:
+        from .conformance.claims import (
+            ClaimMatrixError,
+            evaluate_claim_matrix,
+            read_claim_matrix,
+            unsupported_declaration_path,
+            witness_bindings_path,
+        )
         from .conformance.claims import summarize as summarize_claims
 
-        claim_declaration = getattr(get_adapter(adapter), "claim_matrix", None)
         if not isinstance(claim_declaration, str) or not claim_declaration.strip():
             warnings.append("claim matrix unavailable: the adapter declares no claim matrix")
         else:
@@ -1504,10 +1561,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     capability.value
                     for capability in get_adapter(adapter).capabilities.capabilities
                 ]
-                unsupported_file = root / "docs" / "platforms" / "unsupported.md"
+                unsupported_file = unsupported_declaration_path(root, adapter)
                 try:
                     unsupported_doc = unsupported_file.read_text(encoding="utf-8")
-                except OSError:
+                except (OSError, UnicodeDecodeError):
                     unsupported_doc = ""
                     warnings.append(
                         f"claim matrix unsupported declaration unavailable: {unsupported_file}"
@@ -1518,9 +1575,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     repo_root=root,
                     unsupported_doc=unsupported_doc,
                     adapter_id=adapter,
+                    witness_bindings_relative=witness_bindings_path(
+                        root, adapter
+                    ).relative_to(root),
                 )
             except ClaimMatrixError as exc:
-                warnings.append(f"claim matrix unavailable: {exc}")
+                if adapter == "dsh":
+                    warnings.append(f"claim matrix unavailable: {exc}")
+                else:
+                    errors.append(f"claim_matrix_load_failed: {exc}")
             else:
                 claim_matrix_payload = summarize_claims(claim_report)
                 errors.extend(claim_report.failures)
@@ -1667,8 +1730,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "bundles": bundles_payload,
         "gates": gates_payload,
         "gate_matrix_error": matrix_error,
-        "activation": activation_payload,
+        "activation": (
+            kimi_code_payload.get("activation")
+            if kimi_code_payload is not None
+            else activation_payload
+        ),
         "activation_error": activation_error,
+        "kimi_code": kimi_code_payload,
         "transport": {"cold": True, "warm": warm_supported()},
         "errors": errors,
         "warnings": warnings,
@@ -1895,6 +1963,26 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 )
             else:
                 print("activation   : none recorded for this adapter")
+        if kimi_code_payload is not None:
+            activation = kimi_code_payload.get("activation", {})
+            coverage = kimi_code_payload.get("coverage", {})
+            tools = kimi_code_payload.get("tool_claims", {})
+            print(
+                "kimi install : "
+                f"{kimi_code_payload.get('plugin_root')} "
+                f"(mode {kimi_code_payload.get('mode', 'unknown')}, "
+                f"active {activation.get('enabled', False) if isinstance(activation, dict) else False})"
+            )
+            if isinstance(coverage, dict):
+                print(
+                    "kimi hooks   : "
+                    f"{coverage.get('registrations', 0)} registrations on "
+                    f"{len(coverage.get('events', []))} events"
+                )
+            if isinstance(tools, dict) and tools:
+                print(f"kimi MCP     : {len(tools.get('tools', []))} tools, healthy {tools.get('ok', False)}")
+            for limitation in kimi_code_payload.get("host_limitations", []):
+                print(f"host limit   : {limitation}")
         if bundles_payload is not None:
             print(
                 "bundles      : "
@@ -2001,6 +2089,8 @@ def _cmd_install(args: argparse.Namespace) -> int:
         return _cmd_install_generic(args)
     if args.platform == "claude-code":
         return _cmd_install_claude_code(args)
+    if args.platform == "kimi-code":
+        return _cmd_install_kimi_code(args)
     if args.platform != "dsh":
         print(f"pact: install for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
@@ -2051,6 +2141,8 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
         return _cmd_uninstall_generic(args)
     if args.platform == "claude-code":
         return _cmd_uninstall_claude_code(args)
+    if args.platform == "kimi-code":
+        return _cmd_uninstall_kimi_code(args)
     if args.platform != "dsh":
         print(f"pact: uninstall for {args.platform!r} is not implemented yet", file=sys.stderr)
         return EXIT_PROBLEM
@@ -2915,6 +3007,69 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_install_kimi_code(args: argparse.Namespace) -> int:
+    from .install.kimi_code import KimiCodeInstallError, install_kimi_code
+
+    mode = args.mode
+    if mode is not None and mode not in {"shadow", "enforce"}:
+        print("pact: kimi-code mode must be shadow or enforce", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        result = install_kimi_code(
+            source=Path(args.adapter_root) if getattr(args, "adapter_root", None) else None,
+            kimi_home=Path(args.kimi_home) if getattr(args, "kimi_home", None) else None,
+            state_root=Path(args.state_root) if getattr(args, "state_root", None) else None,
+            mode=mode,
+            python=getattr(args, "python", None),
+            main_agent=(
+                "" if getattr(args, "main_agent", None) == "none"
+                else getattr(args, "main_agent", None)
+            ),
+        )
+    except (KimiCodeInstallError, PactHarnessError) as exc:
+        print(f"pact: {exc}", file=sys.stderr)
+        return EXIT_PROBLEM
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"installed kimi-code in {result.mode} mode")
+        print(f"Kimi home   : {result.kimi_home}")
+        print(f"state root  : {result.state_root}")
+        print(f"plugin root : {result.plugin_root}")
+        print(f"MCP config  : {result.mcp_config}")
+        print(f"Python      : {result.python}")
+        print(f"main agent  : {result.main_agent or 'host default'}")
+        print(f"assets      : {result.installed} tracked")
+        for path in result.preserved:
+            print(f"preserved   : {path}")
+        for note in result.notes:
+            print(f"note        : {note}")
+    return EXIT_OK
+
+
+def _cmd_uninstall_kimi_code(args: argparse.Namespace) -> int:
+    from .install.kimi_code import KimiCodeInstallError, uninstall_kimi_code
+
+    try:
+        result = uninstall_kimi_code(
+            kimi_home=Path(args.kimi_home) if getattr(args, "kimi_home", None) else None,
+            state_root=Path(args.state_root) if getattr(args, "state_root", None) else None,
+        )
+    except (KimiCodeInstallError, PactHarnessError) as exc:
+        print(f"pact: {exc}", file=sys.stderr)
+        return EXIT_PROBLEM
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"uninstalled kimi-code ({result.removed} owned assets removed)")
+        print(f"plugin root : {result.plugin_root}")
+        for path in result.preserved:
+            print(f"preserved   : {path}")
+        for note in result.notes:
+            print(f"note        : {note}")
+    return EXIT_OK
+
+
 def _cmd_install_claude_code(args: argparse.Namespace) -> int:
     """Report or refuse a Claude Code install."""
     from .runtime.registry import HookRegistry
@@ -3244,8 +3399,17 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(func=_cmd_doctor)
 
     install = subparsers.add_parser("install", help="install the bridge into a host platform")
-    install.add_argument("platform", choices=["dsh", "generic", "claude-code"], help="platform to install into")
+    install.add_argument("platform", choices=["dsh", "generic", "claude-code", "kimi-code"], help="platform to install into")
     install.add_argument("--target", default=".", help="project directory for generic installs")
+    install.add_argument("--kimi-home", metavar="DIR", help="Kimi data root (default: KIMI_CODE_HOME)")
+    install.add_argument("--state-root", metavar="DIR", help="PACT state root (default: PACT_HOME)")
+    install.add_argument("--adapter-root", metavar="DIR", help="Kimi host plugin source tree")
+    install.add_argument("--python", metavar="PATH", help="Python 3.12 interpreter for installed hooks")
+    install.add_argument(
+        "--main-agent",
+        choices=["pact-orchestrator", "none"],
+        help="Kimi main agent explicitly launched by the user; omitted preserves the prior setting",
+    )
     install.add_argument("--skills-root", metavar="DIR", help="shared skills root for generic installs")
     install.add_argument(
         "--no-skills",
@@ -3261,7 +3425,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "dsh: off, shadow or enforce (default: shadow for a new profile, preserved on "
-            "reinstall); claude-code: native (default) or bridged"
+            "reinstall); claude-code: native (default) or bridged; "
+            "kimi-code: shadow for a new install, preserved on reinstall, or enforce"
         ),
     )
     install.add_argument(
@@ -3303,8 +3468,10 @@ def build_parser() -> argparse.ArgumentParser:
     install.set_defaults(func=_cmd_install)
 
     uninstall = subparsers.add_parser("uninstall", help="remove the bridge from a host platform")
-    uninstall.add_argument("platform", choices=["dsh", "generic", "claude-code"], help="platform to uninstall from")
+    uninstall.add_argument("platform", choices=["dsh", "generic", "claude-code", "kimi-code"], help="platform to uninstall from")
     uninstall.add_argument("--target", default=".", help="project directory for generic uninstalls")
+    uninstall.add_argument("--kimi-home", metavar="DIR", help="Kimi data root (default: KIMI_CODE_HOME)")
+    uninstall.add_argument("--state-root", metavar="DIR", help="PACT state root (default: PACT_HOME)")
     uninstall.add_argument("--skills-root", metavar="DIR", help="shared skills root for generic uninstalls")
     uninstall.add_argument("--plugin-root", metavar="DIR", help="upstream tree whose links are removed")
     uninstall.add_argument("--profile", default="pact", help="DSH profile to update")

@@ -71,6 +71,32 @@ enforcement block.
 Full quickstart, including how to prove the installation without a model key:
 [docs/platforms/dsh.md](docs/platforms/dsh.md).
 
+### Kimi Code
+
+Kimi Code uses a per-user managed plugin and the warm PACT worker. The certified
+host receipt is CLI 2.10.0 with Desktop 1.7.0 (embedded core 2.10.0); CLI binary
+SHA-256 `79689722e5d41b23d05fec4b566133e83f3a5a33a768a6c26ef0ee0459304391`.
+Start in an isolated home while evaluating an update:
+
+```sh
+WORK=$(mktemp -d /tmp/pact-kimi.XXXXXX)
+mkdir -p "$WORK/home" "$WORK/kimi" "$WORK/state"
+HOME="$WORK/home" KIMI_CODE_HOME="$WORK/kimi" \
+  PACT_HOME="$WORK/state" \
+  pact install kimi-code --mode shadow --main-agent pact-orchestrator
+HOME="$WORK/home" KIMI_CODE_HOME="$WORK/kimi" \
+  PACT_HOME="$WORK/state" pact doctor --adapter kimi-code
+```
+
+Launch the main session explicitly as `pact-orchestrator`, use ACP or Desktop for
+the full Stop/SessionEnd lifecycle, and run exactly one specialist at a time.
+The adapter derives **T2**. Native permission approval remains necessary for
+high-assurance use because a hook that cannot launch or times out fails open.
+Plugin commands are version-sensitive; the managed assets support explicit
+command-shaped Skill invocation as the fallback. See
+[docs/platforms/kimi-code.md](docs/platforms/kimi-code.md) for the parity
+matrix, MCP coordination contract, update receipts and selective uninstall.
+
 ### MCP platforms
 
 ```sh
@@ -116,6 +142,7 @@ See [docs/platforms/claude-code.md](docs/platforms/claude-code.md).
 | `pact install … --venv` | Also create the memory CLI's virtual environment under the state home. |
 | `pact install generic` / `pact uninstall generic` | Write the managed `AGENTS.md` section and link the skills for an advisory platform. |
 | `pact install claude-code` | Native mode (nothing to install) or `--mode bridged --target DIR`, gated on byte parity across the 53-cell corpus. |
+| `pact install kimi-code` / `pact uninstall kimi-code` | Install or selectively remove the per-user Kimi managed plugin; use `--mode shadow|enforce` and `--main-agent pact-orchestrator` for lead-aware PACT operation. |
 | `pact hook HOOK` | Run one hook against one frame and print what it did (add `--raw` for the process result). |
 | `pact migrate-state --to DIR` | Move a state root, refusing a partial move; a canonical memory store moves with the root and the compat link is re-pointed atomically. |
 | `pact migrate-memory --to DIR` | Move the legacy home-pinned memory DB behind a declared compat symlink (dry-run by default; `--apply`; `--rollback BACKUP_DIR` restores the original bytes and verifies resolution). |
@@ -353,6 +380,13 @@ promotion-ineligible for the reasons recorded per row in the matrices; a matchin
 deterministic runtime receipt does not promote a gate whose host control channel
 remains an external limit.
 
+Kimi Code has the same shadow/enforce distinction: shadow reports refusals and
+rewrites without applying them; enforce renders an explicit denial or native
+rewrite. Its sibling gate matrix certifies individual gates independently, so
+enabling the host-wide enforce mode does not promote an unproven parity row; the
+matrix is a certification baseline, not a per-gate runtime selector. If the
+Python shim itself cannot start or exceeds the host deadline, Kimi fails open.
+
 ## Measured decisions
 
 - **Latency (historical measurement).** In a measurement of **PACT v4.8.36 on
@@ -363,9 +397,11 @@ remains an external limit.
   [docs/latency.md](docs/latency.md).
 - **Counts.** Measured in an isolated hermetic `pact doctor` run on 2026-12-17
   (harness 0.11.1): 35 registrations on **13** manifest event names (PACT's
-  model folds `PostToolUseFailure` into `PostToolUse`), 29 modules, 3 async.
-  The same run reports event coverage 34/35 registrations reachable, 1 declared
-  unsupported.
+  model folds `PostToolUseFailure` into `PostToolUse`), 29 registered modules,
+  4 async registrations (`pin_marker_writer` twice, `file_tracker`, and
+  `session_end`). Counted by module instead of by registration, the same run
+  reports 29 modules, 3 async and event coverage 34/35 registrations reachable,
+  1 declared unsupported.
 - **Forking.** A transport that forks must never be called from several threads:
   a child forked from a worker thread can deadlock on a lock held at that
   instant. The runtime enforces this with `supports_parallel`.
@@ -716,6 +752,7 @@ command, and `doctor` warns when the tree in use has uncommitted changes.
 - `harness/upstream-surface.v1.json` — the extracted surface baseline.
 - `python/src/pact_harness/` — the runtime.
 - `adapters/dsh/` — the cordis bridge.
+- `adapters/kimi-code/` — the Python-standard-library Kimi host plugin and captured wire fixtures.
 - `tools/` — repository tooling, including the upstream sync script.
 
 ## Publishing

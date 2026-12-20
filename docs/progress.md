@@ -138,6 +138,33 @@ reads this and [plan.md](plan.md) before touching code.
   skipped by default; Node 247/247; conformance 48/0; doctor exit 0; lifecycle
   lane 36 checks / 0 failed / 0 not run. Evidence record:
   `docs/review/p8-evidence-ledger.md`.
+- **M17 — unified Kimi adapter closeout complete.** Rebased the unified branch
+  onto `origin/main` `a0b9da1`; verified integration `d48490d` has code parent
+  `3fa7f9e`. The integration restored the reviewed M12 production files lost
+  by the integration merge while retaining current-main doctor fixes, corrected
+  custom `PACT_HOME` reporting, and re-pinned the actual tree at 1,331 collected
+  tests / 105 skip sites / zero xfail. Current PACT 4.9.5 verification: two
+  hermetic macOS Python 3.12.7 full runs each produced 1,329 passed + 1 default
+  skip + 1 failure when the post-auth timeout witness timed out its immediate
+  fake-`gh` auth probe at 0.2 seconds; the focused witness passed on rerun, and
+  the current vendor pin is OK. Unprivileged Linux Docker Python 3.12.16 produced
+  1,329 passed + 1 default skip + 1 failure when the real 8 MiB board drain/ack
+  witness exceeded its worker deadline; its focused Linux rerun passed in 16.48
+  seconds. Historical PACT 4.9.4 verification: Python 3.12
+  1,322 passed + 1 default skip; Kimi host 104/104; DSH Node 283/283;
+  zero-PyYAML ABI/import/frame 91/91; state-contract 34/34 with at most four
+  compat writes; shadow and enforce doctors both errors=[] with 19 real MCP
+  tools and warm health. The unified ACP review completed four fresh serial warm
+  lanes, revision 2, all 342 cold paths and same-ID native resume with zero
+  failures in its successful session. Two independent real Desktop 1.7.0
+  sandboxes each completed one permitted specialist and real MCP calls with
+  zero failure hooks and native SessionEnd. These are scripted-provider adapter
+  receipts, not real-model semantic approval. No closeout-owned workers remain
+  and live config metadata is unchanged. Clean unprivileged Linux Python 3.12.16
+  also passes 1,322 tests + 1 skip and all 104 host tests, including the seven
+  former ACP CI failures, with repo-relative sanitized workflow receipts,
+  rebound hashes and no machine-local evidence dependency. Full evidence and session IDs are in
+  [docs/platforms/kimi-code.md](platforms/kimi-code.md#m17-unified-integration-closeout).
 
 ### DSH end-to-end evidence (current)
 

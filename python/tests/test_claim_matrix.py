@@ -28,6 +28,8 @@ import re
 
 import hashlib
 import json
+import os
+import subprocess
 import sys
 from collections import Counter
 from copy import deepcopy
@@ -37,6 +39,7 @@ import pytest
 
 from pact_harness import paths
 from pact_harness.adapters.dsh import DshAdapter
+from pact_harness.adapters.kimi_code import KimiCodeAdapter
 from pact_harness.capabilities import Capability
 from pact_harness.conformance import claims as claims_module
 from pact_harness.conformance.catalog import OBSERVED_SCOPES
@@ -84,6 +87,27 @@ def real_payload() -> dict:
     return dict(read_claim_matrix(path))
 
 
+def kimi_payload() -> dict:
+    path = harness_root() / "docs" / "conformance" / "kimi-code-claim-matrix.json"
+    assert path.is_file(), f"missing {path}"
+    return dict(read_claim_matrix(path))
+
+
+def kimi_unsupported_doc() -> str:
+    return (harness_root() / "docs" / "platforms" / "kimi-code.md").read_text(encoding="utf-8")
+
+
+def evaluate_kimi(payload: dict | None = None) -> ClaimReport:
+    return evaluate_claim_matrix(
+        kimi_payload() if payload is None else payload,
+        declared={item.value for item in KimiCodeAdapter.capabilities.capabilities},
+        repo_root=harness_root(),
+        unsupported_doc=kimi_unsupported_doc(),
+        adapter_id=KimiCodeAdapter.id,
+        witness_bindings_relative=Path("docs/conformance/kimi-code-witness-bindings.json"),
+    )
+
+
 def evaluate(payload: dict) -> ClaimReport:
     return evaluate_claim_matrix(
         payload,
@@ -94,7 +118,7 @@ def evaluate(payload: dict) -> ClaimReport:
     )
 
 
-def test_every_dsh_claim_has_a_row_with_witness_class_and_limit() -> None:
+def test_every_dsh_claim_has_a_row_with_witness_class_and_limit(tmp_path: Path) -> None:
     report = evaluate(real_payload())
     assert report.failures == (), report.failures
     claimed = [row for row in report.rows if row.status == "claimed"]
@@ -105,6 +129,35 @@ def test_every_dsh_claim_has_a_row_with_witness_class_and_limit() -> None:
             f"{row.capability} claims class {row.evidence_class}; a class-C claim is unproven"
         )
         assert row.witnesses, f"{row.capability} claims with no witness"
+
+    root = harness_root()
+    env = dict(os.environ)
+    env.update(
+        {
+            "HOME": str(tmp_path / "home"),
+            "KIMI_CODE_HOME": str(tmp_path / "kimi"),
+            "PACT_HOME": str(tmp_path / "state"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+    )
+    host = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", "adapters/kimi-code/tests", "-v"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert host.returncode == 0, host.stdout + host.stderr
+    kimi = evaluate_kimi()
+    assert kimi.failures == (), kimi.failures
+    assert kimi.summary["claimed"] == 19
+    assert kimi.summary["declared_unsupported"] == 11
+    assert kimi.summary["unproven"] == 0
+    for row in kimi.rows:
+        assert row.honest_limit.strip(), row.capability
+        assert row.rung == ("CP3" if row.status == "claimed" else "CP1")
 
 
 def test_the_matrix_is_complete_over_the_enum() -> None:
@@ -122,6 +175,9 @@ def test_the_matrix_is_complete_over_the_enum() -> None:
         )
         for failure in report.failures
     ), report.failures
+    kimi_keys = set(kimi_payload()["capabilities"])
+    assert kimi_keys == enum_values
+    assert evaluate_kimi().failures == ()
 
 
 def test_claimed_rows_carry_a_run_witness() -> None:
@@ -135,6 +191,13 @@ def test_claimed_rows_carry_a_run_witness() -> None:
         for entry in row.witnesses:
             path, _ = _split_witness(entry)
             assert (root / path).exists(), f"{row.capability} witness is missing: {path}"
+    for row in evaluate_kimi().rows:
+        if row.status != "claimed":
+            continue
+        assert any(_is_runnable_witness(entry) for entry in row.witnesses), row.capability
+        for entry in row.witnesses:
+            path, _ = _split_witness(entry)
+            assert (root / path).exists(), f"Kimi {row.capability} witness is missing: {path}"
 
 
 def test_no_backfilled_row_exceeds_cp5() -> None:
@@ -142,6 +205,8 @@ def test_no_backfilled_row_exceeds_cp5() -> None:
     report = evaluate(real_payload())
     for row in report.rows:
         assert row.rung != "CP6", f"{row.capability} is stamped CP6 while CP6 is reserved"
+    for row in evaluate_kimi().rows:
+        assert row.rung != "CP6", row.capability
 
     upgraded = deepcopy(real_payload())
     first = next(iter(upgraded["capabilities"]))
@@ -176,6 +241,19 @@ def test_declared_unsupported_rows_are_not_claimed_and_are_documented() -> None:
     assert unproven <= declared
     assert claimed.isdisjoint(unproven)
     assert claimed | unproven == declared
+
+    kimi_report = evaluate_kimi()
+    kimi_declared = {item.value for item in KimiCodeAdapter.capabilities.capabilities}
+    kimi_claimed = {row.capability for row in kimi_report.rows if row.status == "claimed"}
+    kimi_unsupported = {
+        row.capability for row in kimi_report.rows if row.status == "declared-unsupported"
+    }
+    assert kimi_claimed == kimi_declared
+    assert kimi_claimed.isdisjoint(kimi_unsupported)
+    assert len(kimi_unsupported) == 11
+    for capability in kimi_unsupported:
+        member = Capability(capability)
+        assert f"Capability.{member.name}" in kimi_unsupported_doc()
 
 
 def test_status_vocabulary_is_exactly_three() -> None:
@@ -251,6 +329,8 @@ def test_the_adapter_declares_the_matrix_it_ships() -> None:
     root = harness_root()
     assert DshAdapter.claim_matrix == str(CLAIM_MATRIX_RELATIVE)
     assert (root / DshAdapter.claim_matrix).is_file()
+    assert KimiCodeAdapter.claim_matrix == "docs/conformance/kimi-code-claim-matrix.json"
+    assert (root / KimiCodeAdapter.claim_matrix).is_file()
 
 
 def test_the_matrix_declares_the_adapter_it_is_evaluated_for() -> None:
@@ -502,6 +582,13 @@ def test_the_committed_sidecar_is_a_complete_witness_snapshot() -> None:
     )
     _assert_committed_snapshot(payload, sidecar)
     assert evaluate(payload).failures == (), "the committed pair must evaluate clean"
+    kimi_sidecar = json.loads(
+        (root / "docs" / "conformance" / "kimi-code-witness-bindings.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    _assert_committed_snapshot(kimi_payload(), kimi_sidecar)
+    assert evaluate_kimi().failures == (), "the committed Kimi pair must evaluate clean"
 
     # Runtime surface: the witness evaluator stays one-directional, so an added
     # witness is green at evaluation time (this is the runtime contract).
@@ -696,6 +783,14 @@ def test_the_evidence_profile_matches_the_catalog_observed_block() -> None:
     profile = real_payload()["evidenceProfile"]
     for field in ("dshVersion", "profile", "agentPreset", "captureScope", "at"):
         assert profile.get(field) == observed.get(field), field
+    kimi_observed = json.loads(
+        (harness_root() / "docs" / "conformance" / "kimi-code-tool-catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )["observed"]
+    kimi_profile = kimi_payload()["evidenceProfile"]
+    for field in ("dshVersion", "profile", "agentPreset", "captureScope", "at"):
+        assert kimi_profile.get(field) == kimi_observed.get(field), field
 
 
 def test_the_level_binding_red_controls_flip() -> None:

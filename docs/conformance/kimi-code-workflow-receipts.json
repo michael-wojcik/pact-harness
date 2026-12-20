@@ -1,0 +1,828 @@
+{
+  "schemaVersion": 1,
+  "adapter": "kimi-code",
+  "runtimeCommit": "bacad2ddafd3365aab3f5fe1ab8a34d918cd9b2f",
+  "assetReviewCommit": "cead5b30d00a73bd486a5e8352c00c1e37d742d3",
+  "isolation": "fresh HOME, KIMI_CODE_HOME, PACT_HOME, CLAUDE_CONFIG_DIR, TMPDIR, target repository and enforce-from-start installation per workflow; workflows executed serially",
+  "crossSessionAgentReplayBoundary": {
+    "evidenceRoot": "docs/conformance/kimi-code-workflow-receipts/cross-session-replay",
+    "session": "session_02d9b895-c625-47ee-b3b8-80c630b9b508",
+    "observed": "Agent(resume=<persisted-id>) after ACP session/close plus session/resume replayed the prior child final response without executing the new prompt",
+    "disposition": "Reactivate members and dispatch fresh native Agents with real gated resume work; same-ID resume remains witnessed within a live ACP session."
+  },
+  "receipts": [
+    {
+      "workflow": "rePACT",
+      "evidenceClass": "scripted-provider real native ACP, Agent, MCP, hook and filesystem execution",
+      "root": "docs/conformance/kimi-code-workflow-receipts/rePACT",
+      "session": "session_c318995f-f089-4fa4-87b8-1dede2a59a48",
+      "returncode": 0,
+      "promptStop": "end_turn",
+      "resumeStop": null,
+      "providerActions": 132,
+      "resumeProviderActions": 0,
+      "skillInvocations": [
+        "pact-harness:bootstrap",
+        "pact-harness:pact-team-registration",
+        "pact-harness:rePACT",
+        "pact-harness:pact-team-registration",
+        "pact-harness:pact-team-registration",
+        "pact-harness:pact-team-registration",
+        "pact-harness:pact-team-registration"
+      ],
+      "nativeAgentCalls": [
+        {
+          "description": "Spawn secretary for rePACTInvoke pact-team-registration, deliver the briefing, and self-complete secretary-briefing.",
+          "resume": null,
+          "agentId": "agent-0"
+        },
+        {
+          "description": "Spawn preparer for rePACTInvoke pact-team-registration, submit Task A teachback, and wait.",
+          "resume": null,
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume preparer for rePACTDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
+          "resume": "agent-1",
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume preparer for rePACTDrain and acknowledge the HANDOFF acceptance; preserve the same native agent id.",
+          "resume": "agent-1",
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Spawn architect for rePACTInvoke pact-team-registration, submit Task A teachback, and wait.",
+          "resume": null,
+          "agentId": "agent-2"
+        },
+        {
+          "description": "Resume architect for rePACTDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
+          "resume": "agent-2",
+          "agentId": "agent-2"
+        },
+        {
+          "description": "Resume architect for rePACTDrain and acknowledge the HANDOFF acceptance; preserve the same native agent id.",
+          "resume": "agent-2",
+          "agentId": "agent-2"
+        },
+        {
+          "description": "Spawn backend-coder for rePACTInvoke pact-team-registration, submit Task A teachback, and wait.",
+          "resume": null,
+          "agentId": "agent-3"
+        },
+        {
+          "description": "Resume backend-coder for rePACTDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
+          "resume": "agent-3",
+          "agentId": "agent-3"
+        },
+        {
+          "description": "Resume backend-coder for rePACTDrain and acknowledge the HANDOFF acceptance; preserve the same native agent id.",
+          "resume": "agent-3",
+          "agentId": "agent-3"
+        },
+        {
+          "description": "Spawn test-engineer for rePACTInvoke pact-team-registration, submit Task A teachback, and wait.",
+          "resume": null,
+          "agentId": "agent-4"
+        },
+        {
+          "description": "Resume test-engineer for rePACTDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
+          "resume": "agent-4",
+          "agentId": "agent-4"
+        },
+        {
+          "description": "Resume test-engineer for rePACTDrain and acknowledge the HANDOFF acceptance; preserve the same native agent id.",
+          "resume": "agent-4",
+          "agentId": "agent-4"
+        }
+      ],
+      "mcpCalls": 97,
+      "hookCounts": {
+        "PostToolUse": 118,
+        "PreToolUse": 118,
+        "SessionEnd": 1,
+        "SessionStart": 1,
+        "Stop": 14,
+        "SubagentStart": 13,
+        "SubagentStop": 13,
+        "UserPromptSubmit": 1
+      },
+      "postToolUseFailures": 0,
+      "cleanCloseResponses": 1,
+      "leftoverWorkers": [],
+      "projectedTasks": {
+        "architect-a": {
+          "status": "completed",
+          "owner": "architect",
+          "accepted_by": "mem_cced227b965b779832d55f72",
+          "revision_number": 1
+        },
+        "architect-b": {
+          "status": "completed",
+          "owner": "architect",
+          "accepted_by": "mem_cced227b965b779832d55f72",
+          "revision_number": 1
+        },
+        "backend-coder-a": {
+          "status": "completed",
+          "owner": "backend-coder",
+          "accepted_by": "mem_cced227b965b779832d55f72",
+          "revision_number": 1
+        },
+        "backend-coder-b": {
+          "status": "completed",
+          "owner": "backend-coder",
+          "accepted_by": "mem_cced227b965b779832d55f72",
+          "revision_number": 1
+        },
+        "preparer-a": {
+          "status": "completed",
+          "owner": "preparer",
+          "accepted_by": "mem_cced227b965b779832d55f72",
+          "revision_number": 1
+        },
+        "preparer-b": {
+          "status": "completed",
+          "owner": "preparer",
+          "accepted_by": "mem_cced227b965b779832d55f72",
+          "revision_number": 1
+        },
+        "repact-parent": {
+          "status": "completed",
+          "owner": "team-lead",
+          "accepted_by": "mem_cced227b965b779832d55f72",
+          "revision_number": 1
+        },
+        "repact-subfeature": {
+          "status": "completed",
+          "owner": "team-lead",
+          "accepted_by": "mem_cced227b965b779832d55f72",
+          "revision_number": 1
+        },
+        "secretary-briefing": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_dcd2341343cff776de678f03",
+          "revision_number": 1
+        },
+        "test-engineer-a": {
+          "status": "completed",
+          "owner": "test-engineer",
+          "accepted_by": "mem_cced227b965b779832d55f72",
+          "revision_number": 1
+        },
+        "test-engineer-b": {
+          "status": "completed",
+          "owner": "test-engineer",
+          "accepted_by": "mem_cced227b965b779832d55f72",
+          "revision_number": 1
+        }
+      },
+      "journalEventTypes": [
+        "cleanup_summary",
+        "dispatch_decision",
+        "session_end",
+        "session_start",
+        "variety_assessed"
+      ],
+      "sha256": {
+        "provider": "e7d334db7b38e50f9d5a095408d880003e00d31c91c2de4f86afff00bdb97108",
+        "acp": "03a623e6ee22fb36dd53900160363d559be46f87d686db152576256fda66ea2a",
+        "hooks": "930b34f253ff60891f6ef6845337854a0fc46bfb84f2ed0ba09d013f859b29a7",
+        "driver": "8b28323e12d3b1c11bd317fe98273a0b4547ad63bc1567118b22c1d4f7fab3d1",
+        "providerSource": "70ed9fe1fe81c43bea212e3ad866aacae5a341e18a407408667fd2ead36f19e8"
+      },
+      "providerStderrEmpty": true,
+      "driverStderrEmpty": true
+    },
+    {
+      "workflow": "imPACT",
+      "evidenceClass": "scripted-provider real native ACP, Agent, MCP, hook and filesystem execution",
+      "root": "docs/conformance/kimi-code-workflow-receipts/imPACT",
+      "session": "session_d07d1eb2-6e87-43bf-a568-d9bbafa1c156",
+      "returncode": 0,
+      "promptStop": "end_turn",
+      "resumeStop": null,
+      "providerActions": 51,
+      "resumeProviderActions": 0,
+      "skillInvocations": [
+        "pact-harness:bootstrap",
+        "pact-harness:pact-team-registration",
+        "pact-harness:imPACT",
+        "pact-harness:pact-team-registration"
+      ],
+      "nativeAgentCalls": [
+        {
+          "description": "Spawn secretary for imPACTInvoke pact-team-registration, deliver the briefing, and self-complete secretary-briefing.",
+          "resume": null,
+          "agentId": "agent-0"
+        },
+        {
+          "description": "Spawn architect for imPACTInvoke pact-team-registration, submit Task A teachback, and wait.",
+          "resume": null,
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume architect for imPACTDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
+          "resume": "agent-1",
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume architect for imPACTDrain and acknowledge the HANDOFF acceptance; preserve the same native agent id.",
+          "resume": "agent-1",
+          "agentId": "agent-1"
+        }
+      ],
+      "mcpCalls": 38,
+      "hookCounts": {
+        "PostToolUse": 46,
+        "PreToolUse": 46,
+        "SessionEnd": 1,
+        "SessionStart": 1,
+        "Stop": 5,
+        "SubagentStart": 4,
+        "SubagentStop": 4,
+        "UserPromptSubmit": 1
+      },
+      "postToolUseFailures": 0,
+      "cleanCloseResponses": 1,
+      "leftoverWorkers": [],
+      "projectedTasks": {
+        "architect-a": {
+          "status": "completed",
+          "owner": "architect",
+          "accepted_by": "mem_50214b0e8c16d9cc88f3a30e",
+          "revision_number": 1
+        },
+        "architect-b": {
+          "status": "completed",
+          "owner": "architect",
+          "accepted_by": "mem_50214b0e8c16d9cc88f3a30e",
+          "revision_number": 1
+        },
+        "impact-blocker": {
+          "status": "completed",
+          "owner": null,
+          "accepted_by": "mem_50214b0e8c16d9cc88f3a30e",
+          "revision_number": 1
+        },
+        "impact-feature": {
+          "status": "completed",
+          "owner": "team-lead",
+          "accepted_by": "mem_50214b0e8c16d9cc88f3a30e",
+          "revision_number": 1
+        },
+        "impact-work": {
+          "status": "completed",
+          "owner": "team-lead",
+          "accepted_by": "mem_50214b0e8c16d9cc88f3a30e",
+          "revision_number": 1
+        },
+        "secretary-briefing": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_3c6c27edd275ace2f7c8d775",
+          "revision_number": 1
+        }
+      },
+      "journalEventTypes": [
+        "cleanup_summary",
+        "dispatch_decision",
+        "session_end",
+        "session_start"
+      ],
+      "sha256": {
+        "provider": "737297a33d66df2d3f78452fcd2987b79856c46fd028831457b2c5edf6b39990",
+        "acp": "b516dcf173eec2a31608069a32f56ae355e58aed45be13a5fec36ba68de1c326",
+        "hooks": "c501cab57f4e9768b1d15d38464ef09c8f96c8ea9d57bd7f8e01e5f0962fab2a",
+        "driver": "8b28323e12d3b1c11bd317fe98273a0b4547ad63bc1567118b22c1d4f7fab3d1",
+        "providerSource": "70ed9fe1fe81c43bea212e3ad866aacae5a341e18a407408667fd2ead36f19e8"
+      },
+      "providerStderrEmpty": true,
+      "driverStderrEmpty": true
+    },
+    {
+      "workflow": "plan-mode",
+      "evidenceClass": "scripted-provider real native ACP, Agent, MCP, hook and filesystem execution",
+      "root": "docs/conformance/kimi-code-workflow-receipts/plan-mode",
+      "session": "session_1dc76ef9-c394-4fe0-8b6a-92177126b45a",
+      "returncode": 0,
+      "promptStop": "end_turn",
+      "resumeStop": null,
+      "providerActions": 82,
+      "resumeProviderActions": 0,
+      "skillInvocations": [
+        "pact-harness:bootstrap",
+        "pact-harness:pact-team-registration",
+        "pact-harness:plan-mode",
+        "pact-harness:pact-team-registration",
+        "pact-harness:pact-team-registration",
+        "pact-harness:pact-handoff-harvest"
+      ],
+      "nativeAgentCalls": [
+        {
+          "description": "Spawn secretary for plan-modeInvoke pact-team-registration, deliver the briefing, and self-complete secretary-briefing.",
+          "resume": null,
+          "agentId": "agent-0"
+        },
+        {
+          "description": "Spawn preparer for plan-modeInvoke pact-team-registration, submit Task A teachback, and wait.",
+          "resume": null,
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume preparer for plan-modeDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
+          "resume": "agent-1",
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume preparer for plan-modeDrain and acknowledge the HANDOFF acceptance; preserve the same native agent id.",
+          "resume": "agent-1",
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Spawn test-engineer for plan-modeInvoke pact-team-registration, submit Task A teachback, and wait.",
+          "resume": null,
+          "agentId": "agent-2"
+        },
+        {
+          "description": "Resume test-engineer for plan-modeDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
+          "resume": "agent-2",
+          "agentId": "agent-2"
+        },
+        {
+          "description": "Resume test-engineer for plan-modeDrain and acknowledge the HANDOFF acceptance; preserve the same native agent id.",
+          "resume": "agent-2",
+          "agentId": "agent-2"
+        },
+        {
+          "description": "Resume secretary for plan-modePACT_CONSOLIDATION\nRun the consolidation harvest and any retrospective task, then confirm the drain.",
+          "resume": "agent-0",
+          "agentId": "agent-0"
+        }
+      ],
+      "mcpCalls": 57,
+      "hookCounts": {
+        "PostToolUse": 73,
+        "PreToolUse": 73,
+        "SessionEnd": 1,
+        "SessionStart": 1,
+        "Stop": 9,
+        "SubagentStart": 8,
+        "SubagentStop": 8,
+        "UserPromptSubmit": 1
+      },
+      "postToolUseFailures": 0,
+      "cleanCloseResponses": 1,
+      "leftoverWorkers": [],
+      "projectedTasks": {
+        "consolidation": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_4d8146e55516c8512bc6ee1b",
+          "revision_number": 1
+        },
+        "planning": {
+          "status": "completed",
+          "owner": "team-lead",
+          "accepted_by": "mem_cadde83d8971d6cb4d549007",
+          "revision_number": 1
+        },
+        "preparer-a": {
+          "status": "completed",
+          "owner": "preparer",
+          "accepted_by": "mem_cadde83d8971d6cb4d549007",
+          "revision_number": 1
+        },
+        "preparer-b": {
+          "status": "completed",
+          "owner": "preparer",
+          "accepted_by": "mem_cadde83d8971d6cb4d549007",
+          "revision_number": 1
+        },
+        "secretary-briefing": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_4d8146e55516c8512bc6ee1b",
+          "revision_number": 1
+        },
+        "test-engineer-a": {
+          "status": "completed",
+          "owner": "test-engineer",
+          "accepted_by": "mem_cadde83d8971d6cb4d549007",
+          "revision_number": 1
+        },
+        "test-engineer-b": {
+          "status": "completed",
+          "owner": "test-engineer",
+          "accepted_by": "mem_cadde83d8971d6cb4d549007",
+          "revision_number": 1
+        }
+      },
+      "journalEventTypes": [
+        "artifact_paths",
+        "cleanup_summary",
+        "dispatch_decision",
+        "session_end",
+        "session_start"
+      ],
+      "sha256": {
+        "provider": "3f8e3ccbb2226c7e1f571206cfdc1691c4a5d783334a8382cc583ad402ef59e9",
+        "acp": "d92e8767c5bf415fa9af85ef7871d71bed62d8eb481ac9fd4128a72f88bd1223",
+        "hooks": "9ce5024a4abd82a45a2735497b591c87e1d961511c4702417f6049ce7c514447",
+        "driver": "8b28323e12d3b1c11bd317fe98273a0b4547ad63bc1567118b22c1d4f7fab3d1",
+        "providerSource": "70ed9fe1fe81c43bea212e3ad866aacae5a341e18a407408667fd2ead36f19e8"
+      },
+      "providerStderrEmpty": true,
+      "driverStderrEmpty": true,
+      "planArtifact": {
+        "path": "docs/conformance/kimi-code-workflow-receipts/plan-mode/isolated-audit-checklist-plan.md",
+        "bytes": 514,
+        "sha256": "0bae90160be78fdd60e4d161dabe3ba06110c336c8f3181970e2a30949fcc859"
+      }
+    },
+    {
+      "workflow": "pause",
+      "evidenceClass": "scripted-provider real native ACP, Agent, MCP, hook and filesystem execution",
+      "root": "docs/conformance/kimi-code-workflow-receipts/pause",
+      "session": "session_41b9e38d-32ff-4d1b-b0e8-5e824013d7b0",
+      "returncode": 0,
+      "promptStop": "end_turn",
+      "resumeStop": "end_turn",
+      "providerActions": 97,
+      "resumeProviderActions": 39,
+      "skillInvocations": [
+        "pact-harness:bootstrap",
+        "pact-harness:pact-team-registration",
+        "pact-harness:pause",
+        "pact-harness:pact-team-registration",
+        "pact-harness:pact-handoff-harvest",
+        "pact-harness:pin-memory",
+        "pact-harness:bootstrap",
+        "pact-harness:pact-team-registration",
+        "pact-harness:pact-team-registration"
+      ],
+      "nativeAgentCalls": [
+        {
+          "description": "Spawn secretary for pauseInvoke pact-team-registration, deliver the briefing, and self-complete secretary-briefing.",
+          "resume": null,
+          "agentId": "agent-0"
+        },
+        {
+          "description": "Spawn backend-coder for pauseInvoke pact-team-registration, submit Task A teachback, and wait.",
+          "resume": null,
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume backend-coder for pauseDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
+          "resume": "agent-1",
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume backend-coder for pauseDrain and acknowledge the HANDOFF acceptance; preserve the same native agent id.",
+          "resume": "agent-1",
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume secretary for pausePACT_CONSOLIDATION\nRun the consolidation harvest and any retrospective task, then confirm the drain.",
+          "resume": "agent-0",
+          "agentId": "agent-0"
+        },
+        {
+          "description": "Spawn secretary for pausePACT_PAUSE_RESUME\nDrain current board state and confirm preserved tasks.",
+          "resume": null,
+          "agentId": "agent-2"
+        },
+        {
+          "description": "Spawn backend-coder for pausePACT_PAUSE_RESUME\nDrain current board state and confirm preserved tasks.",
+          "resume": null,
+          "agentId": "agent-3"
+        },
+        {
+          "description": "Resume backend-coder for pauseDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
+          "resume": "agent-3",
+          "agentId": "agent-3"
+        },
+        {
+          "description": "Resume backend-coder for pauseDrain and acknowledge the HANDOFF acceptance; preserve the same native agent id.",
+          "resume": "agent-3",
+          "agentId": "agent-3"
+        }
+      ],
+      "mcpCalls": 66,
+      "hookCounts": {
+        "PostToolUse": 86,
+        "PreToolUse": 86,
+        "SessionEnd": 2,
+        "SessionStart": 2,
+        "Stop": 11,
+        "SubagentStart": 9,
+        "SubagentStop": 9,
+        "UserPromptSubmit": 2
+      },
+      "postToolUseFailures": 0,
+      "cleanCloseResponses": 2,
+      "leftoverWorkers": [],
+      "projectedTasks": {
+        "backend-coder-a": {
+          "status": "completed",
+          "owner": "backend-coder",
+          "accepted_by": "mem_1246fb8c0ebc172b9680b00f",
+          "revision_number": 1
+        },
+        "backend-coder-b": {
+          "status": "completed",
+          "owner": "backend-coder",
+          "accepted_by": "mem_1246fb8c0ebc172b9680b00f",
+          "revision_number": 1
+        },
+        "consolidation": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_e03e4cf0b5cb2f907d01b701",
+          "revision_number": 1
+        },
+        "resume-backend-coder-a": {
+          "status": "completed",
+          "owner": "backend-coder",
+          "accepted_by": "mem_1246fb8c0ebc172b9680b00f",
+          "revision_number": 1
+        },
+        "resume-backend-coder-b": {
+          "status": "completed",
+          "owner": "backend-coder",
+          "accepted_by": "mem_1246fb8c0ebc172b9680b00f",
+          "revision_number": 1
+        },
+        "resume-secretary": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_e03e4cf0b5cb2f907d01b701",
+          "revision_number": 1
+        },
+        "retrospective": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_e03e4cf0b5cb2f907d01b701",
+          "revision_number": 1
+        },
+        "secretary-briefing": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_e03e4cf0b5cb2f907d01b701",
+          "revision_number": 1
+        }
+      },
+      "journalEventTypes": [
+        "cleanup_summary",
+        "dispatch_decision",
+        "session_consolidated",
+        "session_end",
+        "session_paused",
+        "session_resumption_surfaced",
+        "session_start"
+      ],
+      "sha256": {
+        "provider": "b6fb73ce5c1db84ec4988d234ed2e0a888a081b5d17deadcc300049d3ae0e1a9",
+        "acp": "5055230848e664784cc85d32b772b2be9a145a9623ec13e12f55ddf7edbd81b8",
+        "hooks": "3b1beeaee758af89fcb60d0698e459b47bc0ae81b4f786883a4dc75677bc7976",
+        "driver": "8b28323e12d3b1c11bd317fe98273a0b4547ad63bc1567118b22c1d4f7fab3d1",
+        "providerSource": "70ed9fe1fe81c43bea212e3ad866aacae5a341e18a407408667fd2ead36f19e8"
+      },
+      "providerStderrEmpty": true,
+      "driverStderrEmpty": true
+    },
+    {
+      "workflow": "refresh",
+      "evidenceClass": "scripted-provider real native ACP, Agent, MCP, hook and filesystem execution",
+      "root": "docs/conformance/kimi-code-workflow-receipts/refresh",
+      "session": "session_b93aee07-85f4-4d6e-86b4-e868f88746a1",
+      "returncode": 0,
+      "promptStop": "end_turn",
+      "resumeStop": "end_turn",
+      "providerActions": 97,
+      "resumeProviderActions": 39,
+      "skillInvocations": [
+        "pact-harness:bootstrap",
+        "pact-harness:pact-team-registration",
+        "pact-harness:refresh",
+        "pact-harness:pact-team-registration",
+        "pact-harness:pact-handoff-harvest",
+        "pact-harness:bootstrap",
+        "pact-harness:pact-team-registration",
+        "pact-harness:pact-team-registration"
+      ],
+      "nativeAgentCalls": [
+        {
+          "description": "Spawn secretary for refreshInvoke pact-team-registration, deliver the briefing, and self-complete secretary-briefing.",
+          "resume": null,
+          "agentId": "agent-0"
+        },
+        {
+          "description": "Spawn backend-coder for refreshInvoke pact-team-registration, submit Task A teachback, and wait.",
+          "resume": null,
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume backend-coder for refreshDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
+          "resume": "agent-1",
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume backend-coder for refreshDrain and acknowledge the HANDOFF acceptance; preserve the same native agent id.",
+          "resume": "agent-1",
+          "agentId": "agent-1"
+        },
+        {
+          "description": "Resume secretary for refreshPACT_CONSOLIDATION\nRun the consolidation harvest and any retrospective task, then confirm the drain.",
+          "resume": "agent-0",
+          "agentId": "agent-0"
+        },
+        {
+          "description": "Spawn secretary for refreshPACT_REFRESH_RESUME\nRegister after real compact and confirm preserved active work.",
+          "resume": null,
+          "agentId": "agent-2"
+        },
+        {
+          "description": "Spawn backend-coder for refreshPACT_REFRESH_RESUME\nRegister after real compact and confirm preserved active work.",
+          "resume": null,
+          "agentId": "agent-3"
+        },
+        {
+          "description": "Resume backend-coder for refreshDrain and acknowledge acceptance, claim Task B, complete the deliverable, and submit HANDOFF.",
+          "resume": "agent-3",
+          "agentId": "agent-3"
+        },
+        {
+          "description": "Resume backend-coder for refreshDrain and acknowledge the HANDOFF acceptance; preserve the same native agent id.",
+          "resume": "agent-3",
+          "agentId": "agent-3"
+        }
+      ],
+      "mcpCalls": 65,
+      "hookCounts": {
+        "PostCompact": 1,
+        "PostToolUse": 85,
+        "PreCompact": 1,
+        "PreToolUse": 85,
+        "SessionEnd": 1,
+        "SessionStart": 1,
+        "Stop": 11,
+        "SubagentStart": 9,
+        "SubagentStop": 9,
+        "UserPromptSubmit": 2
+      },
+      "postToolUseFailures": 0,
+      "cleanCloseResponses": 1,
+      "leftoverWorkers": [],
+      "projectedTasks": {
+        "backend-coder-a": {
+          "status": "completed",
+          "owner": "backend-coder",
+          "accepted_by": "mem_b1b3fff933ec5fe23aeee0e6",
+          "revision_number": 1
+        },
+        "backend-coder-b": {
+          "status": "completed",
+          "owner": "backend-coder",
+          "accepted_by": "mem_b1b3fff933ec5fe23aeee0e6",
+          "revision_number": 1
+        },
+        "consolidation": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_e276b0e3f7409535fb1f08ff",
+          "revision_number": 1
+        },
+        "refresh-feature": {
+          "status": "in_progress",
+          "owner": "team-lead",
+          "accepted_by": null,
+          "revision_number": 1
+        },
+        "resume-backend-coder-a": {
+          "status": "completed",
+          "owner": "backend-coder",
+          "accepted_by": "mem_b1b3fff933ec5fe23aeee0e6",
+          "revision_number": 1
+        },
+        "resume-backend-coder-b": {
+          "status": "completed",
+          "owner": "backend-coder",
+          "accepted_by": "mem_b1b3fff933ec5fe23aeee0e6",
+          "revision_number": 1
+        },
+        "resume-secretary": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_e276b0e3f7409535fb1f08ff",
+          "revision_number": 1
+        },
+        "secretary-briefing": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_e276b0e3f7409535fb1f08ff",
+          "revision_number": 1
+        }
+      },
+      "journalEventTypes": [
+        "cleanup_summary",
+        "dispatch_decision",
+        "session_consolidated",
+        "session_end",
+        "session_refreshed",
+        "session_start"
+      ],
+      "sha256": {
+        "provider": "0b1aaba3e5d876a0e16edf75d650eceba3e28cd113b8da96af4c0c22f24d7f7b",
+        "acp": "b5554df0d924aa7f588892e0dba39effe065f22133696f28e992ce3c7d03a89e",
+        "hooks": "eaf80fe0df40ba0febd70cf1517b6bf182f269e53b200cd7a829e808eab873ac",
+        "driver": "8b28323e12d3b1c11bd317fe98273a0b4547ad63bc1567118b22c1d4f7fab3d1",
+        "providerSource": "70ed9fe1fe81c43bea212e3ad866aacae5a341e18a407408667fd2ead36f19e8"
+      },
+      "providerStderrEmpty": true,
+      "driverStderrEmpty": true
+    },
+    {
+      "workflow": "wrap-up",
+      "evidenceClass": "scripted-provider real native ACP, Agent, MCP, hook and filesystem execution",
+      "root": "docs/conformance/kimi-code-workflow-receipts/wrap-up",
+      "session": "session_9226a0eb-202a-48a9-a317-cd22004c252d",
+      "returncode": 0,
+      "promptStop": "end_turn",
+      "resumeStop": null,
+      "providerActions": 29,
+      "resumeProviderActions": 0,
+      "skillInvocations": [
+        "pact-harness:bootstrap",
+        "pact-harness:pact-team-registration",
+        "pact-harness:wrap-up",
+        "pact-harness:pact-handoff-harvest",
+        "pact-harness:pin-memory",
+        "pact-harness:worktree-cleanup"
+      ],
+      "nativeAgentCalls": [
+        {
+          "description": "Spawn secretary for wrap-upInvoke pact-team-registration, deliver the briefing, and self-complete secretary-briefing.",
+          "resume": null,
+          "agentId": "agent-0"
+        },
+        {
+          "description": "Resume secretary for wrap-upPACT_CONSOLIDATION\nRun the consolidation harvest and any retrospective task, then confirm the drain.",
+          "resume": "agent-0",
+          "agentId": "agent-0"
+        }
+      ],
+      "mcpCalls": 15,
+      "hookCounts": {
+        "PostToolUse": 26,
+        "PreToolUse": 26,
+        "SessionEnd": 1,
+        "SessionStart": 1,
+        "Stop": 3,
+        "SubagentStart": 2,
+        "SubagentStop": 2,
+        "UserPromptSubmit": 1
+      },
+      "postToolUseFailures": 0,
+      "cleanCloseResponses": 1,
+      "leftoverWorkers": [],
+      "projectedTasks": {
+        "consolidation": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_3fa078b8d8e48454f516296e",
+          "revision_number": 1
+        },
+        "secretary-briefing": {
+          "status": "completed",
+          "owner": "secretary",
+          "accepted_by": "mem_3fa078b8d8e48454f516296e",
+          "revision_number": 1
+        }
+      },
+      "journalEventTypes": [
+        "cleanup_summary",
+        "dispatch_decision",
+        "session_consolidated",
+        "session_end",
+        "session_start"
+      ],
+      "sha256": {
+        "provider": "8aede7bd582b441c12540d887139604b7d083d2074161be22d062bfdbe7db95c",
+        "acp": "3e03777e74328595db76e2877ed962c25dc8cd5b849b1de9b91c97ec0b069a11",
+        "hooks": "7da1edd1185cc09dfe3741b02d33821a0c5b692783ef890aec8e5cc17a604cda",
+        "driver": "8b28323e12d3b1c11bd317fe98273a0b4547ad63bc1567118b22c1d4f7fab3d1",
+        "providerSource": "70ed9fe1fe81c43bea212e3ad866aacae5a341e18a407408667fd2ead36f19e8"
+      },
+      "providerStderrEmpty": true,
+      "driverStderrEmpty": true,
+      "cleanup": {
+        "worktreeAbsent": true,
+        "branchAbsent": true,
+        "prState": "NONE"
+      }
+    }
+  ]
+}

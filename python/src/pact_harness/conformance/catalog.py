@@ -3,14 +3,14 @@
 G-22's failure mode is coverage by assumption. The bridge registers a fixed set of
 tools, but the platform's catalogue moves: a new mutating tool with no gate looks
 exactly like a clean run, because nothing it refuses is refused. This module reads
-the catalog the DSH adapter ships and checks it against three truths:
+an adapter's declared catalog and checks it against three truths:
 
 * the mutating canonical vocabulary the vendored gates reason about;
 * the packaged snapshot the catalog declares it was observed against (declarative
   gaps are errors: a name in the snapshot with no row is an unmapped channel);
-* the bridge's live activation record, when the doctor has one (live drift is a
-  warning: a profile can mount a different tool set, and a warning keeps the
-  doctor useful without pretending the committed file is wrong).
+* live activation or MCP health evidence, when the doctor has it. DSH live drift
+  remains a warning; Kimi MCP bridge drift is an error because the managed server
+  inventory is deterministic.
 
 The catalog is conformance evidence, not runtime configuration: the bridge never
 reads this file (design A8). Malformed rows are reported as failures rather than
@@ -169,9 +169,16 @@ class CatalogReport:
         }
 
 
-def catalog_path(harness_root: Path) -> Path:
-    """The catalog path inside one harness checkout."""
-    return Path(harness_root) / CATALOG_RELATIVE
+def catalog_path(harness_root: Path, adapter_id: str = "dsh") -> Path:
+    """The catalog path for one adapter inside a harness checkout."""
+    if adapter_id == "dsh":
+        return Path(harness_root) / CATALOG_RELATIVE
+    return (
+        Path(harness_root)
+        / "docs"
+        / "conformance"
+        / f"{adapter_id}-tool-catalog.json"
+    )
 
 
 def read_catalog(path: Path) -> Mapping[str, Any]:
@@ -181,7 +188,7 @@ def read_catalog(path: Path) -> Mapping[str, Any]:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise ToolCatalogError(f"tool catalog missing: {path}") from exc
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
         raise ToolCatalogError(f"tool catalog unreadable: {path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise ToolCatalogError(f"tool catalog is not a JSON object: {path}")
@@ -243,6 +250,10 @@ def evaluate_catalog(
     matrix: GateMatrix | None = None,
     live_tools: Iterable[str] | None = None,
     live_scope: str | None = None,
+    adapter_id: str = "dsh",
+    observed_tools: Iterable[str] | None = None,
+    live_channel: str | None = None,
+    live_drift_is_error: bool = False,
     runtime_aliases: Mapping[str, str] | None = None,
 ) -> CatalogReport:
     """Validate the catalog's schema, its completeness and (optionally) live drift.
@@ -414,8 +425,16 @@ def evaluate_catalog(
     _validate_runtime_aliases(alias_map, runtime_aliases, failures)
 
     covered = {
-        row.canonical for row in rows if row.canonical is not None and "dsh" in row.applies_to
-    } | {str(item["canonical"]) for item in unsupported}
+        row.canonical
+        for row in rows
+        if row.canonical is not None and adapter_id in row.applies_to
+    } | {
+        str(item["canonical"])
+        for item in unsupported
+        if adapter_id == "dsh"
+        or not item["appliesTo"]
+        or adapter_id in item["appliesTo"]
+    }
     for canonical in sorted(MUTATING_TOOLS):
         if canonical not in covered:
             failures.append(f"mutating_tool_unmapped: {canonical}")
@@ -437,6 +456,9 @@ def evaluate_catalog(
 
     rowed = {row.native for row in rows}
     by_native = {row.native: row for row in rows}
+    if observed_tools is not None:
+        for name in sorted(set(observed_tools) - rowed):
+            failures.append(f"captured_tool_unmapped: {name}")
     for name in sorted(set(snapshot) - rowed):
         failures.append(f"snapshot_tool_unmapped: {name}")
     # S2: the snapshot is a LIVE observation, so a snapshot name whose row says
@@ -465,12 +487,29 @@ def evaluate_catalog(
     live = tuple(live_tools) if live_tools is not None else ()
     scope = live_scope if isinstance(live_scope, str) else None
     if live_tools is None:
-        warnings.append(
-            "catalog_live_validation_unavailable: live validation unavailable for "
-            "this run — no fresh activation tool record; catalog rows and alias "
-            "declarations were checked statically only"
-        )
-    if live_tools is not None:
+        # DSH live activation records are optional, so an absent record is a
+        # static-only warning.  Other adapters (Kimi MCP health) do not carry
+        # DSH's activation record and keep their own live-evidence contract.
+        if adapter_id == "dsh":
+            warnings.append(
+                "catalog_live_validation_unavailable: live validation unavailable for "
+                "this run — no fresh activation tool record; catalog rows and alias "
+                "declarations were checked statically only"
+            )
+    elif live_channel is not None:
+        findings = failures if live_drift_is_error else warnings
+        expected_live = {
+            row.native
+            for row in rows
+            if row.channel == live_channel
+            and not row.declared_only
+            and row.availability in {"live", "bridge"}
+        }
+        for name in sorted(set(live) - expected_live):
+            findings.append(f"live_tool_not_in_catalog: {name}")
+        for name in sorted(expected_live - set(live)):
+            findings.append(f"catalog_tool_not_live: {name}")
+    else:
         for name in sorted(set(live) - rowed):
             warnings.append(f"live_tool_not_in_catalog: {name}")
         missing_live = [
@@ -785,6 +824,10 @@ def evaluate_catalog_path(
     matrix: GateMatrix | None = None,
     live_tools: Iterable[str] | None = None,
     live_scope: str | None = None,
+    adapter_id: str = "dsh",
+    observed_tools: Iterable[str] | None = None,
+    live_channel: str | None = None,
+    live_drift_is_error: bool = False,
     runtime_aliases: Mapping[str, str] | None = None,
 ) -> CatalogReport:
     """Read and evaluate one catalog file (the doctor's entry point).
@@ -806,6 +849,10 @@ def evaluate_catalog_path(
         matrix=matrix,
         live_tools=live_tools,
         live_scope=live_scope,
+        adapter_id=adapter_id,
+        observed_tools=observed_tools,
+        live_channel=live_channel,
+        live_drift_is_error=live_drift_is_error,
         runtime_aliases=runtime_aliases,
     )
 

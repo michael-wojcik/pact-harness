@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1554  # current-tree pin: Round-30 collection re-measured 1554 tests on the candidate tree including the added docs-only malformed-custom consent correction truth regression (Round-29 measured 1553 with the in-flight disposal and malformed-custom consent truth regression; Round-28 measured 1552 with the session-disposal cleanup truth regression; Round-27 measured 1551 with its diagnostic-provenance regression; Round-26 final measured 1550 after the Stage-1 dated-current and fingerprint-portability regression; Round-26 initial measured 1549 with the ownership-fix regression; Round-25 measured 1543; Round-24 measured 1543; Round-23 measured 1543; Round-22 measured 1543; Round-21 measured 1527; Round-20 measured 1524; Round-19 measured 1517; Round-17c/d measured 1509; Round-17 initial measured 1477; Round-16 reopened measured 1417)
+P8_COLLECTED = 1771  # re-measured on the merged PR #64 integration tree: 1554 (branch Round-30) + 1331 (origin/main after Kimi parity) - 1114 (merge base) = 1771; fresh `pytest python/tests -q --collect-only` on the merged worktree reported 1771 tests collected
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -272,6 +272,8 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_install_generic.py::plugin_root[skip_call#1]",
     "python/tests/test_journal.py::plugin_root[skip_call#0]",
     "python/tests/test_journal.py::plugin_root[skip_call#1]",
+    "python/tests/test_kimi_code_conformance.py::harness_root[skip_call#0]",
+    "python/tests/test_kimi_code_conformance.py::plugin_root[skip_call#0]",
     "python/tests/test_matcher_bridge_witness.py::test_the_real_stall_gate_receives_agent_and_write[skip_call#0]",
     "python/tests/test_matchers.py::plugin_root[skip_call#0]",
     "python/tests/test_matchers.py::plugin_root[skip_call#1]",
@@ -298,6 +300,7 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#0]",
     "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#1]",
     "python/tests/test_session_journal_invariants.py::test_live_store_opt_in_names_the_known_anomaly[skip_call#2]",
+    "python/tests/test_state_contract.py::test_vendored_filler_state_is_pact_home_owned_and_host_hermetic[skip_call#0]",
     "python/tests/test_sync_upstream.py::harness_root[skip_call#0]",
     "python/tests/test_sync_upstream.py::plugin_root[skip_call#0]",
     "python/tests/test_task_gate_vocabulary.py::harness_root[skip_call#0]",
@@ -1342,9 +1345,10 @@ def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
     inventory = set(P8_SKIP_INVENTORY)
     tree = set(scanned)
     assert len(P8_SKIP_INVENTORY) == len(inventory), "inventory identities are not unique"
-    assert len(inventory) == 116, (
-        "the frozen inventory must hold the tree census: 114 skip calls + 2 "
-        "module-level pytestmarks = 116 (Round-22 measured inventory; architecture section 3.1 erratum baseline 112)"
+    assert len(inventory) == 119, (
+        "the frozen inventory must hold the tree census: 117 skip calls + 2 "
+        "module-level pytestmarks = 119 (integration merge of branch Round-22 "
+        "inventory with origin/main additions; measured against the merged tree)"
     )
     assert tree == inventory, (
         "skip inventory drift: "
@@ -1376,7 +1380,7 @@ def test_the_default_skip_registry_is_counted_and_resolvable(
     """G-64: the counted registry is the environment's skip set and resolves.
 
     Both directions are asserted. The DEFAULT environment must still produce
-    exactly the pinned 1 entry (and the 898 / 1 split); an OPT-IN environment
+    exactly the pinned 1 entry (and the collected-minus-one / 1 split); an OPT-IN environment
     produces 0 counted entries while the pin still describes the default run.
     Only an inconsistency between the environment, the registry and the pin
     fails -- "whatever the environment says" is not a pass.
