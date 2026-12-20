@@ -273,10 +273,10 @@ def resolve_kimi_code_home(
 ) -> Path:
     """Resolve Kimi's per-user data root independently of PACT state."""
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else home
     override = (environ.get("KIMI_CODE_HOME") or "").strip()
     if override:
-        return _expanded(override, resolved_home)
+        return expand_tilde_path_strict(override, env=environ, home=home)
+    resolved_home = resolve_safe_home(env=environ) if home is None else home
     return resolved_home / ".kimi-code"
 
 
@@ -294,21 +294,25 @@ def resolve_state_root(
     relocating a sandbox cannot silently split or inherit host state.
     """
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else home
     override = (environ.get("PACT_HOME") or "").strip()
     if override:
-        return StateRoot(path=_expanded(override, resolved_home), source="PACT_HOME")
+        return StateRoot(
+            path=expand_tilde_path_strict(override, env=environ, home=home),
+            source="PACT_HOME",
+        )
     if adapter == "kimi-code":
-        kimi_home = resolve_kimi_code_home(env=environ, home=resolved_home)
+        kimi_home = resolve_kimi_code_home(env=environ, home=home)
         return StateRoot(path=kimi_home.parent / ".pact", source="KIMI_CODE_HOME sibling")
     if adapter == "claude-code":
         config_override = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
         if config_override:
             return StateRoot(
-                path=_expanded(config_override, resolved_home),
+                path=expand_tilde_path_strict(config_override, env=environ, home=home),
                 source="CLAUDE_CONFIG_DIR",
             )
+        resolved_home = resolve_safe_home(env=environ) if home is None else home
         return StateRoot(path=resolved_home / ".claude", source="claude-code default")
+    resolved_home = resolve_safe_home(env=environ) if home is None else home
     return StateRoot(path=resolved_home / ".pact", source="adapter default")
 
 
@@ -318,13 +322,13 @@ def resolve_memory_dir(*, home: Path | None = None) -> Path:
     Deliberately independent of the state root and of the adapter; see this
     module's docstring.
     """
-    resolved_home = Path.home() if home is None else home
+    resolved_home = resolve_safe_home() if home is None else home
     return resolved_home / ".claude" / "pact-memory"
 
 
 def resolve_backlog_dir(*, home: Path | None = None) -> Path:
     """The backlog's directory, also pinned upstream to the home."""
-    resolved_home = Path.home() if home is None else home
+    resolved_home = resolve_safe_home() if home is None else home
     return resolved_home / ".claude" / "pact-backlog"
 
 

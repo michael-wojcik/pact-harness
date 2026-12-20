@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..errors import PactHarnessError
+from ..paths import expand_tilde_path_strict, resolve_safe_home
 from .launch import HookResult
 import signal
 
@@ -1071,8 +1072,8 @@ def _default_state_root() -> Path:
     override = (os.environ.get("PACT_HOME") or "").strip()
     try:
         if override:
-            return Path(override).expanduser()
-        return Path.home() / ".pact"
+            return expand_tilde_path_strict(override)
+        return resolve_safe_home() / ".pact"
     except (OSError, ValueError, RuntimeError) as exc:
         raise WarmTransportError(f"cannot resolve default state root: {exc}") from exc
 

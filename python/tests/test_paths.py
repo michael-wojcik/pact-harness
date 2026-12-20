@@ -221,6 +221,50 @@ def test_plugin_root_override_wins(
     bad_link.write_text('{"pluginRoot": "/tmp/bad\\u0000root"}\n', encoding="utf-8")
     assert paths.read_dev_link(env={"PACT_DEV_LINK": str(bad_link)}) is None
 
+    # R54-C-S3: resolve_state_root, resolve_kimi_code_home, resolve_memory_dir, and
+    # resolve_backlog_dir enforce strict HOME validation lazily (explicit absolute
+    # overrides succeed under HOME="" while default/tilde lookups fail closed).
+    valid_abs = tmp_path / "valid-abs-state"
+    assert paths.resolve_state_root(
+        adapter="antigravity", env={"HOME": "", "PACT_HOME": str(valid_abs)}
+    ).path == valid_abs
+    assert paths.resolve_kimi_code_home(
+        env={"HOME": "", "KIMI_CODE_HOME": str(valid_abs)}
+    ) == valid_abs
+    assert paths.resolve_state_root(
+        adapter="claude-code", env={"HOME": "", "CLAUDE_CONFIG_DIR": str(valid_abs)}
+    ).path == valid_abs
+    assert paths.resolve_state_root(
+        adapter="antigravity", env={"HOME": str(explicit_home)}
+    ).path == explicit_home / ".pact"
+    assert paths.resolve_state_root(
+        adapter="claude-code", env={"HOME": str(explicit_home)}
+    ).path == explicit_home / ".claude"
+    assert paths.resolve_kimi_code_home(
+        env={"HOME": str(explicit_home)}
+    ) == explicit_home / ".kimi-code"
+    assert paths.resolve_state_root(
+        adapter="antigravity", env={"HOME": str(explicit_home), "PACT_HOME": "~//tmp/x"}
+    ).path == explicit_home / "tmp" / "x"
+    with pytest.raises((ValueError, RuntimeError)):
+        paths.resolve_state_root(
+            adapter="antigravity",
+            env={"HOME": str(explicit_home), "PACT_HOME": "~nonexistent_user_xyz/pact"},
+        )
+    for bad_home in ("", "   ", " /tmp/evil", "relative-home"):
+        with pytest.raises(ValueError):
+            paths.resolve_state_root(adapter="antigravity", env={"HOME": bad_home})
+        with pytest.raises(ValueError):
+            paths.resolve_state_root(adapter="claude-code", env={"HOME": bad_home})
+        with pytest.raises(ValueError):
+            paths.resolve_kimi_code_home(env={"HOME": bad_home})
+        with monkeypatch.context() as mp_bad:
+            mp_bad.setenv("HOME", bad_home)
+            with pytest.raises(ValueError):
+                paths.resolve_memory_dir()
+            with pytest.raises(ValueError):
+                paths.resolve_backlog_dir()
+
 
 def test_plugin_dir_accepts_either_shape(tmp_path: Path) -> None:
     repo_root = tmp_path / "repo"

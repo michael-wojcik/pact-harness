@@ -255,10 +255,11 @@ def _safe_home(
     *,
     hint: str = "",
     env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> Path:
-    """Resolve user home directory strictly via ``paths.resolve_safe_home`` (R51-C-B2/R52-C-S1)."""
+    """Resolve user home directory strictly via ``paths.resolve_safe_home`` (R51-C-B2/R52-C-S1/R54-C-S1)."""
     try:
-        return resolve_safe_home(env=env)
+        return resolve_safe_home(env=env, home=home)
     except (OSError, RuntimeError, ValueError) as exc:
         raise AntigravityInstallError(
             f"cannot expand home directory in {field_name}: {exc}{hint}"
@@ -271,11 +272,12 @@ def _safe_expanduser(
     *,
     hint: str = "",
     env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> Path:
-    """Expand ``~`` strictly via ``paths.expand_tilde_path_strict`` without escaping ``$HOME`` (R51-B-S1/R52-C-S1)."""
+    """Expand ``~`` strictly via ``paths.expand_tilde_path_strict`` without escaping ``$HOME`` (R51-B-S1/R52-C-S1/R54-C-S1)."""
     raw_text = os.fspath(raw_value)
     try:
-        return expand_tilde_path_strict(raw_value, env=env)
+        return expand_tilde_path_strict(raw_value, env=env, home=home)
     except ValueError as exc:
         raise AntigravityInstallError(
             f"cannot expand home directory in {field_name}: "
@@ -324,7 +326,9 @@ def resolve_antigravity_home(
         tail = override[2:].lstrip("/\\")
         return _validated_home() / tail if tail else _validated_home()
     if override:
-        expanded_override = _safe_expanduser(override, "ANTIGRAVITY_CONFIG_DIR", env=env)
+        expanded_override = _safe_expanduser(
+            override, "ANTIGRAVITY_CONFIG_DIR", env=env, home=home
+        )
         _assert_no_unsafe_path_control(str(expanded_override), "ANTIGRAVITY_CONFIG_DIR")
         _assert_no_parent_traversal(str(expanded_override), "ANTIGRAVITY_CONFIG_DIR")
         return expanded_override
@@ -351,7 +355,7 @@ def _resolve_base_and_destination(
             if not stripped_home:
                 raise AntigravityInstallError("antigravity_home must be a non-empty path")
             _assert_no_parent_traversal(stripped_home, "antigravity_home")
-            base = _safe_expanduser(stripped_home, "antigravity_home", env=env)
+            base = _safe_expanduser(stripped_home, "antigravity_home", env=env, home=home)
             _assert_no_unsafe_path_control(str(base), "antigravity_home")
             _assert_no_parent_traversal(str(base), "antigravity_home")
         else:
@@ -364,7 +368,7 @@ def _resolve_base_and_destination(
         if not stripped_target:
             raise AntigravityInstallError("target must be a non-empty path")
         _assert_no_parent_traversal(stripped_target, "target")
-        workspace = _safe_expanduser(stripped_target, "target", env=env)
+        workspace = _safe_expanduser(stripped_target, "target", env=env, home=home)
         _assert_no_unsafe_path_control(str(workspace), "target")
         _assert_no_parent_traversal(str(workspace), "target")
     else:
@@ -1651,14 +1655,17 @@ def _extract_skill_outline(full_body: str) -> tuple[str | None, str, list[str]]:
             if _is_fence_close(raw_line, fence_char, fence_len):
                 in_code_fence = False
             continue
+        lstrip_spaces = raw_line.lstrip(" ")
+        leading_spaces = len(raw_line) - len(lstrip_spaces)
+        is_atx_indent = leading_spaces <= 3 and not raw_line.startswith("\t")
         stripped = raw_line.strip()
-        if stripped.startswith("# ") and title is None:
-            title = stripped
+        if is_atx_indent and lstrip_spaces.startswith("# ") and title is None:
+            title = lstrip_spaces.strip()
             continue
-        if stripped.startswith("## "):
+        if is_atx_indent and lstrip_spaces.startswith("## "):
             collecting_excerpt = False
             if len(headings) < _WRAPPED_MAX_HEADINGS:
-                headings.append(stripped[3:].strip())
+                headings.append(lstrip_spaces[3:].strip())
             continue
         if collecting_excerpt:
             if not stripped and not excerpt_lines:
@@ -1990,6 +1997,8 @@ def _normalize_config_path(
     *,
     hint: str = "",
     require_absolute: bool = True,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> Path:
     """Validate and normalize a configured path (reject controls, dot segments, symlinks)."""
     raw_text = _assert_no_unsafe_path_control(raw_value, field_name, hint=hint)
@@ -1997,10 +2006,10 @@ def _normalize_config_path(
     if not stripped:
         raise AntigravityInstallError(f"{field_name} must not be empty{hint}")
     if raw_text != stripped:
-        raw_expanded = _safe_expanduser(raw_text, field_name, hint=hint)
+        raw_expanded = _safe_expanduser(raw_text, field_name, hint=hint, env=env, home=home)
         _assert_non_symlink_config_path(raw_expanded, field_name, hint=hint)
     _assert_no_dot_segments(stripped, field_name, hint=hint)
-    expanded = _safe_expanduser(stripped, field_name, hint=hint)
+    expanded = _safe_expanduser(stripped, field_name, hint=hint, env=env, home=home)
     _assert_no_unsafe_path_control(str(expanded), field_name, hint=hint)
     _assert_no_dot_segments(str(expanded), field_name, hint=hint)
     if not expanded.is_absolute():
@@ -2673,6 +2682,8 @@ def preflight_install_destination(
             explicit_state_root,
             "stateRoot",
             require_absolute=True,
+            env=env,
+            home=home,
         )
         _assert_state_root_dir_or_missing(normalized_explicit_state, "stateRoot")
 
@@ -2681,7 +2692,7 @@ def preflight_install_destination(
     validated_skills: list[tuple[str, Path]] | None = None
     if plugin_root is not None:
         _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
-        source = _safe_expanduser(plugin_root, "pluginRoot")
+        source = _safe_expanduser(plugin_root, "pluginRoot", env=env, home=home)
         _assert_no_unsafe_path_control(str(source), "pluginRoot")
         if not source.is_dir():
             raise AntigravityInstallError(
@@ -2792,6 +2803,8 @@ def preflight_install_destination(
             existing_raw,
             config_path,
             default_enforce_gates=tuple(DEFAULT_ENFORCE_GATES),
+            env=env,
+            home=home,
         )
         preserved_hint = (
             "; run `pact install antigravity --reset` to restore the defaults"
@@ -2815,6 +2828,8 @@ def preflight_install_destination(
                 "stateRoot",
                 hint=preserved_hint,
                 require_absolute=True,
+                env=env,
+                home=home,
             )
             _assert_state_root_dir_or_missing(
                 preserved_state_root,
@@ -2827,6 +2842,8 @@ def preflight_install_destination(
                 "warmSocket",
                 hint=preserved_hint,
                 require_absolute=True,
+                env=env,
+                home=home,
             )
             if normalized_warm.exists() and normalized_warm.is_dir():
                 raise AntigravityInstallError(
@@ -3134,13 +3151,15 @@ def _remove_owned_copied_tree(
 
 
 _MD_LINK_RE = re.compile(r"(!?\[[^\]\n]*\]\()([^)\s]+)((?:\s+\"[^\"\n]*\")?\))")
-_FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
+_FENCE_OPEN_RE = re.compile(r"^[ \t>]*(`{3,}|~{3,})")
+_FENCE_CLOSE_PREFIX_RE = re.compile(r"^[ \t>]*")
 _WRAPPED_CMD_LINK_RE = re.compile(r"^\.\./\.\./commands/([A-Za-z0-9_-]+)\.md$")
 
 
 def _fence_open_token(line: str) -> str | None:
-    """Return the CommonMark §4.5 opening fence token on ``line``, or None.
+    """Return the CommonMark §4.5/§5.1-§5.2 opening fence token on ``line``, or None.
 
+    Accepts top-level as well as list- or blockquote-indented fenced code blocks.
     Backtick fence info strings cannot contain backticks (CommonMark §4.5), so
     an inline triple-backtick code span such as `` ```foo``` `` does not open a
     fenced code block.
@@ -3155,12 +3174,11 @@ def _fence_open_token(line: str) -> str | None:
 
 
 def _is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
-    """Return True if ``line`` closes an open fenced code block (CommonMark §4.5)."""
-    stripped = line.lstrip(" ")
+    """Return True if ``line`` closes an open fenced code block (CommonMark §4.5/§5.1-§5.2)."""
+    rest = _FENCE_CLOSE_PREFIX_RE.sub("", line, count=1)
     return (
-        len(line) - len(stripped) <= 3
-        and stripped.startswith(fence_char * fence_len)
-        and stripped.rstrip("\r\n \t").strip(fence_char) == ""
+        rest.startswith(fence_char * fence_len)
+        and rest.rstrip("\r\n \t").strip(fence_char) == ""
     )
 
 
@@ -4052,6 +4070,8 @@ def _parse_optional_path_field(
     *,
     reject_symlink: bool = False,
     require_absolute: bool = False,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> Path | None:
     reset_hint = "; run `pact install antigravity --reset` to restore the defaults"
     for key in keys:
@@ -4069,10 +4089,14 @@ def _parse_optional_path_field(
             if not stripped:
                 return None
             if reject_symlink and value != stripped:
-                raw_expanded = _safe_expanduser(value, key, hint=reset_hint)
+                raw_expanded = _safe_expanduser(
+                    value, key, hint=reset_hint, env=env, home=home
+                )
                 _assert_non_symlink_config_path(raw_expanded, key, hint=reset_hint)
             _assert_no_dot_segments(stripped, key, hint=reset_hint)
-            expanded_preserved = _safe_expanduser(stripped, key, hint=reset_hint)
+            expanded_preserved = _safe_expanduser(
+                stripped, key, hint=reset_hint, env=env, home=home
+            )
             _assert_no_unsafe_path_control(
                 str(expanded_preserved), key, hint=reset_hint
             )
@@ -4095,6 +4119,8 @@ def _parse_preserved_config(
     config_path: Path,
     *,
     default_enforce_gates: tuple[str, ...],
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> tuple[str, tuple[str, ...], dict[str, str], str, Path | None, Path | None, str | None, bool]:
     """Parse an existing ``pact-config.json``, aligned with ``load_bridge_config``."""
     raw_mode = raw.get("mode", DEFAULT_MODE)
@@ -4164,6 +4190,8 @@ def _parse_preserved_config(
         config_path,
         reject_symlink=True,
         require_absolute=True,
+        env=env,
+        home=home,
     )
     preserved_warm_socket = _parse_optional_path_field(
         raw,
@@ -4171,6 +4199,8 @@ def _parse_preserved_config(
         config_path,
         reject_symlink=True,
         require_absolute=True,
+        env=env,
+        home=home,
     )
 
     raw_python = raw.get("python")
@@ -4511,7 +4541,7 @@ def install_antigravity(
     safe defaults plus explicit CLI arguments.
     """
     _assert_no_unsafe_path_control(plugin_root, "pluginRoot")
-    source = _safe_expanduser(plugin_root, "pluginRoot")
+    source = _safe_expanduser(plugin_root, "pluginRoot", env=env, home=home)
     _assert_no_unsafe_path_control(str(source), "pluginRoot")
     if not source.is_dir():
         raise AntigravityInstallError(
@@ -4548,6 +4578,8 @@ def install_antigravity(
             state_root,
             "stateRoot",
             require_absolute=True,
+            env=env,
+            home=home,
         )
         _assert_state_root_dir_or_missing(explicit_state_root, "stateRoot")
 
@@ -4653,6 +4685,8 @@ def install_antigravity(
                 existing_raw,
                 config_path,
                 default_enforce_gates=default_enforce_gates,
+                env=env,
+                home=home,
             )
         except AntigravityInstallError:
             notes.append(
@@ -4712,6 +4746,8 @@ def install_antigravity(
             existing_raw,
             config_path,
             default_enforce_gates=default_enforce_gates,
+            env=env,
+            home=home,
         )
         prior_mode = existing_mode
         effective_mode = mode if mode is not None else existing_mode
@@ -4729,6 +4765,8 @@ def install_antigravity(
                 "stateRoot",
                 hint="; run `pact install antigravity --reset` to restore the defaults",
                 require_absolute=True,
+                env=env,
+                home=home,
             )
             _assert_state_root_dir_or_missing(
                 effective_state_root,
@@ -4744,6 +4782,8 @@ def install_antigravity(
                 "warmSocket",
                 hint="; run `pact install antigravity --reset` to restore the defaults",
                 require_absolute=True,
+                env=env,
+                home=home,
             )
             if effective_warm_socket.exists() and effective_warm_socket.is_dir():
                 raise AntigravityInstallError(

@@ -8885,6 +8885,44 @@ def test_r45_c_s3_n2_rerender_wrapped_stub_no_depth3_links_and_outline_commonmar
     assert "```foo``` inline span stays in overview." in excerpt
     assert headings == ["Section One", "Section Two"]
 
+    # 4) R54-C-S2: list-/blockquote-indented fences (CommonMark §5.1/§5.2) and >=4-space/tab
+    #    indented `# ` comments (CommonMark §4.2) must never leak as H1/H2 titles or headings.
+    indented_fence_doc = (
+        "1. Numbered step with list-indented code fence:\n"
+        "     ```python\n"
+        "            # Ignorance-dependent dispatch: must not become H1\n"
+        "     ## Fake List-Fenced Heading\n"
+        "     ```\n\n"
+        "> Quoted block with fence:\n"
+        "> ```bash\n"
+        "> # Fake Quoted Title\n"
+        "> ## Fake Quoted Heading\n"
+        "> ```\n\n"
+        "    # Four-Space Indented Code Comment\n"
+        "\t# Tab Indented Code Comment\n"
+        "    ## Four-Space Indented Subheading\n\n"
+        "   # Real Three-Space ATX Title\n\n"
+        "## Real Section Heading\n"
+    )
+    ind_title, _ind_excerpt, ind_headings = _extract_skill_outline(indented_fence_doc)
+    assert ind_title == "# Real Three-Space ATX Title"
+    assert ind_headings == ["Real Section Heading"]
+
+    # Real installed vendored PACT v4.9.5 wrapped command skills emit clean titles (never
+    # the 12-space `# Ignorance-dependent dispatch:` code comment) across every wrapped skill.
+    for expected_skill in ("pact-compact", "pact-peer-review"):
+        wrapped_md = (res.plugin_dir / "skills" / expected_skill / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        assert len(wrapped_md.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+        wrapped_body = wrapped_md.split("---\n", 2)[2]
+        h1_lines = [line for line in wrapped_body.splitlines() if line.startswith("# ")]
+        assert h1_lines and h1_lines[0] == f"# {expected_skill}", (expected_skill, h1_lines)
+    for full_ref in sorted((res.plugin_dir / "skills").glob("*/references/full*.md")):
+        skill_stub = (full_ref.parent.parent / "SKILL.md").read_text(encoding="utf-8")
+        assert "Ignorance-dependent dispatch" not in skill_stub, full_ref.parent.parent.name
+        assert "WITHHELD:" not in skill_stub, full_ref.parent.parent.name
+
 
 def test_r46_c_s1_n1_n3_absolute_warm_socket_plugin_root_command_wrap_and_rules_orchestrator_count(
     tmp_path: Path,
@@ -10144,4 +10182,105 @@ def test_cycle52_r52_c_s1_double_slash_and_r52_c_n1_1mib_shim_peek(
     )
     assert proc_sym_bs.returncode == 0, proc_sym_bs.stderr
     assert "simulated broken pact_harness" in proc_sym_bs.stderr
-    assert json.loads(proc_sym_bs.stdout.strip())["decision"] == "deny", proc_sym_bs.stdout
+    sym_bs_resp = json.loads(proc_sym_bs.stdout.strip())
+    assert sym_bs_resp["decision"] == "deny", sym_bs_resp
+    assert "symlink" in sym_bs_resp["reason"].lower(), sym_bs_resp
+
+    # 4) R54-C-S1: explicit env= and home= are forwarded across every tilde expansion in
+    #    resolve_plugin_target, preflight_install_destination, install_antigravity, and
+    #    preserved pact-config.json parsing (zero split across ambient os.environ["HOME"]).
+    wrong_home = tmp_path / "r54-wrong-home"
+    wrong_home.mkdir()
+    sandbox_home = tmp_path / "r54-sandbox-home"
+    sandbox_home.mkdir()
+
+    # (a) Ambient HOME=/wrong_home with explicit env={"HOME": "/sandbox"} keeps plugin dir,
+    #     pact-config.json stateRoot, and mcp_config.json strictly inside /sandbox.
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", str(wrong_home))
+        preflight_install_destination(
+            scope="global",
+            antigravity_home="~/agy",
+            explicit_state_root="~/my-state",
+            env={"HOME": str(sandbox_home)},
+        )
+        res_sb = install_antigravity(
+            source,
+            antigravity_home="~/agy",
+            state_root="~/my-state",
+            include_skills=False,
+            env={"HOME": str(sandbox_home)},
+        )
+        expected_sb_state = sandbox_home / "my-state"
+        assert res_sb.plugin_dir == sandbox_home / "agy" / "plugins" / PLUGIN_NAME
+        assert res_sb.state_root == expected_sb_state
+        sb_cfg = json.loads(res_sb.config_path.read_text(encoding="utf-8"))
+        assert sb_cfg["stateRoot"] == str(expected_sb_state)
+        assert res_sb.mcp_config_path is not None
+        sb_mcp = json.loads(res_sb.mcp_config_path.read_text(encoding="utf-8"))["mcpServers"][
+            "pact"
+        ]
+        assert sb_mcp["env"]["PACT_HOME"] == str(expected_sb_state)
+        assert sb_mcp["env"]["CLAUDE_CONFIG_DIR"] == str(expected_sb_state)
+        sr_idx = sb_mcp["args"].index("--state-root")
+        assert sb_mcp["args"][sr_idx + 1] == str(expected_sb_state)
+        assert not any(wrong_home.iterdir())
+
+        # Preserved tilde stateRoot & warmSocket in pact-config.json also honor explicit env=
+        sb_cfg["stateRoot"] = "~/reinstall-state"
+        sb_cfg["warmSocket"] = "~/reinstall.sock"
+        res_sb.config_path.write_text(json.dumps(sb_cfg, indent=2) + "\n", encoding="utf-8")
+        pf_state = preflight_install_destination(
+            scope="global",
+            antigravity_home="~/agy",
+            include_skills=False,
+            env={"HOME": str(sandbox_home)},
+        )
+        assert pf_state == sandbox_home / "reinstall-state"
+        res_sb_re = install_antigravity(
+            source,
+            antigravity_home="~/agy",
+            include_skills=False,
+            env={"HOME": str(sandbox_home)},
+        )
+        assert res_sb_re.state_root == sandbox_home / "reinstall-state"
+        assert res_sb_re.warm_socket == sandbox_home / "reinstall.sock"
+        assert not any(wrong_home.iterdir())
+
+    # (b) Ambient HOME="" with explicit env={"HOME": "/sandbox"} and tilde plugin_root/state_root
+    #     succeeds cleanly inside /sandbox without touching ambient HOME.
+    sandbox_plugin_link = sandbox_home / "my-pact"
+    sandbox_plugin_link.symlink_to(source, target_is_directory=True)
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", "")
+        preflight_install_destination(
+            scope="global",
+            antigravity_home="~/agy-empty-env",
+            explicit_state_root="~/state-empty-env",
+            plugin_root=Path("~/my-pact"),
+            include_skills=False,
+            env={"HOME": str(sandbox_home)},
+        )
+        res_empty = install_antigravity(
+            Path("~/my-pact"),
+            antigravity_home="~/agy-empty-env",
+            state_root="~/state-empty-env",
+            include_skills=False,
+            env={"HOME": str(sandbox_home)},
+        )
+        assert res_empty.plugin_dir == sandbox_home / "agy-empty-env" / "plugins" / PLUGIN_NAME
+        assert res_empty.state_root == sandbox_home / "state-empty-env"
+
+    # (c) resolve_plugin_target() honors explicit home= for both global antigravity_home and workspace target
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", "")
+        assert resolve_plugin_target(
+            scope="global",
+            antigravity_home="~/agy",
+            home=sandbox_home,
+        ) == sandbox_home / "agy" / "plugins" / PLUGIN_NAME
+        assert resolve_plugin_target(
+            scope="workspace",
+            target="~/proj",
+            home=sandbox_home,
+        ) == sandbox_home / "proj" / ".agents" / "plugins" / PLUGIN_NAME

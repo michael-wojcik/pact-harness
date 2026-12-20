@@ -22119,3 +22119,61 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         ag_mod._read_regular_file_for_simulation(
             "CLAUDE.md", base_dir=str(repo), extra_base_dirs=["/ws/bad\x00"], strict=True
         )
+
+    # NIT-R54-01 (G05a & G05b): base_dir NUL & tilde handling in _resolve_simulation_target / _read_regular_file_for_simulation
+    with pytest.raises(ag_mod.ClaudeMdSimulationError, match="NUL byte"):
+        ag_mod._resolve_simulation_target("CLAUDE.md", "/ws/bad\x00")
+    assert (
+        ag_mod._read_regular_file_for_simulation("CLAUDE.md", base_dir="/ws/bad\x00", strict=False)
+        is None
+    )
+    with pytest.raises(ag_mod.ClaudeMdSimulationError, match="NUL byte"):
+        ag_mod._read_regular_file_for_simulation("CLAUDE.md", base_dir="/ws/bad\x00", strict=True)
+
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", str(good_home))
+        assert ag_mod._resolve_simulation_target("CLAUDE.md", "~/repo") == (
+            good_home / "repo" / "CLAUDE.md"
+        )
+        assert ag_mod._resolve_simulation_target("CLAUDE.md", " ~/repo") == (
+            good_home / "repo" / "CLAUDE.md"
+        )
+        with pytest.raises(ag_mod.ClaudeMdSimulationError, match="unexpandable base_dir path"):
+            ag_mod._resolve_simulation_target("CLAUDE.md", "~nosuchuser_r54/repo")
+        assert (
+            ag_mod._read_regular_file_for_simulation(
+                "CLAUDE.md", base_dir="~nosuchuser_r54/repo", strict=False
+            )
+            is None
+        )
+        with pytest.raises(ag_mod.ClaudeMdSimulationError, match="unexpandable base_dir path"):
+            ag_mod._read_regular_file_for_simulation(
+                "CLAUDE.md", base_dir="~nosuchuser_r54/repo", strict=True
+            )
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", "")
+        with pytest.raises(ag_mod.ClaudeMdSimulationError, match="unexpandable base_dir path"):
+            ag_mod._resolve_simulation_target("CLAUDE.md", "~/repo")
+
+    for bad_base_dir in ("/ws/bad\x00", "~nosuchuser_r54/repo"):
+        frame_bd = _base_frame(
+            "PreToolUse",
+            conversationId=root_sid,
+            cwd=bad_base_dir,
+            toolCall={
+                "id": "t-r54-base-dir",
+                "name": "write_file",
+                "args": {"Path": "CLAUDE.md", "Content": "- new pin\n", "Append": True},
+            },
+        )
+        frame_bd.pop("workspacePaths", None)
+        err_bd_enf = io.StringIO()
+        out_bd_enf = handle_hook_payload(
+            frame_bd, cfg_enforce_pin, evaluator=lambda _ev: [], stderr=err_bd_enf
+        )
+        assert out_bd_enf["decision"] == "deny", (bad_base_dir, out_bd_enf)
+        err_bd_sh = io.StringIO()
+        out_bd_sh = handle_hook_payload(
+            frame_bd, cfg_shadow_pin, evaluator=lambda _ev: [], stderr=err_bd_sh
+        )
+        assert out_bd_sh["decision"] == "allow", (bad_base_dir, out_bd_sh)

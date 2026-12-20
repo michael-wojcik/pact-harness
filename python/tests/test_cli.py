@@ -3094,6 +3094,61 @@ def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd
     finally:
         cfg_path.write_text(orig_cfg_text, encoding="utf-8")
 
+    # R54-C-S4: internal mcp_config.json split-brain (--state-root == stateRoot == state_a,
+    # while PACT_HOME == CLAUDE_CONFIG_DIR == state_b) MUST emit
+    # "--state-root disagrees with PACT_HOME/CLAUDE_CONFIG_DIR" under BOTH
+    # --state-root state_b AND --state-root state_c.
+    mcp_path = res.plugin_dir / "mcp_config.json"  # type: ignore[attr-defined]
+    orig_mcp_text = mcp_path.read_text(encoding="utf-8")
+    state_a = tmp_path / "r54-state-a"
+    state_b = tmp_path / "r54-state-b"
+    state_c = tmp_path / "r54-state-c"
+    for d in (state_a, state_b, state_c):
+        d.mkdir()
+    try:
+        split_cfg = json.loads(orig_cfg_text)
+        split_cfg["stateRoot"] = str(state_a)
+        cfg_path.write_text(json.dumps(split_cfg, indent=2) + "\n", encoding="utf-8")
+
+        split_mcp = json.loads(orig_mcp_text)
+        pact_srv = split_mcp["mcpServers"]["pact"]
+        args_list = list(pact_srv["args"])
+        sr_idx = args_list.index("--state-root")
+        args_list[sr_idx + 1] = str(state_a)
+        pact_srv["args"] = args_list
+        pact_srv["env"]["PACT_HOME"] = str(state_b)
+        pact_srv["env"]["CLAUDE_CONFIG_DIR"] = str(state_b)
+        mcp_path.write_text(json.dumps(split_mcp, indent=2) + "\n", encoding="utf-8")
+
+        for eff_label, eff_sr in (("eff_matches_env_b", state_b), ("eff_third_c", state_c)):
+            with monkeypatch.context() as mp_sb:
+                mp_sb.setattr(
+                    cli,
+                    "_probe_antigravity_mcp_server",
+                    lambda *a, **kw: {"ok": True, "initialized": True, "tools": ["pact_status"]},
+                )
+                rc_sb = cli.main(
+                    [
+                        "doctor",
+                        "--adapter",
+                        "antigravity",
+                        "--state-root",
+                        str(eff_sr),
+                        "--json",
+                    ]
+                )
+                cap_sb = capsys.readouterr()
+            assert "Traceback" not in cap_sb.err, (eff_label, cap_sb.err)
+            doc_sb = json.loads(cap_sb.out)
+            assert any(
+                "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                "--state-root disagrees with PACT_HOME/CLAUDE_CONFIG_DIR" in w
+                for w in doc_sb["warnings"]
+            ), (eff_label, rc_sb, doc_sb["warnings"], doc_sb["errors"])
+    finally:
+        cfg_path.write_text(orig_cfg_text, encoding="utf-8")
+        mcp_path.write_text(orig_mcp_text, encoding="utf-8")
+
 
 def test_r41_c_s2_doctor_rejects_relative_and_symlink_state_roots_on_unpinned_install(
     tmp_path: Path,

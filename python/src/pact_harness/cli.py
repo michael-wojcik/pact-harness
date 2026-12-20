@@ -2971,18 +2971,20 @@ def _doctor_antigravity_plugin_with_paths(
                                         "--state-root disagrees with effective state root "
                                         f"{_forge_display_text(str(effective_state_root))}"
                                     )
-                                elif (
-                                    not mcp_env_paths_unsafe
-                                    and resolved_pact is not None
-                                    and resolved_claude is not None
-                                    and resolved_pact == resolved_claude
-                                    and resolved_arg_state != resolved_pact
-                                    and not emitted_eff_mismatch_warn
-                                ):
-                                    warnings.append(
-                                        "antigravity_mcp_state_root_mismatch: mcp_config.json "
-                                        "--state-root disagrees with PACT_HOME/CLAUDE_CONFIG_DIR"
-                                    )
+                            # R54-C-S4: internal mcp_config.json split-brain (--state-root vs
+                            # PACT_HOME/CLAUDE_CONFIG_DIR) must be evaluated independently of
+                            # pact-config.json / effective_state_root mismatches.
+                            if (
+                                not mcp_env_paths_unsafe
+                                and resolved_pact is not None
+                                and resolved_claude is not None
+                                and resolved_pact == resolved_claude
+                                and resolved_arg_state != resolved_pact
+                            ):
+                                warnings.append(
+                                    "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                                    "--state-root disagrees with PACT_HOME/CLAUDE_CONFIG_DIR"
+                                )
 
                         raw_cwd = pact_server.get("cwd")
                         probe_cwd, cwd_err = _validate_antigravity_mcp_cwd(

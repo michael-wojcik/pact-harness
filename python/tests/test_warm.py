@@ -1039,3 +1039,29 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
                 warm.serve(bind_sock, tree_root, idle_timeout_s=0.3)
         assert not bind_sock.exists()
         gc.collect()
+
+        # 5) R54-C-S3: _default_state_root() uses Cluster B SSOT strict HOME / tilde expansion.
+        explicit_abs = short_root / "explicit-pact-home"
+        valid_home = short_root / "valid-home"
+        valid_home.mkdir()
+        with monkeypatch.context() as mp_sr:
+            mp_sr.setenv("HOME", "")
+            mp_sr.setenv("PACT_HOME", str(explicit_abs))
+            assert warm._default_state_root() == explicit_abs
+
+            mp_sr.setenv("HOME", str(valid_home))
+            mp_sr.setenv("PACT_HOME", "~//tmp/escape")
+            assert warm._default_state_root() == valid_home / "tmp" / "escape"
+
+            mp_sr.setenv("PACT_HOME", "~nonexistent_user_xyz/pact")
+            with pytest.raises(warm.WarmTransportError):
+                warm._default_state_root()
+
+            mp_sr.delenv("PACT_HOME", raising=False)
+            for bad_home in ("", "   ", " /tmp/evil", "relative-home"):
+                mp_sr.setenv("HOME", bad_home)
+                with pytest.raises(warm.WarmTransportError):
+                    warm._default_state_root()
+
+            mp_sr.setenv("HOME", str(valid_home))
+            assert warm._default_state_root() == valid_home / ".pact"
