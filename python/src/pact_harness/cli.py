@@ -2243,11 +2243,20 @@ def _doctor_antigravity_plugin_with_paths(
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
-    # R12-B2: refuse direct or leading/trailing-space symlink on ANTIGRAVITY_CONFIG_DIR /
-    # agy_home BEFORE inspecting plugins/, pact-config.json, or spawning mcp_config.json.
+    # R12-B2 / R51-S2: refuse unexpandable/relative/empty-HOME tilde or direct/padded
+    # symlink on ANTIGRAVITY_CONFIG_DIR / agy_home BEFORE inspecting plugins/ or spawning MCP.
     if raw_env_agy and raw_env_agy != raw_env_agy.strip():
+        raw_env_stripped = raw_env_agy.strip()
+        raw_env_expanded, raw_env_err = _expand_cli_tilde_path(raw_env_agy, env=environ)
+        if raw_env_err is None and raw_env_stripped.startswith("~"):
+            _, raw_env_err = _expand_cli_tilde_path(raw_env_stripped, env=environ)
+        if raw_env_err is not None or raw_env_expanded is None:
+            errors.append(
+                f"antigravity_home_invalid: ANTIGRAVITY_CONFIG_DIR {raw_env_err or 'cannot expand home directory'}"
+            )
+            return payload, _AntigravityPluginPaths(effective_state_root=state_root)
         try:
-            raw_env_is_symlink = Path(raw_env_agy).expanduser().is_symlink()
+            raw_env_is_symlink = raw_env_expanded.is_symlink()
         except (OSError, RuntimeError, ValueError):
             raw_env_is_symlink = False
         if raw_env_is_symlink:
@@ -2851,37 +2860,25 @@ def _doctor_antigravity_plugin_with_paths(
                             ):
                                 if not env_val:
                                     continue
-                                try:
-                                    expanded_val = Path(env_val).expanduser()
-                                except (OSError, RuntimeError, ValueError) as exc:
+                                expanded_val, env_expand_err = _expand_cli_tilde_path(
+                                    env_val, env=environ
+                                )
+                                if env_expand_err is not None or expanded_val is None:
                                     errors.append(
                                         f"antigravity_mcp_env_unsafe: mcp_config.json {env_key} "
-                                        "cannot expand home directory: "
-                                        f"{_forge_display_text(str(exc))}"
+                                        f"{env_expand_err or 'cannot expand home directory'}"
+                                    )
+                                    mcp_env_paths_unsafe = True
+                                    mcp_shape_ok = False
+                                elif _has_unsafe_path_controls(str(expanded_val)):
+                                    errors.append(
+                                        f"antigravity_mcp_env_unsafe: mcp_config.json {env_key} "
+                                        "expands to unsafe control characters"
                                     )
                                     mcp_env_paths_unsafe = True
                                     mcp_shape_ok = False
                                 else:
-                                    if env_val.startswith("~") and (
-                                        str(expanded_val).startswith("~")
-                                        or not expanded_val.is_absolute()
-                                    ):
-                                        errors.append(
-                                            f"antigravity_mcp_env_unsafe: mcp_config.json {env_key} "
-                                            "has unexpandable home prefix: "
-                                            f"{_forge_display_text(env_val)}"
-                                        )
-                                        mcp_env_paths_unsafe = True
-                                        mcp_shape_ok = False
-                                    elif _has_unsafe_path_controls(str(expanded_val)):
-                                        errors.append(
-                                            f"antigravity_mcp_env_unsafe: mcp_config.json {env_key} "
-                                            "expands to unsafe control characters"
-                                        )
-                                        mcp_env_paths_unsafe = True
-                                        mcp_shape_ok = False
-                                    else:
-                                        expanded_env_paths[env_key] = expanded_val
+                                    expanded_env_paths[env_key] = expanded_val
 
                         emitted_eff_mismatch_warn = False
                         if not mcp_env_paths_unsafe:
@@ -4283,6 +4280,44 @@ def _has_dot_segments(raw_text: str) -> bool:
     )
 
 
+def _expand_cli_tilde_path(
+    raw: str,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> tuple[Path | None, str | None]:
+    """Expand ``~`` strictly on ``raw``; reject empty/whitespace/relative HOME or unexpandable tilde (R51-B-S1/R51-S2).
+
+    Returns ``(expanded_path, error_suffix)``. When ``raw`` starts with ``~``
+    or ``~/``/``~\\``, an empty/whitespace or relative ``HOME`` fails closed
+    immediately before ``Path.expanduser()`` can silently resolve to ``/`` or CWD.
+    """
+    environ = os.environ if env is None else env
+    if raw == "~" or raw.startswith(("~/", "~\\")):
+        env_home = environ.get("HOME")
+        if env_home is not None:
+            if not env_home or not env_home.strip() or not Path(env_home).is_absolute():
+                return (
+                    None,
+                    f"has unexpandable home prefix: {_forge_display_text(raw)}",
+                )
+    try:
+        expanded = Path(raw).expanduser()
+    except (OSError, RuntimeError, ValueError) as exc:
+        return (
+            None,
+            f"cannot expand home directory: {_forge_display_text(str(exc))}",
+        )
+    expanded_text = str(expanded)
+    if raw.startswith("~") and (
+        expanded_text.startswith("~") or not expanded.is_absolute()
+    ):
+        return (
+            None,
+            f"has unexpandable home prefix: {_forge_display_text(raw)}",
+        )
+    return expanded, None
+
+
 def _validate_pact_home_env(
     env: Mapping[str, str] | None = None,
 ) -> tuple[StateRoot | None, str | None, str]:
@@ -4306,8 +4341,17 @@ def _validate_pact_home_env(
     if not stripped_ph:
         return None, None, ""
     if raw_pact_home != stripped_ph:
+        raw_expanded, raw_err = _expand_cli_tilde_path(raw_pact_home, env=environ)
+        if raw_err is None and stripped_ph.startswith("~"):
+            _, raw_err = _expand_cli_tilde_path(stripped_ph, env=environ)
+        if raw_err is not None or raw_expanded is None:
+            return (
+                None,
+                f"PACT_HOME {raw_err or 'cannot expand home directory'}",
+                raw_pact_home,
+            )
         try:
-            raw_is_symlink = Path(raw_pact_home).expanduser().is_symlink()
+            raw_is_symlink = raw_expanded.is_symlink()
         except (OSError, RuntimeError, ValueError) as exc:
             return (
                 None,
@@ -4327,23 +4371,14 @@ def _validate_pact_home_env(
             f"{_forge_display_text(stripped_ph)}",
             stripped_ph,
         )
-    try:
-        expanded_ph = Path(stripped_ph).expanduser()
-    except (OSError, RuntimeError, ValueError) as exc:
+    expanded_ph, ph_expand_err = _expand_cli_tilde_path(stripped_ph, env=environ)
+    if ph_expand_err is not None or expanded_ph is None:
         return (
             None,
-            f"PACT_HOME cannot expand home directory: {_forge_display_text(str(exc))}",
+            f"PACT_HOME {ph_expand_err or 'cannot expand home directory'}",
             stripped_ph,
         )
     expanded_text = str(expanded_ph)
-    if stripped_ph.startswith("~") and (
-        expanded_text.startswith("~") or not expanded_ph.is_absolute()
-    ):
-        return (
-            None,
-            f"PACT_HOME has unexpandable home prefix: {_forge_display_text(stripped_ph)}",
-            stripped_ph,
-        )
     if _has_unsafe_path_controls(expanded_text):
         return (
             None,
@@ -4417,8 +4452,16 @@ def _peek_antigravity_pinned_state_root(
     else:
         raw_env_agy = environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
         if raw_env_agy and raw_env_agy != raw_env_agy.strip():
+            raw_agy_stripped = raw_env_agy.strip()
+            raw_agy_expanded, raw_agy_err = _expand_cli_tilde_path(
+                raw_env_agy, env=environ
+            )
+            if raw_agy_err is None and raw_agy_stripped.startswith("~"):
+                _, raw_agy_err = _expand_cli_tilde_path(raw_agy_stripped, env=environ)
+            if raw_agy_err is not None or raw_agy_expanded is None:
+                return None
             try:
-                if Path(raw_env_agy).expanduser().is_symlink():
+                if raw_agy_expanded.is_symlink():
                     return None
             except (OSError, RuntimeError, ValueError):
                 return None
@@ -4535,10 +4578,25 @@ def _resolve_validated_state_root(
                 "default",
             )
         stripped_home = raw_home.strip()
-        if stripped_home and _has_dot_segments(stripped_home):
+        if not stripped_home:
+            return (
+                None,
+                "HOME must be a non-empty absolute path",
+                raw_home,
+                "default",
+            )
+        if _has_dot_segments(stripped_home):
             return (
                 None,
                 "HOME must not contain '.' or '..' segments: "
+                f"{_forge_display_text(stripped_home)}",
+                stripped_home,
+                "default",
+            )
+        if not Path(stripped_home).is_absolute():
+            return (
+                None,
+                "HOME must be an absolute path: "
                 f"{_forge_display_text(stripped_home)}",
                 stripped_home,
                 "default",
@@ -4628,35 +4686,44 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     root = find_harness_root()
     pin_payload: dict[str, Any] | None = None
     vendor_payload: dict[str, Any] | None = None
-    try:
-        plugin = resolve_plugin_root(harness_root=root)
-    except (OSError, RuntimeError, ValueError) as exc:
-        raw_plugin_env = (os.environ.get("PACT_PLUGIN_ROOT") or "").strip()
-        if raw_plugin_env:
-            try:
-                expanded_plugin_env = Path(raw_plugin_env).expanduser()
-            except (OSError, RuntimeError, ValueError):
-                plugin = None
-                errors.append(
-                    "plugin root invalid: PACT_PLUGIN_ROOT cannot expand home directory: "
-                    f"{_forge_display_text(str(exc))}"
+    raw_plugin_raw = os.environ.get("PACT_PLUGIN_ROOT") or ""
+    raw_plugin_env = raw_plugin_raw.strip()
+    plugin_env_invalid = False
+    if raw_plugin_raw.startswith("~") or raw_plugin_env.startswith("~"):
+        plugin_tilde_target = (
+            raw_plugin_raw if raw_plugin_raw.startswith("~") else raw_plugin_env
+        )
+        _, plugin_tilde_err = _expand_cli_tilde_path(plugin_tilde_target)
+        if (
+            plugin_tilde_err is None
+            and raw_plugin_raw != raw_plugin_env
+            and raw_plugin_env.startswith("~")
+        ):
+            _, plugin_tilde_err = _expand_cli_tilde_path(raw_plugin_env)
+        if plugin_tilde_err is not None:
+            plugin = None
+            plugin_env_invalid = True
+            errors.append(f"plugin root invalid: PACT_PLUGIN_ROOT {plugin_tilde_err}")
+    if not plugin_env_invalid:
+        try:
+            plugin = resolve_plugin_root(harness_root=root)
+        except (OSError, RuntimeError, ValueError) as exc:
+            if raw_plugin_env:
+                expanded_plugin_env, plugin_tilde_err = _expand_cli_tilde_path(
+                    raw_plugin_env
                 )
-            else:
-                if raw_plugin_env.startswith("~") and (
-                    str(expanded_plugin_env).startswith("~")
-                    or not expanded_plugin_env.is_absolute()
-                ):
+                if plugin_tilde_err is not None or expanded_plugin_env is None:
                     plugin = None
                     errors.append(
-                        "plugin root invalid: PACT_PLUGIN_ROOT has unexpandable home prefix: "
-                        f"{_forge_display_text(raw_plugin_env)}"
+                        "plugin root invalid: PACT_PLUGIN_ROOT "
+                        f"{plugin_tilde_err or _forge_display_text(str(exc))}"
                     )
                 else:
                     plugin = plugin_dir(expanded_plugin_env)
-        elif root is not None and (root / "vendor" / "pact-plugin").is_dir():
-            plugin = plugin_dir(root / "vendor" / "pact-plugin")
-        else:
-            plugin = None
+            elif root is not None and (root / "vendor" / "pact-plugin").is_dir():
+                plugin = plugin_dir(root / "vendor" / "pact-plugin")
+            else:
+                plugin = None
     from .dev import git_dirty
 
     try:
@@ -4713,13 +4780,22 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         else:
             raw_sr_is_symlink = False
             if raw_sr_text != stripped_sr:
-                try:
-                    raw_sr_is_symlink = Path(raw_sr_text).expanduser().is_symlink()
-                except (OSError, RuntimeError, ValueError) as exc:
+                raw_sr_expanded, raw_sr_err = _expand_cli_tilde_path(raw_sr_text)
+                if raw_sr_err is None and stripped_sr.startswith("~"):
+                    _, raw_sr_err = _expand_cli_tilde_path(stripped_sr)
+                if raw_sr_err is not None or raw_sr_expanded is None:
                     invalid_state_root_err = (
-                        "invalid_state_root: --state-root cannot be inspected: "
-                        f"{_forge_display_text(str(exc))}"
+                        "invalid_state_root: --state-root "
+                        f"{raw_sr_err or 'cannot expand home directory'}"
                     )
+                else:
+                    try:
+                        raw_sr_is_symlink = raw_sr_expanded.is_symlink()
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        invalid_state_root_err = (
+                            "invalid_state_root: --state-root cannot be inspected: "
+                            f"{_forge_display_text(str(exc))}"
+                        )
             if invalid_state_root_err is not None:
                 pass
             elif raw_sr_is_symlink:
@@ -4735,23 +4811,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     f"segments: {_forge_display_text(stripped_sr)}"
                 )
             else:
-                try:
-                    expanded_sr = Path(stripped_sr).expanduser()
-                except (OSError, RuntimeError, ValueError) as exc:
+                expanded_sr, sr_expand_err = _expand_cli_tilde_path(stripped_sr)
+                if sr_expand_err is not None or expanded_sr is None:
                     invalid_state_root_err = (
-                        "invalid_state_root: --state-root cannot expand home directory: "
-                        f"{_forge_display_text(str(exc))}"
+                        "invalid_state_root: --state-root "
+                        f"{sr_expand_err or 'cannot expand home directory'}"
                     )
                 else:
                     expanded_sr_text = str(expanded_sr)
-                    if stripped_sr.startswith("~") and (
-                        expanded_sr_text.startswith("~") or not expanded_sr.is_absolute()
-                    ):
-                        invalid_state_root_err = (
-                            "invalid_state_root: --state-root has unexpandable home prefix: "
-                            f"{_forge_display_text(stripped_sr)}"
-                        )
-                    elif _has_unsafe_path_controls(expanded_sr_text):
+                    if _has_unsafe_path_controls(expanded_sr_text):
                         invalid_state_root_err = (
                             "invalid_state_root: expanded --state-root must not contain NUL "
                             f"or control/bidi characters: {_forge_display_text(expanded_sr_text)}"
@@ -6035,13 +6103,11 @@ def _validate_antigravity_cli_path(
     if not text:
         return None, f"{field_name} must be a non-empty path"
     if raw_text != text:
-        try:
-            raw_expanded = Path(raw_text).expanduser()
-        except (OSError, RuntimeError, ValueError) as exc:
-            return (
-                None,
-                f"{field_name} cannot expand home directory: {_forge_display_text(str(exc))}",
-            )
+        raw_expanded, raw_err = _expand_cli_tilde_path(raw_text)
+        if raw_err is None and text.startswith("~"):
+            _, raw_err = _expand_cli_tilde_path(text)
+        if raw_err is not None or raw_expanded is None:
+            return None, f"{field_name} {raw_err or 'cannot expand home directory'}"
         try:
             raw_is_symlink = raw_expanded.is_symlink()
         except OSError as exc:
@@ -6060,21 +6126,10 @@ def _validate_antigravity_cli_path(
             None,
             f"{field_name} must not contain '..' segments: {_forge_display_text(text)}",
         )
-    try:
-        expanded = Path(text).expanduser()
-    except (OSError, RuntimeError, ValueError) as exc:
-        return (
-            None,
-            f"{field_name} cannot expand home directory: {_forge_display_text(str(exc))}",
-        )
+    expanded, expand_err = _expand_cli_tilde_path(text)
+    if expand_err is not None or expanded is None:
+        return None, f"{field_name} {expand_err or 'cannot expand home directory'}"
     expanded_text = str(expanded)
-    if text.startswith("~") and (
-        expanded_text.startswith("~") or not expanded.is_absolute()
-    ):
-        return (
-            None,
-            f"{field_name} has unexpandable home prefix: {_forge_display_text(text)}",
-        )
     if _has_unsafe_path_controls(expanded_text):
         return (
             None,
@@ -6298,10 +6353,19 @@ def _preflight_antigravity_install_args(
     if raw_state_root is not None:
         from .adapters.antigravity_bridge import _optional_path
 
+        raw_sr_str = str(raw_state_root)
+        stripped_sr_str = raw_sr_str.strip()
+        if raw_sr_str.startswith("~") or stripped_sr_str.startswith("~"):
+            sr_tilde_target = raw_sr_str if raw_sr_str.startswith("~") else stripped_sr_str
+            _, sr_tilde_err = _expand_cli_tilde_path(sr_tilde_target)
+            if sr_tilde_err is None and raw_sr_str != stripped_sr_str and stripped_sr_str.startswith("~"):
+                _, sr_tilde_err = _expand_cli_tilde_path(stripped_sr_str)
+            if sr_tilde_err is not None:
+                return None, f"stateRoot {sr_tilde_err}"
         try:
-            if str(raw_state_root).strip():
+            if stripped_sr_str:
                 _optional_path(
-                    str(raw_state_root),
+                    raw_sr_str,
                     "stateRoot",
                     reject_dot_segments=True,
                     reject_symlink=True,
@@ -6339,25 +6403,29 @@ def _preflight_antigravity_install_args(
             if pact_home_err is not None:
                 return None, pact_home_err
             if env_state is None:
-                raw_home_env = os.environ.get("HOME") or ""
-                if _has_unsafe_path_controls(raw_home_env):
-                    return (
-                        None,
-                        "HOME must not contain NUL or control/bidi characters: "
-                        f"{_forge_display_text(raw_home_env)}",
-                    )
-                if raw_home_env and _has_dot_segments(raw_home_env.strip()):
-                    return (
-                        None,
-                        "HOME must not contain '.' or '..' segments: "
-                        f"{_forge_display_text(raw_home_env)}",
-                    )
-                if raw_home_env.strip() and not Path(raw_home_env.strip()).is_absolute():
-                    return (
-                        None,
-                        "HOME must be an absolute path: "
-                        f"{_forge_display_text(raw_home_env)}",
-                    )
+                raw_home_env = os.environ.get("HOME")
+                if raw_home_env is not None:
+                    if _has_unsafe_path_controls(raw_home_env):
+                        return (
+                            None,
+                            "HOME must not contain NUL or control/bidi characters: "
+                            f"{_forge_display_text(raw_home_env)}",
+                        )
+                    stripped_home_env = raw_home_env.strip()
+                    if not stripped_home_env:
+                        return None, "HOME must be a non-empty absolute path"
+                    if _has_dot_segments(stripped_home_env):
+                        return (
+                            None,
+                            "HOME must not contain '.' or '..' segments: "
+                            f"{_forge_display_text(raw_home_env)}",
+                        )
+                    if not Path(stripped_home_env).is_absolute():
+                        return (
+                            None,
+                            "HOME must be an absolute path: "
+                            f"{_forge_display_text(raw_home_env)}",
+                        )
 
     return (
         _NormalizedAntigravityInstallArgs(

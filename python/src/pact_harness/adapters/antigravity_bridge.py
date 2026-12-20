@@ -75,6 +75,7 @@ from .antigravity import (
     ClaudeMdSimulationError,
     _extract_conversation_leaf,
     _extract_subagent_specs,
+    _is_lead_impersonating_actor_value,
     canonicalize_tool,
     conversation_ids_differ,
     is_child_conversation,
@@ -400,7 +401,13 @@ def _assert_no_control_chars_in_path(raw: str, name: str) -> None:
 
 
 def _expand_path_strict(raw_text: str, *, label: str) -> Path:
-    """Expand ``~`` in ``raw_text`` and fail closed if ``~`` stays unexpanded or relative (R50-C-S2)."""
+    """Expand ``~`` in ``raw_text`` and fail closed if ``~`` stays unexpanded, relative, or empty-HOME (R50-C-S2 / R51-B-S1)."""
+    if raw_text == "~" or raw_text.startswith(("~/", "~\\")):
+        env_home = os.environ.get("HOME")
+        if env_home is not None and not env_home.strip():
+            raise ValueError(
+                f"invalid {label} path: unexpandable home prefix {raw_text!r}"
+            )
     try:
         expanded = Path(raw_text).expanduser()
     except (OSError, ValueError, RuntimeError) as exc:
@@ -1804,7 +1811,11 @@ def _sanitize_teammate_agent_type(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     cleaned = value.strip()
-    if not cleaned or _is_lead_impersonating_name(cleaned):
+    if (
+        not cleaned
+        or _is_lead_impersonating_name(cleaned)
+        or _is_lead_impersonating_actor_value(cleaned)
+    ):
         return None
     return cleaned
 
@@ -3561,12 +3572,14 @@ def _bootstrap_allowed_plugin_roots(
     _add(config_dir)
     _add(os.environ.get("PLUGIN_ROOT"))
     _add(os.environ.get("ANTIGRAVITY_PLUGIN_ROOT"))
-    try:
-        home_path = Path.home()
-        if home_path.is_absolute():
-            _add(home_path / ".gemini" / "config" / "plugins" / "pact")
-    except (OSError, ValueError, RuntimeError):
-        pass
+    env_home = os.environ.get("HOME")
+    if env_home is None or env_home.strip():
+        try:
+            home_path = Path.home()
+            if home_path.is_absolute():
+                _add(home_path / ".gemini" / "config" / "plugins" / "pact")
+        except (OSError, ValueError, RuntimeError):
+            pass
     ag_cfg_dir = (os.environ.get("ANTIGRAVITY_CONFIG_DIR") or "").strip()
     if ag_cfg_dir and "\x00" not in ag_cfg_dir:
         try:
@@ -3717,17 +3730,13 @@ def _with_resolved_role(
         safe_type = _sanitize_teammate_agent_type(agent_type)
         if safe_type:
             updated["agentType"] = safe_type
-        else:
-            existing_type = updated.get("agentType")
-            if is_lead_agent_type(existing_type):
-                updated.pop("agentType", None)
-        if is_lead_agent_type(updated.get("agentName")):
-            updated.pop("agentName", None)
+        elif _is_lead_impersonating_actor_value(updated.get("agentType")):
+            updated.pop("agentType", None)
         safe_name = _sanitize_teammate_agent_name(agent_name)
-        if safe_name and not (
-            isinstance(updated.get("agentName"), str) and updated["agentName"].strip()
-        ):
+        if safe_name and not _is_lead_impersonating_actor_value(safe_name):
             updated["agentName"] = safe_name
+        else:
+            updated.pop("agentName", None)
     elif agent_type:
         updated["agentType"] = agent_type
     if (
@@ -4727,11 +4736,13 @@ def _is_cwd_or_home(directory: Path) -> bool:
             return True
     except (OSError, ValueError, RuntimeError):
         pass
-    try:
-        if resolved == Path.home().resolve():
-            return True
-    except (OSError, ValueError, RuntimeError):
-        pass
+    env_home = os.environ.get("HOME")
+    if env_home is None or env_home.strip():
+        try:
+            if resolved == Path.home().resolve():
+                return True
+        except (OSError, ValueError, RuntimeError):
+            pass
     return False
 
 
@@ -5988,10 +5999,10 @@ def _handle_hook_with_ack(
             raw_stdin_type = _first_nonblank(payload, ("agentType",))
             raw_stdin_name = _first_nonblank(payload, ("agentName",))
             stdin_type_lead = bool(
-                raw_stdin_type and _is_lead_impersonating_name(raw_stdin_type)
+                raw_stdin_type and _is_lead_impersonating_actor_value(raw_stdin_type)
             )
             stdin_name_blocked = bool(
-                raw_stdin_name and _is_lead_impersonating_name(raw_stdin_name)
+                raw_stdin_name and _is_lead_impersonating_actor_value(raw_stdin_name)
             )
             explicit_type = None if stdin_type_lead else _sanitize_teammate_agent_type(raw_stdin_type)
             explicit_name = (
@@ -5999,8 +6010,19 @@ def _handle_hook_with_ack(
                 if stdin_name_blocked
                 else (raw_stdin_name.strip() if raw_stdin_name else None)
             )
-            eff_type = explicit_type or ident.agent_type or TEAMMATE_FALLBACK_AGENT_TYPE
+            # R51-C-B1: lead-authoritative persisted ident.agent_type ALWAYS wins over
+            # untrusted stdin agentType; only truly unpersisted/unresolved fallback
+            # placeholders adopt explicit_type (and remain blocked by Gate 2.1).
+            persisted_type = (
+                ident.agent_type
+                if (
+                    ident.resolved
+                    or (ident.agent_type and ident.agent_type != TEAMMATE_FALLBACK_AGENT_TYPE)
+                )
+                else None
+            )
             if stdin_name_blocked or stdin_type_lead:
+                eff_type = persisted_type or TEAMMATE_FALLBACK_AGENT_TYPE
                 eff_name: str | None = None
                 eff_name_source: str | None = "explicit_blocked"
                 eff_resolved = False
@@ -6008,6 +6030,12 @@ def _handle_hook_with_ack(
             elif ident.agent_name_source == "explicit_blocked":
                 # R49-C-S1: preserve persisted fail-closed explicit_blocked unconditionally;
                 # stdin agentName MUST NEVER clear or override it.
+                eff_type = (
+                    persisted_type
+                    or explicit_type
+                    or ident.agent_type
+                    or TEAMMATE_FALLBACK_AGENT_TYPE
+                )
                 eff_name = None
                 eff_name_source = "explicit_blocked"
                 eff_resolved = False
@@ -6018,11 +6046,23 @@ def _handle_hook_with_ack(
                 # ident.identity_source so unresolved/spawn_window/placeholder entries
                 # remain blocked by Gate 2.1 while resolved nameless post_tool_use
                 # records adopt the explicit name cleanly.
+                eff_type = (
+                    persisted_type
+                    or explicit_type
+                    or ident.agent_type
+                    or TEAMMATE_FALLBACK_AGENT_TYPE
+                )
                 eff_name = explicit_name
                 eff_name_source = "explicit"
                 eff_resolved = ident.resolved
                 eff_identity_source = ident.identity_source
             else:
+                eff_type = (
+                    persisted_type
+                    or explicit_type
+                    or ident.agent_type
+                    or TEAMMATE_FALLBACK_AGENT_TYPE
+                )
                 eff_name = ident.agent_name
                 eff_name_source = ident.agent_name_source
                 eff_resolved = ident.resolved
@@ -6075,6 +6115,20 @@ def _handle_hook_with_ack(
                 team_root: str | None, fallback_proj: str | None = None
             ) -> dict[str, Any]:
                 updated = dict(payload)
+                type_lead_in_frame = _is_lead_impersonating_actor_value(
+                    updated.get("agentType")
+                )
+                if type_lead_in_frame or _is_lead_impersonating_actor_value(
+                    updated.get("agentName")
+                ):
+                    updated.pop("agentName", None)
+                if type_lead_in_frame:
+                    updated.pop("agentType", None)
+                    if not (
+                        isinstance(updated.get("role"), str)
+                        and updated["role"].strip()
+                    ):
+                        updated["role"] = "teammate"
                 if (
                     team_root
                     and not (
@@ -6098,7 +6152,7 @@ def _handle_hook_with_ack(
             agent_type = payload.get("agentType")
             explicit_role = payload.get("role")
             raw_stdin_name = _first_nonblank(payload, ("agentName",))
-            if raw_stdin_name is not None and _is_lead_impersonating_name(raw_stdin_name):
+            if raw_stdin_name is not None and _is_lead_impersonating_actor_value(raw_stdin_name):
                 explicit_name = None
                 explicit_name_source: str | None = "explicit_blocked"
             elif raw_stdin_name is not None:
@@ -6110,7 +6164,7 @@ def _handle_hook_with_ack(
             type_is_lead = bool(
                 isinstance(agent_type, str)
                 and agent_type.strip()
-                and _is_lead_impersonating_name(agent_type)
+                and _is_lead_impersonating_actor_value(agent_type)
             )
             sanitized_explicit_type = (
                 None if type_is_lead else _sanitize_teammate_agent_type(agent_type)
@@ -6247,7 +6301,7 @@ def _handle_hook_with_ack(
             )
         if ident.role == "teammate":
             raw_stdin_name = _first_nonblank(payload, ("agentName",))
-            if raw_stdin_name is not None and _is_lead_impersonating_name(raw_stdin_name):
+            if raw_stdin_name is not None and _is_lead_impersonating_actor_value(raw_stdin_name):
                 ident = replace(ident, agent_name=None, agent_name_source="explicit_blocked")
             elif (
                 raw_stdin_name is not None

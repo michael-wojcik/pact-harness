@@ -4664,7 +4664,7 @@ def test_r50_c_s2_cli_antigravity_paths_reject_relative_tilde_home(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """R50-C-S2: _validate_antigravity_cli_path and install/uninstall fail closed when HOME is relative and a CLI path starts with '~'."""
+    """R50-C-S2 / R51-A-S1 / R51-B-S1 / R51-S2: strict CLI tilde/HOME validation rejects relative, empty, whitespace, and unexpandable HOME prefixes across PACT_PLUGIN_ROOT, padded tilde paths, install/uninstall, and doctor."""
     work_cwd = tmp_path / "cwd-r50-s2"
     work_cwd.mkdir()
     abs_home = tmp_path / "abs-home-r50-s2"
@@ -4812,3 +4812,182 @@ def test_r50_c_s2_cli_antigravity_paths_reject_relative_tilde_home(
         assert rc_ok_un == cli.EXIT_OK, cap_ok_un
         un_doc = json.loads(cap_ok_un.out)
         assert un_doc["removed"] is True
+
+    # 4) R51-A-S1 / MIN-R51-01: doctor validates tilde PACT_PLUGIN_ROOT BEFORE resolve_plugin_root().
+    planted_rel_plugin = work_cwd / "relative-home" / "plugin" / "hooks"
+    planted_rel_plugin.mkdir(parents=True)
+    (planted_rel_plugin / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    for label, env_home_val, pr_val, expected_frag in (
+        ("doctor_rel_home_plugin", "relative-home", "~/plugin", "unexpandable home prefix"),
+        ("doctor_empty_home_plugin", "", "~/plugin", "unexpandable home prefix"),
+        ("doctor_unknown_user_plugin", str(abs_home), "~no_such_user_xyz/plugin", "cannot expand home directory"),
+    ):
+        with monkeypatch.context() as mp_pr:
+            mp_pr.setenv("HOME", env_home_val)
+            mp_pr.setenv("ANTIGRAVITY_CONFIG_DIR", str(abs_agy))
+            mp_pr.setenv("PACT_PLUGIN_ROOT", pr_val)
+            rc_pr = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    str(abs_state),
+                    "--json",
+                ]
+            )
+            cap_pr = capsys.readouterr()
+        assert rc_pr == cli.EXIT_PROBLEM, (label, cap_pr)
+        assert "Traceback" not in cap_pr.err, (label, cap_pr.err)
+        doc_pr = json.loads(cap_pr.out)
+        assert doc_pr["plugin_root"] is None, (label, doc_pr["plugin_root"])
+        assert any(
+            "plugin root invalid: PACT_PLUGIN_ROOT" in err and expected_frag in err
+            for err in doc_pr["errors"]
+        ), (label, doc_pr["errors"])
+
+    # 5) R51-B-S1: HOME="" and HOME="   " fail closed across install, uninstall,
+    #    _validate_antigravity_cli_path, _validate_pact_home_env, _resolve_validated_state_root,
+    #    and doctor --state-root (never resolving ~/tmp/... to /tmp/...).
+    evil_escape_agy = tmp_path / "evil-empty-home-agy"
+    evil_escape_state = tmp_path / "evil-empty-home-state"
+    tilde_evil_agy = f"~{evil_escape_agy}"
+    tilde_evil_state = f"~{evil_escape_state}"
+    for bad_home_label, bad_home in (("empty_home", ""), ("whitespace_home", "   ")):
+        with monkeypatch.context() as mp_eh:
+            mp_eh.setenv("HOME", bad_home)
+            mp_eh.setenv("ANTIGRAVITY_CONFIG_DIR", str(abs_agy))
+
+            rc_eh_inst = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    tilde_evil_agy,
+                    "--state-root",
+                    str(abs_state),
+                    "--no-skills",
+                    "--no-mcp",
+                ]
+            )
+            cap_eh_inst = capsys.readouterr()
+            assert rc_eh_inst == cli.EXIT_PROBLEM, (bad_home_label, cap_eh_inst)
+            assert "unexpandable home prefix" in cap_eh_inst.err, (bad_home_label, cap_eh_inst.err)
+            assert not evil_escape_agy.exists(), bad_home_label
+
+            rc_eh_un = cli.main(
+                ["uninstall", "antigravity", "--antigravity-home", tilde_evil_agy]
+            )
+            cap_eh_un = capsys.readouterr()
+            assert rc_eh_un == cli.EXIT_PROBLEM, (bad_home_label, cap_eh_un)
+            assert "unexpandable home prefix" in cap_eh_un.err, (bad_home_label, cap_eh_un.err)
+
+            norm_val, norm_err = cli._validate_antigravity_cli_path(
+                tilde_evil_agy, "--antigravity-home"
+            )
+            assert norm_val is None and norm_err is not None, (bad_home_label, norm_val, norm_err)
+            assert "unexpandable home prefix" in norm_err, (bad_home_label, norm_err)
+
+            ph_val, ph_err, _ = cli._validate_pact_home_env(
+                {"HOME": bad_home, "PACT_HOME": tilde_evil_state}
+            )
+            assert ph_val is None and ph_err is not None, (bad_home_label, ph_val, ph_err)
+            assert "unexpandable home prefix" in ph_err, (bad_home_label, ph_err)
+
+            rs_val, rs_err, _, _ = cli._resolve_validated_state_root(
+                "antigravity", env={"HOME": bad_home}
+            )
+            assert rs_val is None and rs_err is not None, (bad_home_label, rs_val, rs_err)
+            assert "non-empty absolute path" in rs_err, (bad_home_label, rs_err)
+
+            rc_eh_doc = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    tilde_evil_state,
+                    "--json",
+                ]
+            )
+            cap_eh_doc = capsys.readouterr()
+            assert rc_eh_doc == cli.EXIT_PROBLEM, (bad_home_label, cap_eh_doc)
+            doc_eh = json.loads(cap_eh_doc.out)
+            assert any(
+                err.startswith("invalid_state_root:") and "unexpandable home prefix" in err
+                for err in doc_eh["errors"]
+            ), (bad_home_label, doc_eh["errors"])
+            assert not evil_escape_state.exists(), bad_home_label
+
+    # 6) R51-S2 / R51-A-N1 / R51-B-N1: trailing-space tilde paths under relative or empty HOME
+    #    fail closed with "unexpandable home prefix" BEFORE calling is_symlink() on CWD or /.
+    decoy_target = tmp_path / "decoy-sym-target-r51"
+    decoy_target.mkdir()
+    rel_home_dir = work_cwd / "relative-home"
+    rel_home_dir.mkdir(exist_ok=True)
+    (rel_home_dir / "agy ").symlink_to(decoy_target, target_is_directory=True)
+    (rel_home_dir / "state ").symlink_to(decoy_target, target_is_directory=True)
+    root_decoy_sym = tmp_path / "decoy-root-sym "
+    root_decoy_sym.symlink_to(decoy_target, target_is_directory=True)
+
+    for pad_label, bad_home, padded_agy, padded_state in (
+        ("rel_home_trailing_space", "relative-home", "~/agy ", "~/state "),
+        ("empty_home_trailing_space", "", f"~{root_decoy_sym}", f"~{root_decoy_sym}"),
+    ):
+        with monkeypatch.context() as mp_pad:
+            mp_pad.setenv("HOME", bad_home)
+            mp_pad.setenv("ANTIGRAVITY_CONFIG_DIR", str(abs_agy))
+
+            # Track every Path.is_symlink() call to guarantee zero lstat probes against CWD/root decoys.
+            probed_symlinks: list[str] = []
+            orig_is_symlink = Path.is_symlink
+
+            def _spy_is_symlink(self: Path) -> bool:
+                probed_symlinks.append(str(self))
+                return orig_is_symlink(self)
+
+            mp_pad.setattr(Path, "is_symlink", _spy_is_symlink)
+
+            v_path, v_err = cli._validate_antigravity_cli_path(
+                padded_agy, "--antigravity-home"
+            )
+            assert v_path is None and v_err is not None, (pad_label, v_path, v_err)
+            assert "unexpandable home prefix" in v_err, (pad_label, v_err)
+            assert "symlink" not in v_err.lower(), (pad_label, v_err)
+
+            ph_s, ph_e, _ = cli._validate_pact_home_env(
+                {"HOME": bad_home, "PACT_HOME": padded_state}
+            )
+            assert ph_s is None and ph_e is not None, (pad_label, ph_s, ph_e)
+            assert "unexpandable home prefix" in ph_e, (pad_label, ph_e)
+            assert "symlink" not in ph_e.lower(), (pad_label, ph_e)
+
+            pinned = cli._peek_antigravity_pinned_state_root(
+                env={"HOME": bad_home, "ANTIGRAVITY_CONFIG_DIR": padded_agy}
+            )
+            assert pinned is None, (pad_label, pinned)
+
+            rc_pad_doc = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    padded_state,
+                    "--json",
+                ]
+            )
+            cap_pad_doc = capsys.readouterr()
+            assert rc_pad_doc == cli.EXIT_PROBLEM, (pad_label, cap_pad_doc)
+            doc_pad = json.loads(cap_pad_doc.out)
+            assert any(
+                err.startswith("invalid_state_root:") and "unexpandable home prefix" in err
+                for err in doc_pad["errors"]
+            ), (pad_label, doc_pad["errors"])
+            assert not any("must not be a symlink" in err for err in doc_pad["errors"]), (
+                pad_label,
+                doc_pad["errors"],
+            )
+            assert not any(
+                "relative-home" in p or "decoy-root-sym " in p for p in probed_symlinks
+            ), (pad_label, probed_symlinks)

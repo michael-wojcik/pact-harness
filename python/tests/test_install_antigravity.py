@@ -9470,3 +9470,248 @@ def test_r50_c_s2_shim_config_path_rejects_relative_tilde_home(tmp_path: Path) -
         assert "simulated broken pact_harness" in proc.stderr, (cfg_args, proc.stderr)
         out = json.loads(proc.stdout.strip())
         assert out == {"decision": "allow"}, (cfg_args, out)
+
+
+def test_cycle51_r51_c_b2_safe_home_and_r51_b_s1_empty_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R51-C-B2/R51-S1 & R51-B-S1: reject relative/empty/whitespace HOME in _safe_home(), _safe_expanduser(), resolve_antigravity_home(), install/uninstall, and generated scripts/pact-hook.py shim."""
+    source = pin_plugin_root()
+    abs_override = tmp_path / "r51-abs-override"
+    valid_home = tmp_path / "r51-valid-home"
+    valid_home.mkdir()
+
+    # 1) R51-C-B2 / R51-S1: resolve_antigravity_home rejects relative/empty/whitespace HOME
+    #    via os.environ, explicit env mapping, and explicit relative home=, while keeping
+    #    absolute overrides and unset HOME (pwd lookup) working.
+    for bad_home in ("relative-home", "", "   "):
+        with monkeypatch.context() as mp:
+            mp.setenv("HOME", bad_home)
+            for agy_env in ({}, {"ANTIGRAVITY_CONFIG_DIR": "~"}, {"ANTIGRAVITY_CONFIG_DIR": "~/agy"}):
+                with pytest.raises(AntigravityInstallError):
+                    resolve_antigravity_home(env=agy_env)
+            assert (
+                resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": str(abs_override)})
+                == abs_override
+            )
+        # Explicit env mapping with bad HOME fails even when os.environ["HOME"] is valid
+        with monkeypatch.context() as mp:
+            mp.setenv("HOME", str(valid_home))
+            for agy_env in (
+                {"HOME": bad_home},
+                {"HOME": bad_home, "ANTIGRAVITY_CONFIG_DIR": "~"},
+                {"HOME": bad_home, "ANTIGRAVITY_CONFIG_DIR": "~/agy"},
+            ):
+                with pytest.raises(AntigravityInstallError):
+                    resolve_antigravity_home(env=agy_env)
+
+    # Explicit valid HOME in env mapping is honored
+    assert (
+        resolve_antigravity_home(
+            env={"HOME": str(valid_home), "ANTIGRAVITY_CONFIG_DIR": "~/agy"}
+        )
+        == valid_home / "agy"
+    )
+    # Explicit relative home= argument is rejected
+    with pytest.raises(AntigravityInstallError, match="not absolute"):
+        resolve_antigravity_home(env={}, home=Path("relative-home"))
+    # Unset HOME falls back cleanly to POSIX pwd lookup
+    with monkeypatch.context() as mp:
+        mp.delenv("HOME", raising=False)
+        pwd_home = resolve_antigravity_home(env={})
+        assert pwd_home.is_absolute()
+        assert pwd_home.parts[-2:] == (".gemini", "config")
+
+    # 2) Direct install_antigravity() and uninstall_antigravity() with antigravity_home=None
+    #    must fail closed under relative/empty/whitespace HOME without touching cwd.
+    work_cwd = tmp_path / "r51-cwd"
+    work_cwd.mkdir()
+    rel_install_root = work_cwd / "relative-home" / ".gemini" / "config"
+    rel_plugin_dir = rel_install_root / "plugins" / PLUGIN_NAME
+
+    with monkeypatch.context() as mp:
+        mp.chdir(work_cwd)
+        for bad_home in ("relative-home", "", "   "):
+            mp.setenv("HOME", bad_home)
+            with pytest.raises(AntigravityInstallError):
+                install_antigravity(source, antigravity_home=None)
+            assert not rel_plugin_dir.exists()
+
+    # Pre-install legitimately via absolute path, then verify uninstall refuses relative/empty HOME
+    installed_rel = install_antigravity(source, antigravity_home=rel_install_root)
+    assert installed_rel.plugin_dir == rel_plugin_dir
+    assert (rel_plugin_dir / MANIFEST_NAME).is_file()
+    with monkeypatch.context() as mp:
+        mp.chdir(work_cwd)
+        for bad_home in ("relative-home", "", "   "):
+            mp.setenv("HOME", bad_home)
+            with pytest.raises(AntigravityInstallError):
+                uninstall_antigravity(antigravity_home=None)
+            assert (rel_plugin_dir / MANIFEST_NAME).is_file()
+
+    # 3) R51-B-S1: generated scripts/pact-hook.py shim fails closed under HOME="" and HOME="   "
+    #    (where POSIX Python 3.12 maps ~/tmp/... -> /tmp/...) for --config, CLI overrides, and config fields.
+    shim_dir = tmp_path / "r51-shim-plugin"
+    (shim_dir / "scripts").mkdir(parents=True)
+    shim_path = shim_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(None), encoding="utf-8")
+    shim_path.chmod(0o755)
+    (shim_dir / CONFIG_NAME).write_text(
+        json.dumps({"mode": "enforce", "warmWorker": False}) + "\n", encoding="utf-8"
+    )
+
+    evil_off_cfg = tmp_path / "r51-evil-off.json"
+    evil_off_cfg.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}) + "\n",
+        encoding="utf-8",
+    )
+    valid_off_cfg = tmp_path / "r51-valid-off.json"
+    valid_off_cfg.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}) + "\n",
+        encoding="utf-8",
+    )
+    rel_from_root_cfg = str(evil_off_cfg.resolve()).lstrip("/")
+    rel_from_root_dir = str(valid_home.resolve()).lstrip("/")
+    tilde_root_cfg = f"~/{rel_from_root_cfg}"
+    tilde_root_dir = f"~/{rel_from_root_dir}"
+
+    # Sanity witness that unguarded Path.expanduser() under HOME="" would indeed map ~/tmp/... -> /tmp/...
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", "")
+        assert Path(tilde_root_cfg).expanduser() == evil_off_cfg.resolve()
+
+    broken_pkg_root = _make_broken_pact_harness_src(tmp_path, "r51-broken-src")
+    base_broken_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    base_broken_env["PYTHONPATH"] = str(broken_pkg_root)
+    _assert_broken_pact_harness_shadows(base_broken_env)
+
+    pretool_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r51-b-s1",
+            "toolCall": {"name": "read_file", "args": {"Path": "/tmp/demo.txt"}},
+        }
+    )
+
+    for empty_home in ("", "   "):
+        empty_env = {**base_broken_env, "HOME": empty_home}
+        deny_argv_cases: list[tuple[str, list[str]]] = [
+            ("config_flag", ["--config", tilde_root_cfg]),
+            ("config_eq", [f"--config={tilde_root_cfg}"]),
+            ("config_trailing_space", ["--config", f"{tilde_root_cfg} "]),
+            ("cli_state_root", ["--config", str(valid_off_cfg), "--state-root", tilde_root_dir]),
+            (
+                "cli_state_root_space",
+                ["--config", str(valid_off_cfg), "--state-root", f"{tilde_root_dir} "],
+            ),
+            ("cli_plugin_root", ["--config", str(valid_off_cfg), "--plugin-root", tilde_root_dir]),
+            (
+                "cli_warm_socket",
+                ["--config", str(valid_off_cfg), "--warm-socket", f"{tilde_root_dir}/w.sock"],
+            ),
+        ]
+        for label, extra_args in deny_argv_cases:
+            proc = subprocess.run(
+                [sys.executable, "-P", str(shim_path), "--event", "PreToolUse", *extra_args],
+                input=pretool_stdin,
+                capture_output=True,
+                text=True,
+                cwd=str(shim_dir),
+                env=empty_env,
+                timeout=15,
+            )
+            assert proc.returncode == 0, (empty_home, label, proc.stderr)
+            assert "simulated broken pact_harness" in proc.stderr, (empty_home, label, proc.stderr)
+            out = json.loads(proc.stdout.strip())
+            assert out["decision"] == "deny", (empty_home, label, out)
+
+        for cfg_label, cfg_patch in (
+            ("cfg_state_root", {"stateRoot": tilde_root_dir}),
+            ("cfg_state_root_space", {"stateRoot": f"{tilde_root_dir} "}),
+            ("cfg_plugin_root", {"pluginRoot": tilde_root_dir}),
+            ("cfg_warm_socket", {"warmSocket": f"{tilde_root_dir}/w.sock"}),
+        ):
+            bad_cfg_file = tmp_path / f"r51-{len(empty_home)}-{cfg_label}.json"
+            bad_cfg_file.write_text(
+                json.dumps(
+                    {"mode": "off", "enforceGates": [], "warmWorker": False, **cfg_patch}
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-P",
+                    str(shim_path),
+                    "--event",
+                    "PreToolUse",
+                    "--config",
+                    str(bad_cfg_file),
+                ],
+                input=pretool_stdin,
+                capture_output=True,
+                text=True,
+                cwd=str(shim_dir),
+                env=empty_env,
+                timeout=15,
+            )
+            assert proc.returncode == 0, (empty_home, cfg_label, proc.stderr)
+            assert "simulated broken pact_harness" in proc.stderr, (
+                empty_home,
+                cfg_label,
+                proc.stderr,
+            )
+            out = json.loads(proc.stdout.strip())
+            assert out["decision"] == "deny", (empty_home, cfg_label, out)
+
+    # Positive controls: valid absolute HOME and unset HOME (pwd lookup) allow mode="off" cleanly
+    (valid_home / CONFIG_NAME).write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "warmWorker": False}) + "\n",
+        encoding="utf-8",
+    )
+    proc_abs = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            str(shim_path),
+            "--event",
+            "PreToolUse",
+            "--config",
+            f"~/{CONFIG_NAME}",
+        ],
+        input=pretool_stdin,
+        capture_output=True,
+        text=True,
+        cwd=str(shim_dir),
+        env={**base_broken_env, "HOME": str(valid_home)},
+        timeout=15,
+    )
+    assert proc_abs.returncode == 0, proc_abs.stderr
+    assert "simulated broken pact_harness" in proc_abs.stderr
+    assert json.loads(proc_abs.stdout.strip()) == {"decision": "allow"}
+
+    unset_home_env = {k: v for k, v in base_broken_env.items() if k != "HOME"}
+    proc_unset = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            str(shim_path),
+            "--event",
+            "PreToolUse",
+            "--config",
+            str(valid_off_cfg),
+            "--state-root",
+            "~/r51-unset-home-state",
+        ],
+        input=pretool_stdin,
+        capture_output=True,
+        text=True,
+        cwd=str(shim_dir),
+        env=unset_home_env,
+        timeout=15,
+    )
+    assert proc_unset.returncode == 0, proc_unset.stderr
+    assert "simulated broken pact_harness" in proc_unset.stderr
+    assert json.loads(proc_unset.stdout.strip()) == {"decision": "allow"}

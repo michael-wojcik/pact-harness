@@ -1089,7 +1089,7 @@ def _actor_from_frame(frame: Mapping[str, Any], *, default_role: str) -> ActorRe
 
     if parent_conv is not None or is_child_by_root or explicit_role == "teammate":
         role = "teammate"
-        resolved_type = None if is_lead_agent_type(agent_type) else agent_type
+        resolved_type = None if _is_lead_impersonating_actor_value(agent_type) else agent_type
     elif is_lead_agent_type(agent_type):
         role = "lead"
         resolved_type = LEAD_AGENT_TYPE
@@ -1101,14 +1101,14 @@ def _actor_from_frame(frame: Mapping[str, Any], *, default_role: str) -> ActorRe
         resolved_type = agent_type
     elif agent_type is not None:
         role = "teammate"
-        resolved_type = agent_type
+        resolved_type = None if _is_lead_impersonating_actor_value(agent_type) else agent_type
     else:
         role = default_role
         resolved_type = LEAD_AGENT_TYPE if default_role == "lead" else None
-
+    resolved_name = None if (role == "teammate" and _is_lead_impersonating_actor_value(agent_name)) else agent_name
     return ActorRef(
         role=role,
-        name=agent_name,
+        name=resolved_name,
         id=actor_id,
         type=resolved_type,
     )
@@ -1125,8 +1125,8 @@ def _agent_type_for(event: EventV1) -> str | None:
         return LEAD_AGENT_TYPE
     if event.actor.role == "teammate":
         raw_type, raw_name = event.actor.type, event.actor.name
-        safe_type = raw_type if raw_type and not is_lead_agent_type(raw_type) else None
-        safe_name = raw_name if raw_name and not is_lead_agent_type(raw_name) else None
+        safe_type = raw_type if raw_type and not _is_lead_impersonating_actor_value(raw_type) else None
+        safe_name = raw_name if raw_name and not _is_lead_impersonating_actor_value(raw_name) else None
         return safe_type or safe_name or TEAMMATE_FALLBACK_AGENT_TYPE
     return None
 
@@ -1663,7 +1663,12 @@ class AntigravityAdapter:
             "transcript_path": event.session.transcript_path,
             "team_name": event.team.name if event.team else None,
             "agent_type": _agent_type_for(event),
-            "agent_name": event.actor.name,
+            "agent_name": (
+                None
+                if event.actor.role == "teammate"
+                and _is_lead_impersonating_actor_value(event.actor.name)
+                else event.actor.name
+            ),
             "agent_id": event.actor.id,
         }
 
@@ -1786,10 +1791,19 @@ class AntigravityAdapter:
         return cumulative_args, sim_hunks
 
 
+def _has_empty_env_home(raw_text: str) -> bool:
+    """True when ``raw_text`` uses ``~`` / ``~/`` while ``HOME`` is explicitly empty/whitespace."""
+    if raw_text == "~" or raw_text.startswith(("~/", "~\\")):
+        env_home = os.environ.get("HOME")
+        if env_home is not None and not env_home.strip():
+            return True
+    return False
+
+
 def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
     """Resolve a CLAUDE.md simulation path against ``~`` and ``base_dir`` without following symlinks."""
     target = Path(file_path)
-    if file_path.startswith("~"):
+    if file_path.startswith("~") and not _has_empty_env_home(file_path):
         try:
             target = target.expanduser()
         except (OSError, ValueError, RuntimeError):
@@ -1805,6 +1819,8 @@ def _trusted_roots(roots: Sequence[str | None]) -> tuple[set[Path], tuple[Path, 
     raw_list: list[Path] = []
     for raw in roots:
         if not isinstance(raw, str) or not raw.strip():
+            continue
+        if _has_empty_env_home(raw.strip()):
             continue
         try:
             expanded = Path(raw).expanduser()
@@ -1975,6 +1991,31 @@ def _walk_strict_from_root(target: Path) -> bool:
 
 class ClaudeMdSimulationError(ValueError):
     """Raised when pre-tool CLAUDE.md disk simulation refuses a symlink, non-regular, unreadable, or >256 KiB target (R30-S2)."""
+
+
+_LEAD_IMPERSONATING_ACTOR_TOKENS: frozenset[str] = frozenset(
+    {LEAD_AGENT_TYPE, "team-lead", "lead", "orchestrator"}
+)
+
+
+def _is_lead_impersonating_actor_value(value: Any) -> bool:
+    """Return True if ``value`` impersonates a lead persona across NFKC/namespace/slug forms (R51-C-S1)."""
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    if not cleaned:
+        return False
+    import unicodedata
+
+    nfkc = unicodedata.normalize("NFKC", cleaned).strip()
+    if is_lead_agent_type(cleaned) or is_lead_agent_type(nfkc):
+        return True
+    for candidate in (nfkc, _strip_pact_namespace(nfkc).strip()):
+        slug = re.sub(r"[^a-z0-9-]+", "-", candidate.casefold())
+        slug = re.sub(r"-+", "-", slug).strip("-")
+        if slug in _LEAD_IMPERSONATING_ACTOR_TOKENS:
+            return True
+    return False
 
 
 def normalize_events(

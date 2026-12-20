@@ -250,19 +250,77 @@ class AntigravityUninstallResult:
         }
 
 
-def _safe_home(field_name: str = "home", *, hint: str = "") -> Path:
-    """Resolve ``Path.home()``, converting ``(OSError, RuntimeError, ValueError)`` to ``AntigravityInstallError``."""
+def _safe_home(
+    field_name: str = "home",
+    *,
+    hint: str = "",
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    """Resolve user home directory, rejecting empty/whitespace or relative ``HOME`` (R51-C-B2/R51-B-S1)."""
+    if env is not None and "HOME" in env:
+        env_home = env["HOME"]
+        if not env_home.strip():
+            raise AntigravityInstallError(
+                f"cannot expand home directory in {field_name}: "
+                f"HOME is empty or whitespace{hint}"
+            )
+        resolved = Path(env_home)
+        if not resolved.is_absolute():
+            raise AntigravityInstallError(
+                f"cannot expand home directory in {field_name}: "
+                f"home directory {env_home!r} is not absolute{hint}"
+            )
+        return resolved
+
+    os_home = os.environ.get("HOME")
+    if os_home is not None:
+        if not os_home.strip():
+            raise AntigravityInstallError(
+                f"cannot expand home directory in {field_name}: "
+                f"HOME is empty or whitespace{hint}"
+            )
+        if not Path(os_home).is_absolute():
+            raise AntigravityInstallError(
+                f"cannot expand home directory in {field_name}: "
+                f"home directory {os_home!r} is not absolute{hint}"
+            )
+
     try:
-        return Path.home()
+        resolved = Path.home()
     except (OSError, RuntimeError, ValueError) as exc:
         raise AntigravityInstallError(
             f"cannot expand home directory in {field_name}: {exc}{hint}"
         ) from exc
+    if not resolved.is_absolute():
+        raise AntigravityInstallError(
+            f"cannot expand home directory in {field_name}: "
+            f"home directory {str(resolved)!r} is not absolute{hint}"
+        )
+    return resolved
 
 
-def _safe_expanduser(raw_value: Path | str, field_name: str, *, hint: str = "") -> Path:
-    """Expand ``~`` on ``raw_value``, rejecting unexpandable or relative tilde expansion."""
+def _safe_expanduser(
+    raw_value: Path | str,
+    field_name: str,
+    *,
+    hint: str = "",
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    """Expand ``~`` on ``raw_value``, rejecting empty/relative ``HOME`` or unexpandable prefixes (R51-B-S1)."""
     raw_text = os.fspath(raw_value)
+    if isinstance(raw_text, str) and (
+        raw_text == "~" or raw_text.startswith(("~/", "~\\"))
+    ):
+        has_explicit_home = env is not None and "HOME" in env
+        env_home = env["HOME"] if has_explicit_home else os.environ.get("HOME")
+        if env_home is not None:
+            if not env_home.strip() or not Path(env_home).is_absolute():
+                raise AntigravityInstallError(
+                    f"cannot expand home directory in {field_name}: "
+                    f"unexpandable home prefix {raw_text!r}{hint}"
+                )
+            if has_explicit_home:
+                return Path(env_home) / raw_text[2:] if len(raw_text) > 2 else Path(env_home)
     try:
         expanded = Path(raw_value).expanduser()
     except (OSError, RuntimeError, ValueError) as exc:
@@ -302,17 +360,22 @@ def resolve_antigravity_home(
         _assert_no_parent_traversal(override, "ANTIGRAVITY_CONFIG_DIR")
 
     def _validated_home() -> Path:
-        candidate = _safe_home("home") if home is None else Path(home)
+        candidate = _safe_home("home", env=env) if home is None else Path(home)
         _assert_no_unsafe_path_control(candidate, "home")
         _assert_no_parent_traversal(candidate, "home")
+        if not candidate.is_absolute():
+            raise AntigravityInstallError(
+                f"cannot expand home directory in home: "
+                f"home directory {str(candidate)!r} is not absolute"
+            )
         return candidate
 
     if override == "~":
         return _validated_home()
-    if override.startswith("~/"):
+    if override.startswith(("~/", "~\\")):
         return _validated_home() / override[2:]
     if override:
-        expanded_override = _safe_expanduser(override, "ANTIGRAVITY_CONFIG_DIR")
+        expanded_override = _safe_expanduser(override, "ANTIGRAVITY_CONFIG_DIR", env=env)
         _assert_no_unsafe_path_control(str(expanded_override), "ANTIGRAVITY_CONFIG_DIR")
         _assert_no_parent_traversal(str(expanded_override), "ANTIGRAVITY_CONFIG_DIR")
         return expanded_override
@@ -339,7 +402,7 @@ def _resolve_base_and_destination(
             if not stripped_home:
                 raise AntigravityInstallError("antigravity_home must be a non-empty path")
             _assert_no_parent_traversal(stripped_home, "antigravity_home")
-            base = _safe_expanduser(stripped_home, "antigravity_home")
+            base = _safe_expanduser(stripped_home, "antigravity_home", env=env)
             _assert_no_unsafe_path_control(str(base), "antigravity_home")
             _assert_no_parent_traversal(str(base), "antigravity_home")
         else:
@@ -352,7 +415,7 @@ def _resolve_base_and_destination(
         if not stripped_target:
             raise AntigravityInstallError("target must be a non-empty path")
         _assert_no_parent_traversal(stripped_target, "target")
-        workspace = _safe_expanduser(stripped_target, "target")
+        workspace = _safe_expanduser(stripped_target, "target", env=env)
         _assert_no_unsafe_path_control(str(workspace), "target")
         _assert_no_parent_traversal(str(workspace), "target")
     else:
@@ -660,8 +723,20 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    return event_hint\n"
         "\n"
         "\n"
+        "def _has_invalid_current_user_home(raw_val: str) -> bool:\n"
+        '    if raw_val == "~" or raw_val.startswith(("~/", "~\\\\")):\n'
+        '        env_home = os.environ.get("HOME")\n'
+        "        if env_home is not None and (\n"
+        "            not env_home.strip() or not Path(env_home).is_absolute()\n"
+        "        ):\n"
+        "            return True\n"
+        "    return False\n"
+        "\n"
+        "\n"
         "def _safe_expand_config_path(raw_val: str) -> Path | None:\n"
         "    if _UNSAFE_PATH_CONTROL_RE.search(raw_val):\n"
+        "        return None\n"
+        "    if _has_invalid_current_user_home(raw_val):\n"
         "        return None\n"
         "    try:\n"
         "        expanded = Path(raw_val).expanduser()\n"
@@ -815,6 +890,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "            continue\n"
         '        if flag != "--python":\n'
         "            if reject_symlink and raw_val != stripped:\n"
+        "                if _has_invalid_current_user_home(raw_val):\n"
+        '                    return f"invalid {label} path: unexpandable home prefix"\n'
         "                try:\n"
         "                    raw_expanded = Path(raw_val).expanduser()\n"
         "                    raw_expanded_str = str(raw_expanded)\n"
@@ -831,6 +908,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         '                    return f"invalid {label} path"\n'
         "            if reject_dots and _has_dot_segments(stripped):\n"
         '                return f"refusing relative dot segment in {label}"\n'
+        "            if _has_invalid_current_user_home(stripped):\n"
+        '                return f"invalid {label} path: unexpandable home prefix"\n'
         "            try:\n"
         "                expanded = Path(stripped).expanduser()\n"
         "                expanded_str = str(expanded)\n"
@@ -876,6 +955,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    if not stripped:\n"
         "        return True\n"
         "    if reject_symlink and value != stripped:\n"
+        "        if _has_invalid_current_user_home(value):\n"
+        "            return False\n"
         "        try:\n"
         "            raw_expanded = Path(value).expanduser()\n"
         "            raw_expanded_str = str(raw_expanded)\n"
@@ -890,6 +971,8 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "        except (OSError, RuntimeError, ValueError):\n"
         "            return False\n"
         "    if reject_dot_segments and _has_dot_segments(stripped):\n"
+        "        return False\n"
+        "    if _has_invalid_current_user_home(stripped):\n"
         "        return False\n"
         "    try:\n"
         "        expanded = Path(stripped).expanduser()\n"

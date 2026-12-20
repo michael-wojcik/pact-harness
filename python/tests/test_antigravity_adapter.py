@@ -21184,3 +21184,263 @@ def test_cycle50_r50_s1_r50_c_s1_r50_c_s2_bridge_and_r50_c_n1(
         )
         assert len(evs) == 1 and evs[0].tool is not None, (args_in, evs)
         assert evs[0].tool.input["skill"] == expected_skill, (args_in, evs[0].tool.input)
+
+
+# ─── Cycle 51 Regressions (R51-C-B1, R51-C-S1, R51-B-S1 bridge) ───────────────
+
+
+def test_cycle51_r51_c_b1_r51_c_s1_and_r51_b_s1_bridge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R51-C-B1 (persisted agentType wins over stdin), R51-C-S1 (no lead-impersonation/spoofed peer leak into EventV1/legacy_stdin), R51-B-S1 (empty/whitespace HOME root-redirect refusal)."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.mcp import board as board_mod
+
+    repo = tmp_path / "repo-r51"
+    repo.mkdir()
+    root_sid = "aa510001-1111-4111-8111-000000000001"
+    st = tmp_path / "st-r51"
+    board = board_mod.Board(st, namespace="antigravity")
+    team = board.create_team(project_dir=str(repo), session_id=root_sid, team="team-r51")
+    lead_ctx = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": team["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": team["token"]},
+    }
+    member_ctxs: dict[str, dict[str, Any]] = {}
+    for m_name, m_type in (
+        ("backend-1", "pact-backend-coder"),
+        ("backend-2", "pact-backend-coder"),
+        ("frontend-1", "pact-frontend-coder"),
+        ("qa-1", "pact-qa-engineer"),
+        ("devops-1", "pact-devops-engineer"),
+    ):
+        res = board.add_member(lead_ctx, name=m_name, agent_type=m_type)
+        member_ctxs[m_name] = {
+            "project_dir": str(repo),
+            "session_id": root_sid,
+            "team": team["team"]["name"],
+            "actor": {"role": "teammate", "name": m_name, "token": res["token"]},
+        }
+        if m_name != "backend-2":
+            board.send_message(lead_ctx, to=m_name, message=f"PRIVATE-{m_name}-r51")
+
+    cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="unknown",
+        plugin_root=plugin_root(),
+        state_root=st,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    adapter = AntigravityAdapter()
+
+    def _run_hook_capture(
+        hook_event: str,
+        conv_id: str,
+        *,
+        root_conv: str | None = root_sid,
+        expect_stderr: str = "",
+        **extra: Any,
+    ) -> tuple[list[str], list[EventV1], list[dict[str, Any]]]:
+        seen_events: list[EventV1] = []
+        seen_legacy: list[dict[str, Any]] = []
+
+        def _eval(ev: EventV1) -> list[Any]:
+            seen_events.append(ev)
+            seen_legacy.append(json.loads(adapter.legacy_stdin(ev).data.decode("utf-8")))
+            return []
+
+        err = io.StringIO()
+        frame = _base_frame(
+            hook_event,
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            **({"lastUserInput": "turn 1"} if hook_event == "PreInvocation" else {}),
+            **extra,
+        )
+        if root_conv is not None:
+            frame["rootConversationId"] = root_conv
+        out = handle_hook_payload(frame, cfg, evaluator=_eval, stderr=err)
+        if expect_stderr:
+            assert expect_stderr in err.getvalue(), err.getvalue()
+        else:
+            assert err.getvalue() == "", err.getvalue()
+        msgs = [
+            s["systemMessage"]["systemMessage"]
+            for s in out.get("injectSteps", [])
+            if isinstance(s.get("systemMessage"), dict)
+        ]
+        return msgs, seen_events, seen_legacy
+
+    # ── 1. R51-C-B1: persisted ident.agent_type ALWAYS beats spoofed stdin agentType ──
+    cid_nameless = "bb510010-1111-4111-8111-000000000010"
+    cid_sec = "bb510011-1111-4111-8111-000000000011"
+    cid_role = "bb510012-1111-4111-8111-000000000012"
+    cid_named = "bb510013-1111-4111-8111-000000000013"
+    for cid_reg, specs_reg in (
+        (cid_nameless, [{"TypeName": "pact-backend-coder"}]),
+        (cid_sec, [{"TypeName": "pact-secretary"}]),
+        (cid_role, [{"TypeName": "pact-backend-coder", "Role": "Backend Specialist"}]),
+        (cid_named, [{"TypeName": "pact-backend-coder", "Name": "backend-1"}]),
+    ):
+        record_spawned_children(
+            st,
+            root_session_id=root_sid,
+            child_specs=specs_reg,
+            result_text=json.dumps({"conversationId": cid_reg}),
+            project_dir=str(repo),
+        )
+
+    for cid_spoof, expected_type, spoof_type, exp_err in (
+        (cid_nameless, "pact-backend-coder", "pact-frontend-coder", "multiple board members match this session/profile"),
+        (cid_sec, "pact-secretary", "pact-qa-engineer", ""),
+        (cid_role, "pact-backend-coder", "pact-devops-engineer", "multiple board members match this session/profile"),
+    ):
+        for ev_name in ("PostInvocation", "PreInvocation"):
+            msgs_s, evs_s, leg_s = _run_hook_capture(
+                ev_name, cid_spoof, agentType=spoof_type, expect_stderr=exp_err
+            )
+            assert not any("PRIVATE-" in m for m in msgs_s), (cid_spoof, ev_name, msgs_s)
+            if ev_name == "PreInvocation":
+                assert len(evs_s) == 1 and evs_s[0].actor.type == expected_type, (cid_spoof, evs_s)
+                assert leg_s[0]["agent_type"] == expected_type, (cid_spoof, leg_s)
+
+    # Explicit-named backend-1 with spoofed stdin agentType="pact-frontend-coder" still drains
+    # ONLY backend-1 (preserving persisted pact-backend-coder & leaving frontend-1 untouched!)
+    b1_msgs, b1_evs, b1_leg = _run_hook_capture(
+        "PreInvocation", cid_named, agentType="pact-frontend-coder"
+    )
+    assert any("PRIVATE-backend-1-r51" in m for m in b1_msgs), b1_msgs
+    assert not any("PRIVATE-frontend-1-r51" in m for m in b1_msgs), b1_msgs
+    assert len(b1_evs) == 1 and b1_evs[0].actor.type == "pact-backend-coder"
+    assert b1_evs[0].actor.name == "backend-1"
+    assert b1_leg[0]["agent_type"] == "pact-backend-coder"
+    assert b1_leg[0]["agent_name"] == "backend-1"
+    assert board.list_messages(member_ctxs["backend-1"], unread_only=True)["messages"] == []
+    for victim in ("frontend-1", "qa-1", "devops-1"):
+        assert len(board.list_messages(member_ctxs[victim], unread_only=True)["messages"]) == 1, victim
+
+    # ── 2. R51-C-S1: Zero lead-impersonation or spoofed peer agentName leak into EventV1/legacy_stdin ──
+    lead_variants = (
+        "pact-orchestrator",
+        "pact_orchestrator",
+        "PACT:pact_orchestrator",
+        "team-lead",
+        "Team_Lead",
+        "lead",
+        "orchestrator",
+        "\uff30\uff21\uff23\uff34\uff1a\uff50\uff41\uff43\uff54\uff0d\uff4f\uff52\uff43\uff48\uff45\uff53\uff54\uff52\uff41\uff54\uff4f\uff52",
+    )
+
+    # 2a. Branch 1 (rootConversationId) & Branch 3 (no rootConversationId) on persisted backend-1
+    for rc_opt in (root_sid, None):
+        _m, evs_p, leg_p = _run_hook_capture(
+            "PreInvocation", cid_named, root_conv=rc_opt, agentName="frontend-1"
+        )
+        assert evs_p[0].actor.name == "backend-1", (rc_opt, evs_p[0].actor)
+        assert leg_p[0]["agent_name"] == "backend-1", (rc_opt, leg_p[0])
+        for v in lead_variants:
+            _m2, evs_v, leg_v = _run_hook_capture(
+                "PreInvocation", cid_named, root_conv=rc_opt, agentName=v
+            )
+            assert evs_v[0].actor.name is None, (rc_opt, v, evs_v[0].actor)
+            assert "agent_name" not in leg_v[0], (rc_opt, v, leg_v[0])
+            assert leg_v[0]["agent_type"] == "pact-backend-coder", (rc_opt, v, leg_v[0])
+
+    # 2b. Branch 1 & Branch 3 on persisted explicit_blocked with spoofed stdin agentName="frontend-1"
+    cid_blocked = "bb510014-1111-4111-8111-000000000014"
+    record_spawned_children(
+        st,
+        root_session_id=root_sid,
+        child_specs=[{"TypeName": "pact-backend-coder", "Name": "pact-orchestrator"}],
+        result_text=json.dumps({"conversationId": cid_blocked}),
+        project_dir=str(repo),
+    )
+    for rc_opt in (root_sid, None):
+        _mb, evs_b, leg_b = _run_hook_capture(
+            "PreInvocation", cid_blocked, root_conv=rc_opt, agentName="frontend-1"
+        )
+        assert evs_b[0].actor.name is None, (rc_opt, evs_b[0].actor)
+        assert "agent_name" not in leg_b[0], (rc_opt, leg_b[0])
+
+    # 2c. Branch 2 (parentConversationId, role="teammate", non-lead agentType)
+    b2_cid = "bb510015-1111-4111-8111-000000000015"
+    for v in lead_variants:
+        for extra_b2, expected_leg_type in (
+            ({"parentConversationId": root_sid, "agentType": "pact-backend-coder", "agentName": v}, "pact-backend-coder"),
+            ({"role": "teammate", "agentType": "pact-backend-coder", "agentName": v}, "pact-backend-coder"),
+            ({"agentType": "pact-backend-coder", "agentName": v}, "pact-backend-coder"),
+            ({"parentConversationId": root_sid, "agentType": "pact_orchestrator", "agentName": "frontend-1"}, TEAMMATE_FALLBACK_AGENT_TYPE),
+            ({"role": "teammate", "agentType": "PACT:pact_orchestrator", "agentName": v}, TEAMMATE_FALLBACK_AGENT_TYPE),
+            ({"agentType": "pact_orchestrator", "agentName": v}, TEAMMATE_FALLBACK_AGENT_TYPE),
+            ({"agentType": "team-lead", "agentName": v}, TEAMMATE_FALLBACK_AGENT_TYPE),
+        ):
+            _mb2, evs_b2, leg_b2 = _run_hook_capture(
+                "PreInvocation", b2_cid, root_conv=None, **extra_b2
+            )
+            assert evs_b2[0].actor.role == "teammate", (v, extra_b2, evs_b2[0].actor)
+            assert evs_b2[0].actor.name is None, (v, extra_b2, evs_b2[0].actor)
+            assert "agent_name" not in leg_b2[0], (v, extra_b2, leg_b2[0])
+            assert leg_b2[0]["agent_type"] == expected_leg_type, (v, extra_b2, leg_b2[0])
+            if expected_leg_type == TEAMMATE_FALLBACK_AGENT_TYPE:
+                assert evs_b2[0].actor.type is None, (v, extra_b2, evs_b2[0].actor)
+
+    # 2d. Direct AntigravityAdapter.normalize() & legacy_stdin()
+    for v in lead_variants:
+        for direct_extra in (
+            {"parentConversationId": root_sid, "agentType": v, "agentName": v},
+            {"rootConversationId": root_sid, "agentType": v, "agentName": v},
+            {"role": "teammate", "agentType": v, "agentName": v},
+        ):
+            ev_d = adapter.normalize(
+                _base_frame("PreInvocation", conversationId=b2_cid, lastUserInput="hi", **direct_extra)
+            )
+            leg_d = json.loads(adapter.legacy_stdin(ev_d).data.decode("utf-8"))
+            assert ev_d.actor.role == "teammate", (v, direct_extra, ev_d.actor)
+            assert ev_d.actor.type is None, (v, direct_extra, ev_d.actor)
+            assert ev_d.actor.name is None, (v, direct_extra, ev_d.actor)
+            assert "agent_name" not in leg_d, (v, direct_extra, leg_d)
+            assert leg_d["agent_type"] == TEAMMATE_FALLBACK_AGENT_TYPE, (v, direct_extra, leg_d)
+
+    # Direct non-canonical lead variant as bare agentType (no role/parent) still strips to teammate fallback
+    for bare_type in ("pact_orchestrator", "PACT:pact_orchestrator", "team-lead", "lead", "orchestrator"):
+        ev_bt = adapter.normalize(
+            _base_frame("PreInvocation", conversationId=b2_cid, lastUserInput="hi", agentType=bare_type, agentName=bare_type)
+        )
+        leg_bt = json.loads(adapter.legacy_stdin(ev_bt).data.decode("utf-8"))
+        assert ev_bt.actor.role == "teammate" and ev_bt.actor.type is None and ev_bt.actor.name is None
+        assert "agent_name" not in leg_bt and leg_bt["agent_type"] == TEAMMATE_FALLBACK_AGENT_TYPE
+
+    # ── 3. R51-B-S1 (bridge): empty/whitespace HOME="" MUST NOT redirect ~ to / ──
+    evil_cfg = tmp_path / "evil-off.json"
+    evil_cfg.write_text(json.dumps({"mode": "off"}) + "\n", encoding="utf-8")
+    rel_from_root = str(evil_cfg).lstrip("/")
+    tilde_evil = f"~/{rel_from_root}"
+
+    for empty_home in ("", "   "):
+        with monkeypatch.context() as mp:
+            mp.setenv("HOME", empty_home)
+            for probe in ("~", tilde_evil):
+                with pytest.raises(ValueError, match="unexpandable home prefix"):
+                    bridge_mod._expand_path_strict(probe, label="config")
+            with pytest.raises(ValueError, match="unexpandable home prefix"):
+                load_bridge_config(tilde_evil)
+            cli_err = bridge_mod._validate_cli_config_value(tilde_evil)
+            assert cli_err is not None and "unexpandable home prefix" in cli_err, (empty_home, cli_err)
+
+            cli_out = io.StringIO()
+            cli_err_io = io.StringIO()
+            bridge_mod.run_cli_hook(
+                ["--event", "PreInvocation", "--config", tilde_evil],
+                stdin=io.StringIO(json.dumps({"hookEvent": "PreInvocation", "conversationId": root_sid})),
+                stdout=cli_out,
+                stderr=cli_err_io,
+            )
+            assert "unexpandable home prefix" in cli_err_io.getvalue(), (empty_home, cli_err_io.getvalue())
+            roots = bridge_mod._bootstrap_allowed_plugin_roots({}, plugin_root=None)
+            assert Path("/.gemini/config/plugins/pact") not in roots, (empty_home, roots)
