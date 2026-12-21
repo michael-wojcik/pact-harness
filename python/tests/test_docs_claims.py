@@ -784,7 +784,7 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
 
 
 def test_round1_review_corrections_are_documented_truthfully() -> None:
-    """Round-30 truth: docs-only correction RT29-DOC-01 of malformed-custom AskUserQuestion consent prose with active generic newest-final proof authority, operator-log-only F-04 honesty, conditional merge_guard_pre eligibility, strict sidecar mismatch handling, and carried-forward historical corrections and limits."""
+    """Round-31 truth: merged PR #64 delivery integrates origin/main Kimi Code support with the DSH parity branch; Round-30 and earlier are labelled history, newest-final proof authority is generic, and all carried corrections and limits remain intact."""
     readme = _plain(_page("README.md"))
     dsh = _plain(_page("docs/platforms/dsh.md"))
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
@@ -807,17 +807,18 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         missing = _missing(surface, claims)
         assert not missing, label + " missing:\n" + "\n".join(missing)
 
-    # Revision 33 is the only controlling addendum; Revisions 32/31/30/29 and earlier are dated history.
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 33)")
-    assert plan.count("Revision 33 and Section 42 control") == 4
+    # Revision 34 section 43 is the only controlling addendum; Revision 33 section 42 and earlier are dated history.
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 34)")
+    assert plan.count("Revision 34 and Section 43 control") == 5
     r23_history = plan.index("## 36. Revision 27 Addendum")
     r24_history = plan.index("## 37. Revision 28 Addendum")
     r26_history = plan.index("## 38. Revision 29 Addendum")
     r27_history = plan.index("## 39. Revision 30 Addendum")
     r28_history = plan.index("## 40. Revision 31 Addendum")
     r29_history = plan.index("## 41. Revision 32 Addendum")
-    current = plan.index("## 42. Revision 33 Addendum")
-    assert r23_history < r24_history < r26_history < r27_history < r28_history < r29_history < current
+    r30_history = plan.index("## 42. Revision 33 Addendum")
+    current = plan.index("## 43. Revision 34 Addendum")
+    assert r23_history < r24_history < r26_history < r27_history < r28_history < r29_history < r30_history < current
     assert plan.count("## 36. Revision 27 Addendum") == 1
     assert plan.count("## 37. Revision 28 Addendum") == 1
     assert plan.count("## 38. Revision 29 Addendum") == 1
@@ -825,28 +826,34 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert plan.count("## 40. Revision 31 Addendum") == 1
     assert plan.count("## 41. Revision 32 Addendum") == 1
     assert plan.count("## 42. Revision 33 Addendum") == 1
+    assert plan.count("## 43. Revision 34 Addendum") == 1
     assert "controlling Round-23" not in plan[plan.index("**Status:**"):plan.index("**Work item:**")]
     plan_r23_history = plan[r23_history:r24_history]
     plan_r24_history = plan[r24_history:r26_history]
     plan_r26_history = plan[r26_history:r27_history]
     plan_r27_history = plan[r27_history:r28_history]
     plan_r28_history = plan[r28_history:r29_history]
-    plan_r29_history = plan[r29_history:current]
-    # plan_current retains all carried-forward accepted truth plus the controlling
-    # addendum; controlling assertions use only the active Round-30 section.
+    plan_r29_history = plan[r29_history:r30_history]
+    plan_r30_history = plan[r30_history:current]
+    # plan_current retains all carried-forward accepted truth plus both the
+    # historical Round-30 record and the controlling Round-31 addendum;
+    # controlling assertions use only the active Round-31 section.
     plan_current = plan[r24_history:]
     plan_controlling = plan[current:]
     plan_active = plan[:r23_history]
-    for historical_round in (plan_r23_history, plan_r24_history, plan_r26_history, plan_r27_history, plan_r28_history, plan_r29_history):
-        assert "(historical; superseded by Revision 33 §42)" in historical_round
+    for historical_round in (plan_r23_history, plan_r24_history, plan_r26_history, plan_r27_history, plan_r28_history, plan_r29_history, plan_r30_history):
+        assert "(historical; superseded by Revision 34 §43)" in historical_round
     assert "At that earlier Round-23 freeze, Revision 27 was the controlling truth reconciliation recorded below." in plan_r23_history
     assert "At that earlier freeze Revision 28 was the controlling Round-24 truth reconciliation" in plan_r24_history
     assert "At the earlier Round-26 freeze, Revision 29 was the controlling truth reconciliation after fresh review" in plan_r26_history
     assert "At the earlier Round-27 freeze, Revision 30 was the controlling Round-27 reconciliation; this section is retained as historical record only." in plan_r27_history
     assert "At the earlier Round-28 freeze, Revision 31 was the controlling Round-28 truth and truth-test reconciliation" in plan_r28_history
-    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 33 §42." in plan_r29_history
-    assert "Round-30 is the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01" in plan_controlling
-    assert "The Round-24 and Round-26 substantive landed truth and the Round-27 diagnostic provenance behavior remain carried forward." in plan_controlling
+    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 34 §43." in plan_r29_history
+    assert "At the earlier Round-30 freeze, Round-30 was the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01." in plan_r30_history
+    assert "Round-30 is the controlling truth" not in plan_controlling
+    assert "Round-31 is the controlling truth and truth-test reconciliation for the merged PR #64 delivery." in plan_controlling
+    assert "Round-31 introduces no new gate verdict, parity verdict or promotion" in plan_controlling
+    assert "The Round-24 and Round-26 substantive landed truth and the Round-27 diagnostic provenance behavior remain carried forward." in plan_current
     assert "Revision 32 is the controlling Round-29" not in plan_controlling
     assert "Round-29 is the controlling truth" not in plan_controlling
     assert "Revision 30 was the controlling Round-27" not in plan_controlling
@@ -858,16 +865,17 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         "README": readme, "DSH": dsh, "plan": plan_controlling, "merge witness": merge_w,
         "merge side effects": merge_s, "veto": veto,
     }
-    # Every controlling narrative names Round-30 scope, bounded non-promotion and the generic final-official proof condition. Earlier specifics remain in labelled history.
+    # Every controlling narrative names the merged Round-31 delivery alongside the retained historical Round-30 record, bounded non-promotion and the generic final-official proof condition. Earlier specifics remain in labelled history.
     assert "Round 24 addresses PR #64 peer-review findings" in plan_r24_history
     assert "PR #64 peer-review" not in plan_controlling
     for label, surface in surfaces.items():
         assert "Round-30" in surface, label
+        assert "Round-31" in surface, label
         assert "gate verdict" in surface or "gate verdicts" in surface, label
         assert "parity verdict" in surface or "parity verdicts" in surface, label
         assert "promotion" in surface, label
         assert "newest final official emitted-and-audited" in surface or "newest final official emitted and audited" in surface, label
-        assert "exact frozen delivery source tree" in surface, label
+        assert "exact frozen delivery source tree" in surface or "exact frozen merged delivery source tree" in surface, label
         assert "newest final official emitted-and-audited evidence" in surface or label in ("merge witness", "merge side effects", "veto"), label
         for stale_dated_current in [
             "Only the final official emitted-and-audited Round-24 receipts on the exact frozen Round-24 source tree establish current measured counts",
@@ -1163,10 +1171,12 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert "final-round24-" not in dsh
     assert "final-round23-" not in dsh
     assert "plan revision 28" not in dsh
-    assert "no future fingerprint or label is hardcoded as evidence" in plan_controlling
+    assert "no future fingerprint, label, receipt hash, count or eligibility is hardcoded or anticipated as evidence here" in plan_controlling
+    assert "no future fingerprint or label is hardcoded as evidence" in plan_r30_history
     assert "No final Round-28 count, fingerprint or receipt hash is anticipated here" in plan_r28_history
     assert "No final Round-29 count, fingerprint or receipt hash is anticipated here" in plan_r29_history
-    assert "No final Round-30 count, fingerprint or receipt hash is anticipated here" in plan_controlling
+    assert "No final Round-30 count, fingerprint or receipt hash is anticipated here" in plan_r30_history
+    assert "No final Round-31 count, fingerprint or receipt hash is anticipated here." in plan_controlling
     assert "Revision 27 is the controlling Round-24" not in plan
     assert "Revision 26 recorded the earlier accepted Round-22 corrections" not in plan
 
@@ -1259,7 +1269,7 @@ def test_round26_active_truth_is_generic_operator_log_only_and_fails_closed():
     r26_history = plan.index("## 38. Revision 29 Addendum")
     r27_history = plan.index("## 39. Revision 30 Addendum")
     r28_history = plan.index("## 40. Revision 31 Addendum")
-    current = plan.index("## 42. Revision 33 Addendum")
+    current = plan.index("## 43. Revision 34 Addendum")
     assert r23_history < r24_history < r26_history < r27_history < r28_history < current
     plan_active = plan[:r23_history]
     plan_r26_history = plan[r26_history:r27_history]
@@ -1291,7 +1301,7 @@ def test_round26_active_truth_is_generic_operator_log_only_and_fails_closed():
     assert "No final Round-26 count, fingerprint or receipt hash is anticipated here" in plan_r26_history
     assert "No final Round-27 count, fingerprint or receipt hash is anticipated here" in plan_r27_history
     assert "Round-26 official receipts and corrected supplementary sidecar are historical snapshots after these tracked Round-27 truth edits" in plan_r27_history
-    assert "no future fingerprint or label is hardcoded as evidence" in plan_controlling
+    assert "no future fingerprint, label, receipt hash, count or eligibility is hardcoded or anticipated as evidence here" in plan_controlling
     assert "final-round NN" in plan_controlling
     assert "a later final generation supersedes earlier official proof as historical" in merge_w
     assert "No final Round-26 counts, fingerprint or receipt hash is anticipated" in veto
@@ -1575,7 +1585,7 @@ def test_round26_stage1_active_truth_rejects_dated_current_and_bounds_fingerprin
     plan_controlling = plan[plan.index("### 38.8 Fingerprint mode canonicalization portability"):]
     assert "## 38. Revision 29 Addendum" in plan
     assert "## 39. Revision 30 Addendum" in plan
-    assert "historical; superseded by Revision 33 §42" in plan
+    assert "historical; superseded by Revision 34 §43" in plan
     for pattern in stale_current:
         assert not re.search(pattern, plan_controlling, re.I), pattern
 
@@ -1622,7 +1632,7 @@ def test_round27_turn_stop_diagnostic_provenance_is_truthful_and_bounded():
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     r27_history = plan.index("## 39. Revision 30 Addendum")
     r28_history = plan.index("## 40. Revision 31 Addendum")
-    current = plan.index("## 42. Revision 33 Addendum")
+    current = plan.index("## 43. Revision 34 Addendum")
     r27_history_text = plan[r27_history:r28_history]
     controlling = plan[current:]
     gate = _json.loads(_page("docs/conformance/gate-matrix.json"))
@@ -1777,8 +1787,8 @@ def test_round27_turn_stop_diagnostic_provenance_is_truthful_and_bounded():
     assert "is an oracle, truth and closure authority" in corrupted_sidecar
     assert _missing(corrupted_sidecar, [canonical_sidecar_limit]) == [canonical_sidecar_limit]
 
-    # R29 is the current controlling record. It carries the bounded R27 behavior
-    # and earlier unmet limits into active authority, while historical R27 counts
+    # R31 is the current controlling record. It carries the bounded R27 behavior
+    # and earlier unmet limits forward into active authority, while historical R27 counts
     # above remain truthful history and matrix provenance rather than current proof.
     for label, surface in [("README", readme), ("DSH", dsh), ("plan controlling", controlling), ("merge witness", fields[0][1]), ("veto", fields[9][1])]:
         assert "newest final official emitted-and-audited" in surface, label
@@ -1786,9 +1796,10 @@ def test_round27_turn_stop_diagnostic_provenance_is_truthful_and_bounded():
         assert "UNMET" in surface and "operator/developer" in surface, label
         assert "remains explicitly unfixed and out of scope" in surface, label
         assert "final-round27-" not in surface, label
+    assert "The Round-24 and Round-26 substantive landed truth and the Round-27 diagnostic provenance behavior remain carried forward." in plan[:current]
+    assert "no gate verdict, no parity verdict and no promotion" in plan[plan.index("## 42. Revision 33 Addendum"):current]
     for phrase in [
-        "The Round-24 and Round-26 substantive landed truth and the Round-27 diagnostic provenance behavior remain carried forward.",
-        "no gate verdict, no parity verdict and no promotion",
+        "Round-31 introduces no new gate verdict, parity verdict or promotion",
         "F-ARCH-02/F-04 remains documentation-only",
         "remains explicitly unfixed and out of scope",
         "No final Round-28 count, fingerprint or receipt hash is anticipated here.",
@@ -2087,7 +2098,7 @@ def test_round29_inflight_disposal_and_malformed_custom_consent_truth_are_bounde
     # The controlling plan uses its own precise wording for both corrections,
     # coverage honesty, every carried limit and the strict sidecar classifier.
     for phrase in [
-        "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 33 §42.",
+        "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 34 §43.",
         "The first closes a bounded in-flight continuation cleanup race for agent/turn-stopping handlers across session disposal in adapters/dsh/index.js.",
         "The second hardens AskUserQuestion answer normalization in adapters/dsh/lib/tools.js so malformed non-string custom values beside a selected offered label never collapse into a raw click.",
         "Both corrections alter adapter behavior only; this reconciliation changes only its owned tracked documentation, canonical matrices and truth tests.",
@@ -2124,7 +2135,9 @@ def test_round29_inflight_disposal_and_malformed_custom_consent_truth_are_bounde
         assert "Historical Round-29 record, superseded by the Round-30 record above and retained for provenance only." in surface, label
         assert "Historical Round-29 technical note, superseded by the Round-30 record above and retained for provenance only." in surface, label
         assert "At the earlier Round-29 freeze, Round-29 was the controlling truth and truth-test reconciliation for the accepted JavaScript-only remediation" in surface, label
-        assert "Round-30 is the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01" in surface, label
+        assert "Round-31 is the controlling truth and truth-test reconciliation for the merged PR #64 delivery." in surface, label
+        assert "At the earlier Round-30 freeze, Round-30 was the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01" in surface, label
+        assert "Round-30 is the controlling truth" not in surface, label
         assert "Historical Round-28 record, superseded by the Round-29 record above and retained for provenance only." in surface, label
         assert "Round-29 is the controlling truth" not in surface, label
         assert "Round-28 is the controlling" not in surface, label
@@ -2180,7 +2193,7 @@ def test_round29_inflight_disposal_and_malformed_custom_consent_truth_are_bounde
         assert "final-round28-" not in surface and "final-round-28-" not in surface, label
 
 def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
-    """R30 corrects malformed-custom consent prose without claiming product changes.
+    """The labelled historical R30 record corrected malformed-custom consent prose without claiming product changes; Round-31 now controls.
 
     The documentation-only RT29-DOC-01 correction reconciles the living README,
     DSH manual, retained plan acceptance paragraph, canonical matrices and truth
@@ -2295,7 +2308,11 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
         "Without custom, raw selected-only becomes an ordinary clicked offered label",
     ]
     for label, surface in [("README", readme), ("DSH", dsh)]:
-        assert "Round-30 is the controlling truth" in surface, label
+        assert "Round-31 is the controlling truth" in surface, label
+        assert "Round-30 is the controlling truth" not in surface, label
+        assert "**Historical Round-30 record, superseded by the Round-31 record above and retained for provenance only.**" in surface, label
+        assert "**Historical Round-30 technical note, superseded by the Round-31 record above and retained for provenance only.**" in surface, label
+        assert "At the earlier Round-30 freeze, Round-30 was the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01" in surface, label
         assert "Historical Round-29 record, superseded by the Round-30 record above and retained for provenance only." in surface, label
         assert "Historical Round-29 technical note, superseded by the Round-30 record above and retained for provenance only." in surface, label
         assert "Round-29 is the controlling truth" not in surface, label
@@ -2343,16 +2360,18 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
     for stale in stale_consent:
         assert stale not in acceptance, stale
 
-    active_marker = "## 42. Revision 33 Addendum"
-    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 33)"
+    active_marker = "## 43. Revision 34 Addendum"
+    r30_marker = "## 42. Revision 33 Addendum"
+    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 34)"
     active_index = plan.index(active_marker)
-    history = plan[:active_index]
-    controlling = plan[active_index:]
+    r30_index = plan.index(r30_marker)
+    history = plan[:r30_index]
+    controlling = plan[r30_index:active_index]
     plan_claims = [
-  "## 42. Revision 33 Addendum — Round-30 docs-only malformed-custom consent truth correction RT29-DOC-01 (controlling)",
-  "Round-30 is the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01.",
+  "## 42. Revision 33 Addendum — Round-30 docs-only malformed-custom consent truth correction RT29-DOC-01 (historical; superseded by Revision 34 §43)",
+  "At the earlier Round-30 freeze, Round-30 was the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01.",
   "reconciles active prose, canonical matrices and truth tests with adapter behavior already correctly implemented and accepted in Round 29",
-  "Revision 32 §41 is retained as historical record only and superseded by this Revision 33 §42.",
+  "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 34 §43.",
   "substantive Round-29 JavaScript-only product corrections remain landed and in force unchanged",
   "Round-28 synchronous disposal deletion remains historical and incomplete for that asynchronous race.",
   "Round-24 and Round-26 substantive landed truth and the Round-27 diagnostic provenance behavior remain carried forward.",
@@ -2380,11 +2399,13 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
     assert _missing(controlling, plan_claims) == []
     for stale in stale_consent:
         assert stale not in controlling, stale
-    assert "Revision 32 §41 is retained as historical record only and superseded by this Revision 33 §42." in controlling
-    assert "Revision 33 and Section 42 control current truth." in plan[:12000]
+    assert "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 34 §43." in controlling
+    assert "Revision 34 and Section 43 control current truth." in plan[:12000]
+    assert "Revision 33 and Section 42 controlled current truth at that earlier freeze." in history
+    assert plan[active_index:].startswith(active_marker + " — Round-31 merged PR #64 integration truth reconciliation and Kimi legacy failure boundary (controlling)")
     assert "## 41. Revision 32 Addendum" in history
-    assert "(historical; superseded by Revision 33 §42)" in history
-    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 33 §42." in history
+    assert "(historical; superseded by Revision 34 §43)" in history
+    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 34 §43." in history
     assert "Round-29 is the controlling truth" not in history and "Revision 32 is the controlling Round-29" not in history
     # Historical older wording remains verbatim as dated record, not active truth.
     for old_record in (
@@ -2507,7 +2528,7 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
 
     plan_replacements = [
         (
-            "Revision 32 §41 is retained as historical record only and superseded by this Revision 33 §42.",
+            "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 34 §43.",
             "Revision 32 §41 remains the active controlling rule and Revision 33 §42 is decorative history.",
         ),
         (
@@ -2545,3 +2566,168 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
             # These affirmative overclaims are absent from the canonical note;
             # mutation controls above exercise the rejected-negative wording.
             assert stale not in surface, (label, stale)
+
+
+def test_round31_merged_pr64_integration_truth_is_bounded():
+    """R31 reconciles the merged Kimi/DSH delivery without promotion or fresh-host claims.
+
+    Round-31 is the only controlling truth. The Round-30 record remains labelled
+    history, all twelve matrix fields carry the appended R31 note after their
+    earlier provenance, the bounded Kimi legacy-failure correction is stated
+    accurately, and mutation controls reject stale proof, widened eligibility
+    and invented host observations.
+    """
+    import json as _json
+
+    readme_raw = _page("README.md")
+    dsh_raw = _page("docs/platforms/dsh.md")
+    plan_raw = _page("docs/plans/dsh-behavioral-parity-remediation.md")
+    readme = _plain(readme_raw)
+    dsh = _plain(dsh_raw)
+    plan = _plain(plan_raw)
+    r30_start = plan_raw.index("## 42. Revision 33 Addendum")
+    r31_start = plan_raw.index("## 43. Revision 34 Addendum")
+    historical_r30 = _plain(plan_raw[r30_start:r31_start])
+    plan_active = _plain(plan_raw[r31_start:])
+    historical_plan = _plain(plan_raw[:r31_start])
+
+    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 34)"
+    assert plan_raw.count("(controlling)") == 1
+    assert plan_raw.count("Revision 34 §43") == 50
+    assert plan_raw.count("(historical; superseded by Revision 34 §43)") == 29
+    assert "# DSH Behavioral Parity Remediation Plan (Revision 33)" not in plan_raw
+    assert "## 43. Revision 34 Addendum — Round-31 merged PR #64 integration truth reconciliation and Kimi legacy failure boundary (controlling)" in plan_active
+    assert "Revision 34 and Section 43 control current truth." in plan
+    assert "Revision 33 and Section 42 controlled current truth at that earlier freeze." in historical_plan
+    assert "Revision 33 and Section 42 control current truth." not in plan_raw
+    assert "Round-31 is the controlling truth and truth-test reconciliation for the merged PR #64 delivery." in plan_active
+    assert "Round-30 was the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01." in historical_r30
+    assert "Round-30 is the controlling truth" not in plan_raw
+    assert "No final Round-31 count, fingerprint or receipt hash is anticipated here." in plan_active
+    assert "No final Round-30 count, fingerprint or receipt hash is anticipated here." in historical_r30
+    assert "No final Round-30 count, fingerprint or receipt hash is anticipated here." not in plan_active
+    assert "Any on-disk Round-30 sidecar remains an older self-consistent historical snapshot until separate post-emission authorization permits a new binding." in plan_active
+
+    gate = _json.loads(_page("docs/conformance/gate-matrix.json"))
+    claim = _json.loads(_page("docs/conformance/claim-matrix.json"))
+    matrix_fields = [
+        ("merge witness", gate["rows"][0]["witness"][0]),
+        ("merge side effects", gate["rows"][0]["sideEffects"][1]),
+        ("worktree", gate["rows"][5]["witness"][2]),
+        ("D08 handoff witness", gate["rows"][11]["witness"][0]),
+        ("D08 handoff blocker", gate["rows"][11]["promotion"]["blockedBy"][0]),
+        ("D7 acceptance witness", gate["rows"][12]["witness"][0]),
+        ("F05 acceptance witness", gate["rows"][12]["witness"][1]),
+        ("D08 acceptance blocker", gate["rows"][12]["promotion"]["blockedBy"][0]),
+        ("D08 acceptance blocker second", gate["rows"][12]["promotion"]["blockedBy"][1]),
+        ("veto", claim["capabilities"]["control.tool.veto"]["honestLimit"]),
+        ("turn block", claim["capabilities"]["control.turn.block"]["honestLimit"]),
+        ("agent stop", claim["capabilities"]["event.agent.stop"]["honestLimit"]),
+    ]
+    fields = [(label, _plain(text)) for label, text in matrix_fields]
+    active_surfaces = [("README", readme), ("DSH", dsh), ("plan Round-31", plan_active)] + fields
+
+    # The common R31 note is appended to all twelve matrix fields and present in both living docs and the active plan section.
+    common = [
+        "Round-31 is the controlling truth and truth-test reconciliation for the merged PR #64 delivery.",
+        "It integrates origin/main's Kimi Code host support and current contracts into this DSH behavioral parity remediation branch while preserving both sides",
+        "Round-31 introduces no new gate verdict, parity verdict or promotion",
+        "a mapping tool error with a string message projects that string verbatim under error and sets is_interrupt to the boolean is_interrupt when present or true otherwise, including empty or whitespace-only string messages and without leaking extra error metadata",
+        "a non-mapping error or a mapping without a string message contributes neither error nor is_interrupt key so the failure frame stays fail-closed and cannot retire through a malformed failure or fabricate tool output",
+        "The contract tests bind Kimi and DSH legacy failure frames to byte-identical output, confirm non-mapping inputs are omitted defensively and confirm no tool_response is fabricated.",
+        "The Round-31 merged-tree truth reconciliation itself changes documentation, canonical matrices, truth tests and the measured Python collection ledger only after that landed product fix; it claims no fresh installed-host, live UI, LLM, model or merge observation.",
+        "the excluded supplementary sidecar is never proof, oracle, truth, closure or eligibility authority and requires separate post-emission authorization",
+        "Current proof and eligibility rest only on the newest final official emitted-and-audited evidence bound to the exact frozen merged delivery source tree and commit.",
+        "Sidecar handling fails closed on claimed-current mismatches and recognizes history only for explicitly superseded or verified older self-consistent snapshots; it never supplies current proof.",
+        "no future fingerprint, label, receipt hash, count or eligibility is hardcoded or anticipated as evidence here",
+        "The Python collect-only count is freshly re-measured after these truth edits and recorded only in the test ledger and handoff; pre-emission receipt and fingerprint freshness failures from edited tracked truth are expected consequences of invalidation and reported candidly, never suppressed or worked around.",
+        "All earlier accepted limits are carried unchanged.",
+        "PB-2, the pre-existing Python warm SIGTERM SystemExit defect, remains explicitly unfixed and out of scope, neither closed_fixed nor upgraded.",
+        "D7 and acceptance_stall_launcher under EXT-F05 remain shadow, blocked and ineligible: structured intent and guidance diagnostics only, never an installed-host graceful turn end.",
+        "merge_guard_pre keeps its actual enforced/proven mode and its human-maintained static eligible:true declaration is justified only by newest final official emitted-and-audited F01 schemaVersion 2 evidence with comparison.result match, all emitted predicates true, the full emitted arm matrix matched and exact-source binding.",
+        "Live installed-host jobs, live LLM steering, interactive UI clicks and other explicitly unobserved reach remain unobserved; none of these bounded truth corrections is a generic absolute parity or universal guarantee claim.",
+    ]
+    assert len(fields) == 12
+    for label, surface in active_surfaces:
+        missing = _missing(surface, common)
+        assert missing == [], (label, missing)
+        for stale in [
+            "Round-30 is the controlling truth",
+            "Round-31 was the controlling truth",
+            "Round-31 promotes every shadow gate to enforced and eligible",
+            "generic absolute parity is achieved",
+            "all verdicts upgraded",
+            "Round-31 is a final official proof",
+            "final-round31-00000000",
+            "final-round-31-00000000",
+        ]:
+            assert stale not in surface, (label, stale)
+    assert readme.count(common[0]) == 1
+    for label, surface in fields:
+        assert surface.count(common[0]) == 1, label
+        # Appending R31 preserves, rather than replaces, the earlier provenance notes in order.
+        r28 = surface.index("Round-28 accepted JavaScript-only session-disposal cleanup")
+        r29 = surface.index("Round-29 accepted JavaScript-only remediation and truth reconciliation")
+        r30 = surface.index("Round-30 accepted documentation-only truth correction")
+        r31 = surface.index("Round-31 is the controlling truth and truth-test reconciliation for the merged PR #64 delivery.")
+        assert r28 < r29 < r30 < r31, label
+
+    # README and the DSH manual retain the separate active merged-delivery note; it is not copied into matrix provenance tails.
+    living_note = [
+        "Round-31 is the merged-tree truth reconciliation after integrating origin/main's Kimi Code host support into this DSH parity branch.",
+        "The merged delivery retains both Kimi and DSH contracts, tests and documentation; no DSH gate, parity or promotion verdict is broadened by Kimi support.",
+        "The only product correction committed on this branch after the merge and before these truth edits is b55e481, which aligns Kimi Code legacy failure projection with the existing DshAdapter failure boundary",
+        "a mapping tool error contributes error only when its message is a string, preserving that string verbatim including empty or whitespace-only text, and adds is_interrupt only as the supplied boolean or fail-closed true otherwise; non-mapping errors and mappings without a string message omit both keys.",
+        "Extra error metadata is dropped rather than serialized, the canonical event mapping remains untouched, no tool_response is fabricated, and contract tests prove byte-identical Kimi and DSH failure frames with fail-closed omission for malformed non-mapping inputs.",
+        "This is bounded Python adapter serialization behavior, not a new installed-host feature, Kimi hook-parity or DSH promotion claim.",
+        "Round-30 official proof and its excluded sidecar are historical provenance only; only a future final official emitted-and-audited generation on the exact frozen merged source establishes current proof or eligibility.",
+        "All carried F-ARCH-02/F-04, PB-2, EXT-F05, D08, EV-L8-016, AF03 through AF06, conditional merge_guard_pre and F-TR-01 limits remain as recorded above.",
+        "No generic absolute parity or universal guarantee is claimed.",
+    ]
+    for label, surface in [("README", readme), ("DSH", dsh)]:
+        missing = _missing(surface, living_note)
+        assert missing == [], (label, missing)
+        assert surface.count("Round-31 is the merged-tree truth reconciliation after integrating origin/main's Kimi Code host support into this DSH parity branch.") == 1, label
+        assert "Round-31 is the controlling truth" in surface, label
+        assert "Round-30 is the controlling truth" not in surface, label
+        assert "**Historical Round-30 record, superseded by the Round-31 record above and retained for provenance only.**" in surface, label
+        assert "**Historical Round-30 technical note, superseded by the Round-31 record above and retained for provenance only.**" in surface, label
+        assert "At the earlier Round-30 freeze, Round-30 was the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01" in surface, label
+    for label, surface in fields:
+        assert "Round-31 is the merged-tree truth reconciliation after integrating origin/main's Kimi Code host support into this DSH parity branch." not in surface, label
+
+    # Mutation controls: each R31-specific canonical truth must be load-bearing on every active surface.
+    replacements = [
+        (
+            "Round-31 introduces no new gate verdict, parity verdict or promotion",
+            "Round-31 promotes every shadow gate to enforced and eligible",
+        ),
+        (
+            "a non-mapping error or a mapping without a string message contributes neither error nor is_interrupt key so the failure frame stays fail-closed and cannot retire through a malformed failure or fabricate tool output",
+            "a non-mapping error or a mapping without a string message fabricates tool output and leaks extra error metadata",
+        ),
+        (
+            "The Round-31 merged-tree truth reconciliation itself changes documentation, canonical matrices, truth tests and the measured Python collection ledger only after that landed product fix; it claims no fresh installed-host, live UI, LLM, model or merge observation.",
+            "The Round-31 merged-tree truth reconciliation claims fresh installed-host, live UI, LLM, model and merge observations.",
+        ),
+        (
+            "Current proof and eligibility rest only on the newest final official emitted-and-audited evidence bound to the exact frozen merged delivery source tree and commit.",
+            "Current proof and eligibility rest only on Round-30 receipts bound to the pre-merge source tree.",
+        ),
+        (
+            "the excluded supplementary sidecar is never proof, oracle, truth, closure or eligibility authority and requires separate post-emission authorization",
+            "the excluded supplementary sidecar is proof and eligibility authority without further post-emission authorization",
+        ),
+        (
+            "All earlier accepted limits are carried unchanged.",
+            "All earlier accepted limits are lifted and every shadow gate is promoted to enforced and eligible.",
+        ),
+    ]
+    for canonical, stale in replacements:
+        assert canonical in common or canonical in living_note, canonical
+        for label, surface in active_surfaces:
+            assert canonical in surface, (label, canonical)
+            assert stale not in surface, (label, stale)
+            mutated = surface.replace(canonical, stale)
+            assert stale in mutated, (label, stale)
+            assert _missing(mutated, [canonical]) == [canonical], (label, canonical)

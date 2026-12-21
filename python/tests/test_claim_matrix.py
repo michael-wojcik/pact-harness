@@ -1095,8 +1095,8 @@ def _classify_sidecar_binding(
     payload: dict,
     current: dict,
     *,
-    plan_revision: int = 33,
-    audit_round: str = "round30",
+    plan_revision: int = 34,
+    audit_round: str = "round31",
 ) -> bool:
     """Return True only for an exact live binding; never demote a claimed-current artifact.
 
@@ -1143,8 +1143,8 @@ def _assert_final_sidecar_binding(
     actual_f01_sha: str,
     runtime_receipt: dict,
     *,
-    plan_revision: int = 33,
-    audit_round: str = "round30",
+    plan_revision: int = 34,
+    audit_round: str = "round31",
 ) -> None:
     """Validate a truthful final sidecar against the exact current source.
 
@@ -1184,7 +1184,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     assert payload["completeness"] == "complete"
     assert payload["namespace"] == "docs/review/dsh-parity-remediation-2026-12-17/claims"
     assert (root / "docs/plans/dsh-behavioral-parity-remediation.md").read_text(encoding="utf-8").startswith(
-        "# DSH Behavioral Parity Remediation Plan (Revision 33)"
+        "# DSH Behavioral Parity Remediation Plan (Revision 34)"
     )
     assert payload["baseline"]["commit"] == "b8c3f2776ec7ab99988923bef028779da4bc566f"
     assert set(payload["closureVocabulary"]) == {
@@ -1233,7 +1233,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
         # historical status; a snapshot still claiming a final generation fails
         # closed before this branch. Historical metadata is never current proof,
         # and the on-disk official receipt must independently fail live binding.
-        historical_round = {5: ("round3", 343), 6: ("round4", 344), 8: ("round6", 344), 9: ("round7", 344), 10: ("round8", 345), 11: ("round9", 345), 12: ("round10", 345), 13: ("round11", 345), 14: ("round12", 345), 15: ("round13", 345), 16: ("round14", 345), 17: ("round15", 345), 18: ("round16", 345), 19: ("round17", 345), 20: ("round17", 345), 21: ("round18", 345), 22: ("round19", 345), 23: ("round20", 345), 24: ("round21", 345), 25: ("round22", 345), 26: ("round23", 345), 27: ("round23", 345), 28: ("round24", 346), 29: ("round26", 346), 30: ("round27", 346), 31: ("round28", 346), 32: ("round29", 346)}.get(payload["plan"]["revision"])
+        historical_round = {5: ("round3", 343), 6: ("round4", 344), 8: ("round6", 344), 9: ("round7", 344), 10: ("round8", 345), 11: ("round9", 345), 12: ("round10", 345), 13: ("round11", 345), 14: ("round12", 345), 15: ("round13", 345), 16: ("round14", 345), 17: ("round15", 345), 18: ("round16", 345), 19: ("round17", 345), 20: ("round17", 345), 21: ("round18", 345), 22: ("round19", 345), 23: ("round20", 345), 24: ("round21", 345), 25: ("round22", 345), 26: ("round23", 345), 27: ("round23", 345), 28: ("round24", 346), 29: ("round26", 346), 30: ("round27", 346), 31: ("round28", 346), 32: ("round29", 346), 33: ("round30", 346)}.get(payload["plan"]["revision"])
         assert historical_round is not None and payload["plan"]["path"] == "docs/plans/dsh-behavioral-parity-remediation.md"
         round_name, expected_files = historical_round
         assert final_audit_run in {
@@ -1537,8 +1537,8 @@ def test_stale_receipt_or_code_hash_cannot_keep_eligibility() -> None:
 def test_final_sidecar_rev15_metadata_is_accepted_in_memory_with_strict_bindings() -> None:
     """Regression for the P1 final-bound contract mismatch (F-R13-SEC-01).
 
-    Round-30 controls with plan revision 33 and audit run final-round30-;
-    the earlier Round-29 official snapshot remains historical provenance, and
+    Round-31 controls with plan revision 34 and audit run final-round31-;
+    the earlier Round-30 and Round-29 official snapshots remain historical provenance, and
     explicit historical arguments keep the superseded Round-13 contract
     (revision 15, audit run final-round13-) regression-checked. The candidate
     here is only an in-memory copy; the excluded sidecar and official receipts
@@ -1574,18 +1574,18 @@ def test_final_sidecar_rev15_metadata_is_accepted_in_memory_with_strict_bindings
         audit_round="round13",
     )
 
-    # Current contract defaults must track Revision 33 / Round-30. This is a
+    # Current contract defaults must track Revision 34 / Round-31. This is a
     # genuinely shaped in-memory candidate bound to the actual on-disk receipt;
-    # it never claims that receipt is the final Round-30 official emission.
+    # it never claims that receipt is the final Round-31 official emission.
     current_candidate = deepcopy(candidate)
-    current_candidate["plan"]["revision"] = 33
-    current_candidate["finalEvidenceAudit"]["run"] = f"final-round30-{current['sha256'][:8]}"
+    current_candidate["plan"]["revision"] = 34
+    current_candidate["finalEvidenceAudit"]["run"] = f"final-round31-{current['sha256'][:8]}"
     _assert_final_sidecar_binding(current_candidate, current, actual_sha, runtime_receipt)
-    expected_r30 = deepcopy(current_candidate)
-    expected_r30["finalEvidenceAudit"]["planRevision"] = 33
-    _assert_final_sidecar_binding(expected_r30, current, actual_sha, runtime_receipt)
+    expected_r31 = deepcopy(current_candidate)
+    expected_r31["finalEvidenceAudit"]["planRevision"] = 34
+    _assert_final_sidecar_binding(expected_r31, current, actual_sha, runtime_receipt)
     old_default = deepcopy(current_candidate)
-    old_default["plan"]["revision"] = 32
+    old_default["plan"]["revision"] = 33
     with pytest.raises(AssertionError):
         _assert_final_sidecar_binding(old_default, current, actual_sha, runtime_receipt)
 
@@ -1648,9 +1648,9 @@ def test_claimed_current_sidecar_mismatch_is_never_demoted_historical() -> None:
     # A payload claiming the current final plan revision and round with a pinned
     # fingerprint disagreeing with live source must fail closed, never history.
     claimed_current = deepcopy(old_payload)
-    claimed_current["plan"]["revision"] = 33
-    claimed_current["finalEvidenceAudit"]["planRevision"] = 33
-    claimed_current["finalEvidenceAudit"]["run"] = f"final-round30-{pinned['sha256'][:8]}"
+    claimed_current["plan"]["revision"] = 34
+    claimed_current["finalEvidenceAudit"]["planRevision"] = 34
+    claimed_current["finalEvidenceAudit"]["run"] = f"final-round31-{pinned['sha256'][:8]}"
     with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
         _classify_sidecar_binding(claimed_current, mismatched)
     # Derive an explicitly synthetic current declaration from the on-disk
@@ -1665,9 +1665,9 @@ def test_claimed_current_sidecar_mismatch_is_never_demoted_historical() -> None:
     }
     assert on_disk.get("status") is None
     synthetic_current = deepcopy(on_disk)
-    synthetic_current["plan"]["revision"] = 33
-    synthetic_current["finalEvidenceAudit"]["planRevision"] = 33
-    synthetic_current["finalEvidenceAudit"]["run"] = f"final-round30-{on_disk_pin['sha256'][:8]}"
+    synthetic_current["plan"]["revision"] = 34
+    synthetic_current["finalEvidenceAudit"]["planRevision"] = 34
+    synthetic_current["finalEvidenceAudit"]["run"] = f"final-round31-{on_disk_pin['sha256'][:8]}"
     assert _classify_sidecar_binding(synthetic_current, on_disk_pin) is True
     with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
         _classify_sidecar_binding(synthetic_current, mismatched)
@@ -1686,13 +1686,14 @@ def test_claimed_current_sidecar_mismatch_is_never_demoted_historical() -> None:
     exact_live = deepcopy(claimed_current)
     live = _final_fingerprint(root)
     exact_live["codeBinding"]["sourceTreeSha256"] = live["sha256"]
-    exact_live["finalEvidenceAudit"]["run"] = f"final-round30-{live['sha256'][:8]}"
+    exact_live["codeBinding"]["fileCount"] = live["fileCount"]
+    exact_live["finalEvidenceAudit"]["run"] = f"final-round31-{live['sha256'][:8]}"
     assert _classify_sidecar_binding(exact_live, live) is True
     with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
         _classify_sidecar_binding(exact_live, mismatched)
     # Claiming only the current round requires exact live binding too.
     round_only = deepcopy(old_payload)
-    round_only["finalEvidenceAudit"]["run"] = f"final-round30-{pinned['sha256'][:8]}"
+    round_only["finalEvidenceAudit"]["run"] = f"final-round31-{pinned['sha256'][:8]}"
     with pytest.raises(AssertionError, match="attempt to treat a sidecar claiming the current final generation as historical"):
         _classify_sidecar_binding(round_only, mismatched)
     # A mismatched run suffix makes the older declaration incoherent.
@@ -1712,9 +1713,9 @@ def test_claimed_current_sidecar_mismatch_is_never_demoted_historical() -> None:
     assert _classify_sidecar_binding(explicit_current, mismatched) is False
     # Exact live pin classifies as final, but classification is never receipt proof.
     exact = deepcopy(old_payload)
-    exact["plan"]["revision"] = 33
-    exact["finalEvidenceAudit"]["planRevision"] = 33
-    exact["finalEvidenceAudit"]["run"] = f"final-round30-{pinned['sha256'][:8]}"
+    exact["plan"]["revision"] = 34
+    exact["finalEvidenceAudit"]["planRevision"] = 34
+    exact["finalEvidenceAudit"]["run"] = f"final-round31-{pinned['sha256'][:8]}"
     assert _classify_sidecar_binding(exact, pinned) is True
     with pytest.raises(AssertionError):
         _assert_final_sidecar_binding(exact, pinned, "0" * 64, {"baseline": {"sourceTreeSha256": pinned["sha256"], "sourceTreeFileCount": pinned["fileCount"]}})
