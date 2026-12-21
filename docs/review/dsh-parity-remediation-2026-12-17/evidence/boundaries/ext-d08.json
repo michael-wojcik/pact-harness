@@ -13,10 +13,10 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T04:20:43Z",
-  "endedAtUtc": "2026-12-21T04:20:48Z",
+  "startedAtUtc": "2026-12-21T06:42:02Z",
+  "endedAtUtc": "2026-12-21T06:42:08Z",
   "baseline": {
-    "head": "10fd65a2224162bd8ab1bbc5df394f5af7802b3d",
+    "head": "b907642bee0500749b9c1890c6d498c9c874b539",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -184,7 +184,7 @@
       ],
       "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
       "exitCode": 0,
-      "durationMs": 4191.0
+      "durationMs": 5469.0
     }
   ],
   "expected": {
@@ -410,7 +410,7 @@
       }
     },
     "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
-    "timestamp": "2026-12-21T04:20:44.435Z",
+    "timestamp": "2026-12-21T06:42:03.254Z",
     "observation": {
       "installedSubagentContract": {
         "subagentEndSignature": {
@@ -502,7 +502,7 @@
         "v": 1,
         "id": "evt_d89ed87482c3ca89",
         "kind": "agent.stop",
-        "at": "2026-12-21T04:20:47.608Z",
+        "at": "2026-12-21T06:42:07.445Z",
         "adapter": "dsh",
         "session": {
           "id": "dddddddd-0000-4000-8000-000000000404",
@@ -564,7 +564,7 @@
           "event": "agent.stop",
           "adapter": "dsh",
           "tier": "T0",
-          "elapsed_ms": 3
+          "elapsed_ms": 9
         }
       },
       "runtimeWarnings": [],
@@ -618,8 +618,8 @@
   "rawArtifacts": [
     {
       "path": "boundaries/host-contract-report.json",
-      "bytes": 308200,
-      "sha256": "5417ceb9f0f44e09acbb35c00992bc005bc1c0f7a579d325d086a9a05f20cf95"
+      "bytes": 308199,
+      "sha256": "de13c3341b9e899126f3e91908d29dde11e16dc12697e767486b4d064cefa7ec"
     }
   ],
   "controls": {

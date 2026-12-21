@@ -13,11 +13,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T04:08:11Z",
-  "endedAtUtc": "2026-12-21T04:08:12Z",
+  "startedAtUtc": "2026-12-21T06:23:12Z",
+  "endedAtUtc": "2026-12-21T06:23:13Z",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
-    "head": "10fd65a2224162bd8ab1bbc5df394f5af7802b3d",
+    "head": "b907642bee0500749b9c1890c6d498c9c874b539",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -46,8 +46,8 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 179,
-    "sourceTreeSha256": "26cd1916feb4052f86983fac1d4445f8d6e5b637e5473d9da1ef6492a033c8d0",
+    "sourceTreeStatusEntryCount": 154,
+    "sourceTreeSha256": "7a37e2affc96d769e029eabefce722600a7a59720d56eef10be7144f6a838b66",
     "sourceTreeFileCount": 658,
     "sourceTreeScope": {
       "trackedAndUntrackedNonIgnoredPaths": 659,
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8zeiy5tt/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-52v69xoc/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -108,8 +108,8 @@
         "upstream",
         "--help"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8zeiy5tt/project",
-      "durationMs": 125,
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-52v69xoc/project",
+      "durationMs": 112,
       "exitCode": 0
     }
   ],
@@ -120,7 +120,7 @@
   "observed": {
     "commandResult": "usage: pact upstream [-h] {inspect,verify,diff,check} ...\n\npositional arguments:\n  {inspect,verify,diff,check}\n    inspect             extract the surface manifest\n    verify              check the tree against the harness\n    diff         ",
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8zeiy5tt/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-52v69xoc/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -157,7 +157,7 @@
     {
       "path": "raw/EV-L9-007/runner-stdout.txt",
       "bytes": 1585,
-      "sha256": "34c78ffc4a0dd439056ec53dbb277c58de6bbeaec7fd95bde375434b6e20d973"
+      "sha256": "900f387ccb68a9d3a77cf3fe39e293b154cc4a31124abc9d159e62b4b07e3990"
     }
   ],
   "controls": {

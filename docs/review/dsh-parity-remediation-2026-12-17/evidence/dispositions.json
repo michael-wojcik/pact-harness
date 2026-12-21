@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "kind": "dsh-parity-audit-finding-dispositions",
-  "generatedAtUtc": "2026-12-21T04:35:01Z",
-  "frozenEvidenceRoot": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-dsh-parity-frozen-audit-hawdc5u7/docs/review/dsh-behavioral-parity-2026-12-16",
+  "generatedAtUtc": "2026-12-21T06:55:25Z",
+  "frozenEvidenceRoot": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-dsh-parity-frozen-audit-ur1rf9d1/docs/review/dsh-behavioral-parity-2026-12-16",
   "frozenArtifacts": {
     "verificationReport": "aea0ba1e72ad3dc96113b6ba75c0c0c6a82e91f023516cd40bc223656e9c5a9e",
     "receipts/IVR-L1-001.json": "8f3ce49e35ea032fa11f74b882d39be0ace39232a7152c5454ba8bb1609ee176",
