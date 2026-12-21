@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -574,7 +575,11 @@ def test_cli_install_antigravity_forwards_state_root_python_workspace_and_venv(
     monkeypatch.setenv("PACT_GH", str(tmp_path / "missing-gh"))
     monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
 
-    custom_python = "/opt/custom/bin/python3.12"
+    custom_py_dir = tmp_path / "custom-bin"
+    custom_py_dir.mkdir()
+    custom_python_path = custom_py_dir / "python3.12"
+    custom_python_path.symlink_to(sys.executable)
+    custom_python = str(custom_python_path)
     code_global = cli.main(
         [
             "install",
@@ -598,7 +603,11 @@ def test_cli_install_antigravity_forwards_state_root_python_workspace_and_venv(
     assert global_mcp["mcpServers"]["pact"]["env"]["PACT_HOME"] == str(custom_state)
 
     # Workspace install forwards explicit --python cleanly.
-    ws_python = "/opt/ws/bin/python3.12"
+    ws_py_dir = tmp_path / "ws-bin"
+    ws_py_dir.mkdir()
+    ws_python_path = ws_py_dir / "python3.12"
+    ws_python_path.symlink_to(sys.executable)
+    ws_python = str(ws_python_path)
     code_ws = cli.main(
         [
             "install",
@@ -678,6 +687,180 @@ def test_cli_install_antigravity_forwards_state_root_python_workspace_and_venv(
     )
     assert code_ws_venv == cli.EXIT_OK
     ws_venv_res = json.loads(capsys.readouterr().out)
+
+    # R61-C-S1 + R61-Cold-N1: CLI --python ~/myvenv/bin/python3 expands ~ across all artifacts,
+    # runs generated PreToolUse hook via /bin/sh -c with rc=0, passes pact doctor with 0 errors
+    # and human-readable `(global mode source: pact-config.json)` while JSON keeps `profile`;
+    # invalid --python values & tampered preserved python fail BEFORE ensure_venv().
+    r61_venv_root = home / "myvenv"
+    r61_venv_py = r61_venv_root / "bin" / "python3"
+    r61_venv_py.parent.mkdir(parents=True)
+    r61_venv_py.symlink_to(sys.executable)
+    (r61_venv_root / "pyvenv.cfg").write_text(
+        f"home = {Path(sys.executable).resolve().parent}\ninclude-system-site-packages = true\n",
+        encoding="utf-8",
+    )
+    r61_agy = tmp_path / "agy-r61-cli"
+    r61_state = tmp_path / "state-r61-cli"
+    r61_agy.mkdir()
+    r61_state.mkdir()
+    code_tilde = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(r61_agy),
+            "--state-root",
+            str(r61_state),
+            "--python",
+            "~/myvenv/bin/python3",
+            "--json",
+        ]
+    )
+    assert code_tilde == cli.EXIT_OK
+    tilde_res = json.loads(capsys.readouterr().out)
+    tilde_plugin_dir = Path(tilde_res["plugin_dir"])
+    tilde_cfg = json.loads(Path(tilde_res["config_path"]).read_text(encoding="utf-8"))
+    tilde_mcp = json.loads(Path(tilde_res["mcp_config_path"]).read_text(encoding="utf-8"))
+    tilde_hooks = json.loads(Path(tilde_res["hooks_path"]).read_text(encoding="utf-8"))
+    assert tilde_cfg["python"] == str(r61_venv_py)
+    assert tilde_mcp["mcpServers"]["pact"]["command"] == str(r61_venv_py)
+    pretool_cmd = tilde_hooks["pact-harness"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert shlex.split(pretool_cmd)[0] == str(r61_venv_py)
+    assert "~/" not in pretool_cmd
+
+    src_root = str(Path(__file__).resolve().parents[1] / "src")
+    extra_py_paths = [src_root, *(p for p in sys.path if p and "site-packages" in p)]
+    sub_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(home),
+        "ANTIGRAVITY_CONFIG_DIR": str(r61_agy),
+        "PACT_HOME": str(r61_state),
+        "PACT_ANTIGRAVITY_WARM": "0",
+        "PACT_GH": str(tmp_path / "missing-gh"),
+        "PYTHONPATH": os.pathsep.join(extra_py_paths),
+    }
+    hook_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r61-cli",
+            "toolCall": {"name": "read_file", "args": {"Path": "/tmp/x"}},
+        }
+    )
+    hook_proc = subprocess.run(
+        ["/bin/sh", "-c", pretool_cmd],
+        input=hook_stdin,
+        capture_output=True,
+        text=True,
+        cwd=str(tilde_plugin_dir),
+        env=sub_env,
+        timeout=20,
+    )
+    assert hook_proc.returncode == 0, hook_proc.stderr
+    assert json.loads(hook_proc.stdout.strip()) == {"decision": "allow"}
+
+    doc_text_proc = subprocess.run(
+        [str(r61_venv_py), "-P", "-m", "pact_harness", "doctor", "--adapter", "antigravity"],
+        capture_output=True,
+        text=True,
+        env=sub_env,
+        timeout=30,
+    )
+    assert doc_text_proc.returncode == 0, (doc_text_proc.stdout, doc_text_proc.stderr)
+    assert "(global mode source: pact-config.json)" in doc_text_proc.stdout
+    assert "(global mode source: profile)" not in doc_text_proc.stdout
+
+    doc_json_proc = subprocess.run(
+        [
+            str(r61_venv_py),
+            "-P",
+            "-m",
+            "pact_harness",
+            "doctor",
+            "--adapter",
+            "antigravity",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        env=sub_env,
+        timeout=30,
+    )
+    assert doc_json_proc.returncode == 0, (doc_json_proc.stdout, doc_json_proc.stderr)
+    doc_payload = json.loads(doc_json_proc.stdout)
+    assert doc_payload["errors"] == [], doc_payload["errors"]
+    assert doc_payload["gates"]["source"] == "profile"
+
+    # Invalid --python values fail preflight BEFORE ensure_venv() creates <state_root>/venv
+    sh_link_dir = tmp_path / "cli-r61-sh-link"
+    sh_link_dir.mkdir()
+    sh_link_py = sh_link_dir / "python3"
+    sh_link_py.symlink_to("/bin/sh")
+    bad_venv_state = tmp_path / "state-r61-bad-py"
+    bad_venv_state.mkdir()
+    for bad_py_arg in (
+        "./myvenv/bin/python3",
+        "../python3",
+        "myvenv/bin/python3",
+        "/bin/sh",
+        "~/missing/python3",
+        "python999",
+        str(sh_link_py),
+    ):
+        rc_bad = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(r61_agy),
+                "--state-root",
+                str(bad_venv_state),
+                "--venv",
+                "--python",
+                bad_py_arg,
+                "--json",
+            ]
+        )
+        cap_bad = capsys.readouterr()
+        assert rc_bad == cli.EXIT_PROBLEM, (bad_py_arg, cap_bad)
+        assert not (bad_venv_state / "venv").exists(), bad_py_arg
+
+    # Tampered preserved pact-config.json["python"] fails preflight BEFORE ensure_venv(); --reset recovers
+    for bad_preserved_py in ("~/missing/python3", "./rel/python3", "/bin/sh"):
+        tampered_cfg = dict(tilde_cfg)
+        tampered_cfg["python"] = bad_preserved_py
+        Path(tilde_res["config_path"]).write_text(
+            json.dumps(tampered_cfg, indent=2) + "\n", encoding="utf-8"
+        )
+        rc_tampered = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(r61_agy),
+                "--state-root",
+                str(bad_venv_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        cap_tampered = capsys.readouterr()
+        assert rc_tampered == cli.EXIT_PROBLEM, (bad_preserved_py, cap_tampered)
+        assert "--reset" in cap_tampered.err, cap_tampered.err
+        assert not (bad_venv_state / "venv").exists(), bad_preserved_py
+
+    rc_reset = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(r61_agy),
+            "--reset",
+            "--json",
+        ]
+    )
+    assert rc_reset == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
     assert (expected_ws_state / "venv").is_dir()
     ws_venv_cfg = json.loads(Path(ws_venv_res["config_path"]).read_text(encoding="utf-8"))
     assert ws_venv_cfg["python"] == "python3"
@@ -2638,9 +2821,28 @@ def test_r19_s1_symlinked_parent_mount_allows_venv_state_root_doctor_and_omits_r
     assert "symlink" in cap_bad_sr.err.lower(), cap_bad_sr.err
     assert "--reset" not in cap_bad_sr.err, cap_bad_sr.err
 
-    # Padded symlink on --state-root also fails closed with NO --reset hint
+    # Padded symlinks on --state-root also fail closed with NO --reset hint:
+    # trailing-space absolute symlink hits symlink rejection; leading-space relative
+    # symlink fails closed as non-absolute (matching unified _optional_path()).
     work_cwd = tmp_path / "cwd-r19-s1"
     work_cwd.mkdir()
+    trailing_sym = work_cwd / "padded-state-link "
+    trailing_sym.symlink_to(mount_state_real, target_is_directory=True)
+    rc_trailing = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(trailing_sym),
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_trailing = capsys.readouterr()
+    assert rc_trailing == cli.EXIT_PROBLEM, cap_trailing
+    assert "symlink" in cap_trailing.err.lower(), cap_trailing.err
+    assert "--reset" not in cap_trailing.err, cap_trailing.err
+
     (work_cwd / " padded-state-link").symlink_to(mount_state_real, target_is_directory=True)
     monkeypatch.chdir(work_cwd)
     rc_pad = cli.main(
@@ -2655,7 +2857,7 @@ def test_r19_s1_symlinked_parent_mount_allows_venv_state_root_doctor_and_omits_r
     )
     cap_pad = capsys.readouterr()
     assert rc_pad == cli.EXIT_PROBLEM, cap_pad
-    assert "symlink" in cap_pad.err.lower(), cap_pad.err
+    assert "absolute" in cap_pad.err.lower(), cap_pad.err
     assert "--reset" not in cap_pad.err, cap_pad.err
 
     # 5) Preserved symlinked warmSocket.parent and direct stateRoot fail reinstall WITH --reset hint

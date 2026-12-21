@@ -846,9 +846,6 @@ _ANTIGRAVITY_HOOK_SHELL_OPS: frozenset[str] = frozenset(
 _ANTIGRAVITY_PLUGIN_JSON_MAX_BYTES = 256 * 1024
 _ANTIGRAVITY_VALID_MODES: frozenset[str] = frozenset({"off", "shadow", "enforce"})
 _ANTIGRAVITY_MCP_PROBE_TIMEOUT_S = 15.0
-_ANTIGRAVITY_PYTHON_BASENAME_RE = re.compile(
-    r"^python(?:3(?:\.\d+)*[a-z]?)?(?:\.exe)?$", re.IGNORECASE
-)
 _ANTIGRAVITY_MCP_CONFIG_ALLOWED_ENV_KEYS: frozenset[str] = frozenset(
     {"ANTIGRAVITY_PLUGIN_ROOT", "PACT_HOME", "CLAUDE_CONFIG_DIR", "PYTHONPATH"}
 )
@@ -1093,6 +1090,8 @@ def _validate_antigravity_mcp_command(
     command_label: str = "MCP command",
 ) -> tuple[str | None, str | None]:
     """Validate that an MCP or hook command is a trusted executable Python interpreter (R4-C1/R4-C6/R7-B1/R34-S2)."""
+    from .install.antigravity import ANTIGRAVITY_PYTHON_BASENAME_RE
+
     is_mcp = command_label == "MCP command"
     if not isinstance(command, str) or not command.strip():
         return None, (
@@ -1124,7 +1123,7 @@ def _validate_antigravity_mcp_command(
             f"{_forge_display_text(cleaned)} must not contain '.' or '..' segments",
         )
     cmd_path = Path(cleaned)
-    if not _ANTIGRAVITY_PYTHON_BASENAME_RE.match(cmd_path.name):
+    if not ANTIGRAVITY_PYTHON_BASENAME_RE.match(cmd_path.name):
         return (
             None,
             f"{_forge_display_text(cleaned)} is not an allowed Python interpreter",
@@ -1175,7 +1174,7 @@ def _validate_antigravity_mcp_command(
             None,
             f"cannot resolve {_forge_display_text(candidate_exec)}: {_forge_display_text(str(exc))}",
         )
-    if not stat.S_ISREG(resolved_st.st_mode) or not _ANTIGRAVITY_PYTHON_BASENAME_RE.match(
+    if not stat.S_ISREG(resolved_st.st_mode) or not ANTIGRAVITY_PYTHON_BASENAME_RE.match(
         resolved.name
     ):
         return (
@@ -1195,7 +1194,7 @@ def _validate_antigravity_mcp_command(
         sys_resolved = Path(sys.executable).resolve()
         sys_st = os.stat(sys_resolved)
         same_running_entry = (
-            bool(_ANTIGRAVITY_PYTHON_BASENAME_RE.match(candidate_abs.name))
+            bool(ANTIGRAVITY_PYTHON_BASENAME_RE.match(candidate_abs.name))
             and resolved == sys_resolved
             and os.path.samestat(resolved_st, sys_st)
             and _is_trusted_parent_alias(candidate_abs.parent, sys_abs.parent)
@@ -6001,13 +6000,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             enforced_rows = gates_payload["enforced"]
             gate_count = len(matrix_obj.gates()) if matrix_obj is not None else 0
             policy_count = len(matrix_obj.policies()) if matrix_obj is not None else 0
+            raw_source = gates_payload.get("source")
+            display_source = (
+                "pact-config.json"
+                if adapter == "antigravity" and raw_source == "profile"
+                else raw_source
+            )
             print(
                 "gate matrix : "
                 f"{len(gate_rows) if isinstance(gate_rows, list) else 0} controls "
                 f"({gate_count} gates + {policy_count} policies), "
                 f"{len(enforced_rows) if isinstance(enforced_rows, list) else 0} enforced, "
                 f"{gates_payload['ineligible']} ineligible "
-                f"(global mode source: {gates_payload.get('source')})"
+                f"(global mode source: {display_source})"
             )
             if isinstance(gate_rows, list):
                 for row in gate_rows:
@@ -6351,6 +6356,7 @@ def _preflight_antigravity_install_args(
         _normalize_config_path,
         _normalize_enforce_gates,
         _validate_known_enforce_gates,
+        normalize_antigravity_python,
     )
 
     mode = getattr(args, "mode", None)
@@ -6412,17 +6418,14 @@ def _preflight_antigravity_install_args(
     normalized_python: str | None = None
     raw_python = getattr(args, "python", None)
     if raw_python is not None:
-        raw_py_text = str(raw_python)
-        if _has_unsafe_path_controls(raw_py_text):
-            return (
-                None,
-                "--python must not contain NUL or control/bidi characters: "
-                f"{_forge_display_text(raw_py_text)}",
+        try:
+            normalized_python = normalize_antigravity_python(
+                str(raw_python),
+                scope=scope,
+                label="--python",
             )
-        stripped_py = raw_py_text.strip()
-        if not stripped_py:
-            return None, "--python must be a non-empty executable path"
-        normalized_python = stripped_py
+        except AntigravityInstallError as exc:
+            return None, _forge_display_text(str(exc), bound=1024)
 
     normalized_plugin_root: Path | None = None
     raw_plugin_root = getattr(args, "plugin_root", None)

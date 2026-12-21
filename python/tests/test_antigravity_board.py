@@ -3225,6 +3225,41 @@ def test_r15_s1_component_cwd_walk_rejects_loops_dangling_dotdot_files_whitespac
     }
     assert preserved_sp2 == {"sp-sub": str(project_space), "sp-wt": str(project_space)}
 
+    # NIT-R61-01 (P14): Untouched sibling bridge mirror on unowned root adoption
+    # (require_same_project=False) with ASCII control chars in member cwd MUST be
+    # rejected fail-closed with legacy_root_unowned (while valid unrelated abs cwd succeeds).
+    for ctrl_idx, bad_sib_cwd in enumerate(
+        (f"{project_space}\x01", f"{project_space}\n", f"{project_space}\x7f"),
+        start=1,
+    ):
+        st_p14 = tmp_path / f"state-p14-ctrl-{ctrl_idx}"
+        sib_team_name = f"session-p14-sib-{ctrl_idx}"
+        sib_cfg_path = _write_bridge_team(
+            st_p14,
+            sib_team_name,
+            session_id=f"sid-p14-sib-{ctrl_idx}",
+            mirrored_by="antigravity-bridge",
+            cwd=project_space,
+        )
+        sib_doc = json.loads(sib_cfg_path.read_text(encoding="utf-8"))
+        sib_doc["members"][0]["cwd"] = bad_sib_cwd
+        sib_cfg_path.write_text(json.dumps(sib_doc, indent=2) + "\n", encoding="utf-8")
+        sib_cfg_path.chmod(0o600)
+        before_sib = sib_cfg_path.read_bytes()
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project_space),
+                    "session_id": f"sid-p14-main-{ctrl_idx}",
+                    "team": f"session-p14-main-{ctrl_idx}",
+                },
+                ToolOptions(adapter_id="antigravity", state_root=st_p14),
+            ),
+            "legacy_root_unowned",
+        )
+        assert sib_cfg_path.read_bytes() == before_sib
+
 
 def test_r25_b1_trailing_hyphen_sibling_bridge_mirror_coexists_while_foreign_and_board_slug_fail_closed(
     tmp_path: Path,

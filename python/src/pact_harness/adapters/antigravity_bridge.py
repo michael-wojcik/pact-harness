@@ -424,6 +424,52 @@ def _expand_path_strict(
         raise ValueError(f"invalid {label} path: {exc}") from exc
 
 
+_BARE_PYTHON_EXE_RE = re.compile(
+    r"^python(?:3(?:\.\d+)*[a-z]?)?(?:\.exe)?$", re.IGNORECASE
+)
+
+
+def _normalize_python_setting(
+    value: Any, *, env: Mapping[str, str] | None = None
+) -> str | None:
+    """Validate and expand ``BridgeConfig.python`` (R61-C-S1).
+
+    Accepts ``None``, blank/whitespace (normalized to ``None``), an absolute path
+    without ``.``/``..`` segments, a tilde path expanded strictly against ``env``,
+    or a bare ``python*`` executable name. Rejects control chars, dot segments,
+    relative paths with separators, and non-python bare executable names.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("python must be a string or None")
+    _assert_no_control_chars_in_path(value, "python")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    raw_segments = re.split(r"[/\\]", cleaned)
+    if "." in raw_segments or ".." in raw_segments:
+        raise ValueError(f"python must not contain '.' or '..' segments: {cleaned!r}")
+    if cleaned.startswith("~"):
+        expanded = _expand_path_strict(cleaned, label="python", env=env)
+        expanded_str = str(expanded)
+        _assert_no_control_chars_in_path(expanded_str, "python")
+        exp_segments = re.split(r"[/\\]", expanded_str)
+        if "." in exp_segments or ".." in exp_segments or not expanded.is_absolute():
+            raise ValueError(f"python expanded to invalid path: {cleaned!r}")
+        return expanded_str
+    if not Path(cleaned).is_absolute():
+        if "/" in cleaned or "\\" in cleaned:
+            raise ValueError(
+                f"python must be an absolute path or bare executable name, got relative path: {cleaned!r}"
+            )
+        if not _BARE_PYTHON_EXE_RE.fullmatch(cleaned):
+            raise ValueError(
+                f"python bare executable name must be a python interpreter name, got: {cleaned!r}"
+            )
+    return cleaned
+
+
 def _optional_path(
     value: Any,
     name: str,
@@ -440,34 +486,16 @@ def _optional_path(
         raise ValueError(f"{name} must be a path string or None, got {type(value).__name__}")
     raw_text = str(value)
     _assert_no_control_chars_in_path(raw_text, name)
-    stripped = raw_text.strip()
-    if not stripped:
+    if not raw_text.strip():
         return None
-    if (reject_symlink or reject_parent_symlink) and raw_text != stripped:
-        raw_expanded = _expand_path_strict(raw_text, label=name, env=env)
-        try:
-            raw_is_symlink = raw_expanded.is_symlink() if reject_symlink else False
-            raw_parent_is_symlink = (
-                raw_expanded.parent.is_symlink() if reject_parent_symlink else False
-            )
-        except (OSError, ValueError, RuntimeError) as exc:
-            raise ValueError(f"invalid {name} path: {exc}") from exc
-        if raw_is_symlink:
-            raise ValueError(
-                f"{name} path {raw_text!r} is a symlink; refusing symlinked path"
-            )
-        if raw_parent_is_symlink:
-            raise ValueError(
-                f"{name} parent {raw_expanded.parent} is a symlink; refusing symlinked path"
-            )
     if reject_dot_segments:
-        _assert_no_dot_segments(stripped, error_cls=ValueError, label=name)
-    expanded = _expand_path_strict(stripped, label=name, env=env)
+        _assert_no_dot_segments(raw_text, error_cls=ValueError, label=name)
+    expanded = _expand_path_strict(raw_text, label=name, env=env)
     _assert_no_control_chars_in_path(str(expanded), name)
     if reject_dot_segments:
         _assert_no_dot_segments(expanded, error_cls=ValueError, label=name)
     if require_absolute and not expanded.is_absolute():
-        raise ValueError(f"{name} must be an absolute path: {stripped!r}")
+        raise ValueError(f"{name} must be an absolute path: {raw_text!r}")
     if reject_symlink:
         try:
             expanded_is_symlink = expanded.is_symlink()
@@ -623,12 +651,7 @@ class BridgeConfig:
                 require_absolute=True,
             ),
         )
-        if self.python is not None:
-            if not isinstance(self.python, str):
-                raise ValueError("python must be a string or None")
-            _assert_no_control_chars_in_path(self.python, "python")
-            cleaned = self.python.strip()
-            object.__setattr__(self, "python", cleaned or None)
+        object.__setattr__(self, "python", _normalize_python_setting(self.python))
         if not isinstance(self.warm_worker, bool):
             raise ValueError(
                 f"warm_worker must be a bool, got {type(self.warm_worker).__name__}"
@@ -751,6 +774,7 @@ def parse_bridge_config(
             require_absolute=True,
             env=env,
         )
+        python = _normalize_python_setting(python, env=env)
         config_dir = _optional_path(config_dir, "config_dir", env=env)
 
     return BridgeConfig(
@@ -2904,6 +2928,26 @@ def record_spawned_children(
                 if matched_idx is not None:
                     proposed_spec_by_key[child_key] = (matched_idx, matched_by_name)
                     spec_claim_counts[matched_idx] = spec_claim_counts.get(matched_idx, 0) + 1
+                else:
+                    # R61-C-S2: Clean unmatched-named or cross-field sibling still contests
+                    # matching NAMED specs via type_contested_specs (blocking nameless type-only
+                    # siblings from stealing that spec while keeping matched_by_name=True winners
+                    # and nameless specs such as R45-S1 unaffected).
+                    if m_type is not None:
+                        for s_idx, (s_type, s_name, _s_src) in enumerate(spec_infos):
+                            if (
+                                s_name is not None
+                                and s_type is not None
+                                and not _types_conflict(m_type, s_type)
+                            ):
+                                type_contested_specs.add(s_idx)
+                    if m_name is not None:
+                        for s_idx, (_s_type, s_name, _s_src) in enumerate(spec_infos):
+                            if s_name is not None and (
+                                _names_match_exact(m_name, s_name)
+                                or _names_match_slug(m_name, s_name)
+                            ):
+                                type_contested_specs.add(s_idx)
 
             for pos, (
                 child_key,
@@ -3681,17 +3725,21 @@ def _bootstrap_allowed_plugin_roots(
     """Return the trusted PACT plugin roots eligible for Read-based bootstrap claim."""
     roots: list[Path] = []
 
-    def _add(candidate: Path | str | None) -> None:
+    def _add(candidate: Path | str | None, *, expand: bool = True) -> None:
         if candidate is None:
             return
-        text = str(candidate).strip()
-        if not text or "\x00" in text:
+        text = str(candidate)
+        if not text.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
             return
-        try:
-            path = _expand_path_strict(text.replace("\\", "/"), label="plugin_root")
-        except ValueError:
-            return
-        if "\x00" in str(path):
+        if expand:
+            try:
+                path = _expand_path_strict(text.replace("\\", "/"), label="plugin_root")
+            except ValueError:
+                return
+        else:
+            path = Path(text)
+        path_text = str(path)
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in path_text) or not path.is_absolute():
             return
         if path not in roots:
             roots.append(path)
@@ -3703,26 +3751,30 @@ def _bootstrap_allowed_plugin_roots(
             resolved = resolve_plugin_root()
         except (OSError, ValueError, RuntimeError, PactHarnessError):
             resolved = None
-        _add(resolved)
+        _add(resolved, expand=False)
 
     _add(config_dir)
     _add(os.environ.get("PLUGIN_ROOT"))
     _add(os.environ.get("ANTIGRAVITY_PLUGIN_ROOT"))
     try:
         home_path = resolve_safe_home()
-        _add(home_path / ".gemini" / "config" / "plugins" / "pact")
+        _add(home_path / ".gemini" / "config" / "plugins" / "pact", expand=False)
     except (OSError, ValueError, RuntimeError):
         pass
-    ag_cfg_dir = (os.environ.get("ANTIGRAVITY_CONFIG_DIR") or "").strip()
-    if ag_cfg_dir and "\x00" not in ag_cfg_dir:
+    ag_cfg_dir = os.environ.get("ANTIGRAVITY_CONFIG_DIR")
+    if (
+        isinstance(ag_cfg_dir, str)
+        and ag_cfg_dir.strip()
+        and not any(ord(ch) < 32 or ord(ch) == 127 for ch in ag_cfg_dir)
+    ):
         try:
-            _add(
-                _expand_path_strict(ag_cfg_dir.replace("\\", "/"), label="ANTIGRAVITY_CONFIG_DIR")
-                / "plugins"
-                / "pact"
+            expanded_cfg = _expand_path_strict(
+                ag_cfg_dir.replace("\\", "/"), label="ANTIGRAVITY_CONFIG_DIR"
             )
         except ValueError:
-            pass
+            expanded_cfg = None
+        if expanded_cfg is not None and expanded_cfg.is_absolute():
+            _add(expanded_cfg / "plugins" / "pact", expand=False)
 
     for base in (payload.get("cwd"), project_dir):
         if (
@@ -3731,14 +3783,14 @@ def _bootstrap_allowed_plugin_roots(
             and not any(ord(ch) < 32 or ord(ch) == 127 for ch in base)
         ):
             try:
-                _add(
-                    _expand_path_strict(base.replace("\\", "/"), label="project_dir")
-                    / ".agents"
-                    / "plugins"
-                    / "pact"
+                expanded_base = _expand_path_strict(
+                    base.replace("\\", "/"), label="project_dir"
                 )
             except ValueError:
                 continue
+            if not expanded_base.is_absolute():
+                continue
+            _add(expanded_base / ".agents" / "plugins" / "pact", expand=False)
     return roots
 
 
@@ -3807,10 +3859,13 @@ def _is_bootstrap_read_trigger(
             return False
         base_cleaned = base_dir.replace("\\", "/")
         try:
-            raw_path = _expand_path_strict(base_cleaned, label="cwd") / raw_path
+            expanded_base = _expand_path_strict(base_cleaned, label="cwd")
         except ValueError:
             return False
-        if "\x00" in str(raw_path):
+        if not expanded_base.is_absolute():
+            return False
+        raw_path = expanded_base / raw_path
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in str(raw_path)):
             return False
 
     norm_path = Path(_normalize_compare_path(raw_path))

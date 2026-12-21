@@ -2021,6 +2021,10 @@ def test_min04_05_06_07_13_16_20_installer_safety_and_lifecycle_edge_cases(
     assert not stale_wrapped.exists()
 
     # MIN-16: pinned python preserved on global reinstall + null/snake_case config accepted
+    min16_py_dir = tmp_path / "min16-custom-bin"
+    min16_py_dir.mkdir()
+    min16_py = min16_py_dir / "python3"
+    min16_py.symlink_to(sys.executable)
     cfg_path = plugin_dir / CONFIG_NAME
     cfg_path.write_text(
         json.dumps(
@@ -2031,7 +2035,7 @@ def test_min04_05_06_07_13_16_20_installer_safety_and_lifecycle_edge_cases(
                 "default_role": "lead",
                 "state_root": None,
                 "warm_socket": None,
-                "python": "/opt/custom/bin/python3",
+                "python": str(min16_py),
             }
         ),
         encoding="utf-8",
@@ -2040,7 +2044,7 @@ def test_min04_05_06_07_13_16_20_installer_safety_and_lifecycle_edge_cases(
     assert preserved_py.enforce_gates == ()
     assert preserved_py.default_role == "lead"
     saved_py = json.loads(cfg_path.read_text(encoding="utf-8"))
-    assert saved_py["python"] == "/opt/custom/bin/python3"
+    assert saved_py["python"] == str(min16_py)
 
     # MIN-04 & Cold r02 S5: uninstall preserves user-owned skill directories and foreign symlinks
     # inside skills/, retains a valid installed=False stub manifest so reinstall works cleanly
@@ -6962,7 +6966,7 @@ def test_r21_b1_shim_unexpandable_config_path_fails_closed_across_healthy_and_br
 def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken_shim(
     tmp_path: Path,
 ) -> None:
-    """R21-S1: 1:1 healthy-vs-broken-import mode='off' parity on pluginRoot/--plugin-root (expanded) and python/--python (unexpanded control-char-only)."""
+    """R21-S1 / R61-C-S1: 1:1 healthy-vs-broken-import mode='off' parity on pluginRoot/--plugin-root and python/--python."""
     source = pin_plugin_root()
     src_root = str((paths.find_harness_root() / "python" / "src").resolve())
 
@@ -7058,7 +7062,7 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
             "deny",
         ),
         (
-            "cli_python_tilde_matches_bridge_unexpanded",
+            "cli_python_tilde_unknown_user_denies",
             [
                 "--event",
                 "PreToolUse",
@@ -7068,12 +7072,51 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
                 "~no_such_user_xyz/py",
             ],
             {},
-            "allow",
+            "deny",
         ),
         (
-            "cfg_python_tilde_poisoned_home_matches_bridge_unexpanded",
+            "cfg_python_tilde_poisoned_home_denies",
             ["--event", "PreToolUse", "--config", str(off_tilde_python)],
             poison_env,
+            "deny",
+        ),
+        (
+            "cli_python_relative_path_denies",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                "./venv/bin/python3",
+            ],
+            {},
+            "deny",
+        ),
+        (
+            "cli_python_non_python_bare_denies",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                "bash",
+            ],
+            {},
+            "deny",
+        ),
+        (
+            "cli_python_valid_bare_allows",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                "python3",
+            ],
+            {},
             "allow",
         ),
         (
@@ -7637,6 +7680,76 @@ def test_r24_c_s1_install_antigravity_strips_and_rejects_blank_python(
     assert len(w_cmds) == 6
     for cmd in w_cmds:
         assert cmd.startswith("python3 ")
+
+    # 3) R61-C-S1: tilde expansion, invalid path/executable rejection, and tampered preserved python
+    r61_home = tmp_path / "r61-home"
+    r61_venv_py = r61_home / "myvenv" / "bin" / "python3"
+    r61_venv_py.parent.mkdir(parents=True)
+    r61_venv_py.symlink_to(sys.executable)
+
+    res_tilde = install_antigravity(
+        source,
+        antigravity_home=tmp_path / "agy-r61-tilde",
+        python="~/myvenv/bin/python3",
+        include_skills=False,
+        home=r61_home,
+    )
+    cfg_t = json.loads(res_tilde.config_path.read_text(encoding="utf-8"))
+    mcp_t = json.loads(res_tilde.mcp_config_path.read_text(encoding="utf-8"))  # type: ignore[union-attr]
+    hooks_t = json.loads(res_tilde.hooks_path.read_text(encoding="utf-8"))
+    assert cfg_t["python"] == str(r61_venv_py)
+    assert mcp_t["mcpServers"]["pact"]["command"] == str(r61_venv_py)
+    for cmd in _all_hook_commands(hooks_t):
+        assert shlex.split(cmd)[0] == str(r61_venv_py)
+        assert "~/" not in cmd
+
+    sh_symlink_dir = tmp_path / "r61-sh-link"
+    sh_symlink_dir.mkdir()
+    sh_named_python = sh_symlink_dir / "python3"
+    sh_named_python.symlink_to("/bin/sh")
+
+    for bad_py in (
+        "./myvenv/bin/python3",
+        "../python3",
+        "myvenv/bin/python3",
+        "/bin/sh",
+        "bash",
+        "~/missing/python3",
+        str(tmp_path / "does-not-exist" / "python3"),
+        "python999",
+        str(sh_named_python),
+    ):
+        with pytest.raises(AntigravityInstallError):
+            install_antigravity(
+                source,
+                antigravity_home=tmp_path / "agy-r61-bad",
+                python=bad_py,
+                include_skills=False,
+                home=r61_home,
+            )
+
+    # Tampered preserved pact-config.json["python"] fails closed with --reset hint; reset=True recovers
+    for bad_preserved in ("~/missing/python3", "./rel/python3", "/bin/sh", str(sh_named_python)):
+        tampered = dict(cfg_t)
+        tampered["python"] = bad_preserved
+        res_tilde.config_path.write_text(json.dumps(tampered, indent=2) + "\n", encoding="utf-8")
+        with pytest.raises(AntigravityInstallError, match="--reset"):
+            install_antigravity(
+                source,
+                antigravity_home=tmp_path / "agy-r61-tilde",
+                include_skills=False,
+                home=r61_home,
+            )
+
+    recovered = install_antigravity(
+        source,
+        antigravity_home=tmp_path / "agy-r61-tilde",
+        reset=True,
+        include_skills=False,
+        home=r61_home,
+    )
+    recovered_cfg = json.loads(recovered.config_path.read_text(encoding="utf-8"))
+    assert recovered_cfg["python"] == sys.executable
 
 
 def test_r24_c_s3_preflight_blocks_nested_symlinks_before_ensure_venv(
