@@ -1,10 +1,13 @@
-"""Content-addressed, read-only storage for exact executed script bytes.
+"""Content-addressed archive storage for exact executed script bytes.
 
-The archive is deliberately boring: SHA-256 names the object, mode 0444 makes
-it immutable by accident, and every read verifies the bytes against the name.
+The archive is deliberately boring: SHA-256 names each object, published
+objects are normalized to mode 0444 as accident protection rather than a
+security boundary, and verification checks bytes against their names.
 
-Generator writes are anchored to directory descriptors so symlinked archive
-components and swapped target pathnames are never followed.
+Generator writes and normalization use POSIX dir_fd-relative descriptor checks
+below the resolved archive root. They are not a concurrency or same-user
+rename guarantee. Verification and audit remain read-only and report defects
+without repairing them.
 """
 from __future__ import annotations
 
@@ -69,7 +72,7 @@ def _open_directory_at(parent_fd: int, name: str, *, display_path: Path,
 
 
 def _open_resolved_directory(path: Path, *, create: bool, description: str) -> int:
-    """Walk an absolute resolved path from / using only dirfd-relative opens."""
+    """Walk an absolute resolved path from / with anchored POSIX dir_fd opens."""
     if not path.is_absolute():
         raise ValueError(f"{description} must be an absolute resolved path: {path}")
     fd = os.open("/", _dir_open_flags())
@@ -108,7 +111,7 @@ def _object_identity(entry_stat: os.stat_result) -> tuple[int, int]:
 
 def _open_checked_object(scripts_fd: int, name: str, display_path: str,
                          expected_identity: tuple[int, int]) -> tuple[int, os.stat_result]:
-    """Open via scripts dirfd, then verify the opened inode and its content."""
+    """Open via scripts dirfd, then check the opened inode and its content."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     try:
         fd = os.open(name, flags, dir_fd=scripts_fd)
@@ -135,7 +138,7 @@ def _open_checked_object(scripts_fd: int, name: str, display_path: str,
 def _assert_anchored_object(scripts_fd: int, name: str, display_path: str,
                             expected_identity: tuple[int, int], *,
                             expected_mode: int | None = None) -> os.stat_result:
-    """Confirm the anchored pathname still names the verified inode."""
+    """Check at this point that the anchored pathname names the verified inode."""
     try:
         entry = os.stat(name, dir_fd=scripts_fd, follow_symlinks=False)
     except OSError as exc:
@@ -236,15 +239,36 @@ def _archive_new_object(scripts_fd: int, digest: str, data: bytes, display_path:
 
 
 def archive_script(source: Path | bytes, archive_root: Path, *, source_path: str | None = None) -> dict[str, Any]:
-    """Store the exact bytes before execution and verify them after writing.
+    """Store exact bytes in the archive and verify them after writing.
 
     archive_root is the evidence root; objects live at
-    archive_root/archive/scripts/<sha256>.  The resolved root and archive
-    directories are traversed with dirfd-relative O_DIRECTORY|O_NOFOLLOW
-    opens, and an existing object is accepted only if the opened inode is a
-    single-link regular file whose bytes hash to its name; that same fd is
-    chmodded to 0444 after verification.  Hardlinked, symlinked, corrupt, or
-    swapped objects fail closed.  Nothing writable is left behind.
+    archive_root/archive/scripts/<sha256>. The resolved root path is walked
+    from / and missing real directories on that path and below it, including
+    archive and scripts, are created with anchored mkdir. Directory opens use
+    POSIX dir_fd-relative O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC; a symlinked or
+    nonregular directory component raises ValueError. An existing target is
+    lstat-checked and opened anchored with O_NOFOLLOW; the opened inode must
+    be a single-link regular file with the expected identity and bytes hashing
+    to its lowercase digest name. Only that checked descriptor is fchmodded to
+    0444, followed by identity, link count, exact-mode, content and
+    anchored-pathname checks.
+    A new object is first written completely to a same-directory exclusive
+    temporary, fsynced, fchmodded to 0444 on its descriptor, and checked for
+    single-link regularity, exact mode and digest, then published by anchored
+    replace and rechecked at the digest name. Only an unpublished temporary is
+    unlinked on failure; a published object is not removed by that cleanup.
+    Existing hardlinked, symlinked or corrupt targets are rejected without
+    replacement.
+
+    fchmod applies to the checked descriptor, so a swapped pathname or symlink
+    is not followed. These checks are point-in-time and POSIX-only; this
+    implementation was exercised only on macOS Python 3.14.6 and Windows
+    behavior is unclaimed. No concurrency or same-user rename guarantee is
+    made. Verification and audit remain read-only and neither use this writer
+    nor repair objects. Failures are not rolled back, and no universal
+    no-writable-left-behind guarantee is made after failure or concurrent
+    change; see normalize_existing_archive_objects for its sequential
+    non-transactional limits.
     """
     root = Path(archive_root).resolve()
     if isinstance(source, (bytes, bytearray)):
@@ -308,24 +332,38 @@ def archive_script(source: Path | bytes, archive_root: Path, *, source_path: str
 
 
 def normalize_existing_archive_objects(archive_root: Path) -> int:
-    """Restore mode 0444 on already-valid archive objects before generation.
+    """Normalize already-valid archive objects to exact mode 0444 before generation.
 
     This is a generator-only write path; verification and audit never call it
-    and continue to report writable objects.  The first pass validates every
-    entry through the opened scripts directory: names must be lowercase SHA-256
-    digests, entries must be regular non-symlink single-link files, and bytes
-    hashed from an O_NOFOLLOW-opened fd must equal the name.  Nothing is
-    chmodded until that complete prevalidation succeeds.
+    and continue to report writable objects. The first pass validates every
+    entry in the sorted scripts directory read-only through its anchored
+    descriptor: names must be lowercase SHA-256 digests, each entry must be a
+    regular non-symlink single-link file, and bytes read from an anchored
+    no-follow fd must match the name. A failed validation on any entry aborts
+    before any chmod (invalid, corrupt or changed entries raise ValueError),
+    so even earlier valid dirty entries are not modified by that failed
+    whole-set prevalidation.
 
-    The second pass reopens and freshly revalidates only writable entries,
-    fchmods the verified fd to 0444, confirms exact mode/content, and checks
-    that the anchored pathname still names that same inode.  Already-0444
-    entries are prevalidated in pass one and deliberately skipped in pass two.
-    This sequential pass is not a cross-file transaction: if a later runtime
-    fchmod or verification fails, the error propagates and objects already
-    normalized earlier remain 0444.  There is no rollback.  Hardlinks
-    (st_nlink != 1) are rejected because changing one inode's mode would also
-    change any outside hardlink alias.
+    Only after whole-set prevalidation succeeds does a sequential second pass
+    consider validated entries whose initial mode was not exactly 0444. Each
+    such entry is reopened and freshly checked for anchored regular single-link
+    identity and digest, fchmodded on that verified descriptor to exact 0444,
+    and postchecked for identity, regularity, link count, exact mode, content
+    and anchored pathname. Already-0444 entries are skipped untouched without
+    a second-pass reopen or chmod. This is not a cross-file transaction and
+    there is no rollback: a later runtime fchmod, IO, permission or verification
+    failure propagates its raw exception (for example OSError or
+    PermissionError); earlier entries already normalized remain at 0444, and
+    entries not yet processed are not modified by this pass. The failing entry
+    itself may already have been chmodded when a later postcheck raises.
+    Hardlinks (st_nlink != 1) are rejected because changing one inode's mode
+    would also change any outside hardlink alias.
+
+    This POSIX dir_fd implementation was exercised only on macOS Python 3.14.6;
+    Windows behavior is unclaimed. It provides no concurrency guarantee: a
+    same-user process that renames the originally opened inode away after open
+    is not prevented, so that inode may already be normalized under its new
+    name even though the anchored pathname post-check fails.
     """
     root = Path(archive_root).resolve()
     archive_dir = root / "archive"
@@ -414,7 +452,13 @@ def normalize_existing_archive_objects(archive_root: Path) -> int:
 
 
 def verify_archive(root: Path) -> dict[str, Any]:
-    """Verify archive objects and every receipt's binding to them."""
+    """Verify archive objects and every receipt's binding to them, read-only.
+
+    This verifier reports defects such as archive_object_writable and
+    archive_object_hash_mismatch without chmodding, replacing or repairing
+    objects or receipts. This function is neither an anchored writer nor a
+    concurrency-safe inspection boundary; its reads are path-based.
+    """
     root = Path(root).resolve()
     scripts = root / "archive" / "scripts"
     errors: list[dict[str, Any]] = []

@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1825  # re-measured after the final Round-33 truth-test edits on the integrated PR #64 worktree (including the accepted Round-33 archive candidate tests): fresh `pytest --collect-only -q python/tests -p no:cacheprovider` reported 1825 tests collected
+P8_COLLECTED = 1826  # re-measured after the final Round-34 truth-test edits on the integrated PR #64 worktree (including the accepted docstring-only archive candidate): fresh `pytest --collect-only -q python/tests -p no:cacheprovider` reported 1826 tests collected
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is

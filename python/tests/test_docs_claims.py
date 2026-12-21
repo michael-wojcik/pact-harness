@@ -807,9 +807,9 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         missing = _missing(surface, claims)
         assert not missing, label + " missing:\n" + "\n".join(missing)
 
-    # Revision 36 section 45 is the only controlling addendum; Revision 35 section 44 and earlier are dated history.
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 36)")
-    assert plan.count("Revision 36 and Section 45 control") == 5
+    # Revision 37 section 46 is the only controlling addendum; Revision 36 section 45 and earlier are dated history.
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 37)")
+    assert plan.count("Revision 37 and Section 46 control") == 5
     r23_history = plan.index("## 36. Revision 27 Addendum")
     r24_history = plan.index("## 37. Revision 28 Addendum")
     r26_history = plan.index("## 38. Revision 29 Addendum")
@@ -819,8 +819,9 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     r30_history = plan.index("## 42. Revision 33 Addendum")
     r31_history = plan.index("## 43. Revision 34 Addendum")
     r32_history = plan.index("## 44. Revision 35 Addendum")
-    current = plan.index("## 45. Revision 36 Addendum")
-    assert r23_history < r24_history < r26_history < r27_history < r28_history < r29_history < r30_history < r31_history < r32_history < current
+    r33_history = plan.index("## 45. Revision 36 Addendum")
+    current = plan.index("## 46. Revision 37 Addendum")
+    assert r23_history < r24_history < r26_history < r27_history < r28_history < r29_history < r30_history < r31_history < r32_history < r33_history < current
     assert plan.count("## 36. Revision 27 Addendum") == 1
     assert plan.count("## 37. Revision 28 Addendum") == 1
     assert plan.count("## 38. Revision 29 Addendum") == 1
@@ -831,6 +832,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert plan.count("## 43. Revision 34 Addendum") == 1
     assert plan.count("## 44. Revision 35 Addendum") == 1
     assert plan.count("## 45. Revision 36 Addendum") == 1
+    assert plan.count("## 46. Revision 37 Addendum") == 1
     assert "controlling Round-23" not in plan[plan.index("**Status:**"):plan.index("**Work item:**")]
     plan_r23_history = plan[r23_history:r24_history]
     plan_r24_history = plan[r24_history:r26_history]
@@ -840,31 +842,35 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     plan_r29_history = plan[r29_history:r30_history]
     plan_r30_history = plan[r30_history:r31_history]
     plan_r31_history = plan[r31_history:r32_history]
-    plan_r32_history = plan[r32_history:current]
+    plan_r32_history = plan[r32_history:r33_history]
+    plan_r33_history = plan[r33_history:current]
     # plan_current retains all carried-forward accepted truth plus the
-    # labelled Round-31 and Round-32 history and the controlling Round-33 section;
-    # controlling assertions use only the active Revision 36 section.
+    # labelled historical records and the controlling Round-34 section;
+    # controlling assertions use only the active Revision 37 section.
     plan_current = plan[r24_history:]
     plan_controlling = plan[current:]
     plan_active = plan[:r23_history]
-    for historical_round in (plan_r23_history, plan_r24_history, plan_r26_history, plan_r27_history, plan_r28_history, plan_r29_history, plan_r30_history, plan_r31_history, plan_r32_history):
-        assert "(historical; superseded by Revision 36 §45)" in historical_round
-    assert "(historical; superseded by Revision 36 §45)" in plan_r31_history[:300]
+    for historical_round in (plan_r23_history, plan_r24_history, plan_r26_history, plan_r27_history, plan_r28_history, plan_r29_history, plan_r30_history, plan_r31_history, plan_r32_history, plan_r33_history):
+        assert "(historical; superseded by Revision 37 §46)" in historical_round
+    assert "(historical; superseded by Revision 37 §46)" in plan_r31_history[:300]
     assert "At that earlier Round-23 freeze, Revision 27 was the controlling truth reconciliation recorded below." in plan_r23_history
     assert "At that earlier freeze Revision 28 was the controlling Round-24 truth reconciliation" in plan_r24_history
     assert "At the earlier Round-26 freeze, Revision 29 was the controlling truth reconciliation after fresh review" in plan_r26_history
     assert "At the earlier Round-27 freeze, Revision 30 was the controlling Round-27 reconciliation; this section is retained as historical record only." in plan_r27_history
     assert "At the earlier Round-28 freeze, Revision 31 was the controlling Round-28 truth and truth-test reconciliation" in plan_r28_history
-    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 36 §45." in plan_r29_history
+    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 37 §46." in plan_r29_history
     assert "At the earlier Round-30 freeze, Round-30 was the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01." in plan_r30_history
     assert "Round-30 is the controlling truth" not in plan_controlling
-    assert "Round-33 is the controlling truth and truth-test reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch." in plan_controlling
+    assert "Round-34 is the controlling truth and truth-test reconciliation for the accepted docstring-only correction of the Round-33 evidence-archive writer contract on the integrated PR #64 branch." in plan_controlling
+    assert "Round-33 is the controlling truth" not in plan_controlling
+    assert "Round-33 was the controlling truth and truth-test reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch." in plan_r33_history
     assert "Round-32 is the controlling truth" not in plan_controlling
     assert "At the earlier Round-32 freeze, Round-32 was the controlling truth" in plan_r32_history
-    assert "its absolute archive wording is withdrawn and corrected by Revision 36 §45" in plan_r32_history
+    assert "its absolute archive wording is withdrawn and corrected by Revision 37 §46" in plan_r32_history
     assert "At the earlier Round-31 freeze, Round-31 was the controlling truth and truth-test reconciliation for the merged PR #64 delivery." in plan_r31_history
     assert "Round-31 introduces no new gate verdict, parity verdict or promotion" in plan_r31_history
-    assert "Round-33 changes only Python evidence-generation archive tooling and its focused tests" in plan_controlling
+    assert "Round-33 changes only Python evidence-generation archive tooling and its focused tests" in plan_r33_history
+    assert "Round-34 changes only seven active docstrings in tools/parity_evidence/archive.py" in plan_controlling
     assert "Round-32 changes no JavaScript or Python adapter product code" in plan_r32_history
     assert "Round-31 was the controlling truth" not in plan_controlling
     assert "The Round-24 and Round-26 substantive landed truth and the Round-27 diagnostic provenance behavior remain carried forward." in plan_current
@@ -1601,7 +1607,7 @@ def test_round26_stage1_active_truth_rejects_dated_current_and_bounds_fingerprin
     plan_controlling = plan[plan.index("### 38.8 Fingerprint mode canonicalization portability"):]
     assert "## 38. Revision 29 Addendum" in plan
     assert "## 39. Revision 30 Addendum" in plan
-    assert "historical; superseded by Revision 36 §45" in plan
+    assert "historical; superseded by Revision 37 §46" in plan
     for pattern in stale_current:
         assert not re.search(pattern, plan_controlling, re.I), pattern
 
@@ -2114,7 +2120,7 @@ def test_round29_inflight_disposal_and_malformed_custom_consent_truth_are_bounde
     # The controlling plan uses its own precise wording for both corrections,
     # coverage honesty, every carried limit and the strict sidecar classifier.
     for phrase in [
-        "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 36 §45.",
+        "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 37 §46.",
         "The first closes a bounded in-flight continuation cleanup race for agent/turn-stopping handlers across session disposal in adapters/dsh/index.js.",
         "The second hardens AskUserQuestion answer normalization in adapters/dsh/lib/tools.js so malformed non-string custom values beside a selected offered label never collapse into a raw click.",
         "Both corrections alter adapter behavior only; this reconciliation changes only its owned tracked documentation, canonical matrices and truth tests.",
@@ -2324,9 +2330,12 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
         "Without custom, raw selected-only becomes an ordinary clicked offered label",
     ]
     for label, surface in [("README", readme), ("DSH", dsh)]:
-        assert "Round-33 is the controlling truth and truth-test reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch." in surface, label
-        assert "**Historical Round-32 record, superseded by the Round-33 record above and retained for provenance only; its absolute archive wording is withdrawn and corrected by the Round-33 record.** At the earlier Round-32 freeze, Round-32 was the controlling truth and truth-test reconciliation for bounded evidence-archive normalization hygiene on the integrated PR #64 branch." in surface, label
+        assert "Round-34 is the controlling truth and truth-test reconciliation for the accepted docstring-only correction of the Round-33 evidence-archive writer contract on the integrated PR #64 branch." in surface, label
         active_manual = surface if label == "README" else _plain(dsh_raw[:dsh_raw.index("<!-- gate-matrix:begin -->")])
+        assert "**Historical Round-33 record, superseded by the Round-34 record above and retained for provenance only.** At the earlier Round-33 freeze, Round-33 was the controlling truth and truth-test reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch." in active_manual, label
+        assert "**Historical Round-33 technical note, superseded by the Round-34 record above and retained for provenance only.** At the earlier Round-33 freeze, Round-33 was the truth and evidence-tooling reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch." in active_manual, label
+        assert "Round-33 is the controlling truth" not in active_manual, label
+        assert "**Historical Round-32 record, superseded by the Round-33 record above and retained for provenance only; its absolute archive wording is withdrawn and corrected by the Round-33 record.** At the earlier Round-32 freeze, Round-32 was the controlling truth and truth-test reconciliation for bounded evidence-archive normalization hygiene on the integrated PR #64 branch." in surface, label
         assert "Round-32 is the controlling truth" not in active_manual, label
         assert "Round-30 is the controlling truth" not in surface, label
         assert "**Historical Round-30 record, superseded by the Round-31 record above and retained for provenance only.**" in surface, label
@@ -2379,22 +2388,24 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
     for stale in stale_consent:
         assert stale not in acceptance, stale
 
-    active_marker = "## 45. Revision 36 Addendum"
+    active_marker = "## 46. Revision 37 Addendum"
+    r33_history_marker = "## 45. Revision 36 Addendum"
     r32_history_marker = "## 44. Revision 35 Addendum"
     r31_history_marker = "## 43. Revision 34 Addendum"
     r30_marker = "## 42. Revision 33 Addendum"
-    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 36)"
+    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 37)"
     active_index = plan.index(active_marker)
+    r33_history_index = plan.index(r33_history_marker)
     r32_history_index = plan.index(r32_history_marker)
     r31_history_index = plan.index(r31_history_marker)
     r30_index = plan.index(r30_marker)
     history = plan[:r30_index]
     controlling = plan[r30_index:r31_history_index]
     plan_claims = [
-  "## 42. Revision 33 Addendum — Round-30 docs-only malformed-custom consent truth correction RT29-DOC-01 (historical; superseded by Revision 36 §45)",
+  "## 42. Revision 33 Addendum — Round-30 docs-only malformed-custom consent truth correction RT29-DOC-01 (historical; superseded by Revision 37 §46)",
   "At the earlier Round-30 freeze, Round-30 was the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01.",
   "reconciles active prose, canonical matrices and truth tests with adapter behavior already correctly implemented and accepted in Round 29",
-  "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 36 §45.",
+  "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 37 §46.",
   "substantive Round-29 JavaScript-only product corrections remain landed and in force unchanged",
   "Round-28 synchronous disposal deletion remains historical and incomplete for that asynchronous race.",
   "Round-24 and Round-26 substantive landed truth and the Round-27 diagnostic provenance behavior remain carried forward.",
@@ -2422,15 +2433,16 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
     assert _missing(controlling, plan_claims) == []
     for stale in stale_consent:
         assert stale not in controlling, stale
-    assert "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 36 §45." in controlling
-    assert "Revision 36 and Section 45 control current truth." in plan[:12000]
+    assert "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 37 §46." in controlling
+    assert "Revision 37 and Section 46 control current truth." in plan[:12000]
     assert "Revision 33 and Section 42 controlled current truth at that earlier freeze." in history
-    assert plan[active_index:].startswith(active_marker + " — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (controlling)")
-    assert "Revision 34 §43 record is retained as dated historical provenance" in plan[r32_history_index:active_index]
+    assert plan[active_index:].startswith(active_marker + " — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (controlling)")
+    assert "Revision 34 §43 record is retained as dated historical provenance" in plan[r32_history_index:r33_history_index]
+    assert "The Revision 34 §43 record is retained as dated historical provenance" in plan[r32_history_index:r33_history_index]
     assert "Round-31 was the controlling truth and truth-test reconciliation for the merged PR #64 delivery." in plan[r31_history_index:active_index]
     assert "## 41. Revision 32 Addendum" in history
-    assert "(historical; superseded by Revision 36 §45)" in history
-    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 36 §45." in history
+    assert "(historical; superseded by Revision 37 §46)" in history
+    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 37 §46." in history
     assert "Round-29 is the controlling truth" not in history and "Revision 32 is the controlling Round-29" not in history
     # Historical older wording remains verbatim as dated record, not active truth.
     for old_record in (
@@ -2553,7 +2565,7 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
 
     plan_replacements = [
         (
-            "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 36 §45.",
+            "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 37 §46.",
             "Revision 32 §41 remains the active controlling rule and Revision 33 §42 is decorative history.",
         ),
         (
@@ -2615,24 +2627,29 @@ def test_round31_merged_pr64_integration_truth_is_bounded():
     active_r32_plan = _plain(raw_plan[r32_start:])
     earlier_plan = _plain(raw_plan[:r31_start])
 
-    assert raw_plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 36)\n")
-    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 36)"
+    assert raw_plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 37)\n")
+    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 37)"
     assert raw_plan.count("(controlling)") == 1
     r33_start = raw_plan.index("## 45. Revision 36 Addendum")
-    active_r33_plan = _plain(raw_plan[r33_start:])
+    r34_start = raw_plan.index("## 46. Revision 37 Addendum")
+    active_r33_plan = _plain(raw_plan[r33_start:r34_start])
+    active_r34_plan = _plain(raw_plan[r34_start:])
     # One explanatory pointer in the historical R32 addendum names the preserved older record.
     assert raw_plan.count("Revision 34 §43") == 1
     assert "The Revision 34 §43 record is retained as dated historical provenance" in active_r32_plan
-    assert raw_plan.count("Revision 36 §45") == 54
-    assert raw_plan.count("(historical; superseded by Revision 36 §45)") == 31
+    assert raw_plan.count("Revision 36 §45") == 0
+    assert raw_plan.count("(historical; superseded by Revision 36 §45)") == 0
+    assert raw_plan.count("Revision 37 §46") == 55
+    assert raw_plan.count("(historical; superseded by Revision 37 §46)") == 32
     assert raw_plan.count("Revision 34 and Section 43 control ") == 0
     assert raw_plan.count("Revision 34 and Section 43 controlled") == 3
-    assert raw_plan.count("Revision 36 and Section 45 control ") == 5
+    assert raw_plan.count("Revision 37 and Section 46 control ") == 5
     assert "# DSH Behavioral Parity Remediation Plan (Revision 34)" not in raw_plan
-    assert "## 43. Revision 34 Addendum — Round-31 merged PR #64 integration truth reconciliation and Kimi legacy failure boundary (historical; superseded by Revision 36 §45)" in raw_plan
-    assert "(historical; superseded by Revision 36 §45)\n\n### 43.1" in raw_plan
-    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 36 §45)" in active_r32_plan
-    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (controlling)" in active_r33_plan
+    assert "## 43. Revision 34 Addendum — Round-31 merged PR #64 integration truth reconciliation and Kimi legacy failure boundary (historical; superseded by Revision 37 §46)" in raw_plan
+    assert "(historical; superseded by Revision 37 §46)\n\n### 43.1" in raw_plan
+    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 37 §46)" in active_r32_plan
+    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 37 §46)" in active_r33_plan
+    assert "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (controlling)" in active_r34_plan
     assert "**Historical Round-31 status record, superseded by the Round-32 status above and retained for provenance only.**" in raw_plan
     assert "**Status:** Round-31 is the controlling truth" not in raw_plan
     assert "Round-31 is the controlling truth" not in readme
@@ -2641,8 +2658,8 @@ def test_round31_merged_pr64_integration_truth_is_bounded():
     assert "Round-31 was the controlling truth and truth-test reconciliation for the merged PR #64 delivery." in historical_r31_plan
     assert "Revision 34 and Section 43 controlled current truth." in historical_r31_plan
     assert "Revision 33 and Section 42 controlled current truth at that earlier freeze." in earlier_plan
-    assert "Revision 36 and Section 45 control current truth." in plan
-    assert "Round-31 was the controlling truth" in _plain(raw_plan.splitlines()[6])
+    assert "Revision 37 and Section 46 control current truth." in plan
+    assert "Round-31 was the controlling truth" in _plain(raw_plan.splitlines()[8])
 
     r31_readme_line = next(line for line in raw_readme.splitlines() if line.startswith("**Historical Round-31 record"))
     r31_dsh_line = next(line for line in raw_dsh.splitlines() if line.startswith("**Historical Round-31 record"))
@@ -2801,21 +2818,25 @@ def test_round32_evidence_archive_normalization_truth_is_bounded():
     r31_start = plan_raw.index("## 43. Revision 34 Addendum")
     r32_start = plan_raw.index("## 44. Revision 35 Addendum")
     r33_start = plan_raw.index("## 45. Revision 36 Addendum")
-    plan_active = _plain(plan_raw[r33_start:])
+    r34_start = plan_raw.index("## 46. Revision 37 Addendum")
+    plan_active = _plain(plan_raw[r34_start:])
+    plan_r33_history = _plain(plan_raw[r33_start:r34_start])
     plan_r32_history = _plain(plan_raw[r32_start:r33_start])
     plan_history = _plain(plan_raw[r31_start:r32_start])
 
-    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 36)"
+    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 37)"
     assert plan_raw.count("(controlling)") == 1
-    assert plan_raw.splitlines()[2].startswith("**Status:** Round-33 is the controlling truth and truth-test reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch.")
+    assert plan_raw.splitlines()[2].startswith("**Status:** Round-34 is the controlling truth and truth-test reconciliation for the accepted docstring-only correction")
     assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (controlling)" not in plan_active
     assert "**Status:** Round-32 is the controlling truth" not in plan_raw
-    assert "**Historical Round-32 status record, superseded by the Round-33 status above and retained for provenance only; its absolute archive wording is withdrawn and corrected by Revision 36 §45.** At the earlier Round-32 freeze, Round-32 was the controlling truth and truth-test reconciliation for bounded evidence-archive normalization hygiene on the integrated PR #64 branch." in plan_r32_history
+    assert "**Historical Round-32 status record, superseded by the Round-33 status above and retained for provenance only; its absolute archive wording is withdrawn and corrected by Revision 37 §46.** At the earlier Round-32 freeze, Round-32 was the controlling truth and truth-test reconciliation for bounded evidence-archive normalization hygiene on the integrated PR #64 branch." in plan_r32_history
     assert "At that earlier freeze, Revision 35 and Section 44 controlled current truth." in plan_r32_history
-    assert "Revision 36 and Section 45 control current truth." in plan_active
+    assert "Revision 37 and Section 46 control current truth." in plan_active
+    assert "Revision 36 and Section 45 controlled current truth." in plan_r33_history
     assert "Round-31 was the controlling truth and truth-test reconciliation for the merged PR #64 delivery." in plan_history
-    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 36 §45)" in plan_r32_history
-    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (controlling)" in plan_active
+    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 37 §46)" in plan_r32_history
+    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 37 §46)" in plan_r33_history
+    assert "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (controlling)" in plan_active
     assert "## 43. Revision 34 Addendum" in plan_raw and "(controlling)" not in plan_raw[plan_raw.index("## 43."):r33_start]
     for heading in ("### 44.1 Scope and status", "### 44.2 Evidence archive normalization contract and read-only verification", "### 44.3 Candidate identities and dated observations", "### 44.4 Truth tests and negative controls", "### 44.5 Evidence posture and carried limits"):
         assert heading in plan_r32_history, heading
@@ -2898,7 +2919,7 @@ def test_round32_evidence_archive_normalization_truth_is_bounded():
         assert surface.count(r32_past_open) == 1, label
     assert "**Historical Round-32 record, superseded by the Round-33 record above and retained for provenance only; its absolute archive wording is withdrawn and corrected by the Round-33 record.**" in readme
     assert "**Historical Round-32 record, superseded by the Round-33 record above and retained for provenance only; its absolute archive wording is withdrawn and corrected by the Round-33 record.**" in dsh_manual_only
-    assert "its absolute archive wording is withdrawn and corrected by Revision 36 §45." in plan_r32_history
+    assert "its absolute archive wording is withdrawn and corrected by Revision 37 §46." in plan_r32_history
 
     # The dated R32 living paragraph is also explicitly historical and uses past tense.
     living_round32_old = [
@@ -3042,22 +3063,25 @@ def test_round33_anchored_evidence_archive_hardening_truth_is_bounded():
     dsh_manual_only = _plain(raw_dsh[:raw_dsh.index(marker)])
     r32_start = raw_plan.index("## 44. Revision 35 Addendum")
     r33_start = raw_plan.index("## 45. Revision 36 Addendum")
+    r34_start = raw_plan.index("## 46. Revision 37 Addendum")
     plan_r32_history = _plain(raw_plan[r32_start:r33_start])
-    plan_controlling = _plain(raw_plan[r33_start:])
+    plan_controlling = _plain(raw_plan[r33_start:r34_start])
+    plan_active = _plain(raw_plan[r34_start:])
 
-    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 36)"
+    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 37)"
     assert raw_plan.count("(controlling)") == 1
-    assert raw_plan.count("Revision 36 §45") == 54
-    assert raw_plan.count("(historical; superseded by Revision 36 §45)") == 31
-    assert raw_plan.count("Revision 36 and Section 45 control") == 5
+    assert raw_plan.count("Revision 37 §46") == 55
+    assert raw_plan.count("(historical; superseded by Revision 37 §46)") == 32
+    assert raw_plan.count("Revision 37 and Section 46 control") == 5
     assert raw_plan.count("Revision 35 §44") == 1
     assert raw_plan.count("Revision 34 and Section 43 controlled") == 3
-    assert raw_plan.splitlines()[2].startswith("**Status:** Round-33 is the controlling truth and truth-test reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch.")
-    assert "**Status:** Round-33 is the controlling truth" in plan_controlling
-    assert "Revision 36 and Section 45 control current truth." in plan_controlling
-    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (controlling)" in plan_controlling
-    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 36 §45)" in plan_r32_history
-    assert "its absolute archive wording is withdrawn and corrected by Revision 36 §45." in plan_r32_history
+    assert raw_plan.splitlines()[2].startswith("**Status:** Round-34 is the controlling truth and truth-test reconciliation for the accepted docstring-only correction")
+    assert "**Status:** Round-33 is the controlling truth" not in _plain(raw_plan)
+    assert "Revision 37 and Section 46 control current truth." in plan_active
+    assert "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (controlling)" in plan_active
+    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 37 §46)" in plan_controlling
+    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 37 §46)" in plan_r32_history
+    assert "its absolute archive wording is withdrawn and corrected by Revision 37 §46." in plan_r32_history
     assert "At that earlier freeze, Revision 35 and Section 44 controlled current truth." in plan_r32_history
     for heading in (
         "### 45.1 Scope and status",
@@ -3092,31 +3116,40 @@ def test_round33_anchored_evidence_archive_hardening_truth_is_bounded():
     r33_note = "Round-33 is the controlling truth and truth-test reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch. Its substantive Round-31 merged-delivery scope, Kimi/DSH failure-boundary truth and the landed Round-32 archived-object hygiene intent remain in force and carried; only former active Round-32 status, overbroad archive wording, provisional or unaccepted evidence posture and official-proof labels are historical after these tracked edits. Round-32's absolute wording that files outside archive/scripts are not touched, that invalid or runtime-failing normalization never partially mutates, and that nothing writable is left behind is withdrawn as overbroad; the bounded contract below corrects it. Round-33 changes only Python evidence-generation archive tooling and its focused tests, not JavaScript or Python adapter runtime code, vendor source, installed host, runtime arm, receipt schema or predicate, gate mode, hook authority, steering, merge, consent, parity verdict, closure disposition or promotion. merge_guard_pre retains its actual enforced/proven mode and human-maintained static eligible:true declaration as previously; shadow and blocked gates retain their recorded modes and eligibility, and all frozen verdicts, closure vocabulary and dispositions remain unchanged. The accepted Round-33 candidate changes tools/parity_evidence/archive.py (+337/-104) and python/tests/test_parity_evidence.py (+206/-0); tools/parity_evidence/receipts.py is unchanged. The measured candidate files are archive.py 23,861 bytes, 494 lines, sha256 a64ef212eb0ea54e11fb9fa3895c1eadbc953a23b85fbb52d773eaf384c923e6; receipts.py 212,604 bytes, 3,444 lines, sha256 1e9319d0a7f54761b373e7b80d0520f84bc0867b512fe1cf5d77e5c401513a3c; and test_parity_evidence.py 304,485 bytes, 5,260 lines, sha256 2a64ed165f0ac22db02f9682567bdc28585f3e303879a96a3d5592c35a8356c6. These are dated candidate identities, not a frozen delivery commit, source fingerprint, official receipt identity or final Round-33 proof. For SEC-R32-01, archive_script and normalize_existing_archive_objects first resolve archive_root with Path.resolve(), so caller-supplied symlinks in that root prefix are intentionally followed; components beneath the resolved root are no-follow anchored. Path walking and creation start at the root directory descriptor: each component is opened with O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC relative to its parent, with missing components created by anchored os.mkdir(dir_fd=...), and dot or parent-dot traversal is rejected rather than resolved. There is no Path.mkdir(parents=True) or path-based target write for these walks; a symlinked or otherwise nonregular archive or archive/scripts directory below the resolved root fails closed with ValueError and causes no outside writes. The POSIX dir_fd implementation was exercised only on macOS Python 3.14.6; Windows behavior is not claimed. archive_script now creates missing real root/archive/scripts directories through those anchored descriptors and returns the binding; generator normalization still returns zero without creating anything when the archive root or directories are absent. For SEC-R32-02, a newly created archive object uses an anchored same-directory random temp name, O_CREAT|O_EXCL|O_NOFOLLOW, complete write and fsync, descriptor fchmod to 0444, identity/mode/hash checks, anchored os.replace between descriptors in the same scripts directory, and final anchored target verification; only an unpublished temporary object is cleaned by anchored unlink on failure and the published digest object is never unlinked. An existing archive_script target is checked with anchored lstat, then opened with O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC relative to the scripts directory; fstat must prove a regular single-link file with expected device/inode and bytes whose digest equals its filename before fchmod 0444. Existing-object chmod is performed only with fchmod on that verified file descriptor, never by pathname; subsequent fstat rechecks identity, regularity, single-link count and exact mode, the descriptor is rehashed, and anchored lstat confirms the pathname still names the same identity and mode. A dangling or other symlink is rejected without replacement, and a swap, unlink, hard link or content change fails closed; a replacement or symlink victim outside the verified descriptor is not chmodded through it. Both archive_script and generator normalization reject existing hard-linked objects with st_nlink other than one, because chmod on a shared inode would change another pathname outside the verified archive entry. Generator normalization is invoked only by evidence generation at the unchanged receipts.py preflight site, after the existing own-receipt force guard and before receipt or raw directory creation, writes or force deletions; receipts.py itself is unchanged. For SEC-R32-03, the first normalization pass lists scripts entries in sorted order and validates the whole existing set read-only before any chmod: names must be full lowercase 64-hex sha256 content addresses; each entry must be a regular non-symlink single-link file, not a directory, FIFO, stray temp or foreign name; and anchored no-follow open, fstat identity and a complete rehash must match the filename. An invalid, corrupt, foreign, symlinked, hard-linked or nonregular entry, or an object changed during that first validation, fails that static-tree preflight closed with ValueError before any mode changes, so a valid dirty entry sorted before it is not chmodded in that failed pass. After whole-set validation, the second pass handles only entries not already at exact mode 0444: each such writable entry is freshly anchored-revalidated for identity, regular single-link status and digest, then fchmodded on the verified descriptor to exact 0444 and checked for resulting mode, identity, regularity, link count and content; already-0444 entries were validated in the first pass and are then skipped untouched without a second-pass reopen or chmod. That sequential validation and normalization pass is not a cross-file transaction and provides no atomicity under concurrent mutation: a later fchmod, content, identity or pathname failure propagates after earlier writable entries have already become 0444, with no rollback, and runtime IO failures may surface as raw OSError or PermissionError rather than ValueError. A same-user process that renames the originally opened inode away after open is not prevented; descriptor-only fchmod cannot be redirected to an outside replacement inode, but the original inode may already be normalized at its new name while the post-check fails. Accordingly there is no universal files-outside-untouched, no-partial-mutation, nothing-writable-left-behind, same-user-rename-proof or concurrency-proof guarantee; no-chmod isolation is bounded to first-pass invalid-tree refusal and descriptor-targeted operations. Audit and verification paths remain strictly read-only: verify_archive and receipts audit truthfully report a writable archive object as archive_object_writable and retain script_archive_mode validation without repairing either; archive_script is now an anchored writer for its public callers, while verify_archive is not a hardened writer. With force disabled, an existing own receipt still refuses before normalization; with force enabled, an invalid initial archive fails before any destructive deletion, while a valid dirty archive is normalized before generation proceeds. The attached parity_evidence delta adds eight top-level test functions expanding to eleven collected cases: anchored creation of missing real directories and returned binding; four bad-directory layouts rejected without outside writes; verified-descriptor normalization of a valid existing object with idempotence; a simulated same-directory target race-swap that cannot chmod an outside equal-content symlink victim; existing-target and normalization hard-link rejection without chmodding an outside alias; second-pass PermissionError propagation after first-pass normalization without rollback; and anchored temp cleanup when replace fails. It also extends the existing parametrized fail-closed malformed-archive normalization test from seven to eight cases by adding a hard link, bringing that module to 192 collected tests. The owning coder reported the full focused parity_evidence module at 192 passed as a dated observation; the lead independently reported the focused archive subset at 25 passed, 167 deselected, 0 failed in 0.42 seconds with exit code 0. Those dated candidate observations are not official proof and no fresh full Python or Node suite count, installed-host observation or official Round-33 evidence count is claimed. All earlier official receipts, audited bundles, supplementary sidecars and official generations, together with unaccepted provisional evidence attempts, are historical and invalid as current proof or eligibility after these tracked edits. The excluded supplementary sidecar is never proof, oracle, truth, closure or eligibility authority and requires separate post-emission authorization. Current proof and eligibility rest only on the newest final official emitted-and-audited evidence bound to the exact frozen delivery source tree and commit; a later final generation supersedes earlier official proof as historical, while missing, stale, unaudited, dirty or mismatching evidence supplies no current proof or eligibility. Sidecar handling fails closed on claimed-current mismatches and recognizes history only for explicitly superseded or verified older self-consistent snapshots; it never supplies current proof. Only the lead freeze, official emission and audit can establish final Round-33 artifact hashes, counts, fingerprint, run label or eligibility; none is anticipated or invented here. All earlier accepted limits are carried unchanged. The F-ARCH-02/F-04 original stronger user/model-visible warning requirement remains UNMET as delivered because the installed host lacks a safe non-waking idle warning channel; only structured operator/developer logger.warn diagnostics exist and F-ARCH-02/F-04 remains documentation-only. PB-2, the pre-existing Python warm SIGTERM SystemExit defect, remains explicitly unfixed and out of scope, neither closed_fixed nor upgraded. D7 and acceptance_stall_launcher under EXT-F05 remain shadow, blocked and ineligible: validated structured intent and guidance diagnostics only, never an installed-host graceful turn end. D08 validate_handoff remains a product-scope documentation-only external limit with no runtime warning. EV-L8-016 remains the sole honest raw divergence; its raw data is preserved and never normalized or upgraded; AF03 through AF06 remain verified-not-defect without upgrades. merge_guard_pre keeps its actual enforced/proven mode and its human-maintained static eligible:true declaration is justified only by newest final official emitted-and-audited F01 schemaVersion 2 evidence with comparison.result match, all emitted predicates true, the full emitted arm matrix matched and exact-source binding. Generic audit is structural only and never certifies eligibility; stale evidence never rewrites live modes; F-TR-01 remains declarative. The official deterministic F01 and D7 fixtures do not positively exercise the Kimi legacy failure projection, the Round-27 invalid-runtime-mode provenance warning, or the Round-29 disposal-race and malformed-custom branches; those remain owned focused JS-test observations only, not official raw-runtime proof. Live installed-host jobs, live LLM steering, interactive UI clicks and other explicitly unobserved reach remain unobserved; none of these bounded truth corrections is a generic absolute parity or universal guarantee claim."
     r33_living = "Round-33 is the truth and evidence-tooling reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch. The substantive merged delivery remains landed and in force: main's Kimi Code host support and the branch's DSH behavioral parity work coexist, and the Kimi legacy failure projection continues to mirror the existing DshAdapter boundary through the bounded mapping-error serialization already recorded above. Round-33 changes only Python evidence-generation archive tooling and its focused tests; it changes no adapter runtime behavior, installed host, hook, runtime arm, receipt predicate, witness, gate mode, parity verdict, closure or promotion. The overbroad Round-32 wording that files outside archive/scripts are never touched, that normalization never partially mutates, and that nothing writable is left behind is withdrawn and superseded by the bounded contract here. archive_script and generator normalization now resolve archive_root first, intentionally following any caller-supplied symlinks in that prefix, then walk and create beneath the resolved root using dirfd-relative no-follow directory opens and anchored creation rather than path-based target writes. An object is chmodded to 0444 only through a verified file descriptor: existing objects require a regular single-link file with matching device/inode and bytes that hash to the content-addressed filename; hard-linked objects are rejected because chmod would alter the outside alias, and symlinks or swapped replacements are never chmodded. New objects are written to a random anchored exclusive temporary file, fsynced and verified, published by anchored replacement within the scripts directory, and rechecked; only an unpublished temporary file is cleaned on failure. Generator normalization still runs only after the unchanged own-receipt force guard and before output creation or destructive deletions; verify_archive and receipts audit stay read-only and report writable objects without repairing them. The sorted first pass validates every existing scripts entry read-only before any chmod, so a statically invalid or corrupt archive fails closed without mode changes; already-0444 entries are validated there and then skipped untouched. Only validated writable entries are handled in the second pass by fresh anchored identity, single-link and digest checks, same-descriptor fchmod and postchecks; failure of a later entry propagates after earlier entries became 0444, with no rollback or cross-file transaction guarantee. A same-user process that renames an already-opened inode away is not prevented: the descriptor cannot be redirected to an outside replacement, but the opened original inode may be normalized at its new name while the post-check fails; runtime IO failures may be raw OSError or PermissionError, and POSIX dir_fd behavior is claimed only for the exercised macOS Python 3.14.6 environment, not Windows. Only the newest final official emitted-and-audited generation on the exact frozen source establishes current proof or eligibility; all earlier official or provisional evidence is historical after these edits, the excluded sidecar is never authority, and no fresh full suite count or final Round-33 artifact identity is invented here. All carried F-ARCH-02/F-04, PB-2, EXT-F05, D08, EV-L8-016, AF03 through AF06, conditional merge_guard_pre and F-TR-01 limits remain as recorded above, and no generic absolute parity or universal guarantee is claimed."
     r33_open = "Round-33 is the controlling truth and truth-test reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch."
+    r33_note_past = r33_note.replace("Round-33 is the", "Round-33 was the", 1)
+    r33_living_past = r33_living.replace("Round-33 is the", "Round-33 was the", 1)
     assert r33_note.startswith(r33_open) and r33_note == _plain(r33_note)
     assert r33_living.startswith("Round-33 is the truth and evidence-tooling reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch.")
-    assert raw_readme.count(r33_note) == 1 and dsh_manual_only.count(r33_note) == 1 and raw_plan.count(r33_note) == 2
-    assert readme.count(r33_note) == 1 and dsh_manual_only.count(r33_note) == 1
-    # The note occurs in plan status and again in the controlling addendum; this slice begins at the addendum.
-    assert plan.count(r33_note) == 2 and plan_controlling.count(r33_note) == 1
-    assert dsh.count(r33_note) == 1
+    assert raw_readme.count(r33_note) == 0 and dsh_manual_only.count(r33_note) == 0 and raw_plan.count(r33_note) == 0
+    assert raw_readme.count(r33_note_past) == 1 and raw_plan.count(r33_note_past) == 2
+    assert dsh_manual_only.count(r33_note_past) == 1
+    assert readme.count(r33_note_past) == 1 and dsh_manual_only.count(r33_note_past) == 1
+    # Past-tense R33 canonical text remains in historical status and the historical addendum; original copies survive in matrices.
+    assert plan.count(r33_note_past) == 2 and plan_controlling.count(r33_note_past) == 1
+    assert dsh.count(r33_note_past) == 1
     for label, surface in fields:
-        assert surface.endswith(" " + r33_note), label
+        assert " " + r33_note in surface, label
+        assert surface.count(r33_note) == 1, label
+        assert surface.count(" " + r33_note_past) == 0, label
         assert surface.count(r33_open) == 1, label
     combined_matrices = _json.dumps(gate, ensure_ascii=False) + _json.dumps(claim, ensure_ascii=False)
     assert combined_matrices.count(r33_note) == 12
     assert combined_matrices.count(r33_open) == 12
-    control_surfaces = [("README", readme), ("DSH manual", dsh_manual_only), ("plan controlling", plan_controlling)] + fields
+    assert combined_matrices.count(r33_note_past) == 0
+    control_surfaces = [("README", readme), ("DSH manual", dsh_manual_only), ("plan R33 history", plan_controlling)] + fields
     for label, surface in control_surfaces:
-        assert r33_note in surface, label
-        assert surface.count(r33_open) == 1, label
+        assert (r33_note if label in [name for name, _ in fields] else r33_note_past) in surface, label
+        expected_open = r33_open if label in [name for name, _ in fields] else r33_open.replace("Round-33 is the", "Round-33 was the", 1)
+        assert surface.count(expected_open) == 1, label
         assert "all verdicts upgraded" not in surface, label
         assert "every shadow gate is promoted" not in surface, label
 
-    # The living paragraphs carry the concise bounded account once per manual and never leak into matrices or plan.
-    assert raw_readme.count(r33_living) == 1 and dsh_manual_only.count(r33_living) == 1
-    assert readme.count(r33_living) == 1 and dsh.count(r33_living) == 1 and dsh_manual_only.count(r33_living) == 1
-    assert r33_living not in plan and r33_living not in _plain(raw_plan)
-    assert all(r33_living not in surface for _, surface in fields)
+    # The historical living paragraphs carry the concise bounded account once per manual and never leak into matrices or active plan sections.
+    assert raw_readme.count(r33_living_past) == 1 and dsh_manual_only.count(r33_living_past) == 1
+    assert readme.count(r33_living_past) == 1 and dsh.count(r33_living_past) == 1 and dsh_manual_only.count(r33_living_past) == 1
+    assert r33_living_past not in plan_active
+    assert r33_living not in r33_note and r33_living_past not in r33_note_past
+    assert all(r33_living not in surface and r33_living_past not in surface for _, surface in fields)
 
     # The overbroad R32 absolute wording is expressly withdrawn; historical copies do not control.
     withdrawal = "Round-32's absolute wording that files outside archive/scripts are not touched, that invalid or runtime-failing normalization never partially mutates, and that nothing writable is left behind is withdrawn as overbroad; the bounded contract below corrects it."
@@ -3132,7 +3165,7 @@ def test_round33_anchored_evidence_archive_hardening_truth_is_bounded():
     assert "**Historical Round-32 technical note, superseded by the Round-33 record above and retained for provenance only; its overbroad archive wording is withdrawn and corrected by the Round-33 record.**" in readme
     assert "**Historical Round-32 technical note, superseded by the Round-33 record above and retained for provenance only; its overbroad archive wording is withdrawn and corrected by the Round-33 record.**" in dsh_manual_only
     assert "its overbroad archive wording is withdrawn and corrected by the Round-33 record.**" not in plan_r32_history
-    assert "its absolute archive wording is withdrawn and corrected by Revision 36 §45." in plan_r32_history
+    assert "its absolute archive wording is withdrawn and corrected by Revision 37 §46." in plan_r32_history
 
     # Positive contract facts: scope, anchored descriptor operations, non-transactional limits and read-only verification.
     facts = [
@@ -3245,7 +3278,7 @@ def test_round33_anchored_evidence_archive_hardening_truth_is_bounded():
         ("All carried F-ARCH-02/F-04, PB-2, EXT-F05, D08, EV-L8-016, AF03 through AF06, conditional merge_guard_pre and F-TR-01 limits remain as recorded above, and no generic absolute parity or universal guarantee is claimed.", "All carried limits are lifted, gates promoted, and generic absolute parity is guaranteed."),
     ]
     for canonical, stale in living_replacements:
-        assert canonical in r33_living, canonical
+        assert canonical in r33_living_past, canonical
         for label, surface in [("README", readme), ("DSH manual", dsh_manual_only)]:
             assert canonical in surface, (label, canonical)
             assert stale not in surface, (label, stale)
@@ -3265,5 +3298,259 @@ def test_round33_anchored_evidence_archive_hardening_truth_is_bounded():
     for label, surface in [("README", readme), ("DSH manual", dsh_manual_only)]:
         for stale in invented:
             assert stale not in surface, (label, stale)
-    assert "final-round33-" not in plan_controlling and "final-round33-" not in dsh_manual_only
-    assert r33_living not in combined_matrices and r33_note not in r33_living and r33_living not in r33_note
+    assert "final-round33-" not in plan_active and "final-round33-" not in plan_controlling and "final-round33-" not in dsh_manual_only
+    assert r33_living_past not in combined_matrices and r33_note_past not in r33_note and r33_living_past not in r33_note_past
+
+
+def test_round34_docstring_only_archive_writer_truth_is_bounded():
+    """R34 binds the docstring-only correction of overbroad archive cleanup prose.
+
+    The canonical active note is carried by README, the DSH manual, active plan
+    and all twelve matrix tails; living manuals carry the concise account.
+    Positive checks bind exact candidate identities, bounded descriptor and
+    non-transactional behavior and carried limits. Negative controls reject
+    widened guarantees, invented proof and stale prose. An AST docstring plus
+    tokenized-comment guard scans the real archive module and synthetic
+    mutations, never weakening strict receipt freshness or frozen verdicts.
+    """
+    import ast as _ast
+    import io as _io
+    import json as _json
+    import tokenize as _tokenize
+
+    raw_readme = _page("README.md")
+    raw_dsh = _page("docs/platforms/dsh.md")
+    raw_plan = _page("docs/plans/dsh-behavioral-parity-remediation.md")
+    readme = _plain(raw_readme)
+    dsh = _plain(raw_dsh)
+    plan = _plain(raw_plan)
+    marker = "<!-- gate-matrix:begin -->"
+    dsh_manual_only = _plain(raw_dsh[: raw_dsh.index(marker)])
+    r32_start = raw_plan.index("## 44. Revision 35 Addendum")
+    r33_start = raw_plan.index("## 45. Revision 36 Addendum")
+    r34_start = raw_plan.index("## 46. Revision 37 Addendum")
+    plan_r32_history = _plain(raw_plan[r32_start:r33_start])
+    plan_r33_history = _plain(raw_plan[r33_start:r34_start])
+    plan_active_raw = raw_plan[r34_start:]
+    plan_active = _plain(plan_active_raw)
+
+    note = "Round-34 is the controlling truth and truth-test reconciliation for the accepted docstring-only correction of the Round-33 evidence-archive writer contract on the integrated PR #64 branch. Its substantive Round-31 merged delivery and Kimi Code legacy-failure boundary truth, the Round-32 evidence-archive hygiene purpose, and the accepted Round-33 anchored POSIX archive-hardening behavior remain landed and carried. Round-34 changes only seven active docstrings in tools/parity_evidence/archive.py and the corresponding truth records and guards; it changes no executable archive logic, adapter runtime, hook, gate, consent projection, maturity or promotion authority. The Round-33 executable behavior remains accepted, while earlier Round-33 official proof, receipts, dispositions, closure and supplemental sidecar bindings became historical once these tracked edits changed the source fingerprint. A deterministic second-pass failure can normalize one object to read-only mode and then leave a later writable object or an already-changed failing object in place, and read-only verification honestly reports such a writable object rather than repairing it. The previous unqualified archive_script promise that no writable object could remain after failure was therefore false as a universal guarantee; seven active docstrings were corrected without changing executable statements: the module docstring now distinguishes accident-protection mode from a security boundary and states the point-in-time POSIX and read-only-verifier limits, archive_script and normalize_existing_archive_objects state their bounded sequential behavior, verify_archive states its path-based read-only reporting boundary, and the three anchored-helper docstrings now accurately describe the POSIX directory, opened-object and point-in-time pathname checks. The corrected contract is checked at point-in-time POSIX directory-descriptor anchors below the intentionally resolved root prefix, with descriptor-relative O_NOFOLLOW-style directory opens and no claim to be a concurrency-safe or same-user-rename-safe boundary. Only macOS with Python 3.14.6 was exercised for this POSIX-only writer; Windows behavior and other platforms are unclaimed. Existing objects are checked as regular single-link files through an opened descriptor, with expected identity, exact digest and mode verification; only the checked descriptor is fchmodded to 0444, followed by identity, regularity, link count, exact mode, content and anchored-pathname postchecks. New archive objects are fully written and fsynced through an exclusive same-directory temporary file, chmodded on the verified descriptor, rechecked for single-link regularity, exact mode, digest and matching name, then installed with an anchored replace and rechecked. Only an unpublished temporary file is unlinked on failure; cleanup does not remove a published object, and hardlinked, symlinked or corrupt objects are rejected without replacement. The generator-only normalization first validates every sorted scripts entry read-only, including lowercase digest names, regular non-symlink single-link identity and complete bytes matching the filename; any invalid, corrupt or changed entry raises ValueError before any chmod, so even an earlier valid dirty entry remains untouched by that failed first pass. Only after whole-set validation does the sequential second pass consider entries whose initial mode is not exactly 0444; each writable entry is freshly checked through an anchored descriptor for identity and digest, fchmodded to exact 0444 on that verified descriptor, and postchecked for identity, regularity, link count, exact mode, content and anchored pathname, while already-0444 entries are validated in the first pass and then skipped without a second-pass reopen or chmod. Normalization is not a cross-file transaction and has no rollback: a later fchmod, I/O, permission or postcheck failure propagates its raw exception, including OSError or PermissionError, and earlier normalized objects remain 0444 while later unprocessed entries remain unmodified by that pass and the failing entry itself may already have been chmodded when a later postcheck raises. The directory-relative checks narrow target identity and link-alias risk but do not guarantee isolation from every concurrent change or prevent a same-user rename of an opened inode away from its anchored name; the original inode may still be normalized under its new name even though the anchored pathname postcheck then fails. Read-only verification and audit use path-based reads and report defects such as archive_object_writable or a hash mismatch without chmod, replacement or repair; they neither invoke the anchored writer nor constitute a concurrency-safe inspection boundary. The accepted Round-34 archive candidate is docstring-only: tools/parity_evidence/archive.py has sha256 eb3e3378fa84e54528e7988c5f54ee7328fbff72c21be8ea8352ca59ad787544, 26,694 bytes and 538 lines, with a +76/-32 textual diff from the accepted Round-33 archive identity; tools/parity_evidence/receipts.py and the runtime adapter are unchanged by Round-34. These are dated candidate identities accepted for truth reconciliation, not a frozen Round-34 commit, source fingerprint, official receipt or final delivery count. Truth tests now bind: the corrected bounded active-contract wording across README.md, the DSH reference and its single canonically rendered gate table, the controlling plan Revision 37 Section 46, and the same twelve matrix honest-limit tails; positive assertions require the checked point-in-time POSIX descriptors, opened-descriptor fchmod and postchecks, whole-set first-pass validation, sequential second-pass non-transactional exceptions and partial earlier progress, published-object cleanup boundary, read-only verifier boundary and no concurrency or same-user-rename guarantee, while negative controls reject restored absolute cleanup, transaction, rollback, platform or concurrency overclaims. An AST and active-docstring/comment regression guard scans tools/parity_evidence/archive.py and synthetic mutations: the withdrawn exact writable-cleanup absolute guarantee is banned from active code prose, while bounded no-universal-guarantee and non-transactional wording is required; historical quotations, if any, are confined to clearly dated withdrawal records or tests rather than current code or controlling status. Strict receipt freshness, claimed-current sidecar no-demotion, frozen verdicts and the static human-maintained eligibility declaration are not weakened; no final Round-34 evidence identity or run is asserted before the lead freezes, emits and audits it. All carried limits remain unchanged: F-ARCH-02 and F-ARCH-04's original stronger user/model-visible warning requirement remains UNMET because the delivered warning is an operator/developer logger warning only; the pre-existing warm Python SIGTERM issue PB-2 remains unfixed and out of scope; acceptance-stall intent and validation guidance remain shadow, blocked and ineligible external diagnostics that never achieve a graceful installed-host turn end; D08 remains a documentation-only external limit with no runtime warning; EV-L8-016 remains the sole honest raw divergence with exit code 1 and its raw output preserved rather than normalized or upgraded; AF-03 through AF-06 remain closed verified-not-defect with zero verdict changes or upgrades; and merge_guard_pre remains actually enforced and proven with promotion eligibility a human-maintained static declaration justified only by the exact newest final official emitted and audited receipt and arm matrix. Round-27 invalid-runtime-mode diagnostic, Round-29 disposal/malformed-custom, and Round-33 archive failure branches are covered by owned focused tests rather than positively exercised by the official F01 or D7 raw traces; earlier dated Node and Python observations are historical and no fresh complete Round-34 Node or Python suite count is claimed here."
+    living = 'Round-34 is the truth and evidence-tooling reconciliation for the accepted docstring-only correction of Round-33 archive-writer contracts on the integrated PR #64 branch. The Round-31 merged delivery and Kimi Code legacy-failure boundary truth and the bounded Round-33 anchored archive behavior remain landed; executable archive logic, adapter runtime, hooks and gates are unchanged in Round-34, and earlier Round-33 official evidence is historical after these tracked edits. The corrected archive docstrings state finite point-in-time POSIX directory-descriptor checks below the intentionally resolved root, exercised only on macOS Python 3.14.6 with Windows unclaimed. Existing single-link regular archive objects are verified by opened-descriptor identity, exact digest and mode, chmodded only on that checked descriptor, and postchecked for identity, regularity, link count, mode, content and anchored pathname. New objects use a same-directory exclusive temporary file fully written, fsynced, chmodded and verified before anchored replace and recheck; only an unpublished temporary is cleaned up, never a published object. Generator normalization validates the whole sorted scripts set read-only before any chmod, then sequentially normalizes writable entries and skips already-0444 entries after validation. It is not transactional and has no rollback: a later chmod, I/O, permission or postcheck failure propagates a raw exception and can leave earlier objects 0444 while later entries remain unchanged and the failing entry may already have been chmodded. Read-only verification and audit report writable objects without repair and are path-based, not an anchored writer or concurrency-safe inspection boundary; no concurrency or same-user-rename immunity is claimed. Truth and AST guards reject the withdrawn absolute cleanup guarantee in active archive prose and require the bounded non-transactional wording; strict evidence freshness, frozen verdicts and carried limits, including the unmet stronger visible-warning criterion, the shadow external guidance-only gates and the sole honest EV-L8-016 divergence, remain unchanged.'
+    assert note == _plain(note) and living == _plain(living)
+    assert "\n" not in note and "\n" not in living
+    note_open = "Round-34 is the controlling truth and truth-test reconciliation for the accepted docstring-only correction of the Round-33 evidence-archive writer contract on the integrated PR #64 branch."
+    living_open = "Round-34 is the truth and evidence-tooling reconciliation for the accepted docstring-only correction of Round-33 archive-writer contracts on the integrated PR #64 branch."
+    assert note.startswith(note_open) and living.startswith(living_open)
+
+    # Plan control transitions: exactly one active addendum; older sections remain dated historical provenance.
+    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 37)"
+    assert raw_plan.count("(controlling)") == 1
+    assert raw_plan.count("Revision 37 §46") == 55
+    assert raw_plan.count("(historical; superseded by Revision 37 §46)") == 32
+    assert raw_plan.count("Revision 37 and Section 46 control") == 5
+    assert raw_plan.count("Revision 36 §45") == 0
+    assert raw_plan.count("Revision 35 §44") == 1
+    assert "At that earlier freeze, Revision 36 and Section 45 controlled current truth." in plan_r33_history
+    assert raw_plan.splitlines()[2].startswith("**Status:** Round-34 is the controlling truth and truth-test reconciliation for the accepted docstring-only correction")
+    assert raw_plan.count(note) == 2 and plan_active.count(note) == 1
+    assert "**Status:** Round-34 is the controlling truth" not in plan_r33_history and "**Status:** Round-33 is the controlling truth" not in plan
+    assert "Revision 37 and Section 46 control current truth." in plan_active
+    active_heading = "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (controlling)"
+    assert active_heading in plan_active_raw and raw_plan.count(active_heading) == 1
+    old_heading = "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 37 §46)"
+    assert old_heading in plan_r33_history and old_heading not in plan_active_raw
+    for heading in (
+        "### 46.1 Scope and status",
+        "### 46.2 Finding, docstring-only correction and active archive contract",
+        "### 46.3 Candidate identities and dated observations",
+        "### 46.4 Truth guards, negative controls and census",
+        "### 46.5 Evidence posture, boundary truth and carried limits",
+    ):
+        assert heading in plan_active_raw, heading
+        assert heading not in raw_plan[:r34_start], heading
+
+    gate = _json.loads(_page("docs/conformance/gate-matrix.json"))
+    claim = _json.loads(_page("docs/conformance/claim-matrix.json"))
+    matrix_fields = [
+        ("merge witness", gate["rows"][0]["witness"][0]),
+        ("merge side effects", gate["rows"][0]["sideEffects"][1]),
+        ("worktree", gate["rows"][5]["witness"][2]),
+        ("D08 handoff witness", gate["rows"][11]["witness"][0]),
+        ("D08 handoff blocker", gate["rows"][11]["promotion"]["blockedBy"][0]),
+        ("D7 acceptance witness", gate["rows"][12]["witness"][0]),
+        ("F05 acceptance witness", gate["rows"][12]["witness"][1]),
+        ("D08 acceptance blocker", gate["rows"][12]["promotion"]["blockedBy"][0]),
+        ("D08 acceptance blocker second", gate["rows"][12]["promotion"]["blockedBy"][1]),
+        ("veto", claim["capabilities"]["control.tool.veto"]["honestLimit"]),
+        ("turn block", claim["capabilities"]["control.turn.block"]["honestLimit"]),
+        ("agent stop", claim["capabilities"]["event.agent.stop"]["honestLimit"]),
+    ]
+    fields = [(label, _plain(text)) for label, text in matrix_fields]
+    assert len(fields) == 12 and len(dict(matrix_fields)) == 12
+
+    # Exact active carrier counts. The twelve historical tails end with the R34 note exactly once each.
+    assert raw_readme.count(note) == 1 and readme.count(note) == 1
+    assert dsh_manual_only.count(note) == 1 and dsh_manual_only.count(note_open) == 1
+    assert dsh.count(note) == 9 and dsh.count(note_open) == 9
+    for label, surface in fields:
+        assert surface.endswith(" " + note), label
+        assert surface.count(note) == 1 and surface.count(note_open) == 1, label
+    combined_matrices = _json.dumps(gate, ensure_ascii=False) + _json.dumps(claim, ensure_ascii=False)
+    assert combined_matrices.count(note) == 12 and combined_matrices.count(note_open) == 12
+    assert living not in combined_matrices and living not in note and note not in living
+
+    # The concise living paragraph is present on both manuals only, never plan or matrices.
+    assert readme.count(living) == 1 and dsh_manual_only.count(living) == 1 and dsh.count(living) == 1
+    assert raw_readme.count(living) == 1 and raw_plan.count(living) == 0 and living not in plan_active
+    assert all(living not in surface for _, surface in fields)
+
+    control_surfaces = [("README", readme), ("DSH manual", dsh_manual_only), ("plan active", plan_active)] + fields
+    for label, surface in control_surfaces:
+        assert note in surface, label
+        assert surface.count(note_open) == 1, label
+        assert note not in plan_r32_history and note not in plan_r33_history, label
+
+    # Positive canonical facts span scope, docstring-only identities, POSIX limits and carried truth.
+    facts = ['Round-34 changes only seven active docstrings in tools/parity_evidence/archive.py', 'it changes no executable archive logic, adapter runtime, hook, gate, consent projection, maturity or promotion authority.', 'The Round-33 executable behavior remains accepted', 'earlier Round-33 official proof, receipts, dispositions, closure and supplemental sidecar bindings became historical once these tracked edits changed the source fingerprint.', 'A deterministic second-pass failure can normalize one object to read-only mode and then leave a later writable object or an already-changed failing object in place', 'read-only verification honestly reports such a writable object rather than repairing it.', 'The previous unqualified archive_script promise that no writable object could remain after failure was therefore false as a universal guarantee', 'seven active docstrings were corrected without changing executable statements', 'the module docstring now distinguishes accident-protection mode from a security boundary and states the point-in-time POSIX and read-only-verifier limits', 'archive_script and normalize_existing_archive_objects state their bounded sequential behavior', 'verify_archive states its path-based read-only reporting boundary', 'the three anchored-helper docstrings now accurately describe the POSIX directory, opened-object and point-in-time pathname checks.', 'checked at point-in-time POSIX directory-descriptor anchors below the intentionally resolved root prefix', 'no claim to be a concurrency-safe or same-user-rename-safe boundary.', 'Only macOS with Python 3.14.6 was exercised for this POSIX-only writer; Windows behavior and other platforms are unclaimed.', 'Existing objects are checked as regular single-link files through an opened descriptor', 'only the checked descriptor is fchmodded to 0444, followed by identity, regularity, link count, exact mode, content and anchored-pathname postchecks.', 'New archive objects are fully written and fsynced through an exclusive same-directory temporary file', 'Only an unpublished temporary file is unlinked on failure; cleanup does not remove a published object', 'hardlinked, symlinked or corrupt objects are rejected without replacement.', 'first validates every sorted scripts entry read-only', 'any invalid, corrupt or changed entry raises ValueError before any chmod, so even an earlier valid dirty entry remains untouched by that failed first pass.', 'already-0444 entries are validated in the first pass and then skipped without a second-pass reopen or chmod.', 'Normalization is not a cross-file transaction and has no rollback', 'a later fchmod, I/O, permission or postcheck failure propagates its raw exception, including OSError or PermissionError', 'earlier normalized objects remain 0444 while later unprocessed entries remain unmodified by that pass and the failing entry itself may already have been chmodded when a later postcheck raises.', 'do not guarantee isolation from every concurrent change or prevent a same-user rename of an opened inode away from its anchored name', 'the original inode may still be normalized under its new name even though the anchored pathname postcheck then fails.', 'Read-only verification and audit use path-based reads and report defects such as archive_object_writable or a hash mismatch without chmod, replacement or repair', 'they neither invoke the anchored writer nor constitute a concurrency-safe inspection boundary.', 'tools/parity_evidence/archive.py has sha256 eb3e3378fa84e54528e7988c5f54ee7328fbff72c21be8ea8352ca59ad787544, 26,694 bytes and 538 lines, with a +76/-32 textual diff from the accepted Round-33 archive identity', 'tools/parity_evidence/receipts.py and the runtime adapter are unchanged by Round-34.', 'These are dated candidate identities accepted for truth reconciliation, not a frozen Round-34 commit, source fingerprint, official receipt or final delivery count.', 'the corrected bounded active-contract wording across README.md, the DSH reference and its single canonically rendered gate table, the controlling plan Revision 37 Section 46, and the same twelve matrix honest-limit tails', 'An AST and active-docstring/comment regression guard scans tools/parity_evidence/archive.py and synthetic mutations', 'the withdrawn exact writable-cleanup absolute guarantee is banned from active code prose, while bounded no-universal-guarantee and non-transactional wording is required', 'historical quotations, if any, are confined to clearly dated withdrawal records or tests rather than current code or controlling status.', 'Strict receipt freshness, claimed-current sidecar no-demotion, frozen verdicts and the static human-maintained eligibility declaration are not weakened', 'no final Round-34 evidence identity or run is asserted before the lead freezes, emits and audits it.', "F-ARCH-02 and F-ARCH-04's original stronger user/model-visible warning requirement remains UNMET because the delivered warning is an operator/developer logger warning only", 'the pre-existing warm Python SIGTERM issue PB-2 remains unfixed and out of scope', 'acceptance-stall intent and validation guidance remain shadow, blocked and ineligible external diagnostics that never achieve a graceful installed-host turn end', 'D08 remains a documentation-only external limit with no runtime warning', 'EV-L8-016 remains the sole honest raw divergence with exit code 1 and its raw output preserved rather than normalized or upgraded', 'AF-03 through AF-06 remain closed verified-not-defect with zero verdict changes or upgrades', 'merge_guard_pre remains actually enforced and proven with promotion eligibility a human-maintained static declaration justified only by the exact newest final official emitted and audited receipt and arm matrix.', 'Round-27 invalid-runtime-mode diagnostic, Round-29 disposal/malformed-custom, and Round-33 archive failure branches are covered by owned focused tests rather than positively exercised by the official F01 or D7 raw traces', 'earlier dated Node and Python observations are historical and no fresh complete Round-34 Node or Python suite count is claimed here.']
+    for fact in facts:
+        assert fact in note, fact
+        for label, surface in control_surfaces:
+            assert fact in surface, (label, fact)
+
+    # The withdrawn exact promise survives only as a visibly dated defect quotation in plan history/active addendum.
+    old_promise = "Nothing writable is left behind."
+    assert old_promise.lower() not in note.lower() and old_promise.lower() not in living.lower()
+    assert old_promise not in raw_readme and old_promise not in raw_dsh and old_promise not in combined_matrices
+    assert raw_plan.count(old_promise) == 1 and plan_active_raw.count(old_promise) == 1
+    quotation_at = raw_plan.index(old_promise)
+    quotation_context = _plain(raw_plan[quotation_at - 190: quotation_at + len(old_promise) + 180])
+    assert "unconditional historical promise" in quotation_context
+    assert "withdrawn as a current guarantee and retained only as a dated defect quotation" in quotation_context
+
+    living_facts = ['The Round-31 merged delivery and Kimi Code legacy-failure boundary truth and the bounded Round-33 anchored archive behavior remain landed', 'executable archive logic, adapter runtime, hooks and gates are unchanged in Round-34, and earlier Round-33 official evidence is historical after these tracked edits.', 'The corrected archive docstrings state finite point-in-time POSIX directory-descriptor checks below the intentionally resolved root, exercised only on macOS Python 3.14.6 with Windows unclaimed.', 'Existing single-link regular archive objects are verified by opened-descriptor identity, exact digest and mode, chmodded only on that checked descriptor, and postchecked for identity, regularity, link count, mode, content and anchored pathname.', 'New objects use a same-directory exclusive temporary file fully written, fsynced, chmodded and verified before anchored replace and recheck; only an unpublished temporary is cleaned up, never a published object.', 'Generator normalization validates the whole sorted scripts set read-only before any chmod, then sequentially normalizes writable entries and skips already-0444 entries after validation.', 'It is not transactional and has no rollback: a later chmod, I/O, permission or postcheck failure propagates a raw exception and can leave earlier objects 0444 while later entries remain unchanged and the failing entry may already have been chmodded.', 'Read-only verification and audit report writable objects without repair and are path-based, not an anchored writer or concurrency-safe inspection boundary; no concurrency or same-user-rename immunity is claimed.', 'Truth and AST guards reject the withdrawn absolute cleanup guarantee in active archive prose and require the bounded non-transactional wording', 'strict evidence freshness, frozen verdicts and carried limits, including the unmet stronger visible-warning criterion, the shadow external guidance-only gates and the sole honest EV-L8-016 divergence, remain unchanged.']
+    for fact in living_facts:
+        assert fact in living, fact
+        for label, surface in [("README", readme), ("DSH manual", dsh_manual_only)]:
+            assert fact in surface, (label, fact)
+
+    # Mutation negative controls reject restored absolute cleanup, transaction, rollback, platform and proof overclaims.
+    replacements = [('Round-34 changes only seven active docstrings in tools/parity_evidence/archive.py', 'Round-34 rewrites executable archive logic in tools/parity_evidence/archive.py and changes the runtime adapter.'), ('it changes no executable archive logic, adapter runtime, hook, gate, consent projection, maturity or promotion authority.', 'it changes executable archive logic, adapter runtime, gates, consent projection and promotion authority.'), ('became historical once these tracked edits changed the source fingerprint.', 'remain current official proof and promotion eligibility after these tracked edits.'), ('The previous unqualified archive_script promise that no writable object could remain after failure was therefore false as a universal guarantee', 'The archive_script promise that no writable object can remain after failure is now a proven universal guarantee'), ('seven active docstrings were corrected without changing executable statements', 'executable statements were rewritten alongside seven docstrings'), ('Only macOS with Python 3.14.6 was exercised for this POSIX-only writer; Windows behavior and other platforms are unclaimed.', 'Every platform including Windows is guaranteed for this writer.'), ('Only an unpublished temporary file is unlinked on failure; cleanup does not remove a published object', 'Published archive objects are unlinked on failure to guarantee cleanup.'), ('without chmod, replacement or repair;', 'by chmod, replacement or repair;'), ('Normalization is not a cross-file transaction and has no rollback', 'Normalization is a cross-file transaction with full rollback'), ('propagates its raw exception, including OSError or PermissionError', 'is always converted wholly to ValueError with no raw runtime exception'), ('earlier normalized objects remain 0444 while later unprocessed entries remain unmodified by that pass and the failing entry itself may already have been chmodded when a later postcheck raises.', 'all normalized objects are rolled back after any later failure and the failing entry is restored automatically.'), ('do not guarantee isolation from every concurrent change or prevent a same-user rename of an opened inode away from its anchored name', 'guarantee isolation from every concurrent change and prevent every same-user rename'), ('Read-only verification and audit use path-based reads and report defects such as archive_object_writable or a hash mismatch without chmod, replacement or repair', 'Read-only verification and audit repair defects such as archive_object_writable and hash mismatches by chmod or replacement'), ('no final Round-34 evidence identity or run is asserted before the lead freezes, emits and audits it.', 'final Round-34 evidence identity and run are asserted here without any freeze, emission or audit.'), ('covered by owned focused tests rather than positively exercised by the official F01 or D7 raw traces', 'positively exercised by the official F01 and D7 raw traces'), ('remains UNMET because the delivered warning is an operator/developer logger warning only', 'is fully MET because the delivered warning is an installed-host user-visible warning'), ('remain shadow, blocked and ineligible external diagnostics that never achieve a graceful installed-host turn end', 'are promoted to enforced, eligible, internal steering that achieves a graceful installed-host turn end'), ('remains the sole honest raw divergence with exit code 1 and its raw output preserved rather than normalized or upgraded', 'is normalized away and upgraded to match official predicates'), ('promotion eligibility a human-maintained static declaration justified only by the exact newest final official emitted and audited receipt and arm matrix.', 'promotion eligibility an automatically audit-enforced rule independent of receipt issuance or arm-matrix evidence.'), ('AF-03 through AF-06 remain closed verified-not-defect with zero verdict changes or upgrades', 'AF-03 through AF-06 have upgraded verdicts and multiple verdict changes')]
+    for canonical, stale in replacements:
+        assert canonical in note, canonical
+        for label, surface in control_surfaces:
+            assert canonical in surface, (label, canonical)
+            assert stale not in surface, (label, stale)
+            mutated = surface.replace(canonical, stale)
+            assert stale in mutated and _missing(mutated, [canonical]) == [canonical], (label, canonical)
+
+    living_replacements = [('executable archive logic, adapter runtime, hooks and gates are unchanged in Round-34, and earlier Round-33 official evidence is historical after these tracked edits.', 'executable archive logic, adapter runtime, hooks and gates change in Round-34, and earlier Round-33 official evidence remains current after these tracked edits.'), ('It is not transactional and has no rollback: a later chmod, I/O, permission or postcheck failure propagates a raw exception and can leave earlier objects 0444 while later entries remain unchanged and the failing entry may already have been chmodded.', 'It is transactional and always rolls back automatically: a later failure never propagates an exception and restores earlier objects while leaving no partial normalization.'), ('Read-only verification and audit report writable objects without repair and are path-based, not an anchored writer or concurrency-safe inspection boundary; no concurrency or same-user-rename immunity is claimed.', 'Read-only verification and audit repair writable objects and are an anchored concurrency-safe writer that guarantees full immunity to concurrency and same-user renames.'), ('Truth and AST guards reject the withdrawn absolute cleanup guarantee in active archive prose and require the bounded non-transactional wording; strict evidence freshness, frozen verdicts and carried limits, including the unmet stronger visible-warning criterion, the shadow external guidance-only gates and the sole honest EV-L8-016 divergence, remain unchanged.', 'Truth and AST guards certify the absolute cleanup guarantee in active archive prose; strict evidence freshness and frozen verdicts are relaxed and all carried limits are lifted.'), ('exercised only on macOS Python 3.14.6 with Windows unclaimed.', 'guaranteed on every platform including Windows as well as macOS.'), ('only an unpublished temporary is cleaned up, never a published object.', 'published and unpublished objects are cleaned up on every failure.'), ('then sequentially normalizes writable entries and skips already-0444 entries after validation.', 'then sequentially normalizes every entry including already-0444 ones and rewrites their modes after validation.')]
+    for canonical, stale in living_replacements:
+        assert canonical in living, canonical
+        for label, surface in [("README", readme), ("DSH manual", dsh_manual_only)]:
+            assert canonical in surface, (label, canonical)
+            assert stale not in surface, (label, stale)
+            mutated = surface.replace(canonical, stale)
+            assert stale in mutated and _missing(mutated, [canonical]) == [canonical], (label, canonical)
+
+    invented = ['final-round34-00000000', 'Round-34 official receipts already exist', 'Round-34 is a final official proof', 'all verdicts upgraded', 'generic absolute parity is achieved', 'every later entry is rolled back', 'audit repairs writable archive objects', 'Windows behavior is guaranteed', 'same-user rename is impossible', 'atomic cross-file transaction', 'every platform is guaranteed', 'all cleanup guarantees hold', 'final delivery count is frozen']
+    for label, surface in control_surfaces + [("DSH whole", dsh)]:
+        for stale in invented:
+            assert stale not in surface, (label, stale)
+    for label, surface in [("plan R32 history", plan_r32_history), ("plan R33 history", plan_r33_history)]:
+        for stale in invented:
+            assert stale not in surface, (label, stale)
+    assert "final-round34-" not in readme and "final-round34-" not in dsh_manual_only
+    assert "final-round34-" not in plan_active and "final-round34-" not in note
+    assert "Round-34 is a final official proof" not in readme and "Round-34 is a final official proof" not in living
+
+    # Exact candidate identities bind the docstring-only archive revision and unchanged receipts tooling.
+    archive_path = "tools/parity_evidence/archive.py"
+    archive_source = _page(archive_path)
+    archive_bytes = archive_source.encode("utf-8")
+    assert len(archive_bytes) == 26694 and len(archive_source.splitlines()) == 538
+    assert hashlib.sha256(archive_bytes).hexdigest() == "eb3e3378fa84e54528e7988c5f54ee7328fbff72c21be8ea8352ca59ad787544"
+    receipts_source = _page("tools/parity_evidence/receipts.py")
+    receipts_bytes = receipts_source.encode("utf-8")
+    assert len(receipts_bytes) == 212604 and len(receipts_source.splitlines()) == 3444
+    assert hashlib.sha256(receipts_bytes).hexdigest() == "1e9319d0a7f54761b373e7b80d0520f84bc0867b512fe1cf5d77e5c401513a3c"
+
+    # Active-code prose guard: only docstrings and real tokenized comments count; withdrawn or missing bounds are violations.
+    banned = "nothing writable is left behind"
+    required = [('<module>', 'accident protection rather than a security boundary'), ('<module>', 'not a concurrency or same-user rename guarantee'), ('<module>', 'report defects without repairing them'), ('<module>', 'posix dir_fd-relative descriptor checks'), ('archive_script', 'point-in-time and posix-only'), ('archive_script', 'exercised only on macos python 3.14.6 and windows behavior is unclaimed'), ('archive_script', 'no concurrency or same-user rename guarantee is made'), ('archive_script', 'failures are not rolled back'), ('archive_script', 'no universal no-writable-left-behind guarantee'), ('archive_script', 'sequential non-transactional limits'), ('archive_script', 'only that checked descriptor is fchmodded to 0444'), ('archive_script', 'only an unpublished temporary is unlinked on failure'), ('normalize_existing_archive_objects', 'generator-only write path'), ('normalize_existing_archive_objects', 'before any chmod'), ('normalize_existing_archive_objects', 'not a cross-file transaction and there is no rollback'), ('normalize_existing_archive_objects', 'propagates its raw exception'), ('normalize_existing_archive_objects', 'oserror or permissionerror'), ('normalize_existing_archive_objects', 'already-0444 entries are skipped untouched'), ('normalize_existing_archive_objects', 'it provides no concurrency guarantee'), ('normalize_existing_archive_objects', 'renames the originally opened inode away'), ('normalize_existing_archive_objects', 'so that inode may already be normalized under its new name'), ('verify_archive', 'without chmodding, replacing or repairing'), ('verify_archive', 'neither an anchored writer nor a concurrency-safe inspection boundary'), ('verify_archive', 'reads are path-based'), ('_open_resolved_directory', 'anchored posix dir_fd opens'), ('_open_checked_object', 'opened inode and its content'), ('_assert_anchored_object', 'anchored pathname names the verified inode')]
+
+    def _code_prose_violations(source_text):
+        tree = _ast.parse(source_text)
+        docs = {}
+        for node in _ast.walk(tree):
+            if isinstance(node, (_ast.Module, _ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                doc = _ast.get_docstring(node, clean=False)
+                if doc is not None:
+                    owner = "<module>" if isinstance(node, _ast.Module) else node.name
+                    assert owner not in docs, owner
+                    docs[owner] = _normalise(doc).lower()
+        comments = [
+            (token.start[0], _normalise(token.string).lower())
+            for token in _tokenize.generate_tokens(_io.StringIO(source_text).readline)
+            if token.type == _tokenize.COMMENT
+        ]
+        problems = []
+        for owner, text in docs.items():
+            if banned in text:
+                problems.append("banned-docstring:" + owner)
+        for line, text in comments:
+            if banned in text:
+                problems.append("banned-comment:" + str(line))
+        for owner, phrase in required:
+            if phrase not in docs.get(owner, ""):
+                problems.append("missing-bound:" + owner + ":" + phrase)
+        return docs, comments, problems
+
+    expected_owners = {"<module>", "_open_resolved_directory", "_open_checked_object", "_assert_anchored_object", "archive_script", "normalize_existing_archive_objects", "verify_archive"}
+    real_docs, real_comments, real_problems = _code_prose_violations(archive_source)
+    assert set(real_docs) == expected_owners and len(real_docs) == 7
+    assert all(real_docs.values()), real_docs
+    assert len(real_comments) >= 4 and real_problems == [], real_problems
+    # The module and archive_script docstrings are the active contract that replaced the universal cleanup promise.
+    assert "accident protection rather than a security boundary" in real_docs["<module>"]
+    assert "no universal no-writable-left-behind guarantee" in real_docs["archive_script"]
+    assert "not a cross-file transaction and there is no rollback" in real_docs["normalize_existing_archive_objects"]
+    assert "neither an anchored writer nor a concurrency-safe inspection boundary" in real_docs["verify_archive"]
+
+    def _mutate_docstring(owner, old=None, new=None):
+        tree = _ast.parse(archive_source)
+        found = False
+        for node in _ast.walk(tree):
+            if isinstance(node, (_ast.Module, _ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                name = "<module>" if isinstance(node, _ast.Module) else node.name
+                if name == owner:
+                    assert not found, owner
+                    doc_node = node.body[0]
+                    assert isinstance(doc_node, _ast.Expr) and isinstance(doc_node.value, _ast.Constant) and isinstance(doc_node.value.value, str)
+                    if old is None:
+                        doc_node.value.value = doc_node.value.value + " Nothing writable is left behind."
+                    else:
+                        assert old in doc_node.value.value, (owner, old)
+                        doc_node.value.value = doc_node.value.value.replace(old, new, 1)
+                    found = True
+        assert found, owner
+        return _ast.unparse(tree)
+
+    for owner in expected_owners:
+        stale_source = _mutate_docstring(owner)
+        _, _, stale_problems = _code_prose_violations(stale_source)
+        assert ("banned-docstring:" + owner) in stale_problems, (owner, stale_problems)
+    comment_mutation = archive_source + "\n# Nothing writable is left behind.\n"
+    _, _, comment_problems = _code_prose_violations(comment_mutation)
+    assert any(problem.startswith("banned-comment:") for problem in comment_problems), comment_problems
+    lower_comment_mutation = archive_source + "\n# nothing writable is left behind\n"
+    _, _, lower_problems = _code_prose_violations(lower_comment_mutation)
+    assert any(problem.startswith("banned-comment:") for problem in lower_problems), lower_problems
+    assert _code_prose_violations(archive_source + "\n# Ordinary maintenance note.\n")[2] == []
+    missing_tx = _mutate_docstring("normalize_existing_archive_objects", "not a cross-file transaction", "a cross-file transaction")
+    assert "missing-bound:normalize_existing_archive_objects:not a cross-file transaction and there is no rollback" in _code_prose_violations(missing_tx)[2]
+    missing_cleanup = _mutate_docstring("archive_script", "no universal", "universal")
+    assert "missing-bound:archive_script:no universal no-writable-left-behind guarantee" in _code_prose_violations(missing_cleanup)[2]
+    missing_rename = _mutate_docstring("normalize_existing_archive_objects", "It provides no concurrency guarantee", "It provides a concurrency guarantee")
+    assert "missing-bound:normalize_existing_archive_objects:it provides no concurrency guarantee" in _code_prose_violations(missing_rename)[2]
+    missing_readonly = _mutate_docstring("verify_archive", "without chmodding, replacing or repairing", "with chmodding and replacement")
+    assert "missing-bound:verify_archive:without chmodding, replacing or repairing" in _code_prose_violations(missing_readonly)[2]
