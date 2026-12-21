@@ -11966,15 +11966,73 @@ def test_cycle52_r52_c_s1_double_slash_and_r52_c_n1_1mib_shim_peek(
     assert out_16k["decision"] == "deny", out_16k
     assert out_16k["reason"].startswith("PACT harness unavailable:")
 
-    # 2b) Oversized > 1 MiB payload with leading "hookEventName": "PreToolUse" -> fails closed
+    # 2a-r72) R72-Cold-N1: shim _MAX_STDIN_PEEK_BYTES aligns with antigravity_bridge.MAX_STDIN_BYTES
+    #         (8 MiB); a 1.2 MiB JSON payload whose "hookEventName" appears past 1 MiB (after a
+    #         1,200,000-byte Content field) fails closed for PreToolUse and returns {} for SessionStart.
+    from pact_harness.adapters.antigravity_bridge import MAX_STDIN_BYTES
+
+    assert MAX_STDIN_BYTES == 8 * 1024 * 1024
+    assert f"_MAX_STDIN_PEEK_BYTES = {MAX_STDIN_BYTES}\n" in shim_src
+
+    late_1200k_pre = json.dumps(
+        {
+            "conversationId": "conv-r72-1200k-pre",
+            "toolCall": {
+                "name": "write_file",
+                "args": {"Path": "/tmp/a.txt", "Content": "a" * 1_200_000},
+            },
+            "hookEventName": "PreToolUse",
+        }
+    )
+    assert 1_048_576 < len(late_1200k_pre.encode("utf-8")) <= MAX_STDIN_BYTES
+    proc_1200k_pre = subprocess.run(
+        [sys.executable, "-P", str(shim_path)],
+        input=late_1200k_pre,
+        capture_output=True,
+        text=True,
+        cwd=str(shim_dir),
+        env=broken_env,
+        timeout=15,
+    )
+    assert proc_1200k_pre.returncode == 0, proc_1200k_pre.stderr
+    assert "simulated broken pact_harness" in proc_1200k_pre.stderr
+    out_1200k_pre = json.loads(proc_1200k_pre.stdout.strip())
+    assert out_1200k_pre["decision"] == "deny", out_1200k_pre
+    assert out_1200k_pre["reason"].startswith("PACT harness unavailable:")
+
+    late_1200k_ss = json.dumps(
+        {
+            "conversationId": "conv-r72-1200k-ss",
+            "payload": {"Content": "b" * 1_200_000},
+            "hookEventName": "SessionStart",
+        }
+    )
+    assert 1_048_576 < len(late_1200k_ss.encode("utf-8")) <= MAX_STDIN_BYTES
+    proc_1200k_ss = subprocess.run(
+        [sys.executable, "-P", str(shim_path)],
+        input=late_1200k_ss,
+        capture_output=True,
+        text=True,
+        cwd=str(shim_dir),
+        env=broken_env,
+        timeout=15,
+    )
+    assert proc_1200k_ss.returncode == 0, proc_1200k_ss.stderr
+    assert "simulated broken pact_harness" in proc_1200k_ss.stderr
+    assert json.loads(proc_1200k_ss.stdout.strip()) == {}
+
+    # 2b) Oversized > 8 MiB payload with leading "hookEventName": "PreToolUse" -> fails closed
     #     promptly via 4 KiB head-prefix fallback without hanging
     oversized_payload = json.dumps(
         {
             "hookEventName": "PreToolUse",
-            "toolCall": {"name": "run_command", "args": {"CommandLine": "z" * 1_100_000}},
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "z" * (MAX_STDIN_BYTES + 100_000)},
+            },
         }
     )
-    assert len(oversized_payload.encode("utf-8")) > 1_048_576
+    assert len(oversized_payload.encode("utf-8")) > MAX_STDIN_BYTES
     t0_over = time.monotonic()
     proc_over = subprocess.run(
         [sys.executable, "-P", str(shim_path)],

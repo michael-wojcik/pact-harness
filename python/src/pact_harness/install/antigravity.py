@@ -47,6 +47,7 @@ from ..adapters.antigravity_bridge import (
     HARNESS_FAILURE_RULE,
     INCOMPATIBLE_ENFORCE_GATES,
     MATRIX_GATE_IDS,
+    MAX_STDIN_BYTES,
 )
 from ..errors import PactHarnessError, VendorError
 from ..paths import expand_tilde_path_strict, find_harness_root, resolve_safe_home
@@ -670,7 +671,7 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         f"_VALID_ROLES = {valid_roles_literal}\n"
         "_MAX_CONFIG_BYTES = 262144\n"
         "_MAX_REASON_CHARS = 400\n"
-        "_MAX_STDIN_PEEK_BYTES = 1048576\n"
+        f"_MAX_STDIN_PEEK_BYTES = {MAX_STDIN_BYTES}\n"
         "_STDIN_PREFIX_BYTES = 4096\n"
         "_STDIN_READ_CHUNK_BYTES = 65536\n"
         "\n"
@@ -835,7 +836,7 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "\n"
         "\n"
         "def _peek_event_from_stdin() -> str | None:\n"
-        '    """Non-blocking bounded 1 MiB peek of stdin when --event was omitted."""\n'
+        '    """Non-blocking bounded 8 MiB peek of stdin when --event was omitted."""\n'
         "    try:\n"
         "        if sys.stdin.isatty():\n"
         "            return None\n"
@@ -846,7 +847,7 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    except Exception:\n"
         "        return None\n"
         "    limit = _MAX_STDIN_PEEK_BYTES + 1\n"
-        "    deadline = time.monotonic() + 0.25\n"
+        "    deadline = time.monotonic() + 0.50\n"
         "    chunks: list[bytes] = []\n"
         "    total = 0\n"
         "    while total < limit:\n"
