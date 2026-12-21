@@ -1632,18 +1632,31 @@ def enqueue_pending_steps(
     return path
 
 
-def drain_pending_steps(state_root: Path, session_id: str) -> list[dict[str, Any]]:
-    """Atomically drain, validate, and sanitize queued step objects for ``session_id``.
+def _drain_pending_steps_with_ack(
+    state_root: Path,
+    session_id: str,
+    *,
+    stderr: TextIO | None = None,
+) -> tuple[list[dict[str, Any]], Callable[[], None] | None]:
+    """Read, validate, and sanitize queued step objects and return a deferred ack callback.
 
-    Synchronized with ``enqueue_pending_steps`` via a single shared exclusive lock,
+    Synchronized with ``enqueue_pending_steps`` via a shared exclusive lock,
     short-circuits without creating any lock file when no queue exists, refuses
-    symlinks/directories/FIFOs before renaming via open ``dir_fd``, enforces a
-    256 KiB byte cap and a 64-step count cap, and accepts only strict
-    ``systemMessage`` entries.
+    symlinks/directories/FIFOs via open ``dir_fd``, enforces a 256 KiB byte cap
+    and a 64-step count cap, and defers unlinking/trimming ``path.name`` until
+    the returned ``ack_cb`` executes (after stdout flushes in ``run_cli_hook``,
+    R68-Cold-S3). Any bytes concurrently appended to the same inode between
+    drain and ack are preserved via an atomic ``dir_fd`` temp-file replace.
     """
     state_dir = harness_state_dir(state_root)
     path = pending_queue_path(state_root, session_id)
     lock_path = _pending_queue_lock_path(state_root)
+    open_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
 
     with _safe_dir_fd(
         state_dir,
@@ -1652,36 +1665,18 @@ def drain_pending_steps(state_root: Path, session_id: str) -> list[dict[str, Any
         allow_legacy_read_exec_roots=frozenset({"pact-harness"}),
     ) as dir_fd:
         if dir_fd is None:
-            return []
+            return [], None
         try:
             pre_st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
         except FileNotFoundError:
-            return []
+            return [], None
         _assert_safe_regular_state_file(pre_st, "pending queue file", path)
 
-        drain_name: str | None = None
         with _exclusive_file_lock(lock_path, dir_fd=dir_fd):
             try:
-                st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+                fd = os.open(path.name, open_flags, dir_fd=dir_fd)
             except FileNotFoundError:
-                return []
-            _assert_safe_regular_state_file(st, "pending queue file", path)
-            candidate_name = f".{path.name}.drain.{os.getpid()}.{uuid.uuid4().hex}"
-            try:
-                os.replace(path.name, candidate_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-            except FileNotFoundError:
-                return []
-            drain_name = candidate_name
-
-        steps: list[dict[str, Any]] = []
-        try:
-            flags = (
-                os.O_RDONLY
-                | getattr(os, "O_NOFOLLOW", 0)
-                | getattr(os, "O_NONBLOCK", 0)
-            )
-            try:
-                fd = os.open(drain_name, flags, dir_fd=dir_fd)
+                return [], None
             except OSError as exc:
                 if exc.errno == errno.ELOOP:
                     raise UnsafeStatePathError(
@@ -1695,6 +1690,9 @@ def drain_pending_steps(state_root: Path, session_id: str) -> list[dict[str, Any
             try:
                 st = os.fstat(fd)
                 _assert_safe_regular_state_file(st, "pending queue file", path)
+                consumed_dev = st.st_dev
+                consumed_ino = st.st_ino
+                consumed_size = st.st_size
                 handle = os.fdopen(fd, "rb")
             except BaseException:
                 try:
@@ -1705,27 +1703,156 @@ def drain_pending_steps(state_root: Path, session_id: str) -> list[dict[str, Any
             with handle:
                 raw_bytes = handle.read(MAX_QUEUE_BYTES)
 
-            text_body = raw_bytes.decode("utf-8", errors="replace")
-            for line in text_body.splitlines():
-                if len(steps) >= MAX_QUEUE_STEPS:
-                    break
-                text = line.strip()
-                if not text:
-                    continue
-                try:
-                    parsed = json.loads(text)
-                except (json.JSONDecodeError, RecursionError):
-                    continue
-                validated = _validate_and_sanitize_step(parsed)
-                if validated is not None:
-                    steps.append(validated)
-        finally:
-            if drain_name is not None:
-                try:
-                    os.unlink(drain_name, dir_fd=dir_fd)
-                except OSError:
-                    pass
-        return steps
+    steps: list[dict[str, Any]] = []
+    text_body = raw_bytes.decode("utf-8", errors="replace")
+    for line in text_body.splitlines():
+        if len(steps) >= MAX_QUEUE_STEPS:
+            break
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            parsed = json.loads(text)
+        except (json.JSONDecodeError, RecursionError):
+            continue
+        validated = _validate_and_sanitize_step(parsed)
+        if validated is not None:
+            steps.append(validated)
+
+    acked = False
+
+    def _ack_pending() -> None:
+        nonlocal acked
+        if acked:
+            return
+        acked = True
+        try:
+            with _safe_dir_fd(
+                state_dir,
+                anchor=Path(state_root),
+                create=False,
+                allow_legacy_read_exec_roots=frozenset({"pact-harness"}),
+            ) as ack_dir_fd:
+                if ack_dir_fd is None:
+                    return
+                with _exclusive_file_lock(lock_path, dir_fd=ack_dir_fd):
+                    try:
+                        cur_fd = os.open(path.name, open_flags, dir_fd=ack_dir_fd)
+                    except FileNotFoundError:
+                        return
+                    except OSError as exc:
+                        if exc.errno == errno.ELOOP:
+                            raise UnsafeStatePathError(
+                                f"refusing symlinked pending queue file: {path}"
+                            ) from exc
+                        if exc.errno in (errno.ENXIO, errno.EISDIR):
+                            raise UnsafeStatePathError(
+                                f"refusing non-regular pending queue file: {path}"
+                            ) from exc
+                        raise
+                    tail_bytes: bytes | None = None
+                    try:
+                        cur_st = os.fstat(cur_fd)
+                        _assert_safe_regular_state_file(
+                            cur_st, "pending queue file", path
+                        )
+                        if (cur_st.st_dev, cur_st.st_ino) != (
+                            consumed_dev,
+                            consumed_ino,
+                        ):
+                            return
+                        if cur_st.st_size > consumed_size:
+                            cur_handle = os.fdopen(cur_fd, "rb")
+                            cur_fd = -1
+                            with cur_handle:
+                                cur_handle.seek(consumed_size)
+                                tail_bytes = cur_handle.read(MAX_QUEUE_BYTES)
+                    finally:
+                        if cur_fd >= 0:
+                            try:
+                                os.close(cur_fd)
+                            except OSError:
+                                pass
+
+                    if not tail_bytes:
+                        try:
+                            os.unlink(path.name, dir_fd=ack_dir_fd)
+                        except FileNotFoundError:
+                            pass
+                        return
+
+                    tmp_name = f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+                    tmp_flags = (
+                        os.O_WRONLY
+                        | os.O_CREAT
+                        | os.O_EXCL
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_CLOEXEC", 0)
+                    )
+                    tmp_fd = os.open(tmp_name, tmp_flags, 0o600, dir_fd=ack_dir_fd)
+                    try:
+                        os.fchmod(tmp_fd, 0o600)
+                        tmp_handle = os.fdopen(tmp_fd, "wb")
+                    except BaseException:
+                        try:
+                            os.close(tmp_fd)
+                        except OSError:
+                            pass
+                        try:
+                            os.unlink(tmp_name, dir_fd=ack_dir_fd)
+                        except OSError:
+                            pass
+                        raise
+                    try:
+                        with tmp_handle:
+                            tmp_handle.write(tail_bytes)
+                            tmp_handle.flush()
+                        _assert_target_regular_or_missing(path, dir_fd=ack_dir_fd)
+                        os.replace(
+                            tmp_name,
+                            path.name,
+                            src_dir_fd=ack_dir_fd,
+                            dst_dir_fd=ack_dir_fd,
+                        )
+                    except BaseException:
+                        try:
+                            os.unlink(tmp_name, dir_fd=ack_dir_fd)
+                        except OSError:
+                            pass
+                        raise
+        except (OSError, UnsafeStatePathError) as exc:
+            _stderr_log(stderr, f"pact-antigravity: pending queue ack skipped: {exc}")
+
+    return steps, _ack_pending
+
+
+def drain_pending_steps(state_root: Path, session_id: str) -> list[dict[str, Any]]:
+    """Atomically drain, validate, and sanitize queued step objects for ``session_id``."""
+    steps, ack_cb = _drain_pending_steps_with_ack(state_root, session_id)
+    if ack_cb is not None:
+        ack_cb()
+    return steps
+
+
+def _combine_ack_callbacks(
+    *callbacks: Callable[[], None] | None,
+    stderr: TextIO | None = None,
+) -> Callable[[], None] | None:
+    """Combine independent post-flush ack callbacks so failure in one never skips another."""
+    active = [cb for cb in callbacks if cb is not None]
+    if not active:
+        return None
+    if len(active) == 1:
+        return active[0]
+
+    def _run_all() -> None:
+        for cb in active:
+            try:
+                cb()
+            except Exception as exc:  # noqa: BLE001 -- post-flush acks are independent best-effort
+                _stderr_log(stderr, f"pact-antigravity: post-flush ack error: {exc}")
+
+    return _run_all
 
 
 def write_activation_record(state_root: Path, config: BridgeConfig) -> Path:
@@ -5219,12 +5346,11 @@ def _validate_warm_socket(
 def _plugin_roots_match(recorded: Any, expected_plugin_root: Path) -> bool:
     if not isinstance(recorded, str) or not recorded.strip():
         return False
-    cleaned = recorded.strip()
     try:
         expected = str(Path(expected_plugin_root).resolve())
-        if cleaned == expected:
+        if recorded == expected:
             return True
-        return str(Path(cleaned).resolve()) == expected
+        return str(Path(recorded).resolve()) == expected
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -6912,11 +7038,14 @@ def _handle_hook_with_ack(
         def _drain_turn_delivery_steps() -> tuple[
             list[dict[str, Any]], Callable[[], None] | None
         ]:
-            # R47-C-S1: defer both pending-queue drain and MCP board drain until
-            # the turn is known NOT to terminate so neither queued advisories nor
-            # unread board messages are lost on an enforced PreInvocation block.
+            # R47-C-S1 / R68-Cold-S3: defer both pending-queue drain and MCP board
+            # drain until the turn is known NOT to terminate, and defer acknowledging
+            # both until stdout flushes in run_cli_hook().
+            pending_ack: Callable[[], None] | None = None
             try:
-                pending_steps = drain_pending_steps(state_root, pending_session_id)
+                pending_steps, pending_ack = _drain_pending_steps_with_ack(
+                    state_root, pending_session_id, stderr=err_stream
+                )
             except UnsafeStatePathError as exc:
                 _stderr_log(err_stream, f"pact-antigravity: pending queue refused: {exc}")
                 pending_steps = []
@@ -6936,7 +7065,10 @@ def _handle_hook_with_ack(
                 identity_source=ident.identity_source,
                 stderr=err_stream,
             )
-            return [*pending_steps, *late_steps, *board_steps], board_ack
+            return (
+                [*pending_steps, *late_steps, *board_steps],
+                _combine_ack_callbacks(pending_ack, board_ack, stderr=err_stream),
+            )
 
         try:
             events = adapter.normalize_events(
@@ -7017,8 +7149,11 @@ def _handle_hook_with_ack(
             return {}, None
 
         _effective_payload, ident = resolve_effective_payload()
+        pending_ack: Callable[[], None] | None = None
         try:
-            steps = drain_pending_steps(state_root, pending_session_id)
+            steps, pending_ack = _drain_pending_steps_with_ack(
+                state_root, pending_session_id, stderr=err_stream
+            )
         except UnsafeStatePathError as exc:
             _stderr_log(err_stream, f"pact-antigravity: pending queue refused: {exc}")
             steps = []
@@ -7026,7 +7161,7 @@ def _handle_hook_with_ack(
             _stderr_log(err_stream, f"pact-antigravity: pending queue error: {exc}")
             steps = []
 
-        board_steps, ack_cb = _drain_board_messages(
+        board_steps, board_ack = _drain_board_messages(
             state_root,
             project_dir=project_dir,
             fallback_project_dir=ident.project_dir,
@@ -7044,7 +7179,7 @@ def _handle_hook_with_ack(
             _build_invocation_response(
                 "PostInvocation", steps=steps, termination_behavior=""
             ),
-            ack_cb,
+            _combine_ack_callbacks(pending_ack, board_ack, stderr=err_stream),
         )
 
     # ── PreToolUse ───────────────────────────────────────────────────────────

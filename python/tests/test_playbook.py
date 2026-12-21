@@ -139,6 +139,8 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
     assert "Team contract (PACT v4.9.5)" in notes
     assert "{team_config_path}" in notes
     assert "Boundary drain (PACT v4.9.5)" in notes
+    assert '(`{"name": "<member>", "team": "<team>", "messages": []}`)' in notes
+    assert '(`{"messages": []}`)' not in notes
     assert (
         "boundary-drain: unavailable — mirrored inbox is an existence witness only, "
         "not populated from native Antigravity messages"

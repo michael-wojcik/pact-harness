@@ -6316,6 +6316,169 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         (v3_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
     )["bundledHooks"] == []
 
+    # (i) R68-Cold-S1 & R68-Cold-S2: exact wrapped_skill_refs tracking when upstream ships
+    #     references/full-skill.md (without references/full.md) AND workspace Portable workspace
+    #     note parity for both initially-oversized and newly-oversized-after-retargeting vendored skills.
+    r68_src = tmp_path / "r68-cold-src"
+    (r68_src / "hooks").mkdir(parents=True)
+    (r68_src / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    (r68_src / "agents").mkdir()
+    (r68_src / "agents" / "pact-backend-coder.md").write_text(
+        "---\nname: pact-backend-coder\ndescription: coder\n---\nBody\n",
+        encoding="utf-8",
+    )
+
+    # Target B: initially oversized vendored skill WITHOUT ${CLAUDE_PLUGIN_ROOT}
+    r68_target_b = r68_src / "skills" / "r68-target-b"
+    r68_target_b.mkdir(parents=True)
+    (r68_target_b / "SKILL.md").write_text(
+        "---\nname: r68-target-b\ndescription: Oversized target B\n---\n\n"
+        "# Target B\n\n## Section B\n\n" + ("b" * (MAX_SKILL_BODY_BYTES + 200)) + "\n",
+        encoding="utf-8",
+    )
+
+    # R68-Cold-S1: oversized skill A ships upstream references/full-skill.md WITHOUT references/full.md
+    r68_oversized_a = r68_src / "skills" / "r68-oversized-a"
+    (r68_oversized_a / "references").mkdir(parents=True)
+    (r68_oversized_a / "references" / "full-skill.md").write_text(
+        "# Upstream Notes\n", encoding="utf-8"
+    )
+    (r68_oversized_a / "SKILL.md").write_text(
+        "---\nname: r68-oversized-a\ndescription: Oversized A with upstream full-skill.md\n---\n\n"
+        "# Oversized A\n\n## Deep Target Section\n\n"
+        "See [B](../r68-target-b/SKILL.md#section-b).\n\n"
+        + ("a" * (MAX_SKILL_BODY_BYTES + 200))
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Control: oversized skill shipping upstream references/full.md -> wraps into references/full-skill.md
+    r68_colliding = r68_src / "skills" / "r68-colliding-full"
+    (r68_colliding / "references").mkdir(parents=True)
+    (r68_colliding / "references" / "full.md").write_text("# Upstream Full\n", encoding="utf-8")
+    (r68_colliding / "SKILL.md").write_text(
+        "---\nname: r68-colliding-full\ndescription: Colliding full.md\n---\n\n"
+        "# Colliding\n\n## Colliding Heading\n\n" + ("c" * (MAX_SKILL_BODY_BYTES + 200)) + "\n",
+        encoding="utf-8",
+    )
+
+    # Sibling linker targeting both r68-oversized-a and r68-colliding-full
+    r68_linker = r68_src / "skills" / "r68-linker"
+    r68_linker.mkdir(parents=True)
+    (r68_linker / "SKILL.md").write_text(
+        "---\nname: r68-linker\ndescription: Linker skill\n---\n\n"
+        "# Linker\n\n"
+        "See [Deep](../r68-oversized-a/SKILL.md#deep-target-section) and "
+        "[Coll](../r68-colliding-full/SKILL.md#colliding-heading).\n",
+        encoding="utf-8",
+    )
+
+    # R68-Cold-S2 (a): initially oversized vendored skill WITH ${CLAUDE_PLUGIN_ROOT}
+    r68_ws_initial = r68_src / "skills" / "r68-ws-initial-root"
+    r68_ws_initial.mkdir(parents=True)
+    (r68_ws_initial / "SKILL.md").write_text(
+        "---\nname: r68-ws-initial-root\ndescription: Initially oversized with plugin root\n---\n\n"
+        "# Initial Root\n\n"
+        'Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/helper.py"`.\n\n'
+        + ("i" * (MAX_SKILL_BODY_BYTES + 200))
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # R68-Cold-S2 (b): borderline vendored skill WITH ${CLAUDE_PLUGIN_ROOT} that stays <= 24,000 B
+    # after Step 8 workspace rewrite and ONLY crosses 24,000 B during Step 8c anchor retargeting
+    r68_ws_border = r68_src / "skills" / "r68-ws-border-retarget"
+    r68_ws_border.mkdir(parents=True)
+    r68_border_prefix = (
+        "---\nname: r68-ws-border-retarget\ndescription: Borderline retarget wrap\n---\n\n"
+        "# Border Retarget\n\n"
+        'Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/border.py"`.\n'
+        "See [B](../r68-target-b/SKILL.md#section-b).\n\n"
+    )
+    r68_ws_step8_prefix_len = len(
+        r68_border_prefix.replace("${CLAUDE_PLUGIN_ROOT}", "${PACT_PLUGIN_ROOT}").encode("utf-8")
+    )
+    r68_border_pad = MAX_SKILL_BODY_BYTES - r68_ws_step8_prefix_len - 5
+    r68_border_text = r68_border_prefix + ("r" * r68_border_pad) + "\n"
+    assert (
+        len(
+            r68_border_text.replace("${CLAUDE_PLUGIN_ROOT}", "${PACT_PLUGIN_ROOT}").encode("utf-8")
+        )
+        == MAX_SKILL_BODY_BYTES - 4
+    )
+    (r68_ws_border / "SKILL.md").write_text(r68_border_text, encoding="utf-8")
+
+    r68_ws_target = tmp_path / "r68-cold-ws"
+    r68_ws_target.mkdir()
+    r68_ws_res = install_antigravity(
+        r68_src, scope="workspace", target=r68_ws_target, include_mcp=False, include_skills=True
+    )
+    r68_g_res = install_antigravity(
+        r68_src,
+        scope="global",
+        antigravity_home=tmp_path / "r68-cold-global",
+        include_mcp=False,
+        include_skills=True,
+    )
+
+    # Verify R68-Cold-S1 on both installs
+    for r68_res in (r68_ws_res, r68_g_res):
+        linker_md = (r68_res.plugin_dir / "skills" / "r68-linker" / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        assert "[Deep](../r68-oversized-a/references/full.md#deep-target-section)" in linker_md
+        assert "../r68-oversized-a/references/full-skill.md" not in linker_md
+        assert "[Coll](../r68-colliding-full/references/full-skill.md#colliding-heading)" in linker_md
+
+        a_dir = r68_res.plugin_dir / "skills" / "r68-oversized-a"
+        a_stub = (a_dir / "SKILL.md").read_text(encoding="utf-8")
+        a_full = (a_dir / "references" / "full.md").read_text(encoding="utf-8")
+        assert (a_dir / "references" / "full-skill.md").read_text(encoding="utf-8") == "# Upstream Notes\n"
+        assert "[B](../../r68-target-b/references/full.md#section-b)" in a_full
+        assert f"> **Full instructions ({len(a_full.encode('utf-8')):,} bytes)**:" in a_stub
+        assert len(a_stub.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+
+    # Verify R68-Cold-S2: Portable workspace note on workspace wrapped vendored skills with ${PACT_PLUGIN_ROOT}
+    ws_init_stub = (
+        r68_ws_res.plugin_dir / "skills" / "r68-ws-initial-root" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    ws_init_full = (
+        r68_ws_res.plugin_dir / "skills" / "r68-ws-initial-root" / "references" / "full.md"
+    ).read_text(encoding="utf-8")
+    assert len(ws_init_stub.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert "> **Portable workspace note**:" in ws_init_stub
+    assert "${PACT_PLUGIN_ROOT}/scripts/helper.py" in ws_init_full
+
+    # Newly-oversized-after-retargeting vendored skill in workspace also emits Portable workspace note
+    ws_border_stub = (
+        r68_ws_res.plugin_dir / "skills" / "r68-ws-border-retarget" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    ws_border_full = (
+        r68_ws_res.plugin_dir / "skills" / "r68-ws-border-retarget" / "references" / "full.md"
+    ).read_text(encoding="utf-8")
+    assert len(ws_border_stub.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert "> **Portable workspace note**:" in ws_border_stub
+    assert "${PACT_PLUGIN_ROOT}/scripts/border.py" in ws_border_full
+    assert "[B](../../r68-target-b/references/full.md#section-b)" in ws_border_full
+    ws_r68_manifest = json.loads(
+        (r68_ws_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
+    )
+    assert "r68-ws-border-retarget" in ws_r68_manifest["wrappedVendoredSkillNames"]
+
+    # Negative controls: workspace wrapped skill WITHOUT ${PACT_PLUGIN_ROOT} and global installs omit the note
+    ws_no_root_stub = (
+        r68_ws_res.plugin_dir / "skills" / "r68-target-b" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "> **Portable workspace note**:" not in ws_no_root_stub
+    g_init_stub = (
+        r68_g_res.plugin_dir / "skills" / "r68-ws-initial-root" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "> **Portable workspace note**:" not in g_init_stub
+    g_border_stub = (
+        r68_g_res.plugin_dir / "skills" / "r68-ws-border-retarget" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "> **Portable workspace note**:" not in g_border_stub
+
 
 def test_r15_n3_rules_workflow_count_bootstrap_only_edge_case_and_post_skills_actual_counts(
     tmp_path: Path,

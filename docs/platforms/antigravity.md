@@ -125,7 +125,8 @@ pact doctor --adapter antigravity
     `pact-config.json` vs activation drift, honoring `pact-config.json`
     `stateRoot` unless `--state-root` is passed, `mcp_config.json` live bounded
     subprocess `initialize` + `tools/list` 19-tool MCP probe, and zero symlinks
-    under `skills/`);
+    across all eight bundled subdirectories (`skills/`, `hooks/`, `protocols/`,
+    `reference/`, `agents/`, `rules/`, `scripts/`, `assets/`);
     - **Hook and MCP interpreter trust rule:** `pact doctor` first settles
       `effective_state_root` from `pact-config.json` (`stateRoot`) unless
       `--state-root` is passed, and enforces the exact same Python interpreter

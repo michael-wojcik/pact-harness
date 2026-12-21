@@ -208,7 +208,8 @@ _PLATFORM_NOTES = {
         "boundary-drain rule below in every specialist dispatch prompt (including the bootstrap "
         "secretary spawn).\n"
         "- Boundary drain (PACT v4.9.5): mirrored `inboxes/<name>.json` files under the team "
-        "directory are static empty existence witnesses (`{\"messages\": []}`), never populated "
+        "directory are static empty existence witnesses "
+        '(`{"name": "<member>", "team": "<team>", "messages": []}`), never populated '
         "from Antigravity's native `send_message` (which Antigravity delivers directly at turn "
         "start). Instruct teammates not to report `boundary-drain: inbox empty`, and instead to "
         "report `boundary-drain: unavailable — mirrored inbox is an existence witness only, not "

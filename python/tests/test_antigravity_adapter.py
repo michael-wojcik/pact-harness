@@ -17111,6 +17111,228 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
             marker_r29.write_bytes(orig_mk)
             os.chmod(marker_r29, 0o600)
 
+    # (6) R68-Cold-RS1: _plugin_roots_match & real warm worker readiness/reuse preserve
+    #     POSIX trailing-space plugin_root directories verbatim (no .strip()).
+    with tempfile.TemporaryDirectory(prefix="ag-r68-", dir="/tmp") as short_r68_raw:
+        space_plugin = Path(short_r68_raw) / "plugin "
+        (space_plugin / "hooks" / "shared").mkdir(parents=True)
+        (space_plugin / "hooks" / "shared" / "__init__.py").write_text("", encoding="utf-8")
+        (space_plugin / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+        assert bridge_mod._plugin_roots_match(str(space_plugin.resolve()), space_plugin) is True
+        assert (
+            bridge_mod._plugin_roots_match(
+                str(space_plugin.resolve()).rstrip(), space_plugin
+            )
+            is False
+        )
+        space_state = Path(short_r68_raw) / "st"
+        space_sock = default_antigravity_socket_path(space_state, space_plugin)
+        cfg_space = BridgeConfig(
+            mode="shadow",
+            enforce_gates=(),
+            default_role="lead",
+            plugin_root=space_plugin,
+            state_root=space_state,
+            warm_socket=space_sock,
+            warm_worker=True,
+            python=sys.executable,
+        )
+        space_pid: int | None = None
+        try:
+            assert (
+                bridge_mod._ensure_warm_worker(
+                    space_sock,
+                    config=cfg_space,
+                    plugin_root=space_plugin,
+                    state_root=space_state,
+                    budget_s=5.0,
+                )
+                is True
+            )
+            assert (
+                bridge_mod._ping_warm_socket(
+                    space_sock, expected_plugin_root=space_plugin
+                )
+                is True
+            )
+            assert (
+                bridge_mod._socket_matches_plugin_root(
+                    space_sock, space_plugin, state_root=space_state
+                )
+                is True
+            )
+            space_ident = json.loads(
+                Path(str(space_sock) + ".identity.json").read_text(encoding="utf-8")
+            )
+            space_pid = int(space_ident["pid"])
+            # Second _ensure_warm_worker call reuses the exact same trailing-space worker PID
+            assert (
+                bridge_mod._ensure_warm_worker(
+                    space_sock,
+                    config=cfg_space,
+                    plugin_root=space_plugin,
+                    state_root=space_state,
+                    budget_s=5.0,
+                )
+                is True
+            )
+            space_ident_2 = json.loads(
+                Path(str(space_sock) + ".identity.json").read_text(encoding="utf-8")
+            )
+            assert int(space_ident_2["pid"]) == space_pid
+        finally:
+            if space_pid is not None:
+                try:
+                    os.kill(space_pid, signal.SIGTERM)
+                except OSError:
+                    pass
+                reap_dl = time.monotonic() + 3.0
+                while time.monotonic() < reap_dl:
+                    try:
+                        os.kill(space_pid, 0)
+                    except OSError:
+                        break
+                    time.sleep(0.02)
+                else:
+                    try:
+                        os.kill(space_pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+
+    # (7) R68-Cold-S3: Post-stdout-flush pending advisory queue ack across PreInvocation,
+    #     PostInvocation, and concurrent enqueue_pending_steps tail preservation.
+    class _BrokenFlushStream(io.StringIO):
+        def flush(self) -> None:
+            raise BrokenPipeError("simulated flush pipe break")
+
+    class _BrokenWriteStream(io.StringIO):
+        def write(self, s: str) -> int:
+            raise BrokenPipeError("simulated write pipe break")
+
+    st_r68_s3 = r29_root / "st-r68-s3"
+    cfg_r68_s3_path = r29_root / "cfg-r68-s3.json"
+    cfg_r68_s3_path.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": [],
+                "defaultRole": "lead",
+                "pluginRoot": str(plugin_root()),
+                "stateRoot": str(st_r68_s3),
+                "python": sys.executable,
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # (a) PreInvocation stdout flush BrokenPipeError preserves pending queue for next PreInvocation
+    r68_pre_sid = "c6800001-1111-4111-8111-000000000001"
+    enqueue_pending_steps(
+        st_r68_s3,
+        r68_pre_sid,
+        [{"systemMessage": {"systemMessage": "R68_PREINV_ADVISORY"}}],
+    )
+    r68_pre_q = pending_queue_path(st_r68_s3, r68_pre_sid)
+    assert r68_pre_q.is_file()
+    r68_pre_frame = _base_frame(
+        "PreInvocation",
+        conversationId=r68_pre_sid,
+        invocationNum=1,
+        cwd=str(repo_r29),
+        workspacePaths=[str(repo_r29)],
+    )
+    with pytest.raises(BrokenPipeError):
+        run_cli_hook(
+            ["--config", str(cfg_r68_s3_path), "--event", "PreInvocation"],
+            stdin=io.StringIO(json.dumps(r68_pre_frame)),
+            stdout=_BrokenFlushStream(),
+            stderr=io.StringIO(),
+        )
+    assert r68_pre_q.is_file(), "pending queue must survive PreInvocation stdout BrokenPipeError"
+    r68_pre_out = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(cfg_r68_s3_path), "--event", "PreInvocation"],
+            stdin=io.StringIO(json.dumps(r68_pre_frame)),
+            stdout=r68_pre_out,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    r68_pre_res = json.loads(r68_pre_out.getvalue())
+    assert any(
+        "R68_PREINV_ADVISORY" in s.get("systemMessage", {}).get("systemMessage", "")
+        for s in r68_pre_res.get("injectSteps", [])
+    ), r68_pre_res
+    assert not r68_pre_q.exists(), "pending queue must be unlinked after healthy stdout flush"
+
+    # (b) PostInvocation stdout write BrokenPipeError preserves pending queue for next invocation
+    r68_post_sid = "c6800002-1111-4111-8111-000000000002"
+    enqueue_pending_steps(
+        st_r68_s3,
+        r68_post_sid,
+        [{"systemMessage": {"systemMessage": "R68_POSTINV_ADVISORY"}}],
+    )
+    r68_post_q = pending_queue_path(st_r68_s3, r68_post_sid)
+    assert r68_post_q.is_file()
+    r68_post_frame = _base_frame(
+        "PostInvocation",
+        conversationId=r68_post_sid,
+        cwd=str(repo_r29),
+        workspacePaths=[str(repo_r29)],
+    )
+    with pytest.raises(BrokenPipeError):
+        run_cli_hook(
+            ["--config", str(cfg_r68_s3_path), "--event", "PostInvocation"],
+            stdin=io.StringIO(json.dumps(r68_post_frame)),
+            stdout=_BrokenWriteStream(),
+            stderr=io.StringIO(),
+        )
+    assert r68_post_q.is_file(), "pending queue must survive PostInvocation stdout BrokenPipeError"
+    r68_post_out = io.StringIO()
+    assert (
+        run_cli_hook(
+            ["--config", str(cfg_r68_s3_path), "--event", "PostInvocation"],
+            stdin=io.StringIO(json.dumps(r68_post_frame)),
+            stdout=r68_post_out,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    r68_post_res = json.loads(r68_post_out.getvalue())
+    assert any(
+        "R68_POSTINV_ADVISORY" in s.get("systemMessage", {}).get("systemMessage", "")
+        for s in r68_post_res.get("injectSteps", [])
+    ), r68_post_res
+    assert not r68_post_q.exists()
+
+    # (c) Concurrent enqueue_pending_steps between drain and ack preserves newly appended tail
+    r68_conc_sid = "c6800003-1111-4111-8111-000000000003"
+    enqueue_pending_steps(
+        st_r68_s3,
+        r68_conc_sid,
+        [{"systemMessage": {"systemMessage": "R68_STEP_1"}}],
+    )
+    r68_conc_q = pending_queue_path(st_r68_s3, r68_conc_sid)
+    drained_r68_1, ack_r68_1 = bridge_mod._drain_pending_steps_with_ack(
+        st_r68_s3, r68_conc_sid
+    )
+    assert drained_r68_1 == [{"systemMessage": {"systemMessage": "R68_STEP_1"}}]
+    assert ack_r68_1 is not None and r68_conc_q.is_file()
+    enqueue_pending_steps(
+        st_r68_s3,
+        r68_conc_sid,
+        [{"systemMessage": {"systemMessage": "R68_STEP_2"}}],
+    )
+    ack_r68_1()
+    ack_r68_1()  # idempotent second call must not touch trimmed tail
+    assert r68_conc_q.is_file()
+    assert stat.S_IMODE(r68_conc_q.stat().st_mode) == 0o600
+    drained_r68_2 = drain_pending_steps(st_r68_s3, r68_conc_sid)
+    assert drained_r68_2 == [{"systemMessage": {"systemMessage": "R68_STEP_2"}}]
+    assert not r68_conc_q.exists()
+
     # R29-B1(e): record_team_member validates inboxes/ & inbox file BEFORE writing config.json
     # (1) Board-owned team: 0o755 or 0o2700 inboxes/ fails without mutating config.json or inboxes/ mode
     board_inboxes_r29 = team_dir_r29 / "inboxes"

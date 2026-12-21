@@ -4154,7 +4154,7 @@ def _retarget_split_skill_anchors(
         declared_desc = (
             str(front.get("description") or "").strip() or f"PACT {skill_name} skill"
         )
-        needs_note = is_cmd and portable_workspace and "${PACT_PLUGIN_ROOT}" in full_ref_text
+        needs_note = portable_workspace and "${PACT_PLUGIN_ROOT}" in full_ref_text
         wrapper_md = _render_wrapped_skill_md(
             name=declared_name,
             description=declared_desc,
@@ -4817,6 +4817,8 @@ def _install_wrapped_vendored_skill(
     previous_tracked_files: Sequence[str] = (),
     command_stem_map: Mapping[str, str] | None = None,
     md_transform: Callable[[str, int], str] | None = None,
+    portable_workspace: bool = False,
+    wrapped_ref_out: dict[str, str] | None = None,
 ) -> list[str]:
     """Populate a zero-symlink wrapped ``skills/<name>/`` dir whose ``SKILL.md`` stays ``<= 24,000`` bytes.
 
@@ -4933,15 +4935,19 @@ def _install_wrapped_vendored_skill(
     declared_desc = (
         str(frontmatter.get("description") or "").strip() or f"PACT {skill_name} skill"
     )
+    full_ref_rel = f"references/{full_ref_name}"
     wrapper_text = _render_wrapped_skill_md(
         name=declared_name,
         description=declared_desc,
         full_body=body,
-        full_ref_rel=f"references/{full_ref_name}",
+        full_ref_rel=full_ref_rel,
+        portable_plugin_root_note=(portable_workspace and "${PACT_PLUGIN_ROOT}" in shifted_full),
         full_ref_bytes=written_full_bytes,
     )
     _write_text_nofollow(dest_skill_dir / "SKILL.md", wrapper_text)
     written_files.append("SKILL.md")
+    if wrapped_ref_out is not None:
+        wrapped_ref_out[skill_name] = full_ref_rel
 
     final_files = sorted(set(written_files))
     if previous_tracked_files:
@@ -5859,6 +5865,7 @@ def install_antigravity(
         generated_commands: list[str] = []
         wrapped_command_skills: list[str] = []
         wrapped_vendored_skills: list[str] = []
+        wrapped_vendored_refs: dict[str, str] = {}
 
         if include_skills:
             _ensure_real_dir(skills_dir)
@@ -5963,6 +5970,8 @@ def install_antigravity(
                         previous_tracked_files=prev_files,
                         command_stem_map=command_stem_map,
                         md_transform=_skill_md_transform,
+                        portable_workspace=portable_ws,
+                        wrapped_ref_out=wrapped_vendored_refs,
                     )
                     copied_vendored.append(skill_name)
                     wrapped_vendored_skills.append(skill_name)
@@ -6176,11 +6185,9 @@ def install_antigravity(
                 cmd_name: "references/full.md" for cmd_name in wrapped_command_skills
             }
             for vend_name in wrapped_vendored_skills:
-                vend_files = owned_skill_files.get(vend_name, ())
-                if "references/full-skill.md" in vend_files:
-                    wrapped_skill_refs[vend_name] = "references/full-skill.md"
-                else:
-                    wrapped_skill_refs[vend_name] = "references/full.md"
+                wrapped_skill_refs[vend_name] = wrapped_vendored_refs.get(
+                    vend_name, "references/full.md"
+                )
             if wrapped_skill_refs:
                 owned_md_files: list[Path] = []
                 for rel_proto in bundled_protocols:
