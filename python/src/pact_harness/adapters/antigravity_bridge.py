@@ -87,6 +87,7 @@ from .antigravity import (
     is_child_conversation,
     is_lead_agent_type,
     normalize_tool_arguments,
+    resolve_frame_project_dir,
     root_conversation_id,
     sanitize_session_id,
 )
@@ -1775,13 +1776,18 @@ def _is_synthetic_session_key(raw_session_id: str | None, session_key: str) -> b
 def _normalize_project_key(project_dir: str | None) -> str | None:
     if not isinstance(project_dir, str) or not project_dir.strip():
         return None
-    raw = project_dir.strip()
-    if raw == ".":
+    if project_dir == "." or any(ord(ch) < 32 or ord(ch) == 127 for ch in project_dir):
         return None
     try:
-        return str(Path(raw).resolve())
+        candidate = Path(project_dir)
+    except (OSError, ValueError):
+        return None
+    if not candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    try:
+        return str(candidate.resolve())
     except (OSError, RuntimeError, ValueError):
-        return os.path.normpath(raw)
+        return project_dir
 
 
 def _projects_match(window_project: str | None, incoming_project: str | None) -> bool:
@@ -1858,21 +1864,18 @@ def _sanitize_teammate_agent_type(value: Any) -> str | None:
 
 
 def _sanitize_project_dir(value: Any) -> str | None:
-    """Return a validated absolute project directory string without control chars or ``..``, or None (R36-S2)."""
-    if not isinstance(value, str):
+    """Return a validated absolute project directory string without control chars or ``..``, or None (R36-S2 / R60-C-S1)."""
+    if not isinstance(value, str) or not value.strip():
         return None
-    cleaned = value.strip()
-    if not cleaned or cleaned == ".":
-        return None
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+    if value == "." or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
         return None
     try:
-        path = Path(cleaned)
+        path = Path(value)
     except (ValueError, OSError):
         return None
     if not path.is_absolute() or ".." in path.parts:
         return None
-    return cleaned
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -2542,8 +2545,8 @@ def record_spawned_children(
 
     def _match_explicit_spec(
         hint_type: str | None, hint_name: str | None
-    ) -> tuple[int | None, bool]:
-        """Return ``(unique_spec_idx_or_None, explicit_conflict)`` for ``(hint_type, hint_name)``."""
+    ) -> tuple[int | None, bool, bool]:
+        """Return ``(unique_spec_idx_or_None, explicit_conflict, matched_by_name)`` for ``(hint_type, hint_name)``."""
         if hint_name is not None:
             exact = [
                 s_idx
@@ -2557,7 +2560,13 @@ def record_spawned_children(
                 if _names_match_slug(hint_name, s_name)
                 and not _types_conflict(hint_type, s_type)
             ]
-            if not candidates and hint_type is not None:
+            if candidates:
+                return (
+                    (candidates[0] if len(candidates) == 1 else None),
+                    False,
+                    len(candidates) == 1,
+                )
+            if hint_type is not None:
                 # R45-S1: if hint_name matches any named spec in child_specs, this child
                 # carries a cross-field conflict (named Spec A + conflicting typeName B)
                 # and must NOT fall back onto a nameless spec or poison spec_claim_counts.
@@ -2567,7 +2576,7 @@ def record_spawned_children(
                     for _s_type, s_name, _s_src in spec_infos
                 )
                 if hint_claims_named_spec:
-                    return None, True
+                    return None, True, False
                 # Never steal a spec whose Name explicitly differs from hint_name or was
                 # tagged explicit_blocked; allow type-only fallback strictly against
                 # genuinely nameless specs (s_name is None and s_src is None).
@@ -2583,8 +2592,9 @@ def record_spawned_children(
                     s_type is not None and _types_conflict(hint_type, s_type)
                     for s_type, _s_name, _s_src in spec_infos
                 ):
-                    return None, True
-            return (candidates[0] if len(candidates) == 1 else None), False
+                    return None, True, False
+                return (candidates[0] if len(candidates) == 1 else None), False, False
+            return None, False, False
         if hint_type is not None:
             candidates = [
                 s_idx
@@ -2595,9 +2605,44 @@ def record_spawned_children(
                 s_type is not None and _types_conflict(hint_type, s_type)
                 for s_type, _s_name, _s_src in spec_infos
             ):
-                return None, True
-            return (candidates[0] if len(candidates) == 1 else None), False
-        return None, False
+                return None, True, False
+            return (candidates[0] if len(candidates) == 1 else None), False, False
+        return None, False, False
+
+    def _collect_bad_child_claims(
+        key_slots: Sequence[_SpawnedChildSlot],
+    ) -> tuple[set[int], set[int]]:
+        """Return ``(strong_contested, type_contested)`` spec indices claimed by a bad child (R60-A-S1/C-S3)."""
+        strong_contested: set[int] = set()
+        type_contested: set[int] = set()
+        for raw_slot in key_slots:
+            if not raw_slot.structured:
+                continue
+            matched_named_spec = False
+            if raw_slot.agent_name is not None:
+                for s_idx, (_s_type, s_name, _s_src) in enumerate(spec_infos):
+                    if s_name is not None and (
+                        _names_match_exact(raw_slot.agent_name, s_name)
+                        or _names_match_slug(raw_slot.agent_name, s_name)
+                    ):
+                        strong_contested.add(s_idx)
+                        type_contested.add(s_idx)
+                        matched_named_spec = True
+            if raw_slot.agent_type is not None:
+                if raw_slot.agent_name is None and not raw_slot.name_blocked:
+                    for s_idx, (s_type, _s_name, _s_src) in enumerate(spec_infos):
+                        if s_type is not None and not _types_conflict(
+                            raw_slot.agent_type, s_type
+                        ):
+                            strong_contested.add(s_idx)
+                            type_contested.add(s_idx)
+                elif not matched_named_spec:
+                    for s_idx, (s_type, _s_name, _s_src) in enumerate(spec_infos):
+                        if s_type is not None and not _types_conflict(
+                            raw_slot.agent_type, s_type
+                        ):
+                            type_contested.add(s_idx)
+        return strong_contested, type_contested
 
     # Each entry: (child_id, lead_spec_type, lead_spec_name, lead_name_source, is_conflict)
     resolved_assignments: list[tuple[str, str | None, str | None, str | None, bool]] = []
@@ -2663,6 +2708,21 @@ def record_spawned_children(
                     has_struct and (conflicted or name_blocked or type_blocked)
                     for _mt, _mn, conflicted, has_struct, _op, name_blocked, type_blocked in merged_single.values()
                 )
+                single_strong_contested: set[int] = set()
+                single_type_contested: set[int] = set()
+                for ck, (
+                    _mt,
+                    _mn,
+                    conflicted,
+                    has_struct,
+                    _op,
+                    name_blocked,
+                    type_blocked,
+                ) in merged_single.items():
+                    if has_struct and (conflicted or name_blocked or type_blocked):
+                        s_strong, s_type_c = _collect_bad_child_claims(slots_by_key[ck])
+                        single_strong_contested.update(s_strong)
+                        single_type_contested.update(s_type_c)
                 winner_key: str | None = None
                 use_winner_mode = False
                 if shared_name is not None and any_named:
@@ -2705,26 +2765,30 @@ def record_spawned_children(
                         and not (m_type is not None and _types_conflict(m_type, shared_type))
                         and _names_match_slug(m_name, shared_name)
                     ]
-                    conflicted_claims_name = any(
-                        s.structured
-                        and s.agent_name is not None
-                        and (
-                            _names_match_exact(s.agent_name, shared_name)
-                            or _names_match_slug(s.agent_name, shared_name)
-                        )
-                        for ck, (
-                            _mt,
-                            _mn,
+                    other_clean_nameless_claims_type = any(
+                        has_struct
+                        and not conflicted
+                        and not name_blocked
+                        and not type_blocked
+                        and m_name is None
+                        and m_type is not None
+                        and shared_type is not None
+                        and not _types_conflict(m_type, shared_type)
+                        for _ck, (
+                            m_type,
+                            m_name,
                             conflicted,
                             has_struct,
                             _op,
                             name_blocked,
                             type_blocked,
                         ) in merged_single.items()
-                        if has_struct and (conflicted or name_blocked or type_blocked)
-                        for s in slots_by_key[ck]
                     )
-                    if len(matched_keys) == 1 and not conflicted_claims_name:
+                    if (
+                        len(matched_keys) == 1
+                        and 0 not in single_strong_contested
+                        and not other_clean_nameless_claims_type
+                    ):
                         winner_key = matched_keys[0]
                 elif shared_type is not None and any_typed:
                     use_winner_mode = True
@@ -2746,23 +2810,7 @@ def record_spawned_children(
                         and m_type is not None
                         and not _types_conflict(m_type, shared_type)
                     ]
-                    conflicted_claims_type = any(
-                        s.structured
-                        and s.agent_type is not None
-                        and not _types_conflict(s.agent_type, shared_type)
-                        for ck, (
-                            _mt,
-                            _mn,
-                            conflicted,
-                            has_struct,
-                            _op,
-                            name_blocked,
-                            type_blocked,
-                        ) in merged_single.items()
-                        if has_struct and (conflicted or name_blocked or type_blocked)
-                        for s in slots_by_key[ck]
-                    )
-                    if len(type_matched) == 1 and not conflicted_claims_type:
+                    if len(type_matched) == 1 and 0 not in single_type_contested:
                         winner_key = type_matched[0]
                 elif any_named or any_typed or any_conflicted:
                     # Nameless single-spec spawn returned >1 children carrying structured
@@ -2821,9 +2869,11 @@ def record_spawned_children(
                 child_key: _merge_child_hints(key_slots)
                 for child_key, key_slots in slots_by_key.items()
             }
-            proposed_spec_by_key: dict[str, int] = {}
+            proposed_spec_by_key: dict[str, tuple[int, bool]] = {}
             spec_conflict_by_key: dict[str, bool] = {}
             spec_claim_counts: dict[int, int] = {}
+            strong_contested_specs: set[int] = set()
+            type_contested_specs: set[int] = set()
             for child_key, (
                 m_type,
                 m_name,
@@ -2840,46 +2890,19 @@ def record_spawned_children(
                         # R47-C-B2 / R52-C-B1: lead-impersonating Name/Role/TypeName in result
                         # MUST NOT strip hint_name/hint_type to None and fall back to spec matching.
                         spec_conflict_by_key[child_key] = True
-                    # R59-C-B1: Mirror single-spec pre-merge claim accounting so a conflicted or
-                    # lead-impersonating sibling claiming a spec still contests spec_claim_counts
-                    # and prevents a competing sibling from winning sole ownership of that inbox.
-                    contested_specs: set[int] = set()
-                    for raw_slot in slots_by_key[child_key]:
-                        if not raw_slot.structured:
-                            continue
-                        matched_named_spec = False
-                        if raw_slot.agent_name is not None:
-                            for s_idx, (_s_type, s_name, _s_src) in enumerate(spec_infos):
-                                if s_name is not None and (
-                                    _names_match_exact(raw_slot.agent_name, s_name)
-                                    or _names_match_slug(raw_slot.agent_name, s_name)
-                                ):
-                                    contested_specs.add(s_idx)
-                                    matched_named_spec = True
-                        if raw_slot.agent_type is not None:
-                            if raw_slot.agent_name is None:
-                                for s_idx, (s_type, _s_name, _s_src) in enumerate(spec_infos):
-                                    if s_type is not None and not _types_conflict(
-                                        raw_slot.agent_type, s_type
-                                    ):
-                                        contested_specs.add(s_idx)
-                            elif not matched_named_spec:
-                                for s_idx, (s_type, s_name, s_src) in enumerate(spec_infos):
-                                    if (
-                                        s_name is None
-                                        and s_src is None
-                                        and s_type is not None
-                                        and not _types_conflict(raw_slot.agent_type, s_type)
-                                    ):
-                                        contested_specs.add(s_idx)
-                    for s_idx in contested_specs:
-                        spec_claim_counts[s_idx] = spec_claim_counts.get(s_idx, 0) + 1
+                    # R59-C-B1 / R60-A-S1 / R60-C-S3: Unified two-tier pre-merge claim
+                    # contestation matching single-spec semantics.
+                    s_strong, s_type_c = _collect_bad_child_claims(slots_by_key[child_key])
+                    strong_contested_specs.update(s_strong)
+                    type_contested_specs.update(s_type_c)
                     continue
-                matched_idx, spec_conflict = _match_explicit_spec(m_type, m_name)
+                matched_idx, spec_conflict, matched_by_name = _match_explicit_spec(
+                    m_type, m_name
+                )
                 if spec_conflict:
                     spec_conflict_by_key[child_key] = True
                 if matched_idx is not None:
-                    proposed_spec_by_key[child_key] = matched_idx
+                    proposed_spec_by_key[child_key] = (matched_idx, matched_by_name)
                     spec_claim_counts[matched_idx] = spec_claim_counts.get(matched_idx, 0) + 1
 
             for pos, (
@@ -2895,11 +2918,22 @@ def record_spawned_children(
                 ),
             ) in enumerate(merged_by_key.items()):
                 cid = canonical_id_by_key[child_key]
-                matched_idx = proposed_spec_by_key.get(child_key)
+                proposed = proposed_spec_by_key.get(child_key)
+                if proposed is not None:
+                    matched_idx, matched_by_name = proposed
+                    is_contested = (
+                        matched_idx in strong_contested_specs
+                        if matched_by_name
+                        else matched_idx in type_contested_specs
+                    )
+                else:
+                    matched_idx = None
+                    is_contested = False
                 if (
                     not conflicted
                     and matched_idx is not None
                     and spec_claim_counts.get(matched_idx, 0) == 1
+                    and not is_contested
                 ):
                     s_type, s_name, s_src = spec_infos[matched_idx]
                     resolved_assignments.append((cid, s_type, s_name, s_src, False))
@@ -3620,15 +3654,7 @@ def _frame_has_explicit_identity(payload: Mapping[str, Any]) -> bool:
 
 
 def _project_dir_from_payload(payload: Mapping[str, Any]) -> str | None:
-    paths_val = payload.get("workspacePaths")
-    if isinstance(paths_val, (list, tuple)):
-        for item in paths_val:
-            if isinstance(item, str) and item.strip():
-                return item.strip()
-    cwd_val = payload.get("cwd")
-    if isinstance(cwd_val, str) and cwd_val.strip():
-        return cwd_val.strip()
-    return None
+    return resolve_frame_project_dir(payload)
 
 
 def _is_bootstrap_prompt_trigger(payload: Mapping[str, Any]) -> bool:
@@ -3699,10 +3725,14 @@ def _bootstrap_allowed_plugin_roots(
             pass
 
     for base in (payload.get("cwd"), project_dir):
-        if isinstance(base, str) and base.strip() and "\x00" not in base:
+        if (
+            isinstance(base, str)
+            and base.strip()
+            and not any(ord(ch) < 32 or ord(ch) == 127 for ch in base)
+        ):
             try:
                 _add(
-                    _expand_path_strict(base.strip().replace("\\", "/"), label="project_dir")
+                    _expand_path_strict(base.replace("\\", "/"), label="project_dir")
                     / ".agents"
                     / "plugins"
                     / "pact"
@@ -3773,9 +3803,9 @@ def _is_bootstrap_read_trigger(
             base_dir = project_dir
         if not isinstance(base_dir, str) or not base_dir.strip():
             return False
-        base_cleaned = base_dir.strip().replace("\\", "/")
-        if "\x00" in base_cleaned:
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in base_dir):
             return False
+        base_cleaned = base_dir.replace("\\", "/")
         try:
             raw_path = _expand_path_strict(base_cleaned, label="cwd") / raw_path
         except ValueError:
@@ -4237,17 +4267,20 @@ def _acquire_legacy_projection_lock(state_root: Path) -> Iterator[None]:
 
 
 def _normalize_team_cwd(cwd: str | None) -> str:
-    """Resolve empty or relative team member ``cwd`` to an absolute path (R6-B2)."""
-    raw = str(cwd or "").strip()
+    """Resolve empty or relative team member ``cwd`` to an absolute path without stripping spaces (R6-B2 / R60-C-S1)."""
+    raw = cwd if isinstance(cwd, str) else ""
+    if not raw.strip():
+        try:
+            return str(Path.cwd().resolve())
+        except OSError:
+            return "."
     try:
-        if raw:
-            return str(_expand_path_strict(raw, label="cwd").resolve())
-        return str(Path.cwd().resolve())
+        return str(_expand_path_strict(raw, label="cwd").resolve())
     except (OSError, ValueError, RuntimeError):
         try:
-            return os.path.abspath(raw or ".")
+            return os.path.abspath(raw)
         except OSError:
-            return raw or "."
+            return raw
 
 
 def _ensure_team_locked(
@@ -5910,22 +5943,21 @@ def _drain_board_messages(
     candidate_dirs: list[str] = []
     seen_proj_keys: set[str] = set()
     for cand in (project_dir, safe_fallback):
-        if not isinstance(cand, str):
+        if not isinstance(cand, str) or not cand.strip():
             continue
-        cleaned = cand.strip()
-        if not cleaned:
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in cand):
             continue
         strict_key: str | None = None
-        if _sanitize_project_dir(cleaned) is not None:
+        if _sanitize_project_dir(cand) is not None:
             try:
-                strict_key = str(Path(cleaned).resolve(strict=True))
+                strict_key = str(Path(cand).resolve(strict=True))
             except (OSError, RuntimeError, ValueError):
                 strict_key = None
         if strict_key is not None:
             if strict_key in seen_proj_keys:
                 continue
             seen_proj_keys.add(strict_key)
-        candidate_dirs.append(cleaned)
+        candidate_dirs.append(cand)
 
     drained: Any = None
     effective_project_dir: str | None = None

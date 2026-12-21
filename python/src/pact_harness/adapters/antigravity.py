@@ -1043,8 +1043,8 @@ def _first_workspace_path(frame: Mapping[str, Any]) -> str | None:
 
 def _session_from_frame(frame: Mapping[str, Any]) -> SessionRef:
     """Build SessionRef, resolving relative/tilde cwd against workspacePaths."""
-    first_ws = _first_workspace_path(frame)
-    cwd, project_dir = _resolve_frame_session_paths(frame.get("cwd"), first_ws)
+    raw_ws = frame.get("workspacePaths")
+    cwd, project_dir = _resolve_frame_session_paths(frame.get("cwd"), raw_ws)
     transcript_path = _string(frame.get("transcriptPath"))
     return SessionRef(
         id=sanitize_session_id(frame.get("conversationId")),
@@ -1716,11 +1716,15 @@ class AntigravityAdapter:
 
     def hook_env(self, event: EventV1, context: AdapterContext) -> HookEnv:
         """Build the child environment for one hook invocation per ABI §5."""
+        raw_proj = event.session.project_dir or event.session.cwd
+        safe_proj = (
+            raw_proj if (isinstance(raw_proj, str) and "\x00" not in raw_proj) else None
+        )
         return build_hook_env(
             state_root=context.state_root,
             plugin_root=context.plugin_root,
             session_id=event.session.id,
-            project_dir=event.session.project_dir or event.session.cwd,
+            project_dir=safe_proj,
             harness_pid=context.harness_pid,
             base_env=context.env_values(),
         )
@@ -1815,7 +1819,7 @@ def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
             raise ClaudeMdSimulationError(
                 f"refusing simulation on unexpandable home path: {file_path!r}: {exc}"
             ) from exc
-    target = Path(cleaned)
+    target = Path(file_path)
     if not target.is_absolute() and base_dir:
         base_cleaned = base_dir.strip()
         if base_cleaned.startswith("~"):
@@ -1902,7 +1906,7 @@ def _resolve_cwd_candidate(
     if (
         not isinstance(raw_cwd, str)
         or not raw_cwd.strip()
-        or any(ch in raw_cwd for ch in ("\x00", "\r", "\n"))
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_cwd)
     ):
         return None
     from ..paths import expand_tilde_path_strict
@@ -1922,7 +1926,7 @@ def _resolve_cwd_candidate(
         if (
             not isinstance(base_cwd, str)
             or not base_cwd.strip()
-            or any(ch in base_cwd for ch in ("\x00", "\r", "\n"))
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in base_cwd)
         ):
             return None
         if base_cwd.startswith("~"):
@@ -1940,12 +1944,13 @@ def _resolve_cwd_candidate(
         candidate_abs = os.path.join(base_resolved, raw_cwd)
 
     joined = _collapse_dot_segments_only(candidate_abs)
-    if not resolve_dotdot:
-        return joined
-
-    if ".." in joined.split("/"):
+    if resolve_dotdot:
         try:
-            return os.path.realpath(joined, strict=True)
+            st = os.stat(joined)
+            if ".." in joined.split("/"):
+                if not stat.S_ISDIR(st.st_mode):
+                    return joined
+                return os.path.realpath(joined, strict=True)
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 if strict:
@@ -1953,31 +1958,31 @@ def _resolve_cwd_candidate(
                         f"symlink loop in run_command Cwd: {raw_cwd!r}"
                     ) from exc
                 return None
-            # ENOENT / ENOTDIR: never lexically fold '..' over missing/non-dir segments.
+            # ENOENT / ENOTDIR / EACCES / ENAMETOOLONG / ESTALE:
+            # Never lexically fold '..' past missing, non-dir, or inaccessible segments.
             return joined
-
-    try:
-        os.stat(joined)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            if strict:
-                raise RunCommandCwdError(
-                    f"symlink loop in run_command Cwd: {raw_cwd!r}"
-                ) from exc
-            return None
     return joined
 
 
+def _first_valid_workspace_path(workspace_paths: Any) -> str | None:
+    """Return the first valid resolved path in ``workspacePaths`` (R60-C-S2)."""
+    if isinstance(workspace_paths, str):
+        return _resolve_cwd_candidate(workspace_paths, None, resolve_dotdot=False)
+    if isinstance(workspace_paths, (list, tuple)):
+        for item in workspace_paths:
+            if isinstance(item, str):
+                resolved = _resolve_cwd_candidate(item, None, resolve_dotdot=False)
+                if resolved is not None:
+                    return resolved
+    return None
+
+
 def _resolve_frame_session_paths(
-    raw_cwd_val: Any, first_ws: str | None
+    raw_cwd_val: Any, workspace_paths: Any
 ) -> tuple[str, str]:
-    """Resolve ``(cwd, project_dir)`` from a raw Antigravity hook frame (R58-C-B1 / R59-B1/B3)."""
+    """Resolve ``(cwd, project_dir)`` from a raw Antigravity hook frame (R58-C-B1 / R59-B1/B3 / R60-C-S2)."""
     raw_cwd = _string(raw_cwd_val)
-    resolved_ws = (
-        _resolve_cwd_candidate(first_ws, None, resolve_dotdot=False)
-        if first_ws is not None
-        else None
-    )
+    resolved_ws = _first_valid_workspace_path(workspace_paths)
     if resolved_ws is not None:
         if raw_cwd is not None:
             resolved_cwd = _resolve_cwd_candidate(
@@ -1989,10 +1994,29 @@ def _resolve_frame_session_paths(
         return cwd, resolved_ws
     if raw_cwd is not None:
         resolved_cwd = _resolve_cwd_candidate(raw_cwd, None, resolve_dotdot=False)
-        cwd = resolved_cwd if resolved_cwd is not None else raw_cwd
-        return cwd, first_ws or cwd
-    cwd = first_ws or "."
-    return cwd, first_ws or cwd
+        if resolved_cwd is not None:
+            return resolved_cwd, resolved_cwd
+        safe_proj = (
+            "."
+            if (
+                any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_cwd)
+                or raw_cwd.startswith("~")
+            )
+            else raw_cwd
+        )
+        return raw_cwd, safe_proj
+    return ".", "."
+
+
+def resolve_frame_project_dir(frame: Mapping[str, Any]) -> str | None:
+    """Return the first validated absolute workspace/cwd project directory from ``frame`` (R60-C-S2)."""
+    ws = _first_valid_workspace_path(frame.get("workspacePaths"))
+    if ws is not None:
+        return ws
+    raw_cwd = _string(frame.get("cwd"))
+    if raw_cwd is not None:
+        return _resolve_cwd_candidate(raw_cwd, None, resolve_dotdot=False)
+    return None
 
 
 def _resolve_run_command_cwd(
@@ -2042,11 +2066,10 @@ def _trusted_roots(roots: Sequence[str | None]) -> tuple[set[Path], tuple[Path, 
     for raw in roots:
         if not isinstance(raw, str) or not raw.strip():
             continue
-        cleaned_raw = raw.strip()
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+            continue
         try:
-            expanded = expand_tilde_path_strict(
-                cleaned_raw if cleaned_raw.startswith("~") else raw
-            )
+            expanded = expand_tilde_path_strict(raw)
         except (OSError, ValueError, RuntimeError):
             continue
         if (
@@ -2055,10 +2078,19 @@ def _trusted_roots(roots: Sequence[str | None]) -> tuple[set[Path], tuple[Path, 
             and expanded != Path(expanded.anchor)
         ):
             raw_list.append(expanded)
-        try:
-            candidate = expanded.resolve()
-        except (OSError, ValueError, RuntimeError):
-            continue
+        if ".." in expanded.parts:
+            try:
+                st = os.stat(expanded)
+                if not stat.S_ISDIR(st.st_mode):
+                    continue
+                candidate = expanded.resolve(strict=True)
+            except (OSError, ValueError, RuntimeError):
+                continue
+        else:
+            try:
+                candidate = expanded.resolve()
+            except (OSError, ValueError, RuntimeError):
+                continue
         if candidate != Path(candidate.anchor):
             resolved_set.add(candidate)
     return resolved_set, tuple(raw_list)
@@ -2262,6 +2294,7 @@ __all__ = [
     "is_lead_agent_type",
     "normalize_events",
     "normalize_tool_arguments",
+    "resolve_frame_project_dir",
     "root_conversation_id",
     "sanitize_id",
     "sanitize_session_id",

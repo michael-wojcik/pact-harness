@@ -2916,7 +2916,9 @@ def test_r15_s1_component_cwd_walk_rejects_loops_dangling_dotdot_files_whitespac
         ("regular_file_prefix", f"{readme}/sub", "malformed_state"),
         ("file_symlink_prefix", f"{project / 'file_link'}/sub", "malformed_state"),
         ("leading_whitespace", f" {project}", "malformed_state"),
-        ("trailing_whitespace", f"{project} ", "malformed_state"),
+        ("trailing_whitespace", f"{project} ", "legacy_root_unowned"),
+        ("trailing_tab", f"{project}\t", "malformed_state"),
+        ("trailing_newline", f"{project}\n", "malformed_state"),
     )
 
     for label, bad_cwd, expected_ord2_code in rejected_cases:
@@ -3049,6 +3051,179 @@ def test_r15_s1_component_cwd_walk_rejects_loops_dangling_dotdot_files_whitespac
     doc2_ok = json.loads(cfg2_path.read_text(encoding="utf-8"))
     nested_m2 = [m for m in doc2_ok["members"] if m["name"] == "wt-nested"]
     assert len(nested_m2) == 1 and nested_m2[0]["cwd"] == str(project)
+
+    # R60-C-S1: Even when a real sibling directory Path(f"{project} ") exists on disk,
+    # cwd = f"{project} " is STILL rejected with legacy_root_unowned in BOTH Order 1 and Order 2.
+    sibling_space = Path(f"{project} ")
+    sibling_space.mkdir()
+    st_sib1 = tmp_path / "state-r60-o1-existing-sibling-space"
+    cfg_sib1 = _write_bridge_team(
+        st_sib1,
+        "session-r60-sib1",
+        session_id="sid-r60-sib1",
+        mirrored_by="antigravity-bridge",
+        cwd=project,
+    )
+    sib_doc1 = json.loads(cfg_sib1.read_text(encoding="utf-8"))
+    sib_doc1["members"].append(
+        {
+            "agentId": "peer@session-r60-sib1",
+            "name": "peer-coder",
+            "agentType": "pact-backend-coder",
+            "cwd": str(sibling_space),
+            "joinedAt": 1734500009000,
+            "backendType": "in-process",
+            "mirroredBy": "antigravity-bridge",
+        }
+    )
+    cfg_sib1.write_text(json.dumps(sib_doc1, indent=2) + "\n", encoding="utf-8")
+    cfg_sib1.chmod(0o600)
+    before_sib1 = cfg_sib1.read_bytes()
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {"project_dir": str(project), "session_id": "sid-r60-sib1", "team": "session-r60-sib1"},
+            ToolOptions(adapter_id="antigravity", state_root=st_sib1),
+        ),
+        "legacy_root_unowned",
+    )
+    assert cfg_sib1.read_bytes() == before_sib1
+
+    cfg2_path.write_bytes(clean_bytes)
+    cfg2_path.chmod(0o600)
+    sib_doc2 = json.loads(cfg2_path.read_text(encoding="utf-8"))
+    sib_doc2["members"].append(
+        {
+            "agentId": "peer@session-r15-s1",
+            "name": "peer-coder",
+            "agentType": "pact-backend-coder",
+            "cwd": str(sibling_space),
+            "joinedAt": 1734500009000,
+            "backendType": "in-process",
+            "mirroredBy": "antigravity-bridge",
+        }
+    )
+    cfg2_path.write_text(json.dumps(sib_doc2, indent=2) + "\n", encoding="utf-8")
+    cfg2_path.chmod(0o600)
+    before_sib2 = cfg2_path.read_bytes()
+    _error(
+        call_board_tool(
+            "pact_task_create",
+            {**lead2, "subject": "Reject existing sibling space", "description": "r60"},
+            opt2,
+        ),
+        "legacy_root_unowned",
+    )
+    assert cfg2_path.read_bytes() == before_sib2
+
+    # R60-C-S1 positive controls: legitimate POSIX trailing-space project directory
+    # succeeds in BOTH Order 1 (Board.create_team adoption) and Order 2 (Board.create_task
+    # preservation with existing subdir and deleted worktree), preserving str(project_space) verbatim.
+    project_space = (tmp_path / "repo-r15-space ").resolve()
+    project_space.mkdir()
+    sub_space = project_space / "sub"
+    sub_space.mkdir()
+    wt_space = project_space / ".worktrees" / "feat"
+    wt_space.mkdir(parents=True)
+    shutil.rmtree(project_space / ".worktrees")
+    assert not (project_space / ".worktrees").exists()
+
+    st_sp1 = tmp_path / "state-r60-space-o1"
+    cfg_sp1 = _write_bridge_team(
+        st_sp1,
+        "session-r60-sp1",
+        session_id="sid-r60-sp1",
+        mirrored_by="antigravity-bridge",
+        cwd=project_space,
+    )
+    sp_doc1 = json.loads(cfg_sp1.read_text(encoding="utf-8"))
+    sp_doc1["members"].append(
+        {
+            "agentId": "sp-worker@session-r60-sp1",
+            "name": "sp-worker",
+            "agentType": "pact-backend-coder",
+            "cwd": str(project_space),
+            "joinedAt": 1734500010000,
+            "backendType": "in-process",
+            "mirroredBy": "antigravity-bridge",
+        }
+    )
+    cfg_sp1.write_text(json.dumps(sp_doc1, indent=2) + "\n", encoding="utf-8")
+    cfg_sp1.chmod(0o600)
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project_space),
+                "session_id": "sid-r60-sp1",
+                "team": "session-r60-sp1",
+            },
+            ToolOptions(adapter_id="antigravity", state_root=st_sp1),
+        )
+    )
+    adopted_sp1 = json.loads(cfg_sp1.read_text(encoding="utf-8"))
+    sp_m1 = [m for m in adopted_sp1["members"] if m["name"] == "sp-worker"]
+    assert len(sp_m1) == 1 and sp_m1[0]["cwd"] == str(project_space)
+
+    st_sp2 = tmp_path / "state-r60-space-o2"
+    st_sp2.mkdir(mode=0o700)
+    st_sp2.chmod(0o700)
+    opt_sp2 = ToolOptions(adapter_id="antigravity", state_root=st_sp2)
+    created_sp2 = _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project_space),
+                "session_id": "sid-r60-sp2",
+                "team": "session-r60-sp2",
+            },
+            opt_sp2,
+        )
+    )
+    lead_sp2 = {
+        "project_dir": str(project_space),
+        "session_id": "sid-r60-sp2",
+        "team": "session-r60-sp2",
+        "actor": {"role": "lead", "name": "team-lead", "token": created_sp2["token"]},
+    }
+    cfg_sp2 = st_sp2 / "teams" / "session-r60-sp2" / "config.json"
+    sp_doc2 = json.loads(cfg_sp2.read_text(encoding="utf-8"))
+    sp_doc2["members"].extend(
+        [
+            {
+                "agentId": "sp-sub@session-r60-sp2",
+                "name": "sp-sub",
+                "agentType": "pact-backend-coder",
+                "cwd": str(sub_space),
+                "joinedAt": 1734500011000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            },
+            {
+                "agentId": "sp-wt@session-r60-sp2",
+                "name": "sp-wt",
+                "agentType": "pact-backend-coder",
+                "cwd": str(wt_space),
+                "joinedAt": 1734500012000,
+                "backendType": "in-process",
+                "mirroredBy": "antigravity-bridge",
+            },
+        ]
+    )
+    cfg_sp2.write_text(json.dumps(sp_doc2, indent=2) + "\n", encoding="utf-8")
+    cfg_sp2.chmod(0o600)
+    _ok(
+        call_board_tool(
+            "pact_task_create",
+            {**lead_sp2, "subject": "Trailing space project", "description": "r60-c-s1"},
+            opt_sp2,
+        )
+    )
+    final_sp2 = json.loads(cfg_sp2.read_text(encoding="utf-8"))
+    preserved_sp2 = {
+        m["name"]: m["cwd"] for m in final_sp2["members"] if m["name"] in {"sp-sub", "sp-wt"}
+    }
+    assert preserved_sp2 == {"sp-sub": str(project_space), "sp-wt": str(project_space)}
 
 
 def test_r25_b1_trailing_hyphen_sibling_bridge_mirror_coexists_while_foreign_and_board_slug_fail_closed(

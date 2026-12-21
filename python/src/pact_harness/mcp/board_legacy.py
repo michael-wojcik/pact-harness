@@ -124,19 +124,18 @@ def _resolve_contained_bridge_cwd(
     *,
     relative: str,
 ) -> Path:
-    """Resolve an Antigravity bridge member cwd without requiring deleted worktrees to exist (R14-B2/R15-S1).
+    """Resolve an Antigravity bridge member cwd without requiring deleted worktrees to exist (R14-B2/R15-S1/R60-C-S1).
 
     Walks components top-down with ``os.lstat`` and ``Path.resolve(strict=True)``
-    so deleted git worktrees under the project stay valid while raw ``.``/``..``
-    segments, leading/trailing whitespace, NUL bytes, relative paths, file
-    prefixes, symlink loops (self or multi-hop), and all dangling symlinks fail
-    closed.
+    so deleted git worktrees and legitimate POSIX trailing-space directories
+    under the project stay valid while raw ``.``/``..`` segments, leading
+    whitespace, ASCII control characters, relative paths, file prefixes,
+    symlink loops (self or multi-hop), and all dangling symlinks fail closed.
     """
     if (
         not isinstance(cwd, str)
-        or not cwd
-        or cwd != cwd.strip()
-        or "\x00" in cwd
+        or not cwd.strip()
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in cwd)
         or not cwd.startswith("/")
     ):
         raise BoardError("malformed_state", f"legacy bridge member cwd is invalid: {relative}")
@@ -619,7 +618,11 @@ class LegacyTransaction:
             if not isinstance(member, dict):
                 return False
             cwd = member.get("cwd")
-            if not isinstance(cwd, str) or not cwd.strip() or "\x00" in cwd:
+            if (
+                not isinstance(cwd, str)
+                or not cwd.strip()
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in cwd)
+            ):
                 return False
             cwd_path = Path(cwd)
             if not require_same_project:

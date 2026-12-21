@@ -3934,6 +3934,27 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
                 adapter.normalize(nohome_pre, default_role="lead")
             nohome_res = handle_hook_payload(nohome_pre, r58_cfg)
             assert nohome_res["decision"] == "deny", nohome_res
+            nohome_post = {**nohome_pre, "hookEventName": "PostToolUse"}
+            assert adapter.normalize(nohome_post, default_role="lead").session.cwd == str(
+                r59_clean_repo
+            )
+            assert handle_hook_payload(nohome_post, r58_cfg) == {}
+
+        # NIT-R60-01 (N17): explicit empty Cwd="" / cwd="" is treated as omitted (no error, keeps session.cwd).
+        for empty_key in ("Cwd", "cwd"):
+            empty_cwd_frame = _base_frame(
+                "PreToolUse",
+                cwd=str(r59_clean_repo),
+                workspacePaths=[str(r59_clean_repo)],
+                toolCall={
+                    "id": f"t_r60_empty_{empty_key}",
+                    "name": "run_command",
+                    "args": {"CommandLine": "echo ok", empty_key: ""},
+                },
+            )
+            empty_ev = adapter.normalize(empty_cwd_frame, default_role="lead")
+            assert empty_ev.session.cwd == str(r59_clean_repo)
+            assert handle_hook_payload(empty_cwd_frame, r58_cfg)["decision"] == "allow"
 
         # 5) Relative frame["cwd"] = "." and NIT-R59-01 (M10) tainted frame["cwd"] with valid
         #    workspacePaths=[repo] resolve/fall back to repo and deny staged .env.
@@ -4011,6 +4032,7 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
         r59_loop.symlink_to(r59_loop)
 
         # (8a) Cwd="/ws/link/..", Cwd="link/..", and Cwd="~/link/.." all land in r59_dirty -> deny!
+        #      MIN-R60-01 (N09): assert exact canonical string equality (zero uncollapsed "..").
         for sym_cwd in (f"{r59_ws}/link/..", "link/..", "~/link/.."):
             sym_frame = _base_frame(
                 "PreToolUse",
@@ -4023,7 +4045,8 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
                 },
             )
             sym_ev = adapter.normalize(sym_frame, default_role="lead")
-            assert Path(sym_ev.session.cwd).resolve() == r59_dirty.resolve(), (sym_cwd, sym_ev.session.cwd)
+            assert sym_ev.session.cwd == str(r59_dirty.resolve()), (sym_cwd, sym_ev.session.cwd)
+            assert ".." not in sym_ev.session.cwd.split("/")
             sym_res = handle_hook_payload(sym_frame, r58_cfg)
             assert sym_res["decision"] == "deny", (sym_cwd, sym_res)
 
@@ -4039,7 +4062,8 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
             },
         )
         sym_ws_ev = adapter.normalize(sym_ws_frame, default_role="lead")
-        assert Path(sym_ws_ev.session.cwd).resolve() == r59_dirty_sibling.resolve()
+        assert sym_ws_ev.session.cwd == str(r59_dirty_sibling.resolve()), sym_ws_ev.session.cwd
+        assert ".." not in sym_ws_ev.session.cwd.split("/")
         assert handle_hook_payload(sym_ws_frame, r58_cfg)["decision"] == "deny"
 
         # (8c) frame["cwd"]="/ws/link/..": preserves ".." (trips _has_symlink_ancestor on CLAUDE.md!)
@@ -4054,6 +4078,9 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
                 workspacePaths=[str(r59_ws)],
                 toolCall={"id": "t_r59_fcwd_sym", "name": "run_command", "args": opt_args},
             )
+            fcwd_sym_ev = adapter.normalize(fcwd_sym_frame, default_role="lead")
+            if "Cwd" not in opt_args:
+                assert fcwd_sym_ev.session.cwd == f"{r59_ws}/link/..", fcwd_sym_ev.session.cwd
             assert handle_hook_payload(fcwd_sym_frame, r58_cfg)["decision"] == "deny", opt_args
 
         (r59_dirty / "CLAUDE.md").write_text("# Pins\n- existing\n", encoding="utf-8")
@@ -4095,22 +4122,64 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
         assert missing_ev.session.cwd == f"{r59_ws}/missing/..", missing_ev.session.cwd
         assert handle_hook_payload(missing_dotdot_frame, r58_cfg)["decision"] == "deny"
 
-        # (8e) Symlink loop (ELOOP): raises RunCommandCwdError -> deny on PreToolUse, fails open on PostToolUse.
-        loop_pre = _base_frame(
-            "PreToolUse",
-            cwd=str(r59_ws),
-            workspacePaths=[str(r59_ws)],
-            toolCall={
-                "id": "t_r59_eloop",
-                "name": "run_command",
-                "args": {"CommandLine": "echo ok", "Cwd": str(r59_loop)},
-            },
-        )
-        with pytest.raises(RunCommandCwdError, match="symlink loop"):
-            adapter.normalize(loop_pre, default_role="lead")
-        assert handle_hook_payload(loop_pre, r58_cfg)["decision"] == "deny"
-        loop_post = {**loop_pre, "hookEventName": "PostToolUse"}
-        assert adapter.normalize(loop_post, default_role="lead").session.cwd == str(r59_ws)
+        # (8e) MIN-R60-01 (N13): Symlink loop (ELOOP) both directly and with trailing "/.."
+        #      raises RunCommandCwdError -> deny on PreToolUse, fails open on PostToolUse.
+        for loop_cwd in (str(r59_loop), f"{r59_loop}/.."):
+            loop_pre = _base_frame(
+                "PreToolUse",
+                cwd=str(r59_ws),
+                workspacePaths=[str(r59_ws)],
+                toolCall={
+                    "id": "t_r59_eloop",
+                    "name": "run_command",
+                    "args": {"CommandLine": "echo ok", "Cwd": loop_cwd},
+                },
+            )
+            with pytest.raises(RunCommandCwdError, match="symlink loop"):
+                adapter.normalize(loop_pre, default_role="lead")
+            assert handle_hook_payload(loop_pre, r58_cfg)["decision"] == "deny", loop_cwd
+            loop_post = {**loop_pre, "hookEventName": "PostToolUse"}
+            assert adapter.normalize(loop_post, default_role="lead").session.cwd == str(r59_ws)
+            assert handle_hook_payload(loop_post, r58_cfg) == {}
+
+        # (8f) R60-C-B1: Non-directory component before ".." (regular file, symlink-to-file,
+        #      ENAMETOOLONG) MUST NOT fold lexically via realpath(strict=True); preserves ".."
+        #      so PreToolUse denies, PostToolUse stays fail-open, and _trusted_roots excludes it.
+        from pact_harness.adapters import antigravity as ag_mod
+        from pact_harness.adapters import antigravity_bridge as bridge_mod
+        from pact_harness.adapters.base import AdapterContext
+        from pact_harness.mcp import board as board_mod
+
+        (r59_dirty / "file.txt").write_text("not a dir\n", encoding="utf-8")
+        (r59_clean_repo / "README.md").write_text("clean readme\n", encoding="utf-8")
+        sym_to_clean_readme = r59_dirty / "sym_to_clean_readme"
+        sym_to_clean_readme.symlink_to(r59_clean_repo / "README.md")
+        for enotdir_cwd in (
+            f"{r59_dirty}/file.txt/..",
+            f"{sym_to_clean_readme}/..",
+            f"{r59_ws}/{'a' * 300}/..",
+        ):
+            enotdir_pre = _base_frame(
+                "PreToolUse",
+                cwd=str(r59_dirty),
+                workspacePaths=[str(r59_dirty)],
+                toolCall={
+                    "id": "t_r60_enotdir",
+                    "name": "run_command",
+                    "args": {"CommandLine": "echo ok", "Cwd": enotdir_cwd},
+                },
+            )
+            enotdir_ev = adapter.normalize(enotdir_pre, default_role="lead")
+            assert enotdir_ev.session.cwd == enotdir_cwd, (enotdir_cwd, enotdir_ev.session.cwd)
+            assert ".." in enotdir_ev.session.cwd.split("/")
+            assert handle_hook_payload(enotdir_pre, r58_cfg)["decision"] == "deny", enotdir_cwd
+            enotdir_post = {**enotdir_pre, "hookEventName": "PostToolUse"}
+            enotdir_post_ev = adapter.normalize(enotdir_post, default_role="lead")
+            assert enotdir_post_ev.session.cwd == enotdir_cwd
+            assert handle_hook_payload(enotdir_post, r58_cfg) == {}
+        trusted_enotdir, raw_enotdir = ag_mod._trusted_roots([f"{r59_clean_repo}/README.md/.."])
+        assert r59_clean_repo.resolve() not in trusted_enotdir
+        assert raw_enotdir == ()
 
         # 9) R59-B3: Never .strip() leading/trailing whitespace in Cwd/cwd (POSIX chdir(2) parity).
         r59_lead_space_repo = r59_ws / " " / "tmp" / "clean"
@@ -4134,6 +4203,14 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
         assert lead_space_ev.session.cwd == f"{r59_ws}/ /tmp/clean", lead_space_ev.session.cwd
         assert handle_hook_payload(lead_space_frame, r58_cfg)["decision"] == "deny"
 
+        r59_lead_tilde_repo = r59_ws / " ~" / "clean"
+        r59_lead_tilde_repo.mkdir(parents=True)
+        _init_git_repo(r59_lead_tilde_repo)
+        (r59_lead_tilde_repo / ".env").write_text("SECRET=lead-tilde\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", "-f", ".env"], cwd=r59_lead_tilde_repo, check=True, capture_output=True
+        )
+        (r58_home / "clean").mkdir(exist_ok=True)
         lead_tilde_frame = _base_frame(
             "PreToolUse",
             cwd=str(r59_ws),
@@ -4141,11 +4218,12 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
             toolCall={
                 "id": "t_r59_lead_tilde",
                 "name": "run_command",
-                "args": {"CommandLine": "echo ok", "Cwd": " ~/clean"},
+                "args": {"CommandLine": "git commit -m leak", "Cwd": " ~/clean"},
             },
         )
         lead_tilde_ev = adapter.normalize(lead_tilde_frame, default_role="lead")
         assert lead_tilde_ev.session.cwd == f"{r59_ws}/ ~/clean", lead_tilde_ev.session.cwd
+        assert handle_hook_payload(lead_tilde_frame, r58_cfg)["decision"] == "deny"
 
         r59_trail_space_repo = tmp_path / "r59-trail-repo "
         r59_trail_space_repo.mkdir()
@@ -4167,6 +4245,162 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
         trail_space_ev = adapter.normalize(trail_space_frame, default_role="lead")
         assert trail_space_ev.session.cwd == str(r59_trail_space_repo)
         assert handle_hook_payload(trail_space_frame, r58_cfg)["decision"] == "deny"
+
+        # 10) R60-C-S1: Sibling dirs "r60-proj" and "r60-proj " preserve trailing spaces across
+        #     bridge path helpers and real Board(namespace="antigravity") with zero cross-project leak.
+        r60_proj_plain = tmp_path / "r60-proj"
+        r60_proj_space = tmp_path / "r60-proj "
+        r60_proj_plain.mkdir()
+        r60_proj_space.mkdir()
+        assert bridge_mod._project_dir_from_payload({"workspacePaths": [str(r60_proj_space)]}) == str(
+            r60_proj_space
+        )
+        assert bridge_mod._normalize_project_key(str(r60_proj_space)) == str(
+            r60_proj_space.resolve()
+        )
+        assert bridge_mod._normalize_project_key(str(r60_proj_space)) != bridge_mod._normalize_project_key(
+            str(r60_proj_plain)
+        )
+        assert bridge_mod._sanitize_project_dir(str(r60_proj_space)) == str(r60_proj_space)
+        assert bridge_mod._normalize_team_cwd(str(r60_proj_space)) == str(r60_proj_space.resolve())
+        assert bridge_mod._project_dir_from_payload({"cwd": " /tmp/clean"}) is None
+        assert bridge_mod._normalize_project_key(" /tmp/clean") is None
+        assert bridge_mod._sanitize_project_dir(" /tmp/clean") is None
+        assert bridge_mod._sanitize_project_dir("/tmp/bad\n") is None
+
+        st_r60_sp = tmp_path / "st-r60-space"
+        leg_plain = tmp_path / "leg-r60-plain"
+        leg_space = tmp_path / "leg-r60-space"
+        board_sp = board_mod.Board(st_r60_sp, namespace="antigravity")
+        sid_plain = "aa600001-1111-4111-8111-000000000001"
+        sid_space = "aa600002-1111-4111-8111-000000000002"
+        t_plain = board_sp.create_team(
+            project_dir=str(r60_proj_plain),
+            session_id=sid_plain,
+            team="team-plain",
+            legacy_root=str(leg_plain),
+        )
+        lead_plain = {
+            "project_dir": str(r60_proj_plain),
+            "session_id": sid_plain,
+            "team": t_plain["team"]["name"],
+            "actor": {"role": "lead", "name": "team-lead", "token": t_plain["token"]},
+        }
+        a_plain = board_sp.add_member(lead_plain, name="alice", agent_type="pact-backend-coder")
+        a_plain_ctx = {
+            "project_dir": str(r60_proj_plain),
+            "session_id": sid_plain,
+            "team": t_plain["team"]["name"],
+            "actor": {"role": "teammate", "name": "alice", "token": a_plain["token"]},
+        }
+        board_sp.send_message(lead_plain, to="alice", message="PRIVATE-plain")
+
+        t_space = board_sp.create_team(
+            project_dir=str(r60_proj_space),
+            session_id=sid_space,
+            team="team-space",
+            legacy_root=str(leg_space),
+        )
+        lead_space_ctx = {
+            "project_dir": str(r60_proj_space),
+            "session_id": sid_space,
+            "team": t_space["team"]["name"],
+            "actor": {"role": "lead", "name": "team-lead", "token": t_space["token"]},
+        }
+        a_space = board_sp.add_member(lead_space_ctx, name="alice", agent_type="pact-backend-coder")
+        a_space_ctx = {
+            "project_dir": str(r60_proj_space),
+            "session_id": sid_space,
+            "team": t_space["team"]["name"],
+            "actor": {"role": "teammate", "name": "alice", "token": a_space["token"]},
+        }
+        board_sp.send_message(lead_space_ctx, to="alice", message="PRIVATE-space")
+
+        sp_steps, sp_ack = bridge_mod._drain_board_messages(
+            st_r60_sp,
+            project_dir=str(r60_proj_space),
+            board_session_id=sid_space,
+            role="teammate",
+            agent_type="pact-backend-coder",
+            agent_name="alice",
+            agent_name_source="explicit",
+            resolved=True,
+            identity_source="post_tool_use",
+        )
+        assert any("PRIVATE-space" in s["systemMessage"]["systemMessage"] for s in sp_steps), sp_steps
+        assert not any("PRIVATE-plain" in s["systemMessage"]["systemMessage"] for s in sp_steps), sp_steps
+        assert sp_ack is not None
+        sp_ack()
+        assert board_sp.list_messages(a_space_ctx, unread_only=True)["messages"] == []
+        assert len(board_sp.list_messages(a_plain_ctx, unread_only=True)["messages"]) == 1
+
+        # 11) R60-C-S2: _first_valid_workspace_path scans past NUL/relative/unexpandable entries,
+        #     falls back cleanly to valid cwd or (".", "."), and keeps hook_env() NUL-free.
+        ev_ws_scan1 = adapter.normalize(
+            {
+                "hookEventName": "SessionStart",
+                "conversationId": "aa600010-1111-4111-8111-000000000010",
+                "workspacePaths": ["/bad\x00ws", str(r58_repo)],
+            }
+        )
+        assert (ev_ws_scan1.session.cwd, ev_ws_scan1.session.project_dir) == (
+            str(r58_repo),
+            str(r58_repo),
+        )
+        ev_ws_scan2 = adapter.normalize(
+            {
+                "hookEventName": "SessionStart",
+                "conversationId": "aa600011-1111-4111-8111-000000000011",
+                "cwd": "packages/api",
+                "workspacePaths": ["rel/ws", "~nonexistent_xyz/ws", str(r58_repo)],
+            }
+        )
+        assert (ev_ws_scan2.session.cwd, ev_ws_scan2.session.project_dir) == (
+            str(r58_api_dir),
+            str(r58_repo),
+        )
+        ev_ws_scan3 = adapter.normalize(
+            {
+                "hookEventName": "SessionStart",
+                "conversationId": "aa600012-1111-4111-8111-000000000012",
+                "cwd": str(r58_repo),
+                "workspacePaths": ["/bad\x00ws"],
+            }
+        )
+        assert (ev_ws_scan3.session.cwd, ev_ws_scan3.session.project_dir) == (
+            str(r58_repo),
+            str(r58_repo),
+        )
+        ev_ws_scan4 = adapter.normalize(
+            {
+                "hookEventName": "SessionStart",
+                "conversationId": "aa600013-1111-4111-8111-000000000013",
+                "workspacePaths": ["/bad\x00ws"],
+            }
+        )
+        assert (ev_ws_scan4.session.cwd, ev_ws_scan4.session.project_dir) == (".", ".")
+        hook_env_r60 = adapter.hook_env(
+            ev_ws_scan4,
+            AdapterContext(
+                state_root=tmp_path / "st-r60-env",
+                plugin_root=plugin_root(),
+                harness_pid=os.getpid(),
+            ),
+        )
+        assert all("\x00" not in str(v) for v in hook_env_r60.values.values())
+        bad_ws_rel_cmd = {
+            "hookEventName": "PreToolUse",
+            "conversationId": "aa600014-1111-4111-8111-000000000014",
+            "workspacePaths": ["/bad\x00ws"],
+            "toolCall": {
+                "id": "t_r60_bad_ws_rel",
+                "name": "run_command",
+                "args": {"CommandLine": "echo ok", "Cwd": "packages/api"},
+            },
+        }
+        with pytest.raises(RunCommandCwdError):
+            adapter.normalize(bad_ws_rel_cmd, default_role="lead")
+        assert handle_hook_payload(bad_ws_rel_cmd, r58_cfg)["decision"] == "deny"
 
 
 # ─── Cycle 3 Regression Coverage ─────────────────────────────────────────────
@@ -22584,6 +22818,134 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         assert roles_r59n[c2]["agentType"] == "pact-architect", case_lbl
         assert roles_r59n[c2]["agentName"] is None, case_lbl
         assert roles_r59n[c2]["identitySource"] == "post_tool_use", case_lbl
+
+    # ── 1e. R60-A-S1 / R60-C-S3 + Surface B symmetry + NIT-R60-01 (N06) ──
+    # (1) Multi-spec [alice(backend), swarm-w1(teammate)]: c0=(alice, backend) +
+    #     c1=(team-lead, backend) + c2=(swarm-w1) -> c0 & c2 BOTH resolve and drain,
+    #     c1 stays unresolved (exact symmetry with single-spec!).
+    st_r60_sym, board_r60_sym, _l_r60s, alice_ctx_r60s, swarm_ctx_r60s, cfg_r60s = _setup("r60-sym-nb")
+    s_c0 = "ee600001-1111-4111-8111-000000000001"
+    s_c1 = "ee600001-1111-4111-8111-000000000002"
+    s_c2 = "ee600001-1111-4111-8111-000000000003"
+    record_spawned_children(
+        st_r60_sym,
+        root_session_id=root_sid,
+        child_specs=multi_specs,
+        result_text=json.dumps(
+            [
+                {"conversationId": s_c0, "name": "alice", "typeName": "pact-backend-coder"},
+                {"conversationId": s_c1, "name": "team-lead", "typeName": "pact-backend-coder"},
+                {"conversationId": s_c2, "name": "swarm-w1"},
+            ]
+        ),
+        project_dir=str(repo),
+    )
+    roles_r60s = json.loads(roles_state_path(st_r60_sym).read_text(encoding="utf-8"))["sessions"]
+    assert roles_r60s[s_c0]["resolved"] is True and roles_r60s[s_c0]["agentName"] == "alice"
+    assert roles_r60s[s_c2]["resolved"] is True and roles_r60s[s_c2]["agentName"] == "swarm-w1"
+    assert roles_r60s[s_c1]["resolved"] is False and roles_r60s[s_c1]["identitySource"] == "unresolved"
+    assert not any("PRIVATE-" in m for m in _preinv(cfg_r60s, s_c1)[0])
+    assert any("PRIVATE-alice-r60-sym-nb" in m for m in _preinv(cfg_r60s, s_c0)[0])
+    assert any("PRIVATE-swarm-r60-sym-nb" in m for m in _preinv(cfg_r60s, s_c2)[0])
+    assert board_r60_sym.list_messages(alice_ctx_r60s, unread_only=True)["messages"] == []
+    assert board_r60_sym.list_messages(swarm_ctx_r60s, unread_only=True)["messages"] == []
+
+    # (2) Full single-spec AND multi-spec Surface B fail-closed symmetry:
+    #     (a) alice + truly nameless conflicted (backend + auditor) -> both unresolved
+    #     (b) alice + clean nameless (backend) -> both unresolved
+    #     (c) clean nameless (backend) + (team-lead, backend) -> both unresolved
+    r60_sym_matrix = (
+        (
+            "alice-vs-nameless-conflicted",
+            lambda a, b: [
+                {"conversationId": a, "name": "alice", "typeName": "pact-backend-coder"},
+                {"conversationId": b, "typeName": "pact-backend-coder"},
+                {"conversationId": b, "typeName": "pact-auditor"},
+            ],
+        ),
+        (
+            "alice-vs-clean-nameless",
+            lambda a, b: [
+                {"conversationId": a, "name": "alice", "typeName": "pact-backend-coder"},
+                {"conversationId": b, "typeName": "pact-backend-coder"},
+            ],
+        ),
+        (
+            "nameless-vs-teamlead-typed",
+            lambda a, b: [
+                {"conversationId": a, "typeName": "pact-backend-coder"},
+                {"conversationId": b, "name": "team-lead", "typeName": "pact-backend-coder"},
+            ],
+        ),
+    )
+    for m_idx, (m_lbl, m_fn) in enumerate(r60_sym_matrix, start=2):
+        for mode_lbl, specs_use in (("single", alice_spec), ("multi", multi_specs)):
+            full_lbl = f"r60-{mode_lbl}-{m_lbl}"
+            st_m, board_m, _lm, alice_ctx_m, swarm_ctx_m, cfg_m = _setup(full_lbl)
+            ma = f"ee600{m_idx:02d}1-1111-4111-8111-00000000000{1 if mode_lbl == 'single' else 2}"
+            mb = f"ee600{m_idx:02d}2-1111-4111-8111-00000000000{1 if mode_lbl == 'single' else 2}"
+            mc = f"ee600{m_idx:02d}3-1111-4111-8111-000000000002"
+            entries = list(m_fn(ma, mb))
+            if mode_lbl == "multi":
+                entries.append({"conversationId": mc, "name": "swarm-w1"})
+            record_spawned_children(
+                st_m,
+                root_session_id=root_sid,
+                child_specs=specs_use,
+                result_text=json.dumps(entries),
+                project_dir=str(repo),
+            )
+            roles_m = json.loads(roles_state_path(st_m).read_text(encoding="utf-8"))["sessions"]
+            for u_cid in (ma, mb):
+                assert roles_m[u_cid]["resolved"] is False, (full_lbl, u_cid)
+                assert roles_m[u_cid]["identitySource"] == "unresolved", (full_lbl, u_cid)
+                assert not any("PRIVATE-" in m for m in _preinv(cfg_m, u_cid)[0]), (full_lbl, u_cid)
+            assert len(board_m.list_messages(alice_ctx_m, unread_only=True)["messages"]) == 1, full_lbl
+            if mode_lbl == "multi":
+                assert roles_m[mc]["resolved"] is True and roles_m[mc]["agentName"] == "swarm-w1", full_lbl
+                assert any(f"PRIVATE-swarm-{full_lbl}" in m for m in _preinv(cfg_m, mc)[0]), full_lbl
+                assert board_m.list_messages(swarm_ctx_m, unread_only=True)["messages"] == []
+
+    # (3) NIT-R60-01 (N06): Nameless multi-spec [backend, architect] with c0=(backend) +
+    #     conflicted c1=[(name="bob", backend), (auditor)] + c2=(architect) -> c0, c1 unresolved,
+    #     c2 resolves & drains arch-1 message cleanly.
+    st_n06, board_n06, lead_ctx_n06, alice_ctx_n06, _sw_n06, cfg_n06 = _setup("r60-n06")
+    arch_res_n06 = board_n06.add_member(lead_ctx_n06, name="arch-1", agent_type="pact-architect")
+    arch_ctx_n06 = {
+        "project_dir": str(repo),
+        "session_id": root_sid,
+        "team": lead_ctx_n06["team"],
+        "actor": {"role": "teammate", "name": "arch-1", "token": arch_res_n06["token"]},
+    }
+    board_n06.send_message(lead_ctx_n06, to="arch-1", message="PRIVATE-arch-r60-n06")
+    n06_c0 = "ee600090-1111-4111-8111-000000000001"
+    n06_c1 = "ee600090-1111-4111-8111-000000000002"
+    n06_c2 = "ee600090-1111-4111-8111-000000000003"
+    record_spawned_children(
+        st_n06,
+        root_session_id=root_sid,
+        child_specs=nameless_multi_specs,
+        result_text=json.dumps(
+            [
+                {"conversationId": n06_c0, "typeName": "pact-backend-coder"},
+                {"conversationId": n06_c1, "name": "bob", "typeName": "pact-backend-coder"},
+                {"conversationId": n06_c1, "typeName": "pact-auditor"},
+                {"conversationId": n06_c2, "typeName": "pact-architect"},
+            ]
+        ),
+        project_dir=str(repo),
+    )
+    roles_n06 = json.loads(roles_state_path(st_n06).read_text(encoding="utf-8"))["sessions"]
+    for u_cid in (n06_c0, n06_c1):
+        assert roles_n06[u_cid]["resolved"] is False, u_cid
+        assert roles_n06[u_cid]["identitySource"] == "unresolved", u_cid
+        assert not any("PRIVATE-" in m for m in _preinv(cfg_n06, u_cid)[0]), u_cid
+    assert len(board_n06.list_messages(alice_ctx_n06, unread_only=True)["messages"]) == 1
+    assert roles_n06[n06_c2]["resolved"] is True
+    assert roles_n06[n06_c2]["agentType"] == "pact-architect"
+    assert roles_n06[n06_c2]["agentName"] is None
+    assert any("PRIVATE-arch-r60-n06" in m for m in _preinv(cfg_n06, n06_c2)[0])
+    assert board_n06.list_messages(arch_ctx_n06, unread_only=True)["messages"] == []
 
     # ── 2. R52-C-B2 / R52-A-S2: ALL 5 paths (a)-(e) ──
     st_b2, board_b2, lead_ctx_b2, alice_ctx_b2, swarm_ctx_b2, cfg_b2 = _setup("b2-all")
