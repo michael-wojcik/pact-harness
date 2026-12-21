@@ -3,13 +3,13 @@
     "duringFlightLines": 0,
     "appended": [
       {
-        "at": "2026-12-20T03:59:57.647Z",
+        "at": "2026-12-21T04:08:19.772Z",
         "from": "lead",
         "to": "reviewer",
         "messageId": "msg-flight"
       },
       {
-        "at": "2026-12-20T03:59:57.647Z",
+        "at": "2026-12-21T04:08:19.772Z",
         "to": "reviewer",
         "consumed": true,
         "messageId": "msg-flight"
@@ -26,57 +26,57 @@
     "removedStopped": [
       {
         "name": "architect",
-        "at": 1797739197648,
+        "at": 1797826099772,
         "reason": "stop_agent"
       }
     ]
   },
-  "ledgerPath": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-k6mqalq_/pact-home/pact-harness/wake-ledger-session-a1b2c3d4.jsonl",
+  "ledgerPath": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qnm5pt5r/pact-home/pact-harness/wake-ledger-session-a1b2c3d4.jsonl",
   "lines": [
     {
-      "at": "2026-12-20T03:59:57.640Z",
+      "at": "2026-12-21T04:08:19.766Z",
       "from": "lead",
       "to": "architect",
       "messageId": "msg-1"
     },
     {
-      "at": "2026-12-20T03:59:57.642Z",
+      "at": "2026-12-21T04:08:19.767Z",
       "to": "architect",
       "consumed": true,
       "messageId": "msg-1"
     },
     {
-      "at": "2026-12-20T03:59:57.645Z",
+      "at": "2026-12-21T04:08:19.770Z",
       "from": "lead",
       "to": "reviewer",
       "messageId": "msg-dup"
     },
     {
-      "at": "2026-12-20T03:59:57.646Z",
+      "at": "2026-12-21T04:08:19.770Z",
       "from": "lead",
       "to": "reviewer",
       "messageId": "msg-dup"
     },
     {
-      "at": "2026-12-20T03:59:57.646Z",
+      "at": "2026-12-21T04:08:19.771Z",
       "to": "reviewer",
       "consumed": true,
       "messageId": "msg-dup"
     },
     {
-      "at": "2026-12-20T03:59:57.646Z",
+      "at": "2026-12-21T04:08:19.771Z",
       "to": "reviewer",
       "consumed": true,
       "messageId": "msg-dup"
     },
     {
-      "at": "2026-12-20T03:59:57.647Z",
+      "at": "2026-12-21T04:08:19.772Z",
       "from": "lead",
       "to": "reviewer",
       "messageId": "msg-flight"
     },
     {
-      "at": "2026-12-20T03:59:57.647Z",
+      "at": "2026-12-21T04:08:19.772Z",
       "to": "reviewer",
       "consumed": true,
       "messageId": "msg-flight"
@@ -112,7 +112,7 @@
   "pending": {
     "before": [
       {
-        "at": "2026-12-20T03:59:57.640Z",
+        "at": "2026-12-21T04:08:19.766Z",
         "from": "lead",
         "to": "architect",
         "messageId": "msg-1"
@@ -120,7 +120,7 @@
     ],
     "dupAfterOne": [
       {
-        "at": "2026-12-20T03:59:57.646Z",
+        "at": "2026-12-21T04:08:19.770Z",
         "from": "lead",
         "to": "reviewer",
         "messageId": "msg-dup"

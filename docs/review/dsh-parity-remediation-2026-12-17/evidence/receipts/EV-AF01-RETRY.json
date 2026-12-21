@@ -14,8 +14,8 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-20T08:15:49Z",
-  "endedAtUtc": "2026-12-20T08:15:51Z",
+  "startedAtUtc": "2026-12-21T04:20:40Z",
+  "endedAtUtc": "2026-12-21T04:20:43Z",
   "baseline": {
     "worktree": "committed-fixture://python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
     "head": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
@@ -27,7 +27,7 @@
   },
   "environment": {
     "mode": "fresh scratch extraction of committed baseline fixture; controlled explicit-absence input; child env whitelist",
-    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -55,7 +55,7 @@
       "input": "Controlled explicit forge=None passed to byte-identical frozen probe_g58; no live DSH host invocation and no measurement of installed-host readiness timing.",
       "fixture": {
         "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
-        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
         "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
         "archiveBytes": 1550908,
         "archiveMemberCount": 211,
@@ -70,7 +70,7 @@
     },
     "fixture": {
       "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
-      "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+      "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
       "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
       "archiveBytes": 1550908,
       "archiveMemberCount": 211,
@@ -132,11 +132,11 @@
       }
     },
     "predecessorReceiptId": "EV-AF01-ORIGINAL",
-    "predecessorReceiptSha256": "d617992e5e33da6f221b775877500c6ebbfa5c30956d49850db052999e5d72a2",
+    "predecessorReceiptSha256": "e62e64dc0c719192750017080774ca9e80e4795688ecb89d229c6bf79c040a7c",
     "snapshot": {
       "fixtureArchive": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
       "fixtureSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
-      "ephemeralScratch": "/tmp/pact-af01-corrected.2d7yo1b3",
+      "ephemeralScratch": "/tmp/pact-af01-corrected.ceox4ww8",
       "treeFiles": {
         "scenarios_a.py": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
         "l1_core.py": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
@@ -147,7 +147,7 @@
   },
   "oracle": {
     "description": "Corrected versioned fork helper in fresh scratch with frozen l1_core.py + scenarios_a.py bytes from the committed fixture preserved; controlled forge=None explicit normalization with a bounded readiness waiter; no live host invocation.",
-    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-corrected.2d7yo1b3/lane/scripts/driver_corrected.py /tmp/pact-af01-corrected.2d7yo1b3/baseline",
+    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-corrected.ceox4ww8/lane/scripts/driver_corrected.py /tmp/pact-af01-corrected.ceox4ww8/baseline",
     "hookPaths": [
       "fixture:python/tests/fixtures/frozen-baseline-98959a6.tar.gz!/docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py"
     ]
@@ -156,12 +156,12 @@
     {
       "argv": [
         "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
-        "/tmp/pact-af01-corrected.2d7yo1b3/lane/scripts/driver_corrected.py",
-        "/tmp/pact-af01-corrected.2d7yo1b3/baseline"
+        "/tmp/pact-af01-corrected.ceox4ww8/lane/scripts/driver_corrected.py",
+        "/tmp/pact-af01-corrected.ceox4ww8/baseline"
       ],
-      "cwd": "/tmp/pact-af01-corrected.2d7yo1b3",
+      "cwd": "/tmp/pact-af01-corrected.ceox4ww8",
       "exitCode": 0,
-      "durationMs": 1087.428
+      "durationMs": 1164.672
     }
   ],
   "expected": {
@@ -179,7 +179,7 @@
       "input": "Controlled explicit forge=None passed to byte-identical frozen probe_g58; no live DSH host invocation and no measurement of installed-host readiness timing.",
       "fixture": {
         "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
-        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
         "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
         "archiveBytes": 1550908,
         "archiveMemberCount": 211,
@@ -195,7 +195,7 @@
     "controlledInput": {
       "activationSource": "controlled-explicit-absent-input",
       "forge": "explicit Python None",
-      "forgePath": "/private/tmp/pact-parity-L1.1me689mc/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
+      "forgePath": "/private/tmp/pact-parity-L1.rbayykyj/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
       "forgePathExists": false,
       "sessionId": "af01-controlled-explicit-absent-session"
     },
@@ -207,7 +207,7 @@
     "observedAt": "explicit-forge-None-branch",
     "readiness": {
       "attempts": 20,
-      "elapsedMs": 1001.822,
+      "elapsedMs": 1001.851,
       "reason": "forge-readiness-record-not-observed-within-bound",
       "record": null,
       "status": "timeout",
@@ -229,7 +229,7 @@
       "forkVersion": "af-01-probe-fork-v2",
       "predecessorReceiptId": "EV-AF01-ORIGINAL",
       "predecessorReceiptRelativePath": "receipts/EV-AF01-ORIGINAL.json",
-      "predecessorReceiptSha256": "d617992e5e33da6f221b775877500c6ebbfa5c30956d49850db052999e5d72a2",
+      "predecessorReceiptSha256": "e62e64dc0c719192750017080774ca9e80e4795688ecb89d229c6bf79c040a7c",
       "successorReceiptId": "EV-AF01-RETRY",
       "originalErrorType": "AttributeError",
       "correctedExplicitAbsent": true,
@@ -283,7 +283,7 @@
     },
     "frozenHashUnchanged": true,
     "environment": {
-      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -325,12 +325,12 @@
     {
       "path": "raw/EV-AF01-RETRY/lineage.json",
       "bytes": 593,
-      "sha256": "d126399f92d3e71faa34b52bad6d3b46dbe1996d146e9e9d58333d54e9fcfa92"
+      "sha256": "668ba21484250b3cc6cd2abf7bf44bff374cdcc50133ef3819c6b648a1546aae"
     },
     {
       "path": "raw/EV-AF01-RETRY/report.json",
       "bytes": 3529,
-      "sha256": "e181c0691e9dbf473a94b03bf51d373fecacec222ae2ce282fd84012662e34a2"
+      "sha256": "e3b3da86484c0ad97f4e29234d8302c37588c592f12f795c233c88895e9267af"
     }
   ],
   "controls": {
@@ -346,7 +346,7 @@
         "observed": {
           "status": "timeout",
           "timeoutMs": 1000,
-          "elapsedMs": 1001.822
+          "elapsedMs": 1001.851
         }
       }
     ],

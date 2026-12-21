@@ -19,11 +19,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-20T03:59:42Z",
-  "endedAtUtc": "2026-12-20T03:59:43Z",
+  "startedAtUtc": "2026-12-21T04:08:08Z",
+  "endedAtUtc": "2026-12-21T04:08:08Z",
   "baseline": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
-    "head": "74288702aeb6c236ef6fea234014328bd58620bd",
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+    "head": "10fd65a2224162bd8ab1bbc5df394f5af7802b3d",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -44,6 +44,7 @@
       "adapters": [
         "claude-code",
         "dsh",
+        "kimi-code",
         "mcp"
       ],
       "contract": 1,
@@ -51,11 +52,11 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 183,
-    "sourceTreeSha256": "30e98ea94e93b05839db3e5010388bac1d0c97888470d78b0d5cbe4139040bac",
-    "sourceTreeFileCount": 346,
+    "sourceTreeStatusEntryCount": 179,
+    "sourceTreeSha256": "26cd1916feb4052f86983fac1d4445f8d6e5b637e5473d9da1ef6492a033c8d0",
+    "sourceTreeFileCount": 658,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 347,
+      "trackedAndUntrackedNonIgnoredPaths": 659,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -66,7 +67,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-_2th8y61/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-vc67x4oh/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -112,10 +113,10 @@
         "-e",
         "\nconst mods = process.argv.slice(1);\nconst out = {};\nfor (const spec of mods) {\n  try {\n    const m = await import(spec);\n    const vals = {};\n    for (const k of Object.keys(m).sort()) {\n      const v = m[k];\n      if (typeof v === \"function\") vals[k] = {\"type\":\"function\"};\n      else if (typeof v === \"string\" || typeof v === \"number\" || typeof v === \"boolean\" || v === null) vals[k] = {\"type\":typeof v,\"value\":v};\n      else if (Array.isArray(v)) vals[k] = {\"type\":\"array\",\"length\":v.length,\"sample\":v.slice(0,8).map(x => typeof x === \"object\" ? JSON.stringify(x).slice(0,160) : String(x))};\n      else if (typeof v === \"object\") vals[k] = {\"type\":\"object\",\"keys\":Object.keys(v).slice(0,64)};\n    }\n    out[spec.split(\"/\").pop()] = {\"loaded\":true,\"exports\":vals};\n  } catch (e) { out[spec.split(\"/\").pop()] = {\"loaded\":false,\"error\":String(e)}; }\n}\nconsole.log(JSON.stringify(out));\n",
         "--",
-        "file:///Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/adapters/dsh/lib/reconcile.js"
+        "file:///Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/adapters/dsh/lib/reconcile.js"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-_2th8y61/project",
-      "durationMs": 211,
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-vc67x4oh/project",
+      "durationMs": 89,
       "exitCode": 0
     }
   ],
@@ -189,7 +190,7 @@
       }
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-_2th8y61/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-vc67x4oh/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -227,8 +228,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L6-007/runner-stdout.txt",
-      "bytes": 4548,
-      "sha256": "6ea716e0970185835bfa58eca90e99470a7176705db55add47b20b7eb0fd093e"
+      "bytes": 4545,
+      "sha256": "c5eaf0d7d843b6b20a404dc865c545600c54b88e6c0945dbcd22d0eb65d494ce"
     }
   ],
   "controls": {

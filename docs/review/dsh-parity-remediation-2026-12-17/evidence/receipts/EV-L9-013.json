@@ -79,11 +79,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-20T03:59:48Z",
-  "endedAtUtc": "2026-12-20T03:59:49Z",
+  "startedAtUtc": "2026-12-21T04:08:14Z",
+  "endedAtUtc": "2026-12-21T04:08:14Z",
   "baseline": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
-    "head": "74288702aeb6c236ef6fea234014328bd58620bd",
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+    "head": "10fd65a2224162bd8ab1bbc5df394f5af7802b3d",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -104,6 +104,7 @@
       "adapters": [
         "claude-code",
         "dsh",
+        "kimi-code",
         "mcp"
       ],
       "contract": 1,
@@ -111,11 +112,11 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 183,
-    "sourceTreeSha256": "30e98ea94e93b05839db3e5010388bac1d0c97888470d78b0d5cbe4139040bac",
-    "sourceTreeFileCount": 346,
+    "sourceTreeStatusEntryCount": 179,
+    "sourceTreeSha256": "26cd1916feb4052f86983fac1d4445f8d6e5b637e5473d9da1ef6492a033c8d0",
+    "sourceTreeFileCount": 658,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 347,
+      "trackedAndUntrackedNonIgnoredPaths": 659,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -126,7 +127,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-46yozw2u/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-1znbycbn/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -175,13 +176,13 @@
         "--platform",
         "dsh",
         "--plugin-root",
-        "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin",
         "--out",
-        "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-46yozw2u/playbook-dsh",
+        "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-1znbycbn/playbook-dsh",
         "--json"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-46yozw2u/project",
-      "durationMs": 325,
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-1znbycbn/project",
+      "durationMs": 193,
       "exitCode": 0
     }
   ],
@@ -201,12 +202,12 @@
       "notes": [
         "excluded commands/telegram-setup.md: not applicable off Claude Code"
       ],
-      "out": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-46yozw2u/playbook-dsh/playbook.json",
+      "out": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-1znbycbn/playbook-dsh/playbook.json",
       "platform": "dsh",
       "warnings": []
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-46yozw2u/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-1znbycbn/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -242,8 +243,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L9-013/runner-stdout.txt",
-      "bytes": 2242,
-      "sha256": "51bb630da58a021ba56158a384cc05525b33acb586cf65c544626f28bceecbfa"
+      "bytes": 2240,
+      "sha256": "126a673b1e47d477ce72bb034ee84f597da1ca0f640e27ab6fdfa0c189208f2d"
     }
   ],
   "controls": {

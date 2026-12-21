@@ -1,12 +1,12 @@
 {
   "schemaVersion": 2,
   "kind": "dsh-parity-evidence-manifest",
-  "generatedAtUtc": "2026-12-20T04:00:00Z",
+  "generatedAtUtc": "2026-12-21T04:08:21Z",
   "namespace": "docs/review/dsh-parity-remediation-2026-12-17/evidence",
   "oldNamespaceReadOnly": "docs/review/dsh-behavioral-parity-2026-12-16",
   "baseline": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
-    "head": "74288702aeb6c236ef6fea234014328bd58620bd",
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+    "head": "10fd65a2224162bd8ab1bbc5df394f5af7802b3d",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -27,6 +27,7 @@
       "adapters": [
         "claude-code",
         "dsh",
+        "kimi-code",
         "mcp"
       ],
       "contract": 1,
@@ -34,11 +35,11 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 183,
-    "sourceTreeSha256": "30e98ea94e93b05839db3e5010388bac1d0c97888470d78b0d5cbe4139040bac",
-    "sourceTreeFileCount": 346,
+    "sourceTreeStatusEntryCount": 179,
+    "sourceTreeSha256": "26cd1916feb4052f86983fac1d4445f8d6e5b637e5473d9da1ef6492a033c8d0",
+    "sourceTreeFileCount": 658,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 347,
+      "trackedAndUntrackedNonIgnoredPaths": 659,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -133,7 +134,7 @@
       "path": "CHANGELOG.md",
       "kind": "file",
       "mode": "100644",
-      "sha256": "041e69e0d6ff197862c33d472570bae7838339e200a87655a4b431ed9795e61e"
+      "sha256": "767c9633526199ef37eef36a4529f3041bede854d86354df2e4a8de2efb3cdb7"
     },
     {
       "path": "LICENSE",
@@ -145,7 +146,7 @@
       "path": "README.md",
       "kind": "file",
       "mode": "100644",
-      "sha256": "a4b7fe71ee9f2820b43f51177c59b21dab212a3fa6b39341ef004b649ad3bdb4"
+      "sha256": "9196fe79cf8843391f5bdce3441c7dc2c0fdb5a2c38c35482148c5fb6e1e55bc"
     },
     {
       "path": "adapters/dsh/cordis.patch.yml",
@@ -436,6 +437,1716 @@
       "sha256": "1b439f7d02a4d6955e9dd69d90eaae55b0abdf39e11b7fa904ac67e06983d36e"
     },
     {
+      "path": "adapters/kimi-code/README.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1a3b404f9262009fc8c73f1d24cc446fd265dafc13d98ddace9b4b72a263d5ea"
+    },
+    {
+      "path": "adapters/kimi-code/SYSTEM.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "4637da0c123ce60983ed29475d871fc83d5ea86a994ed623fca7b96a8399c315"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-architect.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "b8b5ce7f038a1db5eb6dd046a0751bc02f2dceaee425be588b977edb4c4f9403"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-auditor.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "3167437e6032969795d953ac0a0c21091107a2c411b2f4d39b71ef448354a3d5"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-backend-coder.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e939877ecfc8d0786d03356b833cc7df630a3df3b3fe2d788217cf0ec270b57e"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-database-engineer.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "87e05046e369aaf4b4a1811f752c63c97a7b9f61bc5dcbbce1118864b7685a56"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-devops-engineer.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "12b1638259e5021e02fcb729fdb2fa0392c59266fb4b0f34c4ca989d277c91e8"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-frontend-coder.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "bdd3a74e3a994f9849dba9ab812e99ba870b467c7c1c7b047df944251d0a9410"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-n8n.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e7717cba8835ca2d72ed4ce0da5028eb723976774d28a07b53fe0ff753cca9ec"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-orchestrator.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "cf38b6c44fc23ea4086162a39069a28c9613e2b5d5a7d10ce4880e5ad2715664"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-preparer.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "06722d89531d0b9306664ef3033948a1c482572b314420d4bcce3b79f8efa06f"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-qa-engineer.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "cef70bec3b8b18b2ac674990d659977f53fa69552a75d104084d5c7195ba5b53"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-secretary.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "f11081c1c5562f2abb1acb405dc363412570ee893b3ee6c324b64689319654a7"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-security-engineer.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "33312d74e818c0cb880b43a4638d82167c28fe628369c643ebde429748d5dcba"
+    },
+    {
+      "path": "adapters/kimi-code/agents/pact-test-engineer.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "239c7e188bc5d05d8b62b4746c8741f4b1d493cfc3ad42241667edb97928a35f"
+    },
+    {
+      "path": "adapters/kimi-code/commands/bootstrap.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "a4a9774cf478055925430685fcf70659af43891b6acf0d56798ab45047906c3f"
+    },
+    {
+      "path": "adapters/kimi-code/commands/comPACT.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "4d2357ea2ec4c441cd49c92835369d57f6af589089e82adc9120004cfd08755e"
+    },
+    {
+      "path": "adapters/kimi-code/commands/imPACT.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "70c5366e2b2aed5bbc6816c8273ce621708cdb93b99b0f116f5861859c4792cf"
+    },
+    {
+      "path": "adapters/kimi-code/commands/next.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "f7b2fbaba6fee27edc3588f7a16a3bceedcc35ab5a2d08151b3e99d9774303f6"
+    },
+    {
+      "path": "adapters/kimi-code/commands/orchestrate.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "f7bd2be0c0dfcdbe71e4ae191bb49995ea872bd981760c5059ec33c4b2d1e9be"
+    },
+    {
+      "path": "adapters/kimi-code/commands/pause.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "6388b6cc51edc0bf98e5a856fb96bf75920c0a503c1bfb079c54f2dccd4ae469"
+    },
+    {
+      "path": "adapters/kimi-code/commands/peer-review.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "8cf41de7ab698f8d2d0791aa163694959cb6a39de05e5652f4861eff499d42e1"
+    },
+    {
+      "path": "adapters/kimi-code/commands/pin-memory.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "2c10587b46f578aab3e42617a8d9f407bba0afa4be6179f6b7980a7087a024b4"
+    },
+    {
+      "path": "adapters/kimi-code/commands/plan-mode.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "8c14cea4b77d870b507a16ae8994a15df077c9afbadf7bbb9e378cd39da08dfd"
+    },
+    {
+      "path": "adapters/kimi-code/commands/prune-memory.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "7a0d9eedc4c5485789a6151b4c59be28b8dfea54a81eb6a4eda733ac40041319"
+    },
+    {
+      "path": "adapters/kimi-code/commands/rePACT.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e297b9bf8bf529a47de827d779c34d6201ab5e4d6534299dcdc463f92076d638"
+    },
+    {
+      "path": "adapters/kimi-code/commands/refresh.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "2df822b0a2e84b3727f38f4b0f8c7f5dafcac2cf3754e01d5ec04c3099d97294"
+    },
+    {
+      "path": "adapters/kimi-code/commands/telegram-setup.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "43e670bfa0bb95c8640949ac5cbb62ea0644231a77619dc946b5b42218be2ff5"
+    },
+    {
+      "path": "adapters/kimi-code/commands/wrap-up.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "c1b20dbb21ec4c10cb2ba961d1a5cf01872f37987ee3ee83b0761d98aa1590a8"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/README.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "c75d1b9bc6617f3aefec415e4fc026213a955e52a4e2d9bc886c9ff34c36a119"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/acp-lifecycle.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "4b5d33ec2ecd87fe58e2e70ef95169a2003357f3495c2c272812ba949c1838a2"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/agent-resume.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "ce7e84f00b42e1168ebb7b82510dffd4e1d9442ce0c7ed2c145a6a93dfe83443"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/background-task.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "a07c00d719b535573cdcb3b88bdff52d746c0d16dff87ff14ec8e8a292084743"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/basic.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "22e5d64c77178de76ec77012dce6c9cefdfbe8e6d3a3a7a938d45302f7d3efdf"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/compact.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "869c6b8ad75de44f99ec8711d3c7479b1b6cc2cb3b76abc612fb462faa048de9"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/literal-acp/config.toml",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "f4c795a124952190138945ad8ced1d1fe6b54064ba2743e57259e34149fddd15"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/literal-acp/driver.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "08880f357ccbcf799fde3fae0d03bbac9c710190a5c645ccee64191c7b579897"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/literal-acp/hook_recorder.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "66d0f9b452d331adbf36119e62f5ac2f308babe19e13bcb0a304bc245c7b3658"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/literal-acp/provider.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "8b5509462a2dfcbb5dfbc4e79aeec5ff3226ac414b6768480baceb6950508808"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/orchestrator-profile.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "de7551bbbb5a7bb3690f3f853262bf6b8c57a42ff79f4e6d32ddd7881ead85f1"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/parallel-subagents.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "0ef5faeeaf546074f16f1467a2aec554fd12e48032c514b0518d2718192c49c4"
+    },
+    {
+      "path": "adapters/kimi-code/fixtures/stop-failure.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1e141c6f9e6d6e978c0d764da63188f191d089dcac660f6a83d3541ee68aafd9"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/__init__.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5384bfdb2df380b6557cc7a71d16891415bccaa87699406e236f752c6415389f"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/acceptance_stall_gate.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "a3c3e9e458651212dbf93c83d1cb6f97c3d58a4cce6a4b3f40b3f7a1fd7d076c"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/acceptance_stall_launcher.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/agent_handoff_emitter.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e8fac5a14f07e70e874385d577affe006729431841e1fbe077df7b2d04a2f3e0"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/bootstrap_gate.py",
+      "kind": "file",
+      "mode": "100755",
+      "sha256": "6d5116a84851bd0cea4cb59f1600c3717ac250e0de5b9da21c90f1aa8f2d699f"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/bootstrap_marker_writer.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "03e4a1fb941f0f9f4426ef52ea67adf4f8ed454962b5a25a67c9354652b9a49e"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/bootstrap_prompt_gate.py",
+      "kind": "file",
+      "mode": "100755",
+      "sha256": "628f89cfc2bcf63c888a8436531b1d3ee401333cd4c09404a6c958e4e534eb41"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/dispatch_gate.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "633b84031a7a425ef7fd6eae07989ec44532ecf1a5793524ed41acf276601017"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/file_tracker.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/git_commit_check.py",
+      "kind": "file",
+      "mode": "100755",
+      "sha256": "8fc62590b1a94b5fb5d7863fb672c785df3baebb3adad100d58520fac9d8a0fc"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/handoff_ordering_gate.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "b11f6fc861316250727182c5f2ef033bdf812d2d00d06c5988f6643d82e1e5cd"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/hooks.json",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/merge_guard_post.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5025323730e0f9281306a7ff52ab9cb7f5b87386c81ff1d993583682b1294b51"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/merge_guard_pre.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "4c471265cc61d747f91c20837f275a985176556163f651a4be4f2e17586bcfba"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/missed_wake_scan.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5b67e9c58efd24bc52b3ddaac6c211f14be6cc7f57e53b96cf1d2a2e73ba9fc9"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/pact_kimi_hook.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d0baffbb77aca6005a22f34387d1cb5d69dcfec0b959dbf4d0a6f372e3668d7a"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/pact_wait.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "32ae52d306c6aee5ea3f01a2a0e9bf1f7a90479000541deabdd26cf1dc412a39"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/peer_inject.py",
+      "kind": "file",
+      "mode": "100755",
+      "sha256": "27c3ba2e63e19b98a45a62690696f25fe0dcc8f100cdd677aba1b33d79acc518"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/pin_caps.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "0e841c516430140ae28ca7d79a2f47bf44ba923539ded02b0e1aa4d940cdc8e2"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/pin_caps_gate.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "54d5952adcc8f8fe38e44375bb13f8fad04253283576730688335e2cb45a5d47"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/pin_marker_writer.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "ea28fa6ba471538859808f7b006c16724b461787cc727ced1736b25c8dc0730a"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/pin_staleness_gate.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "3d6a7658071e33bfbffa1d58897667a81e70139bd85c35ff29ff35f5204378b7"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/postcompact_archive.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "ecd9e19564978b9fa87537d38d9706d40ae1be1f7bc8dd4b2154afa5f5f91f0b"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/precompact_state_reminder.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "2a8b52d398ad393ab540aad6d728b2b4859f277a8d29e7466f562eb9302e55a8"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/roster_writer.py",
+      "kind": "file",
+      "mode": "100755",
+      "sha256": "0e6343741047537a571c89463cc8ba57f43af766d77553edf0cda2517889b373"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/session_end.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "9143b5ff5cc28db36e161a31d48c6b5ae99bc1d5d60a7be87fd219d0c22c0bbf"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/session_init.py",
+      "kind": "file",
+      "mode": "100755",
+      "sha256": "56f8ff71be081a2dd9ddf3b14dee1e2f5e2d0bbd887c5ff0420382f98095392b"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/HOOK_INPUT_CONVENTIONS.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "01e1db0d6d5723d911ae6a7b94a410306a3e71230a170639bb88539947f4633b"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/HOOK_STDIN_DISCRIMINATORS.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "b8cef0d0609e34af397bf313240441a3e30aaa2b710a2004ee391daaa8855c45"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/__init__.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "725cb6d3f21ccc1e72e96a4f4fb84ab6899d3f61e69059836a5fbae988964227"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/actor_identity.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "ed7d370638d8f2274e169d9423420f932fcc659b32d07aa9b77296458f0a4df5"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/agent_handoff_marker.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "f20c1f3c96a3eb5ae43bb5899069cb228bbf94dac07a8563dfcc3a9679f86547"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/background_launch.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5ccdb4340347f54b3ed1decde344ebced0d024a89bb19f17e43ed3ff59a6497f"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/background_work.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "bc4b26efd4fd1f3dd5215210cff3744a7f55775dc2e5501beb9dcfa86f6d797b"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/backlog.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "a39312c5aadfce70b136b26485120872a43102f375f6388fe81cb1e6cee16c40"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/backlog_store.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "fd4496dc12bdca83f8bf25d9d30280274751b0a316a5abfdd1a50a97221613d8"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/canonical_json.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "6141d223540c4ead14c344e3ca3e7648c071797dbd4a4c6fe3010a155163ef60"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/claude_md_drift.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "6146c9fa8df452f1553566faef3c8824921b0e525ea6f46c51afbc190961b650"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/claude_md_manager.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1e525b1b17747922481cb46640630af9ee3906711fc17f1f66c08a6ceddcfa5f"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/claude_md_markers.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "7d321705c1d68673476a5a2d511ff67fbbf22103cf343c1cc73ac3c0f064e348"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/cloud_roster.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "59b919d5193765a48192b03d0070b4041c495881982a2ba5632f55d6827042a2"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/compaction_owner.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "f78e01376bc5f723cc2d97925761de24bebf329df50ea509041967ff5af01685"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/constants.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "a5fa5f28fb1faff9a1e0e8a87d50ad8f55d7ec6d906e60559d369934f212eacf"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/dispatch_helpers.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "0dd286180a66e724d8b81846fb90ad1a012df30e7c026d45e3c26868f87b8cc0"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/edit_simulation.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "ea208cba5b71cb0cf0e219604a8d02ac373802ad8fa44fac970acdd27a4de48a"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/error_output.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1d34c990f7f6eed79eb41db216214a4fe4641aa636b1979c4f534e4e7c9a3189"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/failure_cause.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5edfa56c72857636401068b597dc9a96f3112a3180d18e9479d508de2b42c748"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/failure_log.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "683c04d3c31241d69f0017be8fe458ca6c46fb0d93e9e876e0ee0e61e774189e"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/gh_helpers.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "22c5728ff1969d21e8a39b7c06bfcbd59a33dd4f824d16be0190b763a3f6f03c"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/git_helpers.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "af36933ca4d98ad54f0e454c260adc4b294fce613effea05f29ae3fd01d17121"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/handoff_merge.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1d12f03625bca3c5d1ae216673c6fb3f1caee6dc2eb76d1c3a81781aa9f84e52"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/handoff_schema.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "21b3717286116a8e78d48ab3e05d037b2be5131a90a457c47b2f8935dd732b4a"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/hook_infra_classifier.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "425613e6960d31b6b88ed36595c51cb260cb588089fb5873fbd618c476293467"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/intentional_wait.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "7ce50f483d0920d9cd4fa883f783160dea9536afcf4716fb4939cc5951c0521d"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/marker_schema.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "8b998b1affb17d14777c9e8901776f33782ce60f524f9fdf6779523bb039c16f"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/merge_guard_common.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "231e3898ab5188132c757207fd74bed929f7d260041ef5e20ebdde52ffc2821c"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/pact_config.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5843287b85640b674be50fccd7a10564d2b6d49b69389fcae1ed930d6b001732"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/pact_context.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "ae18171f4944c5dbaedd2c65b1a4e2d93fe96e6e5a574410489abdf7d775c53c"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/pact_harvest.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "c4aed6e89783508749eb60b4fcb9ab060b140cf52c505db162cb78da6d0fcca8"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/paths.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "dcf0a707560e66d79c1210060fcbcebdedd8af0e62c4234e6347df7bb7aeec1d"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/peer_context.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "44bf14e485b6b27999258e5539bc0fc6e8ac05540aa834540483d49af56902ad"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/pin_credit.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "9113ff8f05670474e8b6735940907fafe5c48170c12fdbc62b70f2268ac8b89b"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/pin_growth.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1640eff618fad6349444edfe32d5aeb71a598a405cdc77997f4994ac59cd9aca"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/pin_markers.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "62df6e5f6e6e2a01e1ec9eb2b88f853bba11f44d675f7c27d71086bdb8d61221"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/plugin_manifest.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "8fa6589cdadca3d5512964e7518a58074b6ea080d08ad088e2cec7263966031f"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/project_scope.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1ebcfd4f9a2075146419e98aa69af35b5810196e8d4781768c5a449cc2f8497d"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/realign_team.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e1728ed6b6ee0ad9240e3718e52941b02aa1a9ea98bb40d6185ea6c05f5544f3"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/session_journal.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "bba58e3f37a0811d38f9b8eec5219fbed463b85fdd8c70db3e4ed949d511ce77"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/session_registry.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "da3144f91363fa1f94d28fc97983b86992e52e5d72d4b14fa653ae9899cf525c"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/session_resume.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1d676c56344e6665ce370dc239a2c9a7fd56b7b6a82905ea6526b20335107511"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/session_state.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "05adc2b1bf9f31c27dafcd95bd2f933a2fe0d567492758faa60e827ed1a4fe51"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/stale_session.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "26187526a5cec63d05de82065c5e2c2ed3b8d07f630afd65301d3f4bf495bbb5"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/state_file.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "630dd426729551c033f9be33eecbfe31200dfee7a67a4d91211a56cea312900f"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/subagent_meta.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "29fee071f648bd2a8b100952ac5294aeea54f4e5f5a72ce2a25e9f39a4c4dbec"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/symlinks.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "9d642837e1e2231157e9561d5729e839d25678b3d6d91696533ba0c4d55d6da5"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/task_metadata_snapshot.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "6867572b30a2e6ac01446dea21dfd1d1524c1b019a35a841f0803b12821df85c"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/task_utils.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "65f04a80484b3f8fde3a8fd41fd570d5250453180e9844a8fee5406470409816"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/teachback_schema.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "46f2f3a9058f07b2ba9a154c67a1599a0c24b3d72d9021d2e24f77d8680a2e09"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/teammate_mode.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "bf521d91a9bc492885d6b5ec8be8a1eb04c82a5be881db4c6c675ceba41c82b0"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/tool_response.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "2f162598a012d092b1beac932583348dd91c35885d698cc7404ecd21aa0e039a"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/turn_end_gate.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/turn_end_jobs.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/variety_divergence.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "124d814415d3af99a2358c82a472d1465da0e86125fdeafb7dcb0f6fdfbcaf91"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/variety_scorer.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "127212d44380b5a06f98aa2d07917bcdc1e24a921dd33a576c60984b19624109"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/wait_target.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "0438e16266d528b6df9e731e1d71f85501255ab49bf59d71975a1d2bd39bcfa4"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/shared/wrap_up_record.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "62fc1e35b56e294523a75db8a7681bbb086f7affbc51809a6623e59f44fd4659"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/staleness.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d49062c8e9a6777e9ff2e7fc42f65da4db7f634a3d656af007a3b912613d02a6"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/stop_background_gate.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/task_claim_gate.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "99d40f54128cf6cada6e8403c48569489adbe31493fb68194cd5df3bca610ced"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/task_lifecycle_gate.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e3ffba069717114cdce5801ece0bb4f9a1f667f8fd999f5369194790884a7c97"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/teammate_idle.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "c51f315a16281b7ee9ed0963d943e44a240ae2aec43bd25d9e3808661a4da4d6"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/track_files.py",
+      "kind": "file",
+      "mode": "100755",
+      "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/validate_handoff.py",
+      "kind": "file",
+      "mode": "100755",
+      "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/wait_filler_gate.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d07cd80b6d003f82b6ca53b4ddeda61144a7c6920130a01dad5620a49d577516"
+    },
+    {
+      "path": "adapters/kimi-code/hooks/worktree_guard.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "26a53d44e0b753eb084e164db1771f69867c2c92c9bc6264e4abd1de3b46b2d6"
+    },
+    {
+      "path": "adapters/kimi-code/kimi.plugin.json",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "471aeb37014e43df837fbe53ef398c56dd0fcbd9d0157f840e3b8f3cf52ecee9"
+    },
+    {
+      "path": "adapters/kimi-code/pact_kimi/__init__.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "7a68dfb8b506719f7ea2a7335289cd678be9b618dcbbb11f946b8ca783fd3ad9"
+    },
+    {
+      "path": "adapters/kimi-code/pact_kimi/__main__.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "23c4b7047c54211ec1ef7f4db7c969ba6988915c1fdfa0a2660f3beb9d038353"
+    },
+    {
+      "path": "adapters/kimi-code/pact_kimi/board.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "46f957eeb581021eab94e9e59bdf6a10e9eac0866ba075359af91efa58cb0543"
+    },
+    {
+      "path": "adapters/kimi-code/pact_kimi/board_worker.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "68df5ee3f8d1edea6265fe22dfc391aed6513eb79a3ef8a665ad1b985285895b"
+    },
+    {
+      "path": "adapters/kimi-code/pact_kimi/bridge.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5d540469b9f41ce11c1d048750ed7bd9444505f008f149923ae7455a5b5bd42a"
+    },
+    {
+      "path": "adapters/kimi-code/pact_kimi/config.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "3f098ec0ca29fe990ba9a8f043c236bbab9e2f1612c36e7bc7bc84069bdca18b"
+    },
+    {
+      "path": "adapters/kimi-code/pact_kimi/events.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "6bfee969501fedc4b9642933527f2dc4f59b97c579e90060e65019d76f766fe0"
+    },
+    {
+      "path": "adapters/kimi-code/pact_kimi/identity.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "7e4914a67e0d6fd0e1f59edd9434d02f26a883b882d59d956f012e493f94de07"
+    },
+    {
+      "path": "adapters/kimi-code/pact_kimi/jsonutil.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "0e35f8a68edb40c1d26c42e609c505689b7f1c2f73194c3d40f8038fc257b553"
+    },
+    {
+      "path": "adapters/kimi-code/pact_kimi/render.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d1bace997c884020800cef3edceb38b603d2637cfafaffd102ae52eba33784ee"
+    },
+    {
+      "path": "adapters/kimi-code/pact_kimi/transport.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "38b947b7314acce6a783cc42dc6cfd94a1a779a59419938d06519f7c86b9946b"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/algedonic.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "ffd5a6262b9b5b095b72c7a157af30e8eb2bf1c4f32572f348b6624e41ca4523"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-agent-stall.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "019b2d6597371246c8408f42729ec7c6443198c8d0f8d31a5b5c1381f7d37788"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-audit.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "931e03b83147a47c1c8b0bfc8ef84cb973840f0993e67f8a2cf81fa08cfee885"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-communication-charter.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "818ba276437e3bde8896b9b46a110703ba78e19f26458cfe28ebdb55baa9a6cf"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-completeness.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "49ca31dc1e5008fb6f80e28ac9529d269873423c42262d8f38afe0a146cde1c1"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-completion-authority.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1728b5655f2270de7012afc8dbf476f748a080c2027b27ab912bf45f2ca6378b"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-ct-teachback.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "82317afd7477db2b5e4f11c22d12a56f8e2c80262d772836a948caa481e7fbb5"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-phase-transitions.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "c1284474b94dfb95e09a4d3decb9a1e9e01916437ec4ca169a5a3c153fbee81b"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-protocols.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "702e8a66111efbedab75f43aa08e25d48d923093499811b3b49bbaef4b444532"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-s1-autonomy.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "bec9e45e592c72cbbc782fcc03a7a7f5ab33bb24981ac1e98d72a46e5ed4b428"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-s2-coordination.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "9196859a345ecc34e23b8bb9a8506e89e7f609402267dc797741e1ac5321f12a"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-s4-checkpoints.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "4badef935fcea34a73e565629d4a1c08e5ece6c04f487fc92696c20339e8007e"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-s4-environment.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d274ce43b4563a59bb6381d58df53823aff91d28b550fc7cc1cdb83fd81386ca"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-s4-tension.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "24831827f762d6bde965d7d44ff5a5a4d38ab16512ca9000b49e957bb06ae5f7"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-s5-policy.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "edd51f235f0beed8a626083f7ba9d7aec062ccf469717fe6cdac33f965b573b1"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-scope-contract.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5f76c2351957d3482b81ce04100d362484c54f3b6d39ff6cfc95f058f60dd220"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-scope-detection.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "919dd2d754f467cad747680c28d7bd6c886bbae5e841fac236422b92597ad9a2"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-scope-phases.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1256a62db04dd140b567a129d0333a8847e8a835bd7513113e0bebfedd112b0b"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-state-recovery.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "32b52bea211e4812c8748990d1e79266f7918f837e5fe5fa09ef30f035ef27cc"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-task-hierarchy.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5d0e077c8cbcfd611ba624abd5b5961fa3d7e95ef927ad047e6b3bb60d04c74f"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-variety.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "2d18eb88f5db938ca78e041486a9f63234eed9a3c47f50ebaec8232b72e3d049"
+    },
+    {
+      "path": "adapters/kimi-code/protocols/pact-workflows.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "ccc9b40937acad1b5fa58434852b57b4f73429e9fc755d3e8d631e0367d4fb95"
+    },
+    {
+      "path": "adapters/kimi-code/scripts/archive_pin.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "84dd5eb6dcbe950e0a537fc726e54b4ceddbbfc922ee88e06c720011e716a554"
+    },
+    {
+      "path": "adapters/kimi-code/scripts/check_pin_caps.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "399c8504306e9b76747f4fd5bd112409c5291521c0af318ea0c5e356e94da198"
+    },
+    {
+      "path": "adapters/kimi-code/scripts/handoff_census.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "9825ff73d7b9091974c494aaa794fe9e546784f17330680a441e44d216b1b266"
+    },
+    {
+      "path": "adapters/kimi-code/scripts/memory_reachability.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "570eb6e4a3697e32a333ffdb021fdbb70d2b5cd7242ccb036c18ef17ea739e23"
+    },
+    {
+      "path": "adapters/kimi-code/scripts/memory_repair/__init__.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "7b8f3de4cc6e61673c36da8feef5c4b59634e47dd802a16fe87666ed55dc66e9"
+    },
+    {
+      "path": "adapters/kimi-code/scripts/memory_repair/shred_detect.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "8dd508b8be00372fafd31609cf3d0ea6dda33f109ddaf9e4e70dae073351a6a5"
+    },
+    {
+      "path": "adapters/kimi-code/scripts/review_scratch.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "ec86f6a6732b12d708d4e12b23683f7cc9bf5556826f6437d426a4024d766069"
+    },
+    {
+      "path": "adapters/kimi-code/skills/README.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "799944045d4c55690e2e79bc3b915d7b5357ea53a9b1f053d56f27a54dccff52"
+    },
+    {
+      "path": "adapters/kimi-code/skills/bootstrap.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "875790de201802931ead75ba4e363d64b3b7be763620c0e743fc6843c419223c"
+    },
+    {
+      "path": "adapters/kimi-code/skills/comPACT.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "157cc928f361f22cdaa12a16326117e3165a665f3bf1f14c57e9878b7fdbc2b8"
+    },
+    {
+      "path": "adapters/kimi-code/skills/imPACT.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "0da3bfd442d25c4a5cde8d5c282f33e34d0b59ff4eff21393653583346e66f2e"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-javascript/BUILTIN_FUNCTIONS.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "345ccb504b6dba99bfa8101382736757deeac3cae4d55e5df45c4d87e9509a5c"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-javascript/COMMON_PATTERNS.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "061ea53d19198ba711d6286306f684861cd0fdd5230e919d0f36e66cb9f962d0"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-javascript/DATA_ACCESS.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "29f361baabfc6f9d2bb213a23520a359cd9cb46073fdf03c48453ad4ac00d544"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-javascript/ERROR_PATTERNS.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "3eeb3ecb2e8c36d96a97be7598e77613ddda00d35a52a5b35780257dcebeb71d"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-javascript/README.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "92151a63d65832fa39e5df4c9d11ab5209df2379d69f8419b7968a9898e97487"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-javascript/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "476feb121ad42ac6c689aa0f8411a261f75272f1c701c8a019b882068ee0b970"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-python/COMMON_PATTERNS.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "74ca1f00db9649258def40e74f9f5fc5b791f5d9896be315aa92735eb4c2971c"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-python/DATA_ACCESS.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "a7e09fe0b0b024454bef960e626d7122777e0f72ed3d575f26c9c75b4b1ceca7"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-python/ERROR_PATTERNS.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "8b66ae02734845ec02382f545d1d72fb673b26d78ceb0537fb212c11d4bc74f0"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-python/README.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "4f3c336b8abb3ff42291d2f10616c2410e4c1dfda0c9c0362ffd672d5fdffae1"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-python/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d1a4f8ea679b1671ba265ffb1252cf3cb136a54973ffab039c31523ec53e55d3"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-code-python/STANDARD_LIBRARY.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "fb862e9734948f5eb320e7adfdca68fba3d535eb039c4159715519a245600f2c"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-expression-syntax/COMMON_MISTAKES.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "31400d8b454039410ca9ce9fb4f833d3f2ea563b0732fe633a9a5f9554b9fde8"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-expression-syntax/EXAMPLES.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "83438589951b752dee1505b7c5f07530742fdded27ea588e38315e13c866b4e8"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-expression-syntax/README.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "30eef969ebe6b5c8fff8f9f9d99dd195f6c5e5390b26e143f508a7484030134e"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-expression-syntax/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "52f0a8c4d8d0685360c225440301c34a6fcf75fd4240764ff1501a1d91b64bf7"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-mcp-tools-expert/README.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "07a39142a458910b237ab65031298b7db25e08c9cadd16ceedd08a9ba2cfa275"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-mcp-tools-expert/SEARCH_GUIDE.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "294d87425d4c3d145a969e6408709d00103dadbaf4bbcd14dedc848f63a10ea0"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-mcp-tools-expert/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "49ef83766df3b57a06eee49464a1e1f9cbfaa9074b7bf10e16270d88a7e91a77"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-mcp-tools-expert/VALIDATION_GUIDE.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "b6d532d9808d3c303975a706a07bd40509fb53304f005081ed3af1948d70a099"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-mcp-tools-expert/WORKFLOW_GUIDE.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "364e4a92ae3473dba418eacf48d63281f089ba455a1096e2fddeb284926157f2"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-node-configuration/DEPENDENCIES.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "2045e0757cae39a43d18c6c8123777218f04a3acde17b3e3d75caf8d36776199"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-node-configuration/OPERATION_PATTERNS.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "79eb300acb4122ca9584acdf55d9274fcbd920b1cafbc68c7b885b0d5f84e856"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-node-configuration/README.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "b987d524580daf718942cc20084cf53d2143e68a8115094c11b77ff8dac603d0"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-node-configuration/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "556b0f720e96f6373a1f1e167c58f3e4cb2230d47a8cc077caec29d886ee6d54"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-validation-expert/ERROR_CATALOG.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "74fc170e4217ad1aa0aa176bb2a0565728036d352f491443a826df6f2bb47930"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-validation-expert/FALSE_POSITIVES.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "c3eefe72815ea6e85ec50c1511d6c553b376b56480f31dc8143dbb2bff7f650b"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-validation-expert/README.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "f372c5e2aaf89bd26137e03679e7f044e3a912081ee45cb800c2d2ec69ac6665"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-validation-expert/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "297961f782058eff21c4b710b93f52633cd698b4c9fddd1160f91ed8cc6a4995"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-workflow-patterns/README.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "b1137eea1ee053b595954fdf414c3b4b6b439458c2fe4a267381359083f18456"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-workflow-patterns/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "314ddf8dc9eaa7d9b6dc8580f3a7b1bf18388a33d5305c40fa9ea17af39ea11b"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-workflow-patterns/ai_agent_workflow.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "44d01cee54f60c6d53420a7adc4f332ae35daad7dc749ecaf3bd684b97279c64"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-workflow-patterns/database_operations.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "bce26745af0c0d59f8cb8e20a8835eaf3886e99b4ccac253445e6c072202f4ae"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-workflow-patterns/http_api_integration.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d89908c0a1770df284c6c7399f31e51d762acd408d9d0c911c1df5d6d752ebeb"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-workflow-patterns/scheduled_tasks.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "01d215c6b552a970b3b2fd89051f9e9b3ffbee9b9621eabce1ef209bbf8b71b9"
+    },
+    {
+      "path": "adapters/kimi-code/skills/n8n-workflow-patterns/webhook_processing.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "aca9db96431f74a7d3a2227871fc53a79e8eae2a3d0aca9bbf1a4d1e2ac50a5f"
+    },
+    {
+      "path": "adapters/kimi-code/skills/next.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "7e63ef5b3942b6f518f0961b25fc294d71e9db26e294945f363e99c640841a44"
+    },
+    {
+      "path": "adapters/kimi-code/skills/orchestrate.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "9bb1360fa8ae15f0dd08ec370ddcbb6f9468365b2cb1dc70cbe7d9aa2eabaad9"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-agent-teams/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "f2c1b174dac7d4dca6d0c7a266944374864e89f26beb27318801203bec410359"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-architecture-patterns/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "c48e4a727647878f8c6d4b3d30df1be2ec0620f87cf9ad1b099891826a57c9ae"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-architecture-patterns/references/anti-patterns.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "a9ab5c1966fa0f5f14fd139587a413f81ed3543073b5a14df4edfc4ef8099245"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-architecture-patterns/references/c4-diagram-templates.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5d12110026d8a848e464fecaa1b38e02cac8ad8f71475b105a1ea49ffc5d232f"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-architecture-patterns/references/design-patterns.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "19136f33b5729adb6cea3ce361cfc56fcec8034000933d624e906d0d7576b359"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-coding-standards/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "2c511de3d6ae739d1e23615e77a2b4179640ec8ce37005cc12464a688266deb1"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-coding-standards/references/clean-code-principles.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e9173867075243a37e5b8133e60a621a6f7c7f69efd61709547712abb69277a3"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-coding-standards/references/error-handling-patterns.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "08317c476ec26724ffb83cfee408a66ffaf0ba8c1c6de57b14cecb2559063bd9"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-coding-standards/scripts/check_unused_imports.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "292366b09fe681379a23b97e6995d8e04fbea3d46b85dfdb204b61bc7289c41a"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-coding-standards/scripts/lint-check.sh",
+      "kind": "file",
+      "mode": "100755",
+      "sha256": "e2bdb9218a8d6ced5ecfd7f2298d1eec6501b5b015cc374c0ad1157a75996562"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-handoff-harvest/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "441f68aad29a3074d7324d3cda922f8bfe895dc3b2819358e14032933568035b"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "531a29b2f22cd0915edb242906b55e1b1551bc300252fdb20772288065841de8"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/references/memory-patterns.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e0ca0616600abbe477af5f472670f142525966ecf511bc05447418a71be0b6a7"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/__init__.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e6e11a9292aeaddb05a13e96ccedd44b0d21face72d9b5c503915c798dd320bf"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/cli.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "94c8abe5e7054634716dce2537a797c7b1941d7e8412c118130ed12f20313e16"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/config.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "6687896c0efa718b7ff975dbdfada59746e08fc27e20c9a8b28d162a8f8dfe13"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/database.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d32fb695964612063fe0fba9b0681c3ed19833c542bec759c60a4a6a0dd0c828"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/embedding_catchup.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "2324c0765975f9fddf236ef0121ccf776a30c1a4f02607269903e8832117f6d5"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/embeddings.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "16aa3ab99d3086835d83ec45595570b6938da85913aaaf01c2cf74ee1d1336d1"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/graph.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "4b7013e421324833d67caa263fa465683be7d3e942b56d8ba05582b317d47f12"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/memory_api.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e0cb2db7cdd8ed8df5140b5b867de17b90c6273a07ba907ece6d9490cacfd9c1"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/memory_init.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "19252b15ad8c89bace365ebb11e4d30182df93fc509fdcd25f48fc17c6d3da01"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/models.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "db169351e9306f8525a3ed83b7f1310f140944036173fe48495a561a5ac0cc33"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/pact_session.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "68f08d626a0f7e002dac397caf0ca845218d3fd2b52747d8b109e9f159970fd2"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/project_identity.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "63fc81965219b540102c16314e4a30183015ec060b4fdb974a0e177ef8475e4f"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/search.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "0daccaf4fa02da497e3cad735eeed00db00e85554aae21cf5fd193a40da2d6df"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/setup_memory.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1e49fe23bce93d9a2abb21d5b422c78015d2321dd967c75cfeea995193761a96"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-memory/scripts/working_memory.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "a93e822c3d903541cf7c56c61d42aa6eee91bcb8c204f3580979c61abf0b2d92"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-prepare-research/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "0232024476dc1dd93c393af7bb78a20d715d91d7d104fa084bbf051a24ca6d03"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-prepare-research/references/api-exploration-template.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "12c6f98b0f8f0fe8e089be5dc527c226534d55ab95f9fc985001b1cfe6323d5f"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-prepare-research/references/requirements-analysis.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "b681c6f9533d56e0107f02a96710766d21304a5fa7b7ff760bf31acdce554602"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-prepare-research/references/technology-comparison-matrix.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "c3519ebd1989bc2bf6644dcf9efce58b5aa2b32eab59919cdda5e46aacd1b774"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-security-patterns/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "dfb6519b80d6f66c3cc5b5909dad1ed9d023b539a853a84025861ba343fcd22d"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-security-patterns/references/authentication-patterns.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "9b0e78538845a0d03db7ef8e5f77f0b8567c19b72f7a0fe9df49cbbb8cb15150"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-security-patterns/references/data-protection.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "c7ea95424b034300aa4ab91d032c58fbb38c884caa1099fa21c725986fae8641"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-security-patterns/references/owasp-top-10.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "30f7a0439d80f8884ac8d40f818fd0049c902dc1a6f7955244713956650c911f"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-teachback/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "4ab0f655c326ca8ac35ddb70af416464081432e2d75ca7a8986d34c52e78fa93"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-team-registration/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "01c7f7cc5aaca313d4e8b05ab5485f9733b4f2622e55e701a4a279e6276d3c19"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-testing-strategies/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "7428320df609f5046b5b2bbbfc43f63083b60d218c793c5cf067b7f6bd195363"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-testing-strategies/references/integration-patterns.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "413b7e4f6137cf1bea38cdadf78dfb854e737ceec0be2be1b0fdf4aed70d8d38"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-testing-strategies/references/performance-testing.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5ced8a8c26e8dfa67ac77960dd6d06d8cb612a9c38a860610ac2f456b2f0b523"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pact-testing-strategies/references/test-pyramid.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "9e77d7e45bcd47af239e93d8631e29f69c5c9c8e6d134456011a8ef146b139de"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pause.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e693892f68590450feb631daabc7ba304a42c2b8cf14b1a6e1ff917ff9810577"
+    },
+    {
+      "path": "adapters/kimi-code/skills/peer-review.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e04484ec180c023ea8f8255cb4f823fcd5abfe3153f9b5f0ba4ed1f57a9972fa"
+    },
+    {
+      "path": "adapters/kimi-code/skills/pin-memory.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "229083a5d5c7b145cc176da1cc5e55cebce7bd78bbf8300ff049dfe211b4478e"
+    },
+    {
+      "path": "adapters/kimi-code/skills/plan-mode.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d695284aae1e0122fafea216bb36fce05d631d990e30fd6ffbd3b7c0457a8037"
+    },
+    {
+      "path": "adapters/kimi-code/skills/prune-memory.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "7086c58373204c371ccb5748702c4750896fb1ab5fdebfc781f89708325874be"
+    },
+    {
+      "path": "adapters/kimi-code/skills/rePACT.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "3fa3f195a978acb6d4c29f227538a4445c13ca630c179ae43a7b1a83f241c5f3"
+    },
+    {
+      "path": "adapters/kimi-code/skills/refresh.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "f3a387ee990fb0bd68bb605656be8af0d2aed8ecd9cc9057ee23c2c53732be04"
+    },
+    {
+      "path": "adapters/kimi-code/skills/request-more-context/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "df8c5733f6bd3a14b7659777db8e33d77f0eddc24ce28f631ce9875e1458fdcd"
+    },
+    {
+      "path": "adapters/kimi-code/skills/telegram-guide/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e64d95fb5f40f580a95c9f5cd7c23b2a93c7cf2e66a7900ee660679f91d2bff7"
+    },
+    {
+      "path": "adapters/kimi-code/skills/telegram-setup.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "9d6a4c86e69dd8526a1e91d6116b7be3596547b4a7c7355930494e4e1ebc41a3"
+    },
+    {
+      "path": "adapters/kimi-code/skills/worktree-cleanup/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "b7c81c3be51671369eabe492d7e9ccaec13faaae78e3388a84c9259447ef02a1"
+    },
+    {
+      "path": "adapters/kimi-code/skills/worktree-setup/SKILL.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "735651b847ad3783d533e9749ddbbb45f9a691e1c1dbf6c5c57284ad45c85651"
+    },
+    {
+      "path": "adapters/kimi-code/skills/wrap-up.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "a0eee6609619103935c60b2070f1451036278d283e89929fc7c7627c30e39075"
+    },
+    {
+      "path": "adapters/kimi-code/tests/support.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "6ae90638e859a90070bf233a91392b604f47f794c1e2c87824b0397671698f10"
+    },
+    {
+      "path": "adapters/kimi-code/tests/test_assets.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "587b546621070b18ac48ba49dfb80823d7fa085574e95b40a4d7d50c5943fd7d"
+    },
+    {
+      "path": "adapters/kimi-code/tests/test_board.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "99babe8d92c0aa3e42b118a8be315ceec58a0a4c6b43cbcb16c4f2083b3fe214"
+    },
+    {
+      "path": "adapters/kimi-code/tests/test_bridge.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "fa508c6002353d4ffa5ede769e5647f6c5a1c78810dcfde85868c777d985d3c2"
+    },
+    {
+      "path": "adapters/kimi-code/tests/test_command_assets.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "6019cf62644357b6419c66f038610d968c1be073a22b43d9bcf22345054beb09"
+    },
+    {
+      "path": "adapters/kimi-code/tests/test_events.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "90b1841ef60b25c065e2d4315fbe7854254a901ae4cfc6dad5aacf1e4fff98ea"
+    },
+    {
+      "path": "adapters/kimi-code/tests/test_identity.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "c4c897c7ff0874af6bdd059fe56e7693fb5b4b3feb376ce983459058db4e0d59"
+    },
+    {
+      "path": "adapters/kimi-code/tests/test_jsonutil.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "71085a8ebc4730c7070b8a15a6c9eda81404ca8abab0583fd06f321a79f23c14"
+    },
+    {
+      "path": "adapters/kimi-code/tests/test_render.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "fa973b9023eaacb860ea72b3e2b28819c5ed624b9ea152ee8140503afcf3b4cb"
+    },
+    {
+      "path": "adapters/kimi-code/tests/test_transport.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d39ff9413554fe4f1c34a4017290a0fb5f8121cda6e91f2fe991b27f9cec17d4"
+    },
+    {
       "path": "docs/architecture.md",
       "kind": "file",
       "mode": "100644",
@@ -505,13 +2216,97 @@
       "path": "docs/conformance/claim-matrix.json",
       "kind": "file",
       "mode": "100644",
-      "sha256": "1c23e9a956cab7d20ef4bb2c367dcb09b928966ad416d0b33db6509bdec4de02"
+      "sha256": "83c64e99f89624423062e150fa8371870de857e8809b24afd18c12b743b3f3c1"
     },
     {
       "path": "docs/conformance/gate-matrix.json",
       "kind": "file",
       "mode": "100644",
-      "sha256": "287e5a0065cda895de34c705e99791ec7532193c595a78f786e45a46cf61a5c3"
+      "sha256": "d4ddc15ea04235ff7de8c0989a0d958e09040e825e330e409f9c4987f3c53156"
+    },
+    {
+      "path": "docs/conformance/kimi-code-claim-matrix.json",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "8a2a13a67fca2fbefb31a36d2d9cd51f4b0090cfaa913c671d6dd4aeff2d38ba"
+    },
+    {
+      "path": "docs/conformance/kimi-code-gate-matrix.json",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "23c752563a25a93bedb429cbb6a2af154343c6c22c0f0c8b534bec4bdd643110"
+    },
+    {
+      "path": "docs/conformance/kimi-code-parity-matrix.json",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "1ef41e2a16111c109bc248fcb0a7c84453c6ce914c0fa0fd1924612496e0730c"
+    },
+    {
+      "path": "docs/conformance/kimi-code-tool-catalog.json",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "8a6cb43e15eafccb4ce630b8abb92f125415fc9a9e2b586b315b66e5ce663057"
+    },
+    {
+      "path": "docs/conformance/kimi-code-witness-bindings.json",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "4d1936f1cb4a4b2e4ed02db45e788e01de4b489fccf2943b985a0bf426e537d6"
+    },
+    {
+      "path": "docs/conformance/kimi-code-workflow-receipts.json",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "58ec7b3b94cdebd3f07e76c563cd2e3c7cf2d46dc00507dcaa2223b5ca0ee092"
+    },
+    {
+      "path": "docs/conformance/kimi-code-workflow-receipts/cross-session-replay/artifacts/acp-workflow.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "f59e6951fda910c067bc364d809120e88528f22913d19d9ee3831cc9176e5d51"
+    },
+    {
+      "path": "docs/conformance/kimi-code-workflow-receipts/imPACT/artifacts/acp-workflow.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "b516dcf173eec2a31608069a32f56ae355e58aed45be13a5fec36ba68de1c326"
+    },
+    {
+      "path": "docs/conformance/kimi-code-workflow-receipts/pause/artifacts/acp-workflow.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "5055230848e664784cc85d32b772b2be9a145a9623ec13e12f55ddf7edbd81b8"
+    },
+    {
+      "path": "docs/conformance/kimi-code-workflow-receipts/plan-mode/artifacts/acp-workflow.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d92e8767c5bf415fa9af85ef7871d71bed62d8eb481ac9fd4128a72f88bd1223"
+    },
+    {
+      "path": "docs/conformance/kimi-code-workflow-receipts/plan-mode/isolated-audit-checklist-plan.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "0bae90160be78fdd60e4d161dabe3ba06110c336c8f3181970e2a30949fcc859"
+    },
+    {
+      "path": "docs/conformance/kimi-code-workflow-receipts/rePACT/artifacts/acp-workflow.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "03a623e6ee22fb36dd53900160363d559be46f87d686db152576256fda66ea2a"
+    },
+    {
+      "path": "docs/conformance/kimi-code-workflow-receipts/refresh/artifacts/acp-workflow.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "b5554df0d924aa7f588892e0dba39effe065f22133696f28e992ce3c7d03a89e"
+    },
+    {
+      "path": "docs/conformance/kimi-code-workflow-receipts/wrap-up/artifacts/acp-workflow.jsonl",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "3e03777e74328595db76e2877ed962c25dc8cd5b849b1de9b91c97ec0b069a11"
     },
     {
       "path": "docs/conformance/witness-bindings.json",
@@ -535,7 +2330,7 @@
       "path": "docs/plans/dsh-behavioral-parity-remediation.md",
       "kind": "file",
       "mode": "100644",
-      "sha256": "795de0d9a0b98d7f71efcd73190aa8ed46845ad3f73b1b6b2ee468fa790717e8"
+      "sha256": "be40786683edf793fd9562a27986ae7ce5e7a5ea598b12171699bf3d6d11dcec"
     },
     {
       "path": "docs/plans/dsh-plugin-inventory.md",
@@ -619,13 +2414,19 @@
       "path": "docs/platforms/dsh.md",
       "kind": "file",
       "mode": "100644",
-      "sha256": "7e414448826cd31be555815ce129bd9c34fc84f720d2b7d081478c839ee4aa7c"
+      "sha256": "468a54ce7cd1255bc3cfc15647f1aad3fad88a2c3b7ed301488d22c67b8e2f4f"
     },
     {
       "path": "docs/platforms/generic.md",
       "kind": "file",
       "mode": "100644",
       "sha256": "5e99d782cea9918557c9e725ddeda03e2acc4fca2cb0fb0cf8d3c1054b0d6a15"
+    },
+    {
+      "path": "docs/platforms/kimi-code.md",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "129f8fb257eac9cfe31eab18c1150c61a33d8358f18bce32756acea4e5344b7a"
     },
     {
       "path": "docs/platforms/mcp.md",
@@ -697,13 +2498,13 @@
       "path": "docs/progress.md",
       "kind": "file",
       "mode": "100644",
-      "sha256": "1e4f1686f2478e74f4f167c042645e0751692af701f7789b194d810d4539a633"
+      "sha256": "642347dc7ffcf85a78a703ff14b69a0209bc70b7740fc0aa6ec08305847c6aec"
     },
     {
       "path": "docs/review/absorb-upstream-v4.9.5-peer-review.md",
       "kind": "file",
       "mode": "100644",
-      "sha256": "11a0f59ead2b46b974fa49dcd1184f412e85ca6c342b09db4605db7fbee905f7"
+      "sha256": "7327d28852e4e8c0da422d3d1bd8a044baa36345d78fb59b2a286bd018f4cd36"
     },
     {
       "path": "docs/review/absorb-upstream-v4.9.5-test-report.md",
@@ -877,7 +2678,7 @@
       "path": "docs/state-contract.md",
       "kind": "file",
       "mode": "100644",
-      "sha256": "8521719eb456f2aa65da843a685b570fa00fc197b5d99eb28e69d395369eb379"
+      "sha256": "191b424a090c37f8cc1ea36bd22b8dff31824dc3ed90a94df1b95f9b6d10b121"
     },
     {
       "path": "docs/upstream-suite.md",
@@ -988,6 +2789,12 @@
       "sha256": "a6478dd321e2e94aef71231806df160612e6b9fc6cfe8f30a6b165a07537efb3"
     },
     {
+      "path": "python/src/pact_harness/adapters/kimi_code.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "7654bbc8d7315bb22abe604677689d9a099a9347aed455ea97bb001322bfef94"
+    },
+    {
       "path": "python/src/pact_harness/adapters/portable.py",
       "kind": "file",
       "mode": "100644",
@@ -997,7 +2804,7 @@
       "path": "python/src/pact_harness/adapters/registry.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "3deff93e0358b0564cf7fb358789b4060710ed95bdfd8f3de971b6c401b44575"
+      "sha256": "fe9e8ea28be3e1f7d82c7eb0449b32ffb110eb7893bd2252d4c6c6610835ca73"
     },
     {
       "path": "python/src/pact_harness/capabilities.py",
@@ -1009,7 +2816,7 @@
       "path": "python/src/pact_harness/cli.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "8178968d9282c3479b07d7a031ec26c20f8e305a6fbbbf16044c272c8bf0f0ea"
+      "sha256": "c9195da071c1c3e8b9c024d3d3d68dd2029b077807b5a90e2e965af5b7a5fe94"
     },
     {
       "path": "python/src/pact_harness/conformance/__init__.py",
@@ -1021,13 +2828,13 @@
       "path": "python/src/pact_harness/conformance/catalog.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "9c9eccdfa8e91e9b06931ff263c6ce6bc5f0a89a1ec5854af88aef92ee750948"
+      "sha256": "606c7261d22e566f062e95bc77268598ff6d4150261413916571073bb870598a"
     },
     {
       "path": "python/src/pact_harness/conformance/claims.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "5578870556fae0844902d650bee97b6a6937e7f6e921077a65cf2d0a5adc14c8"
+      "sha256": "5e120f4a93a1f920f9f2574cf5910e837e97126cab8eac69dd39c70b9ac38eed"
     },
     {
       "path": "python/src/pact_harness/conformance/corpus.py",
@@ -1039,13 +2846,13 @@
       "path": "python/src/pact_harness/conformance/coverage.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "c1ad83ecc3701fff2ec10076cf181a488373c998ce3d6e3c48fa28b66a295223"
+      "sha256": "0b636c57ba1653b2cb6d88a634d7885d1b793df7f8a0da19af46120e63a8a956"
     },
     {
       "path": "python/src/pact_harness/conformance/gates.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "3c4ac8003c5385cf1219bd1462a2f0268d3e9e68aaf7f65c2f84a43230091bba"
+      "sha256": "7638ae96d1847ad47a3b1023fa05f4c72841c0bb7af14718d4f28daa22cc0f11"
     },
     {
       "path": "python/src/pact_harness/conformance/harvest.py",
@@ -1063,7 +2870,7 @@
       "path": "python/src/pact_harness/conformance/suite.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "4f1e38805a6d45225ae212e326afd706e598e4ad7b84d80818644d6259ec12e1"
+      "sha256": "847ccfea28b04840a228ca474615d9c4c3419adf96bd27dd63b8fd3bd6fb9e9e"
     },
     {
       "path": "python/src/pact_harness/conformance/upstream_corpus.py",
@@ -1123,7 +2930,7 @@
       "path": "python/src/pact_harness/engine.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "91f984f2dbf20cdcdc6920c41c3f27ad4fa6eae2f1df405f5cceac6de1ee3bae"
+      "sha256": "262988ddb58745c92f482b3a836b14fc575754472e358e77249a1dc820da5029"
     },
     {
       "path": "python/src/pact_harness/errors.py",
@@ -1156,6 +2963,12 @@
       "sha256": "0e4c76ddb5b88113306c991d1892cff8fa9c7ef61039e623cf826e46cb63e88f"
     },
     {
+      "path": "python/src/pact_harness/install/kimi_code.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "ca476b96623f6d3dfc2d8e1fea8d05f3e6d6ddb503393ebaada3d350f7b9e5ea"
+    },
+    {
       "path": "python/src/pact_harness/install/modes.py",
       "kind": "file",
       "mode": "100644",
@@ -1183,19 +2996,43 @@
       "path": "python/src/pact_harness/mcp/__init__.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "c1c4b4f434126673de04a86dc8dd669fe1310c509b88fb7f52d7fa1d9cf4dc5c"
+      "sha256": "c66eaf5a974dfd722024f810d885a662c24fca26d5f0a982d52304ab3031c5dc"
+    },
+    {
+      "path": "python/src/pact_harness/mcp/board.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "485b84c9160b1d1dabb9e89ed86cfd42fbf17c26abee65a5c9c92593beae0f4e"
+    },
+    {
+      "path": "python/src/pact_harness/mcp/board_journal.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "e19cb2476afa7b44a30a748c5a8fe196569883ffc8b74a6c456c14a3bb67e6ec"
+    },
+    {
+      "path": "python/src/pact_harness/mcp/board_legacy.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "b30e9e9d45b1fea6f61e7b6916830b1e5456987ab322705fa41f73700366cefc"
+    },
+    {
+      "path": "python/src/pact_harness/mcp/board_tools.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "31d07406f8652fc49ab3c0be211aeb7cbf00fe4192f6a79afb513d4d396c4617"
     },
     {
       "path": "python/src/pact_harness/mcp/server.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "262bddb873ab330303eebecebcf1c9d057f8f14bc16f609bd2500200d80f4eed"
+      "sha256": "5ab3b0dd2f1a26565067881e7fc9237f80583b340807d1d6adbb14b4070fcc5e"
     },
     {
       "path": "python/src/pact_harness/mcp/tools.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "73b7bb0926799ce9fbfc543e4e24a2803eda336c7872aafb5ab243793ecfcdfd"
+      "sha256": "d5cdbb489068cf1ce66414f18da730e333f4e09df909fbb4594f99e26fab0256"
     },
     {
       "path": "python/src/pact_harness/memory.py",
@@ -1213,7 +3050,7 @@
       "path": "python/src/pact_harness/paths.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "a6f09ba0eddce51505db9ef3ac3cc93f8305a022b3343adce99323dd9374b31f"
+      "sha256": "26d28691533750190cd28c7693e9a3eff98182e35c231d4cf693782fdd4efc1d"
     },
     {
       "path": "python/src/pact_harness/playbook/__init__.py",
@@ -1327,7 +3164,7 @@
       "path": "python/src/pact_harness/state_contract.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "040c384e2dd1550863e28d7feb10ca42f3dd197a96a6822566ba3d0f1b5922d4"
+      "sha256": "42661183a11fc345606b6f0d6a7b6c5a2cae534a345277cf89ce78d275027c5b"
     },
     {
       "path": "python/src/pact_harness/upstream/__init__.py",
@@ -1381,7 +3218,7 @@
       "path": "python/tests/contract/abi_fixtures.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "6ef54ce36d96d6f8322ddc33ca44346dcc8551fbc16ff42cdb22f2531f04d379"
+      "sha256": "44d62e199d3ba51557cfafb9ee7a49bbe15cae1675f022f599d43e5e54c93958"
     },
     {
       "path": "python/tests/contract/conftest.py",
@@ -1411,31 +3248,31 @@
       "path": "python/tests/contract/test_abi_contract.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "3f59eae29dd1f0b275ed1ec892a1c696865e992277a38b0fde1f2a4983f72ee6"
+      "sha256": "76d3eb411cd70331e1413e4ffece9103b67ee91751b38bb39108b69c14f2e813"
     },
     {
       "path": "python/tests/contract/test_abi_frame_equivalence.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "cf57e05fa1d3cda92f8be687a4a0481f6c9b711785be00d4a26681bfde1cf652"
+      "sha256": "17f974df7a1722766f60f824493c78eca3d1bc5b497d8afba83c66e3cd004dc9"
     },
     {
       "path": "python/tests/contract/test_abi_import_graph.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "7a80d914397451381cf1d0569cc93bb67ed61b08319f5cb1176a4fc0545bc50b"
+      "sha256": "eac6b2dd552b92df8494915fec54d7fb4a4bceab3fe5ff872d4be11ee0b1d5ea"
     },
     {
       "path": "python/tests/contract/test_abi_kind_map.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "c901d15f02731ba845a788633756841d16a1cf2d10d85759697f574a456b8985"
+      "sha256": "735a4d6ada65c11bb17590cb775d9ad34612eeea167d5ff7b6aaaf4abe0fdcc2"
     },
     {
       "path": "python/tests/contract/test_abi_negative_control.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "5b86b4b730174361382fb76d5aa35e3cac438343493fbeaee87b51d639831485"
+      "sha256": "38f56d2429eac8590eae104fe0175f8984653bb58794d2241a98388498cad54d"
     },
     {
       "path": "python/tests/fixtures/anchored-tree/hooks/hooks.json",
@@ -1501,7 +3338,7 @@
       "path": "python/tests/test_claim_matrix.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "1ab6e4675d449b064ac7ee88a3231eef38bc64dd402c67ad1d9332def95f4f10"
+      "sha256": "b6a923702f8d3d702a21151667170f423cd6ab4ddd3143bd19a621ea3c431e05"
     },
     {
       "path": "python/tests/test_claude_adapter.py",
@@ -1519,7 +3356,7 @@
       "path": "python/tests/test_cli.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "d5682c2a65fcb00d1c5e349dcb5168fc356d94da1a97dfa969c4bbf4f76164e5"
+      "sha256": "3cf283e567cca1ae5e880828785bfdbd4b76155621571ff094bf9c8aef21edad"
     },
     {
       "path": "python/tests/test_cli_extra.py",
@@ -1537,7 +3374,7 @@
       "path": "python/tests/test_conformance.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "c60160141445ca10136e76bf042833b920e03159d13a96735bddb4ec69df3381"
+      "sha256": "7cdc98fcf42b5759dcafeeeeb3245ec69bb7de5da71e51f18addf52c984727a3"
     },
     {
       "path": "python/tests/test_contract_directives.py",
@@ -1567,19 +3404,19 @@
       "path": "python/tests/test_docs_claims.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "da9fc70a4a25e58751d1f35ce8c7d313951d28c2aaa562735ecde4d782a0371c"
+      "sha256": "91e63ceea86e463f5b1b1a01bd93dbd9f240a5d0d12d088131d408f8d4835d30"
     },
     {
       "path": "python/tests/test_docs_evidence_ledger.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "64637686c185321c08da7f841a65fcd4ac907f7ce3d5e3e5cb9ad5498906cf37"
+      "sha256": "4c5360409497e6f3ceab3a55af3d4815794992617640891d2685ad8ab393dc35"
     },
     {
       "path": "python/tests/test_docs_unsupported.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "0d6b84b2084d7ec9e32a4a7a967339931ffbb99cc6740c7c2b8f6d7171d12a7f"
+      "sha256": "45b04d6e27c7640a613cd4132d12040e7f725a7a534c3aabd1765c41be2b900a"
     },
     {
       "path": "python/tests/test_doctor_forge.py",
@@ -1592,6 +3429,12 @@
       "kind": "file",
       "mode": "100644",
       "sha256": "fa55b891fc102004060f1c33caf03cdc7318d78b7340d057b5a77e7704ad9028"
+    },
+    {
+      "path": "python/tests/test_doctor_kimi_code.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "0fb35fc3f3cc08b84da4612a57d9967cbbb6d67b655e1b448cfb1d170481a15f"
     },
     {
       "path": "python/tests/test_doctor_lifecycle.py",
@@ -1615,13 +3458,13 @@
       "path": "python/tests/test_dsh_team_mirror.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "fc5910e751f76540ea12c27f5c0ba4fddccc1c7c2646ddb642b089bec80373cd"
+      "sha256": "9409cca22aaca8007d396761a73cace996f16a5a93f6713375dc485a4ed12d07"
     },
     {
       "path": "python/tests/test_engine.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "ed1dbad5e6b81473fd8fa2cb1c3f6e0af0ec0ebe7d96b8b2afcab64f348e8db0"
+      "sha256": "6be58ce9a7ed3954658271d3ee409afda4e05b51c0da48d04302a18533a6065a"
     },
     {
       "path": "python/tests/test_event_coverage.py",
@@ -1633,7 +3476,7 @@
       "path": "python/tests/test_gate_matrix.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "a13fa0b736de01fca34fceffa2b60d21530f94c4b7e585072c8128a5a7d305be"
+      "sha256": "ba2d083abdab775d210b0827b8ebf1e335f30e2c606907c1d5c6592fbb601dc4"
     },
     {
       "path": "python/tests/test_harvest.py",
@@ -1660,6 +3503,12 @@
       "sha256": "cac14a1a0512739844e8e1f69d1fb14e33ba69eb86e037f3322cbb3fe4a7c2e4"
     },
     {
+      "path": "python/tests/test_install_kimi_code.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "9068e380edd3af744582f31c1f40112b8a87093722a9d0697fbdfbe9c8871831"
+    },
+    {
       "path": "python/tests/test_install_venv.py",
       "kind": "file",
       "mode": "100644",
@@ -1670,6 +3519,30 @@
       "kind": "file",
       "mode": "100644",
       "sha256": "97b198f78099502e21d0fbdefc15e3a0a77b24fc9861fc406fd39bf2f895282e"
+    },
+    {
+      "path": "python/tests/test_kimi_code_adapter.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "d6fb071ac95b29bf73d4f2dcd31c838545a0ce47af4dc1570ca7733d7416c174"
+    },
+    {
+      "path": "python/tests/test_kimi_code_board.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "a278043f936c34a2376f73ec1bd6cba4954b1221398453f75ab8a80b1ff6b435"
+    },
+    {
+      "path": "python/tests/test_kimi_code_conformance.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "74512a79ba02876f958534fd2f6bf1d3a030e38cfdc3f5a19b47cfb024a987a6"
+    },
+    {
+      "path": "python/tests/test_kimi_code_legacy_projection.py",
+      "kind": "file",
+      "mode": "100644",
+      "sha256": "6ecbe5e785351c797361195ce00838c181e07d9d79637270660890c413ea7c61"
     },
     {
       "path": "python/tests/test_matcher_bridge_witness.py",
@@ -1687,13 +3560,13 @@
       "path": "python/tests/test_mcp.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "5da5282ef6d9f508a89767b90c165df765e52189748d4425c9d4ac9e27ab4f70"
+      "sha256": "c20870018fe8e44f51cd0e633bd2ab3e8bb73749307e8967a239d428bc751a6f"
     },
     {
       "path": "python/tests/test_memory.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "6f7d4cf3baafd3408010958011e505d5984ddc410ec4abfaabf1837fbb128e97"
+      "sha256": "b8f3461428cbf716251c4f0de1a0a22e7a1606f882e542b40e42c6ff609e00fe"
     },
     {
       "path": "python/tests/test_memory_migration.py",
@@ -1717,7 +3590,7 @@
       "path": "python/tests/test_parity_evidence.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "f145ee02c81d84d8b0eddd725218651648ec793bedcd2165d75313401b78e7ed"
+      "sha256": "2a64ed165f0ac22db02f9682567bdc28585f3e303879a96a3d5592c35a8356c6"
     },
     {
       "path": "python/tests/test_parity_runtime_witnesses.py",
@@ -1729,7 +3602,7 @@
       "path": "python/tests/test_paths.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "9969652d73ff294a20cf2e0d3e8b3dace03d7f325d332b1c4153ee606e5701ba"
+      "sha256": "4a51e2a7010693bb4f1db2c6000fcfb0810c30ee18943b24a1bf86f2a36394a9"
     },
     {
       "path": "python/tests/test_playbook.py",
@@ -1765,7 +3638,7 @@
       "path": "python/tests/test_registry.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "d301647876fbd51f03dafcc9d4cce599ef672865c2f24ada9dcf63e2aa2f8e52"
+      "sha256": "2db1f6cd1a09139b4585a42ed8069749a65feb1954da64f8eba5097ed57fd73e"
     },
     {
       "path": "python/tests/test_runtime_env.py",
@@ -1795,7 +3668,7 @@
       "path": "python/tests/test_state_contract.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "7e1cc218a79fe377d49a322b90aed1e1d49b6427f713a5e2fad15151e10348b8"
+      "sha256": "4a08a588f0654b2bd731094307c2ee6148eeff3e7c32675fcb3735ebfa4d1721"
     },
     {
       "path": "python/tests/test_sync_upstream.py",
@@ -1819,13 +3692,13 @@
       "path": "python/tests/test_tier_declarations.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "a1425cbdeb3c1bf16af54b889e308b67f855738e8fea25f36f45d3fd63e94f7e"
+      "sha256": "5571f65f8c5911f3b8aec0fa19238165dc3b09ae7f51f3ed15527d2c3473ef7d"
     },
     {
       "path": "python/tests/test_tool_catalog.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "321afc8a3939bcfc6fab350bcbb3759cbc8aadfdc48bc079fd6dddb1e4e44afb"
+      "sha256": "f3fb69e9aa04e33118fe60522edec4618b4061c9ee3bea4398b3f24c28967022"
     },
     {
       "path": "python/tests/test_turn_stop_contract.py",
@@ -1897,7 +3770,7 @@
       "path": "python/tests/test_worker_identity.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "99ddbd12a4a410731b2d35b8e0bdf35f201587cfe7198208993182e67139e589"
+      "sha256": "1a3de9b478734db95959aee9f98087f2266ed79f597256fb08aa1c931223ce20"
     },
     {
       "path": "python/tests/test_worker_identity_private.py",
@@ -2017,7 +3890,7 @@
       "path": "tools/parity_evidence/archive.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "e6ca3b24198163fd613a8c7a5febf1ec2de77ccdf0a36c219a3f03af4fac042d"
+      "sha256": "a64ef212eb0ea54e11fb9fa3895c1eadbc953a23b85fbb52d773eaf384c923e6"
     },
     {
       "path": "tools/parity_evidence/boundaries.py",
@@ -2059,7 +3932,7 @@
       "path": "tools/parity_evidence/receipts.py",
       "kind": "file",
       "mode": "100644",
-      "sha256": "aa43f249681110158755b07bdab2eada7849cbadc3d8f851483e4ad8817d428b"
+      "sha256": "1e9319d0a7f54761b373e7b80d0520f84bc0867b512fe1cf5d77e5c401513a3c"
     },
     {
       "path": "tools/parity_evidence/verify_closure.py",
@@ -2107,7 +3980,7 @@
       "path": "tools/state-contract-lane.sh",
       "kind": "file",
       "mode": "100755",
-      "sha256": "083535a9a40e4be3dd98eed4a68840e37a3883e07426de9783a80456268612e5"
+      "sha256": "16fcafd49ecb8a09f7322a41ec35ae64c27caee607a51219e9433b01f41eefea"
     },
     {
       "path": "tools/sync-upstream.sh",
@@ -2148,8 +4021,8 @@
   "receipts": {
     "EV-L1-001": {
       "path": "receipts/EV-L1-001.json",
-      "sha256": "596933b4973b8278a4753f4f2c08a949ded162a9829e3b59b118fb8358ec27df",
-      "bytes": 9897,
+      "sha256": "a1174f6eedea6d0edc3a713968303d55b753d16ce336ad503b533fea4f163688",
+      "bytes": 9914,
       "lane": "L1",
       "rows": [
         "ARCH-01-vendor-pin-integrity"
@@ -2159,8 +4032,8 @@
     },
     "EV-L1-002": {
       "path": "receipts/EV-L1-002.json",
-      "sha256": "0dca5337d591d04c3ff2bdf44f20dc7be972bb9d8145ceb8c872cdf97485c563",
-      "bytes": 9828,
+      "sha256": "f5de233cf4d7eef3e62b67f74d5938e77a22c6acd59e4fd973f86bc035954ff2",
+      "bytes": 9869,
       "lane": "L1",
       "rows": [
         "INST-01-local-plugin-load"
@@ -2170,8 +4043,8 @@
     },
     "EV-L1-003": {
       "path": "receipts/EV-L1-003.json",
-      "sha256": "533bfc4183fe65843b622659c446eefb3becc54368b8e436efdf0398e00bb04b",
-      "bytes": 18750,
+      "sha256": "a553028f10a9a6aace59d37c11679a0119a7c6c30a71798b35dbd7d2ee77d365",
+      "bytes": 20174,
       "lane": "L1",
       "rows": [
         "INST-02-installer-profile-patch"
@@ -2181,8 +4054,8 @@
     },
     "EV-L1-004": {
       "path": "receipts/EV-L1-004.json",
-      "sha256": "8aae75b175f17aea290fa7880f8324a990222c055dee72191e4bdfe307884d72",
-      "bytes": 10562,
+      "sha256": "b6a4e406877c01028bd566a89676d153d2a9414aaba5c649f3ea4955f1d1dfc7",
+      "bytes": 10582,
       "lane": "L1",
       "rows": [
         "INST-03-activation-record-keyless"
@@ -2192,8 +4065,8 @@
     },
     "EV-L1-005": {
       "path": "receipts/EV-L1-005.json",
-      "sha256": "ff8d130bf5440c3d6eb96b6ad7fe821df6fa0cb0e35ee1427595306efa98d6f3",
-      "bytes": 10051,
+      "sha256": "9a17631b0698bba9aa3064ea708cc44890a0e24caf6384724046bc79917a00d3",
+      "bytes": 10092,
       "lane": "L1",
       "rows": [
         "CLI-01-cli-capabilities"
@@ -2203,8 +4076,8 @@
     },
     "EV-L1-006": {
       "path": "receipts/EV-L1-006.json",
-      "sha256": "6c2697fe1e757e4db244298ba2627d0274a4eaad377a24ec06c588dc946d7013",
-      "bytes": 497741,
+      "sha256": "3d543e578b405b789a83a9371e19bfaa591f5382e321bd393545006bad96556a",
+      "bytes": 694056,
       "lane": "L1",
       "rows": [
         "CLI-02-doctor-visibility"
@@ -2214,8 +4087,8 @@
     },
     "EV-L1-007": {
       "path": "receipts/EV-L1-007.json",
-      "sha256": "497d49b281aa532cd8db67f1d91fcfb5e6b691cfb6c29a4ac9e8507ac9d7c98d",
-      "bytes": 497697,
+      "sha256": "263df8c067eb5c410188b9cf78105c608080b03cdd2c55c35bb8330067b65fb8",
+      "bytes": 694011,
       "lane": "L1",
       "rows": [
         "CLI-03-github-readiness-row"
@@ -2225,8 +4098,8 @@
     },
     "EV-L1-008": {
       "path": "receipts/EV-L1-008.json",
-      "sha256": "67b762391412eb33216bd044914432454f309ba3102e4b57a327e23b36697fbb",
-      "bytes": 9922,
+      "sha256": "52b5bd4f52647e5388dfb3b5148b23ee435bde50630c7466e1563c5eca102cd4",
+      "bytes": 9942,
       "lane": "L1",
       "rows": [
         "MODE-01-mode-resolution"
@@ -2236,8 +4109,8 @@
     },
     "EV-L1-009": {
       "path": "receipts/EV-L1-009.json",
-      "sha256": "62d0fc302569c72c3d83b1e5f2eeda128b0367d35fcc4582e89ea8e862967028",
-      "bytes": 497692,
+      "sha256": "26f601bf538445326b5f609e63f5ef952844379b5194d00e991d753a7863706f",
+      "bytes": 694006,
       "lane": "L1",
       "rows": [
         "ROADMAP-G58-forge-readiness"
@@ -2247,8 +4120,8 @@
     },
     "EV-L1-010": {
       "path": "receipts/EV-L1-010.json",
-      "sha256": "3abb3101065ccbbd3ca26e4bbae03238165ff8d7ba6b2ae7d61e252635dbdea9",
-      "bytes": 9773,
+      "sha256": "027a4e170248fc41a8523336b67631a9c63dc814d7c051f0bb99cad578e19407",
+      "bytes": 9793,
       "lane": "L1",
       "rows": [
         "ROADMAP-G59-design-first-gate"
@@ -2258,8 +4131,8 @@
     },
     "EV-L1-011": {
       "path": "receipts/EV-L1-011.json",
-      "sha256": "6a11861131081efd69af39e79a71946229357bc3d34b8274c90ff78a755f5a19",
-      "bytes": 9829,
+      "sha256": "0749616e0083ab9df72543d36938ecc66bbec9725297032b7da8145ffcebf6d3",
+      "bytes": 9849,
       "lane": "L1",
       "rows": [
         "ROADMAP-G65-journal-findings"
@@ -2269,8 +4142,8 @@
     },
     "EV-L1-012": {
       "path": "receipts/EV-L1-012.json",
-      "sha256": "e7a6debf145f01a83032fe11a31433b10113a34a87855b7a0504b9ef37744633",
-      "bytes": 10007,
+      "sha256": "ebadb23acc8e8099f11ca3fd2701d430264424a8ad7d2a00a91942e3e3dc1aa6",
+      "bytes": 10027,
       "lane": "L1",
       "rows": [
         "ROADMAP-G67-peer-review-evidence"
@@ -2280,8 +4153,8 @@
     },
     "EV-L2-001": {
       "path": "receipts/EV-L2-001.json",
-      "sha256": "bf6145e227f38c3607d04959ccf4d388af37ec28488781a1b97b1789884db008",
-      "bytes": 13253,
+      "sha256": "ae34ae2d117ff7d6f84525ed7c7a99cc1a5ba4e8dfe70cc5fa03fb1d355738fb",
+      "bytes": 13270,
       "lane": "L2",
       "rows": [
         "ARCH-02-registration-topology"
@@ -2291,8 +4164,8 @@
     },
     "EV-L2-002": {
       "path": "receipts/EV-L2-002.json",
-      "sha256": "f80aad9dbf7a94f8c29527b970d47ea53e4eb06edf6893eb70d63814366823a1",
-      "bytes": 14464,
+      "sha256": "c5488af8f44d04fe4b6cd34fa4aac23f9ccba1e3c9dd366db8b884665a01a6e3",
+      "bytes": 14481,
       "lane": "L2",
       "rows": [
         "EVT-tool.pre",
@@ -2305,8 +4178,8 @@
     },
     "EV-L2-003": {
       "path": "receipts/EV-L2-003.json",
-      "sha256": "7a651ad4536bbd831406a4866eb1cdcce9bfe9cdd34df6a5cbac6e7efbb67d2f",
-      "bytes": 15709,
+      "sha256": "603d1a853bbfb1db00bc7002ca09c250702fc8d0521dc5248848f75c054cbae7",
+      "bytes": 15725,
       "lane": "L2",
       "rows": [
         "EVT-tool.pre",
@@ -2318,8 +4191,8 @@
     },
     "EV-L2-004": {
       "path": "receipts/EV-L2-004.json",
-      "sha256": "5b339aa699cda624799e8ba2d6776a86e4b7d8d8c4a8d1574902eaebccd835e7",
-      "bytes": 13307,
+      "sha256": "7a16859548664030f03806273ce11673ed8107158dd1cbd866cfd193ab7585cb",
+      "bytes": 13324,
       "lane": "L2",
       "rows": [
         "EVT-tool.fail"
@@ -2329,8 +4202,8 @@
     },
     "EV-L2-005": {
       "path": "receipts/EV-L2-005.json",
-      "sha256": "2a8018ba4ea6809df436cf1fc2dfea66af6884466ebcb555e9f21afce80e69b2",
-      "bytes": 15166,
+      "sha256": "effdaf4b5537d414c279ed3339a6225ecca54dc3d6ff7e89d44cf6d03f2b52ec",
+      "bytes": 15184,
       "lane": "L2",
       "rows": [
         "EVT-compact.pre",
@@ -2343,8 +4216,8 @@
     },
     "EV-L5-001": {
       "path": "receipts/EV-L5-001.json",
-      "sha256": "0317e39b1310dbf71d5dfdfde22b154716be7cc50d15adae3b552750a080453d",
-      "bytes": 15757,
+      "sha256": "87dbe314d254c4884db197cf03242fbac4793aaef0281814c51a0b880c969963",
+      "bytes": 15775,
       "lane": "L5",
       "rows": [
         "TOOL-ask_user_question",
@@ -2418,8 +4291,8 @@
     },
     "EV-L5-002": {
       "path": "receipts/EV-L5-002.json",
-      "sha256": "6de6e091463000a7c34eaa7c4cd3e920a24e0df6ef0b6c04bcc64944d84a05f6",
-      "bytes": 498027,
+      "sha256": "794b75051a07dcc147cc2a7c3705744f05e4cc15c83451dcc6d168ec3e7fa3ab",
+      "bytes": 694341,
       "lane": "L5",
       "rows": [
         "TOOLS-01-catalog-compliance",
@@ -2431,8 +4304,8 @@
     },
     "EV-L5-003": {
       "path": "receipts/EV-L5-003.json",
-      "sha256": "c5f4f6cdad4120796b74dbc9e2954d3e53d785f2679f49f8ba1b5db13ff1543d",
-      "bytes": 33103,
+      "sha256": "0e94ceef19f40b74e269b58238511ad6f58bacdf1160434428263cd6838dec9c",
+      "bytes": 33120,
       "lane": "L5",
       "rows": [
         "TOOL-ask_user_question",
@@ -2506,8 +4379,8 @@
     },
     "EV-L5-004": {
       "path": "receipts/EV-L5-004.json",
-      "sha256": "c5c4a2664da4c44058137b068534840dddde2a35d2fcf22f6b363c0ab7857375",
-      "bytes": 17039,
+      "sha256": "e3bf5c9ba3a397456eb89c178071f1154eefece4d48c619408cdaa4ab142c810",
+      "bytes": 17057,
       "lane": "L5",
       "rows": [
         "GATE-run_code_capability",
@@ -2526,8 +4399,8 @@
     },
     "EV-L5-005": {
       "path": "receipts/EV-L5-005.json",
-      "sha256": "b8a06133c75468c0539edc8f20eebdd3fba634bb302256d119468994dd217055",
-      "bytes": 10349,
+      "sha256": "d036b5751894afe6eaab16f382f5661a92329390868d8afadf4a956bcecdf2c3",
+      "bytes": 10367,
       "lane": "L5",
       "rows": [
         "BYPASS-TERMINAL-RAW",
@@ -2545,8 +4418,8 @@
     },
     "EV-L5-006": {
       "path": "receipts/EV-L5-006.json",
-      "sha256": "a0b9327184a180e4c9a6a31d6de7147650d46c2db83f2b54cc73cd19d88bd923",
-      "bytes": 11114,
+      "sha256": "13c09d849fd74e62586be622dea426def06398fc818e54f051f878b04a0c2515",
+      "bytes": 11131,
       "lane": "L5",
       "rows": [
         "BYPASS-UNCATALOGED-ALIAS",
@@ -2561,8 +4434,8 @@
     },
     "EV-L5-007": {
       "path": "receipts/EV-L5-007.json",
-      "sha256": "8e370d1c22d6120f06bed7d8f51dc43bf9e884aec97da4b091e9979f81896e99",
-      "bytes": 13611,
+      "sha256": "fc4cd0c388ac30ed75ebd3e38e730b691708313a3b29a1c795a728b4f6b9da64",
+      "bytes": 13629,
       "lane": "L5",
       "rows": [
         "HOOK-track_files",
@@ -2576,8 +4449,8 @@
     },
     "EV-L5-008": {
       "path": "receipts/EV-L5-008.json",
-      "sha256": "7720d8f092cfb11b4674182dc64fc33ca8b5b0848f9e962f1df57dd0714de026",
-      "bytes": 13140,
+      "sha256": "545818bc7fcf5947d34e393b023d4f09e03bbb3d2bc23ac74bd582b43d245f89",
+      "bytes": 13156,
       "lane": "L5",
       "rows": [
         "BYPASS-TERMINAL-RAW",
@@ -2604,8 +4477,8 @@
     },
     "EV-L6-001": {
       "path": "receipts/EV-L6-001.json",
-      "sha256": "c55d5e5a03534f39f1270669714e139667d39226d61fba1fa45dea596fd8d14f",
-      "bytes": 10545,
+      "sha256": "4d57d4ce66f27dcf172424ea29ecf2c7bb82d3cc10f4e1de11a2814a1e1e6853",
+      "bytes": 10561,
       "lane": "L6",
       "rows": [
         "PEER-ROSTER-INJECT"
@@ -2615,8 +4488,8 @@
     },
     "EV-L6-002": {
       "path": "receipts/EV-L6-002.json",
-      "sha256": "68c37792350f2769d0952585dc645edc11119fa369f9db89d47fcadcbbc009df",
-      "bytes": 10754,
+      "sha256": "bfc38cbb7fc07ef579318770063a3f1fdee0fa10690ac3610c7ea7c5af84aaf8",
+      "bytes": 10771,
       "lane": "L6",
       "rows": [
         "PEER-ROSTER-WRITER"
@@ -2626,8 +4499,8 @@
     },
     "EV-L6-003": {
       "path": "receipts/EV-L6-003.json",
-      "sha256": "ff0ee18bd9d7abef591277dcdb5afc78035f48267f055479722ea382fc2754a1",
-      "bytes": 12030,
+      "sha256": "2aee880347dce4f1120eb7188a4c86d6c43426a05375995217e338edec802832",
+      "bytes": 12046,
       "lane": "L6",
       "rows": [
         "PEER-ROSTER-WRITER",
@@ -2640,8 +4513,8 @@
     },
     "EV-L6-004": {
       "path": "receipts/EV-L6-004.json",
-      "sha256": "74270065c689da64047d97b43138dd744f00ce4b594561f36b7ee399eabf4620",
-      "bytes": 11197,
+      "sha256": "573116cd2b3b88d567ecb4734a54229bd89f8206f28b8abc4f725cd24199ad8f",
+      "bytes": 11213,
       "lane": "L6",
       "rows": [
         "PEER-TEAMMATE-IDLE"
@@ -2651,8 +4524,8 @@
     },
     "EV-L6-005": {
       "path": "receipts/EV-L6-005.json",
-      "sha256": "53356cb0fd2094200025e00343792343881a9c97d5b45b485bc2e2bf868882eb",
-      "bytes": 11849,
+      "sha256": "67076eab0769d54604f63561212da1e45a0b6c7b8194a706cf713b6f696f7ac3",
+      "bytes": 11865,
       "lane": "L6",
       "rows": [
         "PEER-MISSED-WAKE-SCAN"
@@ -2662,8 +4535,8 @@
     },
     "EV-L6-006": {
       "path": "receipts/EV-L6-006.json",
-      "sha256": "00568711668c8feb8719c2eda5d553b8705e53e0f0566509c719795f4b726b33",
-      "bytes": 12787,
+      "sha256": "f4d767e650e64b03a637175010fb8046c7eace156012bc6615bd6cac82b00ca5",
+      "bytes": 12803,
       "lane": "L6",
       "rows": [
         "PEER-DELIVERABLE-WAIT"
@@ -2673,8 +4546,8 @@
     },
     "EV-L6-007": {
       "path": "receipts/EV-L6-007.json",
-      "sha256": "ba7670382c1f2fb85d1454a1b6c132087664b95149b1d5c45c72f53a7e8622a8",
-      "bytes": 12684,
+      "sha256": "61e475d156da8c3bfc120944878330dbca48739a927e12d79d9fa0eca5cbc3a3",
+      "bytes": 12700,
       "lane": "L6",
       "rows": [
         "PEER-INBOX-WITNESS",
@@ -2685,8 +4558,8 @@
     },
     "EV-L7-001": {
       "path": "receipts/EV-L7-001.json",
-      "sha256": "97188ab70697478341b2f36954c19682ed2d0637dd6538ff9727cf7c7585fbc2",
-      "bytes": 10034,
+      "sha256": "6127612e659e32a2c0db6b79033bf68c4b7f55f5c70895b2a4c03e5640e076c4",
+      "bytes": 10074,
       "lane": "L7",
       "rows": [
         "HOOK-session_init",
@@ -2697,8 +4570,8 @@
     },
     "EV-L7-003": {
       "path": "receipts/EV-L7-003.json",
-      "sha256": "58d952c550b53e6b6f31fac70a36426f491e6cfd541ee0a0e8932af32a7cbe90",
-      "bytes": 12248,
+      "sha256": "def8f0c8fd6d95b8afc22b5f573188e2c12bf2ef8cd63d0cb29a000904f87974",
+      "bytes": 12264,
       "lane": "L7",
       "rows": [
         "STATE-ROOT-CONTRACT"
@@ -2708,8 +4581,8 @@
     },
     "EV-L7-004": {
       "path": "receipts/EV-L7-004.json",
-      "sha256": "d6cd9cf1c5ad3a7a2ab429d7a032219c60ec92b1136a49d1008dcab5817287b3",
-      "bytes": 13260,
+      "sha256": "3a9df125b4657660fb368f8f30514eca0c5b4ebfa51c3e668603fa0d2663d538",
+      "bytes": 13276,
       "lane": "L7",
       "rows": [
         "STATE-AGENT-MEMORY"
@@ -2719,8 +4592,8 @@
     },
     "EV-L7-005": {
       "path": "receipts/EV-L7-005.json",
-      "sha256": "79dcff116b261581ee724a0f299f7c83e0a5c532b77a3ceb339987eefd568e99",
-      "bytes": 13253,
+      "sha256": "bae80dda37067de57d13e12dcf27dd5e6b3eba01e6dbd3e1c6b3e35b9b75e788",
+      "bytes": 13270,
       "lane": "L7",
       "rows": [
         "STATE-PROJECT-MEMORY",
@@ -2731,8 +4604,8 @@
     },
     "EV-L7-006": {
       "path": "receipts/EV-L7-006.json",
-      "sha256": "276cce8e1606288c9f84cb4a7e9cb8b3c619fbb7171b84b2de8b4448de156fb1",
-      "bytes": 11771,
+      "sha256": "e6bc0b7f0caa89bc6007f81479944b5903de40ce5c60c06d81c06a772db82aa9",
+      "bytes": 11788,
       "lane": "L7",
       "rows": [
         "STATE-MEMORY-CHAIN"
@@ -2742,8 +4615,8 @@
     },
     "EV-L7-007": {
       "path": "receipts/EV-L7-007.json",
-      "sha256": "e41b4e139f3636f995d4caeb331e4912c7541ecf6868c51cadd0649176dc3d4d",
-      "bytes": 13346,
+      "sha256": "096096b6c7f0a9b7047500a66e85eae55cf31176795f3bb4cec3abeaeb62753b",
+      "bytes": 13363,
       "lane": "L7",
       "rows": [
         "STATE-WORKTREE-SKILLS"
@@ -2753,8 +4626,8 @@
     },
     "EV-L7-008": {
       "path": "receipts/EV-L7-008.json",
-      "sha256": "9fb8f25b21bcd582b07e72ef04c83b1f8856a5d35915f5a71fb95509c52d91ac",
-      "bytes": 11600,
+      "sha256": "63bbbe66cc13b2c8aa5621dd040a56fc3ace4745da914df25daa70be7a6f2728",
+      "bytes": 11617,
       "lane": "L7",
       "rows": [
         "STATE-ROOT-VALIDATION"
@@ -2764,8 +4637,8 @@
     },
     "EV-L9-001": {
       "path": "receipts/EV-L9-001.json",
-      "sha256": "37ba14cad4dc91d84819548c5fbf1f7dfe634c5d834a36499fa2567ee0c9c4b9",
-      "bytes": 9822,
+      "sha256": "33be95a4c3097e0a984d00decb2cf0d060f1b2034abbe9ff224b15a7d73fa431",
+      "bytes": 9841,
       "lane": "L9",
       "rows": [
         "PLB-PERSONA"
@@ -2775,8 +4648,8 @@
     },
     "EV-L9-002": {
       "path": "receipts/EV-L9-002.json",
-      "sha256": "d445885fc89311dfc8644b512b012e4374f6e3ea4c865eede6bf2b00ed40f744",
-      "bytes": 9970,
+      "sha256": "e277c63849cf654637d84afa3dd0fa29e95304420fe9e849071da907019e6f1d",
+      "bytes": 9989,
       "lane": "L9",
       "rows": [
         "PLB-COMMANDS"
@@ -2786,8 +4659,8 @@
     },
     "EV-L9-003": {
       "path": "receipts/EV-L9-003.json",
-      "sha256": "dcb46b89b67f7664a9bce2f93972ed8912633b6c1a932370f4741f33145ae56d",
-      "bytes": 10605,
+      "sha256": "d774721b1a18a3a129398dac6e61dad6c01da93fc67603c93acfc848f99984be",
+      "bytes": 10624,
       "lane": "L9",
       "rows": [
         "PLB-SKILLS"
@@ -2797,8 +4670,8 @@
     },
     "EV-L9-004": {
       "path": "receipts/EV-L9-004.json",
-      "sha256": "d251921079f7b9f987c813116077cc7a1a96034ff34f04f882fe047ffeb2750b",
-      "bytes": 9846,
+      "sha256": "28b72df17e657c2b5dd159f6db0612d8371948096488fbd10483b718c167c157",
+      "bytes": 9865,
       "lane": "L9",
       "rows": [
         "PLB-PROTOCOLS"
@@ -2808,8 +4681,8 @@
     },
     "EV-L9-005": {
       "path": "receipts/EV-L9-005.json",
-      "sha256": "44ee1542785e08f3f3698421f7bbc1f4dd360275a9e13dbe6e1888383c561666",
-      "bytes": 9977,
+      "sha256": "02f1337cac0801643b9c4b7be503dfa33d35114a1651e7c363c4640c808d98a0",
+      "bytes": 9996,
       "lane": "L9",
       "rows": [
         "PLB-REFS-TEMPLATES"
@@ -2819,8 +4692,8 @@
     },
     "EV-L9-006": {
       "path": "receipts/EV-L9-006.json",
-      "sha256": "18caf3f8fac69bb8e3cfcf31dc54111f919c6ecea01f4a8f692f663b8e0f0f89",
-      "bytes": 9946,
+      "sha256": "a0617e7d0e87586d2a35ea2e15ed4a5ff66d253525dea94c000939d3f9d9e326",
+      "bytes": 9965,
       "lane": "L9",
       "rows": [
         "PLB-SCRIPTS-BIN"
@@ -2830,8 +4703,8 @@
     },
     "EV-L9-007": {
       "path": "receipts/EV-L9-007.json",
-      "sha256": "07157c00d90b0485d83a14827ebf6ab3cbd216cf3bc3e065e6ada2c480f3adc7",
-      "bytes": 10017,
+      "sha256": "4c8544a4adb8065622e8bee683e7b2394422acc3dd2b65c81ec29b5c13307437",
+      "bytes": 10036,
       "lane": "L9",
       "rows": [
         "PLB-SUPPORTING"
@@ -2841,8 +4714,8 @@
     },
     "EV-L9-008": {
       "path": "receipts/EV-L9-008.json",
-      "sha256": "d79fa695562b735a4e6573c0fd97082886c741c24f62a3c59de04531b823174a",
-      "bytes": 9932,
+      "sha256": "8b496c5d3abb8fe145a42d157454b23bcb0af0ea5392021453cb3a05610b165b",
+      "bytes": 9951,
       "lane": "L9",
       "rows": [
         "PLB-BUNDLED-ASSETS"
@@ -2852,8 +4725,8 @@
     },
     "EV-L9-009": {
       "path": "receipts/EV-L9-009.json",
-      "sha256": "f7a64267ff126a5efa7662eccd0a7a04f5bbd8a9080b40c547e0242184bdadb9",
-      "bytes": 10209,
+      "sha256": "29956851685e6acbd6d4d48d5e504d2cfa8c4c0f2a9e01928b7f524368bcf833",
+      "bytes": 10228,
       "lane": "L9",
       "rows": [
         "PLB-DSH-NOTES"
@@ -2863,8 +4736,8 @@
     },
     "EV-L9-010": {
       "path": "receipts/EV-L9-010.json",
-      "sha256": "681ba2dc53a3c6a7252f56e5e4b1dede0a921783a58c21569a19e4c8843f1e9b",
-      "bytes": 9970,
+      "sha256": "cf17afc1f3634c4732c2881fa939f688d984ec0a935f12f4d9bdc46860e2f64e",
+      "bytes": 9989,
       "lane": "L9",
       "rows": [
         "PLB-PLAN-MODE-BOUNDARY"
@@ -2874,8 +4747,8 @@
     },
     "EV-L9-011": {
       "path": "receipts/EV-L9-011.json",
-      "sha256": "27b97f914a9732450f9cc2842e8e0a1e517adaaac5c2412aa03c6eac632205fc",
-      "bytes": 10031,
+      "sha256": "7c7fd2d540363a296f88de4e32a1517fc203ecbf04823c1f5668500e69d1e218",
+      "bytes": 10050,
       "lane": "L9",
       "rows": [
         "OPT-TELEGRAM"
@@ -2885,8 +4758,8 @@
     },
     "EV-L9-012": {
       "path": "receipts/EV-L9-012.json",
-      "sha256": "5392f309e6b3539b45c2997990e4bbc04c5477f79ae2d4310267039ec2c8b47b",
-      "bytes": 9979,
+      "sha256": "3ba63c07d50edf5b00ac1c2141777219bd8b6b31a526b43b85e740fef64e8473",
+      "bytes": 9998,
       "lane": "L9",
       "rows": [
         "OPT-N8N"
@@ -2896,8 +4769,8 @@
     },
     "EV-L9-013": {
       "path": "receipts/EV-L9-013.json",
-      "sha256": "097e592243cc6de79bcf1e7bd6b658370f89a54038e1ce1283d4c575ed8117eb",
-      "bytes": 14365,
+      "sha256": "35bc2a64626edb94dfee72ce052b7a06b5d69458590c4cd2ddab6cd1a64d3bb9",
+      "bytes": 14382,
       "lane": "L9",
       "rows": [
         "OPT-N8N",
@@ -2918,8 +4791,8 @@
     },
     "EV-L9-014": {
       "path": "receipts/EV-L9-014.json",
-      "sha256": "8330e45e5411bb7b1a02043742df79d13801ce3e212fcca2398bc28911593d5a",
-      "bytes": 12306,
+      "sha256": "ab2acfc3ec12d922a9a73ca35364d253c98706a626155793d33a22056461b97a",
+      "bytes": 12323,
       "lane": "L9",
       "rows": [
         "PLB-PERSONA",
@@ -2934,8 +4807,8 @@
     },
     "EV-L10-001": {
       "path": "receipts/EV-L10-001.json",
-      "sha256": "4fec6be5c0c01c3e37875b048a3fda00efcc65985a8cb39744570f8489082324",
-      "bytes": 11815,
+      "sha256": "d06adce68657fdd7f63b1733d51fe3eaf3501d1c8c138c1cc701469e42d7ddcc",
+      "bytes": 11831,
       "lane": "L10",
       "rows": [
         "NFR-01-state-permissions"
@@ -2945,8 +4818,8 @@
     },
     "EV-L10-002": {
       "path": "receipts/EV-L10-002.json",
-      "sha256": "ea97021f467fe9c51bc9b1fc3d2ed9815680185290ff4ab5e56bde982e71e8f3",
-      "bytes": 11542,
+      "sha256": "4861eca6bf25238e317a4466d18766f9483f92ecff14fd41734be3e514f598a9",
+      "bytes": 11558,
       "lane": "L10",
       "rows": [
         "NFR-02-path-symlink-boundaries"
@@ -2956,8 +4829,8 @@
     },
     "EV-L10-003": {
       "path": "receipts/EV-L10-003.json",
-      "sha256": "c0d9d78934bbb07f563eef047be884837ee61f61b86520002e84df9e77e04da3",
-      "bytes": 11839,
+      "sha256": "78c433da78b56907d945774cc0f80869f4494ccc7fc16437ba0f49e70bea249e",
+      "bytes": 11856,
       "lane": "L10",
       "rows": [
         "NFR-02-path-symlink-boundaries"
@@ -2967,8 +4840,8 @@
     },
     "EV-L10-004": {
       "path": "receipts/EV-L10-004.json",
-      "sha256": "8c6bed0e467c0269cc4ebf80c33037de249767ff5f878e4543a7ce973b6ad1af",
-      "bytes": 11303,
+      "sha256": "8311ca8e39565ce784ee7b0451249de94845775cf3846a80592693c1f45a5e4d",
+      "bytes": 11320,
       "lane": "L10",
       "rows": [
         "NFR-02-path-symlink-boundaries"
@@ -2978,8 +4851,8 @@
     },
     "EV-L10-005": {
       "path": "receipts/EV-L10-005.json",
-      "sha256": "d1893a7b9f38f3fcec0590eadb39580b91a08c64f6d0168022da50eab00b990d",
-      "bytes": 14027,
+      "sha256": "2a308d09f4c9e463f8297ca839eb5374deda6b520fc7a842cddcef0a6b84b4b9",
+      "bytes": 14042,
       "lane": "L10",
       "rows": [
         "NFR-03-sanitization-and-bounds"
@@ -2989,8 +4862,8 @@
     },
     "EV-L10-006": {
       "path": "receipts/EV-L10-006.json",
-      "sha256": "ece4f837851c0123e08a71cdfe9be1294ce00edf2c5787beea966a49ef90ce9f",
-      "bytes": 12113,
+      "sha256": "8452c00066448bf82c3f14cf7da47c1320af4f25d8bbd6cd532d9295db867f4d",
+      "bytes": 12130,
       "lane": "L10",
       "rows": [
         "NFR-03-sanitization-and-bounds"
@@ -3000,8 +4873,8 @@
     },
     "EV-L10-007": {
       "path": "receipts/EV-L10-007.json",
-      "sha256": "f304eb7156e59be224f8fce8c8f9b99a45fb9fa55515aa1bff02aa599cbf72ca",
-      "bytes": 12595,
+      "sha256": "f2a894f31417104181a84816ad58668f83501e8e415c2475690c5a193693ad0d",
+      "bytes": 12612,
       "lane": "L10",
       "rows": [
         "NFR-04-worker-identity-integrity"
@@ -3011,8 +4884,8 @@
     },
     "EV-L10-008": {
       "path": "receipts/EV-L10-008.json",
-      "sha256": "6f1ca469ba3b4cb24a1bd70ec1cbe73c76df39c587021b4f7f24c719425dfdac",
-      "bytes": 10849,
+      "sha256": "9a99058d0397d78a6966af3f1a428fe1eb7b5283a39f2adf3eebc32c9abfe130",
+      "bytes": 10866,
       "lane": "L10",
       "rows": [
         "NFR-06-fail-direction"
@@ -3022,8 +4895,8 @@
     },
     "EV-L10-009": {
       "path": "receipts/EV-L10-009.json",
-      "sha256": "290f474b049bb350a2d2ea05d96604bd19585d5e033887e4a2b7f915c7e95867",
-      "bytes": 15654,
+      "sha256": "465e11e8a2e85c7d3a6ca2989378fff6e0a289ed22f5022db2255fb7555670c8",
+      "bytes": 15670,
       "lane": "L10",
       "rows": [
         "NFR-06-fail-direction",
@@ -3034,8 +4907,8 @@
     },
     "EV-L10-010": {
       "path": "receipts/EV-L10-010.json",
-      "sha256": "3feab97360c2ab3f20ef228eb31156422952cc6e9fff622db0cf8e59a8fa3461",
-      "bytes": 10866,
+      "sha256": "7f8c28a61bc6b62bb357b217e5014198059268854d487f6cc709de904975132c",
+      "bytes": 10883,
       "lane": "L10",
       "rows": [
         "NFR-06-fail-direction"
@@ -3045,8 +4918,8 @@
     },
     "EV-L8-015": {
       "path": "receipts/EV-L8-015.json",
-      "sha256": "1713b399b0f00d04fcf993c123665d3d8003898cfb625a33965757a420012dde",
-      "bytes": 16188,
+      "sha256": "a86ce002730421409d417372b25e19c88c292f14a0af1c9a23669483e75fcd99",
+      "bytes": 16203,
       "lane": "L8",
       "rows": [
         "TASK-01-mirror-write-through"
@@ -3056,8 +4929,8 @@
     },
     "EV-L8-016": {
       "path": "receipts/EV-L8-016.json",
-      "sha256": "66681fabe5eefd37458ba3cff0dc6e1877669b3e961d809da212b3b1f4831914",
-      "bytes": 720151,
+      "sha256": "b33f306038fcb58ff3f52ef8921b31dc26299b978ec0106cca3e5126222703c3",
+      "bytes": 720166,
       "lane": "L8",
       "rows": [
         "TASK-02-metadata-merge"
@@ -3067,8 +4940,8 @@
     },
     "EV-L8-017": {
       "path": "receipts/EV-L8-017.json",
-      "sha256": "a785eb94b94fa37717a07e6ea2fabff501b9a51aecf22ad4c113b3b6c6cd6d63",
-      "bytes": 22744,
+      "sha256": "963fb6a57f6a00213aa0867e869694208e82520933f7c7b5313ab7231d5e8410",
+      "bytes": 22759,
       "lane": "L8",
       "rows": [
         "LIF-01-stop-agent-taskstop"
@@ -3078,8 +4951,8 @@
     },
     "EV-L8-018": {
       "path": "receipts/EV-L8-018.json",
-      "sha256": "70a0410bdb26c740a60568229ab225f42a0e8c58751ca1dcd1369def8da7f322",
-      "bytes": 16857,
+      "sha256": "68381996cd3dd56807e3076a2d92ddede5898e47e68c8650f3adf81affd36b4a",
+      "bytes": 16872,
       "lane": "L8",
       "rows": [
         "LIF-02-wake-ledger"
@@ -3089,8 +4962,8 @@
     },
     "EV-L8-019": {
       "path": "receipts/EV-L8-019.json",
-      "sha256": "cae085554ee85ef47645e4d8dffd99b158f818bd29577390b043c89f5630af59",
-      "bytes": 38560,
+      "sha256": "4b95253ddfa86771917491574989a0b709720510f9902f6b1a2bcf2e5c8cb23f",
+      "bytes": 38575,
       "lane": "L8",
       "rows": [
         "LIF-03-adoption-reconcile"
@@ -4465,8 +6338,8 @@
       "inventory": {
         "present": true,
         "fileCount": 10,
-        "totalBytes": 1397079,
-        "digest": "a7f9fc4d969f17ab3cd458133e145771df74657aaaca46626c7138316850c689",
+        "totalBytes": 1397240,
+        "digest": "5ddd201eddb3c34ca8d9f95a5a575021c247971e6f354c869fcea95fdf987397",
         "entries": [
           {
             "path": "runtime-witnesses/archive/scripts/3e5a65564d4ce1fd5c61822e7a642f171feb4e77f8509430f8e153aaaf61106e",
@@ -4485,38 +6358,38 @@
           },
           {
             "path": "runtime-witnesses/audit.json",
-            "bytes": 3384,
-            "sha256": "1a92a18dd3ba3d1ad72c967603f92f0185fe58fecd188793d4203d551b4f54a8"
+            "bytes": 3380,
+            "sha256": "954954d543c59bb356bfff8679c98530eeaa56b09438743c3e914a5aead19288"
           },
           {
             "path": "runtime-witnesses/raw/d7-calls.stderr.txt",
-            "bytes": 8176,
-            "sha256": "040d79ed921714daee0f0607a9c06db1569231d5991d93f0b1b80736755ed748"
+            "bytes": 8118,
+            "sha256": "6189a171733d5b19606a7f98ee754e2a9f3014c304189019d41e3dd0fbb92fd6"
           },
           {
             "path": "runtime-witnesses/raw/d7-calls.trace.json",
-            "bytes": 117264,
-            "sha256": "035e565951143004121cc63affd2f71c366d6f5f695d7acdb4b0b17b4ad496b6"
+            "bytes": 117256,
+            "sha256": "3f8952260c6950a4368137dfa2f65465e815881de3c20489fa91c1d915d28765"
           },
           {
             "path": "runtime-witnesses/raw/f01-arms.stderr.txt",
-            "bytes": 71296,
-            "sha256": "093f142ddd0c30a2038e702dd781c3054197328657ad04819a5796296d85e9f7"
+            "bytes": 70952,
+            "sha256": "98e3a23a6e7ec916f2ac355ede1e0cc743603c958e45f7c0ae12bbd8d5fdb551"
           },
           {
             "path": "runtime-witnesses/raw/f01-arms.trace.json",
-            "bytes": 395918,
-            "sha256": "31907d25760e6ede7ab40d33381cac17fb9fc4c3acc6d6df85d7d2faeb1c7504"
+            "bytes": 395863,
+            "sha256": "3a31c10fc482d8f76da99811cf4a9a373cf5f50860e73a559fac1d021947944f"
           },
           {
             "path": "runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json",
-            "bytes": 193697,
-            "sha256": "8c4b52718207cad6adf496b7c433e27b629c909818a6899aaea0a858f5981be4"
+            "bytes": 193745,
+            "sha256": "200bc19d1e4404041d7e7022622e243f5ce85642ef6c7b8e3aaaa8b18d7b3e97"
           },
           {
             "path": "runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json",
-            "bytes": 404517,
-            "sha256": "46cca9e1b5dc003e6a5a7143293ade32100b51a7a04f6d6633d30eb83c0094fb"
+            "bytes": 405099,
+            "sha256": "f04ff72647fa2ee41fc1852268289bc58a642f28daf405dba93a82ec6611e342"
           }
         ]
       },
@@ -4528,8 +6401,8 @@
       "unexpectedReceiptIds": [],
       "auditFile": {
         "path": "runtime-witnesses/audit.json",
-        "bytes": 3384,
-        "sha256": "1a92a18dd3ba3d1ad72c967603f92f0185fe58fecd188793d4203d551b4f54a8"
+        "bytes": 3380,
+        "sha256": "954954d543c59bb356bfff8679c98530eeaa56b09438743c3e914a5aead19288"
       }
     }
   ],
@@ -4618,50 +6491,50 @@
     "EV-AF01-ORIGINAL": {
       "receiptId": "EV-AF01-ORIGINAL",
       "path": "receipts/EV-AF01-ORIGINAL.json",
-      "bytes": 15984,
-      "sha256": "d617992e5e33da6f221b775877500c6ebbfa5c30956d49850db052999e5d72a2",
+      "bytes": 15974,
+      "sha256": "e62e64dc0c719192750017080774ca9e80e4795688ecb89d229c6bf79c040a7c",
       "lane": "AF01"
     },
     "EV-AF01-RETRY": {
       "receiptId": "EV-AF01-RETRY",
       "path": "receipts/EV-AF01-RETRY.json",
-      "bytes": 17483,
-      "sha256": "995c3dca31d99abede48e4eec33bb663ad4c17da9993b2fb7d9666f65c3f76e9",
+      "bytes": 17473,
+      "sha256": "4bcce62c572b9787c80524c5f533f395948287a677fe3482c554c6138bbfe5e0",
       "lane": "AF01"
     },
     "EV-BOUND-D08": {
       "receiptId": "EV-BOUND-D08",
       "path": "receipts/EV-BOUND-D08.json",
-      "bytes": 29399,
-      "sha256": "0f71d221a76ee0fa625f3ce975d823594008288a895472352b15422227b24331",
+      "bytes": 29343,
+      "sha256": "765c9105a4671f50952a88b931863c5509eaed1ef8b7d940b37ab61b1acff435",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-EVIDENCE": {
       "receiptId": "EV-BOUND-EVIDENCE",
       "path": "receipts/EV-BOUND-EVIDENCE.json",
-      "bytes": 34609,
-      "sha256": "676daa06ddf111cc3966cc26854e07bab21220f16851867e43624b5c3c82fae4",
+      "bytes": 34565,
+      "sha256": "8fbe5f991fbda5cd708d7193c242c2540641b2980c91547af0889df77357b3aa",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-F04": {
       "receiptId": "EV-BOUND-F04",
       "path": "receipts/EV-BOUND-F04.json",
-      "bytes": 63549,
-      "sha256": "8a80a57ad0a4b08fa52c4994ab1af94681f975ed825ffbf9107f405aa8aa47e0",
+      "bytes": 63494,
+      "sha256": "0c87fc2bb1984d88abf5e6a7844bf76c005d124bc29d2a82a91910543f4a4ef2",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-F05": {
       "receiptId": "EV-BOUND-F05",
       "path": "receipts/EV-BOUND-F05.json",
-      "bytes": 38119,
-      "sha256": "2fd4957af486ac28eedb2ded52a4f3eb0a1a3a3702d6f1494c7a7decd9e2738a",
+      "bytes": 38065,
+      "sha256": "cf7148dfed65b2e5818652025c99a1fa48ef274a5ca44ce53cad0cfeb15fcfaa",
       "lane": "BOUNDARIES"
     },
     "EV-BOUND-F07": {
       "receiptId": "EV-BOUND-F07",
       "path": "receipts/EV-BOUND-F07.json",
-      "bytes": 98077,
-      "sha256": "f9f15aa92437062fca561483116ef787e13eb3d1894ddd31e3a14eadd1795e4e",
+      "bytes": 97987,
+      "sha256": "6a5fbc8ad4547b548e37f30f7ac77f790784962ac8eb359ad03f2c29b3330a70",
       "lane": "BOUNDARIES"
     }
   },
@@ -4669,14 +6542,14 @@
   "receiptInventory": {
     "algorithm": "sha256(JSON canonical entries)",
     "count": 75,
-    "digest": "f9991049236f7fe8f6ac4ec114e5f2aaf08bedd314453a0ed042510980206911",
+    "digest": "ab32e5e7f2c90dcfd860d2b93e7c3e9a4d24091de7c5aa3b2f324d80b887697b",
     "entries": [
       {
         "receiptId": "EV-AF01-ORIGINAL",
         "filenameStem": "EV-AF01-ORIGINAL",
         "path": "receipts/EV-AF01-ORIGINAL.json",
-        "bytes": 15984,
-        "sha256": "d617992e5e33da6f221b775877500c6ebbfa5c30956d49850db052999e5d72a2",
+        "bytes": 15974,
+        "sha256": "e62e64dc0c719192750017080774ca9e80e4795688ecb89d229c6bf79c040a7c",
         "lane": "AF01",
         "family": "additive"
       },
@@ -4684,8 +6557,8 @@
         "receiptId": "EV-AF01-RETRY",
         "filenameStem": "EV-AF01-RETRY",
         "path": "receipts/EV-AF01-RETRY.json",
-        "bytes": 17483,
-        "sha256": "995c3dca31d99abede48e4eec33bb663ad4c17da9993b2fb7d9666f65c3f76e9",
+        "bytes": 17473,
+        "sha256": "4bcce62c572b9787c80524c5f533f395948287a677fe3482c554c6138bbfe5e0",
         "lane": "AF01",
         "family": "additive"
       },
@@ -4693,8 +6566,8 @@
         "receiptId": "EV-BOUND-D08",
         "filenameStem": "EV-BOUND-D08",
         "path": "receipts/EV-BOUND-D08.json",
-        "bytes": 29399,
-        "sha256": "0f71d221a76ee0fa625f3ce975d823594008288a895472352b15422227b24331",
+        "bytes": 29343,
+        "sha256": "765c9105a4671f50952a88b931863c5509eaed1ef8b7d940b37ab61b1acff435",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4702,8 +6575,8 @@
         "receiptId": "EV-BOUND-EVIDENCE",
         "filenameStem": "EV-BOUND-EVIDENCE",
         "path": "receipts/EV-BOUND-EVIDENCE.json",
-        "bytes": 34609,
-        "sha256": "676daa06ddf111cc3966cc26854e07bab21220f16851867e43624b5c3c82fae4",
+        "bytes": 34565,
+        "sha256": "8fbe5f991fbda5cd708d7193c242c2540641b2980c91547af0889df77357b3aa",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4711,8 +6584,8 @@
         "receiptId": "EV-BOUND-F04",
         "filenameStem": "EV-BOUND-F04",
         "path": "receipts/EV-BOUND-F04.json",
-        "bytes": 63549,
-        "sha256": "8a80a57ad0a4b08fa52c4994ab1af94681f975ed825ffbf9107f405aa8aa47e0",
+        "bytes": 63494,
+        "sha256": "0c87fc2bb1984d88abf5e6a7844bf76c005d124bc29d2a82a91910543f4a4ef2",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4720,8 +6593,8 @@
         "receiptId": "EV-BOUND-F05",
         "filenameStem": "EV-BOUND-F05",
         "path": "receipts/EV-BOUND-F05.json",
-        "bytes": 38119,
-        "sha256": "2fd4957af486ac28eedb2ded52a4f3eb0a1a3a3702d6f1494c7a7decd9e2738a",
+        "bytes": 38065,
+        "sha256": "cf7148dfed65b2e5818652025c99a1fa48ef274a5ca44ce53cad0cfeb15fcfaa",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4729,8 +6602,8 @@
         "receiptId": "EV-BOUND-F07",
         "filenameStem": "EV-BOUND-F07",
         "path": "receipts/EV-BOUND-F07.json",
-        "bytes": 98077,
-        "sha256": "f9f15aa92437062fca561483116ef787e13eb3d1894ddd31e3a14eadd1795e4e",
+        "bytes": 97987,
+        "sha256": "6a5fbc8ad4547b548e37f30f7ac77f790784962ac8eb359ad03f2c29b3330a70",
         "lane": "BOUNDARIES",
         "family": "additive"
       },
@@ -4738,8 +6611,8 @@
         "receiptId": "EV-L1-001",
         "filenameStem": "EV-L1-001",
         "path": "receipts/EV-L1-001.json",
-        "bytes": 9897,
-        "sha256": "596933b4973b8278a4753f4f2c08a949ded162a9829e3b59b118fb8358ec27df",
+        "bytes": 9914,
+        "sha256": "a1174f6eedea6d0edc3a713968303d55b753d16ce336ad503b533fea4f163688",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4747,8 +6620,8 @@
         "receiptId": "EV-L1-002",
         "filenameStem": "EV-L1-002",
         "path": "receipts/EV-L1-002.json",
-        "bytes": 9828,
-        "sha256": "0dca5337d591d04c3ff2bdf44f20dc7be972bb9d8145ceb8c872cdf97485c563",
+        "bytes": 9869,
+        "sha256": "f5de233cf4d7eef3e62b67f74d5938e77a22c6acd59e4fd973f86bc035954ff2",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4756,8 +6629,8 @@
         "receiptId": "EV-L1-003",
         "filenameStem": "EV-L1-003",
         "path": "receipts/EV-L1-003.json",
-        "bytes": 18750,
-        "sha256": "533bfc4183fe65843b622659c446eefb3becc54368b8e436efdf0398e00bb04b",
+        "bytes": 20174,
+        "sha256": "a553028f10a9a6aace59d37c11679a0119a7c6c30a71798b35dbd7d2ee77d365",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4765,8 +6638,8 @@
         "receiptId": "EV-L1-004",
         "filenameStem": "EV-L1-004",
         "path": "receipts/EV-L1-004.json",
-        "bytes": 10562,
-        "sha256": "8aae75b175f17aea290fa7880f8324a990222c055dee72191e4bdfe307884d72",
+        "bytes": 10582,
+        "sha256": "b6a4e406877c01028bd566a89676d153d2a9414aaba5c649f3ea4955f1d1dfc7",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4774,8 +6647,8 @@
         "receiptId": "EV-L1-005",
         "filenameStem": "EV-L1-005",
         "path": "receipts/EV-L1-005.json",
-        "bytes": 10051,
-        "sha256": "ff8d130bf5440c3d6eb96b6ad7fe821df6fa0cb0e35ee1427595306efa98d6f3",
+        "bytes": 10092,
+        "sha256": "9a17631b0698bba9aa3064ea708cc44890a0e24caf6384724046bc79917a00d3",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4783,8 +6656,8 @@
         "receiptId": "EV-L1-006",
         "filenameStem": "EV-L1-006",
         "path": "receipts/EV-L1-006.json",
-        "bytes": 497741,
-        "sha256": "6c2697fe1e757e4db244298ba2627d0274a4eaad377a24ec06c588dc946d7013",
+        "bytes": 694056,
+        "sha256": "3d543e578b405b789a83a9371e19bfaa591f5382e321bd393545006bad96556a",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4792,8 +6665,8 @@
         "receiptId": "EV-L1-007",
         "filenameStem": "EV-L1-007",
         "path": "receipts/EV-L1-007.json",
-        "bytes": 497697,
-        "sha256": "497d49b281aa532cd8db67f1d91fcfb5e6b691cfb6c29a4ac9e8507ac9d7c98d",
+        "bytes": 694011,
+        "sha256": "263df8c067eb5c410188b9cf78105c608080b03cdd2c55c35bb8330067b65fb8",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4801,8 +6674,8 @@
         "receiptId": "EV-L1-008",
         "filenameStem": "EV-L1-008",
         "path": "receipts/EV-L1-008.json",
-        "bytes": 9922,
-        "sha256": "67b762391412eb33216bd044914432454f309ba3102e4b57a327e23b36697fbb",
+        "bytes": 9942,
+        "sha256": "52b5bd4f52647e5388dfb3b5148b23ee435bde50630c7466e1563c5eca102cd4",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4810,8 +6683,8 @@
         "receiptId": "EV-L1-009",
         "filenameStem": "EV-L1-009",
         "path": "receipts/EV-L1-009.json",
-        "bytes": 497692,
-        "sha256": "62d0fc302569c72c3d83b1e5f2eeda128b0367d35fcc4582e89ea8e862967028",
+        "bytes": 694006,
+        "sha256": "26f601bf538445326b5f609e63f5ef952844379b5194d00e991d753a7863706f",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4819,8 +6692,8 @@
         "receiptId": "EV-L1-010",
         "filenameStem": "EV-L1-010",
         "path": "receipts/EV-L1-010.json",
-        "bytes": 9773,
-        "sha256": "3abb3101065ccbbd3ca26e4bbae03238165ff8d7ba6b2ae7d61e252635dbdea9",
+        "bytes": 9793,
+        "sha256": "027a4e170248fc41a8523336b67631a9c63dc814d7c051f0bb99cad578e19407",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4828,8 +6701,8 @@
         "receiptId": "EV-L1-011",
         "filenameStem": "EV-L1-011",
         "path": "receipts/EV-L1-011.json",
-        "bytes": 9829,
-        "sha256": "6a11861131081efd69af39e79a71946229357bc3d34b8274c90ff78a755f5a19",
+        "bytes": 9849,
+        "sha256": "0749616e0083ab9df72543d36938ecc66bbec9725297032b7da8145ffcebf6d3",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4837,8 +6710,8 @@
         "receiptId": "EV-L1-012",
         "filenameStem": "EV-L1-012",
         "path": "receipts/EV-L1-012.json",
-        "bytes": 10007,
-        "sha256": "e7a6debf145f01a83032fe11a31433b10113a34a87855b7a0504b9ef37744633",
+        "bytes": 10027,
+        "sha256": "ebadb23acc8e8099f11ca3fd2701d430264424a8ad7d2a00a91942e3e3dc1aa6",
         "lane": "L1",
         "family": "owned_evidence_core"
       },
@@ -4846,8 +6719,8 @@
         "receiptId": "EV-L10-001",
         "filenameStem": "EV-L10-001",
         "path": "receipts/EV-L10-001.json",
-        "bytes": 11815,
-        "sha256": "4fec6be5c0c01c3e37875b048a3fda00efcc65985a8cb39744570f8489082324",
+        "bytes": 11831,
+        "sha256": "d06adce68657fdd7f63b1733d51fe3eaf3501d1c8c138c1cc701469e42d7ddcc",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4855,8 +6728,8 @@
         "receiptId": "EV-L10-002",
         "filenameStem": "EV-L10-002",
         "path": "receipts/EV-L10-002.json",
-        "bytes": 11542,
-        "sha256": "ea97021f467fe9c51bc9b1fc3d2ed9815680185290ff4ab5e56bde982e71e8f3",
+        "bytes": 11558,
+        "sha256": "4861eca6bf25238e317a4466d18766f9483f92ecff14fd41734be3e514f598a9",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4864,8 +6737,8 @@
         "receiptId": "EV-L10-003",
         "filenameStem": "EV-L10-003",
         "path": "receipts/EV-L10-003.json",
-        "bytes": 11839,
-        "sha256": "c0d9d78934bbb07f563eef047be884837ee61f61b86520002e84df9e77e04da3",
+        "bytes": 11856,
+        "sha256": "78c433da78b56907d945774cc0f80869f4494ccc7fc16437ba0f49e70bea249e",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4873,8 +6746,8 @@
         "receiptId": "EV-L10-004",
         "filenameStem": "EV-L10-004",
         "path": "receipts/EV-L10-004.json",
-        "bytes": 11303,
-        "sha256": "8c6bed0e467c0269cc4ebf80c33037de249767ff5f878e4543a7ce973b6ad1af",
+        "bytes": 11320,
+        "sha256": "8311ca8e39565ce784ee7b0451249de94845775cf3846a80592693c1f45a5e4d",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4882,8 +6755,8 @@
         "receiptId": "EV-L10-005",
         "filenameStem": "EV-L10-005",
         "path": "receipts/EV-L10-005.json",
-        "bytes": 14027,
-        "sha256": "d1893a7b9f38f3fcec0590eadb39580b91a08c64f6d0168022da50eab00b990d",
+        "bytes": 14042,
+        "sha256": "2a308d09f4c9e463f8297ca839eb5374deda6b520fc7a842cddcef0a6b84b4b9",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4891,8 +6764,8 @@
         "receiptId": "EV-L10-006",
         "filenameStem": "EV-L10-006",
         "path": "receipts/EV-L10-006.json",
-        "bytes": 12113,
-        "sha256": "ece4f837851c0123e08a71cdfe9be1294ce00edf2c5787beea966a49ef90ce9f",
+        "bytes": 12130,
+        "sha256": "8452c00066448bf82c3f14cf7da47c1320af4f25d8bbd6cd532d9295db867f4d",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4900,8 +6773,8 @@
         "receiptId": "EV-L10-007",
         "filenameStem": "EV-L10-007",
         "path": "receipts/EV-L10-007.json",
-        "bytes": 12595,
-        "sha256": "f304eb7156e59be224f8fce8c8f9b99a45fb9fa55515aa1bff02aa599cbf72ca",
+        "bytes": 12612,
+        "sha256": "f2a894f31417104181a84816ad58668f83501e8e415c2475690c5a193693ad0d",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4909,8 +6782,8 @@
         "receiptId": "EV-L10-008",
         "filenameStem": "EV-L10-008",
         "path": "receipts/EV-L10-008.json",
-        "bytes": 10849,
-        "sha256": "6f1ca469ba3b4cb24a1bd70ec1cbe73c76df39c587021b4f7f24c719425dfdac",
+        "bytes": 10866,
+        "sha256": "9a99058d0397d78a6966af3f1a428fe1eb7b5283a39f2adf3eebc32c9abfe130",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4918,8 +6791,8 @@
         "receiptId": "EV-L10-009",
         "filenameStem": "EV-L10-009",
         "path": "receipts/EV-L10-009.json",
-        "bytes": 15654,
-        "sha256": "290f474b049bb350a2d2ea05d96604bd19585d5e033887e4a2b7f915c7e95867",
+        "bytes": 15670,
+        "sha256": "465e11e8a2e85c7d3a6ca2989378fff6e0a289ed22f5022db2255fb7555670c8",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4927,8 +6800,8 @@
         "receiptId": "EV-L10-010",
         "filenameStem": "EV-L10-010",
         "path": "receipts/EV-L10-010.json",
-        "bytes": 10866,
-        "sha256": "3feab97360c2ab3f20ef228eb31156422952cc6e9fff622db0cf8e59a8fa3461",
+        "bytes": 10883,
+        "sha256": "7f8c28a61bc6b62bb357b217e5014198059268854d487f6cc709de904975132c",
         "lane": "L10",
         "family": "owned_evidence_core"
       },
@@ -4936,8 +6809,8 @@
         "receiptId": "EV-L2-001",
         "filenameStem": "EV-L2-001",
         "path": "receipts/EV-L2-001.json",
-        "bytes": 13253,
-        "sha256": "bf6145e227f38c3607d04959ccf4d388af37ec28488781a1b97b1789884db008",
+        "bytes": 13270,
+        "sha256": "ae34ae2d117ff7d6f84525ed7c7a99cc1a5ba4e8dfe70cc5fa03fb1d355738fb",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4945,8 +6818,8 @@
         "receiptId": "EV-L2-002",
         "filenameStem": "EV-L2-002",
         "path": "receipts/EV-L2-002.json",
-        "bytes": 14464,
-        "sha256": "f80aad9dbf7a94f8c29527b970d47ea53e4eb06edf6893eb70d63814366823a1",
+        "bytes": 14481,
+        "sha256": "c5488af8f44d04fe4b6cd34fa4aac23f9ccba1e3c9dd366db8b884665a01a6e3",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4954,8 +6827,8 @@
         "receiptId": "EV-L2-003",
         "filenameStem": "EV-L2-003",
         "path": "receipts/EV-L2-003.json",
-        "bytes": 15709,
-        "sha256": "7a651ad4536bbd831406a4866eb1cdcce9bfe9cdd34df6a5cbac6e7efbb67d2f",
+        "bytes": 15725,
+        "sha256": "603d1a853bbfb1db00bc7002ca09c250702fc8d0521dc5248848f75c054cbae7",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4963,8 +6836,8 @@
         "receiptId": "EV-L2-004",
         "filenameStem": "EV-L2-004",
         "path": "receipts/EV-L2-004.json",
-        "bytes": 13307,
-        "sha256": "5b339aa699cda624799e8ba2d6776a86e4b7d8d8c4a8d1574902eaebccd835e7",
+        "bytes": 13324,
+        "sha256": "7a16859548664030f03806273ce11673ed8107158dd1cbd866cfd193ab7585cb",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4972,8 +6845,8 @@
         "receiptId": "EV-L2-005",
         "filenameStem": "EV-L2-005",
         "path": "receipts/EV-L2-005.json",
-        "bytes": 15166,
-        "sha256": "2a8018ba4ea6809df436cf1fc2dfea66af6884466ebcb555e9f21afce80e69b2",
+        "bytes": 15184,
+        "sha256": "effdaf4b5537d414c279ed3339a6225ecca54dc3d6ff7e89d44cf6d03f2b52ec",
         "lane": "L2",
         "family": "owned_evidence_core"
       },
@@ -4981,8 +6854,8 @@
         "receiptId": "EV-L5-001",
         "filenameStem": "EV-L5-001",
         "path": "receipts/EV-L5-001.json",
-        "bytes": 15757,
-        "sha256": "0317e39b1310dbf71d5dfdfde22b154716be7cc50d15adae3b552750a080453d",
+        "bytes": 15775,
+        "sha256": "87dbe314d254c4884db197cf03242fbac4793aaef0281814c51a0b880c969963",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -4990,8 +6863,8 @@
         "receiptId": "EV-L5-002",
         "filenameStem": "EV-L5-002",
         "path": "receipts/EV-L5-002.json",
-        "bytes": 498027,
-        "sha256": "6de6e091463000a7c34eaa7c4cd3e920a24e0df6ef0b6c04bcc64944d84a05f6",
+        "bytes": 694341,
+        "sha256": "794b75051a07dcc147cc2a7c3705744f05e4cc15c83451dcc6d168ec3e7fa3ab",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -4999,8 +6872,8 @@
         "receiptId": "EV-L5-003",
         "filenameStem": "EV-L5-003",
         "path": "receipts/EV-L5-003.json",
-        "bytes": 33103,
-        "sha256": "c5f4f6cdad4120796b74dbc9e2954d3e53d785f2679f49f8ba1b5db13ff1543d",
+        "bytes": 33120,
+        "sha256": "0e94ceef19f40b74e269b58238511ad6f58bacdf1160434428263cd6838dec9c",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5008,8 +6881,8 @@
         "receiptId": "EV-L5-004",
         "filenameStem": "EV-L5-004",
         "path": "receipts/EV-L5-004.json",
-        "bytes": 17039,
-        "sha256": "c5c4a2664da4c44058137b068534840dddde2a35d2fcf22f6b363c0ab7857375",
+        "bytes": 17057,
+        "sha256": "e3bf5c9ba3a397456eb89c178071f1154eefece4d48c619408cdaa4ab142c810",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5017,8 +6890,8 @@
         "receiptId": "EV-L5-005",
         "filenameStem": "EV-L5-005",
         "path": "receipts/EV-L5-005.json",
-        "bytes": 10349,
-        "sha256": "b8a06133c75468c0539edc8f20eebdd3fba634bb302256d119468994dd217055",
+        "bytes": 10367,
+        "sha256": "d036b5751894afe6eaab16f382f5661a92329390868d8afadf4a956bcecdf2c3",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5026,8 +6899,8 @@
         "receiptId": "EV-L5-006",
         "filenameStem": "EV-L5-006",
         "path": "receipts/EV-L5-006.json",
-        "bytes": 11114,
-        "sha256": "a0b9327184a180e4c9a6a31d6de7147650d46c2db83f2b54cc73cd19d88bd923",
+        "bytes": 11131,
+        "sha256": "13c09d849fd74e62586be622dea426def06398fc818e54f051f878b04a0c2515",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5035,8 +6908,8 @@
         "receiptId": "EV-L5-007",
         "filenameStem": "EV-L5-007",
         "path": "receipts/EV-L5-007.json",
-        "bytes": 13611,
-        "sha256": "8e370d1c22d6120f06bed7d8f51dc43bf9e884aec97da4b091e9979f81896e99",
+        "bytes": 13629,
+        "sha256": "fc4cd0c388ac30ed75ebd3e38e730b691708313a3b29a1c795a728b4f6b9da64",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5044,8 +6917,8 @@
         "receiptId": "EV-L5-008",
         "filenameStem": "EV-L5-008",
         "path": "receipts/EV-L5-008.json",
-        "bytes": 13140,
-        "sha256": "7720d8f092cfb11b4674182dc64fc33ca8b5b0848f9e962f1df57dd0714de026",
+        "bytes": 13156,
+        "sha256": "545818bc7fcf5947d34e393b023d4f09e03bbb3d2bc23ac74bd582b43d245f89",
         "lane": "L5",
         "family": "owned_evidence_core"
       },
@@ -5053,8 +6926,8 @@
         "receiptId": "EV-L6-001",
         "filenameStem": "EV-L6-001",
         "path": "receipts/EV-L6-001.json",
-        "bytes": 10545,
-        "sha256": "c55d5e5a03534f39f1270669714e139667d39226d61fba1fa45dea596fd8d14f",
+        "bytes": 10561,
+        "sha256": "4d57d4ce66f27dcf172424ea29ecf2c7bb82d3cc10f4e1de11a2814a1e1e6853",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5062,8 +6935,8 @@
         "receiptId": "EV-L6-002",
         "filenameStem": "EV-L6-002",
         "path": "receipts/EV-L6-002.json",
-        "bytes": 10754,
-        "sha256": "68c37792350f2769d0952585dc645edc11119fa369f9db89d47fcadcbbc009df",
+        "bytes": 10771,
+        "sha256": "bfc38cbb7fc07ef579318770063a3f1fdee0fa10690ac3610c7ea7c5af84aaf8",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5071,8 +6944,8 @@
         "receiptId": "EV-L6-003",
         "filenameStem": "EV-L6-003",
         "path": "receipts/EV-L6-003.json",
-        "bytes": 12030,
-        "sha256": "ff0ee18bd9d7abef591277dcdb5afc78035f48267f055479722ea382fc2754a1",
+        "bytes": 12046,
+        "sha256": "2aee880347dce4f1120eb7188a4c86d6c43426a05375995217e338edec802832",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5080,8 +6953,8 @@
         "receiptId": "EV-L6-004",
         "filenameStem": "EV-L6-004",
         "path": "receipts/EV-L6-004.json",
-        "bytes": 11197,
-        "sha256": "74270065c689da64047d97b43138dd744f00ce4b594561f36b7ee399eabf4620",
+        "bytes": 11213,
+        "sha256": "573116cd2b3b88d567ecb4734a54229bd89f8206f28b8abc4f725cd24199ad8f",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5089,8 +6962,8 @@
         "receiptId": "EV-L6-005",
         "filenameStem": "EV-L6-005",
         "path": "receipts/EV-L6-005.json",
-        "bytes": 11849,
-        "sha256": "53356cb0fd2094200025e00343792343881a9c97d5b45b485bc2e2bf868882eb",
+        "bytes": 11865,
+        "sha256": "67076eab0769d54604f63561212da1e45a0b6c7b8194a706cf713b6f696f7ac3",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5098,8 +6971,8 @@
         "receiptId": "EV-L6-006",
         "filenameStem": "EV-L6-006",
         "path": "receipts/EV-L6-006.json",
-        "bytes": 12787,
-        "sha256": "00568711668c8feb8719c2eda5d553b8705e53e0f0566509c719795f4b726b33",
+        "bytes": 12803,
+        "sha256": "f4d767e650e64b03a637175010fb8046c7eace156012bc6615bd6cac82b00ca5",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5107,8 +6980,8 @@
         "receiptId": "EV-L6-007",
         "filenameStem": "EV-L6-007",
         "path": "receipts/EV-L6-007.json",
-        "bytes": 12684,
-        "sha256": "ba7670382c1f2fb85d1454a1b6c132087664b95149b1d5c45c72f53a7e8622a8",
+        "bytes": 12700,
+        "sha256": "61e475d156da8c3bfc120944878330dbca48739a927e12d79d9fa0eca5cbc3a3",
         "lane": "L6",
         "family": "owned_evidence_core"
       },
@@ -5116,8 +6989,8 @@
         "receiptId": "EV-L7-001",
         "filenameStem": "EV-L7-001",
         "path": "receipts/EV-L7-001.json",
-        "bytes": 10034,
-        "sha256": "97188ab70697478341b2f36954c19682ed2d0637dd6538ff9727cf7c7585fbc2",
+        "bytes": 10074,
+        "sha256": "6127612e659e32a2c0db6b79033bf68c4b7f55f5c70895b2a4c03e5640e076c4",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5125,8 +6998,8 @@
         "receiptId": "EV-L7-003",
         "filenameStem": "EV-L7-003",
         "path": "receipts/EV-L7-003.json",
-        "bytes": 12248,
-        "sha256": "58d952c550b53e6b6f31fac70a36426f491e6cfd541ee0a0e8932af32a7cbe90",
+        "bytes": 12264,
+        "sha256": "def8f0c8fd6d95b8afc22b5f573188e2c12bf2ef8cd63d0cb29a000904f87974",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5134,8 +7007,8 @@
         "receiptId": "EV-L7-004",
         "filenameStem": "EV-L7-004",
         "path": "receipts/EV-L7-004.json",
-        "bytes": 13260,
-        "sha256": "d6cd9cf1c5ad3a7a2ab429d7a032219c60ec92b1136a49d1008dcab5817287b3",
+        "bytes": 13276,
+        "sha256": "3a9df125b4657660fb368f8f30514eca0c5b4ebfa51c3e668603fa0d2663d538",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5143,8 +7016,8 @@
         "receiptId": "EV-L7-005",
         "filenameStem": "EV-L7-005",
         "path": "receipts/EV-L7-005.json",
-        "bytes": 13253,
-        "sha256": "79dcff116b261581ee724a0f299f7c83e0a5c532b77a3ceb339987eefd568e99",
+        "bytes": 13270,
+        "sha256": "bae80dda37067de57d13e12dcf27dd5e6b3eba01e6dbd3e1c6b3e35b9b75e788",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5152,8 +7025,8 @@
         "receiptId": "EV-L7-006",
         "filenameStem": "EV-L7-006",
         "path": "receipts/EV-L7-006.json",
-        "bytes": 11771,
-        "sha256": "276cce8e1606288c9f84cb4a7e9cb8b3c619fbb7171b84b2de8b4448de156fb1",
+        "bytes": 11788,
+        "sha256": "e6bc0b7f0caa89bc6007f81479944b5903de40ce5c60c06d81c06a772db82aa9",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5161,8 +7034,8 @@
         "receiptId": "EV-L7-007",
         "filenameStem": "EV-L7-007",
         "path": "receipts/EV-L7-007.json",
-        "bytes": 13346,
-        "sha256": "e41b4e139f3636f995d4caeb331e4912c7541ecf6868c51cadd0649176dc3d4d",
+        "bytes": 13363,
+        "sha256": "096096b6c7f0a9b7047500a66e85eae55cf31176795f3bb4cec3abeaeb62753b",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5170,8 +7043,8 @@
         "receiptId": "EV-L7-008",
         "filenameStem": "EV-L7-008",
         "path": "receipts/EV-L7-008.json",
-        "bytes": 11600,
-        "sha256": "9fb8f25b21bcd582b07e72ef04c83b1f8856a5d35915f5a71fb95509c52d91ac",
+        "bytes": 11617,
+        "sha256": "63bbbe66cc13b2c8aa5621dd040a56fc3ace4745da914df25daa70be7a6f2728",
         "lane": "L7",
         "family": "owned_evidence_core"
       },
@@ -5179,8 +7052,8 @@
         "receiptId": "EV-L8-015",
         "filenameStem": "EV-L8-015",
         "path": "receipts/EV-L8-015.json",
-        "bytes": 16188,
-        "sha256": "1713b399b0f00d04fcf993c123665d3d8003898cfb625a33965757a420012dde",
+        "bytes": 16203,
+        "sha256": "a86ce002730421409d417372b25e19c88c292f14a0af1c9a23669483e75fcd99",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5188,8 +7061,8 @@
         "receiptId": "EV-L8-016",
         "filenameStem": "EV-L8-016",
         "path": "receipts/EV-L8-016.json",
-        "bytes": 720151,
-        "sha256": "66681fabe5eefd37458ba3cff0dc6e1877669b3e961d809da212b3b1f4831914",
+        "bytes": 720166,
+        "sha256": "b33f306038fcb58ff3f52ef8921b31dc26299b978ec0106cca3e5126222703c3",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5197,8 +7070,8 @@
         "receiptId": "EV-L8-017",
         "filenameStem": "EV-L8-017",
         "path": "receipts/EV-L8-017.json",
-        "bytes": 22744,
-        "sha256": "a785eb94b94fa37717a07e6ea2fabff501b9a51aecf22ad4c113b3b6c6cd6d63",
+        "bytes": 22759,
+        "sha256": "963fb6a57f6a00213aa0867e869694208e82520933f7c7b5313ab7231d5e8410",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5206,8 +7079,8 @@
         "receiptId": "EV-L8-018",
         "filenameStem": "EV-L8-018",
         "path": "receipts/EV-L8-018.json",
-        "bytes": 16857,
-        "sha256": "70a0410bdb26c740a60568229ab225f42a0e8c58751ca1dcd1369def8da7f322",
+        "bytes": 16872,
+        "sha256": "68381996cd3dd56807e3076a2d92ddede5898e47e68c8650f3adf81affd36b4a",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5215,8 +7088,8 @@
         "receiptId": "EV-L8-019",
         "filenameStem": "EV-L8-019",
         "path": "receipts/EV-L8-019.json",
-        "bytes": 38560,
-        "sha256": "cae085554ee85ef47645e4d8dffd99b158f818bd29577390b043c89f5630af59",
+        "bytes": 38575,
+        "sha256": "4b95253ddfa86771917491574989a0b709720510f9902f6b1a2bcf2e5c8cb23f",
         "lane": "L8",
         "family": "owned_evidence_core"
       },
@@ -5224,8 +7097,8 @@
         "receiptId": "EV-L9-001",
         "filenameStem": "EV-L9-001",
         "path": "receipts/EV-L9-001.json",
-        "bytes": 9822,
-        "sha256": "37ba14cad4dc91d84819548c5fbf1f7dfe634c5d834a36499fa2567ee0c9c4b9",
+        "bytes": 9841,
+        "sha256": "33be95a4c3097e0a984d00decb2cf0d060f1b2034abbe9ff224b15a7d73fa431",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5233,8 +7106,8 @@
         "receiptId": "EV-L9-002",
         "filenameStem": "EV-L9-002",
         "path": "receipts/EV-L9-002.json",
-        "bytes": 9970,
-        "sha256": "d445885fc89311dfc8644b512b012e4374f6e3ea4c865eede6bf2b00ed40f744",
+        "bytes": 9989,
+        "sha256": "e277c63849cf654637d84afa3dd0fa29e95304420fe9e849071da907019e6f1d",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5242,8 +7115,8 @@
         "receiptId": "EV-L9-003",
         "filenameStem": "EV-L9-003",
         "path": "receipts/EV-L9-003.json",
-        "bytes": 10605,
-        "sha256": "dcb46b89b67f7664a9bce2f93972ed8912633b6c1a932370f4741f33145ae56d",
+        "bytes": 10624,
+        "sha256": "d774721b1a18a3a129398dac6e61dad6c01da93fc67603c93acfc848f99984be",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5251,8 +7124,8 @@
         "receiptId": "EV-L9-004",
         "filenameStem": "EV-L9-004",
         "path": "receipts/EV-L9-004.json",
-        "bytes": 9846,
-        "sha256": "d251921079f7b9f987c813116077cc7a1a96034ff34f04f882fe047ffeb2750b",
+        "bytes": 9865,
+        "sha256": "28b72df17e657c2b5dd159f6db0612d8371948096488fbd10483b718c167c157",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5260,8 +7133,8 @@
         "receiptId": "EV-L9-005",
         "filenameStem": "EV-L9-005",
         "path": "receipts/EV-L9-005.json",
-        "bytes": 9977,
-        "sha256": "44ee1542785e08f3f3698421f7bbc1f4dd360275a9e13dbe6e1888383c561666",
+        "bytes": 9996,
+        "sha256": "02f1337cac0801643b9c4b7be503dfa33d35114a1651e7c363c4640c808d98a0",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5269,8 +7142,8 @@
         "receiptId": "EV-L9-006",
         "filenameStem": "EV-L9-006",
         "path": "receipts/EV-L9-006.json",
-        "bytes": 9946,
-        "sha256": "18caf3f8fac69bb8e3cfcf31dc54111f919c6ecea01f4a8f692f663b8e0f0f89",
+        "bytes": 9965,
+        "sha256": "a0617e7d0e87586d2a35ea2e15ed4a5ff66d253525dea94c000939d3f9d9e326",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5278,8 +7151,8 @@
         "receiptId": "EV-L9-007",
         "filenameStem": "EV-L9-007",
         "path": "receipts/EV-L9-007.json",
-        "bytes": 10017,
-        "sha256": "07157c00d90b0485d83a14827ebf6ab3cbd216cf3bc3e065e6ada2c480f3adc7",
+        "bytes": 10036,
+        "sha256": "4c8544a4adb8065622e8bee683e7b2394422acc3dd2b65c81ec29b5c13307437",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5287,8 +7160,8 @@
         "receiptId": "EV-L9-008",
         "filenameStem": "EV-L9-008",
         "path": "receipts/EV-L9-008.json",
-        "bytes": 9932,
-        "sha256": "d79fa695562b735a4e6573c0fd97082886c741c24f62a3c59de04531b823174a",
+        "bytes": 9951,
+        "sha256": "8b496c5d3abb8fe145a42d157454b23bcb0af0ea5392021453cb3a05610b165b",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5296,8 +7169,8 @@
         "receiptId": "EV-L9-009",
         "filenameStem": "EV-L9-009",
         "path": "receipts/EV-L9-009.json",
-        "bytes": 10209,
-        "sha256": "f7a64267ff126a5efa7662eccd0a7a04f5bbd8a9080b40c547e0242184bdadb9",
+        "bytes": 10228,
+        "sha256": "29956851685e6acbd6d4d48d5e504d2cfa8c4c0f2a9e01928b7f524368bcf833",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5305,8 +7178,8 @@
         "receiptId": "EV-L9-010",
         "filenameStem": "EV-L9-010",
         "path": "receipts/EV-L9-010.json",
-        "bytes": 9970,
-        "sha256": "681ba2dc53a3c6a7252f56e5e4b1dede0a921783a58c21569a19e4c8843f1e9b",
+        "bytes": 9989,
+        "sha256": "cf17afc1f3634c4732c2881fa939f688d984ec0a935f12f4d9bdc46860e2f64e",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5314,8 +7187,8 @@
         "receiptId": "EV-L9-011",
         "filenameStem": "EV-L9-011",
         "path": "receipts/EV-L9-011.json",
-        "bytes": 10031,
-        "sha256": "27b97f914a9732450f9cc2842e8e0a1e517adaaac5c2412aa03c6eac632205fc",
+        "bytes": 10050,
+        "sha256": "7c7fd2d540363a296f88de4e32a1517fc203ecbf04823c1f5668500e69d1e218",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5323,8 +7196,8 @@
         "receiptId": "EV-L9-012",
         "filenameStem": "EV-L9-012",
         "path": "receipts/EV-L9-012.json",
-        "bytes": 9979,
-        "sha256": "5392f309e6b3539b45c2997990e4bbc04c5477f79ae2d4310267039ec2c8b47b",
+        "bytes": 9998,
+        "sha256": "3ba63c07d50edf5b00ac1c2141777219bd8b6b31a526b43b85e740fef64e8473",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5332,8 +7205,8 @@
         "receiptId": "EV-L9-013",
         "filenameStem": "EV-L9-013",
         "path": "receipts/EV-L9-013.json",
-        "bytes": 14365,
-        "sha256": "097e592243cc6de79bcf1e7bd6b658370f89a54038e1ce1283d4c575ed8117eb",
+        "bytes": 14382,
+        "sha256": "35bc2a64626edb94dfee72ce052b7a06b5d69458590c4cd2ddab6cd1a64d3bb9",
         "lane": "L9",
         "family": "owned_evidence_core"
       },
@@ -5341,13 +7214,13 @@
         "receiptId": "EV-L9-014",
         "filenameStem": "EV-L9-014",
         "path": "receipts/EV-L9-014.json",
-        "bytes": 12306,
-        "sha256": "8330e45e5411bb7b1a02043742df79d13801ce3e212fcca2398bc28911593d5a",
+        "bytes": 12323,
+        "sha256": "ab2acfc3ec12d922a9a73ca35364d253c98706a626155793d33a22056461b97a",
         "lane": "L9",
         "family": "owned_evidence_core"
       }
     ]
   },
   "receiptCountMeaning": "receiptCount/freshEquivalentCount/freshL8Count describe evidence-core-owned generated receipts; ownedReceiptCount + additiveReceiptCount = totalReceiptCount across shared receipts/*.json.",
-  "inventoryUpdatedAtUtc": "2026-12-20T08:32:16Z"
+  "inventoryUpdatedAtUtc": "2026-12-21T04:34:20Z"
 }

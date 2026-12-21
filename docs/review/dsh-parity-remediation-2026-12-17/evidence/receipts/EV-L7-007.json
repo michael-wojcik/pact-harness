@@ -23,11 +23,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-20T03:59:44Z",
-  "endedAtUtc": "2026-12-20T03:59:44Z",
+  "startedAtUtc": "2026-12-21T04:08:10Z",
+  "endedAtUtc": "2026-12-21T04:08:10Z",
   "baseline": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
-    "head": "74288702aeb6c236ef6fea234014328bd58620bd",
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+    "head": "10fd65a2224162bd8ab1bbc5df394f5af7802b3d",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -48,6 +48,7 @@
       "adapters": [
         "claude-code",
         "dsh",
+        "kimi-code",
         "mcp"
       ],
       "contract": 1,
@@ -55,11 +56,11 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 183,
-    "sourceTreeSha256": "30e98ea94e93b05839db3e5010388bac1d0c97888470d78b0d5cbe4139040bac",
-    "sourceTreeFileCount": 346,
+    "sourceTreeStatusEntryCount": 179,
+    "sourceTreeSha256": "26cd1916feb4052f86983fac1d4445f8d6e5b637e5473d9da1ef6492a033c8d0",
+    "sourceTreeFileCount": 658,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 347,
+      "trackedAndUntrackedNonIgnoredPaths": 659,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -70,7 +71,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-9e01ppu5/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-mrul5mbv/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -141,8 +142,8 @@
         "import importlib,json,sys; m=importlib.import_module(sys.argv[1]); print(json.dumps({'module':m.__name__,'file':getattr(m,'__file__',None),'hasAll':sorted(x for x in dir(m) if not x.startswith('_'))}))",
         "pact_harness.playbook.compile"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-9e01ppu5/project",
-      "durationMs": 88,
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-mrul5mbv/project",
+      "durationMs": 82,
       "exitCode": 0
     }
   ],
@@ -152,7 +153,7 @@
   },
   "observed": {
     "playbookCompile": {
-      "file": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/python/src/pact_harness/playbook/compile.py",
+      "file": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/python/src/pact_harness/playbook/compile.py",
       "hasAll": [
         "Any",
         "Command",
@@ -173,7 +174,7 @@
       "module": "pact_harness.playbook.compile"
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-9e01ppu5/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-mrul5mbv/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -209,8 +210,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L7-007/runner-stdout.txt",
-      "bytes": 2346,
-      "sha256": "c2438b2b8dbb1266c49c8ec54cc4902be3685f4f1561ad37cddf1ee1adab5266"
+      "bytes": 2340,
+      "sha256": "79e6787c3d0a6ac55a7952c28e9c426489bd344e84da04cbe8c6d3285d7486d0"
     }
   ],
   "controls": {

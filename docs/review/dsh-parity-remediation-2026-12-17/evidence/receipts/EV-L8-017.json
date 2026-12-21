@@ -13,11 +13,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-20T03:59:56.987Z",
-  "endedAtUtc": "2026-12-20T03:59:57.175Z",
+  "startedAtUtc": "2026-12-21T04:08:19.031Z",
+  "endedAtUtc": "2026-12-21T04:08:19.190Z",
   "baseline": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16",
-    "head": "74288702aeb6c236ef6fea234014328bd58620bd",
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+    "head": "10fd65a2224162bd8ab1bbc5df394f5af7802b3d",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -38,6 +38,7 @@
       "adapters": [
         "claude-code",
         "dsh",
+        "kimi-code",
         "mcp"
       ],
       "contract": 1,
@@ -45,11 +46,11 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 183,
-    "sourceTreeSha256": "30e98ea94e93b05839db3e5010388bac1d0c97888470d78b0d5cbe4139040bac",
-    "sourceTreeFileCount": 346,
+    "sourceTreeStatusEntryCount": 179,
+    "sourceTreeSha256": "26cd1916feb4052f86983fac1d4445f8d6e5b637e5473d9da1ef6492a033c8d0",
+    "sourceTreeFileCount": 658,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 347,
+      "trackedAndUntrackedNonIgnoredPaths": 659,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -60,8 +61,8 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (13 forwarded keys)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project",
-    "verifiedPluginRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/vendor/pact-plugin/pact-plugin",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project",
+    "verifiedPluginRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -162,12 +163,12 @@
     {
       "argv": [
         "/Users/mj/n/bin/node",
-        "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/.parity-evidence-l8-stage-5esswgyd/a/b/c/l8-work/scripts/record.mjs",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/.parity-evidence-l8-stage-y1t0dei_/a/b/c/l8-work/scripts/record.mjs",
         "RCPT-L8-017"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project",
       "exitCode": 0,
-      "durationMs": 577
+      "durationMs": 612
     }
   ],
   "expected": {
@@ -220,7 +221,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project"
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project"
                   }
                 }
               }
@@ -235,7 +236,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project"
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project"
                   }
                 }
               }
@@ -249,7 +250,7 @@
       "stopped": [
         {
           "name": "architect",
-          "at": 1797739197048,
+          "at": 1797826099064,
           "reason": "stop_agent"
         }
       ],
@@ -284,7 +285,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project"
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project"
                   }
                 }
               }
@@ -299,7 +300,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project"
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project"
                   }
                 }
               }
@@ -310,7 +311,7 @@
       "stopped": [
         {
           "name": "architect",
-          "at": 1797739197048,
+          "at": 1797826099064,
           "reason": "stop_agent"
         }
       ]
@@ -344,7 +345,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project"
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project"
                   }
                 }
               }
@@ -359,7 +360,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project"
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project"
                   }
                 }
               }
@@ -370,7 +371,7 @@
       "stopped": [
         {
           "name": "architect",
-          "at": 1797739197048,
+          "at": 1797826099064,
           "reason": "stop_agent"
         }
       ]
@@ -403,7 +404,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project"
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project"
                   }
                 }
               }
@@ -418,7 +419,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project"
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project"
                   }
                 }
               }
@@ -432,7 +433,7 @@
       "stopped": [
         {
           "name": "architect",
-          "at": 1797739197060,
+          "at": 1797826099072,
           "reason": "stop_agent"
         }
       ]
@@ -460,7 +461,7 @@
       "stopped": [
         {
           "name": "reviewer",
-          "at": 1797739197090,
+          "at": 1797826099095,
           "reason": "stop_agent"
         }
       ]
@@ -510,7 +511,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project"
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project"
                   }
                 }
               }
@@ -550,7 +551,7 @@
       "message": "stop_agent: an agent name is required"
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-81tpc9mc/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-f2z6jrbs/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -590,7 +591,7 @@
     {
       "path": "raw/EV-L8-017/state-diff.txt",
       "bytes": 2223,
-      "sha256": "0954d51aec44448be6e9bf8979ea32e62db8d062ebc8f1170c7763fe05ff618e"
+      "sha256": "8e2b530374715a3b9737366d6164a8926a28d9ed65ebe63dab0aa018ed92eef1"
     },
     {
       "path": "raw/EV-L8-017/stderr.txt",
@@ -600,7 +601,7 @@
     {
       "path": "raw/EV-L8-017/stdout.txt",
       "bytes": 8069,
-      "sha256": "df27c9a5784f148006e4e3cae53cb803bd7222c2996332eeb474148f09fa24b4"
+      "sha256": "7f834ddbcc16437910432d96e4ddb536f43e6f97b7d679303d6f5e2112ced453"
     },
     {
       "path": "raw/EV-L8-017/recorder-stdout.txt",

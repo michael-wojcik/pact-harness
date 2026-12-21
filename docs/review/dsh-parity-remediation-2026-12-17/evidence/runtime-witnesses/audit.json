@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "kind": "dsh-parity-evidence-audit",
-  "generatedAtUtc": "2026-12-20T08:21:53Z",
-  "root": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
+  "generatedAtUtc": "2026-12-21T04:23:14Z",
+  "root": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
   "pass": true,
   "audit_pass": true,
   "schema_errors": 0,
@@ -29,8 +29,8 @@
   "archiveVerification": {
     "schemaVersion": 1,
     "kind": "parity-evidence-archive-verification",
-    "verifiedAtUtc": "2026-12-20T08:21:53Z",
-    "archiveRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-parity-remediation-2026-12-16/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
+    "verifiedAtUtc": "2026-12-21T04:23:14Z",
+    "archiveRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
     "archive_verify": true,
     "objectCount": 3,
     "receiptReferenceCount": 2,
