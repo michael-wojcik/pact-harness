@@ -19,15 +19,16 @@ plugin directory containing:
 |---|---|
 | `plugin.json` | Schema-clean native Antigravity plugin manifest (`name: "pact"`, `displayName`, `version`, `description`, `author`, `homepage`, `repository`, `logo: "assets/logo.svg"`, `suggestedPrompts`) — passes `agy plugin validate --strict` with 0 errors and 0 warnings. |
 | `assets/logo.svg` | Self-contained 128×128 SVG PACT icon (~10% margin) tracked in `.pact-antigravity.json` and removed cleanly on uninstall. |
-| `hooks.json` | Lifecycle hooks placed directly at the **plugin root** (not `hooks/hooks.json`, as required for native Antigravity plugins). Registers all **6** Antigravity host hooks (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) invoking `<python> -P ./scripts/pact-hook.py --event <HookEventName>` (relative shim path because Antigravity runs plugin hooks with `cwd = <plugin_root>`). |
+| `hooks.json` | Lifecycle hooks placed directly at the **plugin root** (not `hooks/hooks.json`, which is never copied into `hooks/`, as required for native Antigravity plugins). Registers all **6** Antigravity host hooks (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) invoking `<python> -P ./scripts/pact-hook.py --event <HookEventName>` (relative shim path because Antigravity runs plugin hooks with `cwd = <plugin_root>`). |
 | `scripts/pact-hook.py` | Executable Python shim (`0755`) with a **pure-stdlib fail-closed safety net** (`F-02`): zero `pact_harness` imports execute before the stdlib guard is active, so any import, config, or startup crash during `PreToolUse` reads `pact-config.json` with stdlib `json` (treating unreadable config as enforced and honoring `mode == "off"`) and emits `{"decision": "deny", "reason": "PACT harness unavailable: ..."}` at exit `0`. |
 | `pact-config.json` | Bridge configuration: enforcement `mode`, `enforceGates`, per-gate `gates`, `defaultRole` (default `"unknown"`), `warmWorker` (default `true`), optional `pluginRoot` (omitted on portable workspace installs), optional `stateRoot` and explicit `warmSocket`, and interpreter path. |
 | `mcp_config.json` | Optional stdio MCP server entry (`pact`, invoked by Antigravity via `call_mcp_tool` on `pact_pact`) running `<python> -P -m pact_harness mcp serve --adapter antigravity` with `ANTIGRAVITY_PLUGIN_ROOT: "${PLUGIN_ROOT}"` and pinned `PACT_HOME` / `CLAUDE_CONFIG_DIR` env when `--state-root` is explicitly supplied (omitted on unpinned global/workspace installs so runtime `PACT_HOME` resolution applies, `F-31`) exposing all **19** tools (8 core advisory/journal/memory + 11 executable PACT Board tools; omitted with `--no-mcp`). |
 | `rules/AGENTS.md` | Plain Markdown operating guide (no YAML frontmatter, strictly `<= 24,000` UTF-8 bytes) with dynamically computed agent/skill/command/hook counts, `agy 1.6.0` tool vocabulary map, MCP PACT Board usage, `CLAUDE_CONFIG_DIR` helper CLI guidance, and honest Tier T2 limits. |
 | `protocols/` | Real copied vendored PACT protocol markdown files (plus `reference/` when present) so agent and skill cross-references resolve inside the plugin directory without machine-local checkout paths (`F-07`). |
+| `hooks/` | Real copied vendored Python support modules (`hooks/**/*.py`, excluding `hooks/hooks.json`, Markdown docs, and `__pycache__`, zero symlinks; bundled when skills are enabled) so copied skill scripts such as `skills/pact-memory/scripts/cli.py` resolve `shared.*` and `pin_caps` standalone on both global and workspace installs. |
 | `agents/*.md` | All 13 compiled PACT personas with **omitted `commandExecutionPolicy`** (respecting host confirmation policy) and least-privilege role-scoped `tools:` + `inheritMcp`: `pact-orchestrator` (`mainAgent: true`, `subagent: false`, `inheritMcp: true`), strictly read-only reviewers (`pact-auditor` and `pact-security-engineer` with `read_file`, `search_web`, `send_message`, `ask_question` only and **`inheritMcp: false`** to block mutating MCP tools, `F-19`), and 10 build/research/memory/test specialists (`mainAgent: false`, `subagent: true`, `inheritMcp: true`). |
 | `skills/` | All **34 skills** (21 copied vendored PACT skills + 13 compiled `/pact-*` command skills; Claude-only `telegram-setup` excluded) installed as **real files with zero symlinks** (`F-01`, because `agy 1.6.0` skips symlinked skills outside the plugin root). Any skill exceeding Antigravity's 24,000-byte inline `SKILL.md` cap is automatically wrapped into a concise `<= 24,000`-byte `SKILL.md` pointing to relative `references/full.md` (with sibling assets copied cleanly). |
-| `.pact-antigravity.json` | Strict installer ownership manifest (`schemaVersion`, `scope`, `copiedVendoredSkills`, `ownedSkillFiles`, `bundledProtocols`, `bundledReferences`, owned agents/assets) used for safe upgrade from legacy symlink installs and selective uninstall that preserves user-owned skills. |
+| `.pact-antigravity.json` | Strict installer ownership manifest (`schemaVersion`, `scope`, `copiedVendoredSkills`, `ownedSkillFiles`, `bundledProtocols`, `bundledReferences`, `bundledHooks`, owned agents/assets) used for safe upgrade from legacy symlink installs and selective uninstall that preserves user-owned skills. |
 
 ## Install
 
@@ -163,8 +164,10 @@ pact uninstall antigravity --scope workspace --target .
 
 Uninstall checks ancestor-symlink containment before reading or deleting,
 refuses any directory lacking a valid same-scope `.pact-antigravity.json`,
-removes tracked copied skills and bundled protocols cleanly, preserves
-user-owned skill directories, and retains durable `PACT_HOME` state.
+removes tracked copied skills, bundled protocols, and bundled `hooks/` `.py`
+support modules (including their runtime `__pycache__` bytecode) cleanly,
+preserves user-owned skill directories and non-installer files, and retains
+durable `PACT_HOME` state.
 
 ## Capability tier and applicability
 

@@ -6020,9 +6020,34 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         assert user_hook_note.read_text(encoding="utf-8") == "keep me\n"
     lc_manifest_path.write_text(orig_manifest_text, encoding="utf-8")
 
-    # Planted destination symlink at hooks/shared refuses preflight & install
+    # Planted destination symlink at top-level hooks/ (NIT-R65-01 T13) and hooks/shared refuses preflight & install
     decoy_dir = tmp_path / "r64-b1-decoy-dir"
     decoy_dir.mkdir()
+    saved_hooks = tmp_path / "r65-t13-saved-hooks"
+    shutil.move(str(lc_hooks), str(saved_hooks))
+    lc_hooks.symlink_to(decoy_dir, target_is_directory=True)
+    try:
+        with pytest.raises(AntigravityInstallError, match="symlink"):
+            preflight_install_destination(
+                scope="global",
+                plugin_root=source,
+                antigravity_home=lifecycle_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+        with pytest.raises(AntigravityInstallError, match="symlink"):
+            install_antigravity(
+                source,
+                scope="global",
+                antigravity_home=lifecycle_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+        assert list(decoy_dir.iterdir()) == []
+    finally:
+        lc_hooks.unlink()
+        shutil.move(str(saved_hooks), str(lc_hooks))
+
     saved_shared = tmp_path / "r64-b1-saved-shared"
     shutil.move(str(lc_hooks / "shared"), str(saved_shared))
     (lc_hooks / "shared").symlink_to(decoy_dir, target_is_directory=True)
@@ -6048,7 +6073,7 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         shutil.move(str(saved_shared), str(lc_hooks / "shared"))
 
     # --no-skills reinstall prunes tracked bundledHooks while preserving user_note.txt
-    install_antigravity(
+    noskills_lc_res = install_antigravity(
         source,
         scope="global",
         antigravity_home=lifecycle_home,
@@ -6059,6 +6084,13 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert not (lc_hooks / "shared").exists()
     assert user_hook_note.read_text(encoding="utf-8") == "keep me\n"
     assert json.loads(lc_manifest_path.read_text(encoding="utf-8"))["bundledHooks"] == []
+    # R65-Cold-S2: Packaged artifacts mentions bundled hooks/ only when hooks are bundled
+    assert "bundled `protocols/` and `hooks/` (`.py` support modules)" in ws_rules
+    assert "bundled `protocols/` and `hooks/` (`.py` support modules)" in global_rules
+    noskills_rules = noskills_lc_res.rules_path.read_text(encoding="utf-8")
+    assert len(noskills_rules.encode("utf-8")) <= MAX_RULE_BYTES
+    assert "bundled `protocols/`, and 6 lifecycle hooks in `hooks.json`." in noskills_rules
+    assert "and `hooks/`" not in noskills_rules
 
     # Re-enable skills, then uninstall: removes bundled hooks while preserving user_note.txt
     install_antigravity(
@@ -6086,6 +6118,182 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert (clean_res.plugin_dir / "hooks" / "pin_caps.py").is_file()
     uninstall_antigravity(scope="global", antigravity_home=clean_home)
     assert not clean_res.plugin_dir.exists()
+
+    # (g) R65-C-B1: runtime __pycache__ created by running installed skills/pact-memory/scripts/cli.py
+    #     WITHOUT PYTHONDONTWRITEBYTECODE=1 must be cleaned cleanly on uninstall and --no-skills so
+    #     subsequent install / --reset restores all 34 skills including pact-memory, while user files
+    #     and symlinks inside __pycache__ are neither deleted nor followed.
+    def _run_installed_memory_cli_with_pycache(plugin_dir: Path, tag: str) -> None:
+        cli_py = plugin_dir / "skills" / "pact-memory" / "scripts" / "cli.py"
+        assert cli_py.is_file()
+        iso_home = tmp_path / f"r65-b1-home-{tag}"
+        iso_pact = tmp_path / f"r65-b1-pact-{tag}"
+        iso_cwd = tmp_path / f"r65-b1-cwd-{tag}"
+        iso_home.mkdir(exist_ok=True)
+        iso_pact.mkdir(exist_ok=True)
+        iso_cwd.mkdir(exist_ok=True)
+        env_with_pyc = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(iso_home),
+            "PACT_HOME": str(iso_pact),
+            "CLAUDE_CONFIG_DIR": str(iso_pact),
+        }
+        assert "PYTHONDONTWRITEBYTECODE" not in env_with_pyc
+        for args in (("--help",), ("status",)):
+            proc = subprocess.run(
+                [sys.executable, str(cli_py), *args],
+                cwd=str(iso_cwd),
+                env=env_with_pyc,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, (tag, args, proc.stdout, proc.stderr)
+            assert "ModuleNotFoundError" not in proc.stderr
+
+    # (g1) uninstall -> fresh reinstall & --reset restore all 34 skills including pact-memory
+    r65_u_home = tmp_path / "agy-r65-b1-uninstall"
+    r65_u_res = install_antigravity(
+        source, scope="global", antigravity_home=r65_u_home, include_mcp=False, include_skills=True
+    )
+    _run_installed_memory_cli_with_pycache(r65_u_res.plugin_dir, "uninstall")
+    assert list(
+        (r65_u_res.plugin_dir / "skills" / "pact-memory" / "scripts" / "__pycache__").glob("*.pyc")
+    )
+    assert list((r65_u_res.plugin_dir / "hooks" / "shared" / "__pycache__").glob("*.pyc"))
+    shim_cache = r65_u_res.plugin_dir / "scripts" / "__pycache__"
+    shim_cache.mkdir(exist_ok=True)
+    (shim_cache / "pact-hook.cpython-312.pyc").write_bytes(b"pyc")
+    uninstall_antigravity(scope="global", antigravity_home=r65_u_home)
+    assert not (r65_u_res.plugin_dir / "hooks").exists()
+    assert not (r65_u_res.plugin_dir / "skills" / "pact-memory").exists()
+    assert not r65_u_res.plugin_dir.exists()
+
+    r65_reinst = install_antigravity(
+        source, scope="global", antigravity_home=r65_u_home, include_mcp=False, include_skills=True
+    )
+    assert len(r65_reinst.vendored_skills) + len(r65_reinst.command_skills) == 34
+    assert "pact-memory" in r65_reinst.vendored_skills
+    assert r65_reinst.skipped_skills == ()
+    _run_installed_memory_cli_with_pycache(r65_reinst.plugin_dir, "reset")
+    r65_reset = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=r65_u_home,
+        reset=True,
+        include_mcp=False,
+        include_skills=True,
+    )
+    assert len(r65_reset.vendored_skills) + len(r65_reset.command_skills) == 34
+    assert "pact-memory" in r65_reset.vendored_skills
+    assert r65_reset.skipped_skills == ()
+
+    # (g2) --no-skills removes hooks/ and skills/pact-memory/ despite __pycache__, and re-enabling restores 34 skills
+    r65_ns_home = tmp_path / "agy-r65-b1-noskills"
+    r65_ns_res = install_antigravity(
+        source, scope="global", antigravity_home=r65_ns_home, include_mcp=False, include_skills=True
+    )
+    _run_installed_memory_cli_with_pycache(r65_ns_res.plugin_dir, "noskills")
+    assert list(
+        (r65_ns_res.plugin_dir / "skills" / "pact-memory" / "scripts" / "__pycache__").glob("*.pyc")
+    )
+    assert list((r65_ns_res.plugin_dir / "hooks" / "shared" / "__pycache__").glob("*.pyc"))
+    install_antigravity(
+        source, scope="global", antigravity_home=r65_ns_home, include_mcp=False, include_skills=False
+    )
+    assert not (r65_ns_res.plugin_dir / "hooks").exists()
+    assert not (r65_ns_res.plugin_dir / "skills" / "pact-memory").exists()
+    assert not (r65_ns_res.plugin_dir / "skills").exists()
+    r65_ns_restored = install_antigravity(
+        source, scope="global", antigravity_home=r65_ns_home, include_mcp=False, include_skills=True
+    )
+    assert len(r65_ns_restored.vendored_skills) + len(r65_ns_restored.command_skills) == 34
+    assert "pact-memory" in r65_ns_restored.vendored_skills
+    assert r65_ns_restored.skipped_skills == ()
+
+    # (g3) User file and symlinks inside __pycache__ (and sibling .pyc symlink) are preserved & never followed
+    r65_safe_home = tmp_path / "agy-r65-b1-safety"
+    r65_safe_res = install_antigravity(
+        source, scope="global", antigravity_home=r65_safe_home, include_mcp=False, include_skills=True
+    )
+    _run_installed_memory_cli_with_pycache(r65_safe_res.plugin_dir, "safety")
+    mem_scripts = r65_safe_res.plugin_dir / "skills" / "pact-memory" / "scripts"
+    mem_pycache = mem_scripts / "__pycache__"
+    outside_pyc = tmp_path / "r65-b1-outside.pyc"
+    outside_pyc.write_text("DO_NOT_DELETE\n", encoding="utf-8")
+    user_keep = mem_pycache / "user_keep.txt"
+    user_keep.write_text("user-owned\n", encoding="utf-8")
+    sym_cache_pyc = mem_pycache / "cli.cpython-999.pyc"
+    sym_cache_pyc.symlink_to(outside_pyc)
+    sym_sib_pyc = mem_scripts / "cli.pyc"
+    sym_sib_pyc.symlink_to(outside_pyc)
+    uninstall_antigravity(scope="global", antigravity_home=r65_safe_home)
+    assert not (mem_scripts / "cli.py").exists()
+    assert user_keep.read_text(encoding="utf-8") == "user-owned\n"
+    assert sym_cache_pyc.is_symlink()
+    assert sym_sib_pyc.is_symlink()
+    assert outside_pyc.read_text(encoding="utf-8") == "DO_NOT_DELETE\n"
+    real_cli_pycs = [
+        p
+        for p in mem_pycache.glob("cli.*.pyc")
+        if not p.is_symlink()
+    ]
+    assert real_cli_pycs == []
+
+    # (h) NIT-R65-01 T11, T12, T25: hooks upgrade-shrink, upgrade to zero-.py hooks dir,
+    #     and end-to-end global install ${CLAUDE_PLUGIN_ROOT} rewrite to resolved_plugin_root.
+    shrink_src = tmp_path / "r65-nit-shrink-src"
+    (shrink_src / "hooks").mkdir(parents=True)
+    (shrink_src / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    (shrink_src / "hooks" / "a.py").write_text("A = 1\n", encoding="utf-8")
+    (shrink_src / "hooks" / "b.py").write_text("B = 2\n", encoding="utf-8")
+    (shrink_src / "agents").mkdir()
+    (shrink_src / "agents" / "pact-backend-coder.md").write_text(
+        "---\nname: pact-backend-coder\ndescription: coder\n---\nBody\n",
+        encoding="utf-8",
+    )
+    (shrink_src / "skills" / "r65-t25-skill").mkdir(parents=True)
+    (shrink_src / "skills" / "r65-t25-skill" / "SKILL.md").write_text(
+        "---\nname: r65-t25-skill\ndescription: T25 plugin root rewrite\n---\n"
+        'Run `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py"`.\n',
+        encoding="utf-8",
+    )
+    shrink_home = tmp_path / "agy-r65-nit-shrink"
+    v1_res = install_antigravity(
+        shrink_src, scope="global", antigravity_home=shrink_home, include_mcp=False, include_skills=True
+    )
+    assert (v1_res.plugin_dir / "hooks" / "a.py").is_file()
+    assert (v1_res.plugin_dir / "hooks" / "b.py").is_file()
+    assert json.loads(
+        (v1_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
+    )["bundledHooks"] == ["a.py", "b.py"]
+    # T25: global install rewrites ${CLAUDE_PLUGIN_ROOT} to resolved_plugin_root (NOT destination)
+    t25_md = (v1_res.plugin_dir / "skills" / "r65-t25-skill" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert f'"{shrink_src.resolve()}/hooks/shared/session_journal.py"' in t25_md
+    assert str(v1_res.plugin_dir) not in t25_md
+
+    # T11: upgrade-shrink drops b.py while keeping a.py
+    (shrink_src / "hooks" / "b.py").unlink()
+    v2_res = install_antigravity(
+        shrink_src, scope="global", antigravity_home=shrink_home, include_mcp=False, include_skills=True
+    )
+    assert (v2_res.plugin_dir / "hooks" / "a.py").is_file()
+    assert not (v2_res.plugin_dir / "hooks" / "b.py").exists()
+    assert json.loads(
+        (v2_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
+    )["bundledHooks"] == ["a.py"]
+
+    # T12: upgrade to zero-.py hooks dir removes remaining bundled hooks and empty hooks/ dir
+    (shrink_src / "hooks" / "a.py").unlink()
+    v3_res = install_antigravity(
+        shrink_src, scope="global", antigravity_home=shrink_home, include_mcp=False, include_skills=True
+    )
+    assert not (v3_res.plugin_dir / "hooks").exists()
+    assert json.loads(
+        (v3_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
+    )["bundledHooks"] == []
 
 
 def test_r15_n3_rules_workflow_count_bootstrap_only_edge_case_and_post_skills_actual_counts(
@@ -9306,6 +9514,106 @@ def test_r43_c_b2_source_symlink_containment_blocks_agents_commands_and_hooks(
                 include_skills=True,
             )
         assert not (loop_home / "plugins" / PLUGIN_NAME).exists(), loop_label
+
+    # NIT-R65-01 T08b: contained top-level source/hooks symlink is refused on preflight & install
+    t08b_src = tmp_path / "r65-t08b-src"
+    shutil.copytree(source, t08b_src, symlinks=True)
+    shutil.move(str(t08b_src / "hooks"), str(t08b_src / "real_hooks"))
+    (t08b_src / "hooks").symlink_to("real_hooks", target_is_directory=True)
+    t08b_home = tmp_path / "r65-t08b-global"
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        preflight_install_destination(
+            scope="global",
+            plugin_root=t08b_src,
+            antigravity_home=t08b_home,
+            include_mcp=False,
+            include_skills=True,
+        )
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        install_antigravity(
+            t08b_src,
+            scope="global",
+            antigravity_home=t08b_home,
+            include_mcp=False,
+            include_skills=True,
+        )
+    assert not (t08b_home / "plugins" / PLUGIN_NAME).exists()
+
+    # R65-S1: Python 3.12 Path.resolve() RuntimeError symlink-loop hardening across
+    # _is_owned_skill_link, _assert_contained_destination, _audit_source_tree_against_destination,
+    # and _copy_skill_tree.
+    from pact_harness.install.antigravity import (
+        _assert_contained_destination,
+        _audit_source_tree_against_destination,
+        _copy_skill_tree,
+    )
+
+    s1_home = tmp_path / "r65-s1-dest-loop"
+    s1_res = install_antigravity(
+        source, scope="global", antigravity_home=s1_home, include_mcp=False, include_skills=True
+    )
+    # (a) Colliding self-referential symlink loop under destination/hooks/ raises AntigravityInstallError
+    pin_caps_dst = s1_res.plugin_dir / "hooks" / "pin_caps.py"
+    pin_caps_bytes = pin_caps_dst.read_bytes()
+    pin_caps_dst.unlink()
+    pin_caps_dst.symlink_to("pin_caps.py")
+    try:
+        with pytest.raises(AntigravityInstallError, match="foreign symlink"):
+            preflight_install_destination(
+                scope="global",
+                plugin_root=source,
+                antigravity_home=s1_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+        with pytest.raises(AntigravityInstallError, match="foreign symlink"):
+            install_antigravity(
+                source,
+                scope="global",
+                antigravity_home=s1_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+    finally:
+        pin_caps_dst.unlink()
+        pin_caps_dst.write_bytes(pin_caps_bytes)
+
+    # (b) Unowned self-referential loop under destination/hooks/ survives --no-skills and uninstall
+    #     cleanly (writes "installed": false stub instead of crashing with RuntimeError mid-uninstall)
+    user_loop = s1_res.plugin_dir / "hooks" / "loop.py"
+    user_loop.symlink_to("loop.py")
+    install_antigravity(
+        source, scope="global", antigravity_home=s1_home, include_mcp=False, include_skills=False
+    )
+    assert user_loop.is_symlink()
+    assert not (s1_res.plugin_dir / "hooks" / "pin_caps.py").exists()
+    install_antigravity(
+        source, scope="global", antigravity_home=s1_home, include_mcp=False, include_skills=True
+    )
+    assert (s1_res.plugin_dir / "hooks" / "pin_caps.py").is_file()
+    uninstall_antigravity(scope="global", antigravity_home=s1_home)
+    assert user_loop.is_symlink()
+    assert not (s1_res.plugin_dir / "hooks" / "pin_caps.py").exists()
+    stub_manifest = json.loads(
+        (s1_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
+    )
+    assert stub_manifest["installed"] is False
+
+    # (c) Cyclic ancestor symlink in _assert_contained_destination raises AntigravityInstallError
+    loop_anc = tmp_path / "r65-s1-loop-anc"
+    loop_anc.symlink_to("r65-s1-loop-anc")
+    with pytest.raises(AntigravityInstallError, match="cannot resolve destination"):
+        _assert_contained_destination(loop_anc / "sub", ("plugins", PLUGIN_NAME), action="install")
+
+    # (d) Cyclic containment_root in _audit_source_tree_against_destination & _copy_skill_tree
+    with pytest.raises(AntigravityInstallError, match="cannot resolve containment root"):
+        _audit_source_tree_against_destination(
+            source / "hooks", tmp_path / "r65-s1-dst-a", containment_root=loop_anc
+        )
+    with pytest.raises(AntigravityInstallError, match="cannot resolve containment root"):
+        _copy_skill_tree(
+            source / "hooks", tmp_path / "r65-s1-dst-c", containment_root=loop_anc
+        )
 
 
 def test_r43_c_n1_installed_markdown_fragment_anchors_resolve_to_split_references(

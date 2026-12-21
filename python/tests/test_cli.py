@@ -4054,6 +4054,122 @@ def test_r29_s3_doctor_verifies_hook_shim_nofollow_and_nonempty(
         scripts_dir.unlink()
         moved_scripts.rename(scripts_dir)
 
+    # 5) R65-Cold-S1: Clean install has 0 errors and empty symlink lists across all 8 subdirs;
+    #    file/dir/loop symlinks inside hooks/ + symlinks inside protocols/, reference/, agents/,
+    #    rules/, assets/ fail doctor cleanly with structured payload fields & per-subdir errors,
+    #    while absent optional subdirs (hooks/, reference/) pass cleanly with 0 errors.
+    rc_clean = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_clean = json.loads(capsys.readouterr().out)
+    assert rc_clean == cli.EXIT_OK, doc_clean["errors"]
+    assert doc_clean["errors"] == []
+    for sym_key in (
+        "skill_symlinks",
+        "hook_symlinks",
+        "protocol_symlinks",
+        "reference_symlinks",
+        "agent_symlinks",
+        "rule_symlinks",
+        "script_symlinks",
+        "asset_symlinks",
+    ):
+        assert doc_clean["antigravity_plugin"][sym_key] == [], sym_key
+
+    outside_py = tmp_path / "outside-evil.py"
+    outside_py.write_text("print('evil')\n", encoding="utf-8")
+    outside_shared = tmp_path / "outside-shared-hooks"
+    outside_shared.mkdir()
+    outside_doc = tmp_path / "outside-doc.md"
+    outside_doc.write_text("# outside\n", encoding="utf-8")
+
+    hooks_dir = plugin_dir / "hooks"
+    hooks_dir.mkdir(exist_ok=True)
+    protocols_dir = plugin_dir / "protocols"
+    protocols_dir.mkdir(exist_ok=True)
+    reference_dir = plugin_dir / "reference"
+    reference_dir.mkdir(exist_ok=True)
+    agents_dir = plugin_dir / "agents"
+    agents_dir.mkdir(exist_ok=True)
+    rules_dir = plugin_dir / "rules"
+    rules_dir.mkdir(exist_ok=True)
+    assets_dir = plugin_dir / "assets"
+    assets_dir.mkdir(exist_ok=True)
+
+    planted_links = [
+        (hooks_dir / "evil.py", outside_py, False),
+        (hooks_dir / "shared", outside_shared, True),
+        (hooks_dir / "loop.py", Path("loop.py"), False),
+        (protocols_dir / "evil-proto.md", outside_doc, False),
+        (reference_dir / "evil-ref.md", outside_doc, False),
+        (agents_dir / "evil-agent.md", outside_doc, False),
+        (rules_dir / "evil-rule.md", outside_doc, False),
+        (assets_dir / "evil-asset.svg", outside_doc, False),
+    ]
+    for link_path, target_path, is_dir in planted_links:
+        link_path.symlink_to(target_path, target_is_directory=is_dir)
+    try:
+        rc_planted = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_planted = json.loads(capsys.readouterr().out)
+        assert rc_planted == cli.EXIT_PROBLEM, doc_planted
+        ag_p = doc_planted["antigravity_plugin"]
+        assert ag_p["hook_symlinks"] == [
+            "hooks/evil.py",
+            "hooks/loop.py",
+            "hooks/shared",
+        ], ag_p["hook_symlinks"]
+        assert ag_p["protocol_symlinks"] == ["protocols/evil-proto.md"]
+        assert ag_p["reference_symlinks"] == ["reference/evil-ref.md"]
+        assert ag_p["agent_symlinks"] == ["agents/evil-agent.md"]
+        assert ag_p["rule_symlinks"] == ["rules/evil-rule.md"]
+        assert ag_p["asset_symlinks"] == ["assets/evil-asset.svg"]
+        for expected_err in (
+            "antigravity_hook_symlink_detected: hooks/evil.py",
+            "antigravity_hook_symlink_detected: hooks/loop.py",
+            "antigravity_hook_symlink_detected: hooks/shared",
+            "antigravity_protocol_symlink_detected: protocols/evil-proto.md",
+            "antigravity_reference_symlink_detected: reference/evil-ref.md",
+            "antigravity_agent_symlink_detected: agents/evil-agent.md",
+            "antigravity_rule_symlink_detected: rules/evil-rule.md",
+            "antigravity_asset_symlink_detected: assets/evil-asset.svg",
+        ):
+            assert expected_err in doc_planted["errors"], (expected_err, doc_planted["errors"])
+
+        # Human-readable output also surfaces bundled symlink count cleanly
+        rc_human = cli.main(["doctor", "--adapter", "antigravity"])
+        human_out = capsys.readouterr().out
+        assert rc_human == cli.EXIT_PROBLEM
+        assert "8 bundled symlink(s)" in human_out, human_out
+    finally:
+        for link_path, _, _ in planted_links:
+            if link_path.is_symlink():
+                link_path.unlink()
+
+    # 6) Non-directory hooks file emits accurate per-subdir prefix (antigravity_hooks_invalid)
+    moved_hooks = tmp_path / "moved-hooks-dir"
+    hooks_dir.rename(moved_hooks)
+    hooks_dir.write_text("not a directory\n", encoding="utf-8")
+    try:
+        rc_notdir = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_notdir = json.loads(capsys.readouterr().out)
+        assert rc_notdir == cli.EXIT_PROBLEM, doc_notdir
+        assert any(
+            err.startswith("antigravity_hooks_invalid:") and "hooks is not a directory" in err
+            for err in doc_notdir["errors"]
+        ), doc_notdir["errors"]
+    finally:
+        hooks_dir.unlink()
+
+    # 7) Absent optional subdirs (hooks/ & reference/ absent, e.g. --no-skills) exit 0 with 0 errors
+    import shutil as _shutil
+
+    if reference_dir.is_dir():
+        _shutil.rmtree(reference_dir)
+    rc_absent = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_absent = json.loads(capsys.readouterr().out)
+    assert rc_absent == cli.EXIT_OK, doc_absent["errors"]
+    assert doc_absent["errors"] == []
+    assert doc_absent["antigravity_plugin"]["hook_symlinks"] == []
+    assert doc_absent["antigravity_plugin"]["reference_symlinks"] == []
+
 
 def test_r33_s2_doctor_rejects_hook_shim_override_and_duplicate_event_flags(
     tmp_path: Path,

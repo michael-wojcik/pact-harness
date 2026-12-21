@@ -870,7 +870,12 @@ def _expand_antigravity_tokens(text: str, plugin_dir: Path) -> str:
     return text.replace("${PLUGIN_ROOT}", root_str).replace("${PLUGIN_DATA}", root_str)
 
 
-def _scan_symlinks_at(parent_fd: int, subdir: str) -> tuple[list[str], list[str]]:
+def _scan_symlinks_at(
+    parent_fd: int,
+    subdir: str,
+    *,
+    error_prefix: str = "antigravity_skills",
+) -> tuple[list[str], list[str]]:
     """Walk ``subdir`` relative to an already-open ``parent_fd`` without TOCTOU."""
     dir_flags = (
         os.O_RDONLY
@@ -892,10 +897,10 @@ def _scan_symlinks_at(parent_fd: int, subdir: str) -> tuple[list[str], list[str]
             except OSError:
                 pass
             return [], [
-                f"antigravity_skills_invalid: {_forge_display_text(subdir)} is not a directory"
+                f"{error_prefix}_invalid: {_forge_display_text(subdir)} is not a directory"
             ]
         return [], [
-            f"antigravity_skills_unreadable: {_forge_display_text(subdir)}: "
+            f"{error_prefix}_unreadable: {_forge_display_text(subdir)}: "
             f"{_forge_display_text(str(exc))}"
         ]
 
@@ -910,7 +915,7 @@ def _scan_symlinks_at(parent_fd: int, subdir: str) -> tuple[list[str], list[str]
                     names = sorted(os.listdir(cur_fd))
                 except OSError as exc:
                     scan_errors.append(
-                        f"antigravity_skills_unreadable: {_forge_display_text(rel_prefix)}: "
+                        f"{error_prefix}_unreadable: {_forge_display_text(rel_prefix)}: "
                         f"{_forge_display_text(str(exc))}"
                     )
                     continue
@@ -920,7 +925,7 @@ def _scan_symlinks_at(parent_fd: int, subdir: str) -> tuple[list[str], list[str]
                         entry_st = os.lstat(name, dir_fd=cur_fd)
                     except OSError as exc:
                         scan_errors.append(
-                            f"antigravity_skills_unreadable: {_forge_display_text(rel_path)}: "
+                            f"{error_prefix}_unreadable: {_forge_display_text(rel_path)}: "
                             f"{_forge_display_text(str(exc))}"
                         )
                         continue
@@ -934,7 +939,7 @@ def _scan_symlinks_at(parent_fd: int, subdir: str) -> tuple[list[str], list[str]
                                 symlinks.append(_forge_display_text(rel_path, bound=512))
                             else:
                                 scan_errors.append(
-                                    f"antigravity_skills_unreadable: "
+                                    f"{error_prefix}_unreadable: "
                                     f"{_forge_display_text(rel_path)}: "
                                     f"{_forge_display_text(str(exc))}"
                                 )
@@ -964,12 +969,12 @@ def _path_is_inside_untrusted(candidate: Path, ancestor: Path) -> bool:
     cand_variants: list[Path] = [Path(os.path.abspath(str(candidate)))]
     try:
         cand_variants.append(candidate.resolve())
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
         pass
     anc_variants: list[Path] = [Path(os.path.abspath(str(ancestor)))]
     try:
         anc_variants.append(ancestor.resolve())
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
         pass
     for cand in cand_variants:
         for anc in anc_variants:
@@ -1035,7 +1040,7 @@ def _is_trusted_parent_alias(cand_parent: Path, sys_parent: Path) -> bool:
     try:
         if cand_parent.resolve() != sys_parent.resolve():
             return False
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return False
 
     for base in (cand_parent, sys_parent):
@@ -1169,7 +1174,7 @@ def _validate_antigravity_mcp_command(
         resolved = Path(candidate_exec).resolve()
         cand_lstat = os.lstat(candidate_abs)
         resolved_st = os.lstat(resolved)
-    except (OSError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,
             f"cannot resolve {_forge_display_text(candidate_exec)}: {_forge_display_text(str(exc))}",
@@ -1199,7 +1204,7 @@ def _validate_antigravity_mcp_command(
             and os.path.samestat(resolved_st, sys_st)
             and _is_trusted_parent_alias(candidate_abs.parent, sys_abs.parent)
         )
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         same_running_entry = False
     if same_running_entry:
         return sys.executable, None
@@ -1367,7 +1372,7 @@ def _validate_antigravity_mcp_env(expanded_env: Mapping[str, str]) -> str | None
                 )
             try:
                 resolved_entry = entry_path.resolve()
-            except (OSError, ValueError) as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 return (
                     "mcp_config.json pact server PYTHONPATH entry cannot be resolved: "
                     f"{_forge_display_text(str(exc))}"
@@ -1392,7 +1397,7 @@ def _validate_antigravity_mcp_cwd(
     try:
         resolved_cwd = Path(expanded).resolve()
         resolved_plugin = plugin_dir.resolve()
-    except (OSError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,
             f"mcp_config.json pact server cwd cannot be resolved: {_forge_display_text(str(exc))}",
@@ -1716,7 +1721,7 @@ def _is_plugin_hook_shim_token(tok: str, plugin_dir: Path) -> bool:
             and _has_only_trusted_mount_symlinks(candidate_plugin_dir)
         ):
             return True
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         pass
     return False
 
@@ -2211,6 +2216,13 @@ def _doctor_antigravity_plugin_with_paths(
         "mcp_probe": None,
         "live_mcp_tools": None,
         "skill_symlinks": [],
+        "hook_symlinks": [],
+        "protocol_symlinks": [],
+        "reference_symlinks": [],
+        "agent_symlinks": [],
+        "rule_symlinks": [],
+        "script_symlinks": [],
+        "asset_symlinks": [],
         "profile_settings": None,
         "config_state_root": None,
         "config_plugin_root": None,
@@ -3029,12 +3041,26 @@ def _doctor_antigravity_plugin_with_paths(
                                     if isinstance(name, str) and name
                                 ]
 
-        # 5) Scan skills/ relative to open dir_fd for any symlinks (no TOCTOU, F-01)
-        symlinks, skill_errors = _scan_symlinks_at(dir_fd, "skills")
-        payload["skill_symlinks"] = symlinks
-        errors.extend(skill_errors)
-        for rel_link in symlinks:
-            errors.append(f"antigravity_skill_symlink_detected: {rel_link}")
+        # 5) Scan installed plugin subdirectories relative to open dir_fd for any
+        #    symlinks (no TOCTOU, F-01 / R65-Cold-S1). Absent optional subdirs
+        #    (e.g. --no-skills installs without skills/ or hooks/) return ([], []).
+        for subdir, payload_key, symlink_err_code, scan_err_prefix in (
+            ("skills", "skill_symlinks", "antigravity_skill_symlink_detected", "antigravity_skills"),
+            ("hooks", "hook_symlinks", "antigravity_hook_symlink_detected", "antigravity_hooks"),
+            ("protocols", "protocol_symlinks", "antigravity_protocol_symlink_detected", "antigravity_protocols"),
+            ("reference", "reference_symlinks", "antigravity_reference_symlink_detected", "antigravity_reference"),
+            ("agents", "agent_symlinks", "antigravity_agent_symlink_detected", "antigravity_agents"),
+            ("rules", "rule_symlinks", "antigravity_rule_symlink_detected", "antigravity_rules"),
+            ("scripts", "script_symlinks", "antigravity_script_symlink_detected", "antigravity_scripts"),
+            ("assets", "asset_symlinks", "antigravity_asset_symlink_detected", "antigravity_assets"),
+        ):
+            found_links, scan_errs = _scan_symlinks_at(
+                dir_fd, subdir, error_prefix=scan_err_prefix
+            )
+            payload[payload_key] = found_links
+            errors.extend(scan_errs)
+            for rel_link in found_links:
+                errors.append(f"{symlink_err_code}: {rel_link}")
     finally:
         try:
             os.close(dir_fd)
@@ -5071,7 +5097,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 changed_plugin = (
                     plugin is None or effective_plugin_root.resolve() != plugin.resolve()
                 )
-            except OSError:
+            except (OSError, RuntimeError, ValueError):
                 changed_plugin = plugin is None or effective_plugin_root != plugin
             if changed_plugin:
                 source = "pact-config.json"
@@ -6094,11 +6120,28 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     "enabled" if antigravity_plugin_payload.get("mcp_enabled") else "disabled"
                 )
                 link_count = len(antigravity_plugin_payload.get("skill_symlinks", []))
+                other_link_count = sum(
+                    len(antigravity_plugin_payload.get(k, []))
+                    for k in (
+                        "hook_symlinks",
+                        "protocol_symlinks",
+                        "reference_symlinks",
+                        "agent_symlinks",
+                        "rule_symlinks",
+                        "script_symlinks",
+                        "asset_symlinks",
+                    )
+                )
+                extra_links_text = (
+                    f", {other_link_count} bundled symlink(s)"
+                    if other_link_count > 0
+                    else ""
+                )
                 print(
                     "antigravity  : "
                     f"{plugin_dir_text} "
                     f"(installed, {hooks_count} hooks, mcp {mcp_state}, "
-                    f"{link_count} skill symlink(s))"
+                    f"{link_count} skill symlink(s){extra_links_text})"
                 )
             else:
                 print(f"antigravity  : {plugin_dir_text} (not installed)")

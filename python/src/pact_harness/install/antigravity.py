@@ -400,10 +400,16 @@ def _detect_checkout_src() -> Path | None:
     """Detect the checkout's ``python/src`` directory so shims work outside a venv."""
     harness_root = find_harness_root()
     if harness_root is not None:
-        candidate = (harness_root / "python" / "src").resolve()
-        if (candidate / "pact_harness" / "__init__.py").is_file():
+        try:
+            candidate = (harness_root / "python" / "src").resolve()
+        except (OSError, RuntimeError):
+            candidate = None
+        if candidate is not None and (candidate / "pact_harness" / "__init__.py").is_file():
             return candidate
-    package_src = Path(__file__).resolve().parents[2]
+    try:
+        package_src = Path(__file__).resolve().parents[2]
+    except (OSError, RuntimeError, IndexError):
+        return None
     if package_src.name == "src" and (package_src / "pact_harness" / "__init__.py").is_file():
         return package_src
     return None
@@ -1342,6 +1348,7 @@ def _render_rules_md(
     scope: str = "global",
     skipped_skill_count: int = 0,
     include_skills: bool | None = None,
+    has_bundled_hooks: bool | None = None,
 ) -> str:
     """Render plain Markdown ``rules/AGENTS.md`` (no YAML frontmatter, <= 24 KB)."""
     (
@@ -1493,6 +1500,11 @@ def _render_rules_md(
         else "- **Diagnostics**: run `pact doctor --adapter antigravity` to inspect wired hooks,\n"
         "  plugin health, warm worker state, and the last session activation record.\n"
     )
+    bundled_dirs_label = (
+        "`protocols/` and `hooks/` (`.py` support modules)"
+        if (has_bundled_hooks if has_bundled_hooks is not None else skills_enabled)
+        else "`protocols/`"
+    )
     return (
         "# PACT Operating Guide (Antigravity)\n"
         "\n"
@@ -1508,7 +1520,7 @@ def _render_rules_md(
         f"- **Packaged artifacts**: {agent_count} {agent_word} ({orchestrator_count} {orchestrator_word} + "
         f"{specialist_count} {specialist_word}), {total_skill_count} {skill_word}"
         f"{skipped_skills_note}, bundled "
-        "`protocols/`, and 6 lifecycle hooks in `hooks.json`.\n"
+        f"{bundled_dirs_label}, and 6 lifecycle hooks in `hooks.json`.\n"
         "- **Install path note**: `ANTIGRAVITY_CONFIG_DIR` is a PACT installer\n"
         "  destination override only — `agy` itself does not read it natively and\n"
         "  loads global plugins from `~/.gemini/config/plugins/` unless registered\n"
@@ -1895,13 +1907,13 @@ def _is_owned_skill_link(link: Path, roots: Sequence[Path]) -> bool:
         return False
     try:
         resolved = link.resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return False
     for root in roots:
         try:
             resolved.relative_to((root / "skills").resolve())
             return True
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             continue
     return False
 
@@ -2218,7 +2230,7 @@ def _assert_contained_destination(
     try:
         resolved_base = base.resolve()
         resolved_dest = current.resolve()
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise AntigravityInstallError(
             f"cannot resolve destination {current}: {exc}"
         ) from exc
@@ -2337,7 +2349,13 @@ def _audit_source_tree_against_destination(
     audited. When ``reject_source_symlinks`` is True, any symlink at or inside
     ``src_dir`` (ignoring OS/bytecode metadata) is refused.
     """
-    bound_root = (containment_root if containment_root is not None else src_dir).resolve()
+    raw_bound = containment_root if containment_root is not None else src_dir
+    try:
+        bound_root = raw_bound.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise AntigravityInstallError(
+            f"cannot resolve containment root {raw_bound}: {exc}"
+        ) from exc
     resolved_src = _resolve_contained_asset(src_dir, bound_root)
     if reject_source_symlinks and src_dir.is_symlink():
         raise AntigravityInstallError(
@@ -2924,7 +2942,12 @@ def preflight_install_destination(
             raise AntigravityInstallError(
                 f"{source} is not a PACT plugin tree (missing hooks/hooks.json)"
             )
-        resolved_plugin_root = source.resolve()
+        try:
+            resolved_plugin_root = source.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise AntigravityInstallError(
+                f"cannot resolve pluginRoot {source}: {exc}"
+            ) from exc
         _assert_no_unsafe_path_control(str(resolved_plugin_root), "pluginRoot")
         validated_skills = _validate_source_plugin_tree(
             resolved_plugin_root, display_source=source
@@ -3225,7 +3248,13 @@ def _copy_skill_tree(
     (ignoring OS/bytecode metadata) is refused. Returns sorted POSIX relative
     file paths written under ``dst_dir``.
     """
-    bound_root = (containment_root if containment_root is not None else src_dir).resolve()
+    raw_bound = containment_root if containment_root is not None else src_dir
+    try:
+        bound_root = raw_bound.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise AntigravityInstallError(
+            f"cannot resolve containment root {raw_bound}: {exc}"
+        ) from exc
     resolved_src = _resolve_contained_asset(src_dir, bound_root)
     if reject_source_symlinks and src_dir.is_symlink():
         raise AntigravityInstallError(
@@ -3377,6 +3406,65 @@ def _prune_empty_subdirs(root_dir: Path) -> None:
             pass
 
 
+def _unlink_bytecode_for_py(py_path: Path) -> None:
+    """Safely unlink Python bytecode caches for an installer-owned ``.py`` file (R65-C-B1).
+
+    Removes only regular (``S_ISREG`` via ``os.lstat``, never following symlinks)
+    sibling ``<stem>.pyc``/``.pyo`` files and ``__pycache__/<stem>.*.pyc``/``.pyo``
+    entries under a real (non-symlink ``S_ISDIR``) ``__pycache__`` directory,
+    then ``rmdir()``s ``__pycache__`` if empty. User files and symlinks inside
+    ``__pycache__`` are left completely untouched.
+    """
+    if py_path.suffix != ".py":
+        return
+    stem = py_path.stem
+    if not stem or stem in (".", ".."):
+        return
+    parent = py_path.parent
+    for ext in (".pyc", ".pyo"):
+        sibling = parent / f"{stem}{ext}"
+        try:
+            sib_st = os.lstat(sibling)
+        except OSError:
+            continue
+        if stat.S_ISREG(sib_st.st_mode):
+            try:
+                sibling.unlink()
+            except OSError:
+                pass
+
+    pycache_dir = parent / "__pycache__"
+    try:
+        cache_st = os.lstat(pycache_dir)
+    except OSError:
+        return
+    if not stat.S_ISDIR(cache_st.st_mode):
+        return
+    prefix = f"{stem}."
+    try:
+        entries = sorted(pycache_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return
+    for entry in entries:
+        name = entry.name
+        if not (name.startswith(prefix) and name.endswith((".pyc", ".pyo"))):
+            continue
+        try:
+            entry_st = os.lstat(entry)
+        except OSError:
+            continue
+        if stat.S_ISREG(entry_st.st_mode):
+            try:
+                entry.unlink()
+            except OSError:
+                pass
+    try:
+        if not any(pycache_dir.iterdir()):
+            pycache_dir.rmdir()
+    except OSError:
+        pass
+
+
 def _unlink_tracked_rel_file(base_dir: Path, rel_posix: str) -> None:
     """Safely unlink one manifest-tracked relative file under ``base_dir`` without following symlinks."""
     parts = [part for part in rel_posix.split("/") if part]
@@ -3388,8 +3476,12 @@ def _unlink_tracked_rel_file(base_dir: Path, rel_posix: str) -> None:
         if current.is_symlink() or not current.is_dir():
             return
     target = current / parts[-1]
-    if target.is_file() and not target.is_symlink():
+    if target.is_symlink():
+        return
+    if target.is_file():
         target.unlink()
+    if target.suffix == ".py":
+        _unlink_bytecode_for_py(target)
 
 
 def _prune_stale_tracked_files(
@@ -4229,7 +4321,13 @@ def _relativize_plugin_refs(
             if portable_workspace:
                 script_prefix = f".agents/plugins/{PLUGIN_NAME}/skills"
             elif installed_plugin_dir is not None:
-                script_prefix = f"{str(installed_plugin_dir.resolve()).rstrip('/')}/skills"
+                try:
+                    resolved_inst_dir = installed_plugin_dir.resolve()
+                except (OSError, RuntimeError) as exc:
+                    raise AntigravityInstallError(
+                        f"cannot resolve plugin directory {installed_plugin_dir}: {exc}"
+                    ) from exc
+                script_prefix = f"{str(resolved_inst_dir).rstrip('/')}/skills"
             else:
                 script_prefix = "skills"
             rewritten = script_re.sub(
@@ -4965,7 +5063,12 @@ def install_antigravity(
         raise AntigravityInstallError(
             f"{source} is not a PACT plugin tree (missing hooks/hooks.json)"
         )
-    resolved_plugin_root = source.resolve()
+    try:
+        resolved_plugin_root = source.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise AntigravityInstallError(
+            f"cannot resolve pluginRoot {source}: {exc}"
+        ) from exc
     _assert_no_unsafe_path_control(str(resolved_plugin_root), "pluginRoot")
     validated_vendored_skills = _validate_source_plugin_tree(
         resolved_plugin_root, display_source=source
@@ -6054,6 +6157,7 @@ def install_antigravity(
             scope=scope,
             skipped_skill_count=len(skipped_skills),
             include_skills=include_skills,
+            has_bundled_hooks=bool(bundled_hooks),
         )
         rules_bytes = len(rules_text.encode("utf-8"))
         if rules_bytes > MAX_RULE_BYTES:
@@ -6374,12 +6478,14 @@ def uninstall_antigravity(
         if not any(assets_dir.iterdir()):
             assets_dir.rmdir()
 
-    # Remove scripts/pact-hook.py
+    # Remove scripts/pact-hook.py (+ any runtime bytecode cache)
     scripts_dir = destination / "scripts"
     if scripts_dir.is_dir() and not scripts_dir.is_symlink():
         shim = scripts_dir / "pact-hook.py"
-        if shim.is_file() and not shim.is_symlink():
-            shim.unlink()
+        if not shim.is_symlink():
+            if shim.is_file():
+                shim.unlink()
+            _unlink_bytecode_for_py(shim)
         if not any(scripts_dir.iterdir()):
             scripts_dir.rmdir()
 
