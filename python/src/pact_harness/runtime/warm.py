@@ -693,6 +693,94 @@ def _validate_or_prepare_socket_parent(
         os.close(parent_fd)
 
 
+def _reply_pre_dispatch_exit(
+    connection: socket.socket,
+    *,
+    data: bytes = b"",
+    request: Any = None,
+    exit_reason: str = "sigterm",
+    timeout_s: float = 0.2,
+    mask_sigterm: bool = True,
+) -> None:
+    """Send an ABI-compatible pre-dispatch ``stale-tree`` frame on an accepted socket (R58-C-S1).
+
+    Called ONLY when ``SIGTERM`` interrupts a request strictly BEFORE ``_handle()``
+    dispatches any hook. Masks re-entrant ``SIGTERM`` when requested (the outer
+    ``serve()`` ``finally:`` unconditionally restores ``previous_term``), drains
+    already-buffered client bytes non-blockingly to prevent ``ECONNRESET`` on close,
+    and writes the published ``stale-tree`` frame with a bounded timeout.
+    """
+    if mask_sigterm:
+        try:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        except (ValueError, OSError):
+            pass
+    buf = data
+    eof_empty = False
+    if not isinstance(request, dict) and b"\n" not in buf and len(buf) <= MAX_FRAME_BYTES:
+        try:
+            connection.setblocking(False)
+            while b"\n" not in buf and len(buf) <= MAX_FRAME_BYTES:
+                try:
+                    chunk = connection.recv(65536)
+                except InterruptedError:
+                    continue
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    if not buf:
+                        eof_empty = True
+                    break
+                buf += chunk
+        except OSError:
+            pass
+    if eof_empty:
+        return
+    req_type = "evaluate"
+    if (
+        isinstance(request, dict)
+        and isinstance(request.get("type"), str)
+        and request["type"].strip()
+    ):
+        req_type = request["type"].strip()
+    elif buf:
+        try:
+            req_obj = json.loads(buf.split(b"\n", 1)[0])
+            if (
+                isinstance(req_obj, dict)
+                and isinstance(req_obj.get("type"), str)
+                and req_obj["type"].strip()
+            ):
+                req_type = req_obj["type"].strip()
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            pass
+    reply = {
+        "type": req_type,
+        "status": "stale-tree",
+        "reason": f"warm worker exiting ({exit_reason}) before dispatch",
+    }
+    payload = (json.dumps(reply) + "\n").encode("utf-8")
+    write_deadline = time.monotonic() + max(timeout_s, 0.01)
+    try:
+        with memoryview(payload) as view:
+            sent = 0
+            while sent < len(payload):
+                rem = write_deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                connection.settimeout(rem)
+                written = connection.send(view[sent:])
+                if written <= 0:
+                    break
+                sent += written
+    except (TimeoutError, socket.timeout, OSError):
+        pass
+    try:
+        connection.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+
+
 def _drain_backlog(
     server: socket.socket,
     *,
@@ -909,41 +997,70 @@ def serve(
                     read_deadline = time.monotonic() + client_timeout_s
                     timed_out_or_disconnected = False
                     data = b""
+                    request: Any = None
+                    parse_error: BaseException | None = None
                     try:
-                        while b"\n" not in data:
-                            remaining = read_deadline - time.monotonic()
-                            if remaining <= 0:
-                                timed_out_or_disconnected = True
-                                break
-                            connection.settimeout(remaining)
-                            chunk = connection.recv(65536)
-                            if not chunk:
-                                if not data:
+                        try:
+                            while b"\n" not in data:
+                                remaining = read_deadline - time.monotonic()
+                                if remaining <= 0:
                                     timed_out_or_disconnected = True
-                                break
-                            data += chunk
-                            if len(data) > MAX_FRAME_BYTES:
-                                break
-                    except (TimeoutError, socket.timeout, OSError):
-                        timed_out_or_disconnected = True
-                    if timed_out_or_disconnected:
-                        continue
-                    try:
-                        request = json.loads(data.split(b"\n", 1)[0])
-                        response = _handle(request, plugin_root, started)
+                                    break
+                                connection.settimeout(remaining)
+                                chunk = connection.recv(65536)
+                                if not chunk:
+                                    if not data:
+                                        timed_out_or_disconnected = True
+                                    break
+                                data += chunk
+                                if len(data) > MAX_FRAME_BYTES:
+                                    break
+                        except (TimeoutError, socket.timeout, OSError):
+                            timed_out_or_disconnected = True
+                        if timed_out_or_disconnected:
+                            continue
+                        try:
+                            request = json.loads(data.split(b"\n", 1)[0])
+                        except SystemExit:
+                            raise
+                        except BaseException as exc:  # noqa: BLE001 -- a bad request must not kill the worker
+                            parse_error = exc
                     except SystemExit:
-                        # SIGTERM delivers SystemExit; swallowing it as a request
-                        # error would keep the worker (and its record/socket) alive.
+                        if not timed_out_or_disconnected:
+                            _reply_pre_dispatch_exit(
+                                connection,
+                                data=data,
+                                request=request,
+                                exit_reason="sigterm",
+                                mask_sigterm=previous_term is not None,
+                            )
                         raise
-                    except BaseException as exc:  # noqa: BLE001 -- a bad request must not kill the worker
+                    if parse_error is not None:
                         response = {
                             "exit": None,
                             "stdout": "",
                             "stderr": "",
                             "duration_ms": 0,
                             "timed_out": False,
-                            "launch_error": f"warm worker rejected the request: {type(exc).__name__}: {exc}",
+                            "launch_error": f"warm worker rejected the request: {type(parse_error).__name__}: {parse_error}",
                         }
+                    else:
+                        try:
+                            response = _handle(request, plugin_root, started)
+                        except SystemExit:
+                            # SIGTERM delivers SystemExit; swallowing it as a request
+                            # error would keep the worker (and its record/socket) alive.
+                            # Strictly post-dispatch: never emit pre-dispatch stale-tree.
+                            raise
+                        except BaseException as exc:  # noqa: BLE001 -- a bad request must not kill the worker
+                            response = {
+                                "exit": None,
+                                "stdout": "",
+                                "stderr": "",
+                                "duration_ms": 0,
+                                "timed_out": False,
+                                "launch_error": f"warm worker rejected the request: {type(exc).__name__}: {exc}",
+                            }
                     payload = (json.dumps(response) + "\n").encode("utf-8")
                     write_deadline = time.monotonic() + client_timeout_s
                     try:

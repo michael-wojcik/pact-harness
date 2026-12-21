@@ -45,7 +45,7 @@ function resolveSafeHome() {
   const isValidHome = (raw) =>
     typeof raw === 'string' &&
     raw.length > 0 &&
-    raw.trim() === raw &&
+    raw.trim().length > 0 &&
     !raw.includes('\0') &&
     path.isAbsolute(raw);
   if (Object.prototype.hasOwnProperty.call(process.env, 'HOME') && process.env.HOME !== undefined) {

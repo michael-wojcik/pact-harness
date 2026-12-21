@@ -3720,7 +3720,7 @@ def test_cold_r02_s4_bootstrap_md_does_not_promote_and_transient_late_init_retri
 
 
 def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_cwd(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cold r02 N1 & N2: whitespace-padded explicit role/agentType parity and PostToolUse run_command Cwd."""
     adapter = AntigravityAdapter()
@@ -3794,6 +3794,143 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
         )
         assert fail_ev.kind == "tool.fail"
         assert fail_ev.session.cwd == "/workspace/repo/sub2"
+
+    # R58-C-B1: relative/tilde/tainted run_command Cwd and frame cwd resolve safely against
+    # workspacePaths so a non-git hook process CWD (<plugin_root>) never bypasses git_commit_check
+    # or triggers FileNotFoundError on benign relative subdirs.
+    non_git_plugin_root = tmp_path / "non-git-plugin-root"
+    non_git_plugin_root.mkdir()
+    r58_repo = tmp_path / "r58-repo"
+    _init_git_repo(r58_repo)
+    r58_api_dir = r58_repo / "packages" / "api"
+    r58_api_dir.mkdir(parents=True)
+    (r58_repo / ".env").write_text("SECRET_TOKEN=r58-secret-value\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", ".env"], cwd=r58_repo, check=True, capture_output=True)
+    r58_home = tmp_path / "r58-home"
+    r58_home_sub = r58_home / "sub"
+    r58_home_sub.mkdir(parents=True)
+    r58_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=tmp_path / "st-r58",
+        python=sys.executable,
+        warm_worker=False,
+    )
+
+    with monkeypatch.context() as mp_r58:
+        mp_r58.chdir(non_git_plugin_root)
+        mp_r58.setenv("HOME", str(r58_home))
+
+        # 1) Relative Cwd="." with staged .env in workspacePaths MUST deny (never bypass to plugin_root).
+        dot_frame = _base_frame(
+            "PreToolUse",
+            cwd="",
+            workspacePaths=[str(r58_repo)],
+            toolCall={
+                "id": "t_r58_dot",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m leak", "Cwd": "."},
+            },
+        )
+        dot_res = handle_hook_payload(dot_frame, r58_cfg)
+        assert dot_res["decision"] == "deny", dot_res
+
+        # 2) Benign relative Cwd="packages/api" resolves to <repo>/packages/api -> allow (no FileNotFoundError).
+        sub_allow_frame = _base_frame(
+            "PreToolUse",
+            cwd="",
+            workspacePaths=[str(r58_repo)],
+            toolCall={
+                "id": "t_r58_sub_allow",
+                "name": "run_command",
+                "args": {"CommandLine": "echo hello", "Cwd": "packages/api"},
+            },
+        )
+        sub_allow_res = handle_hook_payload(sub_allow_frame, r58_cfg)
+        assert sub_allow_res["decision"] == "allow", sub_allow_res
+
+        # 3) Cwd="~/sub" expands strictly against isolated HOME.
+        tilde_frame = _base_frame(
+            "PreToolUse",
+            cwd="",
+            workspacePaths=[str(r58_repo)],
+            toolCall={
+                "id": "t_r58_tilde",
+                "name": "run_command",
+                "args": {"CommandLine": "echo ok", "Cwd": "~/sub"},
+            },
+        )
+        tilde_ev = adapter.normalize(tilde_frame, default_role="lead")
+        assert tilde_ev.session.cwd == str(r58_home_sub)
+        assert handle_hook_payload(tilde_frame, r58_cfg)["decision"] == "allow"
+
+        # 4) Tainted/whitespace/unexpandable Cwd falls back safely to session.cwd and still denies staged .env.
+        for bad_cwd in (
+            "/tmp/bad\x00",
+            "/tmp/bad\r\n",
+            "   ",
+            "~nonexistent_user_xyz/foo",
+        ):
+            bad_cwd_frame = _base_frame(
+                "PreToolUse",
+                cwd=str(r58_repo),
+                workspacePaths=[str(r58_repo)],
+                toolCall={
+                    "id": "t_r58_bad_cwd",
+                    "name": "run_command",
+                    "args": {"CommandLine": "git commit -m leak", "Cwd": bad_cwd},
+                },
+            )
+            bad_ev = adapter.normalize(bad_cwd_frame, default_role="lead")
+            assert bad_ev.session.cwd == str(r58_repo), (bad_cwd, bad_ev.session.cwd)
+            bad_res = handle_hook_payload(bad_cwd_frame, r58_cfg)
+            assert bad_res["decision"] == "deny", (bad_cwd, bad_res)
+
+        # 5) Relative frame["cwd"] = "." with workspacePaths=[repo] resolves to repo and denies staged .env.
+        rel_frame_cwd = _base_frame(
+            "PreToolUse",
+            cwd=".",
+            workspacePaths=[str(r58_repo)],
+            toolCall={
+                "id": "t_r58_frame_dot",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m leak"},
+            },
+        )
+        rel_frame_ev = adapter.normalize(rel_frame_cwd, default_role="lead")
+        assert rel_frame_ev.session.cwd == str(r58_repo)
+        assert handle_hook_payload(rel_frame_cwd, r58_cfg)["decision"] == "deny"
+
+        # 6) PostToolUse run_command with relative Cwd="packages/api" resolves event.session.cwd to <repo>/packages/api.
+        for key in ("Cwd", "cwd"):
+            post_rel_ev = adapter.normalize(
+                _base_frame(
+                    "PostToolUse",
+                    cwd="",
+                    workspacePaths=[str(r58_repo)],
+                    toolCall={
+                        "id": f"t_r58_post_rel_{key}",
+                        "name": "run_command",
+                        "args": {"CommandLine": "echo done", key: "packages/api"},
+                    },
+                )
+            )
+            assert post_rel_ev.session.cwd == str(r58_api_dir), (key, post_rel_ev.session.cwd)
+            assert post_rel_ev.session.project_dir == str(r58_repo)
+
+        # 7) Unanchored relative Cwd (no absolute cwd/workspacePaths) does NOT overwrite session.cwd.
+        unanchored_frame = {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r5800001-1111-4222-8333-000000000001",
+            "toolCall": {
+                "id": "t_r58_unanchored",
+                "name": "run_command",
+                "args": {"CommandLine": "echo x", "Cwd": "packages/api"},
+            },
+        }
+        assert adapter.normalize(unanchored_frame).session.cwd == "."
 
 
 # ─── Cycle 3 Regression Coverage ─────────────────────────────────────────────

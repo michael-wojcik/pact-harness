@@ -1042,9 +1042,9 @@ def _first_workspace_path(frame: Mapping[str, Any]) -> str | None:
 
 
 def _session_from_frame(frame: Mapping[str, Any]) -> SessionRef:
+    """Build SessionRef, resolving relative/tilde cwd against workspacePaths."""
     first_ws = _first_workspace_path(frame)
-    cwd = _string(frame.get("cwd")) or first_ws or "."
-    project_dir = first_ws or cwd
+    cwd, project_dir = _resolve_frame_session_paths(frame.get("cwd"), first_ws)
     transcript_path = _string(frame.get("transcriptPath"))
     return SessionRef(
         id=sanitize_session_id(frame.get("conversationId")),
@@ -1057,15 +1057,15 @@ def _session_from_frame(frame: Mapping[str, Any]) -> SessionRef:
 def _session_with_run_command_cwd(
     session: SessionRef, native_name: str, raw_args: Mapping[str, Any]
 ) -> SessionRef:
-    """Propagate legacy/IDE run_command Cwd into session.cwd (keeping project_dir)."""
+    """Propagate validated/resolved run_command Cwd into session.cwd (R58-C-B1)."""
     if native_name != "run_command":
         return session
-    cmd_cwd = _string(raw_args.get("Cwd")) or _string(raw_args.get("cwd"))
-    if cmd_cwd is None:
+    resolved_cwd = _resolve_run_command_cwd(raw_args, session)
+    if resolved_cwd is None:
         return session
     return SessionRef(
         id=session.id,
-        cwd=cmd_cwd.strip(),
+        cwd=resolved_cwd,
         project_dir=session.project_dir,
         transcript_path=session.transcript_path,
     )
@@ -1868,6 +1868,91 @@ def _prepare_simulation_target(
             )
         return None
     return target
+
+
+def _resolve_cwd_candidate(raw_cwd: str, base_cwd: str | None) -> str | None:
+    """Resolve an Antigravity cwd/Cwd string safely against ``base_cwd`` (R58-C-B1).
+
+    Rejects empty/whitespace strings and control characters (NUL/CR/LF), expands
+    leading ``~`` strictly via ``expand_tilde_path_strict()``, normalizes absolute
+    paths, and resolves relative paths against an absolute/expandable ``base_cwd``.
+    Returns ``None`` when the candidate is invalid or unanchored relative.
+    """
+    if not isinstance(raw_cwd, str) or any(ch in raw_cwd for ch in ("\x00", "\r", "\n")):
+        return None
+    cleaned = raw_cwd.strip()
+    if not cleaned:
+        return None
+    from ..paths import expand_tilde_path_strict
+
+    if cleaned.startswith("~"):
+        try:
+            expanded = expand_tilde_path_strict(cleaned)
+        except (OSError, ValueError, RuntimeError):
+            return None
+        if not expanded.is_absolute():
+            return None
+        return os.path.normpath(str(expanded))
+    if os.path.isabs(cleaned) or Path(cleaned).is_absolute():
+        return os.path.normpath(cleaned)
+    if not isinstance(base_cwd, str) or any(ch in base_cwd for ch in ("\x00", "\r", "\n")):
+        return None
+    base_clean = base_cwd.strip()
+    if not base_clean:
+        return None
+    if base_clean.startswith("~"):
+        try:
+            base_expanded = expand_tilde_path_strict(base_clean)
+        except (OSError, ValueError, RuntimeError):
+            return None
+        if not base_expanded.is_absolute():
+            return None
+        base_resolved = str(base_expanded)
+    elif os.path.isabs(base_clean) or Path(base_clean).is_absolute():
+        base_resolved = base_clean
+    else:
+        return None
+    return os.path.normpath(os.path.join(base_resolved, cleaned))
+
+
+def _resolve_frame_session_paths(
+    raw_cwd_val: Any, first_ws: str | None
+) -> tuple[str, str]:
+    """Resolve ``(cwd, project_dir)`` from a raw Antigravity hook frame (R58-C-B1)."""
+    raw_cwd = _string(raw_cwd_val)
+    resolved_ws = (
+        _resolve_cwd_candidate(first_ws, None) if first_ws is not None else None
+    )
+    if resolved_ws is not None:
+        if raw_cwd is not None:
+            resolved_cwd = _resolve_cwd_candidate(raw_cwd, resolved_ws)
+            cwd = resolved_cwd if resolved_cwd is not None else resolved_ws
+        else:
+            cwd = resolved_ws
+        return cwd, resolved_ws
+    if raw_cwd is not None:
+        resolved_cwd = _resolve_cwd_candidate(raw_cwd, None)
+        cwd = resolved_cwd if resolved_cwd is not None else raw_cwd
+        return cwd, first_ws or cwd
+    cwd = first_ws or "."
+    return cwd, first_ws or cwd
+
+
+def _resolve_run_command_cwd(
+    raw_args: Mapping[str, Any], session: SessionRef
+) -> str | None:
+    """Resolve ``run_command`` ``Cwd``/``cwd`` against ``session`` (R58-C-B1)."""
+    cmd_cwd = _string(raw_args.get("Cwd")) or _string(raw_args.get("cwd"))
+    if cmd_cwd is None:
+        return None
+    base_cwd = (
+        _resolve_cwd_candidate(session.cwd, None)
+        if isinstance(session.cwd, str)
+        else None
+    )
+    if base_cwd is None:
+        base_cwd = session.project_dir
+    return _resolve_cwd_candidate(cmd_cwd, base_cwd)
 
 
 def _trusted_roots(roots: Sequence[str | None]) -> tuple[set[Path], tuple[Path, ...]]:

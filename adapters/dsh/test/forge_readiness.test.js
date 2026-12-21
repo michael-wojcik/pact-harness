@@ -552,11 +552,11 @@ test('R57-C-S1: forge_readiness isCwdOrHome / writeForgeReadinessRecord ignores 
     assert.equal(fs.statSync(relDir).mode & 0o7777, 0o700);
     assert.equal(fs.statSync(relTarget).mode & 0o7777, 0o600);
 
-    // 2) Leading-whitespace, trailing-whitespace, empty, and whitespace-only HOME values
+    // 2) Leading-whitespace, non-existent trailing-space, empty, and whitespace-only HOME values
     //    must NOT match or block tightening legacy 0o755 <root>/pact-harness/.
     for (const [tag, makeHome] of [
       ['leading-ws', (dir) => ` ${dir}`],
-      ['trailing-ws', (dir) => `${dir} `],
+      ['trailing-ws-nonexistent', (dir) => `${dir} `],
       ['empty', () => ''],
       ['blank', () => '   '],
     ]) {
@@ -569,6 +569,16 @@ test('R57-C-S1: forge_readiness isCwdOrHome / writeForgeReadinessRecord ignores 
       writeForgeReadinessRecord(wsRoot, { schemaVersion: 1, ok: true });
       assert.equal(fs.statSync(wsDir).mode & 0o7777, 0o700, `${tag} dir must tighten to 0o700`);
     }
+
+    // 2b) R58-C-N1: a literal existing trailing-space POSIX home directory matches
+    //     (1:1 parity with Python paths.resolve_safe_home / is_cwd_or_home), while
+    //     leading whitespace on the same directory still fails path.isAbsolute.
+    const trailingHome = path.join(root, 'home ');
+    fs.mkdirSync(trailingHome, { recursive: true });
+    process.env.HOME = trailingHome;
+    assert.equal(isCwdOrHome(trailingHome), true);
+    process.env.HOME = ` ${trailingHome}`;
+    assert.equal(isCwdOrHome(trailingHome), false);
 
     // 3) Valid absolute HOME="<root>/pact-harness" STILL refuses to tighten (0o755 preserved).
     const validRoot = path.join(root, 'valid-home');

@@ -1346,8 +1346,16 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
             sig_q2.sendall(b'{"type":"ping"}\n')
 
             sigterm_proc.terminate()
+            sig_rh = _read_jsonl_frame(sig_holder)
             sig_r1 = _read_jsonl_frame(sig_q1)
             sig_r2 = _read_jsonl_frame(sig_q2)
+            assert set(sig_rh.keys()) <= abi_stale_tree_keys, sig_rh
+            assert sig_rh["status"] == "stale-tree", sig_rh
+            assert sig_rh["type"] == "evaluate", sig_rh
+            assert (
+                sig_rh.get("reason")
+                == "warm worker exiting (sigterm) before dispatch"
+            ), sig_rh
             assert set(sig_r1.keys()) <= abi_stale_tree_keys, sig_r1
             assert set(sig_r2.keys()) <= abi_stale_tree_keys, sig_r2
             assert sig_r1["status"] == "stale-tree", sig_r1
@@ -1588,4 +1596,104 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
             assert rst_eval["status"] == "error", rst_eval
             assert rst_eval.get("pre_dispatch") is None, rst_eval
             assert "warm worker unreachable:" in str(rst_eval.get("error", "")), rst_eval
+
+        # 7f) R58-C-S1: live WarmTransport.evaluate() pre-_handle() SIGTERM receives
+        #     ABI stale-tree + pre_dispatch=True (NOT bare EOF JSONDecodeError), while
+        #     post-dispatch _handle() SIGTERM stays strictly fail-closed (pre_dispatch=None).
+        pre_sig_sock = short_root / "r58-pre-sigterm" / "pact-harness" / "worker.sock"
+        real_json_loads = warm.json.loads
+        pre_tripped = {"n": 0}
+        pre_handle_calls = {"n": 0}
+        pre_exc: list[BaseException] = []
+
+        def _sigterm_once_in_loads(raw_doc: object, *a: object, **kw: object) -> object:
+            if (
+                pre_tripped["n"] == 0
+                and isinstance(raw_doc, (bytes, bytearray, str))
+                and (
+                    b"r58-pre-sigterm" in raw_doc
+                    if isinstance(raw_doc, (bytes, bytearray))
+                    else "r58-pre-sigterm" in raw_doc
+                )
+            ):
+                pre_tripped["n"] += 1
+                raise SystemExit(0)
+            return real_json_loads(raw_doc, *a, **kw)  # type: ignore[arg-type]
+
+        def _spy_pre_handle(*a: object, **kw: object) -> dict[str, object]:
+            pre_handle_calls["n"] += 1
+            return real_handle(*a, **kw)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_pre:
+            mp_pre.setattr(warm.json, "loads", _sigterm_once_in_loads)
+            mp_pre.setattr(warm, "_handle", _spy_pre_handle)
+
+            def _run_pre_serve() -> None:
+                try:
+                    warm.serve(pre_sig_sock, tree_root, idle_timeout_s=5.0)
+                except SystemExit:
+                    pass
+                except BaseException as exc:  # noqa: BLE001
+                    pre_exc.append(exc)
+
+            pre_thread = threading.Thread(target=_run_pre_serve, daemon=True)
+            pre_thread.start()
+            try:
+                dl = time.monotonic() + 5.0
+                while time.monotonic() < dl:
+                    if pre_sig_sock.exists() and identity_record_path(pre_sig_sock).exists():
+                        break
+                    time.sleep(0.01)
+                assert pre_sig_sock.exists(), pre_exc
+                pre_res = WarmTransport(pre_sig_sock).evaluate(
+                    {"kind": "tool.pre", "marker": "r58-pre-sigterm"}
+                )
+            finally:
+                pre_thread.join(timeout=5.0)
+        assert not pre_exc, pre_exc
+        assert pre_tripped["n"] == 1
+        assert pre_handle_calls["n"] == 0
+        assert pre_res["status"] == "error", pre_res
+        assert pre_res.get("pre_dispatch") is True, pre_res
+        assert (
+            pre_res.get("error")
+            == "warm worker exiting before dispatch; start a new worker"
+        ), pre_res
+
+        post_sig_sock = short_root / "r58-post-sigterm" / "pact-harness" / "worker.sock"
+        post_handle_entered = {"n": 0}
+        post_exc: list[BaseException] = []
+
+        def _sigterm_inside_handle(*_a: object, **_kw: object) -> dict[str, object]:
+            post_handle_entered["n"] += 1
+            raise SystemExit(0)
+
+        with monkeypatch.context() as mp_post:
+            mp_post.setattr(warm, "_handle", _sigterm_inside_handle)
+
+            def _run_post_serve() -> None:
+                try:
+                    warm.serve(post_sig_sock, tree_root, idle_timeout_s=5.0)
+                except SystemExit:
+                    pass
+                except BaseException as exc:  # noqa: BLE001
+                    post_exc.append(exc)
+
+            post_thread = threading.Thread(target=_run_post_serve, daemon=True)
+            post_thread.start()
+            try:
+                dl = time.monotonic() + 5.0
+                while time.monotonic() < dl:
+                    if post_sig_sock.exists() and identity_record_path(post_sig_sock).exists():
+                        break
+                    time.sleep(0.01)
+                assert post_sig_sock.exists(), post_exc
+                post_res = WarmTransport(post_sig_sock).evaluate({"kind": "tool.pre"})
+            finally:
+                post_thread.join(timeout=5.0)
+        assert not post_exc, post_exc
+        assert post_handle_entered["n"] == 1
+        assert post_res["status"] == "error", post_res
+        assert post_res.get("pre_dispatch") is None, post_res
+        assert "warm worker unreachable:" in str(post_res.get("error", "")), post_res
         gc.collect()
