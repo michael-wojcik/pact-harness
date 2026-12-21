@@ -1655,7 +1655,7 @@ def _drain_pending_steps_with_ack(
     newline-delimited lines with a stderr warning if unread bytes exceed 1 MiB),
     and defers unlinking/trimming ``path.name`` until the returned ``ack_cb``
     executes (after stdout flushes in ``run_cli_hook``, R68-Cold-S3 / R69-C-B1 /
-    R69-Cold-S1 / R70-Cold-S1). Verifies both ``(st_dev, st_ino)`` and the SHA-256
+    R69-Cold-S1 / R70-Cold-S1 / R71-C-N1). Verifies both ``(st_dev, st_ino)`` and the SHA-256
     digest of the consumed prefix before unlinking or trimming so Linux ext4 inode
     reuse never destroys or corrupts replacement advisories.
     """
@@ -1851,14 +1851,32 @@ def _drain_pending_steps_with_ack(
                                 should_unlink = True
                             else:
                                 remaining = cur_st.st_size - consumed_bytes
-                                truncated = remaining > MAX_PENDING_QUEUE_FILE_BYTES
-                                stream_start = (
-                                    cur_st.st_size - MAX_PENDING_QUEUE_FILE_BYTES
-                                    if truncated
-                                    else consumed_bytes
+                                # R71-C-N1: Account for any trailing newline byte
+                                # that will be appended before deciding Case A vs
+                                # Case B so rewritten files never exceed 1 MiB.
+                                cur_handle.seek(cur_st.st_size - 1)
+                                tail_last_byte = cur_handle.read(1)
+                                needs_trailing_nl = tail_last_byte != b"\n"
+                                effective_remaining = remaining + (
+                                    1 if needs_trailing_nl else 0
+                                )
+                                truncated = (
+                                    effective_remaining
+                                    > MAX_PENDING_QUEUE_FILE_BYTES
                                 )
                                 if truncated:
-                                    cur_handle.seek(stream_start)
+                                    window_bytes = MAX_PENDING_QUEUE_FILE_BYTES - (
+                                        1 if needs_trailing_nl else 0
+                                    )
+                                    stream_start = max(
+                                        consumed_bytes,
+                                        cur_st.st_size - window_bytes,
+                                    )
+                                else:
+                                    stream_start = consumed_bytes
+                                # Unconditional seek: peeking cur_st.st_size - 1
+                                # moved cur_handle to EOF.
+                                cur_handle.seek(stream_start)
                                 bytes_left = cur_st.st_size - stream_start
                                 found_nl = not truncated
                                 last_byte = b""

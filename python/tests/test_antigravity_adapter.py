@@ -17482,6 +17482,10 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
     rewritten_tail_bytes = r69_tail_q.read_bytes()
     assert rewritten_tail_bytes.endswith(b"\n")
     assert len(rewritten_tail_bytes) <= bridge_mod.MAX_PENDING_QUEUE_FILE_BYTES
+    # NIT-R71-01 (R04b): prove Case B stripped the leading partial fragment cleanly
+    # at a newline boundary so line 0 parses as valid JSON.
+    first_retained_obj = json.loads(rewritten_tail_bytes.splitlines()[0].decode("utf-8"))
+    assert isinstance(first_retained_obj, dict) and "systemMessage" in first_retained_obj
     enqueue_pending_steps(
         st_r68_s3,
         r69_tail_sid,
@@ -17571,6 +17575,161 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
         {"systemMessage": {"systemMessage": "Q08D-AFTER"}},
     ]
     assert not r70_q08d_q.exists()
+
+    # R71-C-N1: exact 1 MiB trailing-newline budget boundary triad:
+    # (a) exact MAX_PENDING_QUEUE_FILE_BYTES non-'\n'-terminated tail -> Case B
+    #     truncates on newline boundary so rewritten size stays <= 1 MiB;
+    # (b) exact MAX_PENDING_QUEUE_FILE_BYTES - 1 non-'\n'-terminated tail -> Case A
+    #     preserves all lines, appends b"\n" -> exact 1 MiB, zero warning;
+    # (c) exact MAX_PENDING_QUEUE_FILE_BYTES '\n'-terminated tail -> Case A
+    #     preserves all lines -> exact 1 MiB, zero warning.
+    def _build_exact_tail(
+        target_len: int, first_label: str, last_label: str, *, trailing_nl: bool
+    ) -> bytes:
+        first_b = (
+            json.dumps({"systemMessage": {"systemMessage": first_label}}) + "\n"
+        ).encode("utf-8")
+        last_b = (
+            json.dumps({"systemMessage": {"systemMessage": last_label}})
+            + ("\n" if trailing_nl else "")
+        ).encode("utf-8")
+        body_budget = target_len - len(first_b) - len(last_b)
+        assert body_budget > 0
+        parts = [first_b]
+        remaining_b = body_budget
+        idx_f = 0
+        while remaining_b > 0:
+            prefix = (
+                f'{{"systemMessage":{{"systemMessage":"f{idx_f:04d}-'.encode("utf-8")
+            )
+            suffix = b'"}}\n'
+            overhead = len(prefix) + len(suffix)
+            if remaining_b <= 7000 + overhead:
+                pad_n = remaining_b - overhead
+                assert pad_n >= 0
+                parts.append(prefix + (b"z" * pad_n) + suffix)
+                remaining_b = 0
+            else:
+                chunk_pad = min(7000, remaining_b - (2 * overhead))
+                line = prefix + (b"z" * chunk_pad) + suffix
+                parts.append(line)
+                remaining_b -= len(line)
+                idx_f += 1
+        parts.append(last_b)
+        out = b"".join(parts)
+        assert len(out) == target_len
+        assert out.endswith(b"\n") is trailing_nl
+        return out
+
+    cap_r71 = bridge_mod.MAX_PENDING_QUEUE_FILE_BYTES
+
+    # (a) Exact MAX_PENDING_QUEUE_FILE_BYTES without trailing '\n'
+    r71_cap_sid = "c7100001-1111-4111-8111-000000000001"
+    enqueue_pending_steps(
+        st_r68_s3, r71_cap_sid, [{"systemMessage": {"systemMessage": "R71-CAP-INIT"}}]
+    )
+    r71_cap_q = pending_queue_path(st_r68_s3, r71_cap_sid)
+    err_r71_cap = io.StringIO()
+    cap_s1, cap_ack1 = bridge_mod._drain_pending_steps_with_ack(
+        st_r68_s3, r71_cap_sid, stderr=err_r71_cap
+    )
+    assert cap_s1 == [{"systemMessage": {"systemMessage": "R71-CAP-INIT"}}]
+    assert cap_ack1 is not None
+    exact_cap_no_nl = _build_exact_tail(
+        cap_r71, "R71-CAP-FIRST", "R71-CAP-SURVIVOR", trailing_nl=False
+    )
+    with open(r71_cap_q, "ab") as fh_r71_cap:
+        fh_r71_cap.write(exact_cap_no_nl)
+    cap_ack1()
+    assert "retaining newest lines on newline boundary" in err_r71_cap.getvalue()
+    assert r71_cap_q.is_file()
+    rewritten_cap_bytes = r71_cap_q.read_bytes()
+    assert len(rewritten_cap_bytes) <= cap_r71
+    assert rewritten_cap_bytes.endswith(b"\n")
+    first_cap_obj = json.loads(rewritten_cap_bytes.splitlines()[0].decode("utf-8"))
+    assert isinstance(first_cap_obj, dict) and "systemMessage" in first_cap_obj
+    cap_msgs: list[str] = []
+    for _ in range(25):
+        batch_cap = drain_pending_steps(st_r68_s3, r71_cap_sid)
+        if not batch_cap:
+            break
+        cap_msgs.extend(s["systemMessage"]["systemMessage"] for s in batch_cap)
+    assert "R71-CAP-SURVIVOR" in cap_msgs
+    assert "R71-CAP-FIRST" not in cap_msgs
+    assert not r71_cap_q.exists()
+
+    # (b) Exact MAX_PENDING_QUEUE_FILE_BYTES - 1 without trailing '\n'
+    r71_capm1_sid = "c7100002-1111-4111-8111-000000000002"
+    enqueue_pending_steps(
+        st_r68_s3,
+        r71_capm1_sid,
+        [{"systemMessage": {"systemMessage": "R71-CAPM1-INIT"}}],
+    )
+    r71_capm1_q = pending_queue_path(st_r68_s3, r71_capm1_sid)
+    err_r71_capm1 = io.StringIO()
+    capm1_s1, capm1_ack1 = bridge_mod._drain_pending_steps_with_ack(
+        st_r68_s3, r71_capm1_sid, stderr=err_r71_capm1
+    )
+    assert capm1_s1 == [{"systemMessage": {"systemMessage": "R71-CAPM1-INIT"}}]
+    assert capm1_ack1 is not None
+    exact_capm1_no_nl = _build_exact_tail(
+        cap_r71 - 1, "R71-CAPM1-FIRST", "R71-CAPM1-SURVIVOR", trailing_nl=False
+    )
+    with open(r71_capm1_q, "ab") as fh_r71_capm1:
+        fh_r71_capm1.write(exact_capm1_no_nl)
+    capm1_ack1()
+    assert err_r71_capm1.getvalue() == ""
+    assert r71_capm1_q.is_file()
+    rewritten_capm1_bytes = r71_capm1_q.read_bytes()
+    assert len(rewritten_capm1_bytes) == cap_r71
+    assert rewritten_capm1_bytes.endswith(b"\n")
+    assert json.loads(rewritten_capm1_bytes.splitlines()[0].decode("utf-8")) == {
+        "systemMessage": {"systemMessage": "R71-CAPM1-FIRST"}
+    }
+    capm1_msgs: list[str] = []
+    for _ in range(25):
+        batch_capm1 = drain_pending_steps(st_r68_s3, r71_capm1_sid)
+        if not batch_capm1:
+            break
+        capm1_msgs.extend(s["systemMessage"]["systemMessage"] for s in batch_capm1)
+    assert capm1_msgs[0] == "R71-CAPM1-FIRST"
+    assert capm1_msgs[-1] == "R71-CAPM1-SURVIVOR"
+    assert not r71_capm1_q.exists()
+
+    # (c) Exact MAX_PENDING_QUEUE_FILE_BYTES WITH trailing '\n'
+    r71_capnl_sid = "c7100003-1111-4111-8111-000000000003"
+    enqueue_pending_steps(
+        st_r68_s3,
+        r71_capnl_sid,
+        [{"systemMessage": {"systemMessage": "R71-CAPNL-INIT"}}],
+    )
+    r71_capnl_q = pending_queue_path(st_r68_s3, r71_capnl_sid)
+    err_r71_capnl = io.StringIO()
+    capnl_s1, capnl_ack1 = bridge_mod._drain_pending_steps_with_ack(
+        st_r68_s3, r71_capnl_sid, stderr=err_r71_capnl
+    )
+    assert capnl_s1 == [{"systemMessage": {"systemMessage": "R71-CAPNL-INIT"}}]
+    assert capnl_ack1 is not None
+    exact_cap_with_nl = _build_exact_tail(
+        cap_r71, "R71-CAPNL-FIRST", "R71-CAPNL-SURVIVOR", trailing_nl=True
+    )
+    with open(r71_capnl_q, "ab") as fh_r71_capnl:
+        fh_r71_capnl.write(exact_cap_with_nl)
+    capnl_ack1()
+    assert err_r71_capnl.getvalue() == ""
+    assert r71_capnl_q.is_file()
+    rewritten_capnl_bytes = r71_capnl_q.read_bytes()
+    assert len(rewritten_capnl_bytes) == cap_r71
+    assert rewritten_capnl_bytes.endswith(b"\n")
+    capnl_msgs: list[str] = []
+    for _ in range(25):
+        batch_capnl = drain_pending_steps(st_r68_s3, r71_capnl_sid)
+        if not batch_capnl:
+            break
+        capnl_msgs.extend(s["systemMessage"]["systemMessage"] for s in batch_capnl)
+    assert capnl_msgs[0] == "R71-CAPNL-FIRST"
+    assert capnl_msgs[-1] == "R71-CAPNL-SURVIVOR"
+    assert not r71_capnl_q.exists()
 
     # Q08e: >1 MiB newline-free poison tail at EOF logs no-complete-lines warning & unlinks
     r70_q08e_sid = "c6900035-1111-4111-8111-000000000035"

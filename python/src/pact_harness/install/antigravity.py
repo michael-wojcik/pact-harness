@@ -3893,47 +3893,230 @@ def _rewrite_bundled_doc_links(
             _write_text_nofollow(file_path, rewritten, mode=0o644)
 
 
-_ATX_HEADING_RE = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
-_GFM_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
-_GFM_INLINE_LINK_RE = re.compile(r"!?\[([^\[\]]*)\]\((?:[^()\n]|\([^()\n]*\))*\)")
-_GFM_REF_LINK_RE = re.compile(r"!?\[([^\[\]]*)\]\[[^\]\n]*\]")
-_GFM_BOLD_ASTERISK_RE = re.compile(r"\*\*([^\n*]+?)\*\*")
-_GFM_ITALIC_ASTERISK_RE = re.compile(r"\*([^\n*]+?)\*")
-_GFM_STRIKE_RE = re.compile(r"~~([^\n~]+?)~~")
-_GFM_BOLD_UNDERSCORE_RE = re.compile(r"(?<![A-Za-z0-9_])__(\S(?:[^\n]*?\S)?)__(?![A-Za-z0-9_])")
-_GFM_ITALIC_UNDERSCORE_RE = re.compile(r"(?<![A-Za-z0-9_])_(\S(?:[^\n]*?\S)?)_(?![A-Za-z0-9_])")
+_ATX_HEADING_RE = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(.*)$")
+_GFM_CODE_TOKEN_RE = re.compile(r"\x00C(\d+)\x00")
 _GFM_SLUG_STRIP_RE = re.compile(r"[^\w\s-]")
 
 
-def _strip_markdown_inline_for_slug(heading_text: str) -> str:
-    """Unwrap Markdown inline code, links/images, and emphasis while preserving identifier underscores (R70-Cold-N2)."""
+def _is_ascii_word_char(ch: str) -> bool:
+    """Return True if ``ch`` is an ASCII alphanumeric character or underscore."""
+    return bool(ch) and ch.isascii() and (ch.isalnum() or ch == "_")
+
+
+def _stash_gfm_code_spans(text: str) -> tuple[str, list[str]]:
+    """Replace Markdown backtick code spans with ``\\x00C<idx>\\x00`` placeholders in O(L) time (R71-S1/R71-S2)."""
+    if "`" not in text:
+        return text, []
+    n = len(text)
+    runs: list[tuple[int, int]] = []
+    by_len: dict[int, list[int]] = {}
+    i = 0
+    while i < n:
+        if text[i] == "`":
+            start = i
+            while i < n and text[i] == "`":
+                i += 1
+            length = i - start
+            run_idx = len(runs)
+            runs.append((start, length))
+            by_len.setdefault(length, []).append(run_idx)
+        else:
+            i += 1
+
+    cursors: dict[int, int] = {length: 0 for length in by_len}
+    out: list[str] = []
     code_tokens: list[str] = []
+    emit_pos = 0
+    for run_idx, (start, length) in enumerate(runs):
+        if start < emit_pos:
+            continue
+        bucket = by_len[length]
+        cur = cursors[length]
+        while cur < len(bucket) and bucket[cur] <= run_idx:
+            cur += 1
+        cursors[length] = cur
+        if cur < len(bucket):
+            close_run_idx = bucket[cur]
+            close_start, _ = runs[close_run_idx]
+            cursors[length] = cur + 1
+            if start > emit_pos:
+                out.append(text[emit_pos:start])
+            inner = text[start + length : close_start]
+            if len(inner) >= 2 and inner[0] == " " and inner[-1] == " " and inner.strip(" "):
+                inner = inner[1:-1]
+            out.append(f"\x00C{len(code_tokens)}\x00")
+            code_tokens.append(inner)
+            emit_pos = close_start + length
+    if emit_pos < n:
+        out.append(text[emit_pos:])
+    return "".join(out), code_tokens
 
-    def _stash_code(match: re.Match[str]) -> str:
-        inner = match.group(2)
-        if len(inner) >= 2 and inner[0] == " " and inner[-1] == " " and inner.strip(" "):
-            inner = inner[1:-1]
-        token = f"\x00C{len(code_tokens)}\x00"
-        code_tokens.append(inner)
-        return token
 
-    text = _GFM_CODE_SPAN_RE.sub(_stash_code, heading_text)
-    for _ in range(8):
-        updated = _GFM_INLINE_LINK_RE.sub(r"\1", text)
-        updated = _GFM_REF_LINK_RE.sub(r"\1", updated)
-        if updated == text:
+def _unwrap_gfm_links(text: str) -> str:
+    """Unwrap Markdown inline/reference links and images in strictly O(L) time (R71-S2)."""
+    if "[" not in text:
+        return text
+    n = len(text)
+    paren_match: dict[int, int] = {}
+    paren_stack: list[int] = []
+    ref_bracket_match: dict[int, int] = {}
+    last_open_bracket = -1
+    for idx, ch in enumerate(text):
+        if ch == "\n":
+            paren_stack.clear()
+            last_open_bracket = -1
+        elif ch == "(":
+            paren_stack.append(idx)
+        elif ch == ")":
+            if paren_stack:
+                paren_match[paren_stack.pop()] = idx
+        elif ch == "[":
+            last_open_bracket = idx
+        elif ch == "]":
+            if last_open_bracket != -1:
+                ref_bracket_match[last_open_bracket] = idx
+                last_open_bracket = -1
+
+    # Append nested lists in O(1) and flatten once iteratively so even 30k-deep '[' runs stay O(L).
+    frames: list[tuple[bool, list[Any]]] = [(False, [])]
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "!" and i + 1 < n and text[i + 1] == "[":
+            frames.append((True, []))
+            i += 2
+        elif ch == "[":
+            frames.append((False, []))
+            i += 1
+        elif ch == "]" and len(frames) > 1:
+            is_img, label_parts = frames.pop()
+            parent_parts = frames[-1][1]
+            if i + 1 < n and text[i + 1] == "(" and (i + 1) in paren_match:
+                parent_parts.append(label_parts)
+                i = paren_match[i + 1] + 1
+            elif i + 1 < n and text[i + 1] == "[" and (i + 1) in ref_bracket_match:
+                parent_parts.append(label_parts)
+                i = ref_bracket_match[i + 1] + 1
+            else:
+                parent_parts.append("![" if is_img else "[")
+                parent_parts.append(label_parts)
+                parent_parts.append("]")
+                i += 1
+        else:
+            frames[-1][1].append(ch)
+            i += 1
+
+    root_parts = frames[0][1]
+    for is_img, parts in frames[1:]:
+        root_parts.append("![" if is_img else "[")
+        root_parts.append(parts)
+
+    flat: list[str] = []
+    walk_stack: list[Any] = [root_parts]
+    while walk_stack:
+        item = walk_stack.pop()
+        if isinstance(item, str):
+            flat.append(item)
+        else:
+            for sub in reversed(item):
+                walk_stack.append(sub)
+    return "".join(flat)
+
+
+def _unwrap_gfm_delimiter(
+    text: str,
+    delim: str,
+    *,
+    word_boundary: bool = False,
+) -> str:
+    """Strip matched Markdown emphasis/strikethrough delimiters in strictly O(L) time (R71-S2/R71-C-S1)."""
+    if delim not in text:
+        return text
+    ch = delim[0]
+    dlen = len(delim)
+    n = len(text)
+    runs: list[tuple[int, int]] = []
+    i = 0
+    while i < n:
+        if text[i] == ch:
+            start = i
+            while i < n and text[i] == ch:
+                i += 1
+            rlen = i - start
+            if (dlen == 1 and rlen == 1) or (dlen == 2 and rlen >= 2):
+                runs.append((start, rlen))
+        else:
+            i += 1
+    if len(runs) < 2:
+        return text
+
+    openers: list[int] = []
+    closers: list[int] = []
+    for run_idx, (r_start, r_len) in enumerate(runs):
+        prev_ch = text[r_start - 1] if r_start > 0 else ""
+        next_ch = text[r_start + r_len] if r_start + r_len < n else ""
+        can_open = (
+            bool(next_ch)
+            and not next_ch.isspace()
+            and (not word_boundary or not _is_ascii_word_char(prev_ch))
+        )
+        can_close = (
+            bool(prev_ch)
+            and not prev_ch.isspace()
+            and (not word_boundary or not _is_ascii_word_char(next_ch))
+        )
+        if can_open:
+            openers.append(run_idx)
+        if can_close:
+            closers.append(run_idx)
+
+    if not openers or not closers:
+        return text
+
+    strip_spans: list[tuple[int, int]] = []
+    c_ptr = 0
+    last_closed = -1
+    for o_run in openers:
+        if o_run <= last_closed:
+            continue
+        while c_ptr < len(closers) and closers[c_ptr] <= o_run:
+            c_ptr += 1
+        if c_ptr >= len(closers):
             break
-        text = updated
-    for pattern in (
-        _GFM_BOLD_ASTERISK_RE,
-        _GFM_ITALIC_ASTERISK_RE,
-        _GFM_STRIKE_RE,
-        _GFM_BOLD_UNDERSCORE_RE,
-        _GFM_ITALIC_UNDERSCORE_RE,
-    ):
-        text = pattern.sub(r"\1", text)
-    for idx, inner in enumerate(code_tokens):
-        text = text.replace(f"\x00C{idx}\x00", inner)
+        c_run = closers[c_ptr]
+        c_ptr += 1
+        last_closed = c_run
+        o_start, _ = runs[o_run]
+        c_start, c_len = runs[c_run]
+        strip_spans.append((o_start, o_start + dlen))
+        strip_spans.append((c_start + c_len - dlen, c_start + c_len))
+
+    if not strip_spans:
+        return text
+
+    out: list[str] = []
+    emit = 0
+    for s_start, s_end in strip_spans:
+        if s_start > emit:
+            out.append(text[emit:s_start])
+        emit = s_end
+    if emit < n:
+        out.append(text[emit:])
+    return "".join(out)
+
+
+def _strip_markdown_inline_for_slug(heading_text: str) -> str:
+    """Unwrap Markdown inline code, links/images, and emphasis in O(L) time (R70-Cold-N2/R71-S1/R71-S2/R71-C-S1)."""
+    text = heading_text.replace("\x00", "")
+    text, code_tokens = _stash_gfm_code_spans(text)
+    text = _unwrap_gfm_links(text)
+    text = _unwrap_gfm_delimiter(text, "**", word_boundary=False)
+    text = _unwrap_gfm_delimiter(text, "*", word_boundary=False)
+    text = _unwrap_gfm_delimiter(text, "~~", word_boundary=False)
+    text = _unwrap_gfm_delimiter(text, "__", word_boundary=True)
+    text = _unwrap_gfm_delimiter(text, "_", word_boundary=True)
+    if code_tokens:
+        text = _GFM_CODE_TOKEN_RE.sub(lambda m: code_tokens[int(m.group(1))], text)
     return text
 
 
@@ -3961,7 +4144,11 @@ def _extract_gfm_heading_anchors(md_text: str) -> set[str]:
                 continue
             heading_match = _ATX_HEADING_RE.match(line)
             if heading_match:
-                base = _gfm_heading_slug(heading_match.group(1))
+                raw_heading = heading_match.group(1).strip(" \t")
+                trimmed = raw_heading.rstrip("#")
+                if len(trimmed) < len(raw_heading) and (not trimmed or trimmed[-1] in " \t"):
+                    raw_heading = trimmed.rstrip(" \t")
+                base = _gfm_heading_slug(raw_heading)
                 if base in counts:
                     counts[base] += 1
                     anchors.add(f"{base}-{counts[base]}")
@@ -5754,7 +5941,9 @@ def install_antigravity(
             notes.append(
                 "workspace install omitted machine-local checkout paths "
                 "(_CHECKOUT_SRC/pluginRoot); ensure pact-harness is installed "
-                "in the target Python environment or set PYTHONPATH / PACT_PLUGIN_ROOT"
+                "in the target Python environment (or PYTHONPATH is set) AND "
+                "PACT_PLUGIN_ROOT (or a local harness checkout / pact dev link) "
+                "is configured"
             )
     else:
         if cleaned_python is not None:

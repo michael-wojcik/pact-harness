@@ -5711,6 +5711,13 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     workspace.mkdir(parents=True, exist_ok=True)
     ws_res = install_antigravity(source, scope="workspace", target=workspace)
 
+    # R71-Cold-S1: workspace install note separates Python import path AND PACT_PLUGIN_ROOT
+    ws_checkout_notes = [n for n in ws_res.notes if "_CHECKOUT_SRC/pluginRoot" in n]
+    assert ws_checkout_notes, ws_res.notes
+    assert "AND" in ws_checkout_notes[0]
+    assert "PACT_PLUGIN_ROOT" in ws_checkout_notes[0]
+    assert "or set PYTHONPATH / PACT_PLUGIN_ROOT" not in ws_checkout_notes[0]
+
     # (a) rules/AGENTS.md documents PACT_PLUGIN_ROOT next to CLAUDE_CONFIG_DIR and stays <= MAX_RULE_BYTES
     ws_rules = ws_res.rules_path.read_text(encoding="utf-8")
     assert len(ws_rules.encode("utf-8")) <= MAX_RULE_BYTES
@@ -10291,10 +10298,62 @@ def test_r43_c_n1_installed_markdown_fragment_anchors_resolve_to_split_reference
         ),
         ("Nested [![Img](a.png)](b.md) and [Ref][ref-id]", "nested-img-and-ref"),
         ("Wiki [Link](https://en.wikipedia.org/wiki/Foo_(bar))", "wiki-link"),
+        # NIT-R71-01 (G02/G07/G08) & R71-C-S1 (1-char emphasis, __bold__, multi-underscore identifiers)
+        ("Code `[a](b)` and `_x_`", "code-ab-and-_x_"),
+        ("Multiple _a_ and _b_ spans", "multiple-a-and-b-spans"),
+        ("Compare _x_ vs _y_", "compare-x-vs-y"),
+        ("Steps __1__ and __2__", "steps-1-and-2"),
+        ("Multiple *a* and *b* spans", "multiple-a-and-b-spans"),
+        ("Steps **1** and **2**", "steps-1-and-2"),
+        ("Compare ~~a~~ and ~~b~~", "compare-a-and-b"),
+        ("Keep foo_bar_baz intact", "keep-foo_bar_baz-intact"),
+        ("Use snake_case and _italic_ and __bold__", "use-snake_case-and-italic-and-bold"),
+        ("[![Logo](logo.png)](https://example.com)", "logo"),
+        (
+            "Wiki [Python](https://en.wikipedia.org/wiki/Python_(programming_language))",
+            "wiki-python",
+        ),
     )
     for raw_heading, expected_slug in gfm_vectors:
         assert _gfm_heading_slug(raw_heading) == expected_slug, raw_heading
         assert _indep_gfm_slug(raw_heading) == expected_slug, raw_heading
+
+    # ATX closing hashes edge cases (# Heading ###, # C#, # ###)
+    assert _extract_gfm_heading_anchors("# Heading ###  \n## C#\n### ###\n") == {"heading", "c", ""}
+
+    # R71-S1: billion-laughs NUL-token expansion bomb and literal \x00C0\x00 collision
+    import time
+
+    bomb_parts = [f"`\x00C{i}\x00\x00C{i}\x00`" for i in range(1, 30)] + ["`END`"]
+    bomb_heading = " ".join(bomb_parts)
+    t0 = time.monotonic()
+    bomb_slug = _gfm_heading_slug(bomb_heading)
+    assert time.monotonic() - t0 < 1.0
+    assert len(bomb_slug) <= len(bomb_heading)
+    assert bomb_slug.endswith("-end")
+
+    # Literal \x00C0\x00 outside code span must NOT expand to code_tokens[0]
+    assert _gfm_heading_slug("`SECRET` \x00C0\x00") == "secret-c0"
+
+    # R71-S2: strictly O(L) linear worst-case timing on adversarial ReDoS / nested-bracket payloads
+    redos_payloads = (
+        ("single_underscore", "# " + " _a" * 50_000),
+        ("double_underscore", "# " + " __a" * 50_000),
+        ("single_asterisk", "# " + " *a" * 50_000),
+        ("double_asterisk", "# " + " **a" * 50_000),
+        ("tilde_strike", "# " + " ~~a" * 50_000),
+        ("unclosed_inline_link", "# " + "[a](a" * 30_000),
+        ("unclosed_ref_link", "# " + "[a][" * 30_000),
+        ("deep_nested_brackets", "# " + "[" * 30_000 + "a" + "]" * 30_000),
+        ("distinct_backtick_runs", "# " + "".join("`" * i + "a" for i in range(1, 300))),
+        ("atx_trailing_spaces_hashes", "# a" + " " * 20_000 + "#" * 500 + "x"),
+    )
+    for redos_label, payload in redos_payloads:
+        start_t = time.monotonic()
+        anchors = _extract_gfm_heading_anchors(payload)
+        elapsed = time.monotonic() - start_t
+        assert elapsed < 1.0, (redos_label, elapsed)
+        assert len(anchors) == 1, redos_label
 
     dup_doc = "# Repeat [A](x.md)\n\n## Repeat [B](y.md)\n\n### Repeat [A](z.md)\n\n#### Repeat [A](w.md)\n"
     expected_dup_anchors = {"repeat-a", "repeat-b", "repeat-a-1", "repeat-a-2"}

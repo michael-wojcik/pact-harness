@@ -182,6 +182,8 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
         no_skills_notes = antigravity_platform_notes(include_mcp=inc_mcp, include_skills=False)
         assert "--no-skills" in no_skills_notes
         assert "read bundled `protocols/` directly" in no_skills_notes
+        assert "protocol/agent" in no_skills_notes
+        assert "protocol/skill/agent" not in no_skills_notes
         for forbidden_sk in (
             "skills/<skill-name>/SKILL.md",
             "/<skill-name> slash command",
