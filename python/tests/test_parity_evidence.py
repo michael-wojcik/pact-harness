@@ -1022,6 +1022,84 @@ def test_generator_archive_normalization_second_pass_failure_propagates_without_
     assert [e["path"] for e in writable] == ["archive/scripts/" + objects[1][0]]
 
 
+def test_generator_archive_normalization_second_pass_open_permission_error_is_wrapped(tmp_path, monkeypatch):
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    payloads = [b"first sorted denied archived script\n", b"second sorted untouched archived script\n"]
+    objects = sorted((archive.sha256_bytes(payload), payload) for payload in payloads)
+    target = scripts / objects[0][0]
+    untouched = scripts / objects[1][0]
+    for digest, payload in objects:
+        obj = scripts / digest
+        obj.write_bytes(payload)
+        obj.chmod(0o600)
+    real_open = archive.os.open
+    target_opens = 0
+
+    def deny_second_target_open(path, flags, mode=0o777, *, dir_fd=None):
+        nonlocal target_opens
+        if path == objects[0][0] and dir_fd is not None:
+            target_opens += 1
+            if target_opens == 2:
+                raise PermissionError(errno.EACCES, "simulated second-pass open denial", str(target))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(archive.os, "open", deny_second_target_open)
+    with pytest.raises(ValueError, match="archive object cannot be opened safely") as exc_info:
+        archive.normalize_existing_archive_objects(root)
+    assert type(exc_info.value) is ValueError
+    assert type(exc_info.value.__cause__) is PermissionError
+    assert exc_info.value.__cause__.errno == errno.EACCES
+    assert target_opens == 2
+    for obj, (_, payload) in zip((target, untouched), objects):
+        assert obj.read_bytes() == payload
+        assert stat.S_IMODE(obj.stat().st_mode) == 0o600
+    verified = archive.verify_archive(root)
+    assert verified["archive_verify"] is False
+    writable = [e for e in verified["errors"] if e.get("code") == "archive_object_writable"]
+    assert [e["path"] for e in writable] == ["archive/scripts/" + digest for digest, _ in objects]
+
+
+def test_generator_archive_normalization_direct_fchmod_permission_error_escapes_raw(tmp_path, monkeypatch):
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    payloads = [b"first sorted denied archived script\n", b"second sorted untouched archived script\n"]
+    objects = sorted((archive.sha256_bytes(payload), payload) for payload in payloads)
+    target = scripts / objects[0][0]
+    untouched = scripts / objects[1][0]
+    for digest, payload in objects:
+        obj = scripts / digest
+        obj.write_bytes(payload)
+        obj.chmod(0o600)
+    target_inode = target.stat().st_ino
+    real_fchmod = archive.os.fchmod
+    calls = []
+
+    def deny_target_fchmod(fd, mode):
+        if os.fstat(fd).st_ino == target_inode:
+            calls.append((fd, mode))
+            if len(calls) == 1:
+                raise PermissionError(errno.EACCES, "simulated direct fchmod denial", str(target))
+        return real_fchmod(fd, mode)
+
+    monkeypatch.setattr(archive.os, "fchmod", deny_target_fchmod)
+    with pytest.raises(PermissionError, match="simulated direct fchmod denial") as exc_info:
+        archive.normalize_existing_archive_objects(root)
+    assert type(exc_info.value) is PermissionError
+    assert exc_info.value.errno == errno.EACCES
+    assert exc_info.value.__cause__ is None
+    assert len(calls) == 1 and calls[0][1] == 0o444
+    for obj, (_, payload) in zip((target, untouched), objects):
+        assert obj.read_bytes() == payload
+        assert stat.S_IMODE(obj.stat().st_mode) == 0o600
+    verified = archive.verify_archive(root)
+    assert verified["archive_verify"] is False
+    writable = [e for e in verified["errors"] if e.get("code") == "archive_object_writable"]
+    assert [e["path"] for e in writable] == ["archive/scripts/" + digest for digest, _ in objects]
+
+
 def test_archive_script_cleans_up_anchored_temp_when_replace_fails(tmp_path, monkeypatch):
     root = tmp_path / "evidence"
     root.mkdir()

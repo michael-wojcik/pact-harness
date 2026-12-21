@@ -351,11 +351,22 @@ def normalize_existing_archive_objects(archive_root: Path) -> int:
     and postchecked for identity, regularity, link count, exact mode, content
     and anchored pathname. Already-0444 entries are skipped untouched without
     a second-pass reopen or chmod. This is not a cross-file transaction and
-    there is no rollback: a later runtime fchmod, IO, permission or verification
-    failure propagates its raw exception (for example OSError or
-    PermissionError); earlier entries already normalized remain at 0444, and
-    entries not yet processed are not modified by this pass. The failing entry
-    itself may already have been chmodded when a later postcheck raises.
+    there is no rollback. Exception behavior is bounded, not a blanket
+    raw-exception guarantee. Checked wrappers translate OSError into a
+    cause-chained ValueError: the second-pass os.stat OSError becomes
+    ValueError("archive object changed during normalization: ...") from the
+    original exception; _open_checked_object turns os.open OSError into a
+    ValueError ("archive object cannot be opened safely: ..." or its
+    symlink/non-regular-file form) from that exception; and
+    _assert_anchored_object turns os.stat OSError into a cause-chained
+    ValueError. Explicit validation and postcheck mismatches raise ValueError
+    or IOError (IOError is an OSError alias in Python 3). Direct descriptor
+    operations such as os.fchmod, os.fstat, reads/seeks and os.close are not
+    translated by those wrappers and may surface a raw OSError such as
+    PermissionError. This is not an exhaustive mapping of every failure.
+    After any failure, earlier entries already normalized remain at 0444,
+    entries not yet processed are not modified by this pass, and the failing
+    entry itself may already have been chmodded when a later postcheck raises.
     Hardlinks (st_nlink != 1) are rejected because changing one inode's mode
     would also change any outside hardlink alias.
 
