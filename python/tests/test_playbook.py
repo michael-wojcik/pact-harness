@@ -174,6 +174,29 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
     ):
         assert forbidden not in no_mcp_notes, f"leaked {forbidden!r} into --no-mcp platform notes"
 
+    # R70-Cold-N1: antigravity_platform_notes(include_mcp=..., include_skills=False) omits
+    # skills/<skill-name>/SKILL.md and /pact-<name> instructions across both MCP modes while
+    # keeping (include_mcp=True, include_skills=True) byte-identical to _PLATFORM_NOTES["antigravity"].
+    assert antigravity_platform_notes(include_mcp=True, include_skills=True) == notes
+    for inc_mcp in (True, False):
+        no_skills_notes = antigravity_platform_notes(include_mcp=inc_mcp, include_skills=False)
+        assert "--no-skills" in no_skills_notes
+        assert "read bundled `protocols/` directly" in no_skills_notes
+        for forbidden_sk in (
+            "skills/<skill-name>/SKILL.md",
+            "/<skill-name> slash command",
+            "`/pact-<name>`",
+            "into the plugin's skills/ directory",
+        ):
+            assert forbidden_sk not in no_skills_notes, (inc_mcp, forbidden_sk)
+        if inc_mcp:
+            assert "call_mcp_tool" in no_skills_notes
+            assert "pact_pact" in no_skills_notes
+        else:
+            assert "--no-mcp" in no_skills_notes
+            assert "call_mcp_tool" not in no_skills_notes
+            assert "pact_pact" not in no_skills_notes
+
 
 def test_the_document_serialises(playbook, pin) -> None:
     payload = playbook.to_dict()

@@ -250,8 +250,14 @@ MAX_STDIN_BYTES = 8 * 1024 * 1024
 #: Maximum JSON config / state file size read into memory (256 KiB).
 MAX_CONFIG_BYTES = 256 * 1024
 
-#: Maximum pending injection queue file size drained in one PreInvocation (256 KiB).
+#: Maximum pending injection queue file size drained in one turn (256 KiB).
 MAX_QUEUE_BYTES = 256 * 1024
+
+#: Maximum unread pending queue tail retained on disk across turns (1 MiB, R70-Cold-S1).
+MAX_PENDING_QUEUE_FILE_BYTES = 1024 * 1024
+
+#: Chunk size for streaming pending-queue tail rewrites (64 KiB, O(1) memory).
+_QUEUE_STREAM_CHUNK_BYTES = 64 * 1024
 
 #: Maximum pending injection steps returned in one PreInvocation.
 MAX_QUEUE_STEPS = 64
@@ -1641,15 +1647,17 @@ def _drain_pending_steps_with_ack(
     """Read, validate, and sanitize queued step objects and return a deferred ack callback.
 
     Synchronized with ``enqueue_pending_steps`` via a shared exclusive lock,
-    short-circuits without creating any lock file when no queue exists, refuses
-    symlinks/directories/FIFOs via open ``dir_fd``, enforces a 256 KiB byte cap
-    and a 64-step count cap without silently dropping overflow lines, and defers
-    unlinking/trimming ``path.name`` until the returned ``ack_cb`` executes
-    (after stdout flushes in ``run_cli_hook``, R68-Cold-S3 / R69-C-B1 / R69-Cold-S1).
-    Verifies both ``(st_dev, st_ino)`` and the SHA-256 digest of the consumed
-    prefix before unlinking or trimming so Linux ext4 inode reuse never destroys
-    or corrupts replacement advisories, and preserves overflow/concurrently
-    appended lines cleanly on newline boundaries.
+    short-circuits without creating any lock file when no queue exists, unlinks
+    0-byte queues in-lock, refuses symlinks/directories/FIFOs via open ``dir_fd``,
+    enforces a per-turn drain cap (``MAX_QUEUE_BYTES`` = 256 KiB, ``MAX_QUEUE_STEPS``
+    = 64 steps, preserving overflow across turns) and a retained-file cap
+    (``MAX_PENDING_QUEUE_FILE_BYTES`` = 1 MiB, streaming the newest complete
+    newline-delimited lines with a stderr warning if unread bytes exceed 1 MiB),
+    and defers unlinking/trimming ``path.name`` until the returned ``ack_cb``
+    executes (after stdout flushes in ``run_cli_hook``, R68-Cold-S3 / R69-C-B1 /
+    R69-Cold-S1 / R70-Cold-S1). Verifies both ``(st_dev, st_ino)`` and the SHA-256
+    digest of the consumed prefix before unlinking or trimming so Linux ext4 inode
+    reuse never destroys or corrupts replacement advisories.
     """
     state_dir = harness_state_dir(state_root)
     path = pending_queue_path(state_root, session_id)
@@ -1705,6 +1713,14 @@ def _drain_pending_steps_with_ack(
                 raise
             with handle:
                 raw_bytes = handle.read(MAX_QUEUE_BYTES)
+            if not raw_bytes:
+                # R70-Cold-S1 (Q07b): unlink 0-byte queue file in-lock so there is
+                # zero lock-gap race and consumed_bytes > 0 is guaranteed below.
+                try:
+                    os.unlink(path.name, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    pass
+                return [], lambda: None
 
     # Split strictly on b"\n" so byte offsets remain exact for prefix digest &
     # overflow preservation (never splitting on stray b"\r").
@@ -1758,6 +1774,31 @@ def _drain_pending_steps_with_ack(
         if acked:
             return
         acked = True
+
+        def _open_tmp_queue(ack_dir_fd: int) -> tuple[str, Any]:
+            name = f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+            flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+            )
+            tfd = os.open(name, flags, 0o600, dir_fd=ack_dir_fd)
+            try:
+                os.fchmod(tfd, 0o600)
+                return name, os.fdopen(tfd, "wb")
+            except BaseException:
+                try:
+                    os.close(tfd)
+                except OSError:
+                    pass
+                try:
+                    os.unlink(name, dir_fd=ack_dir_fd)
+                except OSError:
+                    pass
+                raise
+
         try:
             with _safe_dir_fd(
                 state_dir,
@@ -1783,7 +1824,10 @@ def _drain_pending_steps_with_ack(
                             ) from exc
                         raise
                     should_unlink = False
-                    tail_bytes: bytes | None = None
+                    tmp_name: str | None = None
+                    tmp_handle: Any = None
+                    written_bytes = 0
+                    truncated = False
                     try:
                         cur_st = os.fstat(cur_fd)
                         _assert_safe_regular_state_file(
@@ -1794,42 +1838,73 @@ def _drain_pending_steps_with_ack(
                             consumed_ino,
                         ) or cur_st.st_size < consumed_bytes:
                             return
-                        if consumed_bytes == 0:
-                            if cur_st.st_size == 0:
+                        cur_handle = os.fdopen(cur_fd, "rb")
+                        cur_fd = -1
+                        with cur_handle:
+                            prefix = cur_handle.read(consumed_bytes)
+                            if (
+                                len(prefix) != consumed_bytes
+                                or hashlib.sha256(prefix).digest() != consumed_digest
+                            ):
+                                return
+                            if cur_st.st_size == consumed_bytes:
                                 should_unlink = True
                             else:
-                                return
-                        else:
-                            cur_handle = os.fdopen(cur_fd, "rb")
-                            cur_fd = -1
-                            with cur_handle:
-                                prefix = cur_handle.read(consumed_bytes)
-                                if (
-                                    len(prefix) != consumed_bytes
-                                    or hashlib.sha256(prefix).digest() != consumed_digest
-                                ):
-                                    return
-                                if cur_st.st_size == consumed_bytes:
+                                remaining = cur_st.st_size - consumed_bytes
+                                truncated = remaining > MAX_PENDING_QUEUE_FILE_BYTES
+                                stream_start = (
+                                    cur_st.st_size - MAX_PENDING_QUEUE_FILE_BYTES
+                                    if truncated
+                                    else consumed_bytes
+                                )
+                                if truncated:
+                                    cur_handle.seek(stream_start)
+                                bytes_left = cur_st.st_size - stream_start
+                                found_nl = not truncated
+                                last_byte = b""
+                                while bytes_left > 0:
+                                    chunk = cur_handle.read(
+                                        min(_QUEUE_STREAM_CHUNK_BYTES, bytes_left)
+                                    )
+                                    if not chunk:
+                                        break
+                                    bytes_left -= len(chunk)
+                                    if not found_nl:
+                                        nl_idx = chunk.find(b"\n")
+                                        if nl_idx == -1:
+                                            continue
+                                        found_nl = True
+                                        chunk = chunk[nl_idx + 1 :]
+                                        if not chunk:
+                                            continue
+                                    if tmp_handle is None:
+                                        tmp_name, tmp_handle = _open_tmp_queue(
+                                            ack_dir_fd
+                                        )
+                                    tmp_handle.write(chunk)
+                                    written_bytes += len(chunk)
+                                    last_byte = chunk[-1:]
+                                if tmp_handle is not None:
+                                    if last_byte != b"\n":
+                                        tmp_handle.write(b"\n")
+                                        written_bytes += 1
+                                    tmp_handle.flush()
+                                    tmp_handle.close()
+                                    tmp_handle = None
+                                if written_bytes == 0:
                                     should_unlink = True
-                                else:
-                                    tail_bytes = cur_handle.read(MAX_QUEUE_BYTES)
-                                    extra = cur_handle.read(1)
-                                    if extra:
-                                        nl_idx = tail_bytes.rfind(b"\n")
-                                        tail_bytes = (
-                                            tail_bytes[: nl_idx + 1]
-                                            if nl_idx >= 0
-                                            else b""
-                                        )
-                                        _stderr_log(
-                                            stderr,
-                                            "pact-antigravity: pending queue tail truncated at "
-                                            f"{MAX_QUEUE_BYTES} bytes on newline boundary",
-                                        )
-                                    elif tail_bytes and not tail_bytes.endswith(b"\n"):
-                                        tail_bytes += b"\n"
-                                    if not tail_bytes:
-                                        should_unlink = True
+                    except BaseException:
+                        if tmp_handle is not None:
+                            try:
+                                tmp_handle.close()
+                            except OSError:
+                                pass
+                        if tmp_name is not None:
+                            try:
+                                os.unlink(tmp_name, dir_fd=ack_dir_fd)
+                            except OSError:
+                                pass
+                        raise
                     finally:
                         if cur_fd >= 0:
                             try:
@@ -1838,40 +1913,29 @@ def _drain_pending_steps_with_ack(
                                 pass
 
                     if should_unlink:
+                        if truncated:
+                            _stderr_log(
+                                stderr,
+                                "pact-antigravity: pending queue tail exceeded "
+                                f"{MAX_PENDING_QUEUE_FILE_BYTES} bytes with no complete "
+                                "lines in retained window; unlinking",
+                            )
                         try:
                             os.unlink(path.name, dir_fd=ack_dir_fd)
                         except FileNotFoundError:
                             pass
                         return
-                    if not tail_bytes:
+                    if tmp_name is None:
                         return
 
-                    tmp_name = f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-                    tmp_flags = (
-                        os.O_WRONLY
-                        | os.O_CREAT
-                        | os.O_EXCL
-                        | getattr(os, "O_NOFOLLOW", 0)
-                        | getattr(os, "O_CLOEXEC", 0)
-                    )
-                    tmp_fd = os.open(tmp_name, tmp_flags, 0o600, dir_fd=ack_dir_fd)
+                    if truncated:
+                        _stderr_log(
+                            stderr,
+                            "pact-antigravity: pending queue tail exceeded "
+                            f"{MAX_PENDING_QUEUE_FILE_BYTES} bytes; retaining newest "
+                            "lines on newline boundary",
+                        )
                     try:
-                        os.fchmod(tmp_fd, 0o600)
-                        tmp_handle = os.fdopen(tmp_fd, "wb")
-                    except BaseException:
-                        try:
-                            os.close(tmp_fd)
-                        except OSError:
-                            pass
-                        try:
-                            os.unlink(tmp_name, dir_fd=ack_dir_fd)
-                        except OSError:
-                            pass
-                        raise
-                    try:
-                        with tmp_handle:
-                            tmp_handle.write(tail_bytes)
-                            tmp_handle.flush()
                         _assert_target_regular_or_missing(path, dir_fd=ack_dir_fd)
                         os.replace(
                             tmp_name,
@@ -8380,6 +8444,7 @@ __all__ = [
     "LEGACY_PROJECTION_LOCK_FILENAME",
     "MATRIX_GATE_IDS",
     "MAX_CONFIG_BYTES",
+    "MAX_PENDING_QUEUE_FILE_BYTES",
     "MAX_QUEUE_BYTES",
     "MAX_QUEUE_STEPS",
     "MAX_ROLES_ENTRIES",

@@ -615,6 +615,9 @@ def test_reinstall_without_mcp_removes_stale_mcp_config(tmp_path: Path) -> None:
     agy_home = tmp_path / "agy"
     first = install_antigravity(source, antigravity_home=agy_home, include_mcp=True)
     assert (first.plugin_dir / "mcp_config.json").is_file()
+    first_plugin_desc = json.loads((first.plugin_dir / "plugin.json").read_text(encoding="utf-8"))[
+        "description"
+    ]
 
     # R69-Cold-N1 control: default include_mcp=True retains MCP guidance and inheritMcp: true
     # on non-read-only personas (while keeping inheritMcp: false on read-only reviewers).
@@ -688,6 +691,106 @@ def test_reinstall_without_mcp_removes_stale_mcp_config(tmp_path: Path) -> None:
     assert "--no-mcp" in fallback_orch
     assert "MCP PACT Board" not in fallback_orch
     assert "call_mcp_tool" not in fallback_orch
+
+    # R70-Cold-N1: all 4 (include_skills, include_mcp) combos have accurate plugin.json descriptions
+    # and clean --no-skills fidelity across rules/AGENTS.md, agents/pact-orchestrator.md, and fallbacks.
+    expected_plugin_descs = {
+        (True, True): (
+            "PACT multi-agent orchestration framework for Antigravity "
+            "(Tier T2 lifecycle hooks, agent personas, skills, and MCP PACT board)."
+        ),
+        (True, False): (
+            "PACT multi-agent orchestration framework for Antigravity "
+            "(Tier T2 lifecycle hooks, agent personas, and skills)."
+        ),
+        (False, True): (
+            "PACT multi-agent orchestration framework for Antigravity "
+            "(Tier T2 lifecycle hooks, agent personas, and MCP PACT board)."
+        ),
+        (False, False): (
+            "PACT multi-agent orchestration framework for Antigravity "
+            "(Tier T2 lifecycle hooks and agent personas)."
+        ),
+    }
+    assert first_plugin_desc == expected_plugin_descs[(True, True)]
+    assert (
+        json.loads((second.plugin_dir / "plugin.json").read_text(encoding="utf-8"))["description"]
+        == expected_plugin_descs[(True, False)]
+    )
+    assert (
+        json.loads((ws_nomcp.plugin_dir / "plugin.json").read_text(encoding="utf-8"))["description"]
+        == expected_plugin_descs[(True, False)]
+    )
+
+    forbidden_skills_tokens = (
+        "skills/<skill>/SKILL.md",
+        "skills/<skill-name>/SKILL.md",
+        "/<skill>` slash command",
+        "/<skill-name> slash command",
+        "/pact-refresh",
+        "/pact-pause",
+        "/pact-prune-memory",
+        "/pact:pact-bootstrap",
+    )
+    for inc_mcp in (True, False):
+        g_ns = install_antigravity(
+            source,
+            scope="global",
+            antigravity_home=tmp_path / f"r70-g-ns-mcp{int(inc_mcp)}",
+            include_skills=False,
+            include_mcp=inc_mcp,
+        )
+        ws_ns_dir = tmp_path / f"r70-ws-ns-mcp{int(inc_mcp)}"
+        ws_ns_dir.mkdir()
+        ws_ns = install_antigravity(
+            source,
+            scope="workspace",
+            target=ws_ns_dir,
+            include_skills=False,
+            include_mcp=inc_mcp,
+        )
+        for scope_lbl, res in (("global", g_ns), ("workspace", ws_ns)):
+            pjson = json.loads((res.plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+            assert pjson["description"] == expected_plugin_descs[(False, inc_mcp)], (
+                scope_lbl,
+                inc_mcp,
+                pjson["description"],
+            )
+            assert "suggestedPrompts" not in pjson, (scope_lbl, inc_mcp)
+
+            rules_ns = res.rules_path.read_text(encoding="utf-8")
+            assert len(rules_ns.encode("utf-8")) <= MAX_RULE_BYTES
+            assert "0 skills" in rules_ns
+            assert "omitted for this install (`--no-skills`)" in rules_ns
+            for tok in forbidden_skills_tokens:
+                assert tok not in rules_ns, (scope_lbl, inc_mcp, "rules", tok)
+
+            orch_ns = (res.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
+                encoding="utf-8"
+            )
+            assert "--no-skills" in orch_ns
+            for tok in forbidden_skills_tokens:
+                assert tok not in orch_ns, (scope_lbl, inc_mcp, "orch", tok)
+            if not inc_mcp:
+                for tok in forbidden_mcp_tokens:
+                    assert tok not in rules_ns, (scope_lbl, "rules", tok)
+                    assert tok not in orch_ns, (scope_lbl, "orch", tok)
+            else:
+                assert "inheritMcp: true" in orch_ns
+                assert "call_mcp_tool" in rules_ns
+
+    # Fallback _default_orchestrator_notes handles include_skills=False across both MCP modes
+    for inc_mcp in (True, False):
+        fb_ns = _render_agent_md(
+            Persona(name="pact-orchestrator", description="Orchestrator", body="Body.", source="a.md"),
+            platform_notes="",
+            include_mcp=inc_mcp,
+            include_skills=False,
+        )
+        assert "--no-skills" in fb_ns
+        assert "skills/<skill>/SKILL.md" not in fb_ns
+        assert "/pact-bootstrap" not in fb_ns
+        assert (f"inheritMcp: {'true' if inc_mcp else 'false'}") in fb_ns
 
 
 def test_reinstall_skips_user_owned_skill_dirs_and_foreign_symlinks(tmp_path: Path) -> None:
@@ -9878,10 +9981,124 @@ def test_r43_c_n1_installed_markdown_fragment_anchors_resolve_to_split_reference
 
     source = pin_plugin_root()
 
+    def _indep_scan_inline(text: str) -> str:
+        """Independent character-scanner Markdown inline unwrapper (zero regexes mirrored from prod, R70-Cold-N2)."""
+        out: list[str] = []
+        i = 0
+        n = len(text)
+
+        def _is_word_char(ch: str) -> bool:
+            return ch.isalnum() or ch == "_"
+
+        while i < n:
+            ch = text[i]
+            # 1) Backtick code spans
+            if ch == "`":
+                j = i
+                while j < n and text[j] == "`":
+                    j += 1
+                ticks = j - i
+                delim = "`" * ticks
+                close = text.find(delim, j)
+                while close != -1:
+                    after = close + ticks
+                    if (close == j or text[close - 1] != "`") and (after == n or text[after] != "`"):
+                        break
+                    close = text.find(delim, after)
+                if close != -1:
+                    inner = text[j:close]
+                    if len(inner) >= 2 and inner[0] == " " and inner[-1] == " " and inner.strip(" "):
+                        inner = inner[1:-1]
+                    out.append(inner)
+                    i = close + ticks
+                    continue
+                out.append(delim)
+                i = j
+                continue
+
+            # 2) Inline images ![alt](url) / ![alt][ref] and links [label](url) / [label][ref]
+            if ch == "[" or (ch == "!" and i + 1 < n and text[i + 1] == "["):
+                label_start = i + (2 if ch == "!" else 1)
+                depth = 1
+                k = label_start
+                while k < n and depth > 0:
+                    if text[k] == "`":
+                        bt = k
+                        while bt < n and text[bt] == "`":
+                            bt += 1
+                        delim = "`" * (bt - k)
+                        cl = text.find(delim, bt)
+                        k = (cl + (bt - k)) if cl != -1 else bt
+                        continue
+                    if text[k] == "[":
+                        depth += 1
+                    elif text[k] == "]":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    k += 1
+                if depth == 0 and k + 1 < n and text[k + 1] in ("(", "["):
+                    opener = text[k + 1]
+                    closer = ")" if opener == "(" else "]"
+                    p_depth = 1
+                    m = k + 2
+                    while m < n and p_depth > 0:
+                        if text[m] == opener:
+                            p_depth += 1
+                        elif text[m] == closer:
+                            p_depth -= 1
+                            if p_depth == 0:
+                                break
+                        m += 1
+                    if p_depth == 0:
+                        out.append(_indep_scan_inline(text[label_start:k]))
+                        i = m + 1
+                        continue
+
+            # 3) Emphasis / strikethrough delimiters (** / ~~ / * / __ / _)
+            matched_em = False
+            for delim in ("**", "~~", "__", "*", "_"):
+                dlen = len(delim)
+                if text[i : i + dlen] != delim:
+                    continue
+                if delim[0] == "_" and i > 0 and _is_word_char(text[i - 1]):
+                    continue
+                if i + dlen < n and text[i + dlen].isspace():
+                    continue
+                search_from = i + dlen
+                while True:
+                    end_pos = text.find(delim, search_from)
+                    if end_pos == -1:
+                        break
+                    if end_pos > i + dlen and not text[end_pos - 1].isspace():
+                        if delim[0] == "_" and (
+                            end_pos + dlen < n and _is_word_char(text[end_pos + dlen])
+                        ):
+                            search_from = end_pos + 1
+                            continue
+                        out.append(_indep_scan_inline(text[i + dlen : end_pos]))
+                        i = end_pos + dlen
+                        matched_em = True
+                        break
+                    search_from = end_pos + 1
+                if matched_em:
+                    break
+            if matched_em:
+                continue
+
+            out.append(ch)
+            i += 1
+        return "".join(out)
+
     def _indep_gfm_slug(heading: str) -> str:
-        text = heading.strip().lower()
-        text = re.sub(r"[^\w\s-]", "", text)
-        return text.replace(" ", "-")
+        unwrapped = _indep_scan_inline(heading.strip()).lower()
+        chars: list[str] = []
+        for ch in unwrapped:
+            if ch == " ":
+                chars.append("-")
+            elif ch.isalnum() or ch in ("_", "-"):
+                chars.append(ch)
+        return "".join(chars)
 
     def _indep_anchors(md_text: str) -> set[str]:
         anchors: set[str] = set()
@@ -10056,6 +10273,69 @@ def test_r43_c_n1_installed_markdown_fragment_anchors_resolve_to_split_reference
         assert (pdir / "rules" / "AGENTS.md").stat().st_size <= 12_000, mode_label
         for skill_md in sorted((pdir / "skills").glob("*/SKILL.md")):
             assert skill_md.stat().st_size <= MAX_SKILL_BODY_BYTES, (mode_label, skill_md)
+
+    # R70-Cold-N2: explicit known-expected GFM heading slug vectors (inline links, images,
+    # code spans, emphasis, identifier underscores, double hyphens, and duplicate suffixes)
+    # verified against BOTH production _gfm_heading_slug and independent _indep_gfm_slug,
+    # plus end-to-end anchor retargeting on a synthetic split skill with an inline-link heading.
+    from pact_harness.install.antigravity import _extract_gfm_heading_anchors, _gfm_heading_slug
+
+    gfm_vectors = (
+        ("See [Foo](bar.md)", "see-foo"),
+        ("Check ![Icon](img.png) & [Docs](https://example.com/a#b)", "check-icon--docs"),
+        ("Use `foo_bar` safely", "use-foo_bar-safely"),
+        ("`my_func` Overview", "my_func-overview"),
+        (
+            "See [`my_func`](bar.md) and **Bold** and _italic_ and ~~strike~~ and snake_case",
+            "see-my_func-and-bold-and-italic-and-strike-and-snake_case",
+        ),
+        ("Nested [![Img](a.png)](b.md) and [Ref][ref-id]", "nested-img-and-ref"),
+        ("Wiki [Link](https://en.wikipedia.org/wiki/Foo_(bar))", "wiki-link"),
+    )
+    for raw_heading, expected_slug in gfm_vectors:
+        assert _gfm_heading_slug(raw_heading) == expected_slug, raw_heading
+        assert _indep_gfm_slug(raw_heading) == expected_slug, raw_heading
+
+    dup_doc = "# Repeat [A](x.md)\n\n## Repeat [B](y.md)\n\n### Repeat [A](z.md)\n\n#### Repeat [A](w.md)\n"
+    expected_dup_anchors = {"repeat-a", "repeat-b", "repeat-a-1", "repeat-a-2"}
+    assert _extract_gfm_heading_anchors(dup_doc) == expected_dup_anchors
+    assert _indep_anchors(dup_doc) == expected_dup_anchors
+
+    # End-to-end synthetic split skill whose heading contains an inline Markdown link
+    r70_src = tmp_path / "r70-gfm-src"
+    (r70_src / "hooks").mkdir(parents=True)
+    (r70_src / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    (r70_src / "agents").mkdir()
+    (r70_src / "agents" / "pact-backend-coder.md").write_text(
+        "---\nname: pact-backend-coder\ndescription: coder\n---\nBody\n",
+        encoding="utf-8",
+    )
+    (r70_src / "skills" / "r70-link-heading").mkdir(parents=True)
+    (r70_src / "skills" / "r70-link-heading" / "SKILL.md").write_text(
+        "---\nname: r70-link-heading\ndescription: Oversized heading with inline link\n---\n\n"
+        "# Heading Demo\n\n## See [Foo](bar.md)\n\n"
+        + ("x" * (MAX_SKILL_BODY_BYTES + 200))
+        + "\n",
+        encoding="utf-8",
+    )
+    (r70_src / "skills" / "r70-caller").mkdir(parents=True)
+    (r70_src / "skills" / "r70-caller" / "SKILL.md").write_text(
+        "---\nname: r70-caller\ndescription: Caller linking to inline-link heading\n---\n\n"
+        "Jump to [Foo section](../r70-link-heading/SKILL.md#see-foo).\n",
+        encoding="utf-8",
+    )
+    r70_res = install_antigravity(
+        r70_src,
+        scope="global",
+        antigravity_home=tmp_path / "r70-gfm-home",
+        include_mcp=False,
+        include_skills=True,
+    )
+    caller_md = (r70_res.plugin_dir / "skills" / "r70-caller" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "[Foo section](../r70-link-heading/references/full.md#see-foo)" in caller_md
+    assert "#see-foobar" not in caller_md
 
 
 def test_r44_c_b2_s1_anchor_retargeting_respects_ownership_permissions_and_nul_links(

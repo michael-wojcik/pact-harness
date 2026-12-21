@@ -147,49 +147,59 @@ _CANONICAL_TO_ANTIGRAVITY_TOOLS: dict[str, tuple[str, ...]] = {
 _CLAUDE_ORCHESTRATOR_INVOKE = "claude --agent PACT:pact-orchestrator"
 _ANTIGRAVITY_ORCHESTRATOR_INVOKE = "agy --agent pact-orchestrator"
 
-_DEFAULT_ORCHESTRATOR_NOTES = (
-    "Platform notes (Antigravity — Tier T2):\n"
-    "- Active Antigravity (agy 1.6.0) tool mapping: Bash->run_command (and manage_task with "
-    'Action="send_input"), TaskStop->manage_task(Action="kill"), '
-    "Edit->edit_file, Write->write_file, Read->read_file, "
-    "Glob/Grep->run_command or read_file, WebSearch/WebFetch->search_web, "
-    'Agent->invoke_subagent(Subagents=[{"TypeName": "<persona>", "Name": "<name>", "Prompt": "<task>"}]) '
-    "(pact-orchestrator also has define_subagent for dynamic subagent templates), "
-    "SendMessage->send_message, AskUserQuestion->ask_question, "
-    "Skill->/<skill> or read_file on skills/<skill>/SKILL.md (and references/full.md when split).\n"
-    "- ToolSearch does not exist on Antigravity; all tools are already loaded.\n"
-    "- Run /pact-bootstrap at session start. Launch specialists via invoke_subagent.\n"
-    "- Prefix direct python3 helper CLI calls (pact_harvest.py, session_journal.py, pact-memory) "
-    'with CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}".\n'
-    "- Honest T2 limits: hooks.json wires all 6 host hooks (SessionStart, PreInvocation, "
-    "PostInvocation, PreToolUse, PostToolUse, Stop); PostToolUse.result supplies run_command "
-    "stdout/exit code while ask_question output stays unexposed; rootConversationId vs "
-    "conversationId identifies teammates deterministically; SessionEnd, SubagentStart/Stop, "
-    "TeammateIdle, TaskCompleted, Pre/PostCompact, and native TaskCreate/TaskUpdate remain "
-    "declared unsupported (use the 11 MCP PACT Board tools or send_message)."
-)
+def _default_orchestrator_notes(
+    *,
+    include_mcp: bool = True,
+    include_skills: bool = True,
+) -> str:
+    """Fallback Antigravity orchestrator notes when compiled platform_notes is empty (R69-Cold-N1, R70-Cold-N1)."""
+    skill_map = (
+        "Skill->/<skill> or read_file on skills/<skill>/SKILL.md (and references/full.md when split).\n"
+        if include_skills
+        else "Skill->omitted via --no-skills (read bundled protocols/ directly).\n"
+    )
+    mcp_note = (
+        ""
+        if include_mcp
+        else "- MCP server is disabled for this install (--no-mcp); all agents set inheritMcp: false.\n"
+    )
+    startup_line = (
+        "- Run /pact-bootstrap at session start. Launch specialists via invoke_subagent.\n"
+        if include_skills
+        else "- Bundled skills/commands were omitted (--no-skills); initialize session state manually and launch specialists via invoke_subagent.\n"
+    )
+    coord_hint = (
+        "(use the 11 MCP PACT Board tools or send_message)."
+        if include_mcp
+        else "(coordinate task state via send_message and session journals)."
+    )
+    return (
+        "Platform notes (Antigravity — Tier T2):\n"
+        "- Active Antigravity (agy 1.6.0) tool mapping: Bash->run_command (and manage_task with "
+        'Action="send_input"), TaskStop->manage_task(Action="kill"), '
+        "Edit->edit_file, Write->write_file, Read->read_file, "
+        "Glob/Grep->run_command or read_file, WebSearch/WebFetch->search_web, "
+        'Agent->invoke_subagent(Subagents=[{"TypeName": "<persona>", "Name": "<name>", "Prompt": "<task>"}]) '
+        "(pact-orchestrator also has define_subagent for dynamic subagent templates), "
+        "SendMessage->send_message, AskUserQuestion->ask_question, "
+        f"{skill_map}"
+        "- ToolSearch does not exist on Antigravity; all tools are already loaded.\n"
+        f"{mcp_note}"
+        f"{startup_line}"
+        "- Prefix direct python3 helper CLI calls (pact_harvest.py, session_journal.py, pact-memory) "
+        'with CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}".\n'
+        "- Honest T2 limits: hooks.json wires all 6 host hooks (SessionStart, PreInvocation, "
+        "PostInvocation, PreToolUse, PostToolUse, Stop); PostToolUse.result supplies run_command "
+        "stdout/exit code while ask_question output stays unexposed; rootConversationId vs "
+        "conversationId identifies teammates deterministically; SessionEnd, SubagentStart/Stop, "
+        "TeammateIdle, TaskCompleted, Pre/PostCompact, and native TaskCreate/TaskUpdate remain "
+        f"declared unsupported {coord_hint}"
+    )
 
-_DEFAULT_ORCHESTRATOR_NOTES_NO_MCP = (
-    "Platform notes (Antigravity — Tier T2):\n"
-    "- Active Antigravity (agy 1.6.0) tool mapping: Bash->run_command (and manage_task with "
-    'Action="send_input"), TaskStop->manage_task(Action="kill"), '
-    "Edit->edit_file, Write->write_file, Read->read_file, "
-    "Glob/Grep->run_command or read_file, WebSearch/WebFetch->search_web, "
-    'Agent->invoke_subagent(Subagents=[{"TypeName": "<persona>", "Name": "<name>", "Prompt": "<task>"}]) '
-    "(pact-orchestrator also has define_subagent for dynamic subagent templates), "
-    "SendMessage->send_message, AskUserQuestion->ask_question, "
-    "Skill->/<skill> or read_file on skills/<skill>/SKILL.md (and references/full.md when split).\n"
-    "- ToolSearch does not exist on Antigravity; all tools are already loaded.\n"
-    "- MCP server is disabled for this install (--no-mcp); all agents set inheritMcp: false.\n"
-    "- Run /pact-bootstrap at session start. Launch specialists via invoke_subagent.\n"
-    "- Prefix direct python3 helper CLI calls (pact_harvest.py, session_journal.py, pact-memory) "
-    'with CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}".\n'
-    "- Honest T2 limits: hooks.json wires all 6 host hooks (SessionStart, PreInvocation, "
-    "PostInvocation, PreToolUse, PostToolUse, Stop); PostToolUse.result supplies run_command "
-    "stdout/exit code while ask_question output stays unexposed; rootConversationId vs "
-    "conversationId identifies teammates deterministically; SessionEnd, SubagentStart/Stop, "
-    "TeammateIdle, TaskCompleted, Pre/PostCompact, and native TaskCreate/TaskUpdate remain "
-    "declared unsupported (coordinate task state via send_message and session journals)."
+
+_DEFAULT_ORCHESTRATOR_NOTES = _default_orchestrator_notes(include_mcp=True, include_skills=True)
+_DEFAULT_ORCHESTRATOR_NOTES_NO_MCP = _default_orchestrator_notes(
+    include_mcp=False, include_skills=True
 )
 
 #: Self-contained 128x128 SVG plugin icon bundled at ``assets/logo.svg`` with ~10% margin (F-28).
@@ -544,15 +554,23 @@ _SUGGESTED_COMMAND_PROMPTS: tuple[tuple[str, str], ...] = (
 
 def _render_plugin_json(
     installed_commands: Sequence[str] | None = None,
+    *,
+    include_skills: bool = True,
+    include_mcp: bool = True,
 ) -> dict[str, Any]:
+    if include_skills and include_mcp:
+        features = "Tier T2 lifecycle hooks, agent personas, skills, and MCP PACT board"
+    elif include_skills:
+        features = "Tier T2 lifecycle hooks, agent personas, and skills"
+    elif include_mcp:
+        features = "Tier T2 lifecycle hooks, agent personas, and MCP PACT board"
+    else:
+        features = "Tier T2 lifecycle hooks and agent personas"
     payload: dict[str, Any] = {
         "name": PLUGIN_NAME,
         "displayName": "PACT",
         "version": __version__,
-        "description": (
-            "PACT multi-agent orchestration framework for Antigravity "
-            "(Tier T2 lifecycle hooks, agent personas, skills, and MCP PACT board)."
-        ),
+        "description": f"PACT multi-agent orchestration framework for Antigravity ({features}).",
         "author": {"name": "PACT"},
         "homepage": "https://github.com/michael-wojcik/pact-harness",
         "repository": "https://github.com/michael-wojcik/pact-harness",
@@ -1510,10 +1528,14 @@ def _render_rules_md(
         if skipped_skill_count > 0
         else ""
     )
+    workspace_helper_example = (
+        " (such as `/pact-prune-memory`\n  scripts)"
+        if skills_enabled
+        else ""
+    )
     workspace_plugin_root_line = (
         "- **Workspace `${PACT_PLUGIN_ROOT}` scripts**: portable workspace installs\n"
-        "  rewrite unbundled vendored helper paths (such as `/pact-prune-memory`\n"
-        "  scripts) to `${PACT_PLUGIN_ROOT}/...`. Before running those commands via\n"
+        f"  rewrite unbundled vendored helper paths{workspace_helper_example} to `${{PACT_PLUGIN_ROOT}}/...`. Before running those commands via\n"
         "  `run_command`, export `PACT_PLUGIN_ROOT` from the `SessionStart`\n"
         "  `PACT plugin: ... (root: <path>)` line or:\n"
         "  `PACT_PLUGIN_ROOT=\"$(python3 -c 'from pact_harness.paths import resolve_plugin_root; p = resolve_plugin_root(); assert p; print(p)')\"`.\n"
@@ -1562,6 +1584,27 @@ def _render_rules_md(
         else "- **No native task-board hooks**: Coordinate task state via `send_message` and\n"
         "  session journals rather than relying on `TaskCompleted` or `TeammateIdle`\n"
         "  triggers.\n"
+    )
+    skill_tool_map_row = (
+        "| `Skill` | `/<skill>` slash command or `read_file` on `skills/<skill>/SKILL.md` (`references/full.md` when split) |\n"
+        if skills_enabled
+        else "| `Skill` | omitted for this install (`--no-skills`); read bundled `protocols/` directly or re-run without `--no-skills` |\n"
+    )
+    compact_checkpoint_lines = (
+        "- **No subagent lifecycle or compact hooks**: Use `/pact-refresh` or `/pact-pause`\n"
+        "  to checkpoint context manually before starting a fresh session.\n"
+        if skills_enabled
+        else "- **No subagent lifecycle or compact hooks**: Checkpoint context manually via\n"
+        "  session journals and `send_message` before starting a fresh session (workflow\n"
+        "  checkpoint commands were omitted via `--no-skills`).\n"
+    )
+    actor_identity_tail = (
+        "  defaults to `unknown`, and `/pact-bootstrap` (or `/pact:pact-bootstrap`) claims\n"
+        "  the lead role for the root conversation.\n"
+        if skills_enabled
+        else "  defaults to `unknown`; because workflow commands were omitted (`--no-skills`),\n"
+        "  configure `defaultRole` or re-run without `--no-skills` to claim the lead role\n"
+        "  via the bootstrap skill.\n"
     )
     return (
         "# PACT Operating Guide (Antigravity)\n"
@@ -1616,7 +1659,7 @@ def _render_rules_md(
         '| `Agent` | `invoke_subagent(Subagents=[{"TypeName": "...", "Name": "...", "Prompt": "..."}])` (`pact-orchestrator` also has `define_subagent`) |\n'
         "| `SendMessage` | `send_message` |\n"
         "| `AskUserQuestion` | `ask_question` |\n"
-        "| `Skill` | `/<skill>` slash command or `read_file` on `skills/<skill>/SKILL.md` (`references/full.md` when split) |\n"
+        f"{skill_tool_map_row}"
         f"{mcp_tool_map_row}"
         "\n"
         "`ToolSearch` does not exist on Antigravity — all tools are already loaded; ignore\n"
@@ -1636,8 +1679,7 @@ def _render_rules_md(
         f"{task_board_coord_lines}"
         f"  Under `--mode enforce`, {incompatible_label} are auto-pinned to `shadow`\n"
         "  unless explicitly opted in via `--enforce-gate`.\n"
-        "- **No subagent lifecycle or compact hooks**: Use `/pact-refresh` or `/pact-pause`\n"
-        "  to checkpoint context manually before starting a fresh session.\n"
+        f"{compact_checkpoint_lines}"
         "- **`PostToolUse` output & `PostInvocation` drain**: `PostToolUse.result` supplies\n"
         "  `run_command` stdout and exit code (enabling `PostToolUse:Bash` stdout parsing\n"
         "  and `PostToolUseFailure:Bash` synthesis), while `ask_question` replies remain\n"
@@ -1648,8 +1690,7 @@ def _render_rules_md(
         "- **Actor identity**: `conversationId` vs `rootConversationId` deterministically\n"
         "  identifies child subagents as `teammate` alongside parent\n"
         "  `PostToolUse(invoke_subagent)` child-UUID persona mapping; `defaultRole`\n"
-        "  defaults to `unknown`, and `/pact-bootstrap` (or `/pact:pact-bootstrap`) claims\n"
-        "  the lead role for the root conversation.\n"
+        f"{actor_identity_tail}"
     )
 
 
@@ -1710,6 +1751,7 @@ def _render_agent_md(
     *,
     platform_notes: str = "",
     include_mcp: bool = True,
+    include_skills: bool = True,
 ) -> str:
     """Render one Antigravity ``agents/<name>.md`` with valid YAML frontmatter."""
     name = _validate_safe_entry_name(persona.name, "agent")
@@ -1737,8 +1779,8 @@ def _render_agent_md(
     ]
     body = persona.body.lstrip("\n")
     if is_orchestrator:
-        default_notes = (
-            _DEFAULT_ORCHESTRATOR_NOTES if include_mcp else _DEFAULT_ORCHESTRATOR_NOTES_NO_MCP
+        default_notes = _default_orchestrator_notes(
+            include_mcp=include_mcp, include_skills=include_skills
         )
         notes_block = platform_notes.strip() or default_notes
         body = f"{notes_block}\n\n{body}"
@@ -3852,12 +3894,53 @@ def _rewrite_bundled_doc_links(
 
 
 _ATX_HEADING_RE = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
+_GFM_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_GFM_INLINE_LINK_RE = re.compile(r"!?\[([^\[\]]*)\]\((?:[^()\n]|\([^()\n]*\))*\)")
+_GFM_REF_LINK_RE = re.compile(r"!?\[([^\[\]]*)\]\[[^\]\n]*\]")
+_GFM_BOLD_ASTERISK_RE = re.compile(r"\*\*([^\n*]+?)\*\*")
+_GFM_ITALIC_ASTERISK_RE = re.compile(r"\*([^\n*]+?)\*")
+_GFM_STRIKE_RE = re.compile(r"~~([^\n~]+?)~~")
+_GFM_BOLD_UNDERSCORE_RE = re.compile(r"(?<![A-Za-z0-9_])__(\S(?:[^\n]*?\S)?)__(?![A-Za-z0-9_])")
+_GFM_ITALIC_UNDERSCORE_RE = re.compile(r"(?<![A-Za-z0-9_])_(\S(?:[^\n]*?\S)?)_(?![A-Za-z0-9_])")
 _GFM_SLUG_STRIP_RE = re.compile(r"[^\w\s-]")
 
 
+def _strip_markdown_inline_for_slug(heading_text: str) -> str:
+    """Unwrap Markdown inline code, links/images, and emphasis while preserving identifier underscores (R70-Cold-N2)."""
+    code_tokens: list[str] = []
+
+    def _stash_code(match: re.Match[str]) -> str:
+        inner = match.group(2)
+        if len(inner) >= 2 and inner[0] == " " and inner[-1] == " " and inner.strip(" "):
+            inner = inner[1:-1]
+        token = f"\x00C{len(code_tokens)}\x00"
+        code_tokens.append(inner)
+        return token
+
+    text = _GFM_CODE_SPAN_RE.sub(_stash_code, heading_text)
+    for _ in range(8):
+        updated = _GFM_INLINE_LINK_RE.sub(r"\1", text)
+        updated = _GFM_REF_LINK_RE.sub(r"\1", updated)
+        if updated == text:
+            break
+        text = updated
+    for pattern in (
+        _GFM_BOLD_ASTERISK_RE,
+        _GFM_ITALIC_ASTERISK_RE,
+        _GFM_STRIKE_RE,
+        _GFM_BOLD_UNDERSCORE_RE,
+        _GFM_ITALIC_UNDERSCORE_RE,
+    ):
+        text = pattern.sub(r"\1", text)
+    for idx, inner in enumerate(code_tokens):
+        text = text.replace(f"\x00C{idx}\x00", inner)
+    return text
+
+
 def _gfm_heading_slug(heading_text: str) -> str:
-    """Compute a GitHub Flavored Markdown heading anchor slug."""
-    cleaned = _GFM_SLUG_STRIP_RE.sub("", heading_text.strip().lower())
+    """Compute a GitHub Flavored Markdown heading anchor slug (stripping Markdown inline syntax, R70-Cold-N2)."""
+    unwrapped = _strip_markdown_inline_for_slug(heading_text)
+    cleaned = _GFM_SLUG_STRIP_RE.sub("", unwrapped.strip().lower())
     return cleaned.replace(" ", "-")
 
 
@@ -5890,8 +5973,10 @@ def install_antigravity(
         _ensure_real_dir(agents_dir)
         agent_platform_notes = (
             playbook.platform_notes
-            if include_mcp
-            else antigravity_platform_notes(include_mcp=False)
+            if (include_mcp and include_skills)
+            else antigravity_platform_notes(
+                include_mcp=include_mcp, include_skills=include_skills
+            )
         )
         generated_agents: list[str] = []
         for persona in playbook.personas:
@@ -5918,6 +6003,7 @@ def install_antigravity(
                     relativized_persona,
                     platform_notes=agent_platform_notes,
                     include_mcp=include_mcp,
+                    include_skills=include_skills,
                 ),
             )
             generated_agents.append(agent_name)
@@ -6213,7 +6299,11 @@ def install_antigravity(
         _write_text_nofollow(
             plugin_json_path,
             json.dumps(
-                _render_plugin_json(installed_commands=generated_commands),
+                _render_plugin_json(
+                    installed_commands=generated_commands,
+                    include_skills=include_skills,
+                    include_mcp=include_mcp,
+                ),
                 indent=2,
             )
             + "\n",

@@ -2858,6 +2858,35 @@ def test_blk11_pending_queue_validation_caps_and_reason_sanitization(tmp_path: P
     ]
     assert not q_path.exists()
 
+    # R70-Cold-S1: 150 x 4 KiB (~600 KiB <= MAX_PENDING_QUEUE_FILE_BYTES) valid burst
+    # drains completely across turns to all 150 ordered entries with 0 loss & 0 warnings.
+    from pact_harness.adapters import antigravity_bridge as _b_mod
+
+    assert _b_mod.MAX_PENDING_QUEUE_FILE_BYTES == 1024 * 1024
+    burst_steps = [
+        {"systemMessage": {"systemMessage": f"MSG-{i:03d}-" + ("k" * 4000)}}
+        for i in range(150)
+    ]
+    enqueue_pending_steps(state_root, conv_id, burst_steps)
+    assert 500 * 1024 < q_path.stat().st_size < _b_mod.MAX_PENDING_QUEUE_FILE_BYTES
+    err_burst = io.StringIO()
+    burst_drained: list[dict[str, Any]] = []
+    for _ in range(10):
+        b_steps, b_ack = _b_mod._drain_pending_steps_with_ack(
+            state_root, conv_id, stderr=err_burst
+        )
+        if b_ack is not None:
+            b_ack()
+        if not b_steps:
+            break
+        burst_drained.extend(b_steps)
+    assert err_burst.getvalue() == "", err_burst.getvalue()
+    assert len(burst_drained) == 150
+    assert [s["systemMessage"]["systemMessage"][:7] for s in burst_drained] == [
+        f"MSG-{i:03d}" for i in range(150)
+    ]
+    assert not q_path.exists()
+
     # Deny & bridge error reasons strip ANSI/bidi control sequences
     cfg = BridgeConfig(mode="enforce", state_root=state_root)
     pre_frame = _base_frame(
@@ -17421,8 +17450,9 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
             {"systemMessage": {"systemMessage": new_msg}}
         ], (old_msg, new_msg)
 
-    # (9) R69-Cold-S1 Defect B: concurrent >256 KiB tail trims cleanly on a newline boundary,
-    #     logs explicit truncation warning, and preserves subsequent enqueued CRITICAL-NEW-NOTICE.
+    # (9) R70-Cold-S1: concurrent >MAX_PENDING_QUEUE_FILE_BYTES (~1.26 MiB) tail retains
+    #     newest complete lines (including trailing R70-SURVIVOR) on a newline boundary,
+    #     logs explicit warning, and preserves subsequent enqueued CRITICAL-NEW-NOTICE.
     r69_tail_sid = "c6900030-1111-4111-8111-000000000030"
     enqueue_pending_steps(
         st_r68_s3,
@@ -17438,55 +17468,130 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
     enqueue_pending_steps(
         st_r68_s3,
         r69_tail_sid,
-        [{"systemMessage": {"systemMessage": f"t{i:02d}-" + ("z" * 7000)}} for i in range(40)],
+        [
+            {"systemMessage": {"systemMessage": f"t{i:03d}-" + ("z" * 7000)}}
+            for i in range(180)
+        ]
+        + [{"systemMessage": {"systemMessage": "R70-SURVIVOR"}}],
     )
     r69_tail_q = pending_queue_path(st_r68_s3, r69_tail_sid)
-    assert r69_tail_q.stat().st_size > MAX_QUEUE_BYTES
+    assert r69_tail_q.stat().st_size > bridge_mod.MAX_PENDING_QUEUE_FILE_BYTES
     tail_ack_1()
-    assert "pending queue tail truncated" in err_r69_tail.getvalue()
+    assert "retaining newest lines on newline boundary" in err_r69_tail.getvalue()
     assert r69_tail_q.is_file()
     rewritten_tail_bytes = r69_tail_q.read_bytes()
     assert rewritten_tail_bytes.endswith(b"\n")
-    assert len(rewritten_tail_bytes) <= MAX_QUEUE_BYTES
+    assert len(rewritten_tail_bytes) <= bridge_mod.MAX_PENDING_QUEUE_FILE_BYTES
     enqueue_pending_steps(
         st_r68_s3,
         r69_tail_sid,
         [{"systemMessage": {"systemMessage": "CRITICAL-NEW-NOTICE"}}],
     )
     tail_drained_all: list[dict[str, Any]] = []
-    for _ in range(10):
+    for _ in range(20):
         batch_t = drain_pending_steps(st_r68_s3, r69_tail_sid)
         if not batch_t:
             break
         tail_drained_all.extend(batch_t)
-    assert any(
-        s["systemMessage"]["systemMessage"] == "CRITICAL-NEW-NOTICE"
-        for s in tail_drained_all
-    ), [s["systemMessage"]["systemMessage"][:24] for s in tail_drained_all]
+    tail_msgs = [s["systemMessage"]["systemMessage"] for s in tail_drained_all]
+    assert "R70-SURVIVOR" in tail_msgs, tail_msgs[-5:]
+    assert "CRITICAL-NEW-NOTICE" in tail_msgs, tail_msgs[-5:]
     assert not r69_tail_q.exists()
 
-    # (10) R69-Cold-S1 single >256 KiB no-newline malformed line makes forward progress
-    #      and empty 0-byte queue file is cleaned up immediately on drain.
-    r69_big_sid = "c6900031-1111-4111-8111-000000000031"
-    r69_big_q = pending_queue_path(st_r68_s3, r69_big_sid)
-    r69_big_q.write_bytes(
-        (b"x" * 300_000)
-        + b'\n{"systemMessage":{"systemMessage":"AFTER-OVERSIZED"}}\n'
+    # (10) R70-Cold-S1 + NIT-R70-01:
+    #      - [FIRST, 300_000B_MALFORMED\n, SURVIVOR-300K] and [600_000B_MALFORMED\n, SURVIVOR-600K]
+    #        both log oversized-line warnings and deliver trailing SURVIVOR intact!
+    #      - Q08d: non-'\n'-terminated tail (<= 1 MiB) gets trailing b"\n" so subsequent enqueue survives.
+    #      - Q08e: >1 MiB newline-free poison tail at EOF logs no-complete-lines warning and unlinks.
+    #      - Q07b: 0-byte queue file is unlinked immediately in-lock.
+    r70_300k_sid = "c6900031-1111-4111-8111-000000000031"
+    r70_300k_q = pending_queue_path(st_r68_s3, r70_300k_sid)
+    r70_300k_q.write_bytes(
+        b'{"systemMessage":{"systemMessage":"FIRST-300K"}}\n'
+        + (b"x" * 300_000)
+        + b'\n{"systemMessage":{"systemMessage":"SURVIVOR-300K"}}\n'
     )
-    os.chmod(r69_big_q, 0o600)
-    err_r69_big = io.StringIO()
-    big_steps_1, big_ack_1 = bridge_mod._drain_pending_steps_with_ack(
-        st_r68_s3, r69_big_sid, stderr=err_r69_big
-    )
-    assert big_steps_1 == []
-    assert big_ack_1 is not None
-    assert "exceeded" in err_r69_big.getvalue()
-    assert r69_big_q.is_file() and r69_big_q.stat().st_size < 50_000
-    assert drain_pending_steps(st_r68_s3, r69_big_sid) == [
-        {"systemMessage": {"systemMessage": "AFTER-OVERSIZED"}}
-    ]
-    assert not r69_big_q.exists()
+    os.chmod(r70_300k_q, 0o600)
+    err_r70_300k = io.StringIO()
+    got_300k: list[str] = []
+    for _ in range(10):
+        s_b, a_b = bridge_mod._drain_pending_steps_with_ack(
+            st_r68_s3, r70_300k_sid, stderr=err_r70_300k
+        )
+        if a_b is not None:
+            a_b()
+        got_300k.extend(item["systemMessage"]["systemMessage"] for item in s_b)
+        if not r70_300k_q.exists():
+            break
+    assert "exceeded" in err_r70_300k.getvalue()
+    assert got_300k == ["FIRST-300K", "SURVIVOR-300K"], got_300k
+    assert not r70_300k_q.exists()
 
+    r70_600k_sid = "c6900033-1111-4111-8111-000000000033"
+    r70_600k_q = pending_queue_path(st_r68_s3, r70_600k_sid)
+    r70_600k_q.write_bytes(
+        (b"y" * 600_000)
+        + b'\n{"systemMessage":{"systemMessage":"SURVIVOR-600K"}}\n'
+    )
+    os.chmod(r70_600k_q, 0o600)
+    err_r70_600k = io.StringIO()
+    got_600k: list[str] = []
+    for _ in range(10):
+        s_b, a_b = bridge_mod._drain_pending_steps_with_ack(
+            st_r68_s3, r70_600k_sid, stderr=err_r70_600k
+        )
+        if a_b is not None:
+            a_b()
+        got_600k.extend(item["systemMessage"]["systemMessage"] for item in s_b)
+        if not r70_600k_q.exists():
+            break
+    assert "exceeded" in err_r70_600k.getvalue()
+    assert got_600k == ["SURVIVOR-600K"], got_600k
+    assert not r70_600k_q.exists()
+
+    # Q08d: non-'\n'-terminated tail <= MAX_PENDING_QUEUE_FILE_BYTES gets trailing b"\n"
+    r70_q08d_sid = "c6900034-1111-4111-8111-000000000034"
+    enqueue_pending_steps(
+        st_r68_s3, r70_q08d_sid, [{"systemMessage": {"systemMessage": "Q08D-INIT"}}]
+    )
+    r70_q08d_q = pending_queue_path(st_r68_s3, r70_q08d_sid)
+    q08d_s1, q08d_ack1 = bridge_mod._drain_pending_steps_with_ack(st_r68_s3, r70_q08d_sid)
+    assert q08d_s1 == [{"systemMessage": {"systemMessage": "Q08D-INIT"}}]
+    assert q08d_ack1 is not None
+    # Externally append a valid JSONL entry WITHOUT trailing '\n'
+    with open(r70_q08d_q, "ab") as fh_q08d:
+        fh_q08d.write(b'{"systemMessage":{"systemMessage":"Q08D-NO-NL"}}')
+    q08d_ack1()
+    assert r70_q08d_q.is_file() and r70_q08d_q.read_bytes().endswith(b"\n")
+    enqueue_pending_steps(
+        st_r68_s3, r70_q08d_sid, [{"systemMessage": {"systemMessage": "Q08D-AFTER"}}]
+    )
+    assert drain_pending_steps(st_r68_s3, r70_q08d_sid) == [
+        {"systemMessage": {"systemMessage": "Q08D-NO-NL"}},
+        {"systemMessage": {"systemMessage": "Q08D-AFTER"}},
+    ]
+    assert not r70_q08d_q.exists()
+
+    # Q08e: >1 MiB newline-free poison tail at EOF logs no-complete-lines warning & unlinks
+    r70_q08e_sid = "c6900035-1111-4111-8111-000000000035"
+    enqueue_pending_steps(
+        st_r68_s3, r70_q08e_sid, [{"systemMessage": {"systemMessage": "Q08E-INIT"}}]
+    )
+    r70_q08e_q = pending_queue_path(st_r68_s3, r70_q08e_sid)
+    err_q08e = io.StringIO()
+    q08e_s1, q08e_ack1 = bridge_mod._drain_pending_steps_with_ack(
+        st_r68_s3, r70_q08e_sid, stderr=err_q08e
+    )
+    assert q08e_s1 == [{"systemMessage": {"systemMessage": "Q08E-INIT"}}]
+    assert q08e_ack1 is not None
+    with open(r70_q08e_q, "ab") as fh_q08e:
+        fh_q08e.write(b"p" * (bridge_mod.MAX_PENDING_QUEUE_FILE_BYTES + 100_000))
+    q08e_ack1()
+    assert "with no complete lines in retained window; unlinking" in err_q08e.getvalue()
+    assert not r70_q08e_q.exists()
+    assert not list(r70_q08e_q.parent.glob(f".{r70_q08e_q.name}.*.tmp"))
+
+    # Q07b: empty 0-byte queue file is unlinked immediately in-lock on drain
     r69_empty_sid = "c6900032-1111-4111-8111-000000000032"
     r69_empty_q = pending_queue_path(st_r68_s3, r69_empty_sid)
     r69_empty_q.write_bytes(b"")

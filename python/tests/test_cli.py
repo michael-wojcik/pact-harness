@@ -4263,18 +4263,31 @@ def test_r29_s3_doctor_verifies_hook_shim_nofollow_and_nonempty(
     finally:
         pact_cfg_path.write_text(orig_pact_cfg_text, encoding="utf-8")
 
-    # 10) R69-Cold-N2: _resolve_antigravity_default_socket propagates TypeError directly
-    #     instead of masking it via a dead fallback shim to antigravity.sock.
+    # 10) R69-Cold-N2 / MIN-R70-01: _resolve_antigravity_default_socket propagates TypeError
+    #     directly (exact 1 call, no fallback retry to 1-arg default_antigravity_socket_path).
     from pact_harness.adapters import antigravity_bridge as _ag_bridge_mod
 
-    def _raise_type_error(*_args: object, **_kwargs: object) -> Path:
+    n2_calls: list[tuple[object, ...]] = []
+
+    def _raise_type_error(*args: object, **_kwargs: object) -> Path:
+        n2_calls.append(args)
         raise TypeError("unexpected signature mismatch")
+
+    def _legacy_one_arg(state_root: Path) -> Path:
+        return state_root / "antigravity.sock"
 
     with monkeypatch.context() as mp_n2:
         mp_n2.setattr(
             _ag_bridge_mod, "default_antigravity_socket_path", _raise_type_error
         )
         with pytest.raises(TypeError, match="unexpected signature mismatch"):
+            cli._resolve_antigravity_default_socket(tmp_path, tmp_path)
+        assert n2_calls == [(tmp_path, tmp_path)]
+
+        mp_n2.setattr(
+            _ag_bridge_mod, "default_antigravity_socket_path", _legacy_one_arg
+        )
+        with pytest.raises(TypeError):
             cli._resolve_antigravity_default_socket(tmp_path, tmp_path)
 
 
