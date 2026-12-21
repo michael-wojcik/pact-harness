@@ -1081,21 +1081,145 @@ def test_board_journal_session_directory_rejects_malformed_project_id(
     assert resolved.parent.parent.name == valid_id
 
 
-def test_call_board_tool_rejects_unknown_adapter_namespace(tmp_path: Path) -> None:
+def test_call_board_tool_rejects_unknown_adapter_namespace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pact_harness.mcp import board_tools as board_tools_mod
+
     project = tmp_path / "project-unknown-adapter"
     project.mkdir()
     state_root = tmp_path / "state-unknown-adapter"
     state_root.mkdir()
-    for bad_adapter in ("dsh", "unknown-host"):
+    for bad_adapter in ("dsh", "claude-code", "unknown-host", "", "   ", 123, ["mcp"]):
         _error(
             call_board_tool(
                 "pact_team_create",
                 {"project_dir": str(project), "session_id": "s1", "team": "pact-test"},
-                ToolOptions(adapter_id=bad_adapter, state_root=state_root),
+                SimpleNamespace(adapter_id=bad_adapter, state_root=state_root),
             ),
             "invalid_namespace",
         )
     assert list(state_root.iterdir()) == []
+
+    # R73-Cold-S2: _board_namespace() runs BEFORE _state_root() so unsupported or
+    # non-string adapter_id values fail immediately without touching resolve_state_root().
+    observed_state_root_adapters: list[Any] = []
+
+    def _spy_resolve_state_root(*, adapter: Any = None, **kwargs: Any) -> Any:
+        observed_state_root_adapters.append(adapter)
+        return SimpleNamespace(path=state_root)
+
+    with monkeypatch.context() as mp_ns:
+        mp_ns.setattr(board_tools_mod, "resolve_state_root", _spy_resolve_state_root)
+        for bad_adapter in ("dsh", "claude-code", "unknown-host", "", 123, ["mcp"]):
+            _error(
+                call_board_tool(
+                    "pact_team_create",
+                    {"project_dir": str(project), "session_id": "s1", "team": "pact-test"},
+                    SimpleNamespace(adapter_id=bad_adapter, state_root=None),
+                ),
+                "invalid_namespace",
+            )
+        assert observed_state_root_adapters == []
+
+        # R73-Cold-S2: legacy "generic" and padded " generic " aliases normalize to "mcp"
+        # for both _board_namespace() and _state_root(), routing to the "kimi-code" namespace.
+        created = _ok(
+            call_board_tool(
+                "pact_team_create",
+                {"project_dir": str(project), "session_id": "s-generic", "team": "pact-generic"},
+                ToolOptions(adapter_id="generic", state_root=None),
+            )
+        )
+        assert observed_state_root_adapters == ["mcp"]
+
+        lead = {
+            "project_dir": str(project),
+            "session_id": "s-generic",
+            "team": "pact-generic",
+            "actor": {
+                "role": "lead",
+                "name": created["actor"]["name"],
+                "token": created["token"],
+            },
+        }
+        padded_get = _ok(
+            call_board_tool(
+                "pact_team_get",
+                lead,
+                ToolOptions(adapter_id=" generic ", state_root=None),
+            )
+        )
+        assert observed_state_root_adapters == ["mcp", "mcp"]
+        assert padded_get["team"]["name"] == "pact-generic"
+
+    # Verify "generic", " generic ", "mcp", and None all share the "kimi-code" namespace
+    # across board tools while staying strictly isolated from "antigravity".
+    generic_opts = ToolOptions(adapter_id="generic", state_root=state_root)
+    padded_opts = ToolOptions(adapter_id=" generic ", state_root=state_root)
+    mcp_opts = ToolOptions(adapter_id="mcp", state_root=state_root)
+    none_opts = SimpleNamespace(adapter_id=None, state_root=state_root)
+    ag_opts = ToolOptions(adapter_id="antigravity", state_root=state_root)
+
+    assert _ok(call_board_tool("pact_team_get", lead, mcp_opts))["team"]["name"] == "pact-generic"
+    assert _ok(call_board_tool("pact_team_get", lead, none_opts))["team"]["name"] == "pact-generic"
+
+    _ok(
+        call_board_tool(
+            "pact_member_add",
+            {**lead, "name": "coder", "agent_type": "pact-backend-coder"},
+            generic_opts,
+        )
+    )
+    created_task = _ok(
+        call_board_tool(
+            "pact_task_create",
+            {
+                **lead,
+                "task_id": "task-gen-1",
+                "subject": "Verify generic alias",
+                "description": "Board task created through generic alias",
+                "owner": "coder",
+            },
+            generic_opts,
+        )
+    )
+    assert created_task["task"]["id"] == "task-gen-1"
+    listed = _ok(call_board_tool("pact_task_list", lead, padded_opts))
+    assert [task["id"] for task in listed["tasks"]] == ["task-gen-1"]
+    sent = _ok(
+        call_board_tool(
+            "pact_message_send",
+            {
+                **lead,
+                "to": "coder",
+                "message": "Proceed via generic alias",
+                "task_id": "task-gen-1",
+            },
+            generic_opts,
+        )
+    )
+    assert sent["message"]["to"] == "coder"
+
+    assert (state_root / "kimi-code" / "board").is_dir()
+    assert not (state_root / "antigravity").exists()
+    _error(call_board_tool("pact_team_get", lead, ag_opts), "state_not_found")
+    ag_legacy = tmp_path / "ag-legacy-isolated"
+    ag_legacy.mkdir()
+    _ok(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "s-ag-only",
+                "team": "pact-ag-only",
+                "legacy_root": str(ag_legacy),
+            },
+            ag_opts,
+        )
+    )
+    _error(call_board_tool("pact_team_get", lead, ag_opts), "team_not_found")
 
 
 def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespace(
@@ -1180,10 +1304,17 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
         assert task["isError"] is False
         assert task["structuredContent"]["task"]["id"] == "ag-task"
     finally:
-        if process.stdin is not None:
-            process.stdin.close()
-        returncode = process.wait(timeout=30)
-        stderr = process.stderr.read() if process.stderr is not None else ""
+        stderr = ""
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+            returncode = process.wait(timeout=30)
+            stderr = process.stderr.read() if process.stderr is not None else ""
+        finally:
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
         if returncode != 0:
             raise AssertionError(stderr)
 

@@ -2025,6 +2025,78 @@ def test_warm_worker_seam_fallback_explicit_only_timeouts_and_validation(
             assert ".env" in denied["reason"] or "SACROSANCT" in denied["reason"]
             assert handle_hook_payload(benign_frame, warm_cfg) == {"decision": "allow"}
             assert _validate_warm_socket(worker.socket_path) is True
+
+            # R73-Cold-S1: Warm (warm_worker=True) vs Cold (warm_worker=False) parity
+            # on NUL-containing cwd frames (workspacePaths omitted) under default
+            # mode="shadow", enforce_gates=("git_commit_check",).
+            nul_sid = "c7300001-1111-4111-8111-000000000001"
+            st_r73_warm = tmp_path / "state-r73-warm"
+            st_r73_cold = tmp_path / "state-r73-cold"
+            cfg_r73_warm = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_root(),
+                state_root=st_r73_warm,
+                warm_socket=worker.socket_path,
+                warm_worker=True,
+                python=sys.executable,
+            )
+            cfg_r73_cold = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_root(),
+                state_root=st_r73_cold,
+                warm_worker=False,
+                python=sys.executable,
+            )
+            nul_pre_edit = {
+                "hookEventName": "PreToolUse",
+                "conversationId": nul_sid,
+                "cwd": "/ws/bad\x00cwd",
+                "toolCall": {
+                    "id": "toolu_r73_edit",
+                    "name": "edit_file",
+                    "args": {
+                        "Path": str(repo / "a.py"),
+                        "Target": "x",
+                        "Replacement": "y",
+                    },
+                },
+            }
+            warm_pre_res = handle_hook_payload(nul_pre_edit, cfg_r73_warm)
+            cold_pre_res = handle_hook_payload(nul_pre_edit, cfg_r73_cold)
+            assert warm_pre_res == {"decision": "allow"}, warm_pre_res
+            assert cold_pre_res == {"decision": "allow"}, cold_pre_res
+
+            nul_session_start = {
+                "hookEventName": "SessionStart",
+                "conversationId": nul_sid,
+                "cwd": "/ws/bad\x00cwd",
+            }
+            warm_ss_res = handle_hook_payload(nul_session_start, cfg_r73_warm)
+            cold_ss_res = handle_hook_payload(nul_session_start, cfg_r73_cold)
+            assert warm_ss_res == cold_ss_res, (warm_ss_res, cold_ss_res)
+            for label, ss_res, st_dir in (
+                ("warm", warm_ss_res, st_r73_warm),
+                ("cold", cold_ss_res, st_r73_cold),
+            ):
+                inject_steps = ss_res.get("injectSteps") or []
+                assert inject_steps, (label, ss_res)
+                assert any(
+                    "PACT guard unavailable" in json.dumps(step)
+                    for step in inject_steps
+                ), (label, inject_steps)
+                roles_data = json.loads(
+                    roles_state_path(st_dir).read_text(encoding="utf-8")
+                )["sessions"]
+                assert roles_data[nul_sid].get("bootstrappedSessionInit") is True, (
+                    label,
+                    roles_data,
+                )
+                team_cfg = st_dir / "teams" / f"session-{nul_sid[:8]}" / "config.json"
+                assert team_cfg.is_file(), (label, team_cfg)
         finally:
             worker.stop()
 

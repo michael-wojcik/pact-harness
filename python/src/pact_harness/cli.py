@@ -8204,8 +8204,13 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
     if plugin_root is None:
         print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
         return EXIT_PROBLEM
+    adapter_id = (
+        normalize_adapter_id(args.adapter)
+        if isinstance(args.adapter, str)
+        else args.adapter
+    )
     options = ToolOptions(
-        adapter_id=args.adapter,
+        adapter_id=adapter_id,
         plugin_root=plugin_root,
         state_root=Path(args.state_root) if args.state_root else None,
         python=args.python,

@@ -83,6 +83,8 @@ def test_an_unmarked_host_resolves_to_the_shipped_mcp_adapter(
 
 
 def test_the_generic_alias_reports_the_shipped_adapter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert cli.main(["capabilities", "--adapter", "generic", "--json"]) == 0
@@ -90,6 +92,132 @@ def test_the_generic_alias_reports_the_shipped_adapter(
     assert payload["adapter"] == "mcp"
     assert payload["implemented"] is True
     assert payload["tier"] == "T0"
+
+    # R73-Cold-S2: `pact mcp serve --adapter generic` (and whitespace-padded " generic ")
+    # normalizes ToolOptions.adapter_id -> "mcp" so both core tools (pact_status) and
+    # board tools (pact_team_create / pact_team_get) succeed, while `--adapter dsh` still
+    # fails board tools with `invalid_namespace`.
+    from pact_harness.mcp import server as mcp_server_mod
+
+    plugin_root = tmp_path / "generic-mcp-plugin"
+    (plugin_root / "hooks").mkdir(parents=True)
+    (plugin_root / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    state_root = tmp_path / "generic-mcp-state"
+    state_root.mkdir()
+    project_dir = tmp_path / "generic-mcp-project"
+    project_dir.mkdir()
+
+    observed_adapters: list[Any] = []
+    real_serve = mcp_server_mod.McpServer.serve
+
+    def _spy_serve(self: mcp_server_mod.McpServer, *args: Any, **kwargs: Any) -> int:
+        observed_adapters.append(self.options.adapter_id)
+        return real_serve(self, *args, **kwargs)
+
+    def _run_mcp_serve(adapter_arg: str, requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        stream = io.StringIO("".join(json.dumps(req) + "\n" for req in requests))
+        with monkeypatch.context() as mp_mcp:
+            mp_mcp.setattr(sys, "stdin", stream)
+            mp_mcp.setattr(mcp_server_mod.McpServer, "serve", _spy_serve)
+            rc = cli.main(
+                [
+                    "mcp",
+                    "serve",
+                    "--adapter",
+                    adapter_arg,
+                    "--plugin-root",
+                    str(plugin_root),
+                    "--state-root",
+                    str(state_root),
+                ]
+            )
+            captured = capsys.readouterr()
+        assert rc == cli.EXIT_OK, captured
+        return [json.loads(line) for line in captured.out.splitlines() if line.strip()]
+
+    generic_responses = _run_mcp_serve(
+        "generic",
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "pact_status", "arguments": {}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "pact_team_create",
+                    "arguments": {
+                        "project_dir": str(project_dir),
+                        "session_id": "s-cli-generic",
+                        "team": "pact-cli-generic",
+                    },
+                },
+            },
+        ],
+    )
+    assert observed_adapters == ["mcp"]
+    status_result = generic_responses[0]["result"]
+    assert status_result["isError"] is False, status_result
+    status_payload = json.loads(status_result["content"][0]["text"])
+    assert status_payload["adapter"] == "mcp"
+    create_result = generic_responses[1]["result"]
+    assert create_result["isError"] is False, create_result
+    created = create_result["structuredContent"]
+
+    padded_responses = _run_mcp_serve(
+        " generic ",
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "pact_team_get",
+                    "arguments": {
+                        "project_dir": str(project_dir),
+                        "session_id": "s-cli-generic",
+                        "team": "pact-cli-generic",
+                        "actor": {
+                            "role": "lead",
+                            "name": created["actor"]["name"],
+                            "token": created["token"],
+                        },
+                    },
+                },
+            },
+        ],
+    )
+    assert observed_adapters == ["mcp", "mcp"]
+    get_result = padded_responses[0]["result"]
+    assert get_result["isError"] is False, get_result
+    assert get_result["structuredContent"]["team"]["name"] == "pact-cli-generic"
+
+    dsh_responses = _run_mcp_serve(
+        "dsh",
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "pact_team_create",
+                    "arguments": {
+                        "project_dir": str(project_dir),
+                        "session_id": "s-cli-dsh",
+                        "team": "pact-cli-dsh",
+                    },
+                },
+            },
+        ],
+    )
+    assert observed_adapters == ["mcp", "mcp", "dsh"]
+    dsh_result = dsh_responses[0]["result"]
+    assert dsh_result["isError"] is True, dsh_result
+    assert dsh_result["structuredContent"]["error"]["code"] == "invalid_namespace"
 
 
 def test_a_plain_reinstall_preserves_the_block_and_reset_restores_defaults(

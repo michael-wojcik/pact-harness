@@ -273,6 +273,73 @@ def test_worker_evaluates_an_event(worker, tmp_path: Path) -> None:
         for d in cold_env_out["directives"]
     ), cold_env_out["directives"]
 
+    # R73-Cold-S1: NUL-containing cwd must produce structured launch_error (never
+    # unhandled ValueError) across cold launch_hook()/ColdTransport, run_forked()/
+    # ForkTransport, WarmTransport, and engine.evaluate() with 1:1 directive parity.
+    from pact_harness.runtime.transport import ColdTransport
+
+    nul_cwd = "/ws/bad\x00cwd"
+    cold_nul = launch_hook(ok_script, b"", env={}, python=sys.executable, cwd=nul_cwd)
+    cold_tx_nul = ColdTransport().run(
+        ok_script, b"", env={}, python=sys.executable, cwd=nul_cwd
+    )
+    fork_raw_nul = warm.run_forked(ok_script, b"", env={}, cwd=nul_cwd)
+    fork_tx_nul = warm.ForkTransport().run(
+        ok_script, b"", env={}, python=sys.executable, cwd=nul_cwd
+    )
+    for res_obj in (cold_nul, cold_tx_nul, fork_tx_nul):
+        assert res_obj.exit is None and res_obj.timed_out is False
+        assert res_obj.stdout == b"" and res_obj.stderr == b""
+        assert res_obj.launch_error is not None and "null" in res_obj.launch_error.lower(), res_obj
+    assert fork_raw_nul["exit"] is None and fork_raw_nul["timed_out"] is False
+    assert fork_raw_nul["stdout"] == b"" and fork_raw_nul["stderr"] == b""
+    assert (
+        isinstance(fork_raw_nul["launch_error"], str)
+        and "null" in fork_raw_nul["launch_error"].lower()
+    ), fork_raw_nul
+
+    nul_event = dsh_event(tmp_path)
+    nul_event["session"]["cwd"] = nul_cwd
+    nul_event["session"]["project_dir"] = str(tmp_path)
+    cold_nul_env = engine_evaluate(
+        EventV1.from_dict(nul_event),
+        EngineConfig(
+            adapter_id="dsh",
+            plugin_root=root,
+            state_root=tmp_path / "state-r73-cold",
+            python=sys.executable,
+            transport=ColdTransport(),
+        ),
+        adapter=get_adapter("dsh"),
+    ).to_dict()
+    fork_nul_env = engine_evaluate(
+        EventV1.from_dict(nul_event),
+        EngineConfig(
+            adapter_id="dsh",
+            plugin_root=root,
+            state_root=tmp_path / "state-r73-fork",
+            python=sys.executable,
+            transport=warm.ForkTransport(),
+        ),
+        adapter=get_adapter("dsh"),
+    ).to_dict()
+    cold_nul_sig = [
+        (d["kind"], d.get("rule"), d.get("info", {}).get("stage"), "null" in str(d.get("reason", "")).lower())
+        for d in cold_nul_env["directives"]
+    ]
+    fork_nul_sig = [
+        (d["kind"], d.get("rule"), d.get("info", {}).get("stage"), "null" in str(d.get("reason", "")).lower())
+        for d in fork_nul_env["directives"]
+    ]
+    assert cold_nul_sig == fork_nul_sig
+    assert any(
+        d["kind"] == "deny"
+        and "guard unavailable: hook launch failed:" in str(d.get("reason", ""))
+        and "null" in str(d.get("reason", "")).lower()
+        and d.get("info", {}).get("stage") == "launch"
+        for d in cold_nul_env["directives"]
+    ), cold_nul_env["directives"]
+
 
 def test_worker_reports_an_invalid_event(worker, tmp_path: Path) -> None:
     response = worker.transport.evaluate(
