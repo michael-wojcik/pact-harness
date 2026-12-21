@@ -2,21 +2,26 @@
 
 The archive is deliberately boring: SHA-256 names the object, mode 0444 makes
 it immutable by accident, and every read verifies the bytes against the name.
+
+Generator writes are anchored to directory descriptors so symlinked archive
+components and swapped target pathnames are never followed.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
-import tempfile
 from typing import Any
 
 
 _SHA256_NAME_RE = re.compile(r"[0-9a-f]{64}")
+_NOT_DIRECTORY_ERRNOS = frozenset({errno.ELOOP, errno.ENOTDIR})
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -35,12 +40,211 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _dir_open_flags() -> int:
+    return os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _open_directory_at(parent_fd: int, name: str, *, display_path: Path,
+                       description: str, create: bool) -> int:
+    flags = _dir_open_flags()
+    try:
+        return os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if not create:
+            raise
+    except OSError as exc:
+        if exc.errno in _NOT_DIRECTORY_ERRNOS:
+            raise ValueError(f"{description} is not a regular directory: {display_path}: {exc}") from exc
+        raise
+    try:
+        os.mkdir(name, 0o755, dir_fd=parent_fd)
+    except FileExistsError:
+        pass
+    try:
+        return os.open(name, flags, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno in _NOT_DIRECTORY_ERRNOS:
+            raise ValueError(f"{description} is not a regular directory: {display_path}: {exc}") from exc
+        raise
+
+
+def _open_resolved_directory(path: Path, *, create: bool, description: str) -> int:
+    """Walk an absolute resolved path from / using only dirfd-relative opens."""
+    if not path.is_absolute():
+        raise ValueError(f"{description} must be an absolute resolved path: {path}")
+    fd = os.open("/", _dir_open_flags())
+    try:
+        current = Path("/")
+        for part in path.parts[1:]:
+            if part in ("", ".", "/"):
+                continue
+            if part == "..":
+                raise ValueError(f"{description} contains an unresolved parent component: {path}")
+            current = current / part
+            next_fd = _open_directory_at(fd, part, display_path=current,
+                                         description=description, create=create)
+            os.close(fd)
+            fd = next_fd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _hash_open_fd(fd: int) -> str:
+    os.lseek(fd, 0, os.SEEK_SET)
+    digest = hashlib.sha256()
+    while True:
+        chunk = os.read(fd, 1024 * 1024)
+        if not chunk:
+            break
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _object_identity(entry_stat: os.stat_result) -> tuple[int, int]:
+    return entry_stat.st_dev, entry_stat.st_ino
+
+
+def _open_checked_object(scripts_fd: int, name: str, display_path: str,
+                         expected_identity: tuple[int, int]) -> tuple[int, os.stat_result]:
+    """Open via scripts dirfd, then verify the opened inode and its content."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(name, flags, dir_fd=scripts_fd)
+    except OSError as exc:
+        if exc.errno in _NOT_DIRECTORY_ERRNOS:
+            raise ValueError(f"archive object is a symlink or not a regular file: {display_path}: {exc}") from exc
+        raise ValueError(f"archive object cannot be opened safely: {display_path}: {exc}") from exc
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError(f"archive object is not a regular file: {display_path}")
+        if opened.st_nlink != 1:
+            raise ValueError(f"archive object has unexpected hard links: {display_path}")
+        if _object_identity(opened) != expected_identity:
+            raise ValueError(f"archive object changed during validation: {display_path}")
+        if _hash_open_fd(fd) != name:
+            raise ValueError(f"archive collision/corruption for {name}")
+        return fd, opened
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _assert_anchored_object(scripts_fd: int, name: str, display_path: str,
+                            expected_identity: tuple[int, int], *,
+                            expected_mode: int | None = None) -> os.stat_result:
+    """Confirm the anchored pathname still names the verified inode."""
+    try:
+        entry = os.stat(name, dir_fd=scripts_fd, follow_symlinks=False)
+    except OSError as exc:
+        raise ValueError(f"archive object changed during validation: {display_path}: {exc}") from exc
+    if stat.S_ISLNK(entry.st_mode):
+        raise ValueError(f"archive object changed into a symlink: {display_path}")
+    if not stat.S_ISREG(entry.st_mode):
+        raise ValueError(f"archive object is not a regular file: {display_path}")
+    if entry.st_nlink != 1:
+        raise ValueError(f"archive object has unexpected hard links: {display_path}")
+    if _object_identity(entry) != expected_identity:
+        raise ValueError(f"archive object changed during validation: {display_path}")
+    if expected_mode is not None and stat.S_IMODE(entry.st_mode) != expected_mode:
+        raise IOError(f"archive object mode is not {expected_mode:04o}: {display_path}")
+    return entry
+
+
+def _archive_existing_object(scripts_fd: int, digest: str, entry_stat: os.stat_result,
+                             display_path: str) -> None:
+    identity = _object_identity(entry_stat)
+    fd, _opened = _open_checked_object(scripts_fd, digest, display_path, identity)
+    try:
+        os.fchmod(fd, 0o444)
+        after = os.fstat(fd)
+        if not stat.S_ISREG(after.st_mode):
+            raise ValueError(f"archive object is not a regular file: {display_path}")
+        if _object_identity(after) != identity:
+            raise ValueError(f"archive object changed during normalization: {display_path}")
+        if after.st_nlink == 0:
+            raise ValueError(f"archive object was unlinked during normalization: {display_path}")
+        if after.st_nlink != 1:
+            raise ValueError(f"archive object has unexpected hard links: {display_path}")
+        if stat.S_IMODE(after.st_mode) != 0o444:
+            raise IOError(f"archive object mode was not normalized to 0444: {display_path}")
+        if _hash_open_fd(fd) != digest:
+            raise IOError(f"archived object hash mismatch after read-only normalization: {display_path}")
+        _assert_anchored_object(scripts_fd, digest, display_path, identity, expected_mode=0o444)
+    finally:
+        os.close(fd)
+
+
+def _archive_new_object(scripts_fd: int, digest: str, data: bytes, display_path: str) -> None:
+    create_flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    tmp_name: str | None = None
+    fd: int | None = None
+    for _attempt in range(128):
+        candidate = f".archive-{secrets.token_hex(12)}.tmp"
+        try:
+            fd = os.open(candidate, create_flags, 0o600, dir_fd=scripts_fd)
+        except FileExistsError:
+            continue
+        tmp_name = candidate
+        break
+    if fd is None or tmp_name is None:
+        raise OSError("unable to allocate a unique archive temporary object")
+    try:
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError(f"short write creating archive object: {display_path}")
+            view = view[written:]
+        os.fsync(fd)
+        os.fchmod(fd, 0o444)
+        temp_stat = os.fstat(fd)
+        if not stat.S_ISREG(temp_stat.st_mode) or temp_stat.st_nlink != 1:
+            raise IOError(f"archive temporary object is not a single-link regular file: {display_path}")
+        if stat.S_IMODE(temp_stat.st_mode) != 0o444:
+            raise IOError(f"archive temporary object mode was not normalized to 0444: {display_path}")
+        if _hash_open_fd(fd) != digest:
+            raise IOError(f"archived object hash mismatch after write: {display_path}")
+        identity = _object_identity(temp_stat)
+        os.replace(tmp_name, digest, src_dir_fd=scripts_fd, dst_dir_fd=scripts_fd)
+        # The temporary name is consumed by replace; do not unlink this name on
+        # a later verification error, because it now names the published object.
+        tmp_name = None
+        _assert_anchored_object(scripts_fd, digest, display_path, identity, expected_mode=0o444)
+        target_fd, _opened = _open_checked_object(scripts_fd, digest, display_path, identity)
+        try:
+            target_stat = os.fstat(target_fd)
+            if target_stat.st_nlink != 1:
+                raise IOError(f"archive object has unexpected hard links: {display_path}")
+            if stat.S_IMODE(target_stat.st_mode) != 0o444:
+                raise IOError(f"archive object mode was not normalized to 0444: {display_path}")
+            if _hash_open_fd(target_fd) != digest:
+                raise IOError(f"archived object hash mismatch after write: {display_path}")
+            _assert_anchored_object(scripts_fd, digest, display_path, identity, expected_mode=0o444)
+        finally:
+            os.close(target_fd)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name, dir_fd=scripts_fd)
+            except FileNotFoundError:
+                pass
+
+
 def archive_script(source: Path | bytes, archive_root: Path, *, source_path: str | None = None) -> dict[str, Any]:
     """Store the exact bytes before execution and verify them after writing.
 
     archive_root is the evidence root; objects live at
-    archive_root/archive/scripts/<sha256>.  An existing object is accepted only
-    if its bytes and read-only mode are intact.  Nothing writable is left behind.
+    archive_root/archive/scripts/<sha256>.  The resolved root and archive
+    directories are traversed with dirfd-relative O_DIRECTORY|O_NOFOLLOW
+    opens, and an existing object is accepted only if the opened inode is a
+    single-link regular file whose bytes hash to its name; that same fd is
+    chmodded to 0444 after verification.  Hardlinked, symlinked, corrupt, or
+    swapped objects fail closed.  Nothing writable is left behind.
     """
     root = Path(archive_root).resolve()
     if isinstance(source, (bytes, bytearray)):
@@ -51,36 +255,49 @@ def archive_script(source: Path | bytes, archive_root: Path, *, source_path: str
         data = src.read_bytes()
         logical = source_path or src.name
     digest = sha256_bytes(data)
-    scripts = root / "archive" / "scripts"
-    scripts.mkdir(parents=True, exist_ok=True)
-    target = scripts / digest
+    scripts_display = str(root / "archive" / "scripts")
+    target_display = str(root / "archive" / "scripts" / digest)
+    root_fd = _open_resolved_directory(root, create=True, description="archive root directory")
     try:
-        existing_stat = target.lstat()
-    except FileNotFoundError:
-        existing_stat = None
-    if existing_stat is not None:
-        if stat.S_ISLNK(existing_stat.st_mode) or not stat.S_ISREG(existing_stat.st_mode):
-            raise ValueError(f"archive object is not a regular file: {target}")
-        if sha256_file(target) != digest:
-            raise ValueError(f"archive collision/corruption for {digest}")
-        os.chmod(target, 0o444)
-    else:
-        fd, tmp_name = tempfile.mkstemp(prefix=".archive-", dir=str(scripts))
+        archive_fd = _open_directory_at(root_fd, "archive", display_path=root / "archive",
+                                        description="archive directory", create=True)
         try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(data)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.chmod(tmp_name, 0o444)
-            os.replace(tmp_name, target)
+            scripts_fd = _open_directory_at(archive_fd, "scripts", display_path=Path(scripts_display),
+                                            description="archive scripts directory", create=True)
+            try:
+                try:
+                    existing_stat = os.stat(digest, dir_fd=scripts_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    existing_stat = None
+                if existing_stat is not None:
+                    if stat.S_ISLNK(existing_stat.st_mode) or not stat.S_ISREG(existing_stat.st_mode):
+                        raise ValueError(f"archive object is not a regular file: {target_display}")
+                    if existing_stat.st_nlink != 1:
+                        raise ValueError(f"archive object has unexpected hard links: {target_display}")
+                    _archive_existing_object(scripts_fd, digest, existing_stat, target_display)
+                else:
+                    _archive_new_object(scripts_fd, digest, data, target_display)
+                # Mandatory anchored read-after-write, not a trust-the-write check.
+                final_stat = os.stat(digest, dir_fd=scripts_fd, follow_symlinks=False)
+                if stat.S_ISLNK(final_stat.st_mode) or not stat.S_ISREG(final_stat.st_mode):
+                    raise ValueError(f"archive object is not a regular file: {target_display}")
+                if final_stat.st_nlink != 1:
+                    raise IOError(f"archive object has unexpected hard links: {target_display}")
+                if stat.S_IMODE(final_stat.st_mode) & 0o222:
+                    raise IOError(f"archived object is writable: {target_display}")
+                final_fd, _final_opened = _open_checked_object(scripts_fd, digest, target_display,
+                                                               _object_identity(final_stat))
+                try:
+                    if _hash_open_fd(final_fd) != digest:
+                        raise IOError(f"archived object hash mismatch after write: {target_display}")
+                finally:
+                    os.close(final_fd)
+            finally:
+                os.close(scripts_fd)
         finally:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-    # Mandatory read-after-write, not a trust-the-write check.
-    if sha256_file(target) != digest:
-        raise IOError(f"archived object hash mismatch after write: {target}")
-    if stat.S_IMODE(target.stat().st_mode) & 0o222:
-        raise IOError(f"archived object is writable: {target}")
+            os.close(archive_fd)
+    finally:
+        os.close(root_fd)
     return {
         "path": logical,
         "sha256": digest,
@@ -93,91 +310,107 @@ def archive_script(source: Path | bytes, archive_root: Path, *, source_path: str
 def normalize_existing_archive_objects(archive_root: Path) -> int:
     """Restore mode 0444 on already-valid archive objects before generation.
 
-    This is a generator-only write path.  Verification and audit must continue
-    to report writable objects rather than repairing them.  Every existing
-    entry is validated before any mode is changed: names must be lowercase
-    SHA-256 digests, entries must be regular non-symlink files, and their
-    bytes must hash to the filename.  Anything else fails closed without
-    following links or normalizing foreign/corrupt entries.
+    This is a generator-only write path; verification and audit never call it
+    and continue to report writable objects.  The first pass validates every
+    entry through the opened scripts directory: names must be lowercase SHA-256
+    digests, entries must be regular non-symlink single-link files, and bytes
+    hashed from an O_NOFOLLOW-opened fd must equal the name.  Nothing is
+    chmodded until that complete prevalidation succeeds.
+
+    The second pass reopens and freshly revalidates only writable entries,
+    fchmods the verified fd to 0444, confirms exact mode/content, and checks
+    that the anchored pathname still names that same inode.  Already-0444
+    entries are prevalidated in pass one and deliberately skipped in pass two.
+    This sequential pass is not a cross-file transaction: if a later runtime
+    fchmod or verification fails, the error propagates and objects already
+    normalized earlier remain 0444.  There is no rollback.  Hardlinks
+    (st_nlink != 1) are rejected because changing one inode's mode would also
+    change any outside hardlink alias.
     """
     root = Path(archive_root).resolve()
     archive_dir = root / "archive"
-    try:
-        archive_stat = archive_dir.lstat()
-    except FileNotFoundError:
-        return 0
-    if stat.S_ISLNK(archive_stat.st_mode) or not stat.S_ISDIR(archive_stat.st_mode):
-        raise ValueError(f"archive directory is not a regular directory: {archive_dir}")
     scripts = archive_dir / "scripts"
     try:
-        scripts_stat = scripts.lstat()
+        root_fd = _open_resolved_directory(root, create=False, description="archive root directory")
     except FileNotFoundError:
         return 0
-    if stat.S_ISLNK(scripts_stat.st_mode) or not stat.S_ISDIR(scripts_stat.st_mode):
-        raise ValueError(f"archive scripts directory is not a regular directory: {scripts}")
+    try:
+        try:
+            archive_fd = _open_directory_at(root_fd, "archive", display_path=archive_dir,
+                                            description="archive directory", create=False)
+        except FileNotFoundError:
+            return 0
+        try:
+            try:
+                scripts_fd = _open_directory_at(archive_fd, "scripts", display_path=scripts,
+                                                description="archive scripts directory", create=False)
+            except FileNotFoundError:
+                return 0
+            try:
+                validated: list[tuple[str, tuple[int, int], int]] = []
+                for name in sorted(os.listdir(scripts_fd)):
+                    display_path = str(scripts / name)
+                    if not _SHA256_NAME_RE.fullmatch(name):
+                        raise ValueError(f"archive contains non-content-addressed entry: {display_path}")
+                    try:
+                        entry_stat = os.stat(name, dir_fd=scripts_fd, follow_symlinks=False)
+                    except OSError as exc:
+                        raise ValueError(f"archive object cannot be inspected safely: {display_path}: {exc}") from exc
+                    if stat.S_ISLNK(entry_stat.st_mode):
+                        raise ValueError(f"archive object is a symlink: {display_path}")
+                    if not stat.S_ISREG(entry_stat.st_mode):
+                        raise ValueError(f"archive object is not a regular file: {display_path}")
+                    if entry_stat.st_nlink != 1:
+                        raise ValueError(f"archive object has unexpected hard links: {display_path}")
+                    identity = _object_identity(entry_stat)
+                    fd, opened = _open_checked_object(scripts_fd, name, display_path, identity)
+                    os.close(fd)
+                    validated.append((name, identity, stat.S_IMODE(opened.st_mode)))
 
-    def read_verified(path: Path, expected_stat: os.stat_result) -> tuple[tuple[int, int], str, os.stat_result]:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        try:
-            fd = os.open(path, flags)
-        except OSError as exc:
-            raise ValueError(f"archive object cannot be opened safely: {path}: {exc}") from exc
-        try:
-            opened_stat = os.fstat(fd)
-            if (not stat.S_ISREG(opened_stat.st_mode)
-                    or (opened_stat.st_dev, opened_stat.st_ino) != (expected_stat.st_dev, expected_stat.st_ino)):
-                raise ValueError(f"archive object changed during validation: {path}")
-            digest = hashlib.sha256()
-            while True:
-                chunk = os.read(fd, 1024 * 1024)
-                if not chunk:
-                    break
-                digest.update(chunk)
-            if digest.hexdigest() != path.name:
-                raise ValueError(f"archive collision/corruption for {path.name}")
-            return (opened_stat.st_dev, opened_stat.st_ino), digest.hexdigest(), opened_stat
+                changed = 0
+                for name, identity, mode in validated:
+                    if mode == 0o444:
+                        continue
+                    display_path = str(scripts / name)
+                    try:
+                        entry_stat = os.stat(name, dir_fd=scripts_fd, follow_symlinks=False)
+                    except OSError as exc:
+                        raise ValueError(f"archive object changed during normalization: {display_path}: {exc}") from exc
+                    if stat.S_ISLNK(entry_stat.st_mode):
+                        raise ValueError(f"archive object is a symlink: {display_path}")
+                    if not stat.S_ISREG(entry_stat.st_mode):
+                        raise ValueError(f"archive object is not a regular file: {display_path}")
+                    if entry_stat.st_nlink != 1:
+                        raise ValueError(f"archive object has unexpected hard links: {display_path}")
+                    if _object_identity(entry_stat) != identity:
+                        raise ValueError(f"archive object changed during normalization: {display_path}")
+                    fd, _opened = _open_checked_object(scripts_fd, name, display_path, identity)
+                    try:
+                        os.fchmod(fd, 0o444)
+                        after = os.fstat(fd)
+                        if not stat.S_ISREG(after.st_mode):
+                            raise ValueError(f"archive object is not a regular file: {display_path}")
+                        if _object_identity(after) != identity:
+                            raise ValueError(f"archive object changed during normalization: {display_path}")
+                        if after.st_nlink == 0:
+                            raise ValueError(f"archive object was unlinked during normalization: {display_path}")
+                        if after.st_nlink != 1:
+                            raise ValueError(f"archive object has unexpected hard links: {display_path}")
+                        if stat.S_IMODE(after.st_mode) != 0o444:
+                            raise IOError(f"archive object mode was not normalized to 0444: {display_path}")
+                        if _hash_open_fd(fd) != name:
+                            raise IOError(f"archive object content changed during normalization: {display_path}")
+                        _assert_anchored_object(scripts_fd, name, display_path, identity, expected_mode=0o444)
+                        changed += 1
+                    finally:
+                        os.close(fd)
+                return changed
+            finally:
+                os.close(scripts_fd)
         finally:
-            os.close(fd)
-
-    validated: list[tuple[Path, tuple[int, int], int]] = []
-    for path in sorted(scripts.iterdir(), key=lambda item: item.name):
-        if not _SHA256_NAME_RE.fullmatch(path.name):
-            raise ValueError(f"archive contains non-content-addressed entry: {path}")
-        try:
-            entry_stat = path.lstat()
-        except OSError as exc:
-            raise ValueError(f"archive object cannot be inspected safely: {path}: {exc}") from exc
-        if stat.S_ISLNK(entry_stat.st_mode):
-            raise ValueError(f"archive object is a symlink: {path}")
-        if not stat.S_ISREG(entry_stat.st_mode):
-            raise ValueError(f"archive object is not a regular file: {path}")
-        identity, _digest, opened_stat = read_verified(path, entry_stat)
-        validated.append((path, identity, stat.S_IMODE(opened_stat.st_mode)))
-
-    changed = 0
-    for path, identity, mode in validated:
-        if mode == 0o444:
-            continue
-        entry_stat = path.lstat()
-        if stat.S_ISLNK(entry_stat.st_mode) or not stat.S_ISREG(entry_stat.st_mode):
-            raise ValueError(f"archive object is not a regular file: {path}")
-        opened_identity, _digest, opened_stat = read_verified(path, entry_stat)
-        if opened_identity != identity:
-            raise ValueError(f"archive object changed before normalization: {path}")
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags)
-        try:
-            opened_stat = os.fstat(fd)
-            if (not stat.S_ISREG(opened_stat.st_mode)
-                    or (opened_stat.st_dev, opened_stat.st_ino) != identity):
-                raise ValueError(f"archive object changed before normalization: {path}")
-            os.fchmod(fd, 0o444)
-            if stat.S_IMODE(os.fstat(fd).st_mode) != 0o444:
-                raise IOError(f"archive object mode was not normalized to 0444: {path}")
-            changed += 1
-        finally:
-            os.close(fd)
-    return changed
+            os.close(archive_fd)
+    finally:
+        os.close(root_fd)
 
 
 def verify_archive(root: Path) -> dict[str, Any]:

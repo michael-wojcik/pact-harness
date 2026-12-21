@@ -731,6 +731,7 @@ def test_archive_audit_paths_report_writable_object_without_repairing(tmp_path, 
     ("stray_temp", "non-content-addressed"),
     ("symlink", "symlink"),
     ("broken_symlink", "symlink"),
+    ("hardlink", "unexpected hard links"),
     ("directory", "not a regular file"),
     ("fifo", "not a regular file"),
 ])
@@ -765,6 +766,9 @@ def test_generator_archive_normalization_fails_closed_without_partial_repair(tmp
     elif case == "broken_symlink":
         bad = scripts / ("f" * 64)
         os.symlink(tmp_path / "missing-target", bad)
+    elif case == "hardlink":
+        bad = scripts / ("f" * 64)
+        os.link(outside, bad)
     elif case == "directory":
         bad = scripts / ("f" * 64)
         bad.mkdir()
@@ -831,6 +835,208 @@ def test_archive_script_rejects_dangling_symlink_without_replacing_it(tmp_path):
     with pytest.raises(ValueError, match="not a regular file"):
         archive.archive_script(payload, root, source_path="fresh-script.py")
     assert target.is_symlink() and not missing.exists()
+
+
+# R33 SEC-R32-01/02/03: anchored dirfd operations, hardlink rejection, and truthful non-transactionality.
+def test_archive_script_creates_missing_real_directories_and_returns_binding(tmp_path):
+    root = tmp_path / "new-parent" / "evidence"
+    payload = b"fresh archived script via missing directories\n"
+    result = archive.archive_script(payload, root, source_path="fresh-script.py")
+    digest = archive.sha256_bytes(payload)
+    target = root / "archive" / "scripts" / digest
+    assert result == {
+        "path": "fresh-script.py",
+        "sha256": digest,
+        "archivePath": "archive/scripts/" + digest,
+        "bytes": len(payload),
+        "mode": "0444",
+    }
+    assert target.read_bytes() == payload
+    assert stat.S_IMODE(target.stat().st_mode) == 0o444
+    assert archive.verify_archive(root)["archive_verify"] is True
+
+
+@pytest.mark.parametrize("layout", ["archive_symlink", "scripts_symlink", "archive_file", "scripts_file"])
+def test_archive_script_rejects_bad_archive_directories_without_outside_writes(tmp_path, layout):
+    root = tmp_path / "evidence"
+    root.mkdir()
+    payload = b"attempted external archive write\n"
+    digest = archive.sha256_bytes(payload)
+    external = tmp_path / "external"
+    if layout == "archive_symlink":
+        outside_scripts = external / "archive" / "scripts"
+        outside_scripts.mkdir(parents=True)
+        os.symlink(external / "archive", root / "archive")
+    elif layout == "scripts_symlink":
+        outside_scripts = external / "scripts"
+        outside_scripts.mkdir(parents=True)
+        (root / "archive").mkdir()
+        os.symlink(outside_scripts, root / "archive" / "scripts")
+    elif layout == "archive_file":
+        outside_scripts = external / "scripts"
+        outside_scripts.mkdir(parents=True)
+        (root / "archive").write_text("not a directory\n", encoding="utf-8")
+    else:
+        outside_scripts = external / "scripts"
+        outside_scripts.mkdir(parents=True)
+        (root / "archive").mkdir()
+        (root / "archive" / "scripts").write_text("not a directory\n", encoding="utf-8")
+    sentinel = outside_scripts / "outside-sentinel.txt"
+    sentinel.write_text("outside stays untouched\n", encoding="utf-8")
+    sentinel.chmod(0o644)
+
+    with pytest.raises(ValueError, match="not a regular directory"):
+        archive.archive_script(payload, root, source_path="outside-attempt.py")
+    assert not (outside_scripts / digest).exists()
+    assert sorted(p.name for p in outside_scripts.iterdir()) == ["outside-sentinel.txt"]
+    assert sentinel.read_text(encoding="utf-8") == "outside stays untouched\n"
+    assert stat.S_IMODE(sentinel.stat().st_mode) == 0o644
+
+
+def test_archive_script_normalizes_valid_existing_object_via_verified_fd(tmp_path):
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    payload = b"existing valid writable archive object\n"
+    digest = archive.sha256_bytes(payload)
+    target = scripts / digest
+    target.write_bytes(payload)
+    target.chmod(0o644)
+    result = archive.archive_script(payload, root, source_path="existing.py")
+    assert result["sha256"] == digest and result["mode"] == "0444"
+    assert target.read_bytes() == payload
+    assert stat.S_IMODE(target.stat().st_mode) == 0o444
+    assert archive.verify_archive(root)["archive_verify"] is True
+    assert archive.archive_script(payload, root, source_path="existing.py") == result
+    assert stat.S_IMODE(target.stat().st_mode) == 0o444
+
+
+def test_archive_script_existing_target_race_swap_cannot_chmod_outside_victim(tmp_path, monkeypatch):
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    payload = b"equal-content race victim bytes\n"
+    digest = archive.sha256_bytes(payload)
+    target = scripts / digest
+    target.write_bytes(payload)
+    target.chmod(0o644)
+    victim = tmp_path / "outside-victim.txt"
+    victim.write_bytes(payload)
+    victim.chmod(0o640)
+    real_hash = archive._hash_open_fd
+    swapped = False
+
+    def racing_hash(fd):
+        nonlocal swapped
+        actual = real_hash(fd)
+        if not swapped:
+            os.unlink(target)
+            os.symlink(victim, target)
+            swapped = True
+        return actual
+
+    monkeypatch.setattr(archive, "_hash_open_fd", racing_hash)
+    with pytest.raises(ValueError, match="unlinked during normalization|changed into a symlink"):
+        archive.archive_script(payload, root, source_path="race.py")
+    assert swapped is True
+    assert target.is_symlink()
+    assert victim.read_bytes() == payload
+    assert stat.S_IMODE(victim.stat().st_mode) == 0o640
+
+
+def test_archive_script_rejects_existing_hardlink_without_chmodding_outside_alias(tmp_path):
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    payload = b"hardlinked outside archive victim\n"
+    digest = archive.sha256_bytes(payload)
+    target = scripts / digest
+    outside = tmp_path / "outside-victim.txt"
+    outside.write_bytes(payload)
+    outside.chmod(0o644)
+    os.link(outside, target)
+    assert target.stat().st_nlink == outside.stat().st_nlink == 2
+
+    with pytest.raises(ValueError, match="unexpected hard links"):
+        archive.archive_script(payload, root, source_path="hardlink.py")
+    assert target.read_bytes() == outside.read_bytes() == payload
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o644
+    assert target.stat().st_nlink == outside.stat().st_nlink == 2
+
+
+def test_generator_archive_normalization_rejects_hardlink_without_chmodding_outside_alias(tmp_path):
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    payload = b"normalization must not chmod through a hardlink\n"
+    digest = archive.sha256_bytes(payload)
+    target = scripts / digest
+    outside = tmp_path / "outside-victim.txt"
+    outside.write_bytes(payload)
+    outside.chmod(0o644)
+    os.link(outside, target)
+
+    with pytest.raises(ValueError, match="unexpected hard links"):
+        archive.normalize_existing_archive_objects(root)
+    assert target.read_bytes() == outside.read_bytes() == payload
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o644
+    assert target.stat().st_nlink == outside.stat().st_nlink == 2
+
+
+def test_generator_archive_normalization_second_pass_failure_propagates_without_rollback(tmp_path, monkeypatch):
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    payloads = [b"first sorted dirty archived script\n", b"second sorted dirty archived script\n"]
+    objects = sorted((archive.sha256_bytes(payload), payload) for payload in payloads)
+    first = scripts / objects[0][0]
+    second = scripts / objects[1][0]
+    for digest, payload in objects:
+        obj = scripts / digest
+        obj.write_bytes(payload)
+        obj.chmod(0o644)
+    real_fchmod = archive.os.fchmod
+    calls = []
+
+    def fail_on_second_fchmod(fd, mode):
+        calls.append((fd, mode))
+        if len(calls) == 2:
+            raise PermissionError("simulated later UF_IMMUTABLE failure")
+        return real_fchmod(fd, mode)
+
+    monkeypatch.setattr(archive.os, "fchmod", fail_on_second_fchmod)
+    with pytest.raises(PermissionError, match="simulated later UF_IMMUTABLE failure"):
+        archive.normalize_existing_archive_objects(root)
+    assert len(calls) == 2
+    assert first.read_bytes() == objects[0][1]
+    assert second.read_bytes() == objects[1][1]
+    # The sequential second pass is intentionally not a cross-file transaction:
+    # the earlier object stays normalized and the later failure is surfaced.
+    assert stat.S_IMODE(first.stat().st_mode) == 0o444
+    assert stat.S_IMODE(second.stat().st_mode) == 0o644
+    verified = archive.verify_archive(root)
+    assert verified["archive_verify"] is False
+    writable = [e for e in verified["errors"] if e.get("code") == "archive_object_writable"]
+    assert [e["path"] for e in writable] == ["archive/scripts/" + objects[1][0]]
+
+
+def test_archive_script_cleans_up_anchored_temp_when_replace_fails(tmp_path, monkeypatch):
+    root = tmp_path / "evidence"
+    root.mkdir()
+    attempted = []
+
+    def fail_replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        attempted.append((src, dst, src_dir_fd, dst_dir_fd))
+        raise OSError("simulated anchored replace failure")
+
+    monkeypatch.setattr(archive.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="simulated anchored replace failure"):
+        archive.archive_script(b"temp cleanup payload\n", root, source_path="cleanup.py")
+    assert len(attempted) == 1 and attempted[0][2] == attempted[0][3] is not None
+    scripts = root / "archive" / "scripts"
+    assert scripts.is_dir() and list(scripts.iterdir()) == []
 
 
 def _fake_frozen_root(tmp_path: Path) -> Path:
