@@ -306,3 +306,22 @@ def test_r43_c_b2_compile_playbook_rejects_escaping_agent_and_command_symlinks(
     (dir_ref / "reference" / "subdir.md").mkdir(parents=True)
     with pytest.raises(PlaybookError, match="reference source is not a file"):
         compile_playbook(dir_ref, platform="antigravity")
+
+    # 11) R64-C-S1: Self-referential symlink loops (Python 3.12 RuntimeError) raise
+    #     PlaybookError cleanly instead of leaking an uncaught RuntimeError.
+    loop_proto = _make_minimal_plugin("loop-proto-file")
+    (loop_proto / "protocols").mkdir()
+    (loop_proto / "protocols" / "loop.md").symlink_to("loop.md")
+    with pytest.raises(PlaybookError, match="cannot resolve"):
+        compile_playbook(loop_proto, platform="antigravity")
+
+    loop_ref = _make_minimal_plugin("loop-ref-file")
+    (loop_ref / "reference").mkdir()
+    (loop_ref / "reference" / "loop.md").symlink_to("loop.md")
+    with pytest.raises(PlaybookError, match="cannot resolve"):
+        compile_playbook(loop_ref, platform="antigravity")
+
+    loop_root = tmp_path / "loop-plugin-root"
+    loop_root.symlink_to("loop-plugin-root")
+    with pytest.raises(PlaybookError, match="cannot resolve"):
+        compile_playbook(loop_root, platform="antigravity")

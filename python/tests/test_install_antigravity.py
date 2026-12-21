@@ -5697,6 +5697,34 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert adv_lines[4] == f"BARE = {expected_adv_skill}/a {expected_adv_root}/b"
     assert adv_lines[5] == "UNTOUCHED = $CLAUDE_SKILL_DIR_EXTRA $CLAUDE_PLUGIN_ROOT_EXTRA"
 
+    # R64-Cold-N1: explicit resolved_plugin_root maps ${CLAUDE_PLUGIN_ROOT} to the
+    # vendored plugin root on global installs and to portable ${PACT_PLUGIN_ROOT}
+    # on workspace installs (zero host-path leak).
+    vendored_root = Path("/opt/vendored/pact-plugin")
+    adv_global_root = _rewrite_skill_dir_refs(
+        adv_sample,
+        skill_name="pact-memory",
+        destination=adversarial_dest,
+        scope="global",
+        resolved_plugin_root=vendored_root,
+    ).splitlines()
+    assert adv_global_root[2] == f'CMD = python3 "{expected_adv_skill}/scripts/cli.py"'
+    assert adv_global_root[3] == f'ROOT = "{vendored_root}/hooks"'
+    assert adv_global_root[4] == f"BARE = {expected_adv_skill}/a {vendored_root}/b"
+
+    adv_ws_root = _rewrite_skill_dir_refs(
+        adv_sample,
+        skill_name="pact-memory",
+        destination=adversarial_dest,
+        scope="workspace",
+        resolved_plugin_root=vendored_root,
+    ).splitlines()
+    expected_ws_skill = f".agents/plugins/{PLUGIN_NAME}/skills/pact-memory"
+    assert adv_ws_root[2] == f'CMD = python3 "{expected_ws_skill}/scripts/cli.py"'
+    assert adv_ws_root[3] == 'ROOT = "${PACT_PLUGIN_ROOT}/hooks"'
+    assert adv_ws_root[4] == f"BARE = {expected_ws_skill}/a ${{PACT_PLUGIN_ROOT}}/b"
+    assert str(vendored_root) not in "\n".join(adv_ws_root)
+
     # (e) R56-C-S1: non-wrapped and wrapped vendored skills rewrite upstream
     #     ../../commands/<stem>.md and ../../../commands/<stem>.md links at every depth,
     #     with Step-8c split-skill #anchor retargeting and zero double-prefixing.
@@ -5842,6 +5870,222 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         portable_plugin_root_note=True,
     )
     assert len(extreme_wrapped.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+
+    # (f) R64-C-B1: bundled hooks/**/*.py enables standalone copied skills/pact-memory/scripts/cli.py
+    #     execution on BOTH global and workspace installs without PYTHONPATH, with strict manifest
+    #     tracking, lazy creation, --no-skills pruning, destination symlink refusal, and uninstall cleanup.
+    for scope_label, install_res in (("workspace", ws_res), ("global", global_res)):
+        inst_hooks = install_res.plugin_dir / "hooks"
+        assert inst_hooks.is_dir() and not inst_hooks.is_symlink(), scope_label
+        assert (inst_hooks / "pin_caps.py").is_file(), scope_label
+        assert (inst_hooks / "shared" / "__init__.py").is_file(), scope_label
+        assert not (inst_hooks / "hooks.json").exists(), scope_label
+
+        actual_hook_files: list[str] = []
+        for entry in sorted(inst_hooks.rglob("*")):
+            assert not entry.is_symlink(), (scope_label, entry)
+            assert "__pycache__" not in entry.parts, (scope_label, entry)
+            if entry.is_file():
+                assert entry.suffix == ".py", (scope_label, entry)
+                actual_hook_files.append(entry.relative_to(inst_hooks).as_posix())
+        actual_hook_files.sort()
+        assert "pin_caps.py" in actual_hook_files
+        assert "shared/__init__.py" in actual_hook_files
+
+        inst_manifest = json.loads(
+            (install_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
+        )
+        assert inst_manifest["bundledHooks"] == actual_hook_files, scope_label
+
+        # Execute the copied pact-memory CLI standalone (no PYTHONPATH to repo/vendor!)
+        cli_script = install_res.plugin_dir / "skills" / "pact-memory" / "scripts" / "cli.py"
+        assert cli_script.is_file()
+        iso_home = tmp_path / f"r64-b1-home-{scope_label}"
+        iso_pact = tmp_path / f"r64-b1-pact-{scope_label}"
+        iso_cwd = tmp_path / f"r64-b1-cwd-{scope_label}"
+        iso_home.mkdir()
+        iso_pact.mkdir()
+        iso_cwd.mkdir()
+        clean_env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(iso_home),
+            "PACT_HOME": str(iso_pact),
+            "CLAUDE_CONFIG_DIR": str(iso_pact),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        proc_help = subprocess.run(
+            [sys.executable, str(cli_script), "--help"],
+            cwd=str(iso_cwd),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_help.returncode == 0, (scope_label, proc_help.stdout, proc_help.stderr)
+        assert "ModuleNotFoundError" not in proc_help.stderr
+        assert "usage:" in proc_help.stdout.lower()
+
+        proc_status = subprocess.run(
+            [sys.executable, str(cli_script), "status"],
+            cwd=str(iso_cwd),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_status.returncode == 0, (scope_label, proc_status.stdout, proc_status.stderr)
+        assert "ModuleNotFoundError" not in proc_status.stderr
+        assert "Traceback" not in proc_status.stderr
+        status_payload = json.loads(proc_status.stdout)
+        assert isinstance(status_payload, dict)
+
+        proc_pf = subprocess.run(
+            [sys.executable, str(cli_script), "project-file"],
+            cwd=str(iso_cwd),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_pf.returncode in (0, 3), (scope_label, proc_pf.stdout, proc_pf.stderr)
+        assert "ModuleNotFoundError" not in proc_pf.stderr
+        assert "Traceback" not in proc_pf.stderr
+
+    # Minimal synthetic plugin with ZERO .py files under hooks/ must NOT create empty <dest>/hooks/
+    min_src = tmp_path / "r64-b1-minimal-src"
+    (min_src / "hooks").mkdir(parents=True)
+    (min_src / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    (min_src / "agents").mkdir()
+    (min_src / "agents" / "pact-backend-coder.md").write_text(
+        "---\nname: pact-backend-coder\ndescription: coder\n---\nBody\n",
+        encoding="utf-8",
+    )
+    (min_src / "skills" / "demo-skill").mkdir(parents=True)
+    (min_src / "skills" / "demo-skill" / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: demo\n---\nDemo\n",
+        encoding="utf-8",
+    )
+    min_res = install_antigravity(
+        min_src,
+        scope="global",
+        antigravity_home=tmp_path / "agy-r64-b1-minimal",
+        include_mcp=False,
+        include_skills=True,
+    )
+    assert not (min_res.plugin_dir / "hooks").exists()
+    min_manifest = json.loads(
+        (min_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
+    )
+    assert min_manifest["bundledHooks"] == []
+
+    # Lifecycle: manifest corruption fail-closed, destination symlink refusal, --no-skills pruning,
+    # and uninstall cleanup preserving user-added files under hooks/.
+    lifecycle_home = tmp_path / "agy-r64-b1-lifecycle"
+    lifecycle_res = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=lifecycle_home,
+        include_mcp=False,
+        include_skills=True,
+    )
+    lc_hooks = lifecycle_res.plugin_dir / "hooks"
+    user_hook_note = lc_hooks / "user_note.txt"
+    user_hook_note.write_text("keep me\n", encoding="utf-8")
+
+    lc_manifest_path = lifecycle_res.plugin_dir / ".pact-antigravity.json"
+    orig_manifest_text = lc_manifest_path.read_text(encoding="utf-8")
+    for bad_bundled_hooks in ("shared/a.py", True, {"a": 1}, [123], ["../escape.py"], ["/abs.py"]):
+        tampered = json.loads(orig_manifest_text)
+        tampered["bundledHooks"] = bad_bundled_hooks
+        lc_manifest_path.write_text(json.dumps(tampered, indent=2) + "\n", encoding="utf-8")
+        with pytest.raises(AntigravityInstallError, match="bundledHooks"):
+            preflight_install_destination(
+                scope="global",
+                plugin_root=source,
+                antigravity_home=lifecycle_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+        with pytest.raises(AntigravityInstallError, match="bundledHooks"):
+            install_antigravity(
+                source,
+                scope="global",
+                antigravity_home=lifecycle_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+        with pytest.raises(AntigravityInstallError, match="bundledHooks"):
+            uninstall_antigravity(scope="global", antigravity_home=lifecycle_home)
+        assert (lc_hooks / "pin_caps.py").is_file()
+        assert user_hook_note.read_text(encoding="utf-8") == "keep me\n"
+    lc_manifest_path.write_text(orig_manifest_text, encoding="utf-8")
+
+    # Planted destination symlink at hooks/shared refuses preflight & install
+    decoy_dir = tmp_path / "r64-b1-decoy-dir"
+    decoy_dir.mkdir()
+    saved_shared = tmp_path / "r64-b1-saved-shared"
+    shutil.move(str(lc_hooks / "shared"), str(saved_shared))
+    (lc_hooks / "shared").symlink_to(decoy_dir, target_is_directory=True)
+    try:
+        with pytest.raises(AntigravityInstallError, match="symlink"):
+            preflight_install_destination(
+                scope="global",
+                plugin_root=source,
+                antigravity_home=lifecycle_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+        with pytest.raises(AntigravityInstallError, match="symlink"):
+            install_antigravity(
+                source,
+                scope="global",
+                antigravity_home=lifecycle_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+    finally:
+        (lc_hooks / "shared").unlink()
+        shutil.move(str(saved_shared), str(lc_hooks / "shared"))
+
+    # --no-skills reinstall prunes tracked bundledHooks while preserving user_note.txt
+    install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=lifecycle_home,
+        include_mcp=False,
+        include_skills=False,
+    )
+    assert not (lc_hooks / "pin_caps.py").exists()
+    assert not (lc_hooks / "shared").exists()
+    assert user_hook_note.read_text(encoding="utf-8") == "keep me\n"
+    assert json.loads(lc_manifest_path.read_text(encoding="utf-8"))["bundledHooks"] == []
+
+    # Re-enable skills, then uninstall: removes bundled hooks while preserving user_note.txt
+    install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=lifecycle_home,
+        include_mcp=False,
+        include_skills=True,
+    )
+    assert (lc_hooks / "pin_caps.py").is_file()
+    uninstall_antigravity(scope="global", antigravity_home=lifecycle_home)
+    assert not (lc_hooks / "pin_caps.py").exists()
+    assert not (lc_hooks / "shared").exists()
+    assert user_hook_note.read_text(encoding="utf-8") == "keep me\n"
+
+    # Clean uninstall without user files removes hooks/ and plugin_dir completely
+    clean_home = tmp_path / "agy-r64-b1-clean"
+    clean_res = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=clean_home,
+        include_mcp=False,
+        include_skills=True,
+    )
+    assert (clean_res.plugin_dir / "hooks" / "pin_caps.py").is_file()
+    uninstall_antigravity(scope="global", antigravity_home=clean_home)
+    assert not clean_res.plugin_dir.exists()
 
 
 def test_r15_n3_rules_workflow_count_bootstrap_only_edge_case_and_post_skills_actual_counts(
@@ -7884,6 +8128,8 @@ def test_r22_s2_install_antigravity_preflights_env_paths_before_venv_and_without
 
 def test_r24_c_s1_install_antigravity_strips_and_rejects_blank_python(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """R24-C-S1: install_antigravity() rejects blank python and strips leading/trailing spaces across mcp_config.json, pact-config.json, and hooks.json."""
     source = pin_plugin_root()
@@ -8104,6 +8350,134 @@ def test_r24_c_s1_install_antigravity_strips_and_rejects_blank_python(
     assert repaired_py_res.mode == "enforce"
     assert repaired_py_res.default_role == "lead"
     assert json.loads(repaired_py_res.config_path.read_text(encoding="utf-8"))["python"] == sys.executable
+
+    # 5) R64-Cold-S1: non-standard sys.executable (e.g., python3.12-dbg) fails closed on
+    #    global default installs (preflight, install, and CLI --venv before ensure_venv)
+    #    with --python guidance and ZERO disk writes, while explicit --python, valid
+    #    preserved python, and workspace installs still succeed.
+    real_sys_executable = sys.executable
+    dbg_bin = tmp_path / "r64-dbg-bin"
+    dbg_bin.mkdir()
+    dbg_py = dbg_bin / "python3.12-dbg"
+    dbg_py.symlink_to(real_sys_executable)
+    valid_py_link = dbg_bin / "python3"
+    valid_py_link.symlink_to(real_sys_executable)
+
+    r64_dbg_home = tmp_path / "agy-r64-cold-s1"
+    r64_dbg_venv = tmp_path / "venv-r64-cold-s1"
+    monkeypatch.setattr(sys, "executable", str(dbg_py))
+
+    with pytest.raises(AntigravityInstallError, match="--python"):
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=r64_dbg_home,
+            include_mcp=False,
+            include_skills=False,
+        )
+    with pytest.raises(AntigravityInstallError, match="--python"):
+        install_antigravity(
+            source,
+            scope="global",
+            antigravity_home=r64_dbg_home,
+            include_mcp=False,
+            include_skills=False,
+        )
+    assert not r64_dbg_home.exists()
+
+    rc_dbg = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--venv",
+            "--antigravity-home",
+            str(r64_dbg_home),
+            "--state-root",
+            str(r64_dbg_venv),
+            "--no-mcp",
+            "--no-skills",
+        ]
+    )
+    cap_dbg = capsys.readouterr()
+    assert rc_dbg == cli.EXIT_PROBLEM, cap_dbg
+    assert "Traceback" not in cap_dbg.err
+    assert "--python" in cap_dbg.err
+    assert not (r64_dbg_venv / "venv").exists()
+    assert not r64_dbg_home.exists()
+
+    # Explicit --python overrides sys.executable and installs cleanly
+    assert (
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=r64_dbg_home,
+            explicit_python=str(valid_py_link),
+            include_mcp=False,
+            include_skills=False,
+        )
+        is None
+    )
+    explicit_res = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=r64_dbg_home,
+        python=str(valid_py_link),
+        include_mcp=False,
+        include_skills=False,
+    )
+    assert json.loads(explicit_res.config_path.read_text(encoding="utf-8"))["python"] == str(
+        valid_py_link
+    )
+
+    # Reinstall without --python succeeds because preserved python is valid
+    assert (
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=r64_dbg_home,
+            include_mcp=False,
+            include_skills=False,
+        )
+        is None
+    )
+    preserved_res = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=r64_dbg_home,
+        include_mcp=False,
+        include_skills=False,
+    )
+    assert json.loads(preserved_res.config_path.read_text(encoding="utf-8"))["python"] == str(
+        valid_py_link
+    )
+
+    # --reset drops preserved python and falls back to sys.executable -> fails closed again
+    with pytest.raises(AntigravityInstallError, match="--python"):
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=r64_dbg_home,
+            reset=True,
+            include_mcp=False,
+            include_skills=False,
+        )
+    with pytest.raises(AntigravityInstallError, match="--python"):
+        install_antigravity(
+            source,
+            scope="global",
+            antigravity_home=r64_dbg_home,
+            reset=True,
+            include_mcp=False,
+            include_skills=False,
+        )
+
+    # Workspace installs use portable "python3" and do NOT fail on non-standard sys.executable
+    r64_dbg_ws = tmp_path / "ws-r64-cold-s1"
+    r64_dbg_ws.mkdir()
+    ws_dbg_res = install_antigravity(
+        source,
+        scope="workspace",
+        target=r64_dbg_ws,
+        include_mcp=False,
+        include_skills=False,
+    )
+    assert json.loads(ws_dbg_res.config_path.read_text(encoding="utf-8"))["python"] == "python3"
 
 
 def test_r24_c_s3_preflight_blocks_nested_symlinks_before_ensure_venv(
@@ -8881,6 +9255,57 @@ def test_r43_c_b2_source_symlink_containment_blocks_agents_commands_and_hooks(
                 include_skills=True,
             )
         assert not (ws_dir / ".agents" / "plugins" / PLUGIN_NAME).exists(), label
+
+    # R64-C-B1: contained source symlinks inside hooks/ are refused on preflight & install
+    hooks_sym_src = tmp_path / "r64-b1-hooks-sym-src"
+    shutil.copytree(source, hooks_sym_src, symlinks=True)
+    (hooks_sym_src / "hooks" / "alias.py").symlink_to("pin_caps.py")
+    hooks_sym_home = tmp_path / "r64-b1-hooks-sym-global"
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        preflight_install_destination(
+            scope="global",
+            plugin_root=hooks_sym_src,
+            antigravity_home=hooks_sym_home,
+            include_mcp=False,
+            include_skills=True,
+        )
+    with pytest.raises(AntigravityInstallError, match="symlink"):
+        install_antigravity(
+            hooks_sym_src,
+            scope="global",
+            antigravity_home=hooks_sym_home,
+            include_mcp=False,
+            include_skills=True,
+        )
+    assert not (hooks_sym_home / "plugins" / PLUGIN_NAME).exists()
+
+    # R64-C-S1: self-referential symlink loops under protocols/ or skills/ raise
+    # AntigravityInstallError cleanly (never uncaught RuntimeError) with zero writes.
+    for loop_label, rel_loop in (
+        ("protocols_loop", Path("protocols") / "loop.md"),
+        ("skill_loop", Path("skills") / "pact-memory" / "loop.md"),
+    ):
+        loop_src = tmp_path / f"r64-s1-{loop_label}-src"
+        shutil.copytree(source, loop_src, symlinks=True)
+        (loop_src / rel_loop).symlink_to("loop.md")
+        loop_home = tmp_path / f"r64-s1-{loop_label}-global"
+        with pytest.raises(AntigravityInstallError, match="Symlink loop"):
+            preflight_install_destination(
+                scope="global",
+                plugin_root=loop_src,
+                antigravity_home=loop_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+        with pytest.raises(AntigravityInstallError, match="Symlink loop"):
+            install_antigravity(
+                loop_src,
+                scope="global",
+                antigravity_home=loop_home,
+                include_mcp=False,
+                include_skills=True,
+            )
+        assert not (loop_home / "plugins" / PLUGIN_NAME).exists(), loop_label
 
 
 def test_r43_c_n1_installed_markdown_fragment_anchors_resolve_to_split_references(

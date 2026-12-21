@@ -477,10 +477,10 @@ def _validate_safe_asset_name(name: str, label: str) -> str:
 
 def _resolve_contained_asset(asset: Path, source_skill_dir: Path) -> Path:
     """Resolve one vendored skill asset and reject symlinks escaping ``source_skill_dir``."""
-    resolved_root = source_skill_dir.resolve()
     try:
+        resolved_root = source_skill_dir.resolve()
         resolved_asset = asset.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise AntigravityInstallError(
             f"vendored skill asset {asset} cannot be resolved: {exc}"
         ) from exc
@@ -2281,6 +2281,7 @@ def _preflight_destination_entries(
     rules_path = rules_dir / "AGENTS.md"
     protocols_dir = destination / "protocols"
     reference_dir = destination / "reference"
+    hooks_dir = destination / "hooks"
     agents_dir = destination / "agents"
     skills_dir = destination / "skills"
 
@@ -2298,6 +2299,7 @@ def _preflight_destination_entries(
         (rules_dir, "rules directory"),
         (protocols_dir, "protocols directory"),
         (reference_dir, "reference directory"),
+        (hooks_dir, "hooks directory"),
         (agents_dir, "agents directory"),
         (skills_dir, "skills directory"),
     ):
@@ -2310,6 +2312,11 @@ def _preflight_destination_entries(
         _assert_absent_or_non_dir_file(rules_path, "rules file")
 
 
+def _is_python_rel_path(rel_posix: str) -> bool:
+    """Return True for POSIX relative paths targeting a Python source module (``.py``)."""
+    return rel_posix.endswith(".py")
+
+
 def _audit_source_tree_against_destination(
     src_dir: Path,
     dst_dir: Path,
@@ -2317,16 +2324,25 @@ def _audit_source_tree_against_destination(
     containment_root: Path | None = None,
     previous_source_roots: Sequence[Path] = (),
     label: str = "vendored entry",
+    file_filter: Callable[[str], bool] | None = None,
+    reject_source_symlinks: bool = False,
 ) -> None:
-    """Pure read-only preflight walk mirroring ``_copy_skill_tree()`` (R25-C-S1).
+    """Pure read-only preflight walk mirroring ``_copy_skill_tree()`` (R25-C-S1, R64-C-B1).
 
     Refuses destination foreign symlinks and dir/file type collisions across all
     incoming source subpaths before ``ensure_venv()`` or any destination write,
     while allowing owned legacy symlinks (``_is_owned_skill_link``) to be
-    replaced cleanly during upgrade.
+    replaced cleanly during upgrade. When ``file_filter`` is provided, only
+    destination ancestors and leaves for matching relative file paths are
+    audited. When ``reject_source_symlinks`` is True, any symlink at or inside
+    ``src_dir`` (ignoring OS/bytecode metadata) is refused.
     """
     bound_root = (containment_root if containment_root is not None else src_dir).resolve()
     resolved_src = _resolve_contained_asset(src_dir, bound_root)
+    if reject_source_symlinks and src_dir.is_symlink():
+        raise AntigravityInstallError(
+            f"vendored source directory {src_dir} is a symlink; refusing to copy"
+        )
     try:
         root_stat = os.stat(resolved_src)
     except OSError as exc:
@@ -2335,12 +2351,41 @@ def _audit_source_tree_against_destination(
         raise AntigravityInstallError(f"source path {src_dir} is not a directory")
 
     visited_dirs: set[tuple[int, int]] = {(root_stat.st_dev, root_stat.st_ino)}
+    initial_dst = dst_dir if dst_dir.is_dir() and not dst_dir.is_symlink() else None
 
-    def _walk(cur_src: Path, cur_dst: Path | None) -> None:
+    def _audit_filtered_dst_path(rel_parts: tuple[str, ...]) -> None:
+        if initial_dst is None or not rel_parts:
+            return
+        current = initial_dst
+        last_idx = len(rel_parts) - 1
+        for idx, part in enumerate(rel_parts):
+            current = current / part
+            if current.is_symlink():
+                if not _is_owned_skill_link(current, previous_source_roots):
+                    raise AntigravityInstallError(
+                        f"{current} is a foreign symlink; refusing to overwrite"
+                    )
+                return
+            if idx < last_idx:
+                if current.exists() and not current.is_dir():
+                    raise AntigravityInstallError(
+                        f"{current} exists and is not a directory"
+                    )
+                if not current.exists():
+                    return
+            else:
+                if current.exists() and current.is_dir():
+                    raise AntigravityInstallError(
+                        f"{current} is a directory; refusing to overwrite {label}"
+                    )
+
+    def _walk(cur_src: Path, cur_dst: Path | None, rel_parts: tuple[str, ...]) -> None:
         for child in sorted(cur_src.iterdir(), key=lambda entry: entry.name):
             if _is_ignored_vendored_entry(child.name):
                 continue
             child_name = _validate_safe_asset_name(child.name, label)
+            child_parts = (*rel_parts, child_name)
+            child_rel = "/".join(child_parts)
             dst_child = cur_dst / child_name if cur_dst is not None else None
 
             try:
@@ -2352,6 +2397,10 @@ def _audit_source_tree_against_destination(
 
             if stat.S_ISLNK(child_lstat.st_mode):
                 resolved_child = _resolve_contained_asset(child, bound_root)
+                if reject_source_symlinks:
+                    raise AntigravityInstallError(
+                        f"vendored source entry {child} is a symlink; refusing to copy"
+                    )
                 try:
                     target_stat = os.stat(resolved_child)
                 except OSError as exc:
@@ -2370,7 +2419,7 @@ def _audit_source_tree_against_destination(
                         f"cyclic directory symlink detected in vendored tree: {child}"
                     )
                 next_dst: Path | None = None
-                if dst_child is not None:
+                if file_filter is None and dst_child is not None:
                     if dst_child.is_symlink():
                         if not _is_owned_skill_link(dst_child, previous_source_roots):
                             raise AntigravityInstallError(
@@ -2384,11 +2433,15 @@ def _audit_source_tree_against_destination(
                         next_dst = dst_child
                 visited_dirs.add(dir_key)
                 try:
-                    _walk(source_target, next_dst)
+                    _walk(source_target, next_dst, child_parts)
                 finally:
                     visited_dirs.discard(dir_key)
             elif stat.S_ISREG(target_stat.st_mode):
-                if dst_child is not None:
+                if file_filter is not None:
+                    if not file_filter(child_rel):
+                        continue
+                    _audit_filtered_dst_path(child_parts)
+                elif dst_child is not None:
                     if dst_child.is_symlink():
                         if not _is_owned_skill_link(dst_child, previous_source_roots):
                             raise AntigravityInstallError(
@@ -2403,8 +2456,7 @@ def _audit_source_tree_against_destination(
                     f"vendored entry {child} is not a regular file or directory; refusing to copy"
                 )
 
-    initial_dst = dst_dir if dst_dir.is_dir() and not dst_dir.is_symlink() else None
-    _walk(resolved_src, initial_dst)
+    _walk(resolved_src, initial_dst, ())
 
 
 def _validated_source_vendored_skills(
@@ -2529,11 +2581,12 @@ def _preflight_nested_owned_entries(
     previous_owned_skill_files: Mapping[str, Sequence[str]] | None = None,
     previous_bundled_protocols: Sequence[str],
     previous_bundled_references: Sequence[str],
+    previous_bundled_hooks: Sequence[str] = (),
     previous_source_roots: Sequence[Path],
     include_skills: bool,
     validated_vendored_skills: Sequence[tuple[str, Path]] | None = None,
 ) -> None:
-    """Audit installer-owned nested files/dirs under protocols/, reference/, agents/, and skills/ (R24-C-S3/R25-C-S1).
+    """Audit installer-owned nested files/dirs under protocols/, reference/, hooks/, agents/, and skills/ (R24-C-S3/R25-C-S1/R64-C-B1).
 
     Shared SSOT between ``preflight_install_destination()`` (before ``ensure_venv()``)
     and ``install_antigravity()`` so pre-existing symlinks or file/dir type collisions
@@ -2542,6 +2595,7 @@ def _preflight_nested_owned_entries(
     """
     protocols_dir = destination / "protocols"
     reference_dir = destination / "reference"
+    hooks_dir = destination / "hooks"
     agents_dir = destination / "agents"
     skills_dir = destination / "skills"
 
@@ -2631,6 +2685,24 @@ def _preflight_nested_owned_entries(
         for prev_ref in sorted(set(previous_bundled_references)):
             _audit_relative_asset_no_symlink(
                 reference_dir, prev_ref, "reference entry"
+            )
+
+    if include_skills and resolved_plugin_root is not None:
+        source_hooks_dir = resolved_plugin_root / "hooks"
+        if source_hooks_dir.is_symlink() or source_hooks_dir.is_dir():
+            _audit_source_tree_against_destination(
+                source_hooks_dir,
+                hooks_dir,
+                containment_root=resolved_plugin_root,
+                previous_source_roots=previous_source_roots,
+                label="hook entry",
+                file_filter=_is_python_rel_path,
+                reject_source_symlinks=True,
+            )
+    if hooks_dir.is_dir():
+        for prev_hook in sorted(set(previous_bundled_hooks)):
+            _audit_relative_asset_no_symlink(
+                hooks_dir, prev_hook, "hook entry"
             )
 
     if agents_dir.is_dir():
@@ -2901,6 +2973,7 @@ def preflight_install_destination(
     previous_owned_skill_files: dict[str, list[str]] = {}
     previous_bundled_protocols: list[str] = []
     previous_bundled_references: list[str] = []
+    previous_bundled_hooks: list[str] = []
     if existing_manifest is not None:
         prev_source = existing_manifest.get("sourcePlugin")
         if isinstance(prev_source, str) and prev_source.strip():
@@ -2924,6 +2997,9 @@ def preflight_install_destination(
         previous_bundled_references = _extract_manifest_str_list(
             existing_manifest, "bundledReferences"
         )
+        previous_bundled_hooks = _validate_manifest_rel_path_list(
+            existing_manifest, "bundledHooks"
+        )
 
     _preflight_nested_owned_entries(
         destination,
@@ -2936,12 +3012,15 @@ def preflight_install_destination(
         previous_owned_skill_files=previous_owned_skill_files,
         previous_bundled_protocols=previous_bundled_protocols,
         previous_bundled_references=previous_bundled_references,
+        previous_bundled_hooks=previous_bundled_hooks,
         previous_source_roots=previous_source_roots,
         include_skills=include_skills,
         validated_vendored_skills=validated_skills,
     )
 
     config_path = destination / CONFIG_NAME
+    preserved_state_root: Path | None = None
+    preserved_python_for_preflight: str | None = None
     if scope == "global" and not reset and config_path.exists():
         existing_raw = _read_existing_config(config_path)
         (
@@ -2951,7 +3030,7 @@ def preflight_install_destination(
             _existing_role,
             existing_state_root,
             existing_warm_socket,
-            _existing_python,
+            existing_python,
             _existing_warm_worker,
         ) = _parse_preserved_config(
             existing_raw,
@@ -2962,6 +3041,7 @@ def preflight_install_destination(
             validate_python=(explicit_python is None),
             validate_state_root=(explicit_state_root is None),
         )
+        preserved_python_for_preflight = existing_python
         preserved_hint = (
             "; run `pact install antigravity --reset` to restore the defaults"
         )
@@ -2977,7 +3057,6 @@ def preflight_install_destination(
                 known_gate_ids=known_gate_ids,
                 hint=preserved_hint,
             )
-        preserved_state_root: Path | None = None
         if explicit_state_root is None and existing_state_root is not None:
             preserved_state_root = _normalize_config_path(
                 existing_state_root,
@@ -3006,8 +3085,20 @@ def preflight_install_destination(
                     f"preserved warmSocket {normalized_warm} is a directory; "
                     "run `pact install antigravity --reset` to restore the defaults"
                 )
-        return preserved_state_root
-    return None
+    if (
+        scope == "global"
+        and explicit_python is None
+        and preserved_python_for_preflight is None
+    ):
+        normalize_antigravity_python(
+            sys.executable,
+            scope="global",
+            label="default python",
+            hint="; pass --python <path-to-python3> to select a supported Python interpreter",
+            env=env,
+            home=home,
+        )
+    return preserved_state_root
 
 
 def _ensure_real_dir(path: Path) -> None:
@@ -3120,17 +3211,26 @@ def _copy_skill_tree(
     previous_source_roots: Sequence[Path] = (),
     md_transform: Callable[[str, int], str] | None = None,
     base_depth: int = 0,
+    file_filter: Callable[[str], bool] | None = None,
+    reject_source_symlinks: bool = False,
 ) -> list[str]:
     """Recursively copy ``src_dir`` into ``dst_dir`` as real files and directories (zero symlinks).
 
     Uses ``os.lstat`` on every source entry, rejects symlinks escaping
     ``containment_root`` (defaulting to ``src_dir``), detects directory cycles,
     and refuses foreign symlinks at the destination while replacing owned legacy
-    symlinks cleanly. Returns sorted POSIX relative file paths written under
-    ``dst_dir``.
+    symlinks cleanly. When ``file_filter`` is provided, destination directories
+    are created lazily only when a matching file is written. When
+    ``reject_source_symlinks`` is True, any symlink at or inside ``src_dir``
+    (ignoring OS/bytecode metadata) is refused. Returns sorted POSIX relative
+    file paths written under ``dst_dir``.
     """
     bound_root = (containment_root if containment_root is not None else src_dir).resolve()
     resolved_src = _resolve_contained_asset(src_dir, bound_root)
+    if reject_source_symlinks and src_dir.is_symlink():
+        raise AntigravityInstallError(
+            f"vendored source directory {src_dir} is a symlink; refusing to copy"
+        )
     try:
         root_stat = os.stat(resolved_src)
     except OSError as exc:
@@ -3138,10 +3238,36 @@ def _copy_skill_tree(
     if not stat.S_ISDIR(root_stat.st_mode):
         raise AntigravityInstallError(f"source path {src_dir} is not a directory")
 
-    _ensure_real_dir(dst_dir)
-    os.chmod(dst_dir, 0o755)
+    ensured_dirs: set[Path] = set()
+    if file_filter is None:
+        _ensure_real_dir(dst_dir)
+        os.chmod(dst_dir, 0o755)
+        ensured_dirs.add(dst_dir)
     written_rel_files: list[str] = []
     visited_dirs: set[tuple[int, int]] = {(root_stat.st_dev, root_stat.st_ino)}
+
+    def _ensure_dir_chain(rel_prefix: str) -> None:
+        if dst_dir not in ensured_dirs:
+            _ensure_real_dir(dst_dir)
+            os.chmod(dst_dir, 0o755)
+            ensured_dirs.add(dst_dir)
+        if not rel_prefix:
+            return
+        anc = dst_dir
+        for part in rel_prefix.split("/"):
+            anc = anc / part
+            if anc in ensured_dirs:
+                continue
+            if anc.is_symlink():
+                if _is_owned_skill_link(anc, previous_source_roots):
+                    anc.unlink()
+                else:
+                    raise AntigravityInstallError(
+                        f"{anc} is a foreign symlink; refusing to overwrite"
+                    )
+            _ensure_real_dir(anc)
+            os.chmod(anc, 0o755)
+            ensured_dirs.add(anc)
 
     def _walk(cur_src: Path, cur_dst: Path, rel_prefix: str, is_top: bool) -> None:
         for child in sorted(cur_src.iterdir(), key=lambda entry: entry.name):
@@ -3162,6 +3288,10 @@ def _copy_skill_tree(
 
             if stat.S_ISLNK(child_lstat.st_mode):
                 resolved_child = _resolve_contained_asset(child, bound_root)
+                if reject_source_symlinks:
+                    raise AntigravityInstallError(
+                        f"vendored source entry {child} is a symlink; refusing to copy"
+                    )
                 try:
                     target_stat = os.stat(resolved_child)
                 except OSError as exc:
@@ -3179,21 +3309,27 @@ def _copy_skill_tree(
                     raise AntigravityInstallError(
                         f"cyclic directory symlink detected in vendored tree: {child}"
                     )
-                if dst_child.is_symlink():
-                    if _is_owned_skill_link(dst_child, previous_source_roots):
-                        dst_child.unlink()
-                    else:
-                        raise AntigravityInstallError(
-                            f"{dst_child} is a foreign symlink; refusing to overwrite"
-                        )
-                _ensure_real_dir(dst_child)
-                os.chmod(dst_child, 0o755)
+                if file_filter is None:
+                    if dst_child.is_symlink():
+                        if _is_owned_skill_link(dst_child, previous_source_roots):
+                            dst_child.unlink()
+                        else:
+                            raise AntigravityInstallError(
+                                f"{dst_child} is a foreign symlink; refusing to overwrite"
+                            )
+                    _ensure_real_dir(dst_child)
+                    os.chmod(dst_child, 0o755)
+                    ensured_dirs.add(dst_child)
                 visited_dirs.add(dir_key)
                 try:
                     _walk(source_target, dst_child, child_rel, False)
                 finally:
                     visited_dirs.discard(dir_key)
             elif stat.S_ISREG(target_stat.st_mode):
+                if file_filter is not None and not file_filter(child_rel):
+                    continue
+                if file_filter is not None:
+                    _ensure_dir_chain(rel_prefix)
                 if dst_child.is_symlink():
                     if _is_owned_skill_link(dst_child, previous_source_roots):
                         dst_child.unlink()
@@ -4498,12 +4634,16 @@ def _rewrite_skill_dir_refs(
     skill_name: str,
     destination: Path,
     scope: str,
+    resolved_plugin_root: Path | None = None,
 ) -> str:
-    """Rewrite ``${CLAUDE_SKILL_DIR}`` / ``os.environ["CLAUDE_SKILL_DIR"]`` in vendored skill Markdown (R55-C-S1, R56-S1).
+    """Rewrite ``${CLAUDE_SKILL_DIR}`` / ``os.environ["CLAUDE_SKILL_DIR"]`` in vendored skill Markdown (R55-C-S1, R56-S1, R64-Cold-N1).
 
     Global installs substitute the installed absolute skill path under
-    ``destination``; workspace installs substitute the portable repo-relative
-    ``.agents/plugins/pact/skills/<skill>`` path (zero host-path leaks).
+    ``destination`` and the vendored ``resolved_plugin_root`` (falling back to
+    ``destination`` when omitted) for ``${CLAUDE_PLUGIN_ROOT}``; workspace
+    installs substitute the portable repo-relative
+    ``.agents/plugins/pact/skills/<skill>`` path and ``${PACT_PLUGIN_ROOT}``
+    (zero host-path leaks).
     Uses a single combined regex pass so replacement values containing literal
     ``$CLAUDE_PLUGIN_ROOT``, ``$CLAUDE_SKILL_DIR``, quotes, or backslashes are
     never re-scanned or double-expanded.
@@ -4512,10 +4652,12 @@ def _rewrite_skill_dir_refs(
         return text
     if scope == "workspace":
         skill_dir_ref = f".agents/plugins/{PLUGIN_NAME}/skills/{skill_name}"
-        plugin_root_ref = f".agents/plugins/{PLUGIN_NAME}"
+        plugin_root_ref = "${PACT_PLUGIN_ROOT}"
     else:
         skill_dir_ref = str(destination / "skills" / skill_name)
-        plugin_root_ref = str(destination)
+        plugin_root_ref = (
+            str(resolved_plugin_root) if resolved_plugin_root is not None else str(destination)
+        )
     skill_dir_json = json.dumps(skill_dir_ref)
 
     def _replace(match: re.Match[str]) -> str:
@@ -4752,6 +4894,7 @@ def _build_manifest_payload(
     wrapped_vendored_skills: Sequence[str],
     bundled_protocols: Sequence[str] = (),
     bundled_references: Sequence[str] = (),
+    bundled_hooks: Sequence[str] = (),
     owned_assets: Sequence[str] = (),
     include_mcp: bool,
     include_skills: bool,
@@ -4779,6 +4922,7 @@ def _build_manifest_payload(
         "wrappedVendoredSkillNames": list(wrapped_vendored_skills),
         "bundledProtocols": sorted(set(bundled_protocols)),
         "bundledReferences": sorted(set(bundled_references)),
+        "bundledHooks": sorted(set(bundled_hooks)),
         "ownedAssets": list(owned_assets),
         "includeMcp": include_mcp,
         "includeSkills": include_skills,
@@ -4895,6 +5039,7 @@ def install_antigravity(
     )
     previous_bundled_protocols: list[str] = []
     previous_bundled_references: list[str] = []
+    previous_bundled_hooks: list[str] = []
     if existing_manifest is not None:
         prev_source = existing_manifest.get("sourcePlugin")
         if isinstance(prev_source, str) and prev_source.strip():
@@ -4917,6 +5062,9 @@ def install_antigravity(
         )
         previous_bundled_references = _extract_manifest_str_list(
             existing_manifest, "bundledReferences"
+        )
+        previous_bundled_hooks = _validate_manifest_rel_path_list(
+            existing_manifest, "bundledHooks"
         )
 
     notes: list[str] = []
@@ -5311,6 +5459,7 @@ def install_antigravity(
     rules_path = rules_dir / "AGENTS.md"
     protocols_dir = destination / "protocols"
     reference_dir = destination / "reference"
+    hooks_dir = destination / "hooks"
     agents_dir = destination / "agents"
     skills_dir = destination / "skills"
 
@@ -5330,12 +5479,14 @@ def install_antigravity(
         previous_owned_skill_files=previous_owned_skill_files,
         previous_bundled_protocols=previous_bundled_protocols,
         previous_bundled_references=previous_bundled_references,
+        previous_bundled_hooks=previous_bundled_hooks,
         previous_source_roots=previous_source_roots,
         include_skills=include_skills,
         validated_vendored_skills=validated_vendored_skills,
     )
     source_protocols_dir = resolved_plugin_root / "protocols"
     source_reference_dir = resolved_plugin_root / "reference"
+    source_hooks_dir = resolved_plugin_root / "hooks"
     previous_command_set: set[str] = {
         _validate_safe_entry_name(prev_cmd, "command skill")
         for prev_cmd in previous_command_skills
@@ -5352,7 +5503,19 @@ def install_antigravity(
                 "in the target Python environment or set PYTHONPATH / PACT_PLUGIN_ROOT"
             )
     else:
-        pinned_python = cleaned_python or preserved_python or sys.executable
+        if cleaned_python is not None:
+            pinned_python = cleaned_python
+        elif preserved_python is not None:
+            pinned_python = preserved_python
+        else:
+            pinned_python = normalize_antigravity_python(
+                sys.executable,
+                scope="global",
+                label="default python",
+                hint="; pass --python <path-to-python3> to select a supported Python interpreter",
+                env=env,
+                home=home,
+            )
         effective_checkout_src = detected_checkout_src
 
     fresh_install = existing_manifest is None
@@ -5382,6 +5545,7 @@ def install_antigravity(
                 wrapped_vendored_skills=(),
                 bundled_protocols=(),
                 bundled_references=(),
+                bundled_hooks=(),
                 include_mcp=include_mcp,
                 include_skills=include_skills,
             )
@@ -5518,6 +5682,39 @@ def install_antigravity(
                 notes=notes,
             )
 
+        # 6b) Bundled hooks/**/*.py (real regular files, zero symlinks, R64-C-B1)
+        # Copied skill scripts (e.g., skills/pact-memory/scripts/pact_session.py)
+        # resolve <plugin_dir>/hooks on sys.path to import shared.* and pin_caps.
+        bundled_hooks: list[str] = []
+        if include_skills and source_hooks_dir.is_dir():
+            bundled_hooks = _copy_skill_tree(
+                source_hooks_dir,
+                hooks_dir,
+                containment_root=resolved_plugin_root,
+                previous_source_roots=previous_source_roots,
+                file_filter=_is_python_rel_path,
+                reject_source_symlinks=True,
+            )
+            if bundled_hooks:
+                if previous_bundled_hooks:
+                    _prune_stale_tracked_files(
+                        hooks_dir, previous_bundled_hooks, bundled_hooks
+                    )
+            elif previous_bundled_hooks and hooks_dir.is_dir() and not hooks_dir.is_symlink():
+                _remove_owned_copied_tree(
+                    hooks_dir,
+                    previous_bundled_hooks,
+                    source_roots=previous_source_roots,
+                    notes=notes,
+                )
+        elif previous_bundled_hooks and hooks_dir.is_dir() and not hooks_dir.is_symlink():
+            _remove_owned_copied_tree(
+                hooks_dir,
+                previous_bundled_hooks,
+                source_roots=previous_source_roots,
+                notes=notes,
+            )
+
         # 7) agents/<persona.name>.md (+ prune stale owned agents on upgrade)
         _ensure_real_dir(agents_dir)
         generated_agents: list[str] = []
@@ -5623,6 +5820,7 @@ def install_antigravity(
                         skill_name=_skill_name,
                         destination=destination,
                         scope=scope,
+                        resolved_plugin_root=resolved_plugin_root,
                     )
                     return _rewrite_vendored_skill_command_links(
                         rewritten,
@@ -5931,6 +6129,7 @@ def install_antigravity(
             wrapped_vendored_skills=wrapped_vendored_skills,
             bundled_protocols=bundled_protocols,
             bundled_references=bundled_references,
+            bundled_hooks=bundled_hooks,
             owned_assets=(LOGO_REL_PATH,),
             include_mcp=include_mcp,
             include_skills=include_skills,
@@ -5995,6 +6194,18 @@ def _validate_safe_rel_posix_path(entry: Any, label: str) -> str:
     return entry
 
 
+def _validate_manifest_rel_path_list(
+    manifest: Mapping[str, Any] | None, key: str
+) -> list[str]:
+    """Strictly validate a manifest relative-POSIX-path list when ``key`` is present (R64-C-B1)."""
+    if not isinstance(manifest, Mapping) or key not in manifest:
+        return []
+    raw_items = manifest[key]
+    if not isinstance(raw_items, list):
+        raise AntigravityInstallError(f"manifest {key} must be a list")
+    return [_validate_safe_rel_posix_path(entry, key) for entry in raw_items]
+
+
 def _validate_uninstall_manifest_entries(
     loaded: Mapping[str, Any],
 ) -> tuple[
@@ -6006,8 +6217,9 @@ def _validate_uninstall_manifest_entries(
     dict[str, list[str]],
     list[str],
     list[str],
+    list[str],
 ]:
-    """Pre-validate all uninstall manifest entry collections before any filesystem mutation (R31-S1 / R32-S4)."""
+    """Pre-validate all uninstall manifest entry collections before any filesystem mutation (R31-S1 / R32-S4 / R64-C-B1)."""
     validated_assets: list[str] = []
     if "ownedAssets" in loaded:
         raw_assets = loaded["ownedAssets"]
@@ -6044,14 +6256,6 @@ def _validate_uninstall_manifest_entries(
             raise AntigravityInstallError(f"manifest {key} must be a list")
         return [_validate_safe_entry_name(entry, label) for entry in raw_items]
 
-    def _validate_rel_path_list(key: str) -> list[str]:
-        if key not in loaded:
-            return []
-        raw_items = loaded[key]
-        if not isinstance(raw_items, list):
-            raise AntigravityInstallError(f"manifest {key} must be a list")
-        return [_validate_safe_rel_posix_path(entry, key) for entry in raw_items]
-
     validated_copied = _validate_name_list("copiedVendoredSkills", "vendored skill")
     validated_wrapped = set(_validate_name_list("wrappedVendoredSkillNames", "vendored skill"))
     validated_commands = _validate_name_list("commandSkillNames", "command skill")
@@ -6072,8 +6276,9 @@ def _validate_uninstall_manifest_entries(
                 for rel in rel_list
             ]
 
-    validated_protocols = _validate_rel_path_list("bundledProtocols")
-    validated_references = _validate_rel_path_list("bundledReferences")
+    validated_protocols = _validate_manifest_rel_path_list(loaded, "bundledProtocols")
+    validated_references = _validate_manifest_rel_path_list(loaded, "bundledReferences")
+    validated_hooks = _validate_manifest_rel_path_list(loaded, "bundledHooks")
     return (
         validated_assets,
         validated_agents,
@@ -6083,6 +6288,7 @@ def _validate_uninstall_manifest_entries(
         validated_owned_skill_files,
         validated_protocols,
         validated_references,
+        validated_hooks,
     )
 
 
@@ -6149,6 +6355,7 @@ def uninstall_antigravity(
         owned_skill_files,
         owned_protocols,
         owned_references,
+        owned_hooks,
     ) = _validate_uninstall_manifest_entries(loaded)
 
     # Remove installer-owned root files (never follow symlinks).
@@ -6214,6 +6421,14 @@ def uninstall_antigravity(
         _remove_owned_copied_tree(
             reference_dir,
             owned_references,
+            source_roots=source_roots,
+            notes=notes,
+        )
+    hooks_dir = destination / "hooks"
+    if owned_hooks and hooks_dir.is_dir() and not hooks_dir.is_symlink():
+        _remove_owned_copied_tree(
+            hooks_dir,
+            owned_hooks,
             source_roots=source_roots,
             notes=notes,
         )

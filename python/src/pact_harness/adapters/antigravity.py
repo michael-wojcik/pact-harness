@@ -719,11 +719,11 @@ def _simulate_cumulative_edit(
         for start, end, replacement in reversed(spans):
             current = current[:start] + replacement + current[end:]
     elif native_name in ("multi_replace_file_content", "replace_file_content"):
-        lines = before.splitlines(keepends=True)
+        parts = before.split("\n")
+        lines = [f"{p}\n" for p in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
         line_offsets = [0]
         for line in lines:
             line_offsets.append(line_offsets[-1] + len(line))
-
         spans = []
         for hunk in hunks:
             raw_target = hunk.get("TargetContent")

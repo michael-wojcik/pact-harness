@@ -3870,7 +3870,15 @@ def _bootstrap_allowed_plugin_roots(
                 continue
             if not expanded_base.is_absolute() or ".." in expanded_base.parts:
                 continue
-            _add(expanded_base / ".agents" / "plugins" / "pact", expand=False)
+            ws_agents = expanded_base / ".agents"
+            ws_plugins = ws_agents / "plugins"
+            ws_pact = ws_plugins / "pact"
+            try:
+                if any(p.is_symlink() for p in (ws_agents, ws_plugins, ws_pact)):
+                    continue
+            except (OSError, ValueError, RuntimeError):
+                continue
+            _add(ws_pact, expand=False)
     return roots
 
 
@@ -3923,7 +3931,8 @@ def _is_bootstrap_read_trigger(
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in file_path):
         return False
     cleaned = file_path.replace("\\", "/")
-    if cleaned.endswith("/") or ".." in cleaned.split("/"):
+    cleaned_parts = cleaned.split("/")
+    if cleaned_parts[-1] in ("", ".") or ".." in cleaned_parts:
         return False
     try:
         raw_path = _expand_path_strict(cleaned, label="file_path")

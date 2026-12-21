@@ -4708,11 +4708,17 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
             link_path = ws_sym / rel_sym
             link_path.parent.mkdir(parents=True, exist_ok=True)
             link_path.symlink_to(r63_sym_target / rel_sym)
-            for abs_mode, path_arg in (
+            # R64-A-S1: For the 3 workspace plugin-root components (.agents, .agents/plugins,
+            # .agents/plugins/pact), ALSO verify reading the symlink target directly does NOT
+            # match allowed_root.resolve() or claim role="lead"!
+            sym_path_cases: list[tuple[str, str]] = [
                 ("rel", ".agents/plugins/pact/skills/pact-bootstrap/SKILL.md"),
                 ("abs", f"{ws_sym}/.agents/plugins/pact/skills/pact-bootstrap/SKILL.md"),
-            ):
-                sym_sid = f"aa63001{sym_idx}-1111-4111-8111-00000000000{1 if abs_mode == 'rel' else 2}"
+            ]
+            if sym_idx <= 3:
+                sym_path_cases.append(("direct-target", str(r63_sym_target_skill)))
+            for case_idx, (abs_mode, path_arg) in enumerate(sym_path_cases, start=1):
+                sym_sid = f"aa63001{sym_idx}-1111-4111-8111-00000000000{case_idx}"
                 sym_payload = _base_frame(
                     "PreToolUse",
                     conversationId=sym_sid,
@@ -4724,6 +4730,14 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
                         "args": {"Path": path_arg},
                     },
                 )
+                if sym_idx <= 3 and abs_mode == "direct-target":
+                    allowed_sym = bridge_mod._bootstrap_allowed_plugin_roots(
+                        sym_payload, plugin_root=plugin_root(), project_dir=str(ws_sym)
+                    )
+                    assert (ws_sym / ".agents" / "plugins" / "pact") not in allowed_sym, (
+                        rel_sym,
+                        allowed_sym,
+                    )
                 assert (
                     bridge_mod._is_bootstrap_read_trigger(
                         sym_payload, plugin_root=plugin_root(), project_dir=str(ws_sym)
@@ -4744,15 +4758,36 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
                 assert not roles_state_path(st_sym).exists(), (rel_sym, abs_mode)
 
         # Clean non-symlinked workspace & plugin_root positive controls remain True and claim lead.
+        # R64-A-N1: trailing '/.' & '/./.' directory syntax rejected; leading './.agents/...' accepted.
         ws_clean_r63 = tmp_path / "r63-ws-clean"
         ws_clean_skill = (
             ws_clean_r63 / ".agents" / "plugins" / "pact" / "skills" / "pact-bootstrap" / "SKILL.md"
         )
         ws_clean_skill.parent.mkdir(parents=True)
         ws_clean_skill.write_text("# synthetic clean bootstrap dummy\n", encoding="utf-8")
+        for bad_trail_dot in (
+            f"{plugin_root()}/skills/pact-bootstrap/SKILL.md/.",
+            f"{plugin_root()}/skills/pact-bootstrap/SKILL.md/./.",
+            f"{plugin_root()}/skills/pact-bootstrap/SKILL.md\\.",
+            f"{ws_clean_skill}/.",
+        ):
+            dot_payload = _base_frame(
+                "PreToolUse",
+                conversationId="aa640001-1111-4111-8111-000000000001",
+                cwd=str(ws_clean_r63),
+                workspacePaths=[str(ws_clean_r63)],
+                toolCall={"id": "t_r64_n1", "name": "read_file", "args": {"Path": bad_trail_dot}},
+            )
+            assert (
+                bridge_mod._is_bootstrap_read_trigger(
+                    dot_payload, plugin_root=plugin_root(), project_dir=str(ws_clean_r63)
+                )
+                is False
+            ), bad_trail_dot
         for clean_idx, clean_path in enumerate(
             (
                 ".agents/plugins/pact/skills/pact-bootstrap/SKILL.md",
+                "./.agents/plugins/pact/skills/pact-bootstrap/SKILL.md",
                 str(ws_clean_skill),
                 str(plugin_root() / "skills" / "pact-bootstrap" / "SKILL.md"),
             ),
@@ -6122,6 +6157,99 @@ def test_r05_blk02_single_and_one_chunk_ranged_replace_with_decoy_denied_by_pin_
     assert len(missing_evs) == 1
     assert missing_evs[0].tool is not None
     assert missing_evs[0].tool.input["old_string"] == "DUPLICATE_ANCHOR"
+
+    # (e) R64-Cold-N2: Strict '\n' line splitting in _simulate_cumulative_edit so form-feeds
+    #     ('\x0c') and Unicode line separators ('\u2028') above Pinned Context (plus CRLF)
+    #     never shift 1-based StartLine/EndLine windows in replace_file_content or
+    #     multi_replace_file_content.
+    doc_sep_raw = (
+        "# Decoy Section\r\n"
+        "header\x0cwith\u2028inline-seps\n"
+        "DUPLICATE_ANCHOR\n\n"
+        + base_doc.replace(
+            "## Pinned Context\n",
+            "## Pinned Context\n\n<!-- pinned: 2026-12-01 -->\n### Ranged Pin\nDUPLICATE_ANCHOR\n",
+            1,
+        )
+    )
+    claude_md.write_bytes(doc_sep_raw.encode("utf-8"))
+    doc_sep_lf = doc_sep_raw.replace("\r\n", "\n")
+    # Non-vacuous proof: str.splitlines() splits on \x0c and \u2028 (+2 phantom lines).
+    assert len(doc_sep_lf.splitlines()) == len(doc_sep_lf.split("\n")) - 1 + 2
+    sep_anchor_lines = [
+        idx + 1 for idx, line in enumerate(doc_sep_lf.split("\n")) if line == "DUPLICATE_ANCHOR"
+    ]
+    assert len(sep_anchor_lines) == 2
+    decoy_ln_sep, pin_ln_sep = sep_anchor_lines
+
+    for tool_name_sep, tool_args_sep in (
+        (
+            "replace_file_content",
+            {
+                "TargetFile": str(claude_md),
+                "StartLine": pin_ln_sep,
+                "EndLine": pin_ln_sep,
+                "TargetContent": "DUPLICATE_ANCHOR",
+                "ReplacementContent": "W" * 1700,
+                "AllowMultiple": False,
+            },
+        ),
+        (
+            "multi_replace_file_content",
+            {
+                "TargetFile": str(claude_md),
+                "ReplacementChunks": [
+                    {
+                        "StartLine": pin_ln_sep,
+                        "EndLine": pin_ln_sep,
+                        "TargetContent": "DUPLICATE_ANCHOR",
+                        "ReplacementContent": "V" * 1700,
+                        "AllowMultiple": False,
+                    }
+                ],
+            },
+        ),
+    ):
+        sep_frame = _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={"id": f"t_r64_n2_{tool_name_sep}", "name": tool_name_sep, "args": tool_args_sep},
+        )
+        sim_evs = normalize_events(sep_frame, default_role="lead")
+        assert len(sim_evs) == 1 and sim_evs[0].tool is not None, tool_name_sep
+        assert sim_evs[0].tool.canonical == "Edit", tool_name_sep
+        assert sim_evs[0].tool.input["old_string"] == doc_sep_lf, tool_name_sep
+        sim_content = sim_evs[0].tool.input["new_string"]
+        # Decoy above Pinned Context remains intact while the pin line was replaced.
+        assert "header\x0cwith\u2028inline-seps\nDUPLICATE_ANCHOR\n" in sim_content, tool_name_sep
+        assert sim_content.count("DUPLICATE_ANCHOR") == 1, tool_name_sep
+        deny_sep = handle_hook_payload(sep_frame, cfg)
+        assert deny_sep["decision"] == "deny", (tool_name_sep, deny_sep)
+
+    allow_decoy_sep = handle_hook_payload(
+        _base_frame(
+            "PreToolUse",
+            conversationId=conv_id,
+            cwd=str(repo),
+            workspacePaths=[str(repo)],
+            toolCall={
+                "id": "t_r64_n2_decoy",
+                "name": "replace_file_content",
+                "args": {
+                    "TargetFile": str(claude_md),
+                    "StartLine": decoy_ln_sep,
+                    "EndLine": decoy_ln_sep,
+                    "TargetContent": "DUPLICATE_ANCHOR",
+                    "ReplacementContent": "Q" * 1700,
+                    "AllowMultiple": False,
+                },
+            },
+        ),
+        cfg,
+    )
+    assert allow_decoy_sep == {"decision": "allow"}
 
 
 def test_r05_blk03_teammate_never_escalates_via_lead_agent_type_or_tampered_roles_json(

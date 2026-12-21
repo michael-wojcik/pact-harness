@@ -327,7 +327,7 @@ def _resolve_contained(path: Path, root: Path) -> Path:
     """Resolve ``path`` strictly inside ``root``, rejecting escaping or broken symlinks (R43-C-B2)."""
     try:
         resolved = path.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise PlaybookError(f"cannot resolve {path}: {exc}") from exc
     if not resolved.is_relative_to(root):
         raise PlaybookError(
@@ -344,7 +344,10 @@ def compile_playbook(
     commit: str = "",
 ) -> Playbook:
     """Compile the vendored tree for one platform."""
-    root = plugin_root.resolve()
+    try:
+        root = plugin_root.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise PlaybookError(f"cannot resolve plugin root {plugin_root}: {exc}") from exc
     warnings: list[str] = []
     notes: list[str] = []
     #: Every body the kit emits. The prose declarations are counted over these
