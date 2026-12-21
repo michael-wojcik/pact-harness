@@ -825,9 +825,14 @@ def test_cli_install_antigravity_forwards_state_root_python_workspace_and_venv(
         assert rc_bad == cli.EXIT_PROBLEM, (bad_py_arg, cap_bad)
         assert not (bad_venv_state / "venv").exists(), bad_py_arg
 
-    # Tampered preserved pact-config.json["python"] fails preflight BEFORE ensure_venv(); --reset recovers
+    # Tampered preserved pact-config.json["python"] fails preflight BEFORE ensure_venv();
+    # R62-C-S2: explicit --python <live> repairs deleted/broken preserved python WITHOUT --reset
+    # (preserving mode="enforce" & defaultRole="lead"), and explicit --state-root <clean> repairs
+    # broken/symlinked preserved stateRoot WITHOUT --reset (preserving literal trailing spaces, R62-S2).
     for bad_preserved_py in ("~/missing/python3", "./rel/python3", "/bin/sh"):
         tampered_cfg = dict(tilde_cfg)
+        tampered_cfg["mode"] = "enforce"
+        tampered_cfg["defaultRole"] = "lead"
         tampered_cfg["python"] = bad_preserved_py
         Path(tilde_res["config_path"]).write_text(
             json.dumps(tampered_cfg, indent=2) + "\n", encoding="utf-8"
@@ -848,6 +853,60 @@ def test_cli_install_antigravity_forwards_state_root_python_workspace_and_venv(
         assert rc_tampered == cli.EXIT_PROBLEM, (bad_preserved_py, cap_tampered)
         assert "--reset" in cap_tampered.err, cap_tampered.err
         assert not (bad_venv_state / "venv").exists(), bad_preserved_py
+
+    # Repair tampered/deleted preserved python via explicit --python + --venv WITHOUT --reset
+    r62_repair_venv_state = tmp_path / "r62-repair-venv-state"
+    r62_repair_venv_state.mkdir()
+    rc_repair_py = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(r61_agy),
+            "--state-root",
+            str(r62_repair_venv_state),
+            "--python",
+            sys.executable,
+            "--venv",
+            "--json",
+        ]
+    )
+    cap_repair_py = capsys.readouterr()
+    assert rc_repair_py == cli.EXIT_OK, cap_repair_py
+    repaired_py_cfg = json.loads(Path(tilde_res["config_path"]).read_text(encoding="utf-8"))
+    assert repaired_py_cfg["python"] == sys.executable
+    assert repaired_py_cfg["mode"] == "enforce"
+    assert repaired_py_cfg["defaultRole"] == "lead"
+    assert (r62_repair_venv_state / "venv").is_dir()
+
+    # Repair symlinked preserved stateRoot via explicit --state-root with trailing space WITHOUT --reset
+    sym_broken_sr = tmp_path / "r62-broken-sr-link"
+    sym_broken_sr.symlink_to(r62_repair_venv_state, target_is_directory=True)
+    repaired_py_cfg["stateRoot"] = str(sym_broken_sr)
+    Path(tilde_res["config_path"]).write_text(
+        json.dumps(repaired_py_cfg, indent=2) + "\n", encoding="utf-8"
+    )
+    trailing_clean_sr = tmp_path / "r62-cli-state space "
+    trailing_clean_sr.mkdir()
+    rc_repair_sr = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(r61_agy),
+            "--state-root",
+            str(trailing_clean_sr),
+            "--json",
+        ]
+    )
+    cap_repair_sr = capsys.readouterr()
+    assert rc_repair_sr == cli.EXIT_OK, cap_repair_sr
+    repaired_sr_cfg = json.loads(Path(tilde_res["config_path"]).read_text(encoding="utf-8"))
+    repaired_sr_mcp = json.loads(Path(tilde_res["mcp_config_path"]).read_text(encoding="utf-8"))
+    assert repaired_sr_cfg["stateRoot"] == str(trailing_clean_sr)
+    assert repaired_sr_mcp["mcpServers"]["pact"]["env"]["PACT_HOME"] == str(trailing_clean_sr)
+    assert repaired_sr_cfg["mode"] == "enforce"
+    assert repaired_sr_cfg["defaultRole"] == "lead"
 
     rc_reset = cli.main(
         [

@@ -850,7 +850,7 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "\n"
         "\n"
         "def _valid_python_setting(value: object) -> bool:\n"
-        '    """Mirror antigravity_bridge._normalize_python_setting() in pure stdlib (R61-C-S1)."""\n'
+        '    """Mirror antigravity_bridge._normalize_python_setting() in pure stdlib (R61-C-S1 / R62-B1)."""\n'
         "    if value is None:\n"
         "        return True\n"
         "    if not isinstance(value, str):\n"
@@ -860,8 +860,11 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "    cleaned = value.strip()\n"
         "    if not cleaned:\n"
         "        return True\n"
+        '    if cleaned.endswith(("/", "\\\\")):\n'
+        "        return False\n"
         "    if _has_dot_segments(cleaned):\n"
         "        return False\n"
+        "    is_explicit_path = False\n"
         '    if cleaned.startswith("~"):\n'
         "        try:\n"
         "            expanded = _expand_tilde_strict(cleaned)\n"
@@ -870,13 +873,36 @@ def _render_hook_shim(checkout_src: Path | None) -> str:
         "            return False\n"
         "        if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):\n"
         "            return False\n"
+        '        if expanded_str.endswith(("/", "\\\\")):\n'
+        "            return False\n"
         "        if _has_dot_segments(expanded_str) or not expanded.is_absolute():\n"
         "            return False\n"
-        "        return True\n"
-        "    if not Path(cleaned).is_absolute():\n"
+        "        candidate = expanded_str\n"
+        "        is_explicit_path = True\n"
+        "    elif Path(cleaned).is_absolute():\n"
+        "        candidate = cleaned\n"
+        "        is_explicit_path = True\n"
+        "    else:\n"
         '        if "/" in cleaned or "\\\\" in cleaned:\n'
         "            return False\n"
-        "        return bool(_BARE_PYTHON_EXE_RE.fullmatch(cleaned))\n"
+        "        candidate = cleaned\n"
+        "    if not _BARE_PYTHON_EXE_RE.fullmatch(Path(candidate).name):\n"
+        "        return False\n"
+        "    if is_explicit_path:\n"
+        "        try:\n"
+        "            exists_on_disk = os.path.lexists(candidate)\n"
+        "        except (OSError, ValueError):\n"
+        "            return False\n"
+        "        if exists_on_disk:\n"
+        "            try:\n"
+        "                resolved = Path(candidate).resolve()\n"
+        "                resolved_st = os.lstat(resolved)\n"
+        "            except (OSError, ValueError, RuntimeError):\n"
+        "                return False\n"
+        "            if not stat.S_ISREG(resolved_st.st_mode) or not _BARE_PYTHON_EXE_RE.fullmatch(\n"
+        "                resolved.name\n"
+        "            ):\n"
+        "                return False\n"
         "    return True\n"
         "\n"
         "\n"
@@ -2016,22 +2042,18 @@ def _normalize_config_path(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> Path:
-    """Validate and normalize a configured path (reject controls, dot segments, symlinks)."""
+    """Validate and normalize a configured path (reject controls, dot segments, symlinks; R62-S2)."""
     raw_text = _assert_no_unsafe_path_control(raw_value, field_name, hint=hint)
-    stripped = raw_text.strip()
-    if not stripped:
+    if not raw_text.strip():
         raise AntigravityInstallError(f"{field_name} must not be empty{hint}")
-    if raw_text != stripped:
-        raw_expanded = _safe_expanduser(raw_text, field_name, hint=hint, env=env, home=home)
-        _assert_non_symlink_config_path(raw_expanded, field_name, hint=hint)
-    _assert_no_dot_segments(stripped, field_name, hint=hint)
-    expanded = _safe_expanduser(stripped, field_name, hint=hint, env=env, home=home)
+    _assert_no_dot_segments(raw_text, field_name, hint=hint)
+    expanded = _safe_expanduser(raw_text, field_name, hint=hint, env=env, home=home)
     _assert_no_unsafe_path_control(str(expanded), field_name, hint=hint)
     _assert_no_dot_segments(str(expanded), field_name, hint=hint)
     if not expanded.is_absolute():
         if require_absolute:
             raise AntigravityInstallError(
-                f"{field_name} must be an absolute path: {stripped!r}{hint}"
+                f"{field_name} must be an absolute path: {raw_text!r}{hint}"
             )
         cwd = Path.cwd()
         _assert_no_unsafe_path_control(str(cwd), field_name, hint=hint)
@@ -2080,6 +2102,10 @@ def normalize_antigravity_python(
     if cleaned.startswith("~"):
         expanded = _safe_expanduser(cleaned, label, hint=hint, env=env, home=home)
         expanded_str = _assert_no_unsafe_path_control(str(expanded), label, hint=hint)
+        if expanded_str.endswith(("/", "\\")):
+            raise AntigravityInstallError(
+                f"{label} {cleaned!r} must name a Python executable, not a directory{hint}"
+            )
         _assert_no_dot_segments(expanded_str, label, hint=hint)
         if not expanded.is_absolute():
             raise AntigravityInstallError(
@@ -2098,7 +2124,7 @@ def normalize_antigravity_python(
             )
         normalized = cleaned
 
-    if not ANTIGRAVITY_PYTHON_BASENAME_RE.match(Path(normalized).name):
+    if not ANTIGRAVITY_PYTHON_BASENAME_RE.fullmatch(Path(normalized).name):
         raise AntigravityInstallError(
             f"{label} {cleaned!r} is not an allowed Python interpreter{hint}"
         )
@@ -2115,9 +2141,9 @@ def normalize_antigravity_python(
             raise AntigravityInstallError(
                 f"cannot resolve {label} {candidate_path!r}: {exc}{hint}"
             ) from exc
-        if not stat.S_ISREG(resolved_st.st_mode) or not ANTIGRAVITY_PYTHON_BASENAME_RE.match(
-            resolved.name
-        ):
+        if not stat.S_ISREG(
+            resolved_st.st_mode
+        ) or not ANTIGRAVITY_PYTHON_BASENAME_RE.fullmatch(resolved.name):
             raise AntigravityInstallError(
                 f"{label} {candidate_path!r} does not resolve to a Python interpreter{hint}"
             )
@@ -2771,6 +2797,7 @@ def preflight_install_destination(
     reset: bool = False,
     enforce_gates: Sequence[str] | None = None,
     explicit_state_root: Path | str | None = None,
+    explicit_python: str | None = None,
     include_mcp: bool = True,
     include_skills: bool = True,
     env: Mapping[str, str] | None = None,
@@ -2922,6 +2949,8 @@ def preflight_install_destination(
             default_enforce_gates=tuple(DEFAULT_ENFORCE_GATES),
             env=env,
             home=home,
+            validate_python=(explicit_python is None),
+            validate_state_root=(explicit_state_root is None),
         )
         preserved_hint = (
             "; run `pact install antigravity --reset` to restore the defaults"
@@ -4214,17 +4243,11 @@ def _parse_optional_path_field(
                     f"{reset_hint}"
                 )
             _assert_no_unsafe_path_control(value, key, hint=reset_hint)
-            stripped = value.strip()
-            if not stripped:
+            if not value.strip():
                 return None
-            if reject_symlink and value != stripped:
-                raw_expanded = _safe_expanduser(
-                    value, key, hint=reset_hint, env=env, home=home
-                )
-                _assert_non_symlink_config_path(raw_expanded, key, hint=reset_hint)
-            _assert_no_dot_segments(stripped, key, hint=reset_hint)
+            _assert_no_dot_segments(value, key, hint=reset_hint)
             expanded_preserved = _safe_expanduser(
-                stripped, key, hint=reset_hint, env=env, home=home
+                value, key, hint=reset_hint, env=env, home=home
             )
             _assert_no_unsafe_path_control(
                 str(expanded_preserved), key, hint=reset_hint
@@ -4233,7 +4256,7 @@ def _parse_optional_path_field(
             if require_absolute and not expanded_preserved.is_absolute():
                 raise AntigravityInstallError(
                     f"preserved {key} in {config_path.name} must be an absolute path: "
-                    f"{stripped!r}{reset_hint}"
+                    f"{value!r}{reset_hint}"
                 )
             if reject_symlink:
                 _assert_non_symlink_config_path(
@@ -4251,6 +4274,7 @@ def _parse_preserved_config(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
     validate_python: bool = True,
+    validate_state_root: bool = True,
 ) -> tuple[str, tuple[str, ...], dict[str, str], str, Path | None, Path | None, str | None, bool]:
     """Parse an existing ``pact-config.json``, aligned with ``load_bridge_config``."""
     raw_mode = raw.get("mode", DEFAULT_MODE)
@@ -4314,14 +4338,18 @@ def _parse_preserved_config(
             f"{sorted(_VALID_ROLES)}; run `pact install antigravity --reset` to restore the defaults"
         )
 
-    preserved_state_root = _parse_optional_path_field(
-        raw,
-        ("stateRoot", "state_root"),
-        config_path,
-        reject_symlink=True,
-        require_absolute=True,
-        env=env,
-        home=home,
+    preserved_state_root = (
+        _parse_optional_path_field(
+            raw,
+            ("stateRoot", "state_root"),
+            config_path,
+            reject_symlink=True,
+            require_absolute=True,
+            env=env,
+            home=home,
+        )
+        if validate_state_root
+        else None
     )
     preserved_warm_socket = _parse_optional_path_field(
         raw,
@@ -4334,7 +4362,11 @@ def _parse_preserved_config(
     )
 
     raw_python = raw.get("python")
-    if raw_python is None:
+    if not validate_python:
+        preserved_python = (
+            raw_python.strip() or None if isinstance(raw_python, str) else None
+        )
+    elif raw_python is None:
         preserved_python = None
     elif isinstance(raw_python, str):
         reset_hint = "; run `pact install antigravity --reset` to restore the defaults"
@@ -4344,17 +4376,14 @@ def _parse_preserved_config(
             hint=reset_hint,
         )
         if raw_python.strip():
-            if validate_python:
-                preserved_python = normalize_antigravity_python(
-                    raw_python,
-                    scope="global",
-                    label="preserved python",
-                    hint=reset_hint,
-                    env=env,
-                    home=home,
-                )
-            else:
-                preserved_python = raw_python.strip()
+            preserved_python = normalize_antigravity_python(
+                raw_python,
+                scope="global",
+                label="preserved python",
+                hint=reset_hint,
+                env=env,
+                home=home,
+            )
         else:
             preserved_python = None
     else:
@@ -4987,6 +5016,8 @@ def install_antigravity(
             default_enforce_gates=default_enforce_gates,
             env=env,
             home=home,
+            validate_python=(cleaned_python is None),
+            validate_state_root=(explicit_state_root is None),
         )
         prior_mode = existing_mode
         effective_mode = mode if mode is not None else existing_mode

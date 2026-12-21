@@ -5074,8 +5074,20 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
                     include_mcp=False,
                     include_skills=False,
                 )
-            rc_r41 = cli.main(
-                [
+            is_state_root_case = "stateRoot" in r41_mutation
+            if is_state_root_case:
+                mp.setenv("PACT_HOME", str(r41_venv_state))
+                r41_cli_argv = [
+                    "install",
+                    "antigravity",
+                    "--venv",
+                    "--antigravity-home",
+                    str(state_home),
+                    "--no-mcp",
+                    "--no-skills",
+                ]
+            else:
+                r41_cli_argv = [
                     "install",
                     "antigravity",
                     "--venv",
@@ -5086,7 +5098,7 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
                     "--no-mcp",
                     "--no-skills",
                 ]
-            )
+            rc_r41 = cli.main(r41_cli_argv)
             cap_r41 = capsys.readouterr()
             assert rc_r41 == cli.EXIT_PROBLEM, (r41_label, cap_r41)
             assert "Traceback" not in cap_r41.err
@@ -5100,6 +5112,51 @@ def test_r41_c_s1_preserved_config_rejects_trailing_space_symlinks_relative_stat
                 )
                 is None
             )
+
+    # R62-C-S2 + R62-S2: explicit --state-root repairs broken/symlinked preserved stateRoot
+    # without --reset while preserving other settings (mode, defaultRole), AND preserves
+    # literal trailing-space stateRoot directories verbatim.
+    repair_state_cfg = dict(cfg)
+    repair_state_cfg["mode"] = "enforce"
+    repair_state_cfg["defaultRole"] = "lead"
+    repair_state_cfg["stateRoot"] = str(r41_sym_dir_space)
+    st_res.config_path.write_text(json.dumps(repair_state_cfg, indent=2) + "\n", encoding="utf-8")
+    trailing_valid_state = tmp_path / "r62-state space "
+    trailing_valid_state.mkdir()
+    assert (
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=state_home,
+            explicit_state_root=trailing_valid_state,
+        )
+        is None
+    )
+    repaired_sr = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=state_home,
+        state_root=trailing_valid_state,
+        include_mcp=False,
+        include_skills=False,
+    )
+    assert repaired_sr.mode == "enforce"
+    assert repaired_sr.default_role == "lead"
+    assert repaired_sr.state_root == trailing_valid_state
+    repaired_sr_cfg = json.loads(repaired_sr.config_path.read_text(encoding="utf-8"))
+    assert repaired_sr_cfg["stateRoot"] == str(trailing_valid_state)
+    # Reinstall without explicit state_root preserves the literal trailing-space stateRoot verbatim
+    preserved_trailing = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=state_home,
+        include_mcp=False,
+        include_skills=False,
+    )
+    assert preserved_trailing.state_root == trailing_valid_state
+    assert (
+        json.loads(preserved_trailing.config_path.read_text(encoding="utf-8"))["stateRoot"]
+        == str(trailing_valid_state)
+    )
 
     # Restore valid config via reset=True
     reset_after_r41 = install_antigravity(
@@ -7180,6 +7237,201 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
             outcomes,
         )
 
+    # R62-B1 / R62-S1 / Q18: 4-path parity (healthy run_cli_hook, healthy shim, broken shim,
+    # and `pact antigravity hook`) across shadowed invalid --python (mode="off" & mode="enforce"),
+    # --help with invalid --python, config-level /bin/true & symlink-to-/bin/true, and Q18 valid
+    # mode="off" tilde --python ~/myvenv/bin/python3.
+    enforce_plain = cfg_dir / "enforce-plain.json"
+    enforce_plain.write_text(
+        json.dumps({"mode": "enforce", "enforceGates": ["git_commit_check"]}) + "\n",
+        encoding="utf-8",
+    )
+    bin_true = "/bin/true" if Path("/bin/true").exists() else "/usr/bin/true"
+    sym_true_dir = tmp_path / "r62-sym-true"
+    sym_true_dir.mkdir()
+    sym_py_to_true = sym_true_dir / "python3"
+    sym_py_to_true.symlink_to(bin_true)
+
+    off_bin_true = cfg_dir / "off-bin-true.json"
+    off_bin_true.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "python": bin_true}) + "\n",
+        encoding="utf-8",
+    )
+    off_sym_true = cfg_dir / "off-sym-true.json"
+    off_sym_true.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "python": str(sym_py_to_true)}) + "\n",
+        encoding="utf-8",
+    )
+
+    q18_good_home = tmp_path / "q18-good-home"
+    q18_venv_py = q18_good_home / "myvenv" / "bin" / "python3"
+    q18_venv_py.parent.mkdir(parents=True)
+    q18_venv_py.symlink_to(sys.executable)
+
+    four_path_cases: list[tuple[str, list[str], dict[str, str], str]] = [
+        (
+            "r62_cfg_python_bin_true_denies",
+            ["--event", "PreToolUse", "--config", str(off_bin_true)],
+            {},
+            "deny",
+        ),
+        (
+            "r62_cfg_python_symlink_to_true_denies",
+            ["--event", "PreToolUse", "--config", str(off_sym_true)],
+            {},
+            "deny",
+        ),
+        (
+            "r62_shadowed_rel_python_off_denies",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                "./evil-py",
+                "--python",
+                sys.executable,
+            ],
+            {},
+            "deny",
+        ),
+        (
+            "r62_shadowed_rel_python_enforce_denies",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(enforce_plain),
+                "--python",
+                "./evil-py",
+                "--python",
+                sys.executable,
+            ],
+            {},
+            "deny",
+        ),
+        (
+            "r62_shadowed_bin_true_off_denies",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                bin_true,
+                "--python",
+                sys.executable,
+            ],
+            {},
+            "deny",
+        ),
+        (
+            "r62_shadowed_sym_true_off_denies",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                str(sym_py_to_true),
+                "--python",
+                sys.executable,
+            ],
+            {},
+            "deny",
+        ),
+        (
+            "r62_help_with_rel_python_denies",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                "./evil-py",
+                "--help",
+            ],
+            {},
+            "deny",
+        ),
+        (
+            "r62_help_with_bin_true_denies",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                bin_true,
+                "--help",
+            ],
+            {},
+            "deny",
+        ),
+        (
+            "q18_valid_tilde_python_symlink_off_allows",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                "~/myvenv/bin/python3",
+            ],
+            {"HOME": str(q18_good_home)},
+            "allow",
+        ),
+        (
+            "q18_valid_tilde_python_nonexistent_off_allows",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                "~/myvenv/bin/python3.12",
+            ],
+            {"HOME": str(q18_good_home)},
+            "allow",
+        ),
+    ]
+    run_cli_hook_cmd = [
+        sys.executable,
+        "-P",
+        "-c",
+        "import sys; from pact_harness.adapters.antigravity_bridge import run_cli_hook; "
+        "raise SystemExit(run_cli_hook(sys.argv[1:]))",
+    ]
+    for label, argv, extra_env, expected_decision in four_path_cases:
+        healthy_env = {**base_env, "PYTHONPATH": src_root, **extra_env}
+        broken_env = {**base_env, "PYTHONPATH": str(broken_pkg_root), **extra_env}
+        for path_label, cmd, cwd_dir, env_map in (
+            ("run_cli_hook", [*run_cli_hook_cmd, *argv], healthy_dir, healthy_env),
+            ("healthy_shim", [sys.executable, "-P", "./scripts/pact-hook.py", *argv], healthy_dir, healthy_env),
+            ("broken_shim", [sys.executable, "-P", "./scripts/pact-hook.py", *argv], broken_dir, broken_env),
+            ("pact_cli_hook", [sys.executable, "-P", "-m", "pact_harness", "antigravity", "hook", *argv], healthy_dir, healthy_env),
+        ):
+            proc = subprocess.run(
+                cmd,
+                input=pretool_stdin,
+                capture_output=True,
+                text=True,
+                cwd=str(cwd_dir),
+                env=env_map,
+                timeout=20,
+            )
+            assert proc.returncode == 0, (label, path_label, proc.returncode, proc.stderr)
+            if path_label == "broken_shim":
+                assert "simulated broken pact_harness" in proc.stderr, (label, proc.stderr)
+            payload = json.loads(proc.stdout.strip())
+            assert payload.get("decision") == expected_decision, (
+                label,
+                path_label,
+                payload,
+                proc.stderr,
+            )
+
     # R38-S2: pure-stdlib broken-import fallback of real installed scripts/pact-hook.py enforces
     # pluginRoot/--plugin-root dot-segment and direct-symlink refusal (even under mode="off")
     # while permitting real directories under a symlinked ancestor mount.
@@ -7750,6 +8002,67 @@ def test_r24_c_s1_install_antigravity_strips_and_rejects_blank_python(
     )
     recovered_cfg = json.loads(recovered.config_path.read_text(encoding="utf-8"))
     assert recovered_cfg["python"] == sys.executable
+
+    # 4) MIN-R62-01 (Q10/Q07/Q08) + R62-C-S2 Python API repair without reset=True
+    from pact_harness.install.antigravity import normalize_antigravity_python
+
+    empty_bin = tmp_path / "r62-empty-bin"
+    empty_bin.mkdir()
+    with pytest.raises(AntigravityInstallError, match="not found on PATH"):
+        normalize_antigravity_python("python3.99", scope="global", env={"PATH": str(empty_bin)})
+
+    r62_ws = tmp_path / "r62-ws-py"
+    r62_ws.mkdir()
+    for bad_ws_py in ("myvenv/bin/python3", "bash"):
+        with pytest.raises(AntigravityInstallError):
+            install_antigravity(
+                source,
+                scope="workspace",
+                target=r62_ws,
+                python=bad_ws_py,
+                include_skills=False,
+            )
+    ws_py399 = install_antigravity(
+        source,
+        scope="workspace",
+        target=r62_ws,
+        python="python3.99",
+        include_skills=False,
+    )
+    assert json.loads(ws_py399.config_path.read_text(encoding="utf-8"))["python"] == "python3.99"
+
+    # R62-C-S2: deleted preserved python fails plain reinstall but repairs cleanly with explicit python=
+    r62_repair_home = tmp_path / "agy-r62-repair-py"
+    r62_ephemeral_py = tmp_path / "r62-ephemeral-bin" / "python3"
+    r62_ephemeral_py.parent.mkdir(parents=True)
+    r62_ephemeral_py.symlink_to(sys.executable)
+    install_antigravity(
+        source,
+        antigravity_home=r62_repair_home,
+        mode="enforce",
+        default_role="lead",
+        python=str(r62_ephemeral_py),
+        include_mcp=False,
+        include_skills=False,
+    )
+    r62_ephemeral_py.unlink()
+    with pytest.raises(AntigravityInstallError, match="--reset"):
+        install_antigravity(
+            source,
+            antigravity_home=r62_repair_home,
+            include_mcp=False,
+            include_skills=False,
+        )
+    repaired_py_res = install_antigravity(
+        source,
+        antigravity_home=r62_repair_home,
+        python=sys.executable,
+        include_mcp=False,
+        include_skills=False,
+    )
+    assert repaired_py_res.mode == "enforce"
+    assert repaired_py_res.default_role == "lead"
+    assert json.loads(repaired_py_res.config_path.read_text(encoding="utf-8"))["python"] == sys.executable
 
 
 def test_r24_c_s3_preflight_blocks_nested_symlinks_before_ensure_venv(

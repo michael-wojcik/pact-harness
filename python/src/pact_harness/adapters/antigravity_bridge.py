@@ -61,6 +61,7 @@ from ..mcp.board import is_lead_impersonating_value
 from ..paths import (
     expand_tilde_path_strict,
     is_cwd_or_home,
+    plugin_dir,
     resolve_plugin_root,
     resolve_safe_home,
     resolve_state_root,
@@ -432,12 +433,15 @@ _BARE_PYTHON_EXE_RE = re.compile(
 def _normalize_python_setting(
     value: Any, *, env: Mapping[str, str] | None = None
 ) -> str | None:
-    """Validate and expand ``BridgeConfig.python`` (R61-C-S1).
+    """Validate and expand ``BridgeConfig.python`` (R61-C-S1 / R62-B1).
 
-    Accepts ``None``, blank/whitespace (normalized to ``None``), an absolute path
-    without ``.``/``..`` segments, a tilde path expanded strictly against ``env``,
-    or a bare ``python*`` executable name. Rejects control chars, dot segments,
-    relative paths with separators, and non-python bare executable names.
+    Accepts ``None``, blank/whitespace (normalized to ``None``), an absolute or
+    strictly tilde-expanded path without ``.``/``..`` segments whose basename
+    (and resolved regular-file target, whenever the path exists on disk) matches
+    ``_BARE_PYTHON_EXE_RE``, or a bare ``python*`` executable name. Rejects
+    control chars, dot segments, trailing path separators, relative paths with
+    separators, directories/non-regular files, broken symlinks, symlinks to
+    non-python targets, and non-python executable names.
     """
     if value is None:
         return None
@@ -447,6 +451,10 @@ def _normalize_python_setting(
     cleaned = value.strip()
     if not cleaned:
         return None
+    if cleaned.endswith(("/", "\\")):
+        raise ValueError(
+            f"python must name a Python executable, not a directory: {cleaned!r}"
+        )
     raw_segments = re.split(r"[/\\]", cleaned)
     if "." in raw_segments or ".." in raw_segments:
         raise ValueError(f"python must not contain '.' or '..' segments: {cleaned!r}")
@@ -454,11 +462,17 @@ def _normalize_python_setting(
         expanded = _expand_path_strict(cleaned, label="python", env=env)
         expanded_str = str(expanded)
         _assert_no_control_chars_in_path(expanded_str, "python")
+        if expanded_str.endswith(("/", "\\")):
+            raise ValueError(
+                f"python must name a Python executable, not a directory: {cleaned!r}"
+            )
         exp_segments = re.split(r"[/\\]", expanded_str)
         if "." in exp_segments or ".." in exp_segments or not expanded.is_absolute():
             raise ValueError(f"python expanded to invalid path: {cleaned!r}")
-        return expanded_str
-    if not Path(cleaned).is_absolute():
+        candidate = expanded_str
+    elif Path(cleaned).is_absolute():
+        candidate = cleaned
+    else:
         if "/" in cleaned or "\\" in cleaned:
             raise ValueError(
                 f"python must be an absolute path or bare executable name, got relative path: {cleaned!r}"
@@ -467,7 +481,36 @@ def _normalize_python_setting(
             raise ValueError(
                 f"python bare executable name must be a python interpreter name, got: {cleaned!r}"
             )
-    return cleaned
+        return cleaned
+
+    cand_path = Path(candidate)
+    if not _BARE_PYTHON_EXE_RE.fullmatch(cand_path.name):
+        raise ValueError(
+            f"python executable basename must be a python interpreter name, got: {cleaned!r}"
+        )
+    try:
+        exists_on_disk = os.path.lexists(candidate)
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"python executable path could not be inspected: {cleaned!r} ({exc})"
+        ) from exc
+    if exists_on_disk:
+        try:
+            resolved = cand_path.resolve()
+            resolved_st = os.lstat(resolved)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ValueError(
+                f"python executable path could not be resolved: {cleaned!r} ({exc})"
+            ) from exc
+        if not stat.S_ISREG(resolved_st.st_mode):
+            raise ValueError(
+                f"python must resolve to a regular executable file, got non-regular target: {cleaned!r}"
+            )
+        if not _BARE_PYTHON_EXE_RE.fullmatch(resolved.name):
+            raise ValueError(
+                f"python resolved target basename must be a python interpreter name, got: {resolved.name!r} (from {cleaned!r})"
+            )
+    return candidate
 
 
 def _optional_path(
@@ -2735,8 +2778,8 @@ def record_spawned_children(
                 single_strong_contested: set[int] = set()
                 single_type_contested: set[int] = set()
                 for ck, (
-                    _mt,
-                    _mn,
+                    m_type,
+                    m_name,
                     conflicted,
                     has_struct,
                     _op,
@@ -2747,6 +2790,22 @@ def record_spawned_children(
                         s_strong, s_type_c = _collect_bad_child_claims(slots_by_key[ck])
                         single_strong_contested.update(s_strong)
                         single_type_contested.update(s_type_c)
+                    elif (
+                        has_struct
+                        and shared_name is not None
+                        and m_name is not None
+                        and m_type is not None
+                        and _types_conflict(m_type, shared_type)
+                        and (
+                            _names_match_exact(m_name, shared_name)
+                            or _names_match_slug(m_name, shared_name)
+                        )
+                    ):
+                        # R62-S3: A clean cross-field sibling that explicitly claims the
+                        # single spec's name with a conflicting type contests the named
+                        # spec strongly (symmetric with multi-spec strong_contested_specs).
+                        single_strong_contested.add(0)
+                        single_type_contested.add(0)
                 winner_key: str | None = None
                 use_winner_mode = False
                 if shared_name is not None and any_named:
@@ -2947,6 +3006,10 @@ def record_spawned_children(
                                 _names_match_exact(m_name, s_name)
                                 or _names_match_slug(m_name, s_name)
                             ):
+                                # R62-S3: An explicit duplicate-name claim by a clean
+                                # unmatched/cross-field sibling contests the named spec
+                                # strongly (symmetric with _collect_bad_child_claims).
+                                strong_contested_specs.add(s_idx)
                                 type_contested_specs.add(s_idx)
 
             for pos, (
@@ -3747,11 +3810,25 @@ def _bootstrap_allowed_plugin_roots(
     if plugin_root is not None:
         _add(plugin_root)
     else:
-        try:
-            resolved = resolve_plugin_root()
-        except (OSError, ValueError, RuntimeError, PactHarnessError):
-            resolved = None
-        _add(resolved, expand=False)
+        raw_pact_pr = os.environ.get("PACT_PLUGIN_ROOT")
+        if isinstance(raw_pact_pr, str) and raw_pact_pr.strip():
+            # Validate raw PACT_PLUGIN_ROOT without .strip() so leading-space values
+            # like " /tmp/x" stay relative and are rejected (R61-S1 / NIT-R62-01 Q25).
+            if not any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_pact_pr):
+                try:
+                    raw_pr_path = _expand_path_strict(
+                        raw_pact_pr.replace("\\", "/"), label="plugin_root"
+                    )
+                    if raw_pr_path.is_absolute():
+                        _add(plugin_dir(raw_pr_path), expand=False)
+                except (OSError, ValueError, RuntimeError):
+                    pass
+        else:
+            try:
+                resolved = resolve_plugin_root()
+            except (OSError, ValueError, RuntimeError, PactHarnessError):
+                resolved = None
+            _add(resolved, expand=False)
 
     _add(config_dir)
     _add(os.environ.get("PLUGIN_ROOT"))
@@ -3840,14 +3917,14 @@ def _is_bootstrap_read_trigger(
     file_path = normalized_args.get("file_path")
     if not isinstance(file_path, str) or not file_path.strip():
         return False
-    cleaned = file_path.strip().replace("\\", "/")
-    if "\x00" in cleaned:
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in file_path):
         return False
+    cleaned = file_path.replace("\\", "/")
     try:
         raw_path = _expand_path_strict(cleaned, label="file_path")
     except ValueError:
         return False
-    if "\x00" in str(raw_path):
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in str(raw_path)):
         return False
     if not raw_path.is_absolute():
         base_dir = payload.get("cwd")
@@ -7430,16 +7507,19 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
     label, reject_dots, reject_sym, reject_parent_sym, require_abs = spec
     try:
         _assert_no_control_chars_in_path(raw_val, label)
-        if raw_val.strip() and flag != "--python":
-            _optional_path(
-                raw_val,
-                label,
-                reject_dot_segments=reject_dots,
-                reject_symlink=reject_sym,
-                reject_parent_symlink=reject_parent_sym,
-                require_absolute=require_abs,
-            )
-    except ValueError as exc:
+        if raw_val.strip():
+            if flag == "--python":
+                _normalize_python_setting(raw_val)
+            else:
+                _optional_path(
+                    raw_val,
+                    label,
+                    reject_dot_segments=reject_dots,
+                    reject_symlink=reject_sym,
+                    reject_parent_symlink=reject_parent_sym,
+                    require_absolute=require_abs,
+                )
+    except (OSError, ValueError, RuntimeError) as exc:
         return str(exc)
     return None
 
@@ -7665,15 +7745,14 @@ def _peek_event_hint_from_stdin(
 def _resolve_cli_override(
     cli_value: Any, base_value: Any, *, label: str
 ) -> Any:
-    """Resolve one CLI path/python override, validating controls before stripping whitespace."""
+    """Resolve one CLI path/python override, preserving valid POSIX trailing spaces."""
     if cli_value is None:
         return base_value
     raw_text = str(cli_value)
     _assert_no_control_chars_in_path(raw_text, label)
-    stripped = raw_text.strip()
-    if not stripped:
+    if not raw_text.strip():
         return base_value
-    return stripped
+    return raw_text
 
 
 def _load_effective_config(args: argparse.Namespace) -> BridgeConfig:

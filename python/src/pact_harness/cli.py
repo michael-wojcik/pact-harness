@@ -1123,7 +1123,7 @@ def _validate_antigravity_mcp_command(
             f"{_forge_display_text(cleaned)} must not contain '.' or '..' segments",
         )
     cmd_path = Path(cleaned)
-    if not ANTIGRAVITY_PYTHON_BASENAME_RE.match(cmd_path.name):
+    if not ANTIGRAVITY_PYTHON_BASENAME_RE.fullmatch(cmd_path.name):
         return (
             None,
             f"{_forge_display_text(cleaned)} is not an allowed Python interpreter",
@@ -1174,9 +1174,9 @@ def _validate_antigravity_mcp_command(
             None,
             f"cannot resolve {_forge_display_text(candidate_exec)}: {_forge_display_text(str(exc))}",
         )
-    if not stat.S_ISREG(resolved_st.st_mode) or not ANTIGRAVITY_PYTHON_BASENAME_RE.match(
-        resolved.name
-    ):
+    if not stat.S_ISREG(
+        resolved_st.st_mode
+    ) or not ANTIGRAVITY_PYTHON_BASENAME_RE.fullmatch(resolved.name):
         return (
             None,
             f"{_forge_display_text(cleaned)} does not resolve to a Python interpreter",
@@ -1194,7 +1194,7 @@ def _validate_antigravity_mcp_command(
         sys_resolved = Path(sys.executable).resolve()
         sys_st = os.stat(sys_resolved)
         same_running_entry = (
-            bool(ANTIGRAVITY_PYTHON_BASENAME_RE.match(candidate_abs.name))
+            bool(ANTIGRAVITY_PYTHON_BASENAME_RE.fullmatch(candidate_abs.name))
             and resolved == sys_resolved
             and os.path.samestat(resolved_st, sys_st)
             and _is_trusted_parent_alias(candidate_abs.parent, sys_abs.parent)
@@ -6636,6 +6636,7 @@ def _preflight_antigravity_venv_state(
             reset=bool(getattr(args, "reset", False)),
             enforce_gates=getattr(args, "enforce_gate", None),
             explicit_state_root=normalized.state_root,
+            explicit_python=normalized.python,
             include_mcp=not getattr(args, "no_mcp", False),
             include_skills=not getattr(args, "no_skills", False),
         )

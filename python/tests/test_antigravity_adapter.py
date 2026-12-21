@@ -4551,11 +4551,104 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
             )["sessions"]
             assert trail_roles[trail_sid]["role"] == "lead"
 
-        # 14) R61-C-S1: BridgeConfig.python & parse_bridge_config expand ~ strictly and reject
-        #     relative paths, dot segments, and non-python bare executable names.
+        # 13b) NIT-R62-01 (Q25/Q26) + R62-Cold-N1:
+        #      - Q25: direct config_dir="sub" & PACT_PLUGIN_ROOT=" /tmp/x" excluded.
+        #      - Q26: mp.chdir(tmp_path) + relative cwd="r61-other-abs" + relative Path -> False.
+        #      - R62-Cold-N1: leading-space / control-char / trailing-space bootstrap Path -> False & no lead claim.
+        allowed_rel_cfg = bridge_mod._bootstrap_allowed_plugin_roots(
+            {}, plugin_root=plugin_root(), config_dir="sub"
+        )
+        assert all(r.is_absolute() for r in allowed_rel_cfg), allowed_rel_cfg
+        assert Path("sub") not in allowed_rel_cfg
+        assert (Path.cwd() / "sub") not in allowed_rel_cfg
+        with monkeypatch.context() as mp_q25:
+            mp_q25.setenv("PACT_PLUGIN_ROOT", " /tmp/x")
+            mp_q25.setenv("PLUGIN_ROOT", " /tmp/y")
+            mp_q25.setenv("ANTIGRAVITY_PLUGIN_ROOT", " /tmp/z")
+            allowed_env_lead = bridge_mod._bootstrap_allowed_plugin_roots(
+                {}, plugin_root=None
+            )
+            assert all(r.is_absolute() for r in allowed_env_lead), allowed_env_lead
+            for bad_env_p in (
+                Path("/tmp/x"),
+                Path(" /tmp/x"),
+                Path("/tmp/y"),
+                Path(" /tmp/y"),
+                Path("/tmp/z"),
+                Path(" /tmp/z"),
+            ):
+                assert bad_env_p not in allowed_env_lead, (bad_env_p, allowed_env_lead)
+        with monkeypatch.context() as mp_q26:
+            mp_q26.chdir(tmp_path)
+            q26_payload = _base_frame(
+                "PreToolUse",
+                conversationId="aa620026-1111-4111-8111-000000000026",
+                cwd="r61-other-abs",
+                workspacePaths=[],
+                toolCall={
+                    "id": "t_q26",
+                    "name": "read_file",
+                    "args": {"Path": ".agents/plugins/pact/skills/pact-bootstrap/SKILL.md"},
+                },
+            )
+            allowed_q26 = bridge_mod._bootstrap_allowed_plugin_roots(
+                q26_payload, plugin_root=plugin_root(), project_dir=None
+            )
+            assert (r61_other_abs / ".agents" / "plugins" / "pact") not in allowed_q26
+            assert (
+                bridge_mod._is_bootstrap_read_trigger(
+                    q26_payload, plugin_root=plugin_root(), project_dir=None
+                )
+                is False
+            )
+        for idx_n1, bad_boot_path in enumerate(
+            (
+                f" {plugin_root()}/skills/pact-bootstrap/SKILL.md",
+                f"{plugin_root()}/skills/pact-bootstrap/SKILL.md ",
+                f"{plugin_root()}/skills/pact-bootstrap/SKILL.md\n",
+            ),
+            start=1,
+        ):
+            n1_sid = f"aa62003{idx_n1}-1111-4111-8111-00000000000{idx_n1}"
+            n1_payload = _base_frame(
+                "PreToolUse",
+                conversationId=n1_sid,
+                cwd=str(r59_clean_repo),
+                workspacePaths=[str(r59_clean_repo)],
+                toolCall={
+                    "id": f"t_r62_n1_{idx_n1}",
+                    "name": "read_file",
+                    "args": {"Path": bad_boot_path},
+                },
+            )
+            assert (
+                bridge_mod._is_bootstrap_read_trigger(
+                    n1_payload, plugin_root=plugin_root(), project_dir=str(r59_clean_repo)
+                )
+                is False
+            ), bad_boot_path
+            st_n1 = tmp_path / f"st-r62-n1-{idx_n1}"
+            cfg_n1 = BridgeConfig(
+                mode="shadow",
+                enforce_gates=(),
+                default_role="unknown",
+                plugin_root=plugin_root(),
+                state_root=st_n1,
+                python=sys.executable,
+                warm_worker=False,
+            )
+            handle_hook_payload(n1_payload, cfg_n1, evaluator=lambda _e: [])
+            assert not roles_state_path(st_n1).exists(), bad_boot_path
+
+        # 14) R61-C-S1 / R62-B1 / R62-S1 / R62-S2:
+        #     - R61-C-S1 + R62-B1: strict basename + trailing-sep + symlink/dir target validation.
+        #     - R62-S1: _validate_cli_override_value validates --python (shadowed & --help).
+        #     - R62-S2: _resolve_cli_override preserves valid POSIX trailing spaces verbatim.
         assert BridgeConfig(python="~/myvenv/bin/python3").python == str(
             r58_home / "myvenv" / "bin" / "python3"
         )
+        assert BridgeConfig(python="/nonexistent/bin/python3").python == "/nonexistent/bin/python3"
+        assert BridgeConfig(python=sys.executable).python == sys.executable
         assert BridgeConfig(python="python3").python == "python3"
         assert BridgeConfig(python="  python3.12  ").python == "python3.12"
         with monkeypatch.context() as mp_py_env:
@@ -4563,16 +4656,142 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
             assert parse_bridge_config(
                 {"python": "~/myvenv/bin/python3"}, env={"HOME": str(r58_home)}
             ).python == str(r58_home / "myvenv" / "bin" / "python3")
+        py_dir = tmp_path / "r62-dir-py" / "python3"
+        py_dir.mkdir(parents=True)
+        py_sym_true_dir = tmp_path / "r62-sym-true"
+        py_sym_true_dir.mkdir()
+        py_sym_true = py_sym_true_dir / "python3"
+        py_sym_true.symlink_to("/bin/true")
+        py_sym_broken_dir = tmp_path / "r62-sym-broken"
+        py_sym_broken_dir.mkdir()
+        py_sym_broken = py_sym_broken_dir / "python3"
+        py_sym_broken.symlink_to("/no/such/python3")
+        py_sym_good_dir = tmp_path / "r62-sym-good"
+        py_sym_good_dir.mkdir()
+        py_sym_good = py_sym_good_dir / "python3"
+        py_sym_good.symlink_to(sys.executable)
+        assert BridgeConfig(python=str(py_sym_good)).python == str(py_sym_good)
+        # Bare PATH name "python3" must NOT inspect ./python3 in CWD.
+        py_cwd_dir = tmp_path / "r62-cwd-bare"
+        (py_cwd_dir / "python3").mkdir(parents=True)
+        with monkeypatch.context() as mp_cwd_bare:
+            mp_cwd_bare.chdir(py_cwd_dir)
+            assert BridgeConfig(python="python3").python == "python3"
         for bad_py in (
             "./myvenv/bin/python3",
             "../python3",
             "rel/bin/python3",
             "~/myvenv/../bin/python3",
+            "~/bin/python3/",
+            "~/bin/sh",
             "sh",
             "bash",
+            "/bin/true",
+            "/bin/sh",
+            "/usr/bin/",
+            "/usr/bin",
+            str(py_dir),
+            f"{py_dir}/",
+            str(py_sym_true),
+            str(py_sym_broken),
         ):
             with pytest.raises(ValueError):
                 BridgeConfig(python=bad_py)
+
+        # R62-S1: --python validation in _validate_cli_override_value (shadowed & --help)
+        assert (
+            is_clean_hook_help_request(
+                ["--event", "PreToolUse", "--python", "./evil-py", "--help"]
+            )
+            is False
+        )
+        assert (
+            is_clean_hook_help_request(
+                ["--event", "PreToolUse", "--python", "/bin/true", "--help"]
+            )
+            is False
+        )
+        assert (
+            is_clean_hook_help_request(
+                ["--event", "PreToolUse", "--python", sys.executable, "--help"]
+            )
+            is True
+        )
+        r62_off_cfg = tmp_path / "r62-off.json"
+        r62_off_cfg.write_text(
+            json.dumps({"mode": "off", "enforceGates": []}), encoding="utf-8"
+        )
+        r62_enf_cfg = tmp_path / "r62-enf.json"
+        r62_enf_cfg.write_text(
+            json.dumps({"mode": "enforce", "enforceGates": ["git_commit_check"]}),
+            encoding="utf-8",
+        )
+        r62_pretool_stdin = json.dumps(
+            _base_frame(
+                "PreToolUse",
+                conversationId="aa620040-1111-4111-8111-000000000040",
+                cwd=str(r59_clean_repo),
+                workspacePaths=[str(r59_clean_repo)],
+                toolCall={"id": "t_r62_s1", "name": "run_command", "args": {"CommandLine": "echo hi"}},
+            )
+        )
+        for cfg_s1_path in (r62_off_cfg, r62_enf_cfg):
+            for bad_cli_py in ("./evil-py", "/bin/true", "sh", str(py_sym_true)):
+                for s1_argv in (
+                    [
+                        "--config",
+                        str(cfg_s1_path),
+                        "--event",
+                        "PreToolUse",
+                        "--python",
+                        bad_cli_py,
+                        "--python",
+                        sys.executable,
+                    ],
+                    [
+                        "--config",
+                        str(cfg_s1_path),
+                        "--event",
+                        "PreToolUse",
+                        "--python",
+                        bad_cli_py,
+                        "--help",
+                    ],
+                ):
+                    out_s1 = io.StringIO()
+                    rc_s1 = run_cli_hook(
+                        s1_argv,
+                        stdin=io.StringIO(r62_pretool_stdin),
+                        stdout=out_s1,
+                        stderr=io.StringIO(),
+                    )
+                    assert rc_s1 == 0, s1_argv
+                    parsed_s1 = json.loads(out_s1.getvalue())
+                    assert parsed_s1["decision"] == "deny", (s1_argv, parsed_s1)
+
+        # R62-S2: _resolve_cli_override preserves valid POSIX trailing spaces verbatim
+        assert (
+            bridge_mod._resolve_cli_override("/tmp/my state ", None, label="state_root")
+            == "/tmp/my state "
+        )
+        r62_trail_state = tmp_path / "r62-cli-state "
+        r62_trail_sock = tmp_path / "r62-cli.sock "
+        _hint_s2, ns_s2 = bridge_mod._extract_pre_parse_hints(
+            [
+                "--config",
+                str(r62_off_cfg),
+                "--state-root",
+                str(r62_trail_state),
+                "--plugin-root",
+                str(r61_trail_plugin),
+                "--warm-socket",
+                str(r62_trail_sock),
+            ]
+        )
+        eff_s2 = bridge_mod._load_effective_config(ns_s2)
+        assert eff_s2.state_root == r62_trail_state
+        assert eff_s2.plugin_root == r61_trail_plugin
+        assert eff_s2.warm_socket == r62_trail_sock
 
 
 # ─── Cycle 3 Regression Coverage ─────────────────────────────────────────────
@@ -8175,7 +8394,7 @@ def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retr
                 state_root=short_root / "st-fail",
                 warm_socket=fail_sock,
                 warm_worker=True,
-                python="/nonexistent/python-binary-for-rem07",
+                python="/nonexistent/rem07/python3",
             ),
             stderr=err_fail,
         )
@@ -8190,7 +8409,9 @@ def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retr
         _exercise_failed_spawn_cold_fallback(short_root, plugin_a, monkeypatch)
 
         # Crashing spawn executable exits immediately -> proc.poll() fail-fast (<0.5s)!
-        crash_py = short_root / "crash_py.sh"
+        crash_py_dir = short_root / "crash-py"
+        crash_py_dir.mkdir()
+        crash_py = crash_py_dir / "python3"
         crash_py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         os.chmod(crash_py, 0o700)
         t_c0 = time.monotonic()
@@ -20033,14 +20254,47 @@ def test_cycle45_r45_c_b1_and_r45_s1_lead_authoritative_spec_identity_and_board_
         assert roles_6[u2]["agentName"] is None, lbl_6
         assert roles_6[u2]["resolved"] is True, lbl_6
         assert not any("PRIVATE-" in m for m in _preinv_msgs(cfg_6, u2, root_sid)), lbl_6
-        # u0: legitimate named coder-a -> bound cleanly & drains coder-a's private board message
+        # u0 (R62-S3): u1 also explicitly claimed name="coder-a" with conflicting type, so
+        # coder-a is strongly contested -> u0 pins unresolved & coder-a's private inbox stays unread!
         assert roles_6[u0]["role"] == "teammate", lbl_6
-        assert roles_6[u0]["agentType"] == "pact-backend-coder", lbl_6
-        assert roles_6[u0]["agentName"] == "coder-a", lbl_6
-        assert roles_6[u0]["resolved"] is True, lbl_6
-        u0_msgs = _preinv_msgs(cfg_6, u0, root_sid)
-        assert any(f"PRIVATE-coder-a-{lbl_6}" in m for m in u0_msgs), (lbl_6, u0_msgs)
-        assert board_6.list_messages(ctxs_6["coder-a"], unread_only=True)["messages"] == []
+        assert roles_6[u0]["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE, lbl_6
+        assert roles_6[u0]["agentName"] is None, lbl_6
+        assert roles_6[u0]["resolved"] is False, lbl_6
+        assert not any("PRIVATE-" in m for m in _preinv_msgs(cfg_6, u0, root_sid)), lbl_6
+        unread_6 = board_6.list_messages(ctxs_6["coder-a"], unread_only=True)["messages"]
+        assert len(unread_6) == 1 and unread_6[0]["message"] == f"PRIVATE-coder-a-{lbl_6}", (
+            lbl_6,
+            unread_6,
+        )
+
+    # Positive control (R62-S3): unrelated named sibling u_other=(name="other", typeName="pact-backend-coder")
+    # alongside u0=(name="coder-a", typeName="pact-backend-coder") + u2=(typeName="pact-architect")
+    # STILL lets u0 win coder-a & drain its inbox while u2 binds cleanly to pact-architect!
+    st_6p, board_6p, ctxs_6p, cfg_6p = _setup_env(
+        "s6-unrelated-sibling", root_sid, [("coder-a", "pact-backend-coder")]
+    )
+    u_other = "cc450063-6666-4666-8666-000000000063"
+    record_spawned_children(
+        st_6p,
+        root_session_id=root_sid,
+        child_specs=mixed_specs,
+        result_text=json.dumps(
+            [
+                {"name": "coder-a", "typeName": "pact-backend-coder", "conversationId": u0},
+                {"name": "other", "typeName": "pact-backend-coder", "conversationId": u_other},
+                {"typeName": "pact-architect", "conversationId": u2},
+            ]
+        ),
+        project_dir=str(repo),
+        now=6005.0,
+    )
+    roles_6p = json.loads(roles_state_path(st_6p).read_text(encoding="utf-8"))["sessions"]
+    assert roles_6p[u0]["agentName"] == "coder-a" and roles_6p[u0]["resolved"] is True
+    assert roles_6p[u2]["agentType"] == "pact-architect" and roles_6p[u2]["resolved"] is True
+    assert roles_6p[u_other]["agentName"] is None and roles_6p[u_other]["resolved"] is False
+    assert not any("PRIVATE-" in m for m in _preinv_msgs(cfg_6p, u_other, root_sid))
+    assert any("PRIVATE-coder-a-s6-unrelated-sibling" in m for m in _preinv_msgs(cfg_6p, u0, root_sid))
+    assert board_6p.list_messages(ctxs_6p["coder-a"], unread_only=True)["messages"] == []
 
 
 # ─── Cycle 46 Regressions (R46-C-B1 agentNameSource & R46-C-S1 Bridge Paths) ────
@@ -23187,6 +23441,39 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         assert not any("PRIVATE-" in m for m in _preinv(cfg_61b, cid_u)[0]), cid_u
     assert len(board_61b.list_messages(alice_61b, unread_only=True)["messages"]) == 1
     assert len(board_61b.list_messages(bob_61b, unread_only=True)["messages"]) == 1
+
+    # Case (c) (R62-S3): Single-spec AND multi-spec cross-field duplicate-name sibling
+    # c0=(name="bob") + c1=(name="bob", typeName="pact-backend-coder") -> BOTH pin unresolved
+    # and bob's private board inbox stays unread == 1!
+    bob_single_spec = [{"TypeName": "pact-frontend-coder", "Name": "bob"}]
+    for dup_mode, dup_specs in (("single", bob_single_spec), ("multi", r61_specs)):
+        dup_lbl = f"r62-s3-dup-{dup_mode}"
+        st_62d, board_62d, _alice_62d, bob_62d, cfg_62d = _setup_alice_bob(dup_lbl)
+        c62d_0 = f"ff620001-1111-4111-8111-00000000000{1 if dup_mode == 'single' else 2}"
+        c62d_1 = f"ff620002-1111-4111-8111-00000000000{1 if dup_mode == 'single' else 2}"
+        record_spawned_children(
+            st_62d,
+            root_session_id=root_sid,
+            child_specs=dup_specs,
+            result_text=json.dumps(
+                [
+                    {"conversationId": c62d_0, "name": "bob"},
+                    {"conversationId": c62d_1, "name": "bob", "typeName": "pact-backend-coder"},
+                ]
+            ),
+            project_dir=str(repo),
+        )
+        roles_62d = json.loads(roles_state_path(st_62d).read_text(encoding="utf-8"))["sessions"]
+        for cid_u in (c62d_0, c62d_1):
+            assert roles_62d[cid_u]["resolved"] is False, (dup_mode, cid_u)
+            assert roles_62d[cid_u]["agentName"] is None, (dup_mode, cid_u)
+            assert roles_62d[cid_u]["identitySource"] == "unresolved", (dup_mode, cid_u)
+            assert not any("PRIVATE-" in m for m in _preinv(cfg_62d, cid_u)[0]), (dup_mode, cid_u)
+        unread_bob = board_62d.list_messages(bob_62d, unread_only=True)["messages"]
+        assert len(unread_bob) == 1 and unread_bob[0]["message"] == f"PRIVATE-bob-{dup_lbl}", (
+            dup_mode,
+            unread_bob,
+        )
 
     # Positive symmetry (both single-spec and multi-spec): c0=(alice, backend) + c1=(other, backend)
     # -> c0 wins alice cleanly & drains inbox, c1 stays unresolved.
