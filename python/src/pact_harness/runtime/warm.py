@@ -149,40 +149,86 @@ def run_forked(
     if not warm_supported():
         raise WarmTransportError("the warm transport requires os.fork")
 
-    in_r, in_w = os.pipe()
-    out_r, out_w = os.pipe()
-    err_r, err_w = os.pipe()
-    started = time.monotonic()
+    pipes: list[int] = []
+    try:
+        in_r, in_w = os.pipe()
+        pipes.extend((in_r, in_w))
+        out_r, out_w = os.pipe()
+        pipes.extend((out_r, out_w))
+        err_r, err_w = os.pipe()
+        pipes.extend((err_r, err_w))
+        launch_r, launch_w = os.pipe()
+        pipes.extend((launch_r, launch_w))
+        os.set_inheritable(launch_r, False)
+        os.set_inheritable(launch_w, False)
+        started = time.monotonic()
 
-    sys.stdout.flush()
-    sys.stderr.flush()
-    _debug(f"hook begin {script.name} timeout={timeout_s}")
-    pid = os.fork()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        _debug(f"hook begin {script.name} timeout={timeout_s}")
+        pid = os.fork()
+    except BaseException:
+        for fd in pipes:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+
     if pid == 0:  # pragma: no cover -- child process
         code = 1
+        launch_w_open = True
         try:
             os.close(in_w)
             os.close(out_r)
             os.close(err_r)
-            os.dup2(in_r, 0)
-            os.dup2(out_w, 1)
-            os.dup2(err_w, 2)
-            os.close(in_r)
-            os.close(out_w)
-            os.close(err_w)
-            os.environ.clear()
-            os.environ.update(env)
-            if cwd:
-                os.chdir(cwd)
-            # Rebind the Python-level streams to the descriptors this child just
-            # received. Inheriting the parent's stream objects is wrong whenever
-            # the parent replaced them -- a test harness, an embedder, a host
-            # that wraps stdout for logging -- because then a hook's print goes
-            # into that object instead of the pipe, and the decision is lost
-            # while the exit code still says the hook ran.
-            sys.stdin = os.fdopen(0, "r", closefd=False)
-            sys.stdout = os.fdopen(1, "w", closefd=False)
-            sys.stderr = os.fdopen(2, "w", closefd=False)
+            os.close(launch_r)
+            try:
+                os.dup2(in_r, 0)
+                os.dup2(out_w, 1)
+                os.dup2(err_w, 2)
+                os.close(in_r)
+                os.close(out_w)
+                os.close(err_w)
+                os.environ.clear()
+                os.environ.update(env)
+                if cwd:
+                    os.chdir(cwd)
+                # Rebind the Python-level streams to the descriptors this child just
+                # received. Inheriting the parent's stream objects is wrong whenever
+                # the parent replaced them -- a test harness, an embedder, a host
+                # that wraps stdout for logging -- because then a hook's print goes
+                # into that object instead of the pipe, and the decision is lost
+                # while the exit code still says the hook ran.
+                sys.stdin = os.fdopen(0, "r", closefd=False)
+                sys.stdout = os.fdopen(1, "w", closefd=False)
+                sys.stderr = os.fdopen(2, "w", closefd=False)
+            except (OSError, ValueError) as exc:
+                payload = (str(exc).strip() or "hook launch failed").encode(
+                    "utf-8", errors="replace"
+                )[:4096]
+                try:
+                    sent = 0
+                    while sent < len(payload):
+                        written = os.write(launch_w, payload[sent:])
+                        if written <= 0:
+                            break
+                        sent += written
+                except OSError:
+                    pass
+                try:
+                    os.close(launch_w)
+                except OSError:
+                    pass
+                launch_w_open = False
+                os._exit(1)
+            # Close the launch-error channel unconditionally before running the hook
+            # so the parent sees immediate EOF and no grandchild can inherit it.
+            try:
+                os.close(launch_w)
+            except OSError:
+                pass
+            launch_w_open = False
             try:
                 runpy.run_path(str(script), run_name="__main__")
                 code = 0
@@ -198,11 +244,17 @@ def run_forked(
             except BaseException:
                 pass
         finally:
+            if launch_w_open:
+                try:
+                    os.close(launch_w)
+                except OSError:
+                    pass
             os._exit(code)
 
     os.close(in_r)
     os.close(out_w)
     os.close(err_w)
+    os.close(launch_w)
 
     try:
         os.write(in_w, stdin)
@@ -216,40 +268,62 @@ def run_forked(
 
     out_chunks: list[bytes] = []
     err_chunks: list[bytes] = []
-    open_fds = {out_r, err_r}
+    launch_chunks: list[bytes] = []
+    launch_bytes = 0
+    max_launch_error_bytes = 4096
+    open_fds = {out_r, err_r, launch_r}
     deadline = None if timeout_s is None else started + timeout_s
     timed_out = False
-    while open_fds:
-        remaining = None if deadline is None else deadline - time.monotonic()
-        if remaining is not None and remaining <= 0:
-            timed_out = True
-            break
-        ready, _, _ = select.select(list(open_fds), [], [], remaining)
-        if not ready:
-            timed_out = True
-            break
-        for fd in ready:
-            chunk = os.read(fd, 65536)
-            if chunk:
-                (out_chunks if fd == out_r else err_chunks).append(chunk)
-            else:
-                open_fds.discard(fd)
+    try:
+        while open_fds:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                timed_out = True
+                break
+            ready, _, _ = select.select(list(open_fds), [], [], remaining)
+            if not ready:
+                timed_out = True
+                break
+            for fd in ready:
+                chunk = os.read(fd, 65536)
+                if chunk:
+                    if fd == out_r:
+                        out_chunks.append(chunk)
+                    elif fd == err_r:
+                        err_chunks.append(chunk)
+                    elif launch_bytes < max_launch_error_bytes:
+                        piece = chunk[: max_launch_error_bytes - launch_bytes]
+                        launch_chunks.append(piece)
+                        launch_bytes += len(piece)
+                else:
+                    open_fds.discard(fd)
 
-    if timed_out:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
-
-    for fd in (out_r, err_r):
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        if timed_out:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    finally:
+        for fd in (out_r, err_r, launch_r):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     _, status = os.waitpid(pid, 0)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     _debug(f"hook end {script.name} timed_out={timed_out} ms={elapsed_ms}")
+    launch_raw = b"".join(launch_chunks)
+    if launch_raw:
+        launch_error = launch_raw.decode("utf-8", errors="replace").strip() or "hook launch failed"
+        return {
+            "exit": None,
+            "stdout": b"",
+            "stderr": b"",
+            "duration_ms": elapsed_ms,
+            "timed_out": False,
+            "launch_error": launch_error,
+        }
     exit_code = None if timed_out else os.waitstatus_to_exitcode(status)
     return {
         "exit": exit_code,
@@ -257,6 +331,7 @@ def run_forked(
         "stderr": b"".join(err_chunks),
         "duration_ms": elapsed_ms,
         "timed_out": timed_out,
+        "launch_error": None,
     }
 
 
@@ -296,6 +371,7 @@ class ForkTransport:
             stderr=result["stderr"],
             duration_ms=int(result["duration_ms"]),
             timed_out=bool(result["timed_out"]),
+            launch_error=result.get("launch_error"),
         )
 
 
@@ -1206,7 +1282,7 @@ def _handle(
         "stderr": _b64encode(result["stderr"]),
         "duration_ms": result["duration_ms"],
         "timed_out": result["timed_out"],
-        "launch_error": None,
+        "launch_error": result.get("launch_error"),
     }
 
 

@@ -3866,42 +3866,91 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
         assert tilde_ev.session.cwd == str(r58_home_sub)
         assert handle_hook_payload(tilde_frame, r58_cfg)["decision"] == "allow"
 
-        # 4) Tainted/whitespace/unexpandable Cwd falls back safely to session.cwd and still denies staged .env.
-        for bad_cwd in (
-            "/tmp/bad\x00",
-            "/tmp/bad\r\n",
-            "   ",
-            "~nonexistent_user_xyz/foo",
-        ):
-            bad_cwd_frame = _base_frame(
+        # 4) R59-B2: Explicit invalid/tainted/whitespace/non-string/unexpandable Cwd on PreToolUse
+        #    MUST raise RunCommandCwdError and fail closed ("deny") EVEN ON A CLEAN REPO, while
+        #    PostToolUse stays fail-open (keeps session.cwd unchanged, returns {}).
+        from pact_harness.adapters.antigravity import (
+            ClaudeMdSimulationError,
+            RunCommandCwdError,
+        )
+
+        r59_clean_repo = tmp_path / "r59-clean-repo"
+        _init_git_repo(r59_clean_repo)
+
+        for target_repo in (r58_repo, r59_clean_repo):
+            for bad_cwd in (
+                "/clean\n/dirty",
+                "/tmp/bad\r\n",
+                "/clean\x00",
+                "   ",
+                123,
+                False,
+                "~nonexistent_user_xyz/foo",
+            ):
+                bad_cwd_frame = _base_frame(
+                    "PreToolUse",
+                    cwd=str(target_repo),
+                    workspacePaths=[str(target_repo)],
+                    toolCall={
+                        "id": "t_r59_bad_cwd",
+                        "name": "run_command",
+                        "args": {"CommandLine": "echo ok", "Cwd": bad_cwd},
+                    },
+                )
+                with pytest.raises(RunCommandCwdError):
+                    adapter.normalize(bad_cwd_frame, default_role="lead")
+                bad_res = handle_hook_payload(bad_cwd_frame, r58_cfg)
+                assert bad_res["decision"] == "deny", (target_repo.name, bad_cwd, bad_res)
+                assert "PACT harness unavailable" in str(bad_res.get("reason", "")), bad_res
+
+                post_bad_frame = _base_frame(
+                    "PostToolUse",
+                    cwd=str(target_repo),
+                    workspacePaths=[str(target_repo)],
+                    toolCall={
+                        "id": "t_r59_post_bad_cwd",
+                        "name": "run_command",
+                        "args": {"CommandLine": "echo ok", "Cwd": bad_cwd},
+                    },
+                )
+                post_bad_ev = adapter.normalize(post_bad_frame, default_role="lead")
+                assert post_bad_ev.session.cwd == str(target_repo), (bad_cwd, post_bad_ev.session.cwd)
+                assert handle_hook_payload(post_bad_frame, r58_cfg) == {}
+
+        # R59-B2: Cwd="~/dirty" under HOME="" fails closed on clean repo (PreToolUse), fails open on PostToolUse.
+        with monkeypatch.context() as mp_nohome:
+            mp_nohome.setenv("HOME", "")
+            nohome_pre = _base_frame(
                 "PreToolUse",
-                cwd=str(r58_repo),
-                workspacePaths=[str(r58_repo)],
+                cwd=str(r59_clean_repo),
+                workspacePaths=[str(r59_clean_repo)],
                 toolCall={
-                    "id": "t_r58_bad_cwd",
+                    "id": "t_r59_nohome_tilde",
                     "name": "run_command",
-                    "args": {"CommandLine": "git commit -m leak", "Cwd": bad_cwd},
+                    "args": {"CommandLine": "echo ok", "Cwd": "~/dirty"},
                 },
             )
-            bad_ev = adapter.normalize(bad_cwd_frame, default_role="lead")
-            assert bad_ev.session.cwd == str(r58_repo), (bad_cwd, bad_ev.session.cwd)
-            bad_res = handle_hook_payload(bad_cwd_frame, r58_cfg)
-            assert bad_res["decision"] == "deny", (bad_cwd, bad_res)
+            with pytest.raises(RunCommandCwdError):
+                adapter.normalize(nohome_pre, default_role="lead")
+            nohome_res = handle_hook_payload(nohome_pre, r58_cfg)
+            assert nohome_res["decision"] == "deny", nohome_res
 
-        # 5) Relative frame["cwd"] = "." with workspacePaths=[repo] resolves to repo and denies staged .env.
-        rel_frame_cwd = _base_frame(
-            "PreToolUse",
-            cwd=".",
-            workspacePaths=[str(r58_repo)],
-            toolCall={
-                "id": "t_r58_frame_dot",
-                "name": "run_command",
-                "args": {"CommandLine": "git commit -m leak"},
-            },
-        )
-        rel_frame_ev = adapter.normalize(rel_frame_cwd, default_role="lead")
-        assert rel_frame_ev.session.cwd == str(r58_repo)
-        assert handle_hook_payload(rel_frame_cwd, r58_cfg)["decision"] == "deny"
+        # 5) Relative frame["cwd"] = "." and NIT-R59-01 (M10) tainted frame["cwd"] with valid
+        #    workspacePaths=[repo] resolve/fall back to repo and deny staged .env.
+        for frame_cwd_val in (".", "/tmp/bad\x00", "~nonexistent_user_xyz/foo"):
+            rel_frame_cwd = _base_frame(
+                "PreToolUse",
+                cwd=frame_cwd_val,
+                workspacePaths=[str(r58_repo)],
+                toolCall={
+                    "id": "t_r58_frame_cwd",
+                    "name": "run_command",
+                    "args": {"CommandLine": "git commit -m leak"},
+                },
+            )
+            rel_frame_ev = adapter.normalize(rel_frame_cwd, default_role="lead")
+            assert rel_frame_ev.session.cwd == str(r58_repo), (frame_cwd_val, rel_frame_ev.session.cwd)
+            assert handle_hook_payload(rel_frame_cwd, r58_cfg)["decision"] == "deny"
 
         # 6) PostToolUse run_command with relative Cwd="packages/api" resolves event.session.cwd to <repo>/packages/api.
         for key in ("Cwd", "cwd"):
@@ -3920,17 +3969,204 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
             assert post_rel_ev.session.cwd == str(r58_api_dir), (key, post_rel_ev.session.cwd)
             assert post_rel_ev.session.project_dir == str(r58_repo)
 
-        # 7) Unanchored relative Cwd (no absolute cwd/workspacePaths) does NOT overwrite session.cwd.
-        unanchored_frame = {
+        # 7) R59-B2: Unanchored relative Cwd (no absolute cwd/workspacePaths) raises RunCommandCwdError
+        #    and denies on PreToolUse, while PostToolUse stays fail-open (".").
+        unanchored_pre = {
             "hookEventName": "PreToolUse",
             "conversationId": "r5800001-1111-4222-8333-000000000001",
             "toolCall": {
-                "id": "t_r58_unanchored",
+                "id": "t_r58_unanchored_pre",
                 "name": "run_command",
                 "args": {"CommandLine": "echo x", "Cwd": "packages/api"},
             },
         }
-        assert adapter.normalize(unanchored_frame).session.cwd == "."
+        with pytest.raises(RunCommandCwdError):
+            adapter.normalize(unanchored_pre, default_role="lead")
+        assert handle_hook_payload(unanchored_pre, r58_cfg)["decision"] == "deny"
+        unanchored_post = {**unanchored_pre, "hookEventName": "PostToolUse"}
+        assert adapter.normalize(unanchored_post).session.cwd == "."
+        assert handle_hook_payload(unanchored_post, r58_cfg) == {}
+
+        # 8) R59-B1: Symlink-before-".." kernel chdir(2) parity, ELOOP fail-closed,
+        #    non-collapsing missing/.., and CLAUDE.md symlink-ancestor preservation.
+        r59_ws = tmp_path / "r59-ws"
+        r59_ws.mkdir()
+        r59_dirty = tmp_path / "r59-dirty"
+        _init_git_repo(r59_dirty)
+        (r59_dirty / ".env").write_text("SECRET=r59-b1-dirty\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-f", ".env"], cwd=r59_dirty, check=True, capture_output=True)
+        r59_dirty_nested = r59_dirty / "nested"
+        r59_dirty_nested.mkdir()
+        r59_dirty_sibling = r59_dirty / "dirty-repo"
+        _init_git_repo(r59_dirty_sibling)
+        (r59_dirty_sibling / ".env").write_text("SECRET=r59-b1-sib\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", "-f", ".env"], cwd=r59_dirty_sibling, check=True, capture_output=True
+        )
+        r59_ws_link = r59_ws / "link"
+        r59_ws_link.symlink_to(r59_dirty_nested)
+        r59_home_link = r58_home / "link"
+        r59_home_link.symlink_to(r59_dirty_nested)
+        r59_loop = r59_ws / "loop"
+        r59_loop.symlink_to(r59_loop)
+
+        # (8a) Cwd="/ws/link/..", Cwd="link/..", and Cwd="~/link/.." all land in r59_dirty -> deny!
+        for sym_cwd in (f"{r59_ws}/link/..", "link/..", "~/link/.."):
+            sym_frame = _base_frame(
+                "PreToolUse",
+                cwd=str(r59_ws),
+                workspacePaths=[str(r59_ws)],
+                toolCall={
+                    "id": "t_r59_sym_dotdot",
+                    "name": "run_command",
+                    "args": {"CommandLine": "git commit -m leak", "Cwd": sym_cwd},
+                },
+            )
+            sym_ev = adapter.normalize(sym_frame, default_role="lead")
+            assert Path(sym_ev.session.cwd).resolve() == r59_dirty.resolve(), (sym_cwd, sym_ev.session.cwd)
+            sym_res = handle_hook_payload(sym_frame, r58_cfg)
+            assert sym_res["decision"] == "deny", (sym_cwd, sym_res)
+
+        # (8b) Symlinked workspacePaths=["/ws/link"] + Cwd="../dirty-repo" -> r59_dirty_sibling -> deny!
+        sym_ws_frame = _base_frame(
+            "PreToolUse",
+            cwd="",
+            workspacePaths=[str(r59_ws_link)],
+            toolCall={
+                "id": "t_r59_sym_ws_dotdot",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m leak", "Cwd": "../dirty-repo"},
+            },
+        )
+        sym_ws_ev = adapter.normalize(sym_ws_frame, default_role="lead")
+        assert Path(sym_ws_ev.session.cwd).resolve() == r59_dirty_sibling.resolve()
+        assert handle_hook_payload(sym_ws_frame, r58_cfg)["decision"] == "deny"
+
+        # (8c) frame["cwd"]="/ws/link/..": preserves ".." (trips _has_symlink_ancestor on CLAUDE.md!)
+        #      AND checks r59_dirty on run_command both without Cwd and with Cwd=".".
+        for opt_args in (
+            {"CommandLine": "git commit -m leak"},
+            {"CommandLine": "git commit -m leak", "Cwd": "."},
+        ):
+            fcwd_sym_frame = _base_frame(
+                "PreToolUse",
+                cwd=f"{r59_ws}/link/..",
+                workspacePaths=[str(r59_ws)],
+                toolCall={"id": "t_r59_fcwd_sym", "name": "run_command", "args": opt_args},
+            )
+            assert handle_hook_payload(fcwd_sym_frame, r58_cfg)["decision"] == "deny", opt_args
+
+        (r59_dirty / "CLAUDE.md").write_text("# Pins\n- existing\n", encoding="utf-8")
+        claude_sym_frame = _base_frame(
+            "PreToolUse",
+            cwd=f"{r59_ws}/link/..",
+            workspacePaths=[str(r59_ws)],
+            toolCall={
+                "id": "t_r59_claude_sym",
+                "name": "write_file",
+                "args": {"Path": "CLAUDE.md", "Content": "- injected\n", "Append": True},
+            },
+        )
+        with pytest.raises(ClaudeMdSimulationError, match="symlinked CLAUDE.md"):
+            adapter.normalize(claude_sym_frame, default_role="lead")
+        pin_enf_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("pin_caps_gate",),
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=tmp_path / "st-r59-pin",
+            python=sys.executable,
+            warm_worker=False,
+        )
+        assert handle_hook_payload(claude_sym_frame, pin_enf_cfg)["decision"] == "deny"
+
+        # (8d) Missing subdir before ".." (Cwd="/ws/missing/..") MUST NOT collapse lexically to clean /ws!
+        missing_dotdot_frame = _base_frame(
+            "PreToolUse",
+            cwd=str(r59_ws),
+            workspacePaths=[str(r59_ws)],
+            toolCall={
+                "id": "t_r59_missing_dotdot",
+                "name": "run_command",
+                "args": {"CommandLine": "echo ok", "Cwd": f"{r59_ws}/missing/.."},
+            },
+        )
+        missing_ev = adapter.normalize(missing_dotdot_frame, default_role="lead")
+        assert missing_ev.session.cwd == f"{r59_ws}/missing/..", missing_ev.session.cwd
+        assert handle_hook_payload(missing_dotdot_frame, r58_cfg)["decision"] == "deny"
+
+        # (8e) Symlink loop (ELOOP): raises RunCommandCwdError -> deny on PreToolUse, fails open on PostToolUse.
+        loop_pre = _base_frame(
+            "PreToolUse",
+            cwd=str(r59_ws),
+            workspacePaths=[str(r59_ws)],
+            toolCall={
+                "id": "t_r59_eloop",
+                "name": "run_command",
+                "args": {"CommandLine": "echo ok", "Cwd": str(r59_loop)},
+            },
+        )
+        with pytest.raises(RunCommandCwdError, match="symlink loop"):
+            adapter.normalize(loop_pre, default_role="lead")
+        assert handle_hook_payload(loop_pre, r58_cfg)["decision"] == "deny"
+        loop_post = {**loop_pre, "hookEventName": "PostToolUse"}
+        assert adapter.normalize(loop_post, default_role="lead").session.cwd == str(r59_ws)
+
+        # 9) R59-B3: Never .strip() leading/trailing whitespace in Cwd/cwd (POSIX chdir(2) parity).
+        r59_lead_space_repo = r59_ws / " " / "tmp" / "clean"
+        r59_lead_space_repo.mkdir(parents=True)
+        _init_git_repo(r59_lead_space_repo)
+        (r59_lead_space_repo / ".env").write_text("SECRET=lead-space\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", "-f", ".env"], cwd=r59_lead_space_repo, check=True, capture_output=True
+        )
+        lead_space_frame = _base_frame(
+            "PreToolUse",
+            cwd=str(r59_ws),
+            workspacePaths=[str(r59_ws)],
+            toolCall={
+                "id": "t_r59_lead_space",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m leak", "Cwd": " /tmp/clean"},
+            },
+        )
+        lead_space_ev = adapter.normalize(lead_space_frame, default_role="lead")
+        assert lead_space_ev.session.cwd == f"{r59_ws}/ /tmp/clean", lead_space_ev.session.cwd
+        assert handle_hook_payload(lead_space_frame, r58_cfg)["decision"] == "deny"
+
+        lead_tilde_frame = _base_frame(
+            "PreToolUse",
+            cwd=str(r59_ws),
+            workspacePaths=[str(r59_ws)],
+            toolCall={
+                "id": "t_r59_lead_tilde",
+                "name": "run_command",
+                "args": {"CommandLine": "echo ok", "Cwd": " ~/clean"},
+            },
+        )
+        lead_tilde_ev = adapter.normalize(lead_tilde_frame, default_role="lead")
+        assert lead_tilde_ev.session.cwd == f"{r59_ws}/ ~/clean", lead_tilde_ev.session.cwd
+
+        r59_trail_space_repo = tmp_path / "r59-trail-repo "
+        r59_trail_space_repo.mkdir()
+        _init_git_repo(r59_trail_space_repo)
+        (r59_trail_space_repo / ".env").write_text("SECRET=trail-space\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", "-f", ".env"], cwd=r59_trail_space_repo, check=True, capture_output=True
+        )
+        trail_space_frame = _base_frame(
+            "PreToolUse",
+            cwd=str(r59_ws),
+            workspacePaths=[str(r59_ws)],
+            toolCall={
+                "id": "t_r59_trail_space",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m leak", "Cwd": str(r59_trail_space_repo)},
+            },
+        )
+        trail_space_ev = adapter.normalize(trail_space_frame, default_role="lead")
+        assert trail_space_ev.session.cwd == str(r59_trail_space_repo)
+        assert handle_hook_payload(trail_space_frame, r58_cfg)["decision"] == "deny"
 
 
 # ─── Cycle 3 Regression Coverage ─────────────────────────────────────────────
@@ -22239,6 +22475,115 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
             assert not any("PRIVATE-" in m for m in msgs_chk), (tok, cid_chk, msgs_chk)
         assert len(board_b1.list_messages(alice_ctx_b1, unread_only=True)["messages"]) == 1, tok
         assert len(board_b1.list_messages(swarm_ctx_b1, unread_only=True)["messages"]) == 1, tok
+
+    # ── 1d. R59-C-B1: Multi-spec competing-sibling pre-merge claim accounting ──
+    # Conflicted, type_blocked, or name_blocked siblings claiming a spec MUST contest
+    # spec_claim_counts so a competing clean sibling cannot win sole inbox ownership,
+    # while an unrelated clean sibling for a different spec STILL resolves cleanly.
+    r59_named_cases = (
+        (
+            "r59-type-blocked",
+            lambda c0, c1, c2: [
+                {"conversationId": c0, "name": "alice"},
+                {"conversationId": c1, "name": "alice", "typeName": "pact-orchestrator"},
+                {"conversationId": c2, "name": "swarm-w1"},
+            ],
+        ),
+        (
+            "r59-name-blocked",
+            lambda c0, c1, c2: [
+                {"conversationId": c0, "name": "alice"},
+                {"conversationId": c1, "name": "alice"},
+                {"conversationId": c1, "name": "team-lead"},
+                {"conversationId": c2, "name": "swarm-w1"},
+            ],
+        ),
+        (
+            "r59-self-conflicted",
+            lambda c0, c1, c2: [
+                {"conversationId": c0, "name": "alice"},
+                {"conversationId": c1, "name": "alice"},
+                {"conversationId": c1, "name": "bob"},
+                {"conversationId": c2, "name": "swarm-w1"},
+            ],
+        ),
+    )
+    for case_idx, (case_lbl, payload_fn) in enumerate(r59_named_cases, start=1):
+        st_r59, board_r59, _l_r59, alice_ctx_r59, swarm_ctx_r59, cfg_r59 = _setup(case_lbl)
+        c0 = f"dd5900{case_idx:02d}-1111-4111-8111-000000000001"
+        c1 = f"dd5900{case_idx:02d}-1111-4111-8111-000000000002"
+        c2 = f"dd5900{case_idx:02d}-1111-4111-8111-000000000003"
+        record_spawned_children(
+            st_r59,
+            root_session_id=root_sid,
+            child_specs=multi_specs,
+            result_text=json.dumps(payload_fn(c0, c1, c2)),
+            project_dir=str(repo),
+        )
+        roles_r59 = json.loads(roles_state_path(st_r59).read_text(encoding="utf-8"))["sessions"]
+        for contested_cid in (c0, c1):
+            assert roles_r59[contested_cid]["identitySource"] == "unresolved", (case_lbl, contested_cid)
+            assert roles_r59[contested_cid]["resolved"] is False, (case_lbl, contested_cid)
+            c_msgs, _, _ = _preinv(cfg_r59, contested_cid)
+            assert not any("PRIVATE-" in m for m in c_msgs), (case_lbl, contested_cid, c_msgs)
+        assert len(board_r59.list_messages(alice_ctx_r59, unread_only=True)["messages"]) == 1, case_lbl
+        # Unrelated clean sibling c2 ("swarm-w1") MUST still resolve and drain its own inbox cleanly.
+        assert roles_r59[c2]["resolved"] is True, case_lbl
+        assert roles_r59[c2]["agentName"] == "swarm-w1", case_lbl
+        assert roles_r59[c2]["identitySource"] == "post_tool_use", case_lbl
+        c2_msgs, _, _ = _preinv(cfg_r59, c2)
+        assert any(f"PRIVATE-swarm-{case_lbl}" in m for m in c2_msgs), (case_lbl, c2_msgs)
+        assert board_r59.list_messages(swarm_ctx_r59, unread_only=True)["messages"] == []
+
+    # (d) Nameless multi-spec [pact-backend-coder, pact-architect]:
+    #     conflicted (backend + auditor) AND name_blocked (backend + team-lead) contest
+    #     backend while leaving unrelated clean architect sibling cleanly resolved.
+    nameless_multi_specs = [
+        {"TypeName": "pact-backend-coder"},
+        {"TypeName": "pact-architect"},
+    ]
+    r59_nameless_cases = (
+        (
+            "r59-nameless-conflicted",
+            lambda c0, c1, c2: [
+                {"conversationId": c0, "typeName": "pact-backend-coder"},
+                {"conversationId": c1, "typeName": "pact-backend-coder"},
+                {"conversationId": c1, "typeName": "pact-auditor"},
+                {"conversationId": c2, "typeName": "pact-architect"},
+            ],
+        ),
+        (
+            "r59-nameless-name-blocked",
+            lambda c0, c1, c2: [
+                {"conversationId": c0, "typeName": "pact-backend-coder"},
+                {"conversationId": c1, "typeName": "pact-backend-coder", "name": "team-lead"},
+                {"conversationId": c2, "typeName": "pact-architect"},
+            ],
+        ),
+    )
+    for case_idx, (case_lbl, payload_fn) in enumerate(r59_nameless_cases, start=10):
+        st_r59n, board_r59n, _l_r59n, alice_ctx_r59n, _s_r59n, cfg_r59n = _setup(case_lbl)
+        c0 = f"dd5900{case_idx:02d}-1111-4111-8111-000000000001"
+        c1 = f"dd5900{case_idx:02d}-1111-4111-8111-000000000002"
+        c2 = f"dd5900{case_idx:02d}-1111-4111-8111-000000000003"
+        record_spawned_children(
+            st_r59n,
+            root_session_id=root_sid,
+            child_specs=nameless_multi_specs,
+            result_text=json.dumps(payload_fn(c0, c1, c2)),
+            project_dir=str(repo),
+        )
+        roles_r59n = json.loads(roles_state_path(st_r59n).read_text(encoding="utf-8"))["sessions"]
+        for contested_cid in (c0, c1):
+            assert roles_r59n[contested_cid]["identitySource"] == "unresolved", (case_lbl, contested_cid)
+            assert roles_r59n[contested_cid]["resolved"] is False, (case_lbl, contested_cid)
+            c_msgs, _, _ = _preinv(cfg_r59n, contested_cid)
+            assert not any("PRIVATE-" in m for m in c_msgs), (case_lbl, contested_cid, c_msgs)
+        assert len(board_r59n.list_messages(alice_ctx_r59n, unread_only=True)["messages"]) == 1, case_lbl
+        assert roles_r59n[c2]["resolved"] is True, case_lbl
+        assert roles_r59n[c2]["agentType"] == "pact-architect", case_lbl
+        assert roles_r59n[c2]["agentName"] is None, case_lbl
+        assert roles_r59n[c2]["identitySource"] == "post_tool_use", case_lbl
 
     # ── 2. R52-C-B2 / R52-A-S2: ALL 5 paths (a)-(e) ──
     st_b2, board_b2, lead_ctx_b2, alice_ctx_b2, swarm_ctx_b2, cfg_b2 = _setup("b2-all")

@@ -186,6 +186,93 @@ def test_worker_evaluates_an_event(worker, tmp_path: Path) -> None:
     assert envelope["meta"]["event"] == "tool.pre"
     assert envelope["directives"]
 
+    # R59-S1: nonexistent cwd in run_forked / ForkTransport / WarmTransport.run /
+    # WarmTransport.evaluate reports launch_error and fails closed with deny,
+    # matching cold launch_hook() 1:1.
+    from pact_harness.adapters.registry import get_adapter
+    from pact_harness.contract.events import EventV1
+    from pact_harness.engine import EngineConfig, evaluate as engine_evaluate
+
+    ok_script = tmp_path / "r59_s1_ok.py"
+    ok_script.write_text("print('ok')\n", encoding="utf-8")
+    missing_cwd = tmp_path / "does-not-exist-r59-s1"
+
+    res_ok = warm.run_forked(ok_script, b"", env={}, cwd=str(tmp_path))
+    assert res_ok["exit"] == 0 and res_ok["timed_out"] is False
+    assert res_ok["launch_error"] is None
+    assert res_ok["stdout"].strip() == b"ok"
+
+    res_bad = warm.run_forked(ok_script, b"", env={}, cwd=str(missing_cwd))
+    assert res_bad["exit"] is None and res_bad["timed_out"] is False
+    assert res_bad["stdout"] == b"" and res_bad["stderr"] == b""
+    assert isinstance(res_bad["launch_error"], str) and missing_cwd.name in res_bad["launch_error"]
+
+    fork_bad = warm.ForkTransport().run(
+        ok_script, b"", env={}, python=sys.executable, cwd=str(missing_cwd)
+    )
+    assert fork_bad.exit is None and fork_bad.timed_out is False
+    assert fork_bad.launch_error is not None and missing_cwd.name in fork_bad.launch_error
+
+    root = plugin_root()
+    pre_hook_script = next(
+        reg.script
+        for reg in HookRegistry.from_plugin_root(root).registrations
+        if reg.event == "PreToolUse"
+    )
+    run_tmp_warm = tmp_path / "r59-run-warm"
+    run_tmp_cold = tmp_path / "r59-run-cold"
+    run_tmp_warm.mkdir()
+    run_tmp_cold.mkdir()
+    warm_run_bad = worker.transport.run(
+        pre_hook_script,
+        b"{}",
+        env=hook_env(run_tmp_warm),
+        python=sys.executable,
+        cwd=str(missing_cwd),
+    )
+    cold_run_bad = launch_hook(
+        pre_hook_script,
+        b"{}",
+        env=hook_env(run_tmp_cold),
+        python=sys.executable,
+        cwd=str(missing_cwd),
+    )
+    assert warm_run_bad.exit is None and cold_run_bad.exit is None
+    assert warm_run_bad.timed_out is False and cold_run_bad.timed_out is False
+    assert warm_run_bad.launch_error and missing_cwd.name in warm_run_bad.launch_error
+    assert cold_run_bad.launch_error and missing_cwd.name in cold_run_bad.launch_error
+
+    bad_event = dsh_event(tmp_path)
+    bad_event["session"]["cwd"] = str(missing_cwd)
+    bad_event["session"]["project_dir"] = str(missing_cwd)
+    warm_eval_bad = worker.transport.evaluate(
+        bad_event, state_root=str(tmp_path / "state-r59-warm")
+    )
+    assert warm_eval_bad["status"] == "ok", warm_eval_bad
+    warm_dirs = warm_eval_bad["envelope"]["directives"]
+    assert any(
+        d["kind"] == "deny"
+        and "guard unavailable: hook launch failed:" in str(d.get("reason", ""))
+        and d.get("info", {}).get("stage") == "launch"
+        for d in warm_dirs
+    ), warm_dirs
+
+    cold_cfg = EngineConfig(
+        adapter_id="dsh",
+        plugin_root=root,
+        state_root=tmp_path / "state-r59-cold",
+        python=sys.executable,
+    )
+    cold_env_out = engine_evaluate(
+        EventV1.from_dict(bad_event), cold_cfg, adapter=get_adapter("dsh")
+    ).to_dict()
+    assert any(
+        d["kind"] == "deny"
+        and "guard unavailable: hook launch failed:" in str(d.get("reason", ""))
+        and d.get("info", {}).get("stage") == "launch"
+        for d in cold_env_out["directives"]
+    ), cold_env_out["directives"]
+
 
 def test_worker_reports_an_invalid_event(worker, tmp_path: Path) -> None:
     response = worker.transport.evaluate(
@@ -1696,4 +1783,107 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
         assert post_res["status"] == "error", post_res
         assert post_res.get("pre_dispatch") is None, post_res
         assert "warm worker unreachable:" in str(post_res.get("error", "")), post_res
+
+        # 7g) NIT-R59-01 (M18): pre-dispatch SIGTERM on a "ping" frame echoes
+        #     type == "ping" and status == "stale-tree" (warm.py:746-756).
+        m18_sock = short_root / "r59-m18-ping" / "pact-harness" / "worker.sock"
+        m18_tripped = {"n": 0}
+        m18_handle_calls = {"n": 0}
+        m18_exc: list[BaseException] = []
+
+        def _sigterm_once_ping(raw_doc: object, *a: object, **kw: object) -> object:
+            if (
+                m18_tripped["n"] == 0
+                and isinstance(raw_doc, (bytes, bytearray, str))
+                and (
+                    b"r59-m18-ping" in raw_doc
+                    if isinstance(raw_doc, (bytes, bytearray))
+                    else "r59-m18-ping" in raw_doc
+                )
+            ):
+                m18_tripped["n"] += 1
+                raise SystemExit(0)
+            return real_json_loads(raw_doc, *a, **kw)  # type: ignore[arg-type]
+
+        def _spy_m18_handle(*a: object, **kw: object) -> dict[str, object]:
+            m18_handle_calls["n"] += 1
+            return real_handle(*a, **kw)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_m18:
+            mp_m18.setattr(warm.json, "loads", _sigterm_once_ping)
+            mp_m18.setattr(warm, "_handle", _spy_m18_handle)
+
+            def _run_m18_serve() -> None:
+                try:
+                    warm.serve(m18_sock, tree_root, idle_timeout_s=5.0)
+                except SystemExit:
+                    pass
+                except BaseException as exc:  # noqa: BLE001
+                    m18_exc.append(exc)
+
+            m18_thread = threading.Thread(target=_run_m18_serve, daemon=True)
+            m18_thread.start()
+            m18_client = None
+            try:
+                dl = time.monotonic() + 5.0
+                while time.monotonic() < dl:
+                    if m18_sock.exists() and identity_record_path(m18_sock).exists():
+                        break
+                    time.sleep(0.01)
+                assert m18_sock.exists(), m18_exc
+                m18_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                m18_client.settimeout(5.0)
+                m18_client.connect(str(m18_sock))
+                m18_client.sendall(b'{"type": "ping", "marker": "r59-m18-ping"}\n')
+                m18_reply = _read_jsonl_frame(m18_client)
+            finally:
+                if m18_client is not None:
+                    m18_client.close()
+                m18_thread.join(timeout=5.0)
+        assert not m18_exc, m18_exc
+        assert m18_tripped["n"] == 1
+        assert m18_handle_calls["n"] == 0
+        assert m18_reply["type"] == "ping", m18_reply
+        assert m18_reply["status"] == "stale-tree", m18_reply
+        assert "warm worker exiting" in str(m18_reply.get("reason", "")), m18_reply
+
+        # 7h) NIT-R59-01 (M19): malformed JSON frame sent to serve() returns a JSON
+        #     reply containing launch_error (JSONDecodeError) AND keeps the worker alive
+        #     for a subsequent valid "ping" (warm.py:1038-1046).
+        m19_sock = short_root / "r59-m19-badjson" / "pact-harness" / "worker.sock"
+        m19_exc: list[BaseException] = []
+
+        def _run_m19_serve() -> None:
+            try:
+                warm.serve(m19_sock, tree_root, idle_timeout_s=0.4)
+            except BaseException as exc:  # noqa: BLE001
+                m19_exc.append(exc)
+
+        m19_thread = threading.Thread(target=_run_m19_serve, daemon=True)
+        m19_thread.start()
+        m19_client = None
+        try:
+            dl = time.monotonic() + 5.0
+            while time.monotonic() < dl:
+                if m19_sock.exists() and identity_record_path(m19_sock).exists():
+                    break
+                time.sleep(0.01)
+            assert m19_sock.exists(), m19_exc
+            m19_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            m19_client.settimeout(5.0)
+            m19_client.connect(str(m19_sock))
+            m19_client.sendall(b"{not-valid-json\n")
+            m19_reply = _read_jsonl_frame(m19_client)
+            m19_client.close()
+            m19_client = None
+            m19_pong = WarmTransport(m19_sock)._roundtrip({"type": "ping"}, timeout_s=5.0)
+        finally:
+            if m19_client is not None:
+                m19_client.close()
+            m19_thread.join(timeout=5.0)
+        assert not m19_exc, m19_exc
+        assert m19_reply["exit"] is None, m19_reply
+        assert m19_reply["timed_out"] is False, m19_reply
+        assert "JSONDecodeError" in str(m19_reply.get("launch_error", "")), m19_reply
+        assert m19_pong["status"] == "ok", m19_pong
         gc.collect()

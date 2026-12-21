@@ -1055,12 +1055,12 @@ def _session_from_frame(frame: Mapping[str, Any]) -> SessionRef:
 
 
 def _session_with_run_command_cwd(
-    session: SessionRef, native_name: str, raw_args: Mapping[str, Any]
+    session: SessionRef, native_name: str, raw_args: Mapping[str, Any], *, strict: bool = False
 ) -> SessionRef:
-    """Propagate validated/resolved run_command Cwd into session.cwd (R58-C-B1)."""
+    """Propagate validated/resolved run_command Cwd into session.cwd (R59-B1/B2/B3)."""
     if native_name != "run_command":
         return session
-    resolved_cwd = _resolve_run_command_cwd(raw_args, session)
+    resolved_cwd = _resolve_run_command_cwd(raw_args, session, strict=strict)
     if resolved_cwd is None:
         return session
     return SessionRef(
@@ -1326,7 +1326,9 @@ class AntigravityAdapter:
                     raw=frame,
                 )
 
-            session = _session_with_run_command_cwd(session, native_name, raw_args)
+            session = _session_with_run_command_cwd(
+                session, native_name, raw_args, strict=True
+            )
 
             call_id = (
                 sanitize_id(tool_call["id"]) if _string(tool_call.get("id")) else None
@@ -1374,7 +1376,9 @@ class AntigravityAdapter:
                 raise ValueError("PostToolUse payload requires toolCall.name")
             raw_args = _object(tool_call.get("args")) or {}
             canonical = canonicalize_tool(native_name, raw_args)
-            session = _session_with_run_command_cwd(session, native_name, raw_args)
+            session = _session_with_run_command_cwd(
+                session, native_name, raw_args, strict=False
+            )
             normalized_args = normalize_tool_arguments(native_name, raw_args, canonical)
             call_id = (
                 sanitize_id(tool_call["id"]) if _string(tool_call.get("id")) else None
@@ -1870,68 +1874,121 @@ def _prepare_simulation_target(
     return target
 
 
-def _resolve_cwd_candidate(raw_cwd: str, base_cwd: str | None) -> str | None:
-    """Resolve an Antigravity cwd/Cwd string safely against ``base_cwd`` (R58-C-B1).
+def _collapse_dot_segments_only(path_str: str) -> str:
+    """Collapse redundant ``.`` segments and repeated ``/`` without folding ``..`` or stripping spaces (R59-B1/B3)."""
+    parts = [part for part in path_str.split("/") if part not in ("", ".")]
+    return "/" + "/".join(parts) if parts else "/"
 
-    Rejects empty/whitespace strings and control characters (NUL/CR/LF), expands
-    leading ``~`` strictly via ``expand_tilde_path_strict()``, normalizes absolute
-    paths, and resolves relative paths against an absolute/expandable ``base_cwd``.
-    Returns ``None`` when the candidate is invalid or unanchored relative.
+
+def _resolve_cwd_candidate(
+    raw_cwd: str,
+    base_cwd: str | None,
+    *,
+    resolve_dotdot: bool = False,
+    strict: bool = False,
+) -> str | None:
+    """Resolve an Antigravity cwd/Cwd string safely against ``base_cwd`` (R58-C-B1 / R59-B1/B2/B3).
+
+    Never strips leading or trailing whitespace from valid paths (preserving POSIX
+    ``chdir(2)`` semantics for leading-space relative paths and trailing-space dirs).
+    Rejects empty/whitespace-only strings and NUL/CR/LF control characters. Expands
+    leading ``~`` strictly via ``expand_tilde_path_strict()`` without lexically
+    collapsing ``..`` over symlinks or missing components: when ``resolve_dotdot=True``
+    and ``..`` is present, follows kernel symlink-before-``..`` resolution via
+    ``os.path.realpath(..., strict=True)`` (keeping ``..`` intact on ``ENOENT``/
+    ``ENOTDIR`` so kernel ``chdir(2)`` fails closed, and raising ``RunCommandCwdError``
+    on ``ELOOP`` when ``strict=True``).
     """
-    if not isinstance(raw_cwd, str) or any(ch in raw_cwd for ch in ("\x00", "\r", "\n")):
-        return None
-    cleaned = raw_cwd.strip()
-    if not cleaned:
+    if (
+        not isinstance(raw_cwd, str)
+        or not raw_cwd.strip()
+        or any(ch in raw_cwd for ch in ("\x00", "\r", "\n"))
+    ):
         return None
     from ..paths import expand_tilde_path_strict
 
-    if cleaned.startswith("~"):
+    candidate_abs: str
+    if raw_cwd.startswith("~"):
         try:
-            expanded = expand_tilde_path_strict(cleaned)
+            expanded = expand_tilde_path_strict(raw_cwd)
         except (OSError, ValueError, RuntimeError):
             return None
         if not expanded.is_absolute():
             return None
-        return os.path.normpath(str(expanded))
-    if os.path.isabs(cleaned) or Path(cleaned).is_absolute():
-        return os.path.normpath(cleaned)
-    if not isinstance(base_cwd, str) or any(ch in base_cwd for ch in ("\x00", "\r", "\n")):
-        return None
-    base_clean = base_cwd.strip()
-    if not base_clean:
-        return None
-    if base_clean.startswith("~"):
-        try:
-            base_expanded = expand_tilde_path_strict(base_clean)
-        except (OSError, ValueError, RuntimeError):
-            return None
-        if not base_expanded.is_absolute():
-            return None
-        base_resolved = str(base_expanded)
-    elif os.path.isabs(base_clean) or Path(base_clean).is_absolute():
-        base_resolved = base_clean
+        candidate_abs = str(expanded)
+    elif os.path.isabs(raw_cwd) or Path(raw_cwd).is_absolute():
+        candidate_abs = raw_cwd
     else:
-        return None
-    return os.path.normpath(os.path.join(base_resolved, cleaned))
+        if (
+            not isinstance(base_cwd, str)
+            or not base_cwd.strip()
+            or any(ch in base_cwd for ch in ("\x00", "\r", "\n"))
+        ):
+            return None
+        if base_cwd.startswith("~"):
+            try:
+                base_expanded = expand_tilde_path_strict(base_cwd)
+            except (OSError, ValueError, RuntimeError):
+                return None
+            if not base_expanded.is_absolute():
+                return None
+            base_resolved = str(base_expanded)
+        elif os.path.isabs(base_cwd) or Path(base_cwd).is_absolute():
+            base_resolved = base_cwd
+        else:
+            return None
+        candidate_abs = os.path.join(base_resolved, raw_cwd)
+
+    joined = _collapse_dot_segments_only(candidate_abs)
+    if not resolve_dotdot:
+        return joined
+
+    if ".." in joined.split("/"):
+        try:
+            return os.path.realpath(joined, strict=True)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                if strict:
+                    raise RunCommandCwdError(
+                        f"symlink loop in run_command Cwd: {raw_cwd!r}"
+                    ) from exc
+                return None
+            # ENOENT / ENOTDIR: never lexically fold '..' over missing/non-dir segments.
+            return joined
+
+    try:
+        os.stat(joined)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            if strict:
+                raise RunCommandCwdError(
+                    f"symlink loop in run_command Cwd: {raw_cwd!r}"
+                ) from exc
+            return None
+    return joined
 
 
 def _resolve_frame_session_paths(
     raw_cwd_val: Any, first_ws: str | None
 ) -> tuple[str, str]:
-    """Resolve ``(cwd, project_dir)`` from a raw Antigravity hook frame (R58-C-B1)."""
+    """Resolve ``(cwd, project_dir)`` from a raw Antigravity hook frame (R58-C-B1 / R59-B1/B3)."""
     raw_cwd = _string(raw_cwd_val)
     resolved_ws = (
-        _resolve_cwd_candidate(first_ws, None) if first_ws is not None else None
+        _resolve_cwd_candidate(first_ws, None, resolve_dotdot=False)
+        if first_ws is not None
+        else None
     )
     if resolved_ws is not None:
         if raw_cwd is not None:
-            resolved_cwd = _resolve_cwd_candidate(raw_cwd, resolved_ws)
+            resolved_cwd = _resolve_cwd_candidate(
+                raw_cwd, resolved_ws, resolve_dotdot=False
+            )
             cwd = resolved_cwd if resolved_cwd is not None else resolved_ws
         else:
             cwd = resolved_ws
         return cwd, resolved_ws
     if raw_cwd is not None:
-        resolved_cwd = _resolve_cwd_candidate(raw_cwd, None)
+        resolved_cwd = _resolve_cwd_candidate(raw_cwd, None, resolve_dotdot=False)
         cwd = resolved_cwd if resolved_cwd is not None else raw_cwd
         return cwd, first_ws or cwd
     cwd = first_ws or "."
@@ -1939,20 +1996,41 @@ def _resolve_frame_session_paths(
 
 
 def _resolve_run_command_cwd(
-    raw_args: Mapping[str, Any], session: SessionRef
+    raw_args: Mapping[str, Any], session: SessionRef, *, strict: bool = False
 ) -> str | None:
-    """Resolve ``run_command`` ``Cwd``/``cwd`` against ``session`` (R58-C-B1)."""
-    cmd_cwd = _string(raw_args.get("Cwd")) or _string(raw_args.get("cwd"))
-    if cmd_cwd is None:
+    """Resolve ``run_command`` ``Cwd``/``cwd`` against ``session`` (R59-B1/B2/B3)."""
+    has_upper = (
+        "Cwd" in raw_args and raw_args["Cwd"] is not None and raw_args["Cwd"] != ""
+    )
+    has_lower = (
+        "cwd" in raw_args and raw_args["cwd"] is not None and raw_args["cwd"] != ""
+    )
+    if not has_upper and not has_lower:
+        return None
+    raw_val = raw_args["Cwd"] if has_upper else raw_args["cwd"]
+    if not isinstance(raw_val, str):
+        if strict:
+            raise RunCommandCwdError(
+                f"invalid run_command Cwd: expected string, got {type(raw_val).__name__}"
+            )
         return None
     base_cwd = (
-        _resolve_cwd_candidate(session.cwd, None)
+        _resolve_cwd_candidate(session.cwd, None, resolve_dotdot=False)
         if isinstance(session.cwd, str)
         else None
     )
     if base_cwd is None:
         base_cwd = session.project_dir
-    return _resolve_cwd_candidate(cmd_cwd, base_cwd)
+    resolved = _resolve_cwd_candidate(
+        raw_val, base_cwd, resolve_dotdot=True, strict=strict
+    )
+    if resolved is None:
+        if strict:
+            raise RunCommandCwdError(
+                f"invalid or unresolvable run_command Cwd: {raw_val!r}"
+            )
+        return None
+    return resolved
 
 
 def _trusted_roots(roots: Sequence[str | None]) -> tuple[set[Path], tuple[Path, ...]]:
@@ -2140,6 +2218,10 @@ class ClaudeMdSimulationError(ValueError):
     """Raised when pre-tool CLAUDE.md disk simulation refuses a symlink, non-regular, unreadable, or >256 KiB target (R30-S2)."""
 
 
+class RunCommandCwdError(ValueError):
+    """Raised when PreToolUse run_command Cwd/cwd is invalid, unresolvable, or hits a symlink loop (R59-B2)."""
+
+
 def _is_lead_impersonating_actor_value(value: Any) -> bool:
     """Return True if ``value`` impersonates a lead persona across NFKC/namespace/slug forms (R51-C-S1 / R52 SSOT)."""
     from ..mcp.board import is_lead_impersonating_value
@@ -2173,6 +2255,7 @@ __all__ = [
     "UNSUPPORTED_TOOLS",
     "AntigravityAdapter",
     "ClaudeMdSimulationError",
+    "RunCommandCwdError",
     "canonicalize_tool",
     "conversation_ids_differ",
     "is_child_conversation",

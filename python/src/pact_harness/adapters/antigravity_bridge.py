@@ -2833,12 +2833,47 @@ def record_spawned_children(
                 name_blocked,
                 type_blocked,
             ) in merged_by_key.items():
-                if conflicted or not has_struct:
+                if not has_struct:
                     continue
-                if name_blocked or type_blocked:
-                    # R47-C-B2 / R52-C-B1: lead-impersonating Name/Role/TypeName in result
-                    # MUST NOT strip hint_name/hint_type to None and fall back to spec matching.
-                    spec_conflict_by_key[child_key] = True
+                if conflicted or name_blocked or type_blocked:
+                    if name_blocked or type_blocked:
+                        # R47-C-B2 / R52-C-B1: lead-impersonating Name/Role/TypeName in result
+                        # MUST NOT strip hint_name/hint_type to None and fall back to spec matching.
+                        spec_conflict_by_key[child_key] = True
+                    # R59-C-B1: Mirror single-spec pre-merge claim accounting so a conflicted or
+                    # lead-impersonating sibling claiming a spec still contests spec_claim_counts
+                    # and prevents a competing sibling from winning sole ownership of that inbox.
+                    contested_specs: set[int] = set()
+                    for raw_slot in slots_by_key[child_key]:
+                        if not raw_slot.structured:
+                            continue
+                        matched_named_spec = False
+                        if raw_slot.agent_name is not None:
+                            for s_idx, (_s_type, s_name, _s_src) in enumerate(spec_infos):
+                                if s_name is not None and (
+                                    _names_match_exact(raw_slot.agent_name, s_name)
+                                    or _names_match_slug(raw_slot.agent_name, s_name)
+                                ):
+                                    contested_specs.add(s_idx)
+                                    matched_named_spec = True
+                        if raw_slot.agent_type is not None:
+                            if raw_slot.agent_name is None:
+                                for s_idx, (s_type, _s_name, _s_src) in enumerate(spec_infos):
+                                    if s_type is not None and not _types_conflict(
+                                        raw_slot.agent_type, s_type
+                                    ):
+                                        contested_specs.add(s_idx)
+                            elif not matched_named_spec:
+                                for s_idx, (s_type, s_name, s_src) in enumerate(spec_infos):
+                                    if (
+                                        s_name is None
+                                        and s_src is None
+                                        and s_type is not None
+                                        and not _types_conflict(raw_slot.agent_type, s_type)
+                                    ):
+                                        contested_specs.add(s_idx)
+                    for s_idx in contested_specs:
+                        spec_claim_counts[s_idx] = spec_claim_counts.get(s_idx, 0) + 1
                     continue
                 matched_idx, spec_conflict = _match_explicit_spec(m_type, m_name)
                 if spec_conflict:
