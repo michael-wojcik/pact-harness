@@ -7,6 +7,6 @@
   "originalErrorType": "AttributeError",
   "predecessorReceiptId": "EV-AF01-ORIGINAL",
   "predecessorReceiptRelativePath": "receipts/EV-AF01-ORIGINAL.json",
-  "predecessorReceiptSha256": "508ba8a3418b7e72c7fbb97586f6ff444825f6e3ef2f257cee945c235ec2fda8",
+  "predecessorReceiptSha256": "d2a8c676a5cafb4865355b576f92158b0733504d6f0e4f33dcc02d93c25ab98c",
   "successorReceiptId": "EV-AF01-RETRY"
 }

@@ -13,10 +13,10 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T06:42:02Z",
-  "endedAtUtc": "2026-12-21T06:42:08Z",
+  "startedAtUtc": "2026-12-21T09:30:28Z",
+  "endedAtUtc": "2026-12-21T09:30:32Z",
   "baseline": {
-    "head": "b907642bee0500749b9c1890c6d498c9c874b539",
+    "head": "9f34264d4034e472b6a5aaa66b0884f81480940a",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -205,7 +205,7 @@
       ],
       "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
       "exitCode": 0,
-      "durationMs": 5469.0
+      "durationMs": 3563.5
     }
   ],
   "expected": {
@@ -547,7 +547,7 @@
       }
     },
     "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
-    "timestamp": "2026-12-21T06:42:03.254Z",
+    "timestamp": "2026-12-21T09:30:28.799Z",
     "observation": {
       "boundary": "installed-host optional-jobs static contract + real adapter wire and real pinned-hook worker controls with controlled installed-shaped jobs fixtures; not a live host ctx.jobs observation or live LLM turn steering; each control explicitly awaits worker.start() before performance.now() timing of the single emit, with cold worker startup reported separately as workerStartupMs",
       "controlKind": "controlled installed-shaped JobView fixtures injected as plain ctx.get(\"jobs\") services through the real adapter wire and real Python HarnessWorker with pinned hooks",
@@ -624,9 +624,9 @@
           "name": "absent",
           "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
           "callerSeen": [],
-          "elapsedMs": 20.3,
+          "elapsedMs": 15.168,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 211.165,
+          "workerStartupMs": 106.473,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-service-unavailable\"}"
@@ -660,7 +660,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 4
+              "elapsed_ms": 2
             }
           },
           "envelopeDirectiveKinds": [
@@ -679,9 +679,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 28.661,
+          "elapsedMs": 15.943,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 211.915,
+          "workerStartupMs": 106.617,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":15}"
@@ -895,7 +895,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 8
+              "elapsed_ms": 4
             }
           },
           "envelopeDirectiveKinds": [
@@ -921,9 +921,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 25.465,
+          "elapsedMs": 15.254,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 212.554,
+          "workerStartupMs": 108.902,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":1}"
@@ -967,7 +967,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 8
+              "elapsed_ms": 3
             }
           },
           "envelopeDirectiveKinds": [
@@ -986,9 +986,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 21.671,
+          "elapsedMs": 15.474,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 213.352,
+          "workerStartupMs": 105.918,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":1}"
@@ -1032,7 +1032,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 5
+              "elapsed_ms": 3
             }
           },
           "envelopeDirectiveKinds": [
@@ -1051,9 +1051,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 22.85,
+          "elapsedMs": 15.997,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 212.927,
+          "workerStartupMs": 156.33,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-threw: jobs offline\"}"
@@ -1087,7 +1087,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 5
+              "elapsed_ms": 3
             }
           },
           "envelopeDirectiveKinds": [
@@ -1106,9 +1106,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 21.961,
+          "elapsedMs": 18.358,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 212.201,
+          "workerStartupMs": 160.456,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-invalid-shape\"}"
@@ -1142,7 +1142,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 4
+              "elapsed_ms": 3
             }
           },
           "envelopeDirectiveKinds": [
@@ -1161,9 +1161,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 1025.151,
+          "elapsedMs": 1018.237,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 213.827,
+          "workerStartupMs": 159.48,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-timeout\"}"
@@ -1197,7 +1197,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 6
+              "elapsed_ms": 3
             }
           },
           "envelopeDirectiveKinds": [
@@ -1386,8 +1386,8 @@
   "rawArtifacts": [
     {
       "path": "boundaries/host-contract-report.json",
-      "bytes": 308199,
-      "sha256": "de13c3341b9e899126f3e91908d29dde11e16dc12697e767486b4d064cefa7ec"
+      "bytes": 308200,
+      "sha256": "dec731eec9bc315166753576a202dda2879b38cba6b7a34ceff4c9cc54cdee77"
     }
   ],
   "controls": {
