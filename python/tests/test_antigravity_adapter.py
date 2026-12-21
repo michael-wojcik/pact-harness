@@ -16749,6 +16749,191 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
             finally:
                 os.chmod(target_p, restore_m)
 
+    # R66-Cold-S2 / R66-Cold-N1 / proactive Path.resolve() RuntimeError parity:
+    from pact_harness import paths as paths_mod
+    from pact_harness import state_contract as sc_mod
+    from pact_harness.runtime import warm as warm_mod
+
+    r66_loop_root = r29_root / "r66-loop"
+    r66_loop_root.mkdir(mode=0o700)
+    r66_loop_a = r66_loop_root / "a"
+    r66_loop_b = r66_loop_root / "b"
+    r66_loop_a.symlink_to(r66_loop_b)
+    r66_loop_b.symlink_to(r66_loop_a)
+    with pytest.raises(RuntimeError):
+        (r66_loop_a / "proj").resolve()
+
+    # (1) _is_same_session_antigravity_board_team returns None cleanly on symlink-loop cwd
+    #     AND on symlink-loop canonical_path in legacy-project.json.
+    assert (
+        bridge_mod._is_same_session_antigravity_board_team(
+            st_board_r29,
+            "session-b29",
+            session_id="sess-b29-1111",
+            cwd=str(r66_loop_a / "proj"),
+        )
+        is None
+    )
+    orig_marker_bytes = marker_r29.read_bytes()
+    try:
+        marker_r29.write_text(
+            json.dumps(
+                {
+                    "v": 1,
+                    "project_id": "proj-r29",
+                    "namespace": "antigravity",
+                    "canonical_path": str(r66_loop_a / "proj"),
+                    "legacy_root": str(st_board_r29.resolve()),
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(marker_r29, 0o600)
+        assert (
+            bridge_mod._is_same_session_antigravity_board_team(
+                st_board_r29,
+                "session-b29",
+                session_id="sess-b29-1111",
+                cwd=str(repo_r29),
+            )
+            is None
+        )
+    finally:
+        marker_r29.write_bytes(orig_marker_bytes)
+        os.chmod(marker_r29, 0o600)
+
+    # (2) Live PostToolUse(invoke_subagent) with board-owned team + symlink-loop cwd/workspacePaths:
+    #     best-effort team mirroring never aborts PostToolUse before evaluator & pending queue run!
+    st_r66_s2 = r29_root / "st-r66-s2"
+    r66_lead_sid = "c6600001-1111-4111-8111-000000000001"
+    r66_team_name = "session-c6600001"
+    (st_r66_s2 / "antigravity").mkdir(parents=True, mode=0o700)
+    os.chmod(st_r66_s2, 0o700)
+    os.chmod(st_r66_s2 / "antigravity", 0o700)
+    r66_marker = st_r66_s2 / "antigravity" / "legacy-project.json"
+    r66_marker.write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "project_id": "proj-r66",
+                "namespace": "antigravity",
+                "canonical_path": str(r66_loop_a / "proj"),
+                "legacy_root": str(st_r66_s2.resolve()),
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(r66_marker, 0o600)
+    (st_r66_s2 / "teams" / r66_team_name).mkdir(parents=True, mode=0o700)
+    os.chmod(st_r66_s2 / "teams", 0o700)
+    os.chmod(st_r66_s2 / "teams" / r66_team_name, 0o700)
+    r66_team_cfg = st_r66_s2 / "teams" / r66_team_name / "config.json"
+    r66_team_cfg.write_text(
+        json.dumps(
+            {
+                "name": r66_team_name,
+                "leadSessionId": r66_lead_sid,
+                "members": [{"name": "team-lead"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(r66_team_cfg, 0o600)
+
+    r66_post_frame = _base_frame(
+        "PostToolUse",
+        conversationId=r66_lead_sid,
+        cwd=str(r66_loop_a / "proj"),
+        workspacePaths=[str(r66_loop_a / "proj")],
+        toolCall={
+            "id": "t_r66_s2",
+            "name": "invoke_subagent",
+            "args": {
+                "TypeName": "pact-backend-coder",
+                "Name": "coder-r66",
+                "Prompt": "implement task",
+            },
+            "result": json.dumps(
+                {"conversationId": "c6600002-2222-4222-8222-000000000002", "name": "coder-r66"}
+            ),
+        },
+    )
+    cfg_r66_s2 = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=st_r66_s2,
+        python=sys.executable,
+        warm_worker=False,
+    )
+    r66_eval_called: list[str] = []
+
+    def _r66_post_eval(ev: Any) -> list[Directive]:
+        r66_eval_called.append(ev.kind)
+        return [Directive.inject("R66_POST_HOOK_RAN", target="user", source="pact")]
+
+    r66_post_resp = handle_hook_payload(r66_post_frame, cfg_r66_s2, evaluator=_r66_post_eval)
+    assert r66_post_resp == {}
+    assert r66_eval_called == ["tool.post"]
+    r66_q_path = pending_queue_path(st_r66_s2, r66_lead_sid)
+    assert r66_q_path.is_file()
+    assert "R66_POST_HOOK_RAN" in r66_q_path.read_text(encoding="utf-8")
+
+    # Live run_cli_hook PostToolUse also exits 0 with {} cleanly on symlink-loop cwd
+    r66_cli_cfg_path = r29_root / "r66-s2-cfg.json"
+    r66_cli_cfg_path.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": [],
+                "defaultRole": "lead",
+                "pluginRoot": str(plugin_root()),
+                "stateRoot": str(st_r66_s2),
+                "python": sys.executable,
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    r66_cli_out = io.StringIO()
+    r66_cli_rc = run_cli_hook(
+        ["--config", str(r66_cli_cfg_path), "--event", "PostToolUse"],
+        stdin=io.StringIO(json.dumps(r66_post_frame)),
+        stdout=r66_cli_out,
+        stderr=io.StringIO(),
+    )
+    assert r66_cli_rc == 0
+    assert json.loads(r66_cli_out.getvalue()) == {}
+
+    # (3) R66-Cold-N1 (_plugin_roots_match) + default_antigravity_socket_path on symlink loops
+    assert bridge_mod._plugin_roots_match("/some/path", r66_loop_a / "plugin") is False
+    assert bridge_mod._plugin_roots_match(str(r66_loop_a / "plugin"), plugin_root()) is False
+    sock_r66_loop = default_antigravity_socket_path(st_board_r29, r66_loop_a / "plugin")
+    assert sock_r66_loop.parent == bridge_mod.harness_state_dir(st_board_r29)
+    assert sock_r66_loop.name.startswith("ag-") and sock_r66_loop.name.endswith(".sock")
+
+    # (4) Proactive .resolve() RuntimeError parity: warm._inside, paths.is_temp_root,
+    #     and state_contract._kind / _inside / contract_problems.
+    assert warm_mod._inside(r66_loop_a / "script.py", plugin_root()) is False
+    assert warm_mod._inside(plugin_root() / "hooks" / "hooks.json", r66_loop_a / "plugin") is False
+    assert paths_mod.is_temp_root(r66_loop_a / "state") is False
+    assert sc_mod._kind(r66_loop_a) == (True, "symlink", None)
+    assert sc_mod._inside(r66_loop_a / "memory.db", st_board_r29) is False
+    assert sc_mod._inside(repo_r29, r66_loop_a / "state") is False
+    r66_sc_home = r29_root / "r66-sc-home"
+    r66_sc_home.mkdir(mode=0o700)
+    assert isinstance(
+        sc_mod.contract_problems(state_root=r66_loop_a / "state", home=r66_sc_home), list
+    )
+    r66_pinned_dir = r66_sc_home / ".claude" / "pact-memory"
+    r66_pinned_dir.mkdir(parents=True, mode=0o700)
+    (r66_pinned_dir / "memory.db").symlink_to(Path("memory.db"))
+    r66_sc_probs = sc_mod.contract_problems(
+        state_root=r29_root / "st-r66-sc", home=r66_sc_home
+    )
+    assert any(p.startswith("memory_compat_target_missing:") for p in r66_sc_probs), r66_sc_probs
+
     # R29-B1(e): record_team_member validates inboxes/ & inbox file BEFORE writing config.json
     # (1) Board-owned team: 0o755 or 0o2700 inboxes/ fails without mutating config.json or inboxes/ mode
     board_inboxes_r29 = team_dir_r29 / "inboxes"

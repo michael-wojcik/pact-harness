@@ -336,7 +336,7 @@ def _kind(path: Path) -> tuple[bool, str, str | None]:
     if path.is_symlink():
         try:
             return True, "symlink", str(path.resolve())
-        except OSError:
+        except (OSError, RuntimeError):
             return True, "symlink", None
     if path.is_file():
         return True, "file", None
@@ -498,9 +498,17 @@ def _inside(path: Path, root: Path) -> bool:
     try:
         resolved = Path(path).resolve()
         anchor = Path(root).resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return False
     return resolved == anchor or anchor in resolved.parents
+
+
+def _safe_resolve_str(path: Path) -> str:
+    """Resolve ``path`` for diagnostic formatting without crashing on symlink loops."""
+    try:
+        return str(path.resolve())
+    except (OSError, RuntimeError):
+        return str(path)
 
 
 def contract_problems(
@@ -542,29 +550,34 @@ def contract_problems(
     if canonical.is_file() and not canonical.is_symlink() and not _inside(canonical, state):
         problems.append(
             "memory_canonical_outside_pact_home: the canonical store resolves "
-            f"outside PACT_HOME ({canonical.resolve()} is not under {state.resolve()})"
+            f"outside PACT_HOME ({_safe_resolve_str(canonical)} is not under {_safe_resolve_str(state)})"
         )
     if pinned.is_symlink():
         try:
             pinned_target = pinned.resolve()
-        except OSError:
+        except (OSError, RuntimeError):
             pinned_target = None
         if pinned_target is not None and not _inside(pinned_target, state):
             problems.append(
                 "memory_compat_target_outside_pact_home: the pinned compat symlink "
                 f"resolves outside PACT_HOME ({pinned_target} is not under "
-                f"{state.resolve()})"
+                f"{_safe_resolve_str(state)})"
             )
-        elif not pinned.exists():
+        elif pinned_target is None or not pinned.exists():
             problems.append(
                 "memory_compat_target_missing: the pinned compat symlink is "
                 f"dangling ({pinned} -> {pinned_target}); the canonical store is gone"
             )
-        elif canonical.is_file() and pinned_target != canonical.resolve():
-            problems.append(
-                "memory_compat_symlink_missing: the canonical store exists at "
-                f"{canonical} but {pinned} does not resolve to it"
-            )
+        elif canonical.is_file():
+            try:
+                resolved_canonical = canonical.resolve()
+            except (OSError, RuntimeError):
+                resolved_canonical = None
+            if resolved_canonical is None or pinned_target != resolved_canonical:
+                problems.append(
+                    "memory_compat_symlink_missing: the canonical store exists at "
+                    f"{canonical} but {pinned} does not resolve to it"
+                )
     elif canonical.is_file():
         problems.append(
             "memory_compat_symlink_missing: the canonical store exists at "

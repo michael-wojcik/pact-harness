@@ -4170,6 +4170,99 @@ def test_r29_s3_doctor_verifies_hook_shim_nofollow_and_nonempty(
     assert doc_absent["antigravity_plugin"]["hook_symlinks"] == []
     assert doc_absent["antigravity_plugin"]["reference_symlinks"] == []
 
+    # 8) NIT-R66-01 (C02f): non-shim symlink inside scripts/ triggers script_symlinks + error
+    evil_helper = scripts_dir / "evil-helper.py"
+    evil_helper.symlink_to(outside_py)
+    try:
+        rc_c02f = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_c02f = json.loads(capsys.readouterr().out)
+        assert rc_c02f == cli.EXIT_PROBLEM, doc_c02f
+        assert doc_c02f["antigravity_plugin"]["script_symlinks"] == [
+            "scripts/evil-helper.py"
+        ], doc_c02f["antigravity_plugin"]["script_symlinks"]
+        assert (
+            "antigravity_script_symlink_detected: scripts/evil-helper.py"
+            in doc_c02f["antigravity_plugin"]["errors"]
+        ), doc_c02f["antigravity_plugin"]["errors"]
+    finally:
+        if evil_helper.is_symlink():
+            evil_helper.unlink()
+
+    # 9) R66-Cold-S1 Scenarios A, B, C + direct stale_findings_for_socket() on symlink loops:
+    #    Python 3.12 Path.resolve() raises RuntimeError on symlink loops; doctor MUST stay
+    #    crash-free and emit valid structured JSON across all 3 scenarios.
+    from pact_harness.runtime.worker_identity import stale_findings_for_socket
+
+    r66_loop_dir = tmp_path / "r66-loop"
+    r66_loop_dir.mkdir()
+    r66_loop_a = r66_loop_dir / "a"
+    r66_loop_b = r66_loop_dir / "b"
+    r66_loop_a.symlink_to(r66_loop_b)
+    r66_loop_b.symlink_to(r66_loop_a)
+    with pytest.raises(RuntimeError):
+        (r66_loop_a / "plugin").resolve()
+
+    # Direct stale_findings_for_socket() guard (worker_identity.py:559-564)
+    r66_real_plugin = paths.resolve_plugin_root(env={})
+    assert r66_real_plugin is not None
+    assert (
+        stale_findings_for_socket(
+            r66_loop_a / "sub" / "custom.sock",
+            r66_real_plugin,
+            state_root=tmp_path / "st-r66-direct",
+        )
+        == []
+    )
+
+    pact_cfg_path = plugin_dir / "pact-config.json"
+    orig_pact_cfg_text = pact_cfg_path.read_text(encoding="utf-8")
+    orig_pact_cfg = json.loads(orig_pact_cfg_text)
+    try:
+        # Scenario A: PACT_PLUGIN_ROOT=<loop>/plugin with no pluginRoot in pact-config.json
+        cfg_no_pr = {k: v for k, v in orig_pact_cfg.items() if k != "pluginRoot"}
+        pact_cfg_path.write_text(json.dumps(cfg_no_pr) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_a:
+            mp_a.setenv("PACT_PLUGIN_ROOT", str(r66_loop_a / "plugin"))
+            rc_a = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_a = json.loads(capsys.readouterr().out)
+            assert rc_a == cli.EXIT_PROBLEM, doc_a
+            ws_a = doc_a["antigravity_plugin"]["warm_socket"]
+            assert Path(ws_a).name.startswith("ag-") and ws_a.endswith(".sock"), ws_a
+            assert doc_a["worker_identity"]["unreadable"], doc_a["worker_identity"]
+            assert any(
+                w.startswith("worker_identity_unreadable:") for w in doc_a["warnings"]
+            ), doc_a["warnings"]
+
+        # Scenario B: valid pluginRoot + symlink-loop warmSocket in pact-config.json
+        # Exercises worker_identity.stale_findings_for_socket() live end-to-end without RuntimeError!
+        cfg_loop_ws = dict(orig_pact_cfg)
+        cfg_loop_ws["warmSocket"] = str(r66_loop_a / "sub" / "custom.sock")
+        pact_cfg_path.write_text(json.dumps(cfg_loop_ws) + "\n", encoding="utf-8")
+        rc_b = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_b = json.loads(capsys.readouterr().out)
+        assert rc_b == cli.EXIT_OK, doc_b
+        assert doc_b["antigravity_plugin"]["warm_socket"] == str(
+            r66_loop_a / "sub" / "custom.sock"
+        )
+        assert doc_b["worker_identity"]["unreadable"] is None
+        assert doc_b["worker_identity"]["findings"] == []
+
+        # Scenario C: PACT_PLUGIN_ROOT=<loop>/plugin + explicit valid warmSocket
+        cfg_c = {k: v for k, v in orig_pact_cfg.items() if k != "pluginRoot"}
+        cfg_c["warmSocket"] = str(tmp_path / "r66-valid.sock")
+        pact_cfg_path.write_text(json.dumps(cfg_c) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_c:
+            mp_c.setenv("PACT_PLUGIN_ROOT", str(r66_loop_a / "plugin"))
+            rc_c = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_c = json.loads(capsys.readouterr().out)
+            assert rc_c == cli.EXIT_PROBLEM, doc_c
+            assert doc_c["worker_identity"]["unreadable"], doc_c["worker_identity"]
+            assert any(
+                w.startswith("worker_identity_unreadable:") for w in doc_c["warnings"]
+            ), doc_c["warnings"]
+    finally:
+        pact_cfg_path.write_text(orig_pact_cfg_text, encoding="utf-8")
+
 
 def test_r33_s2_doctor_rejects_hook_shim_override_and_duplicate_event_flags(
     tmp_path: Path,

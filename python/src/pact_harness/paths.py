@@ -382,13 +382,13 @@ def is_temp_root(state_root: Path) -> bool:
     """
     try:
         target = Path(state_root).resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return False
     bases = [tempfile.gettempdir(), *TEMP_ROOT_CANDIDATES]
     for base in bases:
         try:
             resolved = Path(base).resolve()
-        except OSError:
+        except (OSError, RuntimeError):
             continue
         if target == resolved or resolved in target.parents:
             return True

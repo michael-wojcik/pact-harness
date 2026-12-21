@@ -560,7 +560,7 @@ def stale_findings_for_socket(
                 and rec_path.name.endswith(".sock.identity.json")
             ):
                 return []
-        except OSError:
+        except (OSError, RuntimeError):
             pass
     try:
         opened = read_regular_file(rec_path, max_bytes=WORKER_RECORD_MAX_BYTES)

@@ -980,7 +980,10 @@ def _resolve_os_root_prefix(target: Path) -> tuple[Path, tuple[str, ...]]:
     for os_link in _OS_ROOT_SYMLINKS:
         if target == os_link or os_link in target.parents:
             if os_link.is_symlink():
-                return os_link.resolve(), target.relative_to(os_link).parts
+                try:
+                    return os_link.resolve(), target.relative_to(os_link).parts
+                except (OSError, RuntimeError):
+                    continue
     return Path(target.anchor), target.parts[1:]
 
 
@@ -4367,7 +4370,7 @@ def _is_same_session_antigravity_board_team(
             return None
         canonical_project = Path(canonical_raw).resolve(strict=True)
         resolved_cwd = Path(_normalize_team_cwd(cwd)).resolve(strict=True)
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     if not canonical_project.is_dir() or not resolved_cwd.is_dir():
         return None
@@ -4435,7 +4438,7 @@ def _normalize_team_cwd(cwd: str | None) -> str:
     if not raw.strip():
         try:
             return str(Path.cwd().resolve())
-        except OSError:
+        except (OSError, RuntimeError):
             return "."
     try:
         return str(_expand_path_strict(raw, label="cwd").resolve())
@@ -4785,7 +4788,7 @@ def _mirror_session_team(
             session_id=event.session.id,
             cwd=project_dir,
         )
-    except (OSError, ValueError, PactHarnessError) as exc:
+    except (OSError, RuntimeError, ValueError, PactHarnessError) as exc:
         _stderr_log(stderr, f"pact-antigravity: team mirror skipped: {exc}")
 
 
@@ -4843,7 +4846,7 @@ def _mirror_spawned_member(
             name=member_name,
             agent_type=subagent_type or member_name,
         )
-    except (OSError, ValueError, PactHarnessError) as exc:
+    except (OSError, RuntimeError, ValueError, PactHarnessError) as exc:
         _stderr_log(stderr, f"pact-antigravity: specialist mirror skipped: {exc}")
 
 
@@ -4940,9 +4943,16 @@ def default_antigravity_socket_path(
     checkouts never share a warm worker.
     """
     if plugin_root is not None:
-        tag = hashlib.sha256(
-            str(Path(plugin_root).resolve()).encode("utf-8")
-        ).hexdigest()[:12]
+        try:
+            resolved_plugin_key = str(Path(plugin_root).resolve())
+        except (OSError, RuntimeError, ValueError):
+            try:
+                resolved_plugin_key = os.path.normpath(
+                    os.path.abspath(str(plugin_root))
+                )
+            except OSError:
+                resolved_plugin_key = str(plugin_root)
+        tag = hashlib.sha256(resolved_plugin_key.encode("utf-8")).hexdigest()[:12]
         return harness_state_dir(state_root) / f"ag-{tag}.sock"
     return harness_state_dir(state_root) / WARM_SOCKET_FILENAME
 
@@ -5209,11 +5219,11 @@ def _validate_warm_socket(
 def _plugin_roots_match(recorded: Any, expected_plugin_root: Path) -> bool:
     if not isinstance(recorded, str) or not recorded.strip():
         return False
-    expected = str(Path(expected_plugin_root).resolve())
     cleaned = recorded.strip()
-    if cleaned == expected:
-        return True
     try:
+        expected = str(Path(expected_plugin_root).resolve())
+        if cleaned == expected:
+            return True
         return str(Path(cleaned).resolve()) == expected
     except (OSError, RuntimeError):
         return False

@@ -215,7 +215,7 @@ def _canonical_project(
         raise BoardError("invalid_project", "project_dir must be absolute")
     try:
         canonical = path.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise BoardError("invalid_project", "project_dir must name an existing directory") from exc
     if not canonical.is_dir():
         raise BoardError("invalid_project", "project_dir must name an existing directory")

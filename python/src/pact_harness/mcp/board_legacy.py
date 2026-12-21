@@ -154,7 +154,7 @@ def _resolve_contained_bridge_cwd(
         except FileNotFoundError:
             try:
                 cur_resolved = cur.resolve(strict=True)
-            except OSError as exc:
+            except (OSError, RuntimeError) as exc:
                 raise BoardError(
                     "malformed_state",
                     f"legacy bridge member cwd cannot be resolved: {relative}",
@@ -214,7 +214,7 @@ def _resolve_contained_bridge_cwd(
 
     try:
         cur_resolved = cur.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise BoardError(
             "malformed_state",
             f"legacy bridge member cwd cannot be resolved: {relative}",
@@ -345,7 +345,7 @@ class LegacyTransaction:
         try:
             path.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
             canonical = path.resolve(strict=True)
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             raise BoardError("unsafe_state", "legacy root must be an existing real directory") from exc
         if not canonical.is_dir():
             raise BoardError("unsafe_state", "legacy root must be a directory")

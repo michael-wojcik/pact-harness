@@ -5977,6 +5977,10 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         (min_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
     )
     assert min_manifest["bundledHooks"] == []
+    # NIT-R66-01 U08b: include_skills=True with 0 .py hooks omits bundled hooks/ from AGENTS.md
+    min_rules = min_res.rules_path.read_text(encoding="utf-8")
+    assert "bundled `protocols/`, and 6 lifecycle hooks in `hooks.json`." in min_rules
+    assert "and `hooks/`" not in min_rules
 
     # Lifecycle: manifest corruption fail-closed, destination symlink refusal, --no-skills pruning,
     # and uninstall cleanup preserving user-added files under hooks/.
@@ -6239,6 +6243,23 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         if not p.is_symlink()
     ]
     assert real_cli_pycs == []
+
+    # NIT-R66-01 U06: symlinked __pycache__ directory itself is never traversed or unlinked
+    from pact_harness.install.antigravity import _unlink_bytecode_for_py
+
+    sym_cache_parent = tmp_path / "r66-u06-parent"
+    sym_cache_parent.mkdir()
+    ext_cache_dir = tmp_path / "r66-u06-ext-cache"
+    ext_cache_dir.mkdir()
+    ext_pyc = ext_cache_dir / "mod.cpython-312.pyc"
+    ext_pyc.write_bytes(b"DO_NOT_DELETE")
+    mod_py = sym_cache_parent / "mod.py"
+    mod_py.write_text("X = 1\n", encoding="utf-8")
+    (sym_cache_parent / "__pycache__").symlink_to(ext_cache_dir, target_is_directory=True)
+    _unlink_bytecode_for_py(mod_py)
+    assert (sym_cache_parent / "__pycache__").is_symlink()
+    assert ext_pyc.is_file()
+    assert ext_pyc.read_bytes() == b"DO_NOT_DELETE"
 
     # (h) NIT-R65-01 T11, T12, T25: hooks upgrade-shrink, upgrade to zero-.py hooks dir,
     #     and end-to-end global install ${CLAUDE_PLUGIN_ROOT} rewrite to resolved_plugin_root.

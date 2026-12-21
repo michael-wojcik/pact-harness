@@ -5173,7 +5173,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 for item in extra_findings:
                     if item not in worker_findings:
                         worker_findings.append(item)
-        except (OSError, ValueError, TreeUnstableError) as exc:
+        except (OSError, RuntimeError, ValueError, TreeUnstableError) as exc:
             # An unreadable tree is a finding, never a crash: the identity is
             # exactly what cannot be trusted, and the doctor must say so.
             safe_exc = _forge_display_text(str(exc), bound=240)

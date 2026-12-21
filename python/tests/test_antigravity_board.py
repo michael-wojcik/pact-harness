@@ -2863,6 +2863,7 @@ def test_r14_b2_deleted_worktree_cwd_succeeds_across_order1_order2_session2_whil
 
 def test_r15_s1_component_cwd_walk_rejects_loops_dangling_dotdot_files_whitespace_and_allows_nested_deleted_worktrees(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """R15-S1: component-by-component lstat+resolve(strict=True) walk closes loops, dangling links, '..'/'.', file prefixes, and whitespace while preserving nested deleted worktrees."""
     import shutil
@@ -3259,6 +3260,84 @@ def test_r15_s1_component_cwd_walk_rejects_loops_dangling_dotdot_files_whitespac
             "legacy_root_unowned",
         )
         assert sib_cfg_path.read_bytes() == before_sib
+
+    # Cycle 66 Track 2: Python 3.12 Path.resolve(strict=True) RuntimeError on symlink loops
+    # MUST map to structured BoardError across board._canonical_project, board_legacy._select_root,
+    # and board_legacy._resolve_contained_bridge_cwd (both missing-leaf prefix and final resolution).
+    from pact_harness.mcp.board_legacy import _resolve_contained_bridge_cwd
+
+    # 1) board.py:217 — real symlink-loop project_dir -> BoardError("invalid_project")
+    for loop_proj in (project / "self_loop", project / "loop_in"):
+        with pytest.raises(BoardError) as exc_proj_loop:
+            _canonical_project(loop_proj, namespace="antigravity")
+        assert exc_proj_loop.value.code == "invalid_project", loop_proj
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(loop_proj),
+                    "session_id": "sid-c66-proj-loop",
+                    "team": "team-c66-proj-loop",
+                },
+                ToolOptions(adapter_id="antigravity", state_root=tmp_path / "sr-c66-proj-loop"),
+            ),
+            "invalid_project",
+        )
+
+    # 2) board_legacy.py:347 — real symlink-loop legacy_root AND RuntimeError from resolve(strict=True) -> unsafe_state
+    loop_leg_a = tmp_path / "c66-loop-leg-a"
+    loop_leg_b = tmp_path / "c66-loop-leg-b"
+    loop_leg_a.symlink_to(loop_leg_b)
+    loop_leg_b.symlink_to(loop_leg_a)
+    with pytest.raises(BoardError) as exc_leg_loop:
+        Board(tmp_path / "sr-c66-leg-loop", namespace="antigravity").create_team(
+            project,
+            "sid-c66-leg-loop",
+            "team-c66-leg-loop",
+            legacy_root=str(loop_leg_a),
+        )
+    assert exc_leg_loop.value.code == "unsafe_state"
+
+    orig_path_resolve = Path.resolve
+    c66_toctou_leg = tmp_path / "c66-toctou-leg"
+    c66_toctou_leg.mkdir(mode=0o700)
+    c66_toctou_leg.chmod(0o700)
+
+    def _raise_loop_on_targets(
+        self: Path, strict: bool = False
+    ) -> Path:
+        if strict and self in {c66_toctou_leg, project}:
+            raise RuntimeError(f"Symlink loop from {self}")
+        return orig_path_resolve(self, strict=strict)
+
+    with monkeypatch.context() as mp_c66:
+        mp_c66.setattr(Path, "resolve", _raise_loop_on_targets)
+        txn_c66 = LegacyTransaction(
+            tmp_path / "sr-c66-toctou",
+            {"project": {"canonical_path": str(project)}, "teams": {}},
+            requested_root=str(c66_toctou_leg),
+            namespace="antigravity",
+        )
+        with pytest.raises(BoardError) as exc_sel_rt:
+            txn_c66._select_root()
+        assert exc_sel_rt.value.code == "unsafe_state"
+
+        # 3) board_legacy.py:156 (missing-leaf prefix) & :216 (final resolve) -> malformed_state
+        with pytest.raises(BoardError) as exc_cwd_prefix_rt:
+            _resolve_contained_bridge_cwd(
+                str(project / "deleted-leaf-c66"),
+                project,
+                relative="teams/session-c66/config.json",
+            )
+        assert exc_cwd_prefix_rt.value.code == "malformed_state"
+
+        with pytest.raises(BoardError) as exc_cwd_final_rt:
+            _resolve_contained_bridge_cwd(
+                str(project),
+                project,
+                relative="teams/session-c66/config.json",
+            )
+        assert exc_cwd_final_rt.value.code == "malformed_state"
 
 
 def test_r25_b1_trailing_hyphen_sibling_bridge_mirror_coexists_while_foreign_and_board_slug_fail_closed(
