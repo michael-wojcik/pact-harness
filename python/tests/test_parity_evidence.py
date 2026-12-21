@@ -660,6 +660,270 @@ def test_provenance_negative_archived_byte_tamper_and_missing_object_fail(tmp_pa
     assert audit_missing["pass"] is False
     assert "archive_receipt_archive_missing" in _codes(audit_missing["errors"])
 
+# R32: only the generator normalizes materialized archive modes; audits stay read-only.
+def test_generator_archive_normalization_repairs_only_valid_dirty_objects(tmp_path):
+    root = tmp_path / "evidence"
+    missing_root = tmp_path / "no-archive"
+    missing_root.mkdir()
+    assert archive.normalize_existing_archive_objects(missing_root) == 0
+    (missing_root / "archive").mkdir()
+    assert archive.normalize_existing_archive_objects(missing_root) == 0
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    dirty_payload = b"historical archived script bytes\n"
+    dirty = scripts / archive.sha256_bytes(dirty_payload)
+    dirty.write_bytes(dirty_payload)
+    dirty.chmod(0o644)
+    quiet_payload = b"already read-only archive bytes\n"
+    quiet = scripts / archive.sha256_bytes(quiet_payload)
+    quiet.write_bytes(quiet_payload)
+    quiet.chmod(0o444)
+    sibling = root / "archive" / "not-an-archive-object.txt"
+    sibling.write_text("leave sibling modes alone\n", encoding="utf-8")
+    sibling.chmod(0o644)
+    raw = root / "raw" / "EV-L1-001" / "stdout.txt"
+    raw.parent.mkdir(parents=True)
+    raw.write_text("leave raw modes alone\n", encoding="utf-8")
+    raw.chmod(0o644)
+
+    assert archive.normalize_existing_archive_objects(root) == 1
+    assert dirty.read_bytes() == dirty_payload
+    assert stat.S_IMODE(dirty.stat().st_mode) == 0o444
+    assert quiet.read_bytes() == quiet_payload and stat.S_IMODE(quiet.stat().st_mode) == 0o444
+    assert stat.S_IMODE(sibling.stat().st_mode) == 0o644
+    assert stat.S_IMODE(raw.stat().st_mode) == 0o644
+    verified = archive.verify_archive(root)
+    assert verified["archive_verify"] is True and verified["errors"] == []
+    assert archive.normalize_existing_archive_objects(root) == 0
+
+
+def test_archive_audit_paths_report_writable_object_without_repairing(tmp_path, fresh_root):
+    copied = tmp_path / "writable-archive-audit"
+    shutil.copytree(fresh_root, copied)
+    archived = copied / "archive" / "scripts" / receipts.FINAL_L8_RECORDER_SHA256
+    original = archived.read_bytes()
+    archived.chmod(0o644)
+
+    verified = archive.verify_archive(copied)
+    assert verified["archive_verify"] is False
+    assert any(e.get("code") == "archive_object_writable"
+               and e.get("path") == "archive/scripts/" + receipts.FINAL_L8_RECORDER_SHA256
+               for e in verified["errors"])
+    assert archived.read_bytes() == original
+    assert stat.S_IMODE(archived.stat().st_mode) == 0o644
+
+    rec = _receipt(copied, "EV-L8-015")
+    assert "script_archive_mode" in _codes(receipts.validate_receipt(rec, copied))
+    assert archived.read_bytes() == original
+    assert stat.S_IMODE(archived.stat().st_mode) == 0o644
+
+    audited = receipts.audit_receipts(copied)
+    assert audited["pass"] is False
+    assert "archive_archive_object_writable" in _codes(audited["errors"])
+    assert "script_archive_mode" in _codes(audited["errors"])
+    assert archived.read_bytes() == original
+    assert stat.S_IMODE(archived.stat().st_mode) == 0o644
+
+
+@pytest.mark.parametrize("case,error_pattern", [
+    ("corrupt", "corruption"),
+    ("foreign", "non-content-addressed"),
+    ("stray_temp", "non-content-addressed"),
+    ("symlink", "symlink"),
+    ("broken_symlink", "symlink"),
+    ("directory", "not a regular file"),
+    ("fifo", "not a regular file"),
+])
+def test_generator_archive_normalization_fails_closed_without_partial_repair(tmp_path, case, error_pattern):
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    canary_payload = b"valid dirty canary script\n"
+    canary = scripts / archive.sha256_bytes(canary_payload)
+    canary.write_bytes(canary_payload)
+    canary.chmod(0o644)
+    outside = tmp_path / "outside-target"
+    outside_payload = b"outside target must keep its mode\n"
+    outside.write_bytes(outside_payload)
+    outside.chmod(0o644)
+
+    if case == "corrupt":
+        bad = scripts / ("f" * 64)
+        bad.write_bytes(b"bytes that do not hash to the object name\n")
+        bad.chmod(0o644)
+    elif case == "foreign":
+        bad = scripts / "~foreign.txt"
+        bad.write_bytes(b"not content addressed\n")
+        bad.chmod(0o644)
+    elif case == "stray_temp":
+        bad = scripts / ".archive-leftover"
+        bad.write_bytes(b"stray temporary object\n")
+        bad.chmod(0o600)
+    elif case == "symlink":
+        bad = scripts / ("f" * 64)
+        os.symlink(outside, bad)
+    elif case == "broken_symlink":
+        bad = scripts / ("f" * 64)
+        os.symlink(tmp_path / "missing-target", bad)
+    elif case == "directory":
+        bad = scripts / ("f" * 64)
+        bad.mkdir()
+    else:
+        bad = scripts / ("f" * 64)
+        os.mkfifo(bad)
+
+    with pytest.raises(ValueError, match=error_pattern):
+        archive.normalize_existing_archive_objects(root)
+    # Validation covers the whole archive before any mode changes.  The valid
+    # canary sorts before the later invalid regular/nonregular entries.
+    assert canary.read_bytes() == canary_payload
+    assert stat.S_IMODE(canary.stat().st_mode) == 0o644
+    assert outside.read_bytes() == outside_payload
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o644
+    if case == "symlink":
+        assert bad.is_symlink() and bad.exists()
+    elif case == "broken_symlink":
+        assert bad.is_symlink() and not bad.exists()
+    elif case == "directory":
+        assert bad.is_dir()
+    elif case == "fifo":
+        assert stat.S_ISFIFO(bad.lstat().st_mode)
+    else:
+        assert not bad.is_symlink()
+        expected_mode = 0o600 if case == "stray_temp" else 0o644
+        assert stat.S_IMODE(bad.stat().st_mode) == expected_mode
+
+
+@pytest.mark.parametrize("layout", ["archive_symlink", "scripts_symlink", "archive_file", "scripts_file"])
+def test_generator_archive_normalization_rejects_bad_archive_directories_without_following(tmp_path, layout):
+    root = tmp_path / "evidence"
+    root.mkdir()
+    payload = b"external valid dirty archived script\n"
+    external = tmp_path / "external"
+    scripts = external / "archive" / "scripts" if layout == "archive_symlink" else external / "scripts"
+    scripts.mkdir(parents=True)
+    obj = scripts / archive.sha256_bytes(payload)
+    obj.write_bytes(payload)
+    obj.chmod(0o644)
+    if layout == "archive_symlink":
+        os.symlink(external / "archive", root / "archive")
+    elif layout == "scripts_symlink":
+        (root / "archive").mkdir()
+        os.symlink(scripts, root / "archive" / "scripts")
+    elif layout == "archive_file":
+        (root / "archive").write_text("not a directory\n", encoding="utf-8")
+    else:
+        (root / "archive").mkdir()
+        (root / "archive" / "scripts").write_text("not a directory\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a regular directory"):
+        archive.normalize_existing_archive_objects(root)
+    assert obj.read_bytes() == payload and stat.S_IMODE(obj.stat().st_mode) == 0o644
+
+
+def test_archive_script_rejects_dangling_symlink_without_replacing_it(tmp_path):
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    payload = b"fresh archived script\n"
+    target = scripts / archive.sha256_bytes(payload)
+    missing = tmp_path / "missing-script-target"
+    os.symlink(missing, target)
+    with pytest.raises(ValueError, match="not a regular file"):
+        archive.archive_script(payload, root, source_path="fresh-script.py")
+    assert target.is_symlink() and not missing.exists()
+
+
+def _fake_frozen_root(tmp_path: Path) -> Path:
+    frozen = tmp_path / "fake-frozen"
+    (frozen / receipts.OLD_NAMESPACE / "verification" / "receipts").mkdir(parents=True)
+    return frozen
+
+
+def test_generate_evidence_skips_normalization_when_force_guard_refuses(tmp_path, monkeypatch):
+    frozen = _fake_frozen_root(tmp_path)
+    monkeypatch.setattr(receipts.frozen_fixture, "resolve_frozen_analysis_root",
+                        lambda *args, **kwargs: (frozen, "verified_fixture_extraction"))
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    payload = b"retained script awaiting explicit regeneration\n"
+    obj = scripts / archive.sha256_bytes(payload)
+    obj.write_bytes(payload)
+    obj.chmod(0o644)
+    own = root / "receipts" / "EV-L1-001.json"
+    own.parent.mkdir()
+    own.write_text("{}\n", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        receipts.generate_evidence(root, worktree=ROOT, frozen=frozen, force=False)
+    assert own.is_file() and stat.S_IMODE(obj.stat().st_mode) == 0o644
+
+
+def test_generate_evidence_normalizes_valid_existing_archive_before_generation(tmp_path, monkeypatch):
+    frozen = _fake_frozen_root(tmp_path)
+    monkeypatch.setattr(receipts.frozen_fixture, "resolve_frozen_analysis_root",
+                        lambda *args, **kwargs: (frozen, "verified_fixture_extraction"))
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    payloads = [b"first historical archived script\n", b"second historical archived script\n"]
+    objects = []
+    for payload in payloads:
+        obj = scripts / archive.sha256_bytes(payload)
+        obj.write_bytes(payload)
+        obj.chmod(0o644)
+        objects.append((obj, payload))
+    existing = root / "receipts" / "EV-L1-001.json"
+    existing.parent.mkdir()
+    existing.write_text("{}\n", encoding="utf-8")
+
+    class StopAfterPreflight(RuntimeError):
+        pass
+
+    def stop_after_preflight(_worktree):
+        raise StopAfterPreflight("stop before real probes")
+
+    monkeypatch.setattr(receipts, "_source_tree_fingerprint", stop_after_preflight)
+    with pytest.raises(StopAfterPreflight):
+        receipts.generate_evidence(root, worktree=ROOT, frozen=frozen, force=True)
+    for obj, payload in objects:
+        assert obj.read_bytes() == payload
+        assert stat.S_IMODE(obj.stat().st_mode) == 0o444
+    verified = archive.verify_archive(root)
+    assert verified["archive_verify"] is True and verified["errors"] == []
+
+
+def test_generate_evidence_refuses_invalid_archive_before_force_deletes_anything(tmp_path, monkeypatch):
+    frozen = _fake_frozen_root(tmp_path)
+    monkeypatch.setattr(receipts.frozen_fixture, "resolve_frozen_analysis_root",
+                        lambda *args, **kwargs: (frozen, "verified_fixture_extraction"))
+    root = tmp_path / "evidence"
+    scripts = root / "archive" / "scripts"
+    scripts.mkdir(parents=True)
+    canary_payload = b"valid writable historical script\n"
+    canary = scripts / archive.sha256_bytes(canary_payload)
+    canary.write_bytes(canary_payload)
+    canary.chmod(0o644)
+    corrupt = scripts / ("f" * 64)
+    corrupt.write_bytes(b"corrupt archive bytes\n")
+    corrupt.chmod(0o644)
+    existing = root / "receipts" / "EV-L1-001.json"
+    existing.parent.mkdir()
+    existing.write_text("{\"receiptId\": \"EV-L1-001\"}\n", encoding="utf-8")
+    manifest = root / "manifest.json"
+    manifest.write_text("{\"sentinel\": true}\n", encoding="utf-8")
+    raw = root / "raw" / "EV-L1-001" / "stdout.txt"
+    raw.parent.mkdir(parents=True)
+    raw.write_text("keep until validated\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="corruption"):
+        receipts.generate_evidence(root, worktree=ROOT, frozen=frozen, force=True)
+    assert existing.read_text(encoding="utf-8") == "{\"receiptId\": \"EV-L1-001\"}\n"
+    assert manifest.read_text(encoding="utf-8") == "{\"sentinel\": true}\n"
+    assert raw.read_text(encoding="utf-8") == "keep until validated\n"
+    assert canary.read_bytes() == canary_payload
+    assert stat.S_IMODE(canary.stat().st_mode) == 0o644
+    assert stat.S_IMODE(corrupt.stat().st_mode) == 0o644
+
 # A27 / AF-03..AF-06 dispositions derived from frozen artifacts only
 def test_dispositions_recompute_closed_counts_and_dependency_zero():
     result = dispositions.build_dispositions()

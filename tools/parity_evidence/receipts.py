@@ -3345,6 +3345,11 @@ def generate_evidence(out_dir: Path, *, worktree: Path = ROOT, frozen: Path | No
     existing = [rid for rid in own if (out_dir / "receipts" / (rid + ".json")).exists()]
     if existing and not force:
         raise FileExistsError("fresh evidence already exists (%d receipts); pass --force to regenerate only this generator's receipts" % len(existing))
+    # Git materializes retained archive objects as 0644.  A generator run is
+    # allowed to restore their read-only invariant, but only after validating
+    # every existing object and before deleting or replacing any own receipt.
+    # Verification/audit paths never call this normalization.
+    archive.normalize_existing_archive_objects(out_dir)
     (out_dir / "receipts").mkdir(parents=True, exist_ok=True)
     (out_dir / "raw").mkdir(parents=True, exist_ok=True)
     if force:
