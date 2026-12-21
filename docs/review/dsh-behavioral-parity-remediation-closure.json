@@ -1,7 +1,7 @@
 {
   "closureReportSchemaVersion": 1,
   "kind": "dsh-parity-remediation-closure-report",
-  "generatedAtUtc": "2026-12-21T11:20:40Z",
+  "generatedAtUtc": "2026-12-21T19:32:37Z",
   "evidenceAuditSha256": "2411ab189cf2849082e0150fc678a7e9ecbdbe951afe8fb3bf7faa961d25eedf",
   "closure_open_items": 0,
   "closure_rows_total": 41,
@@ -377,7 +377,7 @@
         "A25"
       ],
       "scope": "Before: test_doctor_github test_a_post_auth_timeout_is_unreachable relied on0.2s timeout against cold gh exec around0.28s, so correct product behavior could be flaky. Test now controls clock/subprocess boundary deterministically, keeps production timeout unchanged and separately asserts fast-success plus timeout returns typed unreachable rather than raising.",
-      "closureEvidence": "Fresh author Round-35 state group observed exit0 138 passed,1 warning in33.21s including test_doctor_github.py. Positive/negative branches retained; no production timeout weakened."
+      "closureEvidence": "Fresh author Round-35 state group observed exit0 138 passed,1 warning in29.39s including test_doctor_github.py. Positive/negative branches retained; no production timeout weakened."
     },
     {
       "closureId": "F2",
@@ -386,7 +386,7 @@
         "A26"
       ],
       "scope": "Before: test_the_unsupported_warning_reaches_the_doctor patched DSH_HOME but read live PACT activation state under real home, so host state could leak into assertions. Test now isolates all relevant HOME/PACT_HOME/CLAUDE_CONFIG_DIR/DSH_HOME/TMPDIR roots and seeds a hostile decoy live record proving isolation.",
-      "closureEvidence": "Fresh author Round-35 state group observed exit0 138 passed,1 warning in33.21s including test_event_coverage.py. Hostile decoy cannot affect measured T2/registration/warning counts."
+      "closureEvidence": "Fresh author Round-35 state group observed exit0 138 passed,1 warning in29.39s including test_event_coverage.py. Hostile decoy cannot affect measured T2/registration/warning counts."
     },
     {
       "closureId": "EXT-D08",
