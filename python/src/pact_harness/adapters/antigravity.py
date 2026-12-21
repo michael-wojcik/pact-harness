@@ -422,7 +422,7 @@ def _is_claude_md_target(file_path: str | None) -> bool:
     """True when ``file_path`` targets a CLAUDE.md file (matching pin gate scope)."""
     if not isinstance(file_path, str) or not file_path.strip():
         return False
-    normalized = file_path.strip().replace("\\", "/")
+    normalized = file_path.replace("\\", "/")
     return Path(normalized).name.casefold() == "claude.md"
 
 
@@ -1029,16 +1029,6 @@ def normalize_tool_arguments(
             args["skill"] = _canonicalize_pin_skill_name(skill_names)
 
     return args
-
-
-def _first_workspace_path(frame: Mapping[str, Any]) -> str | None:
-    paths = frame.get("workspacePaths")
-    if isinstance(paths, (list, tuple)):
-        for item in paths:
-            candidate = _string(item)
-            if candidate is not None:
-                return candidate
-    return None
 
 
 def _session_from_frame(frame: Mapping[str, Any]) -> SessionRef:
@@ -1809,24 +1799,22 @@ def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
         raise ClaudeMdSimulationError(
             f"refusing simulation on CLAUDE.md base_dir containing NUL byte: {base_dir!r}"
         )
-    cleaned = file_path.strip()
-    if cleaned.startswith("~"):
+    if file_path.startswith("~"):
         from ..paths import expand_tilde_path_strict
 
         try:
-            return expand_tilde_path_strict(cleaned)
+            return expand_tilde_path_strict(file_path)
         except (OSError, ValueError, RuntimeError) as exc:
             raise ClaudeMdSimulationError(
                 f"refusing simulation on unexpandable home path: {file_path!r}: {exc}"
             ) from exc
     target = Path(file_path)
-    if not target.is_absolute() and base_dir:
-        base_cleaned = base_dir.strip()
-        if base_cleaned.startswith("~"):
+    if not target.is_absolute() and isinstance(base_dir, str) and base_dir.strip():
+        if base_dir.startswith("~"):
             from ..paths import expand_tilde_path_strict
 
             try:
-                base_path = expand_tilde_path_strict(base_cleaned)
+                base_path = expand_tilde_path_strict(base_dir)
             except (OSError, ValueError, RuntimeError) as exc:
                 raise ClaudeMdSimulationError(
                     f"refusing simulation on unexpandable base_dir path: {base_dir!r}: {exc}"

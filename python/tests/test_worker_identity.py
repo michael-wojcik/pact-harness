@@ -834,3 +834,24 @@ def test_r17_n1_stale_findings_for_socket_detects_non_sock_under_worker_dir_and_
     finally:
         proc.kill()
         proc.wait(timeout=10)
+
+    # R67-S1: Cyclic symlink plugin_root raises TreeUnstableError (never raw RuntimeError)
+    # across all 5 identity inspection entrypoints.
+    loop_root = tmp_path / "r67-loop"
+    loop_root.mkdir()
+    loop_a = loop_root / "a"
+    loop_b = loop_root / "b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    cyclic_plugin = loop_a / "plugin"
+    with pytest.raises(RuntimeError):
+        cyclic_plugin.resolve()
+    for fn in (
+        worker_identity.tree_stamp,
+        worker_identity.digest_of,
+        worker_identity.tree_digest,
+        worker_identity.pin_identity,
+        worker_identity.identity_payload,
+    ):
+        with pytest.raises(worker_identity.TreeUnstableError):
+            fn(cyclic_plugin)

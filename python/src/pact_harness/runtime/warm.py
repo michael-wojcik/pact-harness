@@ -1062,6 +1062,10 @@ def serve(
             ) from exc
         try:
             while True:
+                data = b""
+                request: Any = None
+                timed_out_or_disconnected = False
+                parse_error: BaseException | None = None
                 try:
                     connection, _ = server.accept()
                 except InterruptedError:
@@ -1070,12 +1074,8 @@ def serve(
                     exit_reason = "idle-timeout"
                     break
                 with connection:
-                    read_deadline = time.monotonic() + client_timeout_s
-                    timed_out_or_disconnected = False
-                    data = b""
-                    request: Any = None
-                    parse_error: BaseException | None = None
                     try:
+                        read_deadline = time.monotonic() + client_timeout_s
                         try:
                             while b"\n" not in data:
                                 remaining = read_deadline - time.monotonic()
@@ -1223,8 +1223,9 @@ def _handle(
 ) -> dict[str, Any]:
     """Dispatch one worker request, refusing one that outlived its tree."""
     if started is not None:
-        current_pin = pin_identity(plugin_root)
+        current_pin: dict[str, str] = {}
         try:
+            current_pin = pin_identity(plugin_root)
             current = tree_digest(plugin_root)
         except TreeUnstableError as exc:
             return {
@@ -1250,12 +1251,30 @@ def _handle(
                 "reason": "tree digest or pin changed",
             }
     if request.get("type") == "ping":
+        ping_digest = (started or {}).get("digest")
+        ping_pin = (started or {}).get("pin")
+        ping_root = (started or {}).get("plugin_root")
+        if ping_digest is None:
+            try:
+                ping_digest = tree_digest(plugin_root)
+            except (TreeUnstableError, OSError, RuntimeError, ValueError):
+                ping_digest = "unreadable"
+        if ping_pin is None:
+            try:
+                ping_pin = pin_identity(plugin_root)
+            except (TreeUnstableError, OSError, RuntimeError, ValueError):
+                ping_pin = {}
+        if ping_root is None:
+            try:
+                ping_root = str(plugin_root.resolve())
+            except (OSError, RuntimeError, ValueError):
+                ping_root = str(plugin_root)
         return {
             "type": "ping",
             "status": "ok",
-            "digest": (started or {}).get("digest") or tree_digest(plugin_root),
-            "pin": (started or {}).get("pin") or pin_identity(plugin_root),
-            "plugin_root": (started or {}).get("plugin_root") or str(plugin_root.resolve()),
+            "digest": ping_digest,
+            "pin": ping_pin,
+            "plugin_root": ping_root,
         }
     if request.get("type") == "evaluate":
         return _evaluate(request, plugin_root)

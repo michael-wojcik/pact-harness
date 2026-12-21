@@ -1971,10 +1971,16 @@ def test_real_enforce_mode_with_t2_shadow_overrides_full_lifecycle(tmp_path: Pat
     assert ".env" in commit_res["reason"] or "SACROSANCT" in commit_res["reason"]
 
 
-def test_non_mocked_warm_worker_seam_fallback_explicit_only_timeouts_and_validation(
+def test_warm_worker_seam_fallback_explicit_only_timeouts_and_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """BLK-18: real spawn_worker seam, stale/missing fallback, explicit-only socket, timeouts & validation."""
+    """BLK-18: warm-worker seam, fallback, explicit-only socket, validation, and timeout wiring.
+
+    Sections 1-4 exercise real spawn_worker, real stale-socket cold-engine fallback,
+    explicit-only socket isolation, and _validate_warm_socket without mocks; section 5
+    monkeypatches WarmTransport.evaluate to verify per-event timeout constants
+    (PRE_TOOL_WARM_TIMEOUT_S vs WARM_TIMEOUT_S).
+    """
     repo = tmp_path / "repo"
     state_root = tmp_path / "state"
     _init_git_repo(repo)
@@ -2167,10 +2173,16 @@ def test_non_mocked_warm_worker_seam_fallback_explicit_only_timeouts_and_validat
         assert seen_timeouts == [("tool.pre", 50.0), ("prompt.submit", 20.0)]
 
 
-def test_non_mocked_real_hook_pending_queue_drain_and_stop_background_gate(
+def test_real_hook_pending_queue_drain_and_stop_background_gate(
     tmp_path: Path,
 ) -> None:
-    """BLK-18: non-mocked vendored dispatch_gate -> pending queue -> PreInvocation drain, and real stop_background_gate."""
+    """BLK-18: real vendored dispatch_gate pending-queue drain and Stop gate rendering.
+
+    SessionStart, PostToolUse, dispatch_gate WARN enqueue, PreInvocation drain, and
+    fullyIdle=False Stop execute real vendored hooks without mocks; the trailing
+    terminationReason/continuationActive matrix uses a stub evaluator= lambda emitting
+    Directive.block(..., gate="stop_background_gate") to isolate Stop bridge gating.
+    """
     repo = tmp_path / "repo"
     state_root = tmp_path / "state"
     _init_git_repo(repo)
@@ -4979,6 +4991,100 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
         assert eff_s2.state_root == r62_trail_state
         assert eff_s2.plugin_root == r61_trail_plugin
         assert eff_s2.warm_socket == r62_trail_sock
+
+        # 15) R67-Cold-S1: _is_claude_md_target and _resolve_simulation_target preserve POSIX
+        #     leading/trailing whitespace without .strip()-induced tilde/target confusion.
+        from pact_harness.adapters import antigravity as ag_mod
+
+        r67_home = tmp_path / "r67-home"
+        r67_home.mkdir()
+        r67_proj = tmp_path / "r67-proj"
+        r67_proj.mkdir()
+        r67_outside = tmp_path / "r67-outside.md"
+        r67_outside.write_text("SECRET_HOME_CLAUDE_CONTENT\n", encoding="utf-8")
+        r67_home_claude = r67_home / "CLAUDE.md"
+        r67_home_claude.symlink_to(r67_outside)
+        r67_trail_symlink = r67_proj / "CLAUDE.md "
+        r67_trail_symlink.symlink_to(r67_outside)
+
+        with monkeypatch.context() as mp_r67:
+            mp_r67.setenv("HOME", str(r67_home))
+            # (1) Leading space before '~': resolves relative <proj>/ ~/CLAUDE.md, NEVER $HOME/CLAUDE.md
+            assert (
+                ag_mod._resolve_simulation_target(" ~/CLAUDE.md", str(r67_proj))
+                == r67_proj / " ~/CLAUDE.md"
+            )
+            ev_lead_tilde = adapter.normalize(
+                _base_frame(
+                    "PreToolUse",
+                    cwd=str(r67_proj),
+                    workspacePaths=[str(r67_proj)],
+                    toolCall={
+                        "id": "t_r67_lead_tilde",
+                        "name": "write_file",
+                        "args": {
+                            "Path": " ~/CLAUDE.md",
+                            "Content": "new line\n",
+                            "Append": True,
+                        },
+                    },
+                ),
+                default_role="lead",
+            )
+            assert ev_lead_tilde.tool is not None
+            assert ev_lead_tilde.tool.input["content"] == "new line\n"
+
+            # (2) Trailing space on '~/CLAUDE.md ': NOT a CLAUDE.md target, never injects $HOME/CLAUDE.md
+            r67_home_claude.unlink()
+            r67_home_claude.write_text("HOME_PIN_CONTENT\n", encoding="utf-8")
+            assert ag_mod._is_claude_md_target("~/CLAUDE.md ") is False
+            ev_trail_tilde = adapter.normalize(
+                _base_frame(
+                    "PreToolUse",
+                    cwd=str(r67_proj),
+                    workspacePaths=[str(r67_proj)],
+                    toolCall={
+                        "id": "t_r67_trail_tilde",
+                        "name": "write_file",
+                        "args": {
+                            "Path": "~/CLAUDE.md ",
+                            "Content": "only new\n",
+                            "Append": True,
+                        },
+                    },
+                ),
+                default_role="lead",
+            )
+            assert ev_trail_tilde.tool is not None
+            assert ev_trail_tilde.tool.input["content"] == "only new\n"
+
+            # (3) Trailing space on symlink '/tmp/.../CLAUDE.md ': NOT a CLAUDE.md target, no ClaudeMdSimulationError
+            assert ag_mod._is_claude_md_target(str(r67_trail_symlink)) is False
+            ev_trail_sym = adapter.normalize(
+                _base_frame(
+                    "PreToolUse",
+                    cwd=str(r67_proj),
+                    workspacePaths=[str(r67_proj)],
+                    toolCall={
+                        "id": "t_r67_trail_sym",
+                        "name": "write_file",
+                        "args": {
+                            "Path": str(r67_trail_symlink),
+                            "Content": "ok\n",
+                            "Append": True,
+                        },
+                    },
+                ),
+                default_role="lead",
+            )
+            assert ev_trail_sym.tool is not None
+            assert ev_trail_sym.tool.input["content"] == "ok\n"
+
+            # (4) Trailing space on tilde base_dir '~/ws ': preserved verbatim ($HOME/ws /CLAUDE.md)
+            assert (
+                ag_mod._resolve_simulation_target("CLAUDE.md", "~/ws ")
+                == r67_home / "ws " / "CLAUDE.md"
+            )
 
 
 # ─── Cycle 3 Regression Coverage ─────────────────────────────────────────────
@@ -10192,7 +10298,12 @@ def test_cycle3_track_b_regressions(
 
 
 def test_cycle4_track2_regressions(tmp_path: Path) -> None:
-    """Non-mocked regressions for Cycle 4 Track 2: R4-C8, R4-C7b, and R4-C7a."""
+    """Cycle 4 Track 2 regressions: R4-C8, R4-C7b, and R4-C7a.
+
+    Exercises pure parse_bridge_config / >64-char child-UUID extraction helpers and real
+    MCP Board drain; uses stub evaluator= lambdas in handle_hook_payload to isolate
+    bridge team-lookup and board-injection wiring.
+    """
     import pact_harness.adapters.antigravity_bridge as bridge_mod
     import pact_harness.mcp.board as board_mod
 
@@ -16933,6 +17044,72 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
         state_root=r29_root / "st-r66-sc", home=r66_sc_home
     )
     assert any(p.startswith("memory_compat_target_missing:") for p in r66_sc_probs), r66_sc_probs
+
+    # (5) R67-N1 / R67-Cold-RN1 / R67-Cold-RN2: NUL-corrupted .identity.json and legacy-project.json
+    #     never raise uncaught ValueError("embedded null byte").
+    assert bridge_mod._plugin_roots_match("/tmp/corrupt\x00root", plugin_root()) is False
+    assert bridge_mod._plugin_roots_match(str(plugin_root()), Path("/tmp/corrupt\x00root")) is False
+    # Dead/stale warmSocket with NUL-corrupted .identity.json falls back cleanly on benign PreToolUse
+    # Use a short /tmp socket dir so AF_UNIX sun_path stays <= 104 bytes even under deep TMPDIR.
+    with tempfile.TemporaryDirectory(prefix="ag-r67-", dir="/tmp") as short_r67_raw:
+        r67_nul_sock = Path(short_r67_raw) / "r67-nul.sock"
+        s_r67 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s_r67.bind(str(r67_nul_sock))
+        os.chmod(r67_nul_sock, 0o600)
+        s_r67.close()
+        r67_nul_ident = Path(str(r67_nul_sock) + ".identity.json")
+        r67_nul_ident.write_text(
+            json.dumps({"pid": 999999, "plugin_root": "/tmp/corrupt\u0000root"}),
+            encoding="utf-8",
+        )
+        os.chmod(r67_nul_ident, 0o600)
+        st_r67_nul = r29_root / "st-r67-nul"
+        cfg_r67_nul = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_root(),
+            state_root=st_r67_nul,
+            warm_socket=r67_nul_sock,
+            warm_worker=True,
+            python=sys.executable,
+        )
+        res_r67_nul = handle_hook_payload(
+            _base_frame(
+                "PreToolUse",
+                conversationId="c6700001-1111-4111-8111-000000000001",
+                cwd=str(repo_r29),
+                workspacePaths=[str(repo_r29)],
+                toolCall={"id": "t_r67_nul", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+            ),
+            cfg_r67_nul,
+            stderr=io.StringIO(),
+        )
+        assert res_r67_nul == {"decision": "allow"}, res_r67_nul
+
+    # NUL byte in legacy-project.json canonical_path or legacy_root -> returns None cleanly
+    for bad_field, bad_val in (
+        ("canonical_path", f"{repo_r29}\u0000bad"),
+        ("legacy_root", f"{st_board_r29}\u0000bad"),
+    ):
+        orig_mk = marker_r29.read_bytes()
+        try:
+            mk_doc = json.loads(orig_mk.decode("utf-8"))
+            mk_doc[bad_field] = bad_val
+            marker_r29.write_text(json.dumps(mk_doc), encoding="utf-8")
+            os.chmod(marker_r29, 0o600)
+            assert (
+                bridge_mod._is_same_session_antigravity_board_team(
+                    st_board_r29,
+                    "session-b29",
+                    session_id="sess-b29-1111",
+                    cwd=str(repo_r29),
+                )
+                is None
+            ), bad_field
+        finally:
+            marker_r29.write_bytes(orig_mk)
+            os.chmod(marker_r29, 0o600)
 
     # R29-B1(e): record_team_member validates inboxes/ & inbox file BEFORE writing config.json
     # (1) Board-owned team: 0o755 or 0o2700 inboxes/ fails without mutating config.json or inboxes/ mode
@@ -24307,11 +24484,35 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         assert ag_mod._resolve_simulation_target("~//etc/CLAUDE.md", str(repo)) == (
             good_home / "etc" / "CLAUDE.md"
         )
-        # (a) R53-C-S2: leading whitespace " ~/CLAUDE.md" resolves ~/CLAUDE.md and reads existing 25 pins
+        # (a) R53-C-S2 / R67-Cold-S1: "~/CLAUDE.md" resolves $HOME/CLAUDE.md and reads existing 25 pins,
+        #     while leading-space " ~/CLAUDE.md" stays POSIX-relative (<repo>/ ~/CLAUDE.md, NEVER $HOME)!
         home_claude = good_home / "CLAUDE.md"
         existing_25 = "".join(f"- pin-{i:02d}\n" for i in range(1, 26))
         home_claude.write_text(existing_25, encoding="utf-8")
-        assert ag_mod._resolve_simulation_target(" ~/CLAUDE.md", str(repo)) == home_claude
+        assert ag_mod._resolve_simulation_target("~/CLAUDE.md", str(repo)) == home_claude
+        assert ag_mod._resolve_simulation_target(" ~/CLAUDE.md", str(repo)) == (
+            repo / " ~/CLAUDE.md"
+        )
+        evs_tilde = adapter.normalize_events(
+            _base_frame(
+                "PreToolUse",
+                conversationId=root_sid,
+                cwd=str(repo),
+                workspacePaths=[str(repo)],
+                toolCall={
+                    "id": "t-r53-tilde-home",
+                    "name": "write_file",
+                    "args": {
+                        "Path": "~/CLAUDE.md",
+                        "Content": "- pin-26\n",
+                        "Append": True,
+                    },
+                },
+            ),
+            simulate_claude_md=True,
+        )
+        assert len(evs_tilde) == 1 and evs_tilde[0].tool is not None
+        assert evs_tilde[0].tool.input["content"] == existing_25 + "- pin-26\n"
         evs_ws = adapter.normalize_events(
             _base_frame(
                 "PreToolUse",
@@ -24319,7 +24520,7 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
                 cwd=str(repo),
                 workspacePaths=[str(repo)],
                 toolCall={
-                    "id": "t-r53-ws-home",
+                    "id": "t-r67-ws-relative",
                     "name": "write_file",
                     "args": {
                         "Path": " ~/CLAUDE.md",
@@ -24331,7 +24532,7 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
             simulate_claude_md=True,
         )
         assert len(evs_ws) == 1 and evs_ws[0].tool is not None
-        assert evs_ws[0].tool.input["content"] == existing_25 + "- pin-26\n"
+        assert evs_ws[0].tool.input["content"] == "- pin-26\n"
 
     # (b) & (c) R53-C-S2: unexpandable ~ prefixes (with decoy ./~/CLAUDE.md in CWD) & embedded NUL bytes
     decoy_cwd = tmp_path / "decoy-cwd-r53"
@@ -24414,8 +24615,9 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         assert ag_mod._resolve_simulation_target("CLAUDE.md", "~/repo") == (
             good_home / "repo" / "CLAUDE.md"
         )
-        assert ag_mod._resolve_simulation_target("CLAUDE.md", " ~/repo") == (
-            good_home / "repo" / "CLAUDE.md"
+        # R67-Cold-S1: leading-space " ~/repo" stays literal POSIX relative (no .strip() tilde expansion)
+        assert ag_mod._resolve_simulation_target("CLAUDE.md", " ~/repo") == Path(
+            " ~/repo/CLAUDE.md"
         )
         with pytest.raises(ag_mod.ClaudeMdSimulationError, match="unexpandable base_dir path"):
             ag_mod._resolve_simulation_target("CLAUDE.md", "~nosuchuser_r54/repo")

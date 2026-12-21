@@ -1886,4 +1886,89 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
         assert m19_reply["timed_out"] is False, m19_reply
         assert "JSONDecodeError" in str(m19_reply.get("launch_error", "")), m19_reply
         assert m19_pong["status"] == "ok", m19_pong
+
+        # 7i) R67-Cold-S2: SystemExit(0) delivered right after server.accept() (on the very
+        #     first time.monotonic() call computing read_deadline inside `with connection:`)
+        #     STILL emits the pre-dispatch stale-tree JSON reply instead of closing with 0 bytes.
+        s2_sock = short_root / "r67-s2-earlyterm" / "pact-harness" / "worker.sock"
+        real_monotonic = warm.time.monotonic
+        s2_worker_tid: list[int] = []
+        s2_ready = threading.Event()
+        s2_tripped = {"n": 0}
+        s2_exc: list[BaseException] = []
+
+        def _sigterm_right_after_accept() -> float:
+            if (
+                s2_tripped["n"] == 0
+                and s2_ready.is_set()
+                and s2_worker_tid
+                and threading.get_ident() == s2_worker_tid[0]
+            ):
+                s2_tripped["n"] += 1
+                raise SystemExit(0)
+            return real_monotonic()
+
+        with monkeypatch.context() as mp_s2:
+            mp_s2.setattr(warm.time, "monotonic", _sigterm_right_after_accept)
+
+            def _run_s2_serve() -> None:
+                s2_worker_tid.append(threading.get_ident())
+                try:
+                    warm.serve(s2_sock, tree_root, idle_timeout_s=5.0)
+                except SystemExit:
+                    pass
+                except BaseException as exc:  # noqa: BLE001
+                    s2_exc.append(exc)
+
+            s2_thread = threading.Thread(target=_run_s2_serve, daemon=True)
+            s2_thread.start()
+            s2_client = None
+            try:
+                dl = real_monotonic() + 5.0
+                while real_monotonic() < dl:
+                    if s2_sock.exists() and identity_record_path(s2_sock).exists():
+                        break
+                    time.sleep(0.01)
+                assert s2_sock.exists(), s2_exc
+                s2_ready.set()
+                s2_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s2_client.settimeout(5.0)
+                s2_client.connect(str(s2_sock))
+                s2_client.sendall(b'{"type": "ping"}\n')
+                s2_reply = _read_jsonl_frame(s2_client)
+            finally:
+                if s2_client is not None:
+                    s2_client.close()
+                s2_thread.join(timeout=5.0)
+        assert not s2_exc, s2_exc
+        assert s2_tripped["n"] == 1
+        assert s2_reply["status"] == "stale-tree", s2_reply
+        assert "warm worker exiting (sigterm) before dispatch" in str(
+            s2_reply.get("reason", "")
+        ), s2_reply
+
+        # 7j) R67-S1: _handle() with cyclic plugin_root returns stale-tree (triggering worker
+        #     retirement) when started is provided, and ping with started=None never raises.
+        r67_loop_dir = short_root / "r67-loop"
+        r67_loop_dir.mkdir()
+        r67_la = r67_loop_dir / "a"
+        r67_lb = r67_loop_dir / "b"
+        r67_la.symlink_to(r67_lb)
+        r67_lb.symlink_to(r67_la)
+        cyclic_root = r67_la / "plugin"
+        with pytest.raises(RuntimeError):
+            cyclic_root.resolve()
+        stale_cyc = warm._handle(
+            {"type": "ping"},
+            cyclic_root,
+            started={"digest": "0" * 64, "pin": {}, "plugin_root": str(tree_root)},
+        )
+        assert stale_cyc["status"] == "stale-tree", stale_cyc
+        assert stale_cyc["current_digest"] == "unreadable", stale_cyc
+        assert stale_cyc["current_pin"] == {}, stale_cyc
+        ping_cyc = warm._handle({"type": "ping"}, cyclic_root, started=None)
+        assert ping_cyc["type"] == "ping" and ping_cyc["status"] == "ok", ping_cyc
+        assert ping_cyc["digest"] == "unreadable", ping_cyc
+        assert ping_cyc["pin"] == {}, ping_cyc
+        assert ping_cyc["plugin_root"] == str(cyclic_root), ping_cyc
         gc.collect()

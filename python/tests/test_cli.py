@@ -5905,3 +5905,171 @@ def test_cycle52_r52_s1_s2_s3_cli_tilde_env_doctor_plugin_root_and_home(
         assert rc_dsh_txt == cli.EXIT_OK, (bad_home_label, cap_dsh_txt)
         assert "Traceback" not in cap_dsh_txt.err, (bad_home_label, cap_dsh_txt.err)
         assert "agent memory : unavailable" in cap_dsh_txt.out, (bad_home_label, cap_dsh_txt.out)
+
+    # 5) Cycle 67 (R67-S2): Python 3.12 Path.resolve() RuntimeError (symlink loop)
+    #    guards across all 5 .resolve() sites in _cmd_migrate_state().
+    from types import SimpleNamespace
+
+    from pact_harness import memory as memory_mod
+
+    # 5a) --to symlink loop -> guarded source/target resolve() fails closed with EXIT_PROBLEM.
+    mig_home = tmp_path / "r67-mig-home"
+    mig_home.mkdir()
+    mig_src = tmp_path / "r67-mig-src"
+    mig_src.mkdir()
+    (mig_src / "marker.txt").write_text("keep\n", encoding="utf-8")
+    mig_loop_a = tmp_path / "r67-mig-loop-a"
+    mig_loop_b = tmp_path / "r67-mig-loop-b"
+    mig_loop_a.symlink_to(mig_loop_b)
+    mig_loop_b.symlink_to(mig_loop_a)
+    with monkeypatch.context() as mp_m1:
+        mp_m1.setenv("HOME", str(mig_home))
+        mp_m1.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_m1.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        rc_m1 = cli.main(["migrate-state", "--from", str(mig_src), "--to", str(mig_loop_a)])
+        cap_m1 = capsys.readouterr()
+    assert rc_m1 == cli.EXIT_PROBLEM, cap_m1
+    assert "Traceback" not in cap_m1.err, cap_m1.err
+    assert "pact: cannot resolve migrate-state path:" in cap_m1.err, cap_m1.err
+    assert (mig_src / "marker.txt").read_text(encoding="utf-8") == "keep\n"
+
+    # 5b) Cyclic ~/.claude/pact-memory/memory.db -> guarded pinned.resolve().relative_to()
+    #     treats link_relative as None and migrates non-memory state cleanly without touching loop.
+    cyclic_home = tmp_path / "r67-cyclic-home"
+    cyclic_mem_dir = cyclic_home / ".claude" / "pact-memory"
+    cyclic_mem_dir.mkdir(parents=True)
+    cyclic_pinned = cyclic_mem_dir / "memory.db"
+    cyclic_other = cyclic_mem_dir / "memory-loop.db"
+    cyclic_pinned.symlink_to(cyclic_other)
+    cyclic_other.symlink_to(cyclic_pinned)
+    mig_dst_cyclic = tmp_path / "r67-mig-dst-cyclic"
+    with monkeypatch.context() as mp_m2:
+        mp_m2.setenv("HOME", str(cyclic_home))
+        mp_m2.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_m2.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        rc_m2 = cli.main(["migrate-state", "--from", str(mig_src), "--to", str(mig_dst_cyclic)])
+        cap_m2 = capsys.readouterr()
+    assert rc_m2 == cli.EXIT_OK, cap_m2
+    assert "Traceback" not in cap_m2.err, cap_m2.err
+    assert (mig_dst_cyclic / "marker.txt").read_text(encoding="utf-8") == "keep\n"
+    assert cyclic_pinned.is_symlink() and os.readlink(cyclic_pinned) == str(cyclic_other)
+
+    # 5c) Post-move verification Path(status.location).resolve() RuntimeError -> rollback
+    #     restores old_link and reports sanitized MIGRATE_STATE_LINK_FAILED.
+    rb_home = tmp_path / "r67-rb-home"
+    rb_src = tmp_path / "r67-rb-src"
+    rb_dst = tmp_path / "r67-rb-dst"
+    rb_db = rb_src / "memory" / "memory.db"
+    rb_db.parent.mkdir(parents=True)
+    rb_db.write_bytes(b"sqlite-placeholder-rb")
+    rb_pinned = rb_home / ".claude" / "pact-memory" / "memory.db"
+    rb_pinned.parent.mkdir(parents=True)
+    rb_expected_old = str(rb_db.resolve())
+    rb_pinned.symlink_to(rb_db)
+    status_loop_a = tmp_path / "r67-status-loop-a"
+    status_loop_b = tmp_path / "r67-status-loop-b"
+    status_loop_a.symlink_to(status_loop_b)
+    status_loop_b.symlink_to(status_loop_a)
+    with monkeypatch.context() as mp_m3:
+        mp_m3.setenv("HOME", str(rb_home))
+        mp_m3.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_m3.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_m3.delenv("PACT_PLUGIN_ROOT", raising=False)
+        mp_m3.setattr(
+            memory_mod.CliMemoryBackend,
+            "status",
+            lambda self: SimpleNamespace(exists=True, location=str(status_loop_a)),
+        )
+        rc_m3 = cli.main(["migrate-state", "--from", str(rb_src), "--to", str(rb_dst)])
+        cap_m3 = capsys.readouterr()
+    assert rc_m3 == cli.EXIT_PROBLEM, cap_m3
+    assert "Traceback" not in cap_m3.err, cap_m3.err
+    assert "pact: MIGRATE_STATE_LINK_FAILED:" in cap_m3.err, cap_m3.err
+    assert rb_pinned.is_symlink() and os.readlink(rb_pinned) == rb_expected_old
+
+    # 5d) old_link pinned.resolve() RuntimeError -> falls back cleanly to os.readlink(pinned)
+    #     and completes re-pointing.
+    fb_home = tmp_path / "r67-fb-home"
+    fb_src = tmp_path / "r67-fb-src"
+    fb_dst = tmp_path / "r67-fb-dst"
+    fb_db = fb_src / "memory" / "memory.db"
+    fb_db.parent.mkdir(parents=True)
+    fb_db.write_bytes(b"sqlite-placeholder-fb")
+    fb_pinned = fb_home / ".claude" / "pact-memory" / "memory.db"
+    fb_pinned.parent.mkdir(parents=True)
+    fb_pinned.symlink_to(fb_db)
+    real_path_resolve = Path.resolve
+    fb_pinned_calls = 0
+
+    def _resolve_fail_second_fb(self: Path, strict: bool = False) -> Path:
+        nonlocal fb_pinned_calls
+        if self == fb_pinned:
+            fb_pinned_calls += 1
+            if fb_pinned_calls == 2:
+                raise RuntimeError("Symlink loop on old_link")
+        return real_path_resolve(self, strict=strict)
+
+    with monkeypatch.context() as mp_m4:
+        mp_m4.setenv("HOME", str(fb_home))
+        mp_m4.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_m4.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_m4.delenv("PACT_PLUGIN_ROOT", raising=False)
+        mp_m4.setattr(Path, "resolve", _resolve_fail_second_fb)
+        mp_m4.setattr(
+            memory_mod.CliMemoryBackend,
+            "status",
+            lambda self: SimpleNamespace(exists=True, location=str(fb_pinned.parent)),
+        )
+        rc_m4 = cli.main(["migrate-state", "--from", str(fb_src), "--to", str(fb_dst)])
+        cap_m4 = capsys.readouterr()
+    assert fb_pinned_calls == 2, fb_pinned_calls
+    assert rc_m4 == cli.EXIT_OK, cap_m4
+    assert "Traceback" not in cap_m4.err, cap_m4.err
+    assert fb_pinned.is_symlink() and os.readlink(fb_pinned) == str(
+        fb_dst.resolve() / "memory" / "memory.db"
+    )
+
+    # 5e) old_link pinned.resolve() RuntimeError + unreadable symlink -> fails closed with
+    #     sanitized MIGRATE_STATE_LINK_FAILED without mutating pinned.
+    fc_home = tmp_path / "r67-fc-home"
+    fc_src = tmp_path / "r67-fc-src"
+    fc_dst = tmp_path / "r67-fc-dst"
+    fc_db = fc_src / "memory" / "memory.db"
+    fc_db.parent.mkdir(parents=True)
+    fc_db.write_bytes(b"sqlite-placeholder-fc")
+    fc_pinned = fc_home / ".claude" / "pact-memory" / "memory.db"
+    fc_pinned.parent.mkdir(parents=True)
+    fc_pinned.symlink_to(fc_db)
+    fc_pinned_calls = 0
+    real_os_readlink = os.readlink
+
+    def _resolve_fail_second_fc(self: Path, strict: bool = False) -> Path:
+        nonlocal fc_pinned_calls
+        if self == fc_pinned:
+            fc_pinned_calls += 1
+            if fc_pinned_calls == 2:
+                raise RuntimeError("Symlink loop \x1b[31mon old_link")
+        return real_path_resolve(self, strict=strict)
+
+    def _readlink_fail_fc(path: os.PathLike[str] | str, *args: Any, **kwargs: Any) -> str:
+        if fc_pinned_calls >= 2 and os.fspath(path) == str(fc_pinned):
+            raise OSError("ELOOP readlink")
+        return real_os_readlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp_m5:
+        mp_m5.setenv("HOME", str(fc_home))
+        mp_m5.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_m5.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_m5.delenv("PACT_PLUGIN_ROOT", raising=False)
+        mp_m5.setattr(Path, "resolve", _resolve_fail_second_fc)
+        mp_m5.setattr(cli.os, "readlink", _readlink_fail_fc)
+        rc_m5 = cli.main(["migrate-state", "--from", str(fc_src), "--to", str(fc_dst)])
+        cap_m5 = capsys.readouterr()
+    assert fc_pinned_calls == 2, fc_pinned_calls
+    assert rc_m5 == cli.EXIT_PROBLEM, cap_m5
+    assert "Traceback" not in cap_m5.err, cap_m5.err
+    assert "\x1b" not in cap_m5.err, cap_m5.err
+    assert "pact: MIGRATE_STATE_LINK_FAILED: cannot resolve existing compat link:" in cap_m5.err, (
+        cap_m5.err
+    )
+    assert fc_pinned.is_symlink() and os.readlink(fc_pinned) == str(fc_db)

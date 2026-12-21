@@ -92,9 +92,17 @@ def _entries(root: Path) -> tuple[tuple[str, Path], ...]:
     return files
 
 
+def _resolve_plugin_root(plugin_root: Path) -> Path:
+    """Resolve ``plugin_root``, converting OS/loop/NUL errors into ``TreeUnstableError``."""
+    try:
+        return Path(plugin_root).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise TreeUnstableError(f"cannot resolve plugin root {plugin_root}: {exc}") from exc
+
+
 def tree_stamp(plugin_root: Path) -> tuple[tuple[str, int, int], ...]:
     """The cheap identity check: every hooks file's path, size and mtime."""
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     stamp: list[tuple[str, int, int]] = []
     for relative, path in _entries(root):
         try:
@@ -108,7 +116,7 @@ def tree_stamp(plugin_root: Path) -> tuple[tuple[str, int, int], ...]:
 
 def digest_of(plugin_root: Path) -> str:
     """Hash the tree's content. Callers use tree_digest, not this per call."""
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     hasher = hashlib.sha256()
     for relative, path in _entries(root):
         try:
@@ -135,7 +143,7 @@ def tree_digest(plugin_root: Path) -> str:
     of stat calls in the steady state. The mtime_ns granularity is the honest
     limit: a content change that preserves both size and mtime_ns is not seen.
     """
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     stamp = tree_stamp(root)
     cached = _DIGEST_CACHE.get(root)
     if cached is not None and cached[0] == stamp:
@@ -153,7 +161,7 @@ def clear_cache() -> None:
 
 def pin_identity(plugin_root: Path) -> dict[str, str]:
     """The pin that describes this tree, when a harness checkout is above it."""
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     for candidate in (root, *root.parents):
         pin_path = candidate / PIN_RELATIVE
         if not pin_path.is_file():
@@ -183,10 +191,11 @@ def pin_label(pin: Mapping[str, str]) -> str:
 
 def identity_payload(plugin_root: Path) -> dict[str, Any]:
     """The worker's identity: tree digest plus the pin describing it."""
+    root = _resolve_plugin_root(plugin_root)
     return {
-        "digest": tree_digest(plugin_root),
-        "pin": pin_identity(plugin_root),
-        "plugin_root": str(plugin_root.resolve()),
+        "digest": tree_digest(root),
+        "pin": pin_identity(root),
+        "plugin_root": str(root),
     }
 
 

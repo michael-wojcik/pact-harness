@@ -7699,8 +7699,15 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
     if not source.is_dir():
         print(f"pact: nothing to migrate: {source} does not exist")
         return EXIT_OK
-    source_resolved = source.resolve()
-    target_resolved = target.resolve()
+    try:
+        source_resolved = source.resolve()
+        target_resolved = target.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(
+            f"pact: cannot resolve migrate-state path: {_forge_display_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     # A-B2: if the pinned memory path is a compat symlink into this state root,
     # the move would leave it dangling. Record where it points (relative) and
     # re-point it atomically after the move.
@@ -7709,7 +7716,7 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
     if pinned.is_symlink():
         try:
             link_relative = pinned.resolve().relative_to(source_resolved)
-        except (OSError, ValueError):
+        except (OSError, RuntimeError, ValueError):
             link_relative = None
     if (
         target_resolved == source_resolved
@@ -7744,7 +7751,23 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_PROBLEM
-        old_link = str(pinned.resolve())
+        try:
+            old_link = str(pinned.resolve())
+        except (OSError, RuntimeError, ValueError) as exc:
+            fallback_link: str | None = None
+            if pinned.is_symlink():
+                try:
+                    fallback_link = os.readlink(pinned)
+                except OSError:
+                    fallback_link = None
+            if not fallback_link:
+                print(
+                    "pact: MIGRATE_STATE_LINK_FAILED: cannot resolve existing compat link: "
+                    f"{_forge_display_text(str(exc), bound=1024)}",
+                    file=sys.stderr,
+                )
+                return EXIT_PROBLEM
+            old_link = fallback_link
         try:
             temporary = pinned.with_name(pinned.name + ".tmp")
             try:
@@ -7767,7 +7790,7 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
                         "memory status does not resolve the moved store "
                         f"(location={status.location}, exists={status.exists})"
                     )
-        except (OSError, PactHarnessError) as exc:
+        except (OSError, RuntimeError, ValueError, PactHarnessError) as exc:
             try:
                 restore = pinned.with_name(pinned.name + ".restore.tmp")
                 try:
@@ -7778,7 +7801,10 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
                 os.replace(restore, pinned)
             except OSError:
                 pass
-            print(f"pact: MIGRATE_STATE_LINK_FAILED: {exc}", file=sys.stderr)
+            print(
+                f"pact: MIGRATE_STATE_LINK_FAILED: {_forge_display_text(str(exc), bound=1024)}",
+                file=sys.stderr,
+            )
             return EXIT_PROBLEM
         print(f"compat link re-pointed: {pinned} -> {moved_store}")
     print(f"moved {len(entries)} entries: {source} -> {target}")

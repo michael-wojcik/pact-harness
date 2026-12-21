@@ -4370,7 +4370,7 @@ def _is_same_session_antigravity_board_team(
             return None
         canonical_project = Path(canonical_raw).resolve(strict=True)
         resolved_cwd = Path(_normalize_team_cwd(cwd)).resolve(strict=True)
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return None
     if not canonical_project.is_dir() or not resolved_cwd.is_dir():
         return None
@@ -5225,7 +5225,7 @@ def _plugin_roots_match(recorded: Any, expected_plugin_root: Path) -> bool:
         if cleaned == expected:
             return True
         return str(Path(cleaned).resolve()) == expected
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
