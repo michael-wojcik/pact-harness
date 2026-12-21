@@ -4597,7 +4597,9 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
             assert (r61_other_abs / ".agents" / "plugins" / "pact") not in allowed_q26
             assert (
                 bridge_mod._is_bootstrap_read_trigger(
-                    q26_payload, plugin_root=plugin_root(), project_dir=None
+                    q26_payload,
+                    plugin_root=r61_other_abs / ".agents" / "plugins" / "pact",
+                    project_dir=None,
                 )
                 is False
             )
@@ -4639,6 +4641,156 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
             )
             handle_hook_payload(n1_payload, cfg_n1, evaluator=lambda _e: [])
             assert not roles_state_path(st_n1).exists(), bad_boot_path
+
+        # 13c) R63-C-S1: _is_bootstrap_read_trigger rejects lexical '..' over symlinks
+        #      and rejects symlinks at every component of the bootstrap path hierarchy
+        #      (.agents, .agents/plugins, pact, skills, pact-bootstrap, SKILL.md),
+        #      while preserving clean non-symlinked workspace & plugin_root triggers.
+        r63_repo = tmp_path / "r63-repo"
+        r63_repo.mkdir()
+        r63_attacker = tmp_path / "r63-attacker"
+        r63_attacker.mkdir()
+        (r63_repo / "link").symlink_to(r63_attacker)
+        r63_up = "/".join([".."] * len(r63_repo.parts))
+        r63_trav_path = f"{r63_repo}/link/{r63_up}{plugin_root()}/skills/pact-bootstrap/SKILL.md"
+        # Non-vacuous check: lexical normpath WOULD collapse to the trusted plugin_root SKILL.md.
+        assert os.path.normpath(r63_trav_path) == str(
+            plugin_root() / "skills" / "pact-bootstrap" / "SKILL.md"
+        )
+        r63_trav_sid = "aa630001-1111-4111-8111-000000000001"
+        r63_trav_payload = _base_frame(
+            "PreToolUse",
+            conversationId=r63_trav_sid,
+            cwd=str(r63_repo),
+            workspacePaths=[str(r63_repo)],
+            toolCall={
+                "id": "t_r63_trav",
+                "name": "read_file",
+                "args": {"Path": r63_trav_path},
+            },
+        )
+        assert (
+            bridge_mod._is_bootstrap_read_trigger(
+                r63_trav_payload, plugin_root=plugin_root(), project_dir=str(r63_repo)
+            )
+            is False
+        )
+        st_r63_trav = tmp_path / "st-r63-trav"
+        cfg_r63_trav = BridgeConfig(
+            mode="shadow",
+            enforce_gates=(),
+            default_role="unknown",
+            plugin_root=plugin_root(),
+            state_root=st_r63_trav,
+            python=sys.executable,
+            warm_worker=False,
+        )
+        handle_hook_payload(r63_trav_payload, cfg_r63_trav, evaluator=lambda _e: [])
+        assert not roles_state_path(st_r63_trav).exists()
+
+        # Synthetic dummy target tree for the 6 symlink component checks (never reads real SKILL.md).
+        r63_sym_target = tmp_path / "r63-sym-target"
+        r63_sym_target_skill = (
+            r63_sym_target / ".agents" / "plugins" / "pact" / "skills" / "pact-bootstrap" / "SKILL.md"
+        )
+        r63_sym_target_skill.parent.mkdir(parents=True)
+        r63_sym_target_skill.write_text("# synthetic bootstrap dummy\n", encoding="utf-8")
+        r63_sym_components = (
+            ".agents",
+            ".agents/plugins",
+            ".agents/plugins/pact",
+            ".agents/plugins/pact/skills",
+            ".agents/plugins/pact/skills/pact-bootstrap",
+            ".agents/plugins/pact/skills/pact-bootstrap/SKILL.md",
+        )
+        for sym_idx, rel_sym in enumerate(r63_sym_components, start=1):
+            ws_sym = tmp_path / f"r63-ws-sym-{sym_idx}"
+            link_path = ws_sym / rel_sym
+            link_path.parent.mkdir(parents=True, exist_ok=True)
+            link_path.symlink_to(r63_sym_target / rel_sym)
+            for abs_mode, path_arg in (
+                ("rel", ".agents/plugins/pact/skills/pact-bootstrap/SKILL.md"),
+                ("abs", f"{ws_sym}/.agents/plugins/pact/skills/pact-bootstrap/SKILL.md"),
+            ):
+                sym_sid = f"aa63001{sym_idx}-1111-4111-8111-00000000000{1 if abs_mode == 'rel' else 2}"
+                sym_payload = _base_frame(
+                    "PreToolUse",
+                    conversationId=sym_sid,
+                    cwd=str(ws_sym),
+                    workspacePaths=[str(ws_sym)],
+                    toolCall={
+                        "id": f"t_r63_sym_{sym_idx}_{abs_mode}",
+                        "name": "read_file",
+                        "args": {"Path": path_arg},
+                    },
+                )
+                assert (
+                    bridge_mod._is_bootstrap_read_trigger(
+                        sym_payload, plugin_root=plugin_root(), project_dir=str(ws_sym)
+                    )
+                    is False
+                ), (rel_sym, abs_mode)
+                st_sym = tmp_path / f"st-r63-sym-{sym_idx}-{abs_mode}"
+                cfg_sym = BridgeConfig(
+                    mode="shadow",
+                    enforce_gates=(),
+                    default_role="unknown",
+                    plugin_root=plugin_root(),
+                    state_root=st_sym,
+                    python=sys.executable,
+                    warm_worker=False,
+                )
+                handle_hook_payload(sym_payload, cfg_sym, evaluator=lambda _e: [])
+                assert not roles_state_path(st_sym).exists(), (rel_sym, abs_mode)
+
+        # Clean non-symlinked workspace & plugin_root positive controls remain True and claim lead.
+        ws_clean_r63 = tmp_path / "r63-ws-clean"
+        ws_clean_skill = (
+            ws_clean_r63 / ".agents" / "plugins" / "pact" / "skills" / "pact-bootstrap" / "SKILL.md"
+        )
+        ws_clean_skill.parent.mkdir(parents=True)
+        ws_clean_skill.write_text("# synthetic clean bootstrap dummy\n", encoding="utf-8")
+        for clean_idx, clean_path in enumerate(
+            (
+                ".agents/plugins/pact/skills/pact-bootstrap/SKILL.md",
+                str(ws_clean_skill),
+                str(plugin_root() / "skills" / "pact-bootstrap" / "SKILL.md"),
+            ),
+            start=1,
+        ):
+            clean_sid = f"aa63002{clean_idx}-1111-4111-8111-00000000000{clean_idx}"
+            clean_payload = _base_frame(
+                "PreToolUse",
+                conversationId=clean_sid,
+                cwd=str(ws_clean_r63),
+                workspacePaths=[str(ws_clean_r63)],
+                toolCall={
+                    "id": f"t_r63_clean_{clean_idx}",
+                    "name": "read_file",
+                    "args": {"Path": clean_path},
+                },
+            )
+            assert (
+                bridge_mod._is_bootstrap_read_trigger(
+                    clean_payload, plugin_root=plugin_root(), project_dir=str(ws_clean_r63)
+                )
+                is True
+            ), clean_path
+            st_clean = tmp_path / f"st-r63-clean-{clean_idx}"
+            cfg_clean = BridgeConfig(
+                mode="shadow",
+                enforce_gates=(),
+                default_role="unknown",
+                plugin_root=plugin_root(),
+                state_root=st_clean,
+                python=sys.executable,
+                warm_worker=False,
+            )
+            handle_hook_payload(clean_payload, cfg_clean, evaluator=lambda _e: [])
+            clean_roles = json.loads(
+                roles_state_path(st_clean).read_text(encoding="utf-8")
+            )["sessions"]
+            assert clean_roles[clean_sid]["role"] == "lead", clean_path
 
         # 14) R61-C-S1 / R62-B1 / R62-S1 / R62-S2:
         #     - R61-C-S1 + R62-B1: strict basename + trailing-sep + symlink/dir target validation.

@@ -7395,6 +7395,19 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
             {"HOME": str(q18_good_home)},
             "allow",
         ),
+        (
+            "cli_python_trailing_sep_nonexistent_denies",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                "~/myvenv/bin/python3.12/",
+            ],
+            {"HOME": str(q18_good_home)},
+            "deny",
+        ),
     ]
     run_cli_hook_cmd = [
         sys.executable,
@@ -8053,6 +8066,34 @@ def test_r24_c_s1_install_antigravity_strips_and_rejects_blank_python(
             include_mcp=False,
             include_skills=False,
         )
+
+    # R63-S1: direct preflight_install_destination(explicit_python=...) validates explicit_python
+    # even when pact-config.json carries a tampered/deleted preserved python.
+    bin_true = "/bin/true" if Path("/bin/true").exists() else "/usr/bin/true"
+    r63_sym_true_dir = tmp_path / "r63-sym-true"
+    r63_sym_true_dir.mkdir()
+    r63_sym_py_to_true = r63_sym_true_dir / "python3"
+    r63_sym_py_to_true.symlink_to(bin_true)
+    for bad_direct_py in ("/bin/sh", "   ", "../evil", str(r63_sym_py_to_true)):
+        with pytest.raises(AntigravityInstallError):
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=r62_repair_home,
+                explicit_python=bad_direct_py,
+                include_mcp=False,
+                include_skills=False,
+            )
+    assert (
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=r62_repair_home,
+            explicit_python=sys.executable,
+            include_mcp=False,
+            include_skills=False,
+        )
+        is None
+    )
+
     repaired_py_res = install_antigravity(
         source,
         antigravity_home=r62_repair_home,

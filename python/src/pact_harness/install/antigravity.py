@@ -2803,15 +2803,17 @@ def preflight_install_destination(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> Path | None:
-    """Pure read-only destination and preserved-config preflight before external writes (R11-S2/R24-C-S3).
+    """Pure read-only destination and preserved-config preflight before external writes (R11-S2/R24-C-S3/R63-S1).
 
-    Performs zero filesystem writes. Validates ``enforce_gates``, destination
-    containment, manifest ownership / non-empty foreign destination refusal,
-    generated root-file, subdirectory, and nested owned-entry collision safety,
-    and preserved global ``pact-config.json`` (``enforceGates``, ``gates``,
-    ``stateRoot``, ``warmSocket``). Returns the validated preserved ``stateRoot``
-    on global reinstall when ``explicit_state_root`` is None and ``reset`` is
-    False; otherwise returns None.
+    Performs zero filesystem writes. Validates ``enforce_gates``,
+    ``explicit_state_root``, ``explicit_python``, destination containment,
+    manifest ownership / non-empty foreign destination refusal, generated
+    root-file, subdirectory, and nested owned-entry collision safety, and
+    preserved global ``pact-config.json`` (``enforceGates``, ``gates``,
+    ``stateRoot``, ``warmSocket``, ``python`` unless overridden by
+    ``explicit_state_root`` / ``explicit_python``). Returns the validated
+    preserved ``stateRoot`` on global reinstall when ``explicit_state_root`` is
+    None and ``reset`` is False; otherwise returns None.
     """
     normalized_enforce = (
         _normalize_enforce_gates(enforce_gates) if enforce_gates is not None else None
@@ -2830,6 +2832,14 @@ def preflight_install_destination(
             home=home,
         )
         _assert_state_root_dir_or_missing(normalized_explicit_state, "stateRoot")
+    if explicit_python is not None:
+        normalize_antigravity_python(
+            explicit_python,
+            scope=scope,
+            label="--python",
+            env=env,
+            home=home,
+        )
 
     resolved_plugin_root: Path | None = None
     compiled_playbook: Any | None = None

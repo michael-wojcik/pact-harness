@@ -266,3 +266,43 @@ def test_r43_c_b2_compile_playbook_rejects_escaping_agent_and_command_symlinks(
     (esc_reference_dir / "reference").symlink_to(outside_dir, target_is_directory=True)
     with pytest.raises(PlaybookError, match="resolves outside"):
         compile_playbook(esc_reference_dir, platform="antigravity")
+
+    # 10) R63-C-S2: File-level symlink containment on protocols/*.md and reference/*.md
+    #     (escaping file symlinks, dangling symlinks, and directory *.md entries).
+    esc_proto_file = _make_minimal_plugin("esc-proto-file")
+    (esc_proto_file / "protocols").mkdir()
+    (esc_proto_file / "protocols" / "escape-proto.md").symlink_to(outside_dir / "secret-proto.md")
+    with pytest.raises(PlaybookError, match="resolves outside"):
+        compile_playbook(esc_proto_file, platform="antigravity")
+
+    esc_ref_file = _make_minimal_plugin("esc-ref-file")
+    (esc_ref_file / "reference").mkdir()
+    (esc_ref_file / "reference" / "escape-ref.md").symlink_to(outside_dir / "secret-ref.md")
+    with pytest.raises(PlaybookError, match="resolves outside"):
+        compile_playbook(esc_ref_file, platform="antigravity")
+
+    dangling_proto = _make_minimal_plugin("dangling-proto-file")
+    (dangling_proto / "protocols").mkdir()
+    (dangling_proto / "protocols" / "dangling.md").symlink_to(
+        dangling_proto / "protocols" / "missing-target.md"
+    )
+    with pytest.raises(PlaybookError, match="cannot resolve"):
+        compile_playbook(dangling_proto, platform="antigravity")
+
+    dangling_ref = _make_minimal_plugin("dangling-ref-file")
+    (dangling_ref / "reference").mkdir()
+    (dangling_ref / "reference" / "dangling.md").symlink_to(
+        dangling_ref / "reference" / "missing-target.md"
+    )
+    with pytest.raises(PlaybookError, match="cannot resolve"):
+        compile_playbook(dangling_ref, platform="antigravity")
+
+    dir_proto = _make_minimal_plugin("dir-proto-md")
+    (dir_proto / "protocols" / "subdir.md").mkdir(parents=True)
+    with pytest.raises(PlaybookError, match="protocol source is not a file"):
+        compile_playbook(dir_proto, platform="antigravity")
+
+    dir_ref = _make_minimal_plugin("dir-ref-md")
+    (dir_ref / "reference" / "subdir.md").mkdir(parents=True)
+    with pytest.raises(PlaybookError, match="reference source is not a file"):
+        compile_playbook(dir_ref, platform="antigravity")

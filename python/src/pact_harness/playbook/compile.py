@@ -433,7 +433,13 @@ def compile_playbook(
         resolved_protocols_dir = _resolve_contained(protocols_dir, root)
         if not resolved_protocols_dir.is_dir():
             raise PlaybookError(f"protocols path is not a directory: {protocols_dir}")
-        protocols = tuple(sorted(path.stem for path in resolved_protocols_dir.glob("*.md")))
+        protocol_stems: list[str] = []
+        for path in sorted(resolved_protocols_dir.glob("*.md")):
+            resolved_path = _resolve_contained(path, root)
+            if not resolved_path.is_file():
+                raise PlaybookError(f"protocol source is not a file: {path}")
+            protocol_stems.append(path.stem)
+        protocols = tuple(sorted(protocol_stems))
     else:
         protocols = ()
 
@@ -442,7 +448,13 @@ def compile_playbook(
         resolved_reference_dir = _resolve_contained(reference_dir, root)
         if not resolved_reference_dir.is_dir():
             raise PlaybookError(f"reference path is not a directory: {reference_dir}")
-        references = tuple(sorted(path.stem for path in resolved_reference_dir.glob("*.md")))
+        reference_stems: list[str] = []
+        for path in sorted(resolved_reference_dir.glob("*.md")):
+            resolved_path = _resolve_contained(path, root)
+            if not resolved_path.is_file():
+                raise PlaybookError(f"reference source is not a file: {path}")
+            reference_stems.append(path.stem)
+        references = tuple(sorted(reference_stems))
     else:
         references = ()
 

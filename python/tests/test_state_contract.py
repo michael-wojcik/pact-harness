@@ -709,6 +709,29 @@ def test_cycle52_r52_n1_tilde_double_slash_contained_in_home(
         with pytest.raises(ValueError):
             state_contract.contract_problems(state_root=state, env={"HOME": bad_home}, cwd=tmp_path)
 
+    # R63-C-N1: explicit home= is symmetrically validated via resolve_safe_home()
+    # across resolve_row, resolved_compat_writes, contract_payload, and contract_problems.
+    for bad_explicit_home in (
+        Path("relative-home"),
+        Path("/tmp/a\x00b"),
+        Path(" /tmp/evil"),
+        Path(""),
+    ):
+        with pytest.raises(ValueError):
+            state_contract.resolve_row(
+                "agent memory / ledger", state_root=state, env={}, home=bad_explicit_home
+            )
+        with pytest.raises(ValueError):
+            state_contract.resolve_row(
+                "project memory", state_root=state, env={}, home=bad_explicit_home
+            )
+        with pytest.raises(ValueError):
+            state_contract.resolved_compat_writes(env={}, home=bad_explicit_home, cwd=tmp_path)
+        with pytest.raises(ValueError):
+            state_contract.contract_problems(
+                state_root=state, env={}, home=bad_explicit_home, cwd=tmp_path
+            )
+
     # Empty ambient os.environ["HOME"] fails closed even when explicit env omits "HOME"
     with monkeypatch.context() as mp_amb:
         mp_amb.setenv("HOME", "")

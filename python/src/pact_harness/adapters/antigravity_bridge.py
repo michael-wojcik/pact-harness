@@ -3859,13 +3859,16 @@ def _bootstrap_allowed_plugin_roots(
             and base.strip()
             and not any(ord(ch) < 32 or ord(ch) == 127 for ch in base)
         ):
+            base_norm_sep = base.replace("\\", "/")
+            if ".." in base_norm_sep.split("/"):
+                continue
             try:
                 expanded_base = _expand_path_strict(
-                    base.replace("\\", "/"), label="project_dir"
+                    base_norm_sep, label="project_dir"
                 )
             except ValueError:
                 continue
-            if not expanded_base.is_absolute():
+            if not expanded_base.is_absolute() or ".." in expanded_base.parts:
                 continue
             _add(expanded_base / ".agents" / "plugins" / "pact", expand=False)
     return roots
@@ -3920,11 +3923,13 @@ def _is_bootstrap_read_trigger(
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in file_path):
         return False
     cleaned = file_path.replace("\\", "/")
+    if cleaned.endswith("/") or ".." in cleaned.split("/"):
+        return False
     try:
         raw_path = _expand_path_strict(cleaned, label="file_path")
     except ValueError:
         return False
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in str(raw_path)):
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in str(raw_path)) or ".." in raw_path.parts:
         return False
     if not raw_path.is_absolute():
         base_dir = payload.get("cwd")
@@ -3935,14 +3940,16 @@ def _is_bootstrap_read_trigger(
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in base_dir):
             return False
         base_cleaned = base_dir.replace("\\", "/")
+        if ".." in base_cleaned.split("/"):
+            return False
         try:
             expanded_base = _expand_path_strict(base_cleaned, label="cwd")
         except ValueError:
             return False
-        if not expanded_base.is_absolute():
+        if not expanded_base.is_absolute() or ".." in expanded_base.parts:
             return False
         raw_path = expanded_base / raw_path
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in str(raw_path)):
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in str(raw_path)) or ".." in raw_path.parts:
             return False
 
     norm_path = Path(_normalize_compare_path(raw_path))
@@ -3954,9 +3961,24 @@ def _is_bootstrap_read_trigger(
         return False
 
     candidate_root = norm_path.parents[2]
-    # Refuse repository-local symlinks disguised as a plugin root.
+    # R63-C-S1: Refuse symlinks on SKILL.md, pact-bootstrap, skills, candidate_root,
+    # and (for workspace-local .agents/plugins/pact roots) .agents/plugins and .agents
+    # without rejecting benign OS-level prefix symlinks (e.g. /var -> /private/var).
+    symlink_check_paths: list[Path] = [
+        norm_path,
+        norm_path.parent,
+        norm_path.parents[1],
+        candidate_root,
+    ]
+    if len(candidate_root.parts) >= 4 and candidate_root.parts[-3:] == (
+        ".agents",
+        "plugins",
+        "pact",
+    ):
+        symlink_check_paths.append(candidate_root.parent)
+        symlink_check_paths.append(candidate_root.parents[1])
     try:
-        if candidate_root.is_symlink():
+        if any(p.is_symlink() for p in symlink_check_paths):
             return False
         candidate_norm = _normalize_compare_path(candidate_root)
         candidate_os_norm = _os_prefix_normalized(candidate_root)
