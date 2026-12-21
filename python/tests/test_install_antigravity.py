@@ -608,16 +608,86 @@ def test_reinstall_is_idempotent_and_preserves_config_until_reset(tmp_path: Path
 
 
 def test_reinstall_without_mcp_removes_stale_mcp_config(tmp_path: Path) -> None:
+    from pact_harness.install.antigravity import _render_agent_md
+    from pact_harness.playbook.model import Persona
+
     source = pin_plugin_root()
     agy_home = tmp_path / "agy"
     first = install_antigravity(source, antigravity_home=agy_home, include_mcp=True)
     assert (first.plugin_dir / "mcp_config.json").is_file()
+
+    # R69-Cold-N1 control: default include_mcp=True retains MCP guidance and inheritMcp: true
+    # on non-read-only personas (while keeping inheritMcp: false on read-only reviewers).
+    first_rules = first.rules_path.read_text(encoding="utf-8")
+    assert "call_mcp_tool" in first_rules
+    assert "pact_pact" in first_rules
+    assert "MCP PACT Board" in first_rules
+    assert "and the MCP server." in first_rules
+    first_orch = (first.plugin_dir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    assert "inheritMcp: true" in first_orch
+    assert "call_mcp_tool" in first_orch
+    assert "pact_pact" in first_orch
+    assert "inheritMcp: false" in (first.plugin_dir / "agents" / "pact-auditor.md").read_text(
+        encoding="utf-8"
+    )
+    assert "inheritMcp: true" in (first.plugin_dir / "agents" / "pact-secretary.md").read_text(
+        encoding="utf-8"
+    )
 
     second = install_antigravity(source, antigravity_home=agy_home, include_mcp=False)
     assert second.mcp_config_path is None
     assert not (second.plugin_dir / "mcp_config.json").exists()
     manifest = json.loads((second.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
     assert manifest["includeMcp"] is False
+
+    # R69-Cold-N1: --no-mcp rules/AGENTS.md and all 13 agents/*.md omit stale MCP tool/board
+    # instructions and set inheritMcp: false across both global and workspace installs.
+    ws_dir = tmp_path / "ws-nomcp"
+    ws_dir.mkdir()
+    ws_nomcp = install_antigravity(source, scope="workspace", target=ws_dir, include_mcp=False)
+    assert ws_nomcp.mcp_config_path is None
+    assert not (ws_nomcp.plugin_dir / "mcp_config.json").exists()
+
+    forbidden_mcp_tokens = (
+        "inheritMcp: true",
+        "call_mcp_tool",
+        "pact_pact",
+        "MCP PACT Board",
+        "pact_team_",
+        "pact_task_",
+        "pact_message_",
+        "and the MCP server",
+    )
+    for label, res in (("global", second), ("workspace", ws_nomcp)):
+        rules_text = res.rules_path.read_text(encoding="utf-8")
+        assert len(rules_text.encode("utf-8")) <= MAX_RULE_BYTES
+        assert "MCP server**: disabled for this install (`--no-mcp`)" in rules_text, label
+        assert "helpers share state with PACT hooks." in rules_text, label
+        assert "all agents set\n`inheritMcp: false` because the MCP server is disabled" in rules_text
+        for tok in forbidden_mcp_tokens:
+            assert tok not in rules_text, (label, tok)
+
+        agent_files = sorted((res.plugin_dir / "agents").glob("*.md"))
+        assert len(agent_files) == 13, label
+        for agent_file in agent_files:
+            agent_text = agent_file.read_text(encoding="utf-8")
+            assert "inheritMcp: false" in agent_text, (label, agent_file.name)
+            for tok in forbidden_mcp_tokens:
+                assert tok not in agent_text, (label, agent_file.name, tok)
+
+        orch_text = (res.plugin_dir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+        assert "disabled for this install (`--no-mcp`)" in orch_text, label
+
+    # Fallback _DEFAULT_ORCHESTRATOR_NOTES_NO_MCP when platform_notes="" and include_mcp=False
+    fallback_orch = _render_agent_md(
+        Persona(name="pact-orchestrator", description="Orchestrator", body="Body.", source="a.md"),
+        platform_notes="",
+        include_mcp=False,
+    )
+    assert "inheritMcp: false" in fallback_orch
+    assert "--no-mcp" in fallback_orch
+    assert "MCP PACT Board" not in fallback_orch
+    assert "call_mcp_tool" not in fallback_orch
 
 
 def test_reinstall_skips_user_owned_skill_dirs_and_foreign_symlinks(tmp_path: Path) -> None:

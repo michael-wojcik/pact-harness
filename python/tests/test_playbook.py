@@ -151,6 +151,29 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
     assert 'TaskStop -> manage_task with Action="kill",' in notes
     assert "swarm" not in notes
 
+    # R69-Cold-N1: antigravity_platform_notes(include_mcp=True) matches _PLATFORM_NOTES["antigravity"]
+    # byte-for-byte, while include_mcp=False omits all call_mcp_tool / pact_pact / MCP PACT Board guidance.
+    from pact_harness.playbook.compile import _PLATFORM_NOTES, antigravity_platform_notes
+
+    assert antigravity_platform_notes(include_mcp=True) == _PLATFORM_NOTES["antigravity"]
+    assert antigravity_platform_notes(include_mcp=True) == notes
+    assert "call_mcp_tool" in notes
+    assert "pact_pact" in notes
+
+    no_mcp_notes = antigravity_platform_notes(include_mcp=False)
+    assert "--no-mcp" in no_mcp_notes
+    assert "all agents set `inheritMcp: false`" in no_mcp_notes
+    assert "send_message` and session journals" in no_mcp_notes
+    for forbidden in (
+        "call_mcp_tool",
+        "pact_pact",
+        "MCP PACT Board",
+        "pact_task_",
+        "pact_team_",
+        "pact_message_",
+    ):
+        assert forbidden not in no_mcp_notes, f"leaked {forbidden!r} into --no-mcp platform notes"
+
 
 def test_the_document_serialises(playbook, pin) -> None:
     payload = playbook.to_dict()

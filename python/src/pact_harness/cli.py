@@ -1548,13 +1548,10 @@ def _probe_antigravity_mcp_server(
 def _resolve_antigravity_default_socket(
     state_root: Path, plugin_root: Path | None
 ) -> Path:
-    """Resolve the default Antigravity warm socket, tolerating pre/post Track B signatures."""
+    """Resolve the default Antigravity warm socket for ``(state_root, plugin_root)``."""
     from .adapters.antigravity_bridge import default_antigravity_socket_path
 
-    try:
-        return default_antigravity_socket_path(state_root, plugin_root)  # type: ignore[call-arg]
-    except TypeError:
-        return default_antigravity_socket_path(state_root)
+    return default_antigravity_socket_path(state_root, plugin_root)
 
 
 def _entry_exists_at(dir_fd: int, filename: str) -> bool:

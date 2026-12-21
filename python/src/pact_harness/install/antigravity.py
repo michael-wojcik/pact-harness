@@ -50,7 +50,12 @@ from ..adapters.antigravity_bridge import (
 )
 from ..errors import PactHarnessError, VendorError
 from ..paths import expand_tilde_path_strict, find_harness_root, resolve_safe_home
-from ..playbook.compile import PlaybookError, compile_playbook, split_frontmatter
+from ..playbook.compile import (
+    PlaybookError,
+    antigravity_platform_notes,
+    compile_playbook,
+    split_frontmatter,
+)
 from ..playbook.model import Command, Persona
 from ..vendor import load_pin
 from .generic import vendored_skills
@@ -162,6 +167,29 @@ _DEFAULT_ORCHESTRATOR_NOTES = (
     "conversationId identifies teammates deterministically; SessionEnd, SubagentStart/Stop, "
     "TeammateIdle, TaskCompleted, Pre/PostCompact, and native TaskCreate/TaskUpdate remain "
     "declared unsupported (use the 11 MCP PACT Board tools or send_message)."
+)
+
+_DEFAULT_ORCHESTRATOR_NOTES_NO_MCP = (
+    "Platform notes (Antigravity — Tier T2):\n"
+    "- Active Antigravity (agy 1.6.0) tool mapping: Bash->run_command (and manage_task with "
+    'Action="send_input"), TaskStop->manage_task(Action="kill"), '
+    "Edit->edit_file, Write->write_file, Read->read_file, "
+    "Glob/Grep->run_command or read_file, WebSearch/WebFetch->search_web, "
+    'Agent->invoke_subagent(Subagents=[{"TypeName": "<persona>", "Name": "<name>", "Prompt": "<task>"}]) '
+    "(pact-orchestrator also has define_subagent for dynamic subagent templates), "
+    "SendMessage->send_message, AskUserQuestion->ask_question, "
+    "Skill->/<skill> or read_file on skills/<skill>/SKILL.md (and references/full.md when split).\n"
+    "- ToolSearch does not exist on Antigravity; all tools are already loaded.\n"
+    "- MCP server is disabled for this install (--no-mcp); all agents set inheritMcp: false.\n"
+    "- Run /pact-bootstrap at session start. Launch specialists via invoke_subagent.\n"
+    "- Prefix direct python3 helper CLI calls (pact_harvest.py, session_journal.py, pact-memory) "
+    'with CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}".\n'
+    "- Honest T2 limits: hooks.json wires all 6 host hooks (SessionStart, PreInvocation, "
+    "PostInvocation, PreToolUse, PostToolUse, Stop); PostToolUse.result supplies run_command "
+    "stdout/exit code while ask_question output stays unexposed; rootConversationId vs "
+    "conversationId identifies teammates deterministically; SessionEnd, SubagentStart/Stop, "
+    "TeammateIdle, TaskCompleted, Pre/PostCompact, and native TaskCreate/TaskUpdate remain "
+    "declared unsupported (coordinate task state via send_message and session journals)."
 )
 
 #: Self-contained 128x128 SVG plugin icon bundled at ``assets/logo.svg`` with ~10% margin (F-28).
@@ -1505,6 +1533,36 @@ def _render_rules_md(
         if (has_bundled_hooks if has_bundled_hooks is not None else skills_enabled)
         else "`protocols/`"
     )
+    cli_state_share_line = (
+        "  helpers share state with PACT hooks and the MCP server.\n"
+        if include_mcp
+        else "  helpers share state with PACT hooks.\n"
+    )
+    mcp_tool_map_row = (
+        "| MCP tools | `call_mcp_tool` on `pact_pact` (core harness + 11 PACT Board tools) |\n"
+        if include_mcp
+        else ""
+    )
+    readonly_inherit_mcp_note = (
+        "Read-only\n"
+        "reviewers (`pact-auditor`, `pact-security-engineer`) intentionally do not receive\n"
+        "`write_file`, `edit_file`, `run_command`, or `manage_task`, and set\n"
+        "`inheritMcp: false`.\n"
+        if include_mcp
+        else "Read-only\n"
+        "reviewers (`pact-auditor`, `pact-security-engineer`) intentionally do not receive\n"
+        "`write_file`, `edit_file`, `run_command`, or `manage_task`, and all agents set\n"
+        "`inheritMcp: false` because the MCP server is disabled (`--no-mcp`).\n"
+    )
+    task_board_coord_lines = (
+        "- **No native task-board hooks**: Coordinate task state via the MCP PACT Board\n"
+        "  (`pact_team_*`, `pact_task_*`, `pact_message_*`), `send_message`, and session\n"
+        "  journals rather than relying on `TaskCompleted` or `TeammateIdle` triggers.\n"
+        if include_mcp
+        else "- **No native task-board hooks**: Coordinate task state via `send_message` and\n"
+        "  session journals rather than relying on `TaskCompleted` or `TeammateIdle`\n"
+        "  triggers.\n"
+    )
     return (
         "# PACT Operating Guide (Antigravity)\n"
         "\n"
@@ -1528,7 +1586,7 @@ def _render_rules_md(
         "- **Direct CLI state root**: when running `pact_harvest.py`,\n"
         "  `session_journal.py`, or `pact-memory` scripts via `run_command`, prefix\n"
         '  the command with `CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"` so CLI\n'
-        "  helpers share state with PACT hooks and the MCP server.\n"
+        f"{cli_state_share_line}"
         f"{workspace_plugin_root_line}"
         f"{diagnostics_line}"
         "\n"
@@ -1559,13 +1617,11 @@ def _render_rules_md(
         "| `SendMessage` | `send_message` |\n"
         "| `AskUserQuestion` | `ask_question` |\n"
         "| `Skill` | `/<skill>` slash command or `read_file` on `skills/<skill>/SKILL.md` (`references/full.md` when split) |\n"
-        "| MCP tools | `call_mcp_tool` on `pact_pact` (core harness + 11 PACT Board tools) |\n"
+        f"{mcp_tool_map_row}"
         "\n"
         "`ToolSearch` does not exist on Antigravity — all tools are already loaded; ignore\n"
-        "prose instructions asking you to load deferred tools with `ToolSearch`. Read-only\n"
-        "reviewers (`pact-auditor`, `pact-security-engineer`) intentionally do not receive\n"
-        "`write_file`, `edit_file`, `run_command`, or `manage_task`, and set\n"
-        "`inheritMcp: false`.\n"
+        "prose instructions asking you to load deferred tools with `ToolSearch`. "
+        f"{readonly_inherit_mcp_note}"
         "\n"
         "## Honest Tier T2 Limits\n"
         "\n"
@@ -1577,9 +1633,7 @@ def _render_rules_md(
         f"  ({run_modules} of {total_modules} vendored hook {module_word} {run_verb}; "
         f"{disabled_modules} {disabled_verb} disabled; {reachable_regs} of {total_regs} "
         f"{reg_word} {reachable_verb} reachable, {unsupported_regs} declared unsupported).\n"
-        "- **No native task-board hooks**: Coordinate task state via the MCP PACT Board\n"
-        "  (`pact_team_*`, `pact_task_*`, `pact_message_*`), `send_message`, and session\n"
-        "  journals rather than relying on `TaskCompleted` or `TeammateIdle` triggers.\n"
+        f"{task_board_coord_lines}"
         f"  Under `--mode enforce`, {incompatible_label} are auto-pinned to `shadow`\n"
         "  unless explicitly opted in via `--enforce-gate`.\n"
         "- **No subagent lifecycle or compact hooks**: Use `/pact-refresh` or `/pact-pause`\n"
@@ -1651,7 +1705,12 @@ def _tools_for_persona(persona: Persona) -> tuple[str, ...]:
     return _SPECIALIST_TOOLS
 
 
-def _render_agent_md(persona: Persona, *, platform_notes: str = "") -> str:
+def _render_agent_md(
+    persona: Persona,
+    *,
+    platform_notes: str = "",
+    include_mcp: bool = True,
+) -> str:
     """Render one Antigravity ``agents/<name>.md`` with valid YAML frontmatter."""
     name = _validate_safe_entry_name(persona.name, "agent")
     is_orchestrator = name == "pact-orchestrator"
@@ -1672,13 +1731,16 @@ def _render_agent_md(persona: Persona, *, platform_notes: str = "") -> str:
         f"subagent: {'false' if is_orchestrator else 'true'}",
         "tools:",
         *(f"  - {tool}" for tool in tools),
-        f"inheritMcp: {'false' if is_read_only else 'true'}",
+        f"inheritMcp: {'false' if (is_read_only or not include_mcp) else 'true'}",
         "inheritCustomizations: true",
         "---",
     ]
     body = persona.body.lstrip("\n")
     if is_orchestrator:
-        notes_block = platform_notes.strip() or _DEFAULT_ORCHESTRATOR_NOTES
+        default_notes = (
+            _DEFAULT_ORCHESTRATOR_NOTES if include_mcp else _DEFAULT_ORCHESTRATOR_NOTES_NO_MCP
+        )
+        notes_block = platform_notes.strip() or default_notes
         body = f"{notes_block}\n\n{body}"
     if body and not body.endswith("\n"):
         body += "\n"
@@ -5826,6 +5888,11 @@ def install_antigravity(
 
         # 7) agents/<persona.name>.md (+ prune stale owned agents on upgrade)
         _ensure_real_dir(agents_dir)
+        agent_platform_notes = (
+            playbook.platform_notes
+            if include_mcp
+            else antigravity_platform_notes(include_mcp=False)
+        )
         generated_agents: list[str] = []
         for persona in playbook.personas:
             agent_name = _validate_safe_entry_name(persona.name, "agent")
@@ -5847,7 +5914,11 @@ def install_antigravity(
             )
             _write_text_nofollow(
                 agent_path,
-                _render_agent_md(relativized_persona, platform_notes=playbook.platform_notes),
+                _render_agent_md(
+                    relativized_persona,
+                    platform_notes=agent_platform_notes,
+                    include_mcp=include_mcp,
+                ),
             )
             generated_agents.append(agent_name)
         generated_agent_set = set(generated_agents)

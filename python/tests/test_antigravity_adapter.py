@@ -2815,7 +2815,7 @@ def test_blk11_pending_queue_validation_caps_and_reason_sanitization(tmp_path: P
     assert "\x1b" not in msg1 and "\u202e" not in msg1 and "\x07" not in msg1
     assert "ANSI bidi" in msg1 and "text" in msg1
 
-    # Step count cap (64)
+    # Step count cap (64) — R69-Cold-S1 Defect A: overflow steps 65..80 preserved for next turn
     assert MAX_QUEUE_STEPS == 64
     enqueue_pending_steps(
         state_root,
@@ -2824,14 +2824,39 @@ def test_blk11_pending_queue_validation_caps_and_reason_sanitization(tmp_path: P
     )
     capped_steps = drain_pending_steps(state_root, conv_id)
     assert len(capped_steps) == MAX_QUEUE_STEPS
+    assert [s["systemMessage"]["systemMessage"] for s in capped_steps] == [
+        f"step-{i}" for i in range(64)
+    ]
+    overflow_steps = drain_pending_steps(state_root, conv_id)
+    assert len(overflow_steps) == 16
+    assert [s["systemMessage"]["systemMessage"] for s in overflow_steps] == [
+        f"step-{i}" for i in range(64, 80)
+    ]
+    assert drain_pending_steps(state_root, conv_id) == []
+    assert not q_path.exists()
 
-    # Byte cap (256 KiB)
+    # Byte cap (256 KiB) — R69-Cold-S1 Defect A: >256 KiB valid lines drain completely across turns
     assert MAX_QUEUE_BYTES == 256 * 1024
-    big_step = json.dumps({"systemMessage": {"systemMessage": "a" * 8000}})
-    q_path.write_text((big_step + "\n") * 50, encoding="utf-8")
+    big_steps = [
+        json.dumps({"systemMessage": {"systemMessage": f"b{i:02d}-" + ("a" * 8000)}})
+        for i in range(50)
+    ]
+    q_path.write_text("\n".join(big_steps) + "\n", encoding="utf-8")
+    os.chmod(q_path, 0o600)
     assert q_path.stat().st_size > MAX_QUEUE_BYTES
     byte_capped = drain_pending_steps(state_root, conv_id)
     assert 0 < len(byte_capped) < 50
+    all_byte_drained = list(byte_capped)
+    for _ in range(10):
+        more = drain_pending_steps(state_root, conv_id)
+        if not more:
+            break
+        all_byte_drained.extend(more)
+    assert len(all_byte_drained) == 50
+    assert [s["systemMessage"]["systemMessage"][:3] for s in all_byte_drained] == [
+        f"b{i:02d}" for i in range(50)
+    ]
+    assert not q_path.exists()
 
     # Deny & bridge error reasons strip ANSI/bidi control sequences
     cfg = BridgeConfig(mode="enforce", state_root=state_root)
@@ -17332,6 +17357,143 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
     drained_r68_2 = drain_pending_steps(st_r68_s3, r68_conc_sid)
     assert drained_r68_2 == [{"systemMessage": {"systemMessage": "R68_STEP_2"}}]
     assert not r68_conc_q.exists()
+
+    # (8) R69-C-B1: SHA-256 prefix-digest + size check defeats Linux ext4 inode reuse
+    #     across equal-length, shorter, and longer replacement advisories (both real
+    #     overlapping public-API drain/enqueue AND deterministic same-inode overwrite).
+    for reuse_idx, (old_msg, new_msg) in enumerate(
+        (
+            ("OLD-EQ-0001", "NEW-EQ-0001"),
+            ("OLD-LONGER-ADVISORY-0002", "SHORT-2"),
+            ("OLD-3", "NEW-MUCH-LONGER-REPLACEMENT-ADVISORY-0003"),
+        ),
+        start=1,
+    ):
+        # Real public-API overlapping drain + enqueue
+        r69_pub_sid = f"c690001{reuse_idx}-1111-4111-8111-00000000000{reuse_idx}"
+        enqueue_pending_steps(
+            st_r68_s3, r69_pub_sid, [{"systemMessage": {"systemMessage": old_msg}}]
+        )
+        pub_steps_1, pub_ack_1 = bridge_mod._drain_pending_steps_with_ack(
+            st_r68_s3, r69_pub_sid
+        )
+        assert pub_steps_1 == [{"systemMessage": {"systemMessage": old_msg}}]
+        assert pub_ack_1 is not None
+        assert drain_pending_steps(st_r68_s3, r69_pub_sid) == [
+            {"systemMessage": {"systemMessage": old_msg}}
+        ]
+        enqueue_pending_steps(
+            st_r68_s3, r69_pub_sid, [{"systemMessage": {"systemMessage": new_msg}}]
+        )
+        pub_ack_1()
+        assert drain_pending_steps(st_r68_s3, r69_pub_sid) == [
+            {"systemMessage": {"systemMessage": new_msg}}
+        ]
+
+        # Deterministic same-inode overwrite ("r+b" + truncate) guaranteeing identical st_ino
+        r69_ino_sid = f"c690002{reuse_idx}-1111-4111-8111-00000000000{reuse_idx}"
+        enqueue_pending_steps(
+            st_r68_s3, r69_ino_sid, [{"systemMessage": {"systemMessage": old_msg}}]
+        )
+        ino_q = pending_queue_path(st_r68_s3, r69_ino_sid)
+        orig_ino = ino_q.stat().st_ino
+        ino_steps_1, ino_ack_1 = bridge_mod._drain_pending_steps_with_ack(
+            st_r68_s3, r69_ino_sid
+        )
+        assert ino_steps_1 == [{"systemMessage": {"systemMessage": old_msg}}]
+        assert ino_ack_1 is not None
+        replacement_line = (
+            json.dumps(
+                {"systemMessage": {"systemMessage": new_msg}},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            + "\n"
+        ).encode("utf-8")
+        with open(ino_q, "r+b") as fh_ino:
+            fh_ino.seek(0)
+            fh_ino.write(replacement_line)
+            fh_ino.truncate()
+        assert ino_q.stat().st_ino == orig_ino
+        ino_ack_1()
+        assert ino_q.is_file(), (old_msg, new_msg)
+        assert drain_pending_steps(st_r68_s3, r69_ino_sid) == [
+            {"systemMessage": {"systemMessage": new_msg}}
+        ], (old_msg, new_msg)
+
+    # (9) R69-Cold-S1 Defect B: concurrent >256 KiB tail trims cleanly on a newline boundary,
+    #     logs explicit truncation warning, and preserves subsequent enqueued CRITICAL-NEW-NOTICE.
+    r69_tail_sid = "c6900030-1111-4111-8111-000000000030"
+    enqueue_pending_steps(
+        st_r68_s3,
+        r69_tail_sid,
+        [{"systemMessage": {"systemMessage": "R69_INIT_STEP"}}],
+    )
+    err_r69_tail = io.StringIO()
+    tail_steps_1, tail_ack_1 = bridge_mod._drain_pending_steps_with_ack(
+        st_r68_s3, r69_tail_sid, stderr=err_r69_tail
+    )
+    assert tail_steps_1 == [{"systemMessage": {"systemMessage": "R69_INIT_STEP"}}]
+    assert tail_ack_1 is not None
+    enqueue_pending_steps(
+        st_r68_s3,
+        r69_tail_sid,
+        [{"systemMessage": {"systemMessage": f"t{i:02d}-" + ("z" * 7000)}} for i in range(40)],
+    )
+    r69_tail_q = pending_queue_path(st_r68_s3, r69_tail_sid)
+    assert r69_tail_q.stat().st_size > MAX_QUEUE_BYTES
+    tail_ack_1()
+    assert "pending queue tail truncated" in err_r69_tail.getvalue()
+    assert r69_tail_q.is_file()
+    rewritten_tail_bytes = r69_tail_q.read_bytes()
+    assert rewritten_tail_bytes.endswith(b"\n")
+    assert len(rewritten_tail_bytes) <= MAX_QUEUE_BYTES
+    enqueue_pending_steps(
+        st_r68_s3,
+        r69_tail_sid,
+        [{"systemMessage": {"systemMessage": "CRITICAL-NEW-NOTICE"}}],
+    )
+    tail_drained_all: list[dict[str, Any]] = []
+    for _ in range(10):
+        batch_t = drain_pending_steps(st_r68_s3, r69_tail_sid)
+        if not batch_t:
+            break
+        tail_drained_all.extend(batch_t)
+    assert any(
+        s["systemMessage"]["systemMessage"] == "CRITICAL-NEW-NOTICE"
+        for s in tail_drained_all
+    ), [s["systemMessage"]["systemMessage"][:24] for s in tail_drained_all]
+    assert not r69_tail_q.exists()
+
+    # (10) R69-Cold-S1 single >256 KiB no-newline malformed line makes forward progress
+    #      and empty 0-byte queue file is cleaned up immediately on drain.
+    r69_big_sid = "c6900031-1111-4111-8111-000000000031"
+    r69_big_q = pending_queue_path(st_r68_s3, r69_big_sid)
+    r69_big_q.write_bytes(
+        (b"x" * 300_000)
+        + b'\n{"systemMessage":{"systemMessage":"AFTER-OVERSIZED"}}\n'
+    )
+    os.chmod(r69_big_q, 0o600)
+    err_r69_big = io.StringIO()
+    big_steps_1, big_ack_1 = bridge_mod._drain_pending_steps_with_ack(
+        st_r68_s3, r69_big_sid, stderr=err_r69_big
+    )
+    assert big_steps_1 == []
+    assert big_ack_1 is not None
+    assert "exceeded" in err_r69_big.getvalue()
+    assert r69_big_q.is_file() and r69_big_q.stat().st_size < 50_000
+    assert drain_pending_steps(st_r68_s3, r69_big_sid) == [
+        {"systemMessage": {"systemMessage": "AFTER-OVERSIZED"}}
+    ]
+    assert not r69_big_q.exists()
+
+    r69_empty_sid = "c6900032-1111-4111-8111-000000000032"
+    r69_empty_q = pending_queue_path(st_r68_s3, r69_empty_sid)
+    r69_empty_q.write_bytes(b"")
+    os.chmod(r69_empty_q, 0o600)
+    empty_steps, _ = bridge_mod._drain_pending_steps_with_ack(st_r68_s3, r69_empty_sid)
+    assert empty_steps == []
+    assert not r69_empty_q.exists()
 
     # R29-B1(e): record_team_member validates inboxes/ & inbox file BEFORE writing config.json
     # (1) Board-owned team: 0o755 or 0o2700 inboxes/ fails without mutating config.json or inboxes/ mode

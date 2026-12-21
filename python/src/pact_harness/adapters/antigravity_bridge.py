@@ -1643,10 +1643,13 @@ def _drain_pending_steps_with_ack(
     Synchronized with ``enqueue_pending_steps`` via a shared exclusive lock,
     short-circuits without creating any lock file when no queue exists, refuses
     symlinks/directories/FIFOs via open ``dir_fd``, enforces a 256 KiB byte cap
-    and a 64-step count cap, and defers unlinking/trimming ``path.name`` until
-    the returned ``ack_cb`` executes (after stdout flushes in ``run_cli_hook``,
-    R68-Cold-S3). Any bytes concurrently appended to the same inode between
-    drain and ack are preserved via an atomic ``dir_fd`` temp-file replace.
+    and a 64-step count cap without silently dropping overflow lines, and defers
+    unlinking/trimming ``path.name`` until the returned ``ack_cb`` executes
+    (after stdout flushes in ``run_cli_hook``, R68-Cold-S3 / R69-C-B1 / R69-Cold-S1).
+    Verifies both ``(st_dev, st_ino)`` and the SHA-256 digest of the consumed
+    prefix before unlinking or trimming so Linux ext4 inode reuse never destroys
+    or corrupts replacement advisories, and preserves overflow/concurrently
+    appended lines cleanly on newline boundaries.
     """
     state_dir = harness_state_dir(state_root)
     path = pending_queue_path(state_root, session_id)
@@ -1692,7 +1695,7 @@ def _drain_pending_steps_with_ack(
                 _assert_safe_regular_state_file(st, "pending queue file", path)
                 consumed_dev = st.st_dev
                 consumed_ino = st.st_ino
-                consumed_size = st.st_size
+                file_size = st.st_size
                 handle = os.fdopen(fd, "rb")
             except BaseException:
                 try:
@@ -1703,12 +1706,40 @@ def _drain_pending_steps_with_ack(
             with handle:
                 raw_bytes = handle.read(MAX_QUEUE_BYTES)
 
+    # Split strictly on b"\n" so byte offsets remain exact for prefix digest &
+    # overflow preservation (never splitting on stray b"\r").
+    raw_lines: list[bytes] = []
+    pos = 0
+    raw_len = len(raw_bytes)
+    while pos < raw_len:
+        nl_pos = raw_bytes.find(b"\n", pos)
+        if nl_pos == -1:
+            raw_lines.append(raw_bytes[pos:])
+            break
+        raw_lines.append(raw_bytes[pos : nl_pos + 1])
+        pos = nl_pos + 1
+
     steps: list[dict[str, Any]] = []
-    text_body = raw_bytes.decode("utf-8", errors="replace")
-    for line in text_body.splitlines():
+    consumed_bytes = 0
+    last_idx = len(raw_lines) - 1
+    for idx, raw_line in enumerate(raw_lines):
         if len(steps) >= MAX_QUEUE_STEPS:
             break
-        text = line.strip()
+        if idx == last_idx and file_size > raw_len and not raw_line.endswith(b"\n"):
+            if consumed_bytes > 0:
+                # Leave this complete line starting at consumed_bytes intact for the next turn.
+                break
+            # Single line exceeds MAX_QUEUE_BYTES and can never fit: advance past
+            # the capped prefix with an explicit warning so drains always make progress.
+            _stderr_log(
+                stderr,
+                f"pact-antigravity: pending queue line exceeded {MAX_QUEUE_BYTES} bytes; "
+                "truncating oversized line prefix",
+            )
+            consumed_bytes = raw_len
+            break
+        consumed_bytes += len(raw_line)
+        text = raw_line.decode("utf-8", errors="replace").strip()
         if not text:
             continue
         try:
@@ -1719,6 +1750,7 @@ def _drain_pending_steps_with_ack(
         if validated is not None:
             steps.append(validated)
 
+    consumed_digest = hashlib.sha256(raw_bytes[:consumed_bytes]).digest()
     acked = False
 
     def _ack_pending() -> None:
@@ -1750,6 +1782,7 @@ def _drain_pending_steps_with_ack(
                                 f"refusing non-regular pending queue file: {path}"
                             ) from exc
                         raise
+                    should_unlink = False
                     tail_bytes: bytes | None = None
                     try:
                         cur_st = os.fstat(cur_fd)
@@ -1759,14 +1792,44 @@ def _drain_pending_steps_with_ack(
                         if (cur_st.st_dev, cur_st.st_ino) != (
                             consumed_dev,
                             consumed_ino,
-                        ):
+                        ) or cur_st.st_size < consumed_bytes:
                             return
-                        if cur_st.st_size > consumed_size:
+                        if consumed_bytes == 0:
+                            if cur_st.st_size == 0:
+                                should_unlink = True
+                            else:
+                                return
+                        else:
                             cur_handle = os.fdopen(cur_fd, "rb")
                             cur_fd = -1
                             with cur_handle:
-                                cur_handle.seek(consumed_size)
-                                tail_bytes = cur_handle.read(MAX_QUEUE_BYTES)
+                                prefix = cur_handle.read(consumed_bytes)
+                                if (
+                                    len(prefix) != consumed_bytes
+                                    or hashlib.sha256(prefix).digest() != consumed_digest
+                                ):
+                                    return
+                                if cur_st.st_size == consumed_bytes:
+                                    should_unlink = True
+                                else:
+                                    tail_bytes = cur_handle.read(MAX_QUEUE_BYTES)
+                                    extra = cur_handle.read(1)
+                                    if extra:
+                                        nl_idx = tail_bytes.rfind(b"\n")
+                                        tail_bytes = (
+                                            tail_bytes[: nl_idx + 1]
+                                            if nl_idx >= 0
+                                            else b""
+                                        )
+                                        _stderr_log(
+                                            stderr,
+                                            "pact-antigravity: pending queue tail truncated at "
+                                            f"{MAX_QUEUE_BYTES} bytes on newline boundary",
+                                        )
+                                    elif tail_bytes and not tail_bytes.endswith(b"\n"):
+                                        tail_bytes += b"\n"
+                                    if not tail_bytes:
+                                        should_unlink = True
                     finally:
                         if cur_fd >= 0:
                             try:
@@ -1774,11 +1837,13 @@ def _drain_pending_steps_with_ack(
                             except OSError:
                                 pass
 
-                    if not tail_bytes:
+                    if should_unlink:
                         try:
                             os.unlink(path.name, dir_fd=ack_dir_fd)
                         except FileNotFoundError:
                             pass
+                        return
+                    if not tail_bytes:
                         return
 
                     tmp_name = f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
@@ -1823,6 +1888,9 @@ def _drain_pending_steps_with_ack(
         except (OSError, UnsafeStatePathError) as exc:
             _stderr_log(stderr, f"pact-antigravity: pending queue ack skipped: {exc}")
 
+    if not steps:
+        _ack_pending()
+        return [], lambda: None
     return steps, _ack_pending
 
 
