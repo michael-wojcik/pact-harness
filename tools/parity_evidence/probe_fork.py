@@ -38,6 +38,7 @@ FROZEN_HASHES = {
     "probe_l1.py": "6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
 }
 PINNED_PYTHON = "/Users/mj/.pyenv/versions/3.14.6/bin/python3"
+FIXTURE_HOST_VERSION = "not-observed-controlled-fixture"
 READINESS_TIMEOUT_SECONDS = 1.0
 READINESS_POLL_SECONDS = 0.05
 ORIGINAL_RECEIPT_ID = "EV-AF01-ORIGINAL"
@@ -514,8 +515,10 @@ def _l1_baseline(members: dict[str, bytes], fixture: dict[str, Any]) -> dict[str
     hooks_manifest = members["vendor/pact-plugin/pact-plugin/hooks/hooks.json"]
     version_json = json.loads(members["harness/pact-pin.json"].decode("utf-8"))
     adapter_pkg = json.loads(members["adapters/dsh/package.json"].decode("utf-8"))
-    host_version = subprocess.run(["/usr/local/bin/dsh", "--version"], capture_output=True, text=True, timeout=30)
-    host_text = (host_version.stdout + " " + host_version.stderr).strip().split("\n")[0].strip()
+    # This is a controlled run over committed fixture bytes, not a live-host
+    # observation.  Never borrow an ambient installed CLI version for its
+    # baseline: an explicit unavailable marker is deterministic on every host
+    # and does not misrepresent the installed host as part of the fixture.
     return {
         "worktree": f"committed-fixture://{fixture['archivePath']}",
         "head": FIXTURE_BASELINE_HEAD,
@@ -523,8 +526,65 @@ def _l1_baseline(members: dict[str, bytes], fixture: dict[str, Any]) -> dict[str
         "pactVersion": str(version_json.get("pactVersion") or "4.9.5"),
         "hooksManifestSha256": sha256_bytes(hooks_manifest),
         "frameworkVersion": str(adapter_pkg.get("version") or "0.11.1"),
-        "hostVersion": host_text,
+        "hostVersion": FIXTURE_HOST_VERSION,
     }
+
+
+def _controlled_python() -> tuple[str, str]:
+    """Select the controlled driver interpreter without claiming a live host.
+
+    Prefer the pinned development interpreter only when that path exists
+    (including a present-but-broken executable, which must fail rather than be
+    silently replaced).  Otherwise use the interpreter already running this
+    process.  The caller records both the actual path and observed version.
+    """
+    if Path(PINNED_PYTHON).is_file():
+        return PINNED_PYTHON, "pinned-existing-path"
+    executable = sys.executable
+    if not executable:
+        raise RuntimeError("no interpreter available for the controlled fixture driver")
+    return str(Path(executable).resolve()), "current-sys-executable-fallback"
+
+
+def _runtime_search_path(current_path: str | None = None) -> str:
+    """Build a restricted PATH from existing runtime and host directories only.
+
+    Include the selected interpreter's directory, a discoverable Node runtime
+    directory, then existing entries from the caller's PATH and conventional
+    system directories.  Relative entries and nonexistent directories (such as
+    macOS-only locations on Linux) are never placed in the child environment.
+    """
+    inherited = os.environ.get("PATH", "") if current_path is None else current_path
+    candidates: list[str] = []
+    executable = sys.executable
+    if executable:
+        candidates.append(str(Path(executable).resolve().parent))
+    if Path(PINNED_PYTHON).is_file():
+        candidates.append(str(Path(PINNED_PYTHON).parent))
+    node = shutil.which("node", path=inherited)
+    if node:
+        candidates.append(str(Path(node).resolve().parent))
+    for entry in inherited.split(os.pathsep):
+        if entry and os.path.isabs(entry):
+            candidates.append(entry)
+    candidates.extend(["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    result: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        if os.path.isdir(candidate) and candidate not in seen:
+            seen.add(candidate)
+            result.append(candidate)
+    return os.pathsep.join(result)
+
+
+def _observe_interpreter(executable: str, selection: str, env: dict[str, str]) -> dict[str, Any]:
+    """Record the interpreter that actually ran the controlled fixture driver."""
+    version_proc = subprocess.run([executable, "--version"], env=env, capture_output=True, text=True, timeout=30)
+    version_text = (version_proc.stdout + " " + version_proc.stderr).strip().split("\n")[0].strip()
+    if version_proc.returncode != 0 or not version_text:
+        raise RuntimeError(f"controlled interpreter version observation failed rc={version_proc.returncode}")
+    return {"path": executable, "version": version_text, "selection": selection,
+            "versionObservationExitCode": version_proc.returncode}
 
 
 def _remove_l1_scratch(report: dict[str, Any]) -> None:
@@ -564,7 +624,7 @@ def _run_driver(mode: str, out_root: Path, frozen: dict[str, bytes], members: di
         if mode == "corrected":
             (scripts / "probe_fork_helpers.py").write_bytes((Path(__file__).resolve()).read_bytes())
         env = {
-            "PATH": "/Users/mj/n/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "PATH": _runtime_search_path(),
             "LANG": "C.UTF-8",
             "PYTHONDONTWRITEBYTECODE": "1",
             "HOME": str(scratch / "driver-home"),
@@ -572,7 +632,9 @@ def _run_driver(mode: str, out_root: Path, frozen: dict[str, bytes], members: di
         }
         (scratch / "driver-home").mkdir()
         (scratch / "driver-tmp").mkdir()
-        argv = [PINNED_PYTHON, str(driver), str(snapshot)]
+        executable, selection = _controlled_python()
+        runtime = _observe_interpreter(executable, selection, env)
+        argv = [executable, str(driver), str(snapshot)]
         started_at = utcnow()
         proc = subprocess.run(argv, cwd=str(scratch), env=env, capture_output=True, text=True, timeout=240)
         duration_ms = round((time.monotonic() - started) * 1000, 3)
@@ -597,6 +659,8 @@ def _run_driver(mode: str, out_root: Path, frozen: dict[str, bytes], members: di
         }
         report["driverCommand"] = cmd
         report["driverStderr"] = stderr[-4000:]
+        report["driverRuntime"] = runtime
+        report["fixtureHostVersionObserved"] = False
         report["controlledEvidence"] = True
         report["liveHostTimingMeasured"] = False
     finally:
@@ -629,7 +693,7 @@ def ensure_hermetic_evidence_env(command: str, root: Path, *, worktree: Path | N
             "HOME": str(scratch / "home"),
             "TMPDIR": str(scratch / "tmp"),
             "LANG": "C.UTF-8",
-            "PATH": "/Users/mj/n/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "PATH": _runtime_search_path(),
             "PYTHONPATH": str(wt / "python/src"),
             "PACT_PLUGIN_ROOT": str(wt / "vendor/pact-plugin/pact-plugin"),
             "PACT_HOME": str(scratch / "pact-home"),
@@ -704,11 +768,16 @@ def run_probe_fork(out_dir: Path, timeout_s: float | None = None) -> dict[str, A
         "controlledEvidence": True,
         "liveHostTimingMeasured": False,
         "input": "Controlled explicit forge=None passed to byte-identical frozen probe_g58; no live DSH host invocation and no measurement of installed-host readiness timing.",
+        "hostVersion": {
+            "value": FIXTURE_HOST_VERSION,
+            "observation": "not-observed: controlled fixture generation invokes no installed host or dsh executable; this value is an explicit unavailable marker, not a claimed installed version.",
+        },
         "fixture": fixture,
     }
 
     original_run = _run_driver("original", root, frozen, members, fixture)
     original = original_run["report"]
+    controlled_evidence["driverRuntime"] = original.get("driverRuntime")
     original_raw_dir = root / "raw" / ORIGINAL_RECEIPT_ID
     _write_json(original_raw_dir / "report.json", original)
     if original.get("driverStderr"):

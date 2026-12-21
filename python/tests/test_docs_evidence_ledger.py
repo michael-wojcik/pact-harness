@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1829  # re-measured after the final Round-35 truth-test edits on the integrated PR #64 worktree (including the accepted archive two-phase mode and bounded-exception correction candidate): fresh `pytest --collect-only -q python/tests -p no:cacheprovider` reported 1829 tests collected
+P8_COLLECTED = 1849  # re-measured after the Round-36 PR #64 CI-portability truth-test edits on the integrated PR #64 worktree (including the accepted process-snapshot, activation-state, controlled-fixture provenance and real-host prerequisite candidate regressions plus this new truth guard): fresh `pytest --collect-only -q python/tests -p no:cacheprovider` reported 1849 tests collected
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -167,6 +167,14 @@ DECLARED_SKIP_ALLOWANCES: tuple[DeclaredSkipAllowance, ...] = (
         ),
         path="python/tests/test_session_journal_invariants.py",
         reason="known anomalous session ",
+    ),
+    # Real-host boundary witnesses need the installed mac host, pinned
+    # runtimes and frozen oracle. Only absence skips; present-but-invalid
+    # prerequisites still run and fail closed. Controlled fixtures run anywhere.
+    DeclaredSkipAllowance(
+        site="python/tests/test_parity_boundaries.py::_require_real_host_prerequisites[skip_call#0]",
+        path="python/tests/test_parity_boundaries.py",
+        reason="real installed-host parity prerequisites unavailable: ",
     ),
 )
 
@@ -282,6 +290,7 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_memory.py::plugin_root[skip_call#0]",
     "python/tests/test_memory.py::plugin_root[skip_call#1]",
     "python/tests/test_mode_cli.py::adapter_dir[skip_call#0]",
+    "python/tests/test_parity_boundaries.py::_require_real_host_prerequisites[skip_call#0]",
     "python/tests/test_parity_runtime_witnesses.py::traces[skip_call#0]",
     "python/tests/test_parity_runtime_witnesses.py::test_ask_user_question_projection_is_hook_facing_and_leaves_raw_native_untouched[skip_call#0]",
     "python/tests/test_parity_runtime_witnesses.py::test_runner_archives_and_audits_fresh_receipts_end_to_end[skip_call#0]",
@@ -1345,10 +1354,10 @@ def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
     inventory = set(P8_SKIP_INVENTORY)
     tree = set(scanned)
     assert len(P8_SKIP_INVENTORY) == len(inventory), "inventory identities are not unique"
-    assert len(inventory) == 119, (
-        "the frozen inventory must hold the tree census: 117 skip calls + 2 "
-        "module-level pytestmarks = 119 (integration merge of branch Round-22 "
-        "inventory with origin/main additions; measured against the merged tree)"
+    assert len(inventory) == 120, (
+        "the frozen inventory must hold the tree census: 118 skip calls + 2 "
+        "module-level pytestmarks = 120 (PR64 portability adds the declared "
+        "absent-real-host-prerequisite gate to the measured tree census)"
     )
     assert tree == inventory, (
         "skip inventory drift: "

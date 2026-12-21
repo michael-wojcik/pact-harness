@@ -562,11 +562,15 @@ const COMPACT_TEMP_SUFFIX = '.tmp';
  * If a directory is substituted between the final check and rename, the
  * kernel's EISDIR failure is normalized to the same typed refusal with the
  * original error preserved as cause; other rename errors propagate unchanged.
+ * `strictExisting: true` refuses a pre-existing non-0700 parent instead of
+ * repairing it, matching ensurePrivateDir's strict contract for callers whose
+ * directory is also an adapter-owned socket parent.
  */
-export function writeStateFileAtomic(stateRoot, segments, data, { mode = FILE_MODE, temporarySuffix } = {}) {
+export function writeStateFileAtomic(stateRoot, segments, data, { mode = FILE_MODE, temporarySuffix, strictExisting = false } = {}) {
   if (!Number.isInteger(mode) || mode < 0 || mode > 0o777) throw new TypeError('pact-dsh: invalid file mode');
+  if (typeof strictExisting !== 'boolean') throw new TypeError('pact-dsh: strictExisting must be a boolean');
   const { dirs, leaf } = prepareSegments(segments, { leaf: true });
-  const directory = ensurePrivateDir(stateRoot, dirs, { mode: DIR_MODE });
+  const directory = ensurePrivateDir(stateRoot, dirs, { mode: DIR_MODE, strictExisting });
   const target = path.join(directory, leaf);
   const existing = lstatOrNull(target);
   if (existing !== null) {

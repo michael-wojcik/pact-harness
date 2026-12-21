@@ -2286,46 +2286,104 @@ def test_live_fingerprint_never_observes_retained_l8_staging_under_concurrent_ru
     out = tmp_path / "overlap-evidence"
     out.mkdir()
     frozen = _frozen_evidence()
+    gate_dir = tmp_path / "live-fingerprint-sync"
+    gate_dir.mkdir()
+    ready = gate_dir / "recorder-staged"
+    release = gate_dir / "release-recorder"
+    stage_log = gate_dir / "stage-host.txt"
     child = (
-        "import sys\n"
+        "import sys, time\n"
         "from pathlib import Path\n"
-        "root, out, frozen = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
+        "root, out, frozen, ready, release, stage_log = map(Path, sys.argv[1:])\n"
         "sys.path.insert(0, str(root))\n"
         "from tools.parity_evidence import receipts\n"
         "baseline = receipts._baseline(root)\n"
+        # Report the exact staging directory created by this child so failure
+        # cleanup removes only this run's artifact, even before a marker probe.
+        "real_mkdtemp = receipts.tempfile.mkdtemp\n"
+        "def observed_mkdtemp(*args, **kwargs):\n"
+        "    result = real_mkdtemp(*args, **kwargs)\n"
+        "    if kwargs.get('prefix') == '.parity-evidence-l8-stage-':\n"
+        "        stage_log.write_text(str(Path(result).resolve()), encoding='utf-8')\n"
+        "    return result\n"
+        "receipts.tempfile.mkdtemp = observed_mkdtemp\n"
+        # Deterministic overlap: pause the real owned-process launch after
+        # staging exists and while _run_l8 still holds the exclusive lock.
+        "real_run_owned_process = receipts._run_owned_process\n"
+        "def gated_run_owned_process(*args, **kwargs):\n"
+        "    if not ready.exists():\n"
+        "        ready.write_text('staged; owned-process launch paused by test gate', encoding='utf-8')\n"
+        "        deadline = time.monotonic() + 30\n"
+        "        while not release.exists():\n"
+        "            if time.monotonic() >= deadline:\n"
+        "                raise RuntimeError('test gate timed out while the fingerprint lock was held')\n"
+        "            time.sleep(0.002)\n"
+        "    return real_run_owned_process(*args, **kwargs)\n"
+        "receipts._run_owned_process = gated_run_owned_process\n"
         "result = receipts._run_l8(out, root, frozen, baseline)\n"
         "assert len(result) == 5\n"
     )
     proc = subprocess.Popen(
-        [sys.executable, "-B", "-c", child, str(ROOT), str(out), str(frozen)],
+        [sys.executable, "-B", "-c", child, str(ROOT), str(out), str(frozen),
+         str(ready), str(release), str(stage_log)],
         cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
+    stage_host = None
     marker = None
-    observed_alive = False
+    reader_thread = None
     stdout = stderr = ""
     try:
         deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            candidates = list(ROOT.glob(prefix + "*"))
-            if candidates:
-                candidate = candidates[0] / "a" / "b" / "c" / "l8-work" / "scripts" / "record.mjs"
-                if candidate.is_file():
-                    marker = candidate
-                    observed_alive = proc.poll() is None
-                    break
-            if proc.poll() is not None:
-                break
+        while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
             time.sleep(0.002)
-        assert marker is not None, "child never exposed its retained-recorder staging"
+        if not ready.exists():
+            if proc.poll() is None:
+                proc.kill()
+            stdout, stderr = proc.communicate(timeout=30)
+            raise AssertionError("child never exposed its retained-recorder staging (rc=%r)\nSTDOUT:\n%s\nSTDERR:\n%s" % (proc.returncode, stdout, stderr))
+        recorded_stage = stage_log.read_text(encoding="utf-8").strip()
+        stage_host = Path(recorded_stage).resolve()
+        assert stage_host.parent == ROOT and stage_host.name.startswith(prefix), stage_host
+        marker = stage_host / "a" / "b" / "c" / "l8-work" / "scripts" / "record.mjs"
+        assert marker.is_file(), "child never exposed its retained-recorder staging"
+        observed_alive = proc.poll() is None
         assert observed_alive is True, "recorder finished before overlap could be measured"
         staged_rel = marker.relative_to(ROOT).as_posix()
         assert staged_rel not in {entry["path"] for entry in before["files"]}
-        # The fingerprint must wait for cleanup, then see the same real tree.
-        started = time.monotonic()
-        during = receipts.source_tree_fingerprint(ROOT)
-        waited_seconds = time.monotonic() - started
+        # The reader starts while the child is paused holding the exclusive lock.
+        # It must remain blocked until the recorder finishes and cleans staging.
+        reader_started = threading.Event()
+        reader_finished = threading.Event()
+        reader = {}
+        def read_during_recorder():
+            started_at = time.monotonic()
+            reader["started_at"] = started_at
+            reader_started.set()
+            try:
+                reader["result"] = receipts.source_tree_fingerprint(ROOT)
+            except BaseException as exc:
+                reader["error"] = exc
+            finally:
+                reader["waited_seconds"] = time.monotonic() - started_at
+                reader_finished.set()
+        reader_thread = threading.Thread(target=read_during_recorder, name="live-fingerprint-reader", daemon=True)
+        reader_thread.start()
+        assert reader_started.wait(timeout=10), "fingerprint reader did not start"
+        # Hold the gate long enough that an unblocked reader would finish. This
+        # is not a race with recorder speed: the child cannot run it until release.
+        hold_remaining = 0.1 - (time.monotonic() - reader["started_at"])
+        if hold_remaining > 0:
+            time.sleep(hold_remaining)
+        assert proc.poll() is None, "recorder child exited while its staging was still locked"
+        assert not reader_finished.is_set(), "fingerprint reader returned while retained staging was still locked"
+        release.write_text("continue\n", encoding="utf-8")
+        reader_thread.join(timeout=60)
+        assert not reader_thread.is_alive(), "fingerprint reader did not return after recorder cleanup"
+        assert "error" not in reader, "fingerprint reader failed: %r" % (reader.get("error"),)
+        during = reader["result"]
+        waited_seconds = reader["waited_seconds"]
         assert waited_seconds >= 0.05, "reader did not wait for the active recorder snapshot"
-        assert not marker.exists() and not marker.parents[5].exists()
+        assert not marker.exists() and not stage_host.exists()
         assert not any(entry["path"].startswith(prefix) for entry in during["files"])
         before_files = {entry["path"]: entry for entry in before["files"]}
         during_files = {entry["path"]: entry for entry in during["files"]}
@@ -2361,13 +2419,23 @@ def test_live_fingerprint_never_observes_retained_l8_staging_under_concurrent_ru
         if not after_changed:
             assert after["sha256"] == before["sha256"] and after["fileCount"] == before["fileCount"]
     finally:
+        # Release the gate only after the child is gone. A paused child has not
+        # launched the recorder; killing it releases the exclusive fingerprint
+        # lock and lets any blocked reader return.
         if proc.poll() is None:
             proc.kill()
-            proc.communicate(timeout=30)
-        if marker is not None:
-            stage_host = marker.parents[5]
-            if stage_host.exists() and stage_host.is_dir() and stage_host.is_relative_to(ROOT):
-                frozen_fixture._force_rmtree(stage_host)
+        proc.communicate(timeout=30)
+        if reader_thread is not None:
+            reader_thread.join(timeout=30)
+        if stage_host is None and stage_log.exists():
+            recorded_stage = stage_log.read_text(encoding="utf-8").strip()
+            if recorded_stage:
+                candidate = Path(recorded_stage).resolve()
+                if candidate.parent == ROOT and candidate.name.startswith(prefix):
+                    stage_host = candidate
+        if stage_host is not None and stage_host.exists() and stage_host.is_dir() and stage_host.is_relative_to(ROOT):
+            frozen_fixture._force_rmtree(stage_host)
+            assert not stage_host.exists(), "staged recorder artifact survived failure cleanup: %s" % stage_host
 
 
 def test_source_fingerprint_never_excludes_staging_named_untracked_source(tmp_path):

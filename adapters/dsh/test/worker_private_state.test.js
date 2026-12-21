@@ -8,6 +8,7 @@ import path from 'node:path';
 
 import { HarnessWorker, preparePrivateSocketPath } from '../lib/worker.js';
 import { StatePathError, STATE_PATH_UNSAFE } from '../lib/state_paths.js';
+import { normalizeConfig, recordActivation } from '../index.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
 const SRC = path.join(REPO_ROOT, 'python', 'src');
@@ -122,6 +123,39 @@ test('js_harness_worker_socket_parent_0700', { skip: !pythonAvailable() }, async
     }
     assert.equal(fs.existsSync(worker.socketPath), false, 'socket cleaned up');
     assert.equal(fs.existsSync(identityPath(worker)), false, 'identity record cleaned up');
+  }
+});
+
+test('js_harness_worker_starts_after_bridge_activation_record', { skip: !pythonAvailable() }, async (t) => {
+  // Regression: the bridge records activation before the first worker starts.
+  // Its directory is the worker's socket parent, so writing that record first
+  // must leave the leaf private rather than poisoning startup with mode 0755.
+  const base = scratch(t);
+  const treeRoot = path.join(base, 'tree');
+  writeTree(treeRoot);
+  const stateRoot = path.join(base, 'state');
+  const previous = process.umask(0o022);
+  let worker;
+  let child;
+  try {
+    recordActivation(normalizeConfig({ stateRoot }), {});
+    worker = makeWorker(stateRoot, treeRoot);
+    await worker.start();
+    child = worker.child;
+  } finally {
+    process.umask(previous);
+  }
+  try {
+    assert.ok(child && child.pid > 0, 'worker started after activation was recorded');
+    assertWorkerPrivate(worker, stateRoot, child.pid);
+    assert.equal(
+      mode(path.join(stateRoot, 'pact-harness', 'dsh-activation.json')),
+      0o600,
+      'activation record stays owner-only',
+    );
+  } finally {
+    worker?.stop();
+    await waitForExit(child);
   }
 });
 

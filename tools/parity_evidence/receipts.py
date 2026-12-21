@@ -629,7 +629,12 @@ def _read_process_snapshot():
         except ValueError:
             return None, "non-numeric pid/ppid/pgid in process snapshot"
         start = " ".join(start.split())
-        if pid <= 0 or pgid <= 0 or not state or not start:
+        # Linux kernel threads legitimately report PGID 0 and therefore cannot
+        # belong to any owned positive process group.  Keep every row's identity
+        # strict, but do not reject the whole snapshot for those unrelated
+        # rows; anchor capture still requires a positive pid==pgid leader and
+        # signalling still requires a fresh positive matching anchor.
+        if pid <= 0 or ppid < 0 or pgid < 0 or not state or not start:
             return None, "incomplete process identity in snapshot"
         if pid in seen:
             return None, "duplicate pid %d in process snapshot" % pid
@@ -1988,7 +1993,12 @@ def _read_process_snapshot():
         except ValueError:
             return None, "non-numeric pid/ppid/pgid in process snapshot"
         start = " ".join(start.split())
-        if pid <= 0 or pgid <= 0 or not state or not start:
+        # Linux kernel threads legitimately report PGID 0 and therefore cannot
+        # belong to any owned positive process group.  Keep every row's identity
+        # strict, but do not reject the whole snapshot for those unrelated
+        # rows; anchor capture still requires a positive pid==pgid leader and
+        # signalling still requires a fresh positive matching anchor.
+        if pid <= 0 or ppid < 0 or pgid < 0 or not state or not start:
             return None, "incomplete process identity in snapshot"
         if pid in seen:
             return None, "duplicate pid %d in process snapshot" % pid

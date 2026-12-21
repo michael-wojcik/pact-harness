@@ -12,7 +12,7 @@
  * enforcement is the one failure the harness exists to prevent.
  */
 
-import fs, { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import os from 'node:os';
@@ -31,6 +31,7 @@ import {
   resolveStateRoot,
 } from './lib/forge_readiness.js';
 import { HarnessWorker } from './lib/worker.js';
+import { writeStateFileAtomic } from './lib/state_paths.js';
 
 export const name = 'pact-dsh';
 
@@ -686,8 +687,6 @@ export function registerSkills(ctx, settings, logger) {
 /** Write a startup record so a boot can be proven without a model. */
 export function recordActivation(settings, extra = {}) {
   const root = settings.stateRoot ?? path.join(os.homedir(), '.pact');
-  const directory = path.join(String(root), 'pact-harness');
-  mkdirSync(directory, { recursive: true });
   const record = {
     schemaVersion: 1,
     activatedAt: new Date().toISOString(),
@@ -696,7 +695,16 @@ export function recordActivation(settings, extra = {}) {
     enforceGates: [...settings.enforceGates],
     ...extra,
   };
-  writeFileSync(path.join(directory, 'dsh-activation.json'), JSON.stringify(record, null, 2));
+  // The adapter-owned socket parent lives in this directory and must already be
+  // private when HarnessWorker validates it. Create it privately on first use
+  // (and publish the record atomically 0600); never repair a pre-existing broad,
+  // foreign or symlinked directory here -- strict validation refuses those.
+  writeStateFileAtomic(
+    String(root),
+    ['pact-harness', 'dsh-activation.json'],
+    JSON.stringify(record, null, 2),
+    { strictExisting: true },
+  );
   return record;
 }
 

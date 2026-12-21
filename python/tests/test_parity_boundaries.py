@@ -25,6 +25,33 @@ from tools.parity_evidence import archive, boundaries, frozen_fixture, probe_for
 
 REAL_FROZEN_ANALYSIS = Path("/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16")
 HOOKS = ROOT / "vendor/pact-plugin/pact-plugin/hooks"
+REAL_HOST_SKIP_REASON_PREFIX = "real installed-host parity prerequisites unavailable: "
+
+
+def _missing_real_host_prerequisites() -> list[str]:
+    """Name only absent prerequisites; content/hash/execution faults must fail tests."""
+    required = (
+        ("installed-host ASAR", boundaries.ASAR_PATH),
+        ("installed-host dsh executable", Path("/usr/local/bin/dsh")),
+        ("runtime node executable", Path(boundaries.NODE)),
+        ("runtime pinned Python executable", Path(boundaries.PINNED_PYTHON)),
+        ("read-only frozen analysis worktree", REAL_FROZEN_ANALYSIS),
+    )
+    return [name for name, path in required if not os.path.exists(path)]
+
+
+def _require_real_host_prerequisites() -> None:
+    missing = _missing_real_host_prerequisites()
+    if missing:
+        pytest.skip(REAL_HOST_SKIP_REASON_PREFIX + ", ".join(missing))
+
+
+def test_real_host_prerequisite_gate_skips_only_when_paths_are_absent(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "_missing_real_host_prerequisites", lambda: [])
+    _require_real_host_prerequisites()
+    monkeypatch.setattr(sys.modules[__name__], "_missing_real_host_prerequisites", lambda: ["runtime node executable"])
+    with pytest.raises(pytest.skip.Exception, match=REAL_HOST_SKIP_REASON_PREFIX + "runtime node executable"):
+        _require_real_host_prerequisites()
 
 
 def _json(path: Path):
@@ -55,6 +82,62 @@ def test_forge_frozen_inputs_immutable_and_lineage_bug_retained():
     assert "forgeAbsent" in probe_fork.CORRECTED_DRIVER and "normalized_forge_state" in probe_fork.CORRECTED_DRIVER
     assert probe_fork.ORIGINAL_RECEIPT_ID == "EV-AF01-ORIGINAL"
     assert probe_fork.RETRY_RECEIPT_ID == "EV-AF01-RETRY"
+
+
+def test_forge_controlled_baseline_is_deterministic_without_ambient_host(monkeypatch):
+    members, fixture = probe_fork.load_fixture()
+
+    def forbidden_host_invocation(*args, **kwargs):
+        raise AssertionError("controlled fixture baseline must not invoke an installed host")
+
+    monkeypatch.setattr(probe_fork.subprocess, "run", forbidden_host_invocation)
+    first = probe_fork._l1_baseline(members, fixture)
+    second = probe_fork._l1_baseline(members, fixture)
+    assert first == second
+    assert first["hostVersion"] == probe_fork.FIXTURE_HOST_VERSION == "not-observed-controlled-fixture"
+    assert first["head"] == probe_fork.FIXTURE_BASELINE_HEAD
+    assert first["frameworkVersion"] == "0.11.1" and first["pactVersion"] == "4.9.5"
+    assert first["worktree"].startswith("committed-fixture://")
+
+
+def test_forge_interpreter_and_restricted_path_use_existing_runtime_dirs_only(tmp_path, monkeypatch):
+    selected = tmp_path / "existing-python"
+    selected.write_bytes(b"presence-only policy fixture; present but invalid must not fall back")
+    monkeypatch.setattr(probe_fork, "PINNED_PYTHON", str(selected))
+    assert probe_fork._controlled_python() == (str(selected), "pinned-existing-path")
+    # A present pinned path is authoritative: if it is broken, fail rather than
+    # silently substituting another interpreter.
+    with pytest.raises(OSError):
+        probe_fork._observe_interpreter(str(selected), "pinned-existing-path", dict(os.environ))
+    monkeypatch.setattr(probe_fork, "PINNED_PYTHON", str(tmp_path / "absent-python"))
+    expected = (str(Path(sys.executable).resolve()), "current-sys-executable-fallback")
+    assert probe_fork._controlled_python() == expected
+    # A controlled PATH contains only directories that exist, including the
+    # active runtime and discoverable current-PATH directories; ambient
+    # nonexistent macOS-only entries never masquerade as installed tools.
+    search = probe_fork._runtime_search_path(os.pathsep.join([
+        str(tmp_path / "missing-bin"), str(Path(sys.executable).resolve().parent), "/usr/bin", "/definitely/absent/bin",
+    ]))
+    entries = search.split(os.pathsep)
+    assert entries and all(entry and os.path.isabs(entry) and os.path.isdir(entry) for entry in entries)
+    assert str(Path(sys.executable).resolve().parent) in entries and "/usr/bin" in entries
+    assert len(entries) == len(set(entries))
+    assert str(tmp_path / "missing-bin") not in entries and "/definitely/absent/bin" not in entries
+
+
+def test_forge_missing_pinned_runtime_falls_back_and_records_actual_driver(tmp_path, monkeypatch):
+    monkeypatch.setattr(probe_fork, "PINNED_PYTHON", str(tmp_path / "absent-pinned-python"))
+    members, fixture = probe_fork.load_fixture()
+    frozen = {name: members[(probe_fork.FROZEN_SCRIPTS_REL / name).as_posix()] for name in probe_fork.FROZEN_HASHES}
+    result = probe_fork._run_driver("corrected", tmp_path, frozen, members, fixture)
+    report = result["report"]
+    executable = str(Path(sys.executable).resolve())
+    assert result["command"]["exitCode"] == 0 and report.get("ok") is True
+    assert result["command"]["argv"][0] == executable
+    assert report["driverRuntime"]["path"] == executable
+    assert report["driverRuntime"]["version"].startswith("Python ")
+    assert report["driverRuntime"]["selection"] == "current-sys-executable-fallback"
+    assert report["fixtureHostVersionObserved"] is False
 
 
 def test_forge_changed_frozen_script_fails_closed(tmp_path, monkeypatch):
@@ -221,12 +304,19 @@ def test_forge_real_run_original_attributeerror_then_corrected_absent_with_linea
     assert original["receiptId"] == "EV-AF01-ORIGINAL" and retry["receiptId"] == "EV-AF01-RETRY"
     assert original["comparison"]["result"] == "match" and retry["comparison"]["result"] == "match"
     assert original["supersedes"] is None and retry["supersedes"] == "EV-AF01-ORIGINAL"
-    # The frozen code fixture is historical, but probe_fork.py stamps baseline.hostVersion
-    # from the currently installed `dsh --version`, so this assertion tracks the live host identity.
+    # Controlled fixture receipts never borrow an ambient installed-host identity.
     for controlled_receipt in (original, retry):
         assert controlled_receipt["baseline"]["head"] == probe_fork.FIXTURE_BASELINE_HEAD
-        assert controlled_receipt["baseline"]["hostVersion"] == "0.3.0-rc.4"
+        assert controlled_receipt["baseline"]["hostVersion"] == probe_fork.FIXTURE_HOST_VERSION
+        assert controlled_receipt["baseline"]["hostVersion"] == "not-observed-controlled-fixture"
         assert controlled_receipt["inputs"]["controlledEvidence"]["liveHostTimingMeasured"] is False
+        assert controlled_receipt["inputs"]["controlledEvidence"]["hostVersion"]["value"] == "not-observed-controlled-fixture"
+        assert "no installed host or dsh executable" in controlled_receipt["inputs"]["controlledEvidence"]["hostVersion"]["observation"]
+        runtime = controlled_receipt["inputs"]["controlledEvidence"]["driverRuntime"]
+        driver_command = controlled_receipt["commands"][0]
+        assert runtime["path"] == driver_command["argv"][0]
+        assert runtime["version"].startswith("Python ") and runtime["versionObservationExitCode"] == 0
+        assert runtime["selection"] in ("pinned-existing-path", "current-sys-executable-fallback")
     assert original["baseline"]["worktree"].startswith("committed-fixture://")
     assert "AF-01" in original["rows"] and "ROADMAP-G58-forge-readiness" in original["rows"]
     err = original["observed"]["observed_error"]
@@ -241,6 +331,9 @@ def test_forge_real_run_original_attributeerror_then_corrected_absent_with_linea
     assert original_observed["lineage"] == {"role": "original", "predecessor": None, "successorReceiptId": "EV-AF01-RETRY"}
     assert original_observed["environment"]["cwd"] == os.getcwd()
     raw_original = _json(root / "raw/EV-AF01-ORIGINAL/report.json")
+    assert raw_original["driverRuntime"]["path"] == raw_original["driverCommand"]["argv"][0]
+    assert raw_original["driverRuntime"]["version"].startswith("Python ")
+    assert raw_original["fixtureHostVersionObserved"] is False
     assert raw_original["observed_error"]["type"] == "AttributeError"
     assert raw_original["forgeInputWasNone"] is True and raw_original["forgePathExists"] is False
     assert raw_original["activationSource"] == "controlled-explicit-absent-input"
@@ -272,6 +365,9 @@ def test_forge_real_run_original_attributeerror_then_corrected_absent_with_linea
     assert lineage["frozenScenariosSha256"] == probe_fork.FROZEN_HASHES["scenarios_a.py"]
     assert lineage["fixtureArchiveSha256"] == probe_fork.FIXTURE_ARCHIVE_SHA256 and lineage["controlledEvidence"] is True
     raw_retry = _json(root / "raw/EV-AF01-RETRY/report.json")
+    assert raw_retry["driverRuntime"]["path"] == raw_retry["driverCommand"]["argv"][0]
+    assert raw_retry["driverRuntime"]["version"].startswith("Python ")
+    assert raw_retry["fixtureHostVersionObserved"] is False
     assert fixed["observed_error"] is None and "observed_error" not in raw_retry["observed"]
     assert raw_retry["observed"]["forge_absent"] is True and "forge" not in raw_retry["observed"]
     assert raw_retry["observed"]["typed_state"]["status"] == "not_applicable"
@@ -361,11 +457,38 @@ def _seed_a23_links(target: Path, *, mode: str = "real_read_only_worktree") -> d
 
 @pytest.fixture(scope="module")
 def boundary_run(tmp_path_factory):
+    # Real installed-host boundary observations are meaningful only where the
+    # pinned host/runtimes/oracle exist.  Absence skips precisely these tests;
+    # any present-but-corrupt prerequisite still runs and fails closed.
+    _require_real_host_prerequisites()
     root = tmp_path_factory.mktemp("boundary-proof-a28") / "evidence"
     _seed_a23_links(root)
     result = boundaries.run_boundaries(root)
     assert result["pass"] is True
     return root, result
+
+
+def test_official_boundary_provenance_refuses_before_any_host_or_archive_work(tmp_path, monkeypatch):
+    cases = (
+        ("verified_fixture_extraction", None, False, "real_read_only_worktree"),
+        ("real_read_only_worktree", False, True, "clean, genuinely assessed real frozen worktree"),
+        ("real_read_only_worktree", True, False, "clean, genuinely assessed real frozen worktree"),
+    )
+    monkeypatch.setattr(probe_fork, "ensure_hermetic_evidence_env", lambda *args, **kwargs: None)
+
+    def forbidden_prerequisite(*args, **kwargs):
+        raise AssertionError("provenance refusal must precede baseline/probe/archive work")
+
+    monkeypatch.setattr(boundaries, "_boundary_baseline", forbidden_prerequisite)
+    monkeypatch.setattr(boundaries.subprocess, "run", forbidden_prerequisite)
+    for index, (mode, unchanged, assessed, pattern) in enumerate(cases):
+        root = tmp_path / ("early-refusal-%d" % index)
+        root.mkdir()
+        provenance = {"frozenEvidenceMode": mode, "frozen_unchanged": unchanged, "gitCleanlinessAssessed": assessed}
+        monkeypatch.setattr(boundaries, "validate_ext_evidence", lambda checked, provenance=provenance: provenance)
+        with pytest.raises(boundaries.BoundaryContractError, match=pattern):
+            boundaries.run_boundaries(root)
+        assert list(root.iterdir()) == []
 
 
 def test_boundary_generated_receipts_mirrors_schema_and_honest_limits(boundary_run):

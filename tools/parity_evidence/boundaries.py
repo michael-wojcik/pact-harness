@@ -1508,6 +1508,16 @@ def _receipt_common(root: Path, worktree: Path, baseline: dict[str, Any], starte
     }
 
 
+def _require_official_real_provenance(root: Path) -> dict[str, Any]:
+    """Fail closed unless official boundary provenance is real, unchanged and assessed."""
+    provenance_checked = validate_ext_evidence(root)
+    _require(provenance_checked.get("frozenEvidenceMode") == "real_read_only_worktree",
+             "official boundary evidence requires explicit real_read_only_worktree provenance; fixture or legacy mode is not accepted")
+    _require(provenance_checked.get("frozen_unchanged") is True and provenance_checked.get("gitCleanlinessAssessed") is True,
+             "official boundary evidence requires a clean, genuinely assessed real frozen worktree")
+    return provenance_checked
+
+
 def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any]:
     """Generate five fresh external-boundary receipts from hashed installed/pinned evidence and real worker controls."""
     import sys
@@ -1523,6 +1533,10 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
         return brokered
     started_mono = time.monotonic()
     started_at = _utc_now()
+    # Provenance is a prerequisite, not a post-hoc label.  Refuse fixture,
+    # legacy or invalid provenance before reading the installed host baseline,
+    # spawning the host probe, archiving scripts or writing raw artifacts.
+    _require_official_real_provenance(root)
     baseline = _boundary_baseline(wt)
     script_host = arc.archive_script(HOST_PROBE, root, source_path="tools/parity_evidence/host_contract_probe.mjs")
     script_orch = arc.archive_script(Path(__file__).resolve(), root, source_path="tools/parity_evidence/boundaries.py")
@@ -1547,11 +1561,9 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
     raw_report = _write_bytes_once(root / "boundaries" / "host-contract-report.json", report_bytes)
     report_art = {"path": "boundaries/" + raw_report["path"], "bytes": raw_report["bytes"], "sha256": raw_report["sha256"]}
     _require(report_art["sha256"] == arc.sha256_file(root / "boundaries" / "host-contract-report.json"), "archived host report hash mismatch")
-    provenance_checked = validate_ext_evidence(root)
-    _require(provenance_checked.get("frozenEvidenceMode") == "real_read_only_worktree",
-             "official boundary evidence requires explicit real_read_only_worktree provenance; fixture or legacy mode is not accepted")
-    _require(provenance_checked.get("frozen_unchanged") is True and provenance_checked.get("gitCleanlinessAssessed") is True,
-             "official boundary evidence requires a clean, genuinely assessed real frozen worktree")
+    # Re-check after host probing and raw-report persistence so the emitted
+    # receipts still bind the final assessed provenance, not only its preflight.
+    provenance_checked = _require_official_real_provenance(root)
     provenance_source = root / "provenance" / "ext-evidence.json"
     provenance_bytes = provenance_source.read_bytes()
     raw_prov_path = root / "raw" / "EV-BOUND-EVIDENCE" / "provenance.ext-evidence.json"
