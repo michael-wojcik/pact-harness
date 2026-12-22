@@ -13,11 +13,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T09:11:24Z",
-  "endedAtUtc": "2026-12-21T09:11:24Z",
+  "startedAtUtc": "2026-12-21T23:37:48Z",
+  "endedAtUtc": "2026-12-21T23:37:48Z",
   "baseline": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
-    "head": "9f34264d4034e472b6a5aaa66b0884f81480940a",
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "head": "4dd2d62250a36160fa0598209bb6e0d95d72937b",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -46,11 +46,11 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 156,
-    "sourceTreeSha256": "51de2845b8ce5262f53e7081cbae50a40cbd73214e5656f9e80da88f1ea3200f",
-    "sourceTreeFileCount": 658,
+    "sourceTreeStatusEntryCount": 154,
+    "sourceTreeSha256": "9ed4bd86622b5cfbab7c371e509a8d8a1e8f0465c56d40daeda8f761f6ddb689",
+    "sourceTreeFileCount": 660,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 659,
+      "trackedAndUntrackedNonIgnoredPaths": 661,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-widav64o/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-360f9hqt/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -94,7 +94,7 @@
     "freshExecution": true
   },
   "oracle": {
-    "description": "Fresh deterministic live-surface probe executed by archived runner c30dc94d69da09fa8462604db2eff15be2495123974500573101f59b93ddad66",
+    "description": "Fresh deterministic live-surface probe executed by archived runner 282029b5de063f23b5c8616f10a3efad1debcd29cb39f39ec654c715e0b28d73",
     "probeId": "IVR-L1-001",
     "lane": "L1",
     "kind": "live_import_and_cli_surface_probe"
@@ -104,12 +104,12 @@
       "argv": [
         "git",
         "-C",
-        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin",
         "rev-parse",
         "HEAD",
         "HEAD^{tree}"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-widav64o/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-360f9hqt/project",
       "durationMs": 234,
       "exitCode": 0
     }
@@ -127,7 +127,7 @@
       "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-widav64o/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-360f9hqt/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -163,8 +163,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L1-001/runner-stdout.txt",
-      "bytes": 1223,
-      "sha256": "685f0ddd77187c50252a2bcec262aaa660bdf47a0e1e715b4c29f5a24767b9ac"
+      "bytes": 1218,
+      "sha256": "5ffa3a188973c590117e925598bda6efe6c47710fa858ce15cbb83da35d48179"
     }
   ],
   "controls": {
@@ -210,9 +210,9 @@
   "supersedes": "IVR-L1-001",
   "script": {
     "path": "tools/parity_evidence/receipts.py#PROBE_RUNNER",
-    "sha256": "c30dc94d69da09fa8462604db2eff15be2495123974500573101f59b93ddad66",
-    "archivePath": "archive/scripts/c30dc94d69da09fa8462604db2eff15be2495123974500573101f59b93ddad66",
-    "bytes": 78000,
+    "sha256": "282029b5de063f23b5c8616f10a3efad1debcd29cb39f39ec654c715e0b28d73",
+    "archivePath": "archive/scripts/282029b5de063f23b5c8616f10a3efad1debcd29cb39f39ec654c715e0b28d73",
+    "bytes": 78394,
     "mode": "0444"
   },
   "tool": {

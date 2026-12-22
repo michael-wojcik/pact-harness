@@ -37,11 +37,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T09:18:53Z",
-  "endedAtUtc": "2026-12-21T09:19:03Z",
+  "startedAtUtc": "2026-12-21T23:41:07Z",
+  "endedAtUtc": "2026-12-21T23:41:18Z",
   "baseline": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
-    "head": "9f34264d4034e472b6a5aaa66b0884f81480940a",
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "head": "4dd2d62250a36160fa0598209bb6e0d95d72937b",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -70,11 +70,11 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 142,
-    "sourceTreeSha256": "51de2845b8ce5262f53e7081cbae50a40cbd73214e5656f9e80da88f1ea3200f",
-    "sourceTreeFileCount": 658,
+    "sourceTreeStatusEntryCount": 141,
+    "sourceTreeSha256": "9ed4bd86622b5cfbab7c371e509a8d8a1e8f0465c56d40daeda8f761f6ddb689",
+    "sourceTreeFileCount": 660,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 659,
+      "trackedAndUntrackedNonIgnoredPaths": 661,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -84,7 +84,7 @@
     }
   },
   "environment": {
-    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -101,7 +101,7 @@
       "XDG_STATE_HOME",
       "__CF_USER_TEXT_ENCODING"
     ],
-    "scratchRoot": "/private/tmp/rw.z99xug2a",
+    "scratchRoot": "/private/tmp/rw.aomtaalo",
     "isolation": "subprocess launched with only receipts._probe_env(worktree, scratch); env -i equivalent, no inherited host vars",
     "platformAddedKeys": [
       "__CF_USER_TEXT_ENCODING"
@@ -119,13 +119,13 @@
     },
     "executedArgv": [
       "/Users/mj/n/bin/node",
-      "/private/tmp/rw.z99xug2a/runtime_witness_driver.mjs",
+      "/private/tmp/rw.aomtaalo/runtime_witness_driver.mjs",
       "f01",
-      "/private/tmp/rw.z99xug2a",
-      "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
-      "/private/tmp/rw.z99xug2a/archived_old_tools_d5ae.mjs"
+      "/private/tmp/rw.aomtaalo",
+      "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+      "/private/tmp/rw.aomtaalo/archived_old_tools_d5ae.mjs"
     ],
-    "scratchRoot": "/private/tmp/rw.z99xug2a",
+    "scratchRoot": "/private/tmp/rw.aomtaalo",
     "workerEnvExport": {
       "CLAUDE_CONFIG_DIR": "stateRoot"
     },
@@ -339,15 +339,15 @@
     {
       "argv": [
         "/Users/mj/n/bin/node",
-        "/private/tmp/rw.z99xug2a/runtime_witness_driver.mjs",
+        "/private/tmp/rw.aomtaalo/runtime_witness_driver.mjs",
         "f01",
-        "/private/tmp/rw.z99xug2a",
-        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
-        "/private/tmp/rw.z99xug2a/archived_old_tools_d5ae.mjs"
+        "/private/tmp/rw.aomtaalo",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+        "/private/tmp/rw.aomtaalo/archived_old_tools_d5ae.mjs"
       ],
-      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
       "exitCode": 0,
-      "durationMs": 10777
+      "durationMs": 10248
     }
   ],
   "expected": {
@@ -618,7 +618,7 @@
         "rawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a01/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a01/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -637,7 +637,7 @@
         "expectedRawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a01/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a01/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -727,7 +727,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "fe209abe-6f8d-43cc-9996-602a18a439ad",
+                  "id": "119a951c-d972-4685-9717-4fd8f4dea42f",
                   "role": "user",
                   "content": [
                     {
@@ -794,7 +794,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "b6875722-9545-49a9-9520-41cd12fd7d75",
+                  "id": "58514548-fe42-4cbd-8ffd-6b721331f793",
                   "role": "user",
                   "content": [
                     {
@@ -932,7 +932,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "330fd92d-1a7d-4592-aa63-7790b8c66b96",
+                  "id": "e01c5d4f-0042-4d77-87a7-8272de24b95d",
                   "role": "user",
                   "content": [
                     {
@@ -1115,7 +1115,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "b98bcf45-4520-4442-9d3d-feb8b71bc3a7",
+                  "id": "9b182303-e847-4400-8fb0-746d06a39bdc",
                   "role": "user",
                   "content": [
                     {
@@ -1308,7 +1308,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "60aee867-1da9-459f-a67c-f432315450fa",
+                  "id": "eb716afb-cc22-4b69-86ec-f13d086275ee",
                   "role": "user",
                   "content": [
                     {
@@ -1485,7 +1485,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "1d97ef0b-20e4-45b1-8bfa-9171024978f3",
+                  "id": "3b912082-9536-4c08-833d-aa2ba665d7eb",
                   "role": "user",
                   "content": [
                     {
@@ -1659,7 +1659,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "71d040b3-de99-45b5-87e5-d1df10f6dce6",
+                  "id": "8e9f6301-d71f-4ad7-8a1b-b63dbdabe5bf",
                   "role": "user",
                   "content": [
                     {
@@ -1848,7 +1848,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "691f4260-1439-4fa4-846c-d7caa207f03f",
+                  "id": "f24a2c95-a03d-4258-853e-5657787596e9",
                   "role": "user",
                   "content": [
                     {
@@ -1915,7 +1915,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "0aae3341-1b65-4035-a027-3331e73988c1",
+                  "id": "3334a4fb-6306-475d-b5ba-f84115b48fa1",
                   "role": "user",
                   "content": [
                     {
@@ -2080,7 +2080,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "8a5ffb8d-f3ab-48bf-8aaa-1b71200fc211",
+                  "id": "4c12bd5b-80c1-4268-a9bb-2ea3acd669ec",
                   "role": "user",
                   "content": [
                     {
@@ -2171,7 +2171,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "ba54c754-48f1-45dd-8842-23827940b857",
+                  "id": "fa2122a8-8d6b-482a-9e9c-af91cc8504b3",
                   "role": "user",
                   "content": [
                     {
@@ -2333,7 +2333,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "a933ccd0-facd-4597-a08e-e54146114609",
+                  "id": "c7647d86-192a-44cb-a7ac-3824181f0b23",
                   "role": "user",
                   "content": [
                     {
@@ -2418,7 +2418,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "f32aeec7-dcb8-4cbc-a914-43f9f01d2537",
+                  "id": "dceaec79-3276-457d-8936-0496f2c9b963",
                   "role": "user",
                   "content": [
                     {
@@ -2578,7 +2578,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "9c85046f-03c4-4f86-8fd0-f2f2d89f29f5",
+                  "id": "5a83cd1b-7eee-45d9-a3a7-05b80a618ca0",
                   "role": "user",
                   "content": [
                     {
@@ -2663,7 +2663,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "2979084b-d1e0-40b4-a931-2a33ae688a1e",
+                  "id": "89977065-afa5-4f03-b128-5ea26f4f7e6f",
                   "role": "user",
                   "content": [
                     {
@@ -2831,7 +2831,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "8e77b207-03f8-46ed-8a0a-f8e0efc92d89",
+                  "id": "84b30736-240b-4dea-93d9-0fd4e588186a",
                   "role": "user",
                   "content": [
                     {
@@ -2922,7 +2922,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "dac6723b-2985-402c-8be5-4ad57a467252",
+                  "id": "6f567563-93ff-4d93-8285-65af4ff10791",
                   "role": "user",
                   "content": [
                     {
@@ -3092,7 +3092,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "9163eb81-96fc-4401-839b-6a55f0b0b8e2",
+                  "id": "8c21f90e-12d1-4723-b05a-8b9b5d6e5e98",
                   "role": "user",
                   "content": [
                     {
@@ -3183,7 +3183,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "10e84cc5-5dec-4e43-af46-e524513b3024",
+                  "id": "9009d3d4-cd9a-4271-8dcd-6dc46b11fe96",
                   "role": "user",
                   "content": [
                     {
@@ -3353,7 +3353,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "7a4ad084-c64d-42df-afb5-36027a7b7ddb",
+                  "id": "32241947-e1ff-470e-9781-1b1a0783b776",
                   "role": "user",
                   "content": [
                     {
@@ -3444,7 +3444,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "718d7ff9-5ebd-4555-a09f-5cfce1d9d094",
+                  "id": "faafbeb1-e240-4233-959a-6bf0b1c2f4fb",
                   "role": "user",
                   "content": [
                     {
@@ -3606,7 +3606,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "24f52ac2-a009-43d2-8376-63f9b118dbba",
+                  "id": "d14ad051-adc5-4187-b0fe-9bc9794c16a6",
                   "role": "user",
                   "content": [
                     {
@@ -3691,7 +3691,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "cf04d53b-4689-4218-ade2-59407cc9dc7a",
+                  "id": "c4391997-667f-4e06-97cf-eff37e46d3e6",
                   "role": "user",
                   "content": [
                     {
@@ -3831,7 +3831,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "c7cc24d2-5a62-4528-b00c-a24fa1f59524",
+                  "id": "c480c839-8771-439d-a336-b2234603cfdd",
                   "role": "user",
                   "content": [
                     {
@@ -3901,7 +3901,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "4cded323-a27c-4c11-8296-d18907806bc9",
+                  "id": "db1a3745-c3d7-49ef-9a8e-3c944696f6f4",
                   "role": "user",
                   "content": [
                     {
@@ -4040,7 +4040,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "6c9c9b14-e37b-4e65-88c1-d061097083ce",
+                  "id": "7eebcf59-473a-4945-90c5-c21daaf081db",
                   "role": "user",
                   "content": [
                     {
@@ -4113,7 +4113,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "76d8937a-c44d-4642-8c53-21e7192ec0c4",
+                  "id": "16d55b86-2d85-4d1b-abd8-fedf7bdea2e5",
                   "role": "user",
                   "content": [
                     {
@@ -4163,7 +4163,7 @@
         "rawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a17/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a17/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -4182,7 +4182,7 @@
         "expectedRawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a17/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a17/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -4272,7 +4272,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "14a367d0-b387-468d-bf05-3e5f83285995",
+                  "id": "d06d8242-87c8-4529-bd7e-fbff3ff91b4b",
                   "role": "user",
                   "content": [
                     {
@@ -4339,7 +4339,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "7aef49b3-607d-44f5-a27c-b6ba0770bcf4",
+                  "id": "2e6a7e5d-e780-4ff6-b56d-6a6f4ce336bd",
                   "role": "user",
                   "content": [
                     {
@@ -4436,7 +4436,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "6e7542e9-c6cd-442f-a405-e7d424017049",
+                  "id": "5b1168c6-6972-4ef3-ad76-b71a1bd0fe21",
                   "role": "user",
                   "content": [
                     {
@@ -4480,7 +4480,7 @@
         "rawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a19/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a19/project",
             "exitCode": 1,
             "signal": null,
             "timedOut": false,
@@ -4499,7 +4499,7 @@
         "expectedRawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a19/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a19/project",
             "exitCode": 1,
             "signal": null,
             "timedOut": false,
@@ -4545,7 +4545,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a19/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a19/project",
                 "exitCode": 1,
                 "signal": null,
                 "timedOut": false,
@@ -4588,7 +4588,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a19/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a19/project",
                 "exitCode": 1,
                 "signal": null,
                 "timedOut": false,
@@ -4618,7 +4618,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "845b707e-7e18-490b-9748-29139264266c",
+                  "id": "ae4da252-7061-4b99-a264-401eaf1df077",
                   "role": "user",
                   "content": [
                     {
@@ -4643,7 +4643,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a19/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a19/project",
                 "exitCode": 1,
                 "signal": null,
                 "timedOut": false,
@@ -4678,7 +4678,7 @@
             "normalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a19/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a19/project",
                 "exitCode": 1,
                 "signal": null,
                 "timedOut": false,
@@ -4697,7 +4697,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a19/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a19/project",
                 "exitCode": 1,
                 "signal": null,
                 "timedOut": false,
@@ -4727,7 +4727,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "bb7094ec-31e2-45c7-8982-ce3a7e635c27",
+                  "id": "d278cbf5-7163-4362-a749-12659a0aa4ac",
                   "role": "user",
                   "content": [
                     {
@@ -4752,7 +4752,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a19/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a19/project",
                 "exitCode": 1,
                 "signal": null,
                 "timedOut": false,
@@ -4789,7 +4789,7 @@
         "rawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a20/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a20/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": true,
@@ -4808,7 +4808,7 @@
         "expectedRawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a20/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a20/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": true,
@@ -4854,7 +4854,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a20/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a20/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": true,
@@ -4897,7 +4897,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a20/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a20/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": true,
@@ -4927,7 +4927,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "5403122c-f693-4ba3-ad7d-a2356f381312",
+                  "id": "44c5d083-5d88-487c-81c0-e23f5ec8e4e7",
                   "role": "user",
                   "content": [
                     {
@@ -4952,7 +4952,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a20/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a20/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": true,
@@ -4987,7 +4987,7 @@
             "normalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a20/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a20/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": true,
@@ -5006,7 +5006,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a20/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a20/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": true,
@@ -5036,7 +5036,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "3c8867cc-32b2-4037-865c-2370c5f170f0",
+                  "id": "e7d45f98-e43d-480a-9473-cb178b0854e5",
                   "role": "user",
                   "content": [
                     {
@@ -5061,7 +5061,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a20/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a20/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": true,
@@ -5098,7 +5098,7 @@
         "rawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a21/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a21/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -5117,7 +5117,7 @@
         "expectedRawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a21/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a21/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -5163,7 +5163,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a21/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a21/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -5206,7 +5206,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a21/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a21/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -5236,7 +5236,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "5186eb92-15f2-405a-bde7-54d87b55f2e2",
+                  "id": "e7defa54-86e0-4828-b21b-29a1d3a8860d",
                   "role": "user",
                   "content": [
                     {
@@ -5261,7 +5261,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a21/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a21/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -5296,7 +5296,7 @@
             "normalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a21/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a21/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -5315,7 +5315,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a21/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a21/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -5345,7 +5345,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "8e8d752f-21a8-4a9e-a690-d212e2221c7b",
+                  "id": "3dc6729c-3a94-47e6-ba53-4aa11e87df9c",
                   "role": "user",
                   "content": [
                     {
@@ -5370,7 +5370,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a21/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a21/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -5407,7 +5407,7 @@
         "rawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a22/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a22/project",
             "exitCode": 0,
             "signal": "SIGTERM",
             "timedOut": false,
@@ -5426,7 +5426,7 @@
         "expectedRawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a22/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a22/project",
             "exitCode": 0,
             "signal": "SIGTERM",
             "timedOut": false,
@@ -5472,7 +5472,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a22/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a22/project",
                 "exitCode": 0,
                 "signal": "SIGTERM",
                 "timedOut": false,
@@ -5515,7 +5515,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a22/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a22/project",
                 "exitCode": 0,
                 "signal": "SIGTERM",
                 "timedOut": false,
@@ -5545,7 +5545,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "c57951a3-8338-4ec1-abc9-2a44f099c38b",
+                  "id": "16bfbb9b-e8e5-47c9-9548-85804acba5c8",
                   "role": "user",
                   "content": [
                     {
@@ -5570,7 +5570,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a22/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a22/project",
                 "exitCode": 0,
                 "signal": "SIGTERM",
                 "timedOut": false,
@@ -5605,7 +5605,7 @@
             "normalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a22/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a22/project",
                 "exitCode": 0,
                 "signal": "SIGTERM",
                 "timedOut": false,
@@ -5624,7 +5624,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a22/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a22/project",
                 "exitCode": 0,
                 "signal": "SIGTERM",
                 "timedOut": false,
@@ -5654,7 +5654,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "b1ae8e6a-a67a-409a-9d00-5d789d0161ae",
+                  "id": "edac7ea6-28da-43d2-895b-6031923f96a5",
                   "role": "user",
                   "content": [
                     {
@@ -5679,7 +5679,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a22/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a22/project",
                 "exitCode": 0,
                 "signal": "SIGTERM",
                 "timedOut": false,
@@ -5716,7 +5716,7 @@
         "rawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a23/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a23/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -5732,7 +5732,7 @@
         "expectedRawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a23/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a23/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -5775,7 +5775,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a23/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a23/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -5815,7 +5815,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a23/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a23/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -5842,7 +5842,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "5f414bbd-e4d7-4eed-b5a7-515946d48286",
+                  "id": "d5476f2b-a588-43aa-a2dc-854256aeeb49",
                   "role": "user",
                   "content": [
                     {
@@ -5867,7 +5867,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a23/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a23/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -5899,7 +5899,7 @@
             "normalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a23/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a23/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -5915,7 +5915,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a23/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a23/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -5942,7 +5942,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "acea07b8-8e64-45b7-bb1a-392b7a942ba5",
+                  "id": "74d1ab29-c705-45f6-935e-6fda80116f12",
                   "role": "user",
                   "content": [
                     {
@@ -5967,7 +5967,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a23/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a23/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6001,7 +6001,7 @@
         "rawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a24/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a24/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -6017,7 +6017,7 @@
         "expectedRawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a24/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a24/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -6060,7 +6060,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a24/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a24/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6100,7 +6100,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a24/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a24/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6127,7 +6127,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "8b46d8d9-76d5-4112-8ab4-e12cf9f15bb6",
+                  "id": "a3b366ca-ede7-4ba7-bf33-9169b4a8f57a",
                   "role": "user",
                   "content": [
                     {
@@ -6152,7 +6152,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a24/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a24/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6184,7 +6184,7 @@
             "normalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a24/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a24/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6200,7 +6200,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a24/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a24/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6227,7 +6227,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "d6b7164b-d909-4af5-b924-57ceecf88ab2",
+                  "id": "12ebfe27-1e6b-40a7-8702-eb42120e5958",
                   "role": "user",
                   "content": [
                     {
@@ -6252,7 +6252,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a24/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a24/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6286,7 +6286,7 @@
         "rawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a25/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a25/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -6301,7 +6301,7 @@
         "expectedRawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a25/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a25/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -6343,7 +6343,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a25/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a25/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6382,7 +6382,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a25/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a25/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6408,7 +6408,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "ba984e3c-3ca3-480a-be7b-2d1349ea29bf",
+                  "id": "2746740a-56db-4563-a85a-4e01fe9bac4c",
                   "role": "user",
                   "content": [
                     {
@@ -6433,7 +6433,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a25/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a25/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6464,7 +6464,7 @@
             "normalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a25/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a25/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6479,7 +6479,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a25/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a25/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6505,7 +6505,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "13eacbf7-9ed4-49b9-befd-67d8c5481fe3",
+                  "id": "fd939b2b-d01a-483d-ab5c-ad34b62537dc",
                   "role": "user",
                   "content": [
                     {
@@ -6530,7 +6530,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a25/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a25/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6563,7 +6563,7 @@
         "rawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a26/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a26/project",
             "exitCode": "0",
             "signal": null,
             "timedOut": false,
@@ -6582,7 +6582,7 @@
         "expectedRawNativePostResult": {
           "value": {
             "kind": "foreground",
-            "cwd": "/private/tmp/rw.z99xug2a/a26/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a26/project",
             "exitCode": "0",
             "signal": null,
             "timedOut": false,
@@ -6628,7 +6628,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a26/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a26/project",
                 "exitCode": "0",
                 "signal": null,
                 "timedOut": false,
@@ -6671,7 +6671,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a26/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a26/project",
                 "exitCode": "0",
                 "signal": null,
                 "timedOut": false,
@@ -6701,7 +6701,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "9e271e0e-cbd1-4fa6-aff6-bbdc8ec430ef",
+                  "id": "9d20953b-7e29-4fb2-b48a-0ef2e499f31f",
                   "role": "user",
                   "content": [
                     {
@@ -6726,7 +6726,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a26/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a26/project",
                 "exitCode": "0",
                 "signal": null,
                 "timedOut": false,
@@ -6761,7 +6761,7 @@
             "normalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a26/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a26/project",
                 "exitCode": "0",
                 "signal": null,
                 "timedOut": false,
@@ -6780,7 +6780,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a26/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a26/project",
                 "exitCode": "0",
                 "signal": null,
                 "timedOut": false,
@@ -6810,7 +6810,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "6d41bef3-a28e-4d52-9e75-f7bd076b1e05",
+                  "id": "f2e0e074-3c23-4c5f-9a6e-c85e9ef4257a",
                   "role": "user",
                   "content": [
                     {
@@ -6835,7 +6835,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "foreground",
-                "cwd": "/private/tmp/rw.z99xug2a/a26/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a26/project",
                 "exitCode": "0",
                 "signal": null,
                 "timedOut": false,
@@ -6872,7 +6872,7 @@
         "rawNativePostResult": {
           "value": {
             "kind": "background",
-            "cwd": "/private/tmp/rw.z99xug2a/a27/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a27/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -6891,7 +6891,7 @@
         "expectedRawNativePostResult": {
           "value": {
             "kind": "background",
-            "cwd": "/private/tmp/rw.z99xug2a/a27/project",
+            "cwd": "/private/tmp/rw.aomtaalo/a27/project",
             "exitCode": 0,
             "signal": null,
             "timedOut": false,
@@ -6937,7 +6937,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "background",
-                "cwd": "/private/tmp/rw.z99xug2a/a27/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a27/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -6980,7 +6980,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "background",
-                "cwd": "/private/tmp/rw.z99xug2a/a27/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a27/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -7010,7 +7010,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "0e044217-ad7e-4fcf-9184-91917415e254",
+                  "id": "4d2334cb-ea78-4fdf-bd9e-b4b7f4d3c4f8",
                   "role": "user",
                   "content": [
                     {
@@ -7035,7 +7035,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "background",
-                "cwd": "/private/tmp/rw.z99xug2a/a27/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a27/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -7070,7 +7070,7 @@
             "normalizedToolPayload": {
               "value": {
                 "kind": "background",
-                "cwd": "/private/tmp/rw.z99xug2a/a27/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a27/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -7089,7 +7089,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "background",
-                "cwd": "/private/tmp/rw.z99xug2a/a27/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a27/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -7119,7 +7119,7 @@
               "kind": "accept",
               "additionalContexts": [
                 {
-                  "id": "6593fe81-31be-4e90-b884-65ebbe7a2fec",
+                  "id": "4d039d2b-3ffd-4732-9cff-99207af60205",
                   "role": "user",
                   "content": [
                     {
@@ -7144,7 +7144,7 @@
             "expectedNormalizedToolPayload": {
               "value": {
                 "kind": "background",
-                "cwd": "/private/tmp/rw.z99xug2a/a27/project",
+                "cwd": "/private/tmp/rw.aomtaalo/a27/project",
                 "exitCode": 0,
                 "signal": null,
                 "timedOut": false,
@@ -7179,7 +7179,7 @@
       "oldNormalizerLoadedSha256": "3e5a65564d4ce1fd5c61822e7a642f171feb4e77f8509430f8e153aaaf61106e",
       "nativeResult": {
         "kind": "foreground",
-        "cwd": "/private/tmp/rw.z99xug2a/old/project",
+        "cwd": "/private/tmp/rw.aomtaalo/old/project",
         "exitCode": 0,
         "signal": null,
         "timedOut": false,
@@ -7202,7 +7202,7 @@
       "oldNormalizedOutput": {
         "value": {
           "kind": "foreground",
-          "cwd": "/private/tmp/rw.z99xug2a/old/project",
+          "cwd": "/private/tmp/rw.aomtaalo/old/project",
           "exitCode": 0,
           "signal": null,
           "timedOut": false,
@@ -7222,12 +7222,12 @@
         "v": 1,
         "id": "evt_9e62adae60780a96",
         "kind": "tool.post",
-        "at": "2026-12-21T09:19:03.639Z",
+        "at": "2026-12-21T23:41:17.804Z",
         "adapter": "dsh",
         "session": {
           "id": "aaaaaaaa-0000-4000-8000-000000000101",
-          "cwd": "/private/tmp/rw.z99xug2a/old/project",
-          "project_dir": "/private/tmp/rw.z99xug2a/old/project"
+          "cwd": "/private/tmp/rw.aomtaalo/old/project",
+          "project_dir": "/private/tmp/rw.aomtaalo/old/project"
         },
         "actor": {
           "role": "lead",
@@ -7245,7 +7245,7 @@
           "result": {
             "value": {
               "kind": "foreground",
-              "cwd": "/private/tmp/rw.z99xug2a/old/project",
+              "cwd": "/private/tmp/rw.aomtaalo/old/project",
               "exitCode": 0,
               "signal": null,
               "timedOut": false,
@@ -7280,7 +7280,7 @@
             "event": "tool.post",
             "adapter": "dsh",
             "tier": "T0",
-            "elapsed_ms": 103
+            "elapsed_ms": 95
           }
         },
         "error": null,
@@ -7289,12 +7289,12 @@
             "v": 1,
             "id": "evt_9e62adae60780a96",
             "kind": "tool.post",
-            "at": "2026-12-21T09:19:03.639Z",
+            "at": "2026-12-21T23:41:17.804Z",
             "adapter": "dsh",
             "session": {
               "id": "aaaaaaaa-0000-4000-8000-000000000101",
-              "cwd": "/private/tmp/rw.z99xug2a/old/project",
-              "project_dir": "/private/tmp/rw.z99xug2a/old/project"
+              "cwd": "/private/tmp/rw.aomtaalo/old/project",
+              "project_dir": "/private/tmp/rw.aomtaalo/old/project"
             },
             "actor": {
               "role": "lead",
@@ -7312,7 +7312,7 @@
               "result": {
                 "value": {
                   "kind": "foreground",
-                  "cwd": "/private/tmp/rw.z99xug2a/old/project",
+                  "cwd": "/private/tmp/rw.aomtaalo/old/project",
                   "exitCode": 0,
                   "signal": null,
                   "timedOut": false,
@@ -7348,7 +7348,7 @@
               "event": "tool.post",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 103
+              "elapsed_ms": 95
             }
           }
         ],
@@ -7397,7 +7397,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 29
+                "elapsed_ms": 26
               }
             }
           ]
@@ -7408,7 +7408,7 @@
             "kind": "accept",
             "additionalContexts": [
               {
-                "id": "4aeb97cb-cf8d-4682-9968-512385e8597b",
+                "id": "2b255aa8-337c-44bd-8368-58710fd37292",
                 "role": "user",
                 "content": [
                   {
@@ -7440,7 +7440,7 @@
                 "event": "tool.post",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 23
+                "elapsed_ms": 21
               }
             }
           ]
@@ -7464,7 +7464,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 30
+                "elapsed_ms": 27
               }
             }
           ]
@@ -7487,7 +7487,7 @@
               "event": "tool.post",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 103
+              "elapsed_ms": 95
             }
           },
           "error": null,
@@ -7508,7 +7508,7 @@
                 "event": "tool.post",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 103
+                "elapsed_ms": 95
               }
             }
           ]
@@ -7532,7 +7532,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 30
+                "elapsed_ms": 29
               }
             }
           ]
@@ -7544,7 +7544,7 @@
     "failedPredicates": [],
     "allPredicatesPassed": true,
     "environment": {
-      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -7562,8 +7562,8 @@
         "__CF_USER_TEXT_ENCODING"
       ]
     },
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
-    "scratch": "/private/tmp/rw.z99xug2a",
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "scratch": "/private/tmp/rw.aomtaalo",
     "rawTraceArtifact": "raw/f01-arms.trace.json",
     "rawStderrArtifact": "raw/f01-arms.stderr.txt",
     "runtimeWatchdog": {
@@ -7573,19 +7573,19 @@
       "status": "ok",
       "timeoutReason": null,
       "timedOut": false,
-      "rootPid": 31746,
+      "rootPid": 51159,
       "returncode": 0,
-      "durationMs": 10777,
+      "durationMs": 10248,
       "inactivityTimeoutMs": 180000,
       "hardCeilingMs": 1200000,
-      "lastActivityAgeMs": 42,
+      "lastActivityAgeMs": 46,
       "lastActivityStream": "stdout",
       "progressEventCount": 391,
       "lastProgress": {
         "event": "run-complete",
         "seq": 391,
-        "pid": 31746,
-        "elapsedMs": 10664,
+        "pid": 51159,
+        "elapsedMs": 10171,
         "mode": "f01"
       },
       "rejectedProgressLines": 0,
@@ -7601,152 +7601,161 @@
         "rootAnchorState": "verified_empty",
         "descendantObservation": {
           "intervalMs": 100,
-          "attempts": 83,
-          "successes": 83,
+          "attempts": 79,
+          "successes": 79,
           "errors": 0,
           "probeErrors": 0,
           "lastError": null,
-          "observedUniquePids": 126,
+          "observedUniquePids": 135,
           "observedDescendantPids": [
-            31748,
-            31767,
-            31768,
-            31769,
-            31770,
-            31784,
-            31786,
-            31791,
-            31803,
-            31804,
-            31819,
-            31838,
-            31843,
-            31844,
-            31856,
-            31867,
-            31868,
-            31883,
-            31888,
-            31891,
-            31892,
-            31895,
-            31909,
-            31910,
-            31913,
-            31923,
-            31925,
-            31929,
-            31942,
-            31943,
-            31957,
-            31967,
-            31968,
-            31984,
-            31988,
-            31992,
-            31996,
-            32012,
-            32013,
-            32021,
-            32025,
-            32029,
-            32030,
-            32048,
-            32049,
-            32050,
-            32067,
-            32068,
-            32072,
-            32085,
-            32090,
-            32101,
-            32103,
-            32107,
-            32120,
-            32136,
-            32157,
-            32162,
-            32173,
-            32184,
-            32194,
-            32199,
-            32200,
-            32210,
-            32221,
-            32223,
-            32229,
-            32234,
-            32235,
-            32247,
-            32259,
-            32266,
-            32271,
-            32273,
-            32282,
-            32293,
-            32297,
-            32310,
-            32317,
-            32329,
-            32333,
-            32353,
-            32372,
-            32383,
-            32384,
-            32393,
-            32399,
-            32410,
-            32431,
-            32440,
-            32444,
-            32448,
-            32466,
-            32475,
-            32480,
-            32483,
-            32504,
-            32520,
-            32533,
-            32537,
-            32541,
-            32546,
-            32548,
-            32559,
-            32570,
-            32573,
-            32578,
-            32583,
-            32585,
-            32594,
-            32605,
-            32609,
-            32623,
-            32631,
-            32642,
-            32646,
-            32650,
-            32655,
-            32657,
-            32666,
-            32677,
-            32678,
-            32693,
-            32701,
-            32722,
-            32730
+            51162,
+            51173,
+            51174,
+            51183,
+            51184,
+            51185,
+            51199,
+            51201,
+            51218,
+            51219,
+            51235,
+            51246,
+            51250,
+            51262,
+            51271,
+            51282,
+            51288,
+            51304,
+            51306,
+            51313,
+            51323,
+            51330,
+            51340,
+            51352,
+            51359,
+            51376,
+            51378,
+            51385,
+            51395,
+            51400,
+            51410,
+            51421,
+            51425,
+            51439,
+            51443,
+            51448,
+            51449,
+            51466,
+            51467,
+            51469,
+            51484,
+            51485,
+            51486,
+            51502,
+            51503,
+            51505,
+            51520,
+            51521,
+            51527,
+            51540,
+            51541,
+            51544,
+            51557,
+            51568,
+            51569,
+            51578,
+            51583,
+            51584,
+            51595,
+            51604,
+            51605,
+            51614,
+            51619,
+            51620,
+            51631,
+            51644,
+            51652,
+            51657,
+            51659,
+            51669,
+            51683,
+            51693,
+            51698,
+            51699,
+            51710,
+            51724,
+            51730,
+            51740,
+            51742,
+            51749,
+            51769,
+            51770,
+            51772,
+            51784,
+            51795,
+            51800,
+            51804,
+            51822,
+            51824,
+            51827,
+            51843,
+            51844,
+            51848,
+            51861,
+            51866,
+            51878,
+            51889,
+            51897,
+            51902,
+            51904,
+            51914,
+            51927,
+            51929,
+            51935,
+            51940,
+            51942,
+            51952,
+            51965,
+            51969,
+            51981,
+            51985,
+            51990,
+            52008,
+            52009,
+            52011,
+            52025,
+            52029,
+            52033,
+            52046,
+            52051,
+            52063,
+            52072,
+            52073,
+            52082,
+            52087,
+            52088,
+            52099,
+            52110,
+            52116,
+            52128,
+            52131,
+            52137,
+            52156,
+            52166,
+            52168
           ],
           "observedDescendantGroups": []
         },
         "readersJoined": true
       },
-      "stdoutBytes": 395914,
-      "stderrBytes": 71265,
+      "stdoutBytes": 395882,
+      "stderrBytes": 71249,
       "stdoutTruncated": false,
       "stderrTruncated": false,
       "captureErrors": {},
       "diagnosticTails": {
-        "stdoutText": "   \"exitCode\": 0,\n                  \"signal\": null,\n                  \"timedOut\": false,\n                  \"aborted\": false,\n                  \"timeoutMs\": 120000,\n                  \"stdout\": {\n                    \"text\": \"\u2713 Merged pull request #42 (Fix things)\",\n                    \"truncated\": false\n                  },\n                  \"stderr\": {\n                    \"text\": \"\",\n                    \"truncated\": false\n                  }\n                }\n              }\n            }\n          }\n        ],\n        \"evaluations\": [\n          {\n            \"v\": 1,\n            \"directives\": [\n              {\n                \"kind\": \"inject\",\n                \"text\": \"If the merge succeeded: inside /PACT:peer-review, continue at its step 8, \\\"Check the PR state after the merge decision\\\", which invokes `/PACT:wrap-up` on MERGED; outside /PACT:peer-review, invoke `/PACT:wrap-up` once the PR has merged. Project post-merge steps (tags, releases) run alongside it, never instead of it.\",\n                \"target\": \"step\",\n                \"source\": \"track_files\",\n                \"gate\": \"track_files\"\n              }\n            ],\n            \"meta\": {\n              \"hook\": \"track_files,merge_guard_post\",\n              \"event\": \"tool.post\",\n              \"adapter\": \"dsh\",\n              \"tier\": \"T0\",\n              \"elapsed_ms\": 103\n            }\n          }\n        ],\n        \"logs\": []\n      },\n      {\n        \"label\": 5,\n        \"result\": {\n          \"kind\": \"__next__\"\n        },\n        \"error\": null,\n        \"events\": [\n          {\n            \"v\": 1,\n            \"id\": \"evt_4d661f9ab9f73657\",\n            \"kind\": \"tool.pre\",\n            \"at\": \"2026-12-21T09:19:03.754Z\",\n            \"adapter\": \"dsh\",\n            \"session\": {\n              \"id\": \"aaaaaaaa-0000-4000-8000-000000000101\",\n              \"cwd\": \"/private/tmp/rw.z99xug2a/old/project\",\n              \"project_dir\": \"/private/tmp/rw.z99xug2a/old/project\"\n            },\n            \"actor\": {\n              \"role\": \"lead\",\n              \"name\": \"lead\",\n              \"type\": \"pact-orchestrator\"\n            },\n            \"tool\": {\n              \"canonical\": \"Bash\",\n              \"native\": \"bash\",\n              \"input\": {\n                \"command\": \"gh pr merge 42 --squash\"\n              },\n              \"call_id\": \"legacy-next-identical-pre\",\n              \"is_sub_dispatch\": false\n            }\n          }\n        ],\n        \"evaluations\": [\n          {\n            \"v\": 1,\n            \"directives\": [\n              {\n                \"kind\": \"silent\"\n              }\n            ],\n            \"meta\": {\n              \"hook\": \"acceptance_stall_launcher,bootstrap_gate,git_commit_check,merge_guard_pre,wait_filler_gate,task_claim_gate\",\n              \"event\": \"tool.pre\",\n              \"adapter\": \"dsh\",\n              \"tier\": \"T0\",\n              \"elapsed_ms\": 30\n            }\n          }\n        ],\n        \"logs\": []\n      }\n    ],\n    \"tokens\": {\n      \"initial\": [],\n      \"afterBaselinePre\": [],\n      \"afterAsk\": [\n        \"merge-authorized-1797844743-4dbf51c7\"\n      ],\n      \"afterApprovedPre\": [\n        \"merge-authorized-1797844743-4dbf51c7\",\n        \"merge-authorized-1797844743-4dbf51c7.use-1\"\n      ],\n      \"afterLegacyPost\": [\n        \"merge-authorized-1797844743-4dbf51c7\",\n        \"merge-authorized-1797844743-4dbf51c7.use-1\"\n      ],\n      \"afterNextPre\": [\n        \"merge-authorized-1797844743-4dbf51c7.consumed\",\n        \"merge-authorized-1797844743-4dbf51c7.use-1\",\n        \"merge-authorized-1797844743-4dbf51c7.use-2\"\n      ]\n    },\n    \"logs\": [],\n    \"finalState\": null,\n    \"teardown\": {\n      \"scope\": \"f01:legacy-normalizer-control\",\n      \"pid\": 32701,\n      \"exitObserved\": true,\n      \"exitCode\": 0,\n      \"signal\": null,\n      \"exitWaitMs\": 12,\n      \"forcedKill\": false,\n      \"stopError\": null,\n      \"socketPath\": \"old/config/pact-harness/dsh-31746-28.sock\",\n      \"socketChecked\": true,\n      \"socketRemoved\": true,\n      \"socketWaitMs\": 0,\n      \"elapsedMs\": 12\n    }\n  }\n}\n",
-        "stderrText": "ME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":3,\"pid\":31746,\"elapsedMs\":10071,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":3,\"pid\":31746,\"elapsedMs\":42,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":4,\"pid\":31746,\"elapsedMs\":10113,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"kind\":\"tool.post\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":4,\"pid\":31746,\"elapsedMs\":111,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":5,\"pid\":31746,\"elapsedMs\":10225,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":5,\"pid\":31746,\"elapsedMs\":42,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-teardown\",\"seq\":375,\"pid\":32666,\"elapsedMs\":11,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"exitObserved\":true,\"exitCode\":0,\"signal\":null,\"exitWaitMs\":11,\"forcedKill\":false,\"stopError\":null,\"socketPath\":\"a27/config/pact-harness/dsh-31746-27.sock\",\"socketChecked\":true,\"socketRemoved\":true,\"socketWaitMs\":0}\nPACT_RUNTIME_PROGRESS {\"event\":\"arm-complete\",\"seq\":376,\"pid\":31746,\"elapsedMs\":386,\"arm\":\"negative-dto-background-kind-keeps-token\",\"index\":27,\"total\":27,\"exitCode\":0,\"forcedKill\":false}\nPACT_RUNTIME_PROGRESS {\"event\":\"legacy-control-begin\",\"seq\":377,\"pid\":31746,\"elapsedMs\":10278,\"arm\":\"archived-pre-fix-d5ae-normalizer\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-create\",\"seq\":378,\"pid\":31746,\"elapsedMs\":10278,\"scope\":\"f01:legacy-normalizer-control\",\"stateRoot\":\"old/config\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":1,\"pid\":31746,\"elapsedMs\":10278,\"scope\":\"f01:legacy-normalizer-control\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":1,\"pid\":31746,\"elapsedMs\":145,\"scope\":\"f01:legacy-normalizer-control\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":2,\"pid\":31746,\"elapsedMs\":10424,\"scope\":\"f01:legacy-normalizer-control\",\"kind\":\"tool.post\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":2,\"pid\":31746,\"elapsedMs\":33,\"scope\":\"f01:legacy-normalizer-control\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":3,\"pid\":31746,\"elapsedMs\":10457,\"scope\":\"f01:legacy-normalizer-control\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":3,\"pid\":31746,\"elapsedMs\":39,\"scope\":\"f01:legacy-normalizer-control\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":4,\"pid\":31746,\"elapsedMs\":10496,\"scope\":\"f01:legacy-normalizer-control\",\"kind\":\"tool.post\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":4,\"pid\":31746,\"elapsedMs\":114,\"scope\":\"f01:legacy-normalizer-control\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":5,\"pid\":31746,\"elapsedMs\":10610,\"scope\":\"f01:legacy-normalizer-control\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":5,\"pid\":31746,\"elapsedMs\":42,\"scope\":\"f01:legacy-normalizer-control\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-teardown\",\"seq\":389,\"pid\":32701,\"elapsedMs\":12,\"scope\":\"f01:legacy-normalizer-control\",\"exitObserved\":true,\"exitCode\":0,\"signal\":null,\"exitWaitMs\":12,\"forcedKill\":false,\"stopError\":null,\"socketPath\":\"old/config/pact-harness/dsh-31746-28.sock\",\"socketChecked\":true,\"socketRemoved\":true,\"socketWaitMs\":0}\nPACT_RUNTIME_PROGRESS {\"event\":\"legacy-control-complete\",\"seq\":390,\"pid\":31746,\"elapsedMs\":386,\"arm\":\"archived-pre-fix-d5ae-normalizer\",\"exitCode\":0}\nPACT_RUNTIME_PROGRESS {\"event\":\"run-complete\",\"seq\":391,\"pid\":31746,\"elapsedMs\":10664,\"mode\":\"f01\"}\n"
+        "stdoutText": "    \"exitCode\": 0,\n                  \"signal\": null,\n                  \"timedOut\": false,\n                  \"aborted\": false,\n                  \"timeoutMs\": 120000,\n                  \"stdout\": {\n                    \"text\": \"\u2713 Merged pull request #42 (Fix things)\",\n                    \"truncated\": false\n                  },\n                  \"stderr\": {\n                    \"text\": \"\",\n                    \"truncated\": false\n                  }\n                }\n              }\n            }\n          }\n        ],\n        \"evaluations\": [\n          {\n            \"v\": 1,\n            \"directives\": [\n              {\n                \"kind\": \"inject\",\n                \"text\": \"If the merge succeeded: inside /PACT:peer-review, continue at its step 8, \\\"Check the PR state after the merge decision\\\", which invokes `/PACT:wrap-up` on MERGED; outside /PACT:peer-review, invoke `/PACT:wrap-up` once the PR has merged. Project post-merge steps (tags, releases) run alongside it, never instead of it.\",\n                \"target\": \"step\",\n                \"source\": \"track_files\",\n                \"gate\": \"track_files\"\n              }\n            ],\n            \"meta\": {\n              \"hook\": \"track_files,merge_guard_post\",\n              \"event\": \"tool.post\",\n              \"adapter\": \"dsh\",\n              \"tier\": \"T0\",\n              \"elapsed_ms\": 95\n            }\n          }\n        ],\n        \"logs\": []\n      },\n      {\n        \"label\": 5,\n        \"result\": {\n          \"kind\": \"__next__\"\n        },\n        \"error\": null,\n        \"events\": [\n          {\n            \"v\": 1,\n            \"id\": \"evt_4d661f9ab9f73657\",\n            \"kind\": \"tool.pre\",\n            \"at\": \"2026-12-21T23:41:17.911Z\",\n            \"adapter\": \"dsh\",\n            \"session\": {\n              \"id\": \"aaaaaaaa-0000-4000-8000-000000000101\",\n              \"cwd\": \"/private/tmp/rw.aomtaalo/old/project\",\n              \"project_dir\": \"/private/tmp/rw.aomtaalo/old/project\"\n            },\n            \"actor\": {\n              \"role\": \"lead\",\n              \"name\": \"lead\",\n              \"type\": \"pact-orchestrator\"\n            },\n            \"tool\": {\n              \"canonical\": \"Bash\",\n              \"native\": \"bash\",\n              \"input\": {\n                \"command\": \"gh pr merge 42 --squash\"\n              },\n              \"call_id\": \"legacy-next-identical-pre\",\n              \"is_sub_dispatch\": false\n            }\n          }\n        ],\n        \"evaluations\": [\n          {\n            \"v\": 1,\n            \"directives\": [\n              {\n                \"kind\": \"silent\"\n              }\n            ],\n            \"meta\": {\n              \"hook\": \"acceptance_stall_launcher,bootstrap_gate,git_commit_check,merge_guard_pre,wait_filler_gate,task_claim_gate\",\n              \"event\": \"tool.pre\",\n              \"adapter\": \"dsh\",\n              \"tier\": \"T0\",\n              \"elapsed_ms\": 29\n            }\n          }\n        ],\n        \"logs\": []\n      }\n    ],\n    \"tokens\": {\n      \"initial\": [],\n      \"afterBaselinePre\": [],\n      \"afterAsk\": [\n        \"merge-authorized-1797896477-b8926f71\"\n      ],\n      \"afterApprovedPre\": [\n        \"merge-authorized-1797896477-b8926f71\",\n        \"merge-authorized-1797896477-b8926f71.use-1\"\n      ],\n      \"afterLegacyPost\": [\n        \"merge-authorized-1797896477-b8926f71\",\n        \"merge-authorized-1797896477-b8926f71.use-1\"\n      ],\n      \"afterNextPre\": [\n        \"merge-authorized-1797896477-b8926f71.consumed\",\n        \"merge-authorized-1797896477-b8926f71.use-1\",\n        \"merge-authorized-1797896477-b8926f71.use-2\"\n      ]\n    },\n    \"logs\": [],\n    \"finalState\": null,\n    \"teardown\": {\n      \"scope\": \"f01:legacy-normalizer-control\",\n      \"pid\": 52137,\n      \"exitObserved\": true,\n      \"exitCode\": 0,\n      \"signal\": null,\n      \"exitWaitMs\": 10,\n      \"forcedKill\": false,\n      \"stopError\": null,\n      \"socketPath\": \"old/config/pact-harness/dsh-51159-28.sock\",\n      \"socketChecked\": true,\n      \"socketRemoved\": true,\n      \"socketWaitMs\": 0,\n      \"elapsedMs\": 10\n    }\n  }\n}\n",
+        "stderrText": "CT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":3,\"pid\":51159,\"elapsedMs\":9607,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":3,\"pid\":51159,\"elapsedMs\":38,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":4,\"pid\":51159,\"elapsedMs\":9645,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"kind\":\"tool.post\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":4,\"pid\":51159,\"elapsedMs\":111,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":5,\"pid\":51159,\"elapsedMs\":9756,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":5,\"pid\":51159,\"elapsedMs\":39,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-teardown\",\"seq\":375,\"pid\":52099,\"elapsedMs\":10,\"scope\":\"f01:negative-dto-background-kind-keeps-token\",\"exitObserved\":true,\"exitCode\":0,\"signal\":null,\"exitWaitMs\":10,\"forcedKill\":false,\"stopError\":null,\"socketPath\":\"a27/config/pact-harness/dsh-51159-27.sock\",\"socketChecked\":true,\"socketRemoved\":true,\"socketWaitMs\":0}\nPACT_RUNTIME_PROGRESS {\"event\":\"arm-complete\",\"seq\":376,\"pid\":51159,\"elapsedMs\":368,\"arm\":\"negative-dto-background-kind-keeps-token\",\"index\":27,\"total\":27,\"exitCode\":0,\"forcedKill\":false}\nPACT_RUNTIME_PROGRESS {\"event\":\"legacy-control-begin\",\"seq\":377,\"pid\":51159,\"elapsedMs\":9806,\"arm\":\"archived-pre-fix-d5ae-normalizer\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-create\",\"seq\":378,\"pid\":51159,\"elapsedMs\":9806,\"scope\":\"f01:legacy-normalizer-control\",\"stateRoot\":\"old/config\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":1,\"pid\":51159,\"elapsedMs\":9806,\"scope\":\"f01:legacy-normalizer-control\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":1,\"pid\":51159,\"elapsedMs\":143,\"scope\":\"f01:legacy-normalizer-control\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":2,\"pid\":51159,\"elapsedMs\":9949,\"scope\":\"f01:legacy-normalizer-control\",\"kind\":\"tool.post\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":2,\"pid\":51159,\"elapsedMs\":30,\"scope\":\"f01:legacy-normalizer-control\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":3,\"pid\":51159,\"elapsedMs\":9979,\"scope\":\"f01:legacy-normalizer-control\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":3,\"pid\":51159,\"elapsedMs\":36,\"scope\":\"f01:legacy-normalizer-control\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":4,\"pid\":51159,\"elapsedMs\":10015,\"scope\":\"f01:legacy-normalizer-control\",\"kind\":\"tool.post\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":4,\"pid\":51159,\"elapsedMs\":106,\"scope\":\"f01:legacy-normalizer-control\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":5,\"pid\":51159,\"elapsedMs\":10122,\"scope\":\"f01:legacy-normalizer-control\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":5,\"pid\":51159,\"elapsedMs\":39,\"scope\":\"f01:legacy-normalizer-control\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-teardown\",\"seq\":389,\"pid\":52137,\"elapsedMs\":10,\"scope\":\"f01:legacy-normalizer-control\",\"exitObserved\":true,\"exitCode\":0,\"signal\":null,\"exitWaitMs\":10,\"forcedKill\":false,\"stopError\":null,\"socketPath\":\"old/config/pact-harness/dsh-51159-28.sock\",\"socketChecked\":true,\"socketRemoved\":true,\"socketWaitMs\":0}\nPACT_RUNTIME_PROGRESS {\"event\":\"legacy-control-complete\",\"seq\":390,\"pid\":51159,\"elapsedMs\":366,\"arm\":\"archived-pre-fix-d5ae-normalizer\",\"exitCode\":0}\nPACT_RUNTIME_PROGRESS {\"event\":\"run-complete\",\"seq\":391,\"pid\":51159,\"elapsedMs\":10171,\"mode\":\"f01\"}\n"
       }
     },
     "normalizedToolPayloadExpectations": {
@@ -8711,13 +8720,13 @@
   "rawArtifacts": [
     {
       "path": "raw/f01-arms.trace.json",
-      "bytes": 395914,
-      "sha256": "d4f50cd7736305de53380e20995c386d19ce51e2ebe2fc4a9cc3d26d300b8d6c"
+      "bytes": 395882,
+      "sha256": "7d335272cb1c128305a96c023600b3aec11ceeb2821a0d59b1e101b08f317af5"
     },
     {
       "path": "raw/f01-arms.stderr.txt",
-      "bytes": 71265,
-      "sha256": "be0af2c1472c99ad1fee41688f6027cbf578b7126e76da27c1e9d47f1661cd4c"
+      "bytes": 71249,
+      "sha256": "04d652cbf78074c81da96216a5996e005b07429a810fbe38fd911af45320eedc"
     }
   ],
   "controls": {
@@ -8757,9 +8766,9 @@
   },
   "stateDiff": {
     "liveHostStateTouched": false,
-    "scratchRoot": "/private/tmp/rw.z99xug2a",
+    "scratchRoot": "/private/tmp/rw.aomtaalo",
     "canonicalTmpRoot": "/private/tmp",
-    "resolvedScratchRoot": "/private/tmp/rw.z99xug2a",
+    "resolvedScratchRoot": "/private/tmp/rw.aomtaalo",
     "scratchUnderTmpOnly": true,
     "tokenTransitionsScopedToPerArmStateRoot": [
       {
@@ -9370,7 +9379,7 @@
     "notes": "Fresh scratch only; synthetic PR #42 merge command, fixture team/tasks, scratch paths and pinned messages only. No credentials, tokens, user data, or live profile content. Raw trace retained verbatim; no redaction was needed."
   },
   "replayable": true,
-  "replayCommand": "PYTHONPATH=/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/tools:/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/python/src /Users/mj/.pyenv/versions/3.14.6/bin/python3 /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/tools/parity_witnesses/runtime_witness_runner.py --worktree /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20 --evidence-root /tmp/runtime-witnesses-replay",
+  "replayCommand": "PYTHONPATH=/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools:/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/python/src /Users/mj/.pyenv/versions/3.14.6/bin/python3 /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_witnesses/runtime_witness_runner.py --worktree /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21 --evidence-root /tmp/runtime-witnesses-replay",
   "limitations": [
     "Harness calls the real exported adapter wire()/dependenciesFor() with a capturing Cordis-like ctx instead of booting the installed DSH GUI host; process/tool execution outside the adapter is not exercised.",
     "Native tool result/error objects are constructed in-process as fixtures following installed host schemas reviewed directly in the rc.4 ASAR: foreground Bash DTO with nested streams and strict fields; foreground terminal_send with full required viewport/waitReason/sessionStatus/truncated, using the Round-4 affirmative session_exit/exited-zero/no-signal fixture with success viewport and submitted-input default, plus uncertain timeout/running/nonzero/non-null-signal/explicit-submit:false fixtures; background terminal_send output {kind:'background',jobId} (the installed rc.4 tool registers a job of kind pty-send); AskUserQuestion questions use rc.4 snake_case multi_select:false in legacy and timed schemas, and native answers[].{id,selected} models legacy output or the timed answered branch. These are intentionally not live GitHub network merges, PTY runs, or a launched installed host tool; real normalization/worker/pinned hooks act on those typed outputs.",

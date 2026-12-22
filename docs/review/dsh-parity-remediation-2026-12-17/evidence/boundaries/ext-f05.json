@@ -13,10 +13,10 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T09:30:28Z",
-  "endedAtUtc": "2026-12-21T09:30:32Z",
+  "startedAtUtc": "2026-12-21T23:48:07Z",
+  "endedAtUtc": "2026-12-21T23:48:10Z",
   "baseline": {
-    "head": "9f34264d4034e472b6a5aaa66b0884f81480940a",
+    "head": "4dd2d62250a36160fa0598209bb6e0d95d72937b",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -24,7 +24,7 @@
     "hostVersion": "0.3.0-rc.4"
   },
   "environment": {
-    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -42,56 +42,56 @@
       "XDG_STATE_HOME",
       "__CF_USER_TEXT_ENCODING"
     ],
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
     "scratchIsolation": "fresh /tmp scratch; live profiles and pact state untouched"
   },
   "inputs": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
     "installedAsar": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
     "installedAsarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
     "pinnedHookSources": {
       "hooks.json": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
         "bytes": 7523,
         "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
       },
       "track_files.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
         "bytes": 23820,
         "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
       },
       "file_tracker.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
         "bytes": 9669,
         "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
       },
       "validate_handoff.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
         "bytes": 17776,
         "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
       },
       "acceptance_stall_gate.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
         "bytes": 110181,
         "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
       },
       "acceptance_stall_launcher.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
         "bytes": 1118,
         "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
       },
       "stop_background_gate.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
         "bytes": 2602,
         "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
       },
       "shared/turn_end_jobs.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
         "bytes": 2501,
         "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
       },
       "shared/turn_end_gate.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
         "bytes": 22388,
         "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
       }
@@ -103,8 +103,8 @@
         "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
       },
       "index.js": {
-        "bytes": 150977,
-        "sha256": "c938b16891e31ea7cf0922525ec895fcb1978a67e01eec5a2a5a19bc41958bb2"
+        "bytes": 151289,
+        "sha256": "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"
       },
       "lib/decisions.js": {
         "bytes": 29294,
@@ -135,8 +135,8 @@
         "sha256": "b8e84a84f8059636c1918b6a712416910dd9f56d0cdb13da904847a95befe2d6"
       },
       "lib/state_paths.js": {
-        "bytes": 31091,
-        "sha256": "fba13095caa562b5bed5a436618fc81cdafbe684980b43c499ef32878432ff65"
+        "bytes": 31449,
+        "sha256": "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"
       },
       "lib/tasks.js": {
         "bytes": 20845,
@@ -183,14 +183,14 @@
     {
       "argv": [
         "/Users/mj/n/bin/node",
-        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/tools/parity_evidence/host_contract_probe.mjs",
-        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_evidence/host_contract_probe.mjs",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
         "<fresh-scratch>",
         "/Users/mj/.pyenv/versions/3.14.6/bin/python3"
       ],
-      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
       "exitCode": 0,
-      "durationMs": 3563.5
+      "durationMs": 3239.3
     }
   ],
   "expected": {
@@ -214,7 +214,7 @@
   },
   "observed": {
     "environment": {
-      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20",
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -250,7 +250,7 @@
         },
         "boundariesOrchestrator": {
           "path": "tools/parity_evidence/boundaries.py",
-          "sha256": "26436009faf6d7dac8b7b1d557902254ce688cef76d9e5e05f983703b0e4d414"
+          "sha256": "27442675885d5deebdfaa0c2965ee144aed0194f37cbe538b6fa18b5e70fdd52"
         }
       },
       "installedAsar": {
@@ -307,47 +307,47 @@
       },
       "pinnedHookSources": {
         "hooks.json": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
           "bytes": 7523,
           "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
         },
         "track_files.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
           "bytes": 23820,
           "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
         },
         "file_tracker.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
           "bytes": 9669,
           "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
         },
         "validate_handoff.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
           "bytes": 17776,
           "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
         },
         "acceptance_stall_gate.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
           "bytes": 110181,
           "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
         },
         "acceptance_stall_launcher.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
           "bytes": 1118,
           "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
         },
         "stop_background_gate.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
           "bytes": 2602,
           "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
         },
         "shared/turn_end_jobs.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
           "bytes": 2501,
           "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
         },
         "shared/turn_end_gate.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
           "bytes": 22388,
           "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
         }
@@ -358,8 +358,8 @@
           "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
         },
         "index.js": {
-          "bytes": 150977,
-          "sha256": "c938b16891e31ea7cf0922525ec895fcb1978a67e01eec5a2a5a19bc41958bb2"
+          "bytes": 151289,
+          "sha256": "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"
         },
         "lib/decisions.js": {
           "bytes": 29294,
@@ -390,8 +390,8 @@
           "sha256": "b8e84a84f8059636c1918b6a712416910dd9f56d0cdb13da904847a95befe2d6"
         },
         "lib/state_paths.js": {
-          "bytes": 31091,
-          "sha256": "fba13095caa562b5bed5a436618fc81cdafbe684980b43c499ef32878432ff65"
+          "bytes": 31449,
+          "sha256": "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"
         },
         "lib/tasks.js": {
           "bytes": 20845,
@@ -411,8 +411,8 @@
         }
       }
     },
-    "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-integration-2026-12-20 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
-    "timestamp": "2026-12-21T09:30:28.799Z",
+    "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
+    "timestamp": "2026-12-21T23:48:07.965Z",
     "observation": {
       "boundary": "controlled synthetic canonical tools/pre-execute event through the real adapter wire and real pinned-hook worker; NOT a live installed-host invocation",
       "controlKind": "direct ctx.emit of a controlled synthetic canonical uppercase Write event (hook-frame-shaped fixture), evaluated by the real adapter listener and real pinned-hook worker",
@@ -570,8 +570,8 @@
   "rawArtifacts": [
     {
       "path": "boundaries/host-contract-report.json",
-      "bytes": 308200,
-      "sha256": "dec731eec9bc315166753576a202dda2879b38cba6b7a34ceff4c9cc54cdee77"
+      "bytes": 308132,
+      "sha256": "20f496b8b463e478d77539edebd58183b70d21ffc9e65c13df46ab15894e0c27"
     }
   ],
   "controls": {
