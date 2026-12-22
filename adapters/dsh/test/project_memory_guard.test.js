@@ -1001,6 +1001,11 @@ test('sec_r2_01_alias_and_canonical_spellings_share_one_canonical_lock', (t) => 
   const root = fs.mkdtempSync('/tmp/pact-guard-alias-lock-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const physicalRoot = fs.realpathSync(root);
+  // On macOS /tmp is a symlink (for example to /private/tmp), so the raw
+  // mkdtemp path is a genuine lexical alias of physicalRoot. On Linux /tmp
+  // is already physical: root === physicalRoot, so the raw-root spelling is
+  // the canonical spelling and only symlink variants provide real aliases.
+  const rawRootIsAlias = root !== physicalRoot;
   const lockNameFor = (canonicalTarget) => crypto.createHash('sha256').update(canonicalTarget, 'utf8').digest('hex') + '.lock';
   const exercise = ({ label, aliasTarget, canonicalTarget }) => {
     const stateRoot = path.join(root, 'state-' + label);
@@ -1065,7 +1070,8 @@ test('sec_r2_01_alias_and_canonical_spellings_share_one_canonical_lock', (t) => 
     assert.deepEqual(fs.readdirSync(expectedLockDir), [], label + ': release leaves no lock or staging files');
   };
   // Existing target fixture: one physical document reachable by symlinked
-  // project directory and by the raw /tmp spelling of the project directory.
+  // project directory on every platform, and by the raw /tmp spelling where
+  // that spelling is genuinely distinct from physicalRoot.
   const existingReal = path.join(physicalRoot, 'existing-real');
   fs.mkdirSync(path.join(existingReal, '.claude'), { recursive: true });
   const existingCanonical = path.join(existingReal, '.claude', 'CLAUDE.md');
@@ -1073,21 +1079,26 @@ test('sec_r2_01_alias_and_canonical_spellings_share_one_canonical_lock', (t) => 
   const existingLink = path.join(physicalRoot, 'existing-link');
   fs.symlinkSync(existingReal, existingLink, 'dir');
   const symlinkExistingAlias = path.join(existingLink, '.claude', 'CLAUDE.md');
-  const nativeExistingAlias = path.join(root, 'existing-real', '.claude', 'CLAUDE.md');
   assert.equal(fs.realpathSync(symlinkExistingAlias), existingCanonical);
   exercise({ label: 'symlink-existing', aliasTarget: symlinkExistingAlias, canonicalTarget: existingCanonical });
-  exercise({ label: 'native-existing', aliasTarget: nativeExistingAlias, canonicalTarget: existingCanonical });
+  if (rawRootIsAlias) {
+    const nativeExistingAlias = path.join(root, 'existing-real', '.claude', 'CLAUDE.md');
+    exercise({ label: 'native-existing', aliasTarget: nativeExistingAlias, canonicalTarget: existingCanonical });
+  }
   // Absent target fixture: neither .claude nor CLAUDE.md exists. Both alias
-  // spellings must resolve to the physical existing directory plus missing tail.
+  // spellings must resolve to the physical existing directory plus missing tail:
+  // the symlink always, and the raw root wherever it is genuinely distinct.
   const absentReal = path.join(physicalRoot, 'absent-real');
   fs.mkdirSync(absentReal);
   const absentLink = path.join(physicalRoot, 'absent-link');
   fs.symlinkSync(absentReal, absentLink, 'dir');
   const absentCanonical = path.join(absentReal, '.claude', 'CLAUDE.md');
   const symlinkAbsentAlias = path.join(absentLink, '.claude', 'CLAUDE.md');
-  const nativeAbsentAlias = path.join(root, 'absent-real', '.claude', 'CLAUDE.md');
   exercise({ label: 'symlink-absent', aliasTarget: symlinkAbsentAlias, canonicalTarget: absentCanonical });
-  exercise({ label: 'native-absent', aliasTarget: nativeAbsentAlias, canonicalTarget: absentCanonical });
+  if (rawRootIsAlias) {
+    const nativeAbsentAlias = path.join(root, 'absent-real', '.claude', 'CLAUDE.md');
+    exercise({ label: 'native-absent', aliasTarget: nativeAbsentAlias, canonicalTarget: absentCanonical });
+  }
   // No alias spelling created the absent target or its missing parent.
   assert.equal(fs.existsSync(path.join(absentReal, '.claude')), false);
   assert.deepEqual(fs.readdirSync(absentReal), []);

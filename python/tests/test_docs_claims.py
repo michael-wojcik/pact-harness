@@ -808,8 +808,8 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
         assert not missing, label + " missing:\n" + "\n".join(missing)
 
     # Revision 38 section 47 is the only controlling addendum; Revision 37 section 46 and earlier are dated history.
-    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 40)")
-    assert plan.count("Revision 40 and Section 49 control ") == 1
+    assert plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 41)")
+    assert plan.count("Revision 41 and Section 50 control ") == 1
     r23_history = plan.index("## 36. Revision 27 Addendum")
     r24_history = plan.index("## 37. Revision 28 Addendum")
     r26_history = plan.index("## 38. Revision 29 Addendum")
@@ -861,14 +861,14 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     plan_controlling = plan[current:]
     plan_active = plan[:r23_history]
     for historical_round in (plan_r23_history, plan_r24_history, plan_r26_history, plan_r27_history, plan_r28_history, plan_r29_history, plan_r30_history, plan_r31_history, plan_r32_history, plan_r33_history, plan_r34_history, plan_r35_history, plan_r36_history):
-        assert "(historical; superseded by Revision 40 §49)" in historical_round
-    assert "(historical; superseded by Revision 40 §49)" in plan_r31_history[:300]
+        assert "(historical; superseded by Revision 41 §50)" in historical_round
+    assert "(historical; superseded by Revision 41 §50)" in plan_r31_history[:300]
     assert "At that earlier Round-23 freeze, Revision 27 was the controlling truth reconciliation recorded below." in plan_r23_history
     assert "At that earlier freeze Revision 28 was the controlling Round-24 truth reconciliation" in plan_r24_history
     assert "At the earlier Round-26 freeze, Revision 29 was the controlling truth reconciliation after fresh review" in plan_r26_history
     assert "At the earlier Round-27 freeze, Revision 30 was the controlling Round-27 reconciliation; this section is retained as historical record only." in plan_r27_history
     assert "At the earlier Round-28 freeze, Revision 31 was the controlling Round-28 truth and truth-test reconciliation" in plan_r28_history
-    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 40 §49." in plan_r29_history
+    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 41 §50." in plan_r29_history
     assert "At the earlier Round-30 freeze, Round-30 was the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01." in plan_r30_history
     assert "Round-30 is the controlling truth" not in plan_controlling
     assert "Round-35 is the controlling truth and truth-test reconciliation for two confirmed P3 archive-writer truth-contract defects on the integrated PR #64 branch: F-R34-SEC-01, mode-check ordering, and D-R34-01, exception-contract overstatement." in plan_r35_history
@@ -878,7 +878,7 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert "Round-33 was the controlling truth and truth-test reconciliation for anchored evidence-archive hardening on the integrated PR #64 branch." in plan_r33_history
     assert "Round-32 is the controlling truth" not in plan_controlling
     assert "At the earlier Round-32 freeze, Round-32 was the controlling truth" in plan_r32_history
-    assert "its absolute archive wording is withdrawn and corrected by Revision 40 §49" in plan_r32_history
+    assert "its absolute archive wording is withdrawn and corrected by Revision 41 §50" in plan_r32_history
     assert "At the earlier Round-31 freeze, Round-31 was the controlling truth and truth-test reconciliation for the merged PR #64 delivery." in plan_r31_history
     assert "Round-31 introduces no new gate verdict, parity verdict or promotion" in plan_r31_history
     assert "Round-33 changes only Python evidence-generation archive tooling and its focused tests" in plan_r33_history
@@ -1620,7 +1620,7 @@ def test_round26_stage1_active_truth_rejects_dated_current_and_bounds_fingerprin
     plan_controlling = plan[plan.index("### 38.8 Fingerprint mode canonicalization portability"):]
     assert "## 38. Revision 29 Addendum" in plan
     assert "## 39. Revision 30 Addendum" in plan
-    assert "historical; superseded by Revision 40 §49" in plan
+    assert "historical; superseded by Revision 41 §50" in plan
     for pattern in stale_current:
         assert not re.search(pattern, plan_controlling, re.I), pattern
 
@@ -2133,7 +2133,7 @@ def test_round29_inflight_disposal_and_malformed_custom_consent_truth_are_bounde
     # The controlling plan uses its own precise wording for both corrections,
     # coverage honesty, every carried limit and the strict sidecar classifier.
     for phrase in [
-        "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 40 §49.",
+        "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 41 §50.",
         "The first closes a bounded in-flight continuation cleanup race for agent/turn-stopping handlers across session disposal in adapters/dsh/index.js.",
         "The second hardens AskUserQuestion answer normalization in adapters/dsh/lib/tools.js so malformed non-string custom values beside a selected offered label never collapse into a raw click.",
         "Both corrections alter adapter behavior only; this reconciliation changes only its owned tracked documentation, canonical matrices and truth tests.",
@@ -2410,13 +2410,13 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
     for stale in stale_consent:
         assert stale not in acceptance, stale
 
-    active_marker = "## 49. Revision 40 Addendum"
+    active_marker = "## 50. Revision 41 Addendum"
     r34_history_marker = "## 46. Revision 37 Addendum"
     r33_history_marker = "## 45. Revision 36 Addendum"
     r32_history_marker = "## 44. Revision 35 Addendum"
     r31_history_marker = "## 43. Revision 34 Addendum"
     r30_marker = "## 42. Revision 33 Addendum"
-    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 40)"
+    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 41)"
     active_index = plan.index(active_marker)
     r34_history_index = plan.index(r34_history_marker)
     r33_history_index = plan.index(r33_history_marker)
@@ -2426,10 +2426,10 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
     history = plan[:r30_index]
     controlling = plan[r30_index:r31_history_index]
     plan_claims = [
-  "## 42. Revision 33 Addendum — Round-30 docs-only malformed-custom consent truth correction RT29-DOC-01 (historical; superseded by Revision 40 §49)",
+  "## 42. Revision 33 Addendum — Round-30 docs-only malformed-custom consent truth correction RT29-DOC-01 (historical; superseded by Revision 41 §50)",
   "At the earlier Round-30 freeze, Round-30 was the controlling truth and truth-test reconciliation for the accepted documentation-only correction RT29-DOC-01.",
   "reconciles active prose, canonical matrices and truth tests with adapter behavior already correctly implemented and accepted in Round 29",
-  "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 40 §49.",
+  "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 41 §50.",
   "substantive Round-29 JavaScript-only product corrections remain landed and in force unchanged",
   "Round-28 synchronous disposal deletion remains historical and incomplete for that asynchronous race.",
   "Round-24 and Round-26 substantive landed truth and the Round-27 diagnostic provenance behavior remain carried forward.",
@@ -2457,16 +2457,16 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
     assert _missing(controlling, plan_claims) == []
     for stale in stale_consent:
         assert stale not in controlling, stale
-    assert "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 40 §49." in controlling
-    assert "Revision 40 and Section 49 control current truth." in plan[:12000]
+    assert "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 41 §50." in controlling
+    assert "Revision 41 and Section 50 control current truth." in plan[:12000]
     assert "Revision 33 and Section 42 controlled current truth at that earlier freeze." in history
-    assert plan[active_index:].startswith(active_marker + " — Round-37 Linux Python 3.12 probe-fork portability maintenance candidate truth reconciliation (controlling)")
+    assert plan[active_index:].startswith(active_marker + " — Round-38 test-only fixture portability for the native /tmp spelling maintenance candidate truth reconciliation (controlling)")
     assert "Revision 34 §43 record is retained as dated historical provenance" in plan[r32_history_index:r33_history_index]
     assert "The Revision 34 §43 record is retained as dated historical provenance" in plan[r32_history_index:r33_history_index]
     assert "Round-31 was the controlling truth and truth-test reconciliation for the merged PR #64 delivery." in plan[r31_history_index:active_index]
     assert "## 41. Revision 32 Addendum" in history
-    assert "(historical; superseded by Revision 40 §49)" in history
-    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 40 §49." in history
+    assert "(historical; superseded by Revision 41 §50)" in history
+    assert "At the earlier Round-29 freeze, Revision 32 was the controlling Round-29 truth and truth-test reconciliation for two accepted JavaScript-only product corrections; this section is retained as historical record only and superseded by Revision 41 §50." in history
     assert "Round-29 is the controlling truth" not in history and "Revision 32 is the controlling Round-29" not in history
     # Historical older wording remains verbatim as dated record, not active truth.
     for old_record in (
@@ -2589,7 +2589,7 @@ def test_round30_docs_only_malformed_custom_consent_correction_is_bounded():
 
     plan_replacements = [
         (
-            "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 40 §49.",
+            "Revision 32 §41 is retained as historical record only and superseded by controlling Revision 41 §50.",
             "Revision 32 §41 remains the active controlling rule and Revision 33 §42 is decorative history.",
         ),
         (
@@ -2651,8 +2651,8 @@ def test_round31_merged_pr64_integration_truth_is_bounded():
     active_r32_plan = _plain(raw_plan[r32_start:])
     earlier_plan = _plain(raw_plan[:r31_start])
 
-    assert raw_plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 40)\n")
-    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 40)"
+    assert raw_plan.startswith("# DSH Behavioral Parity Remediation Plan (Revision 41)\n")
+    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 41)"
     assert raw_plan.count("(controlling)") == 1
     r33_start = raw_plan.index("## 45. Revision 36 Addendum")
     r34_start = raw_plan.index("## 46. Revision 37 Addendum")
@@ -2666,20 +2666,20 @@ def test_round31_merged_pr64_integration_truth_is_bounded():
     assert raw_plan.count("Revision 36 §45") == 0
     assert raw_plan.count("(historical; superseded by Revision 36 §45)") == 0
     assert raw_plan.count("Revision 37 §46") == 0
-    assert raw_plan.count("Revision 40 §49") == 62
-    assert raw_plan.count("(historical; superseded by Revision 40 §49)") == 35
+    assert raw_plan.count("Revision 41 §50") == 64
+    assert raw_plan.count("(historical; superseded by Revision 41 §50)") == 36
     assert raw_plan.count("Revision 34 and Section 43 control ") == 0
     assert raw_plan.count("Revision 34 and Section 43 controlled") == 3
     assert raw_plan.count("Revision 37 and Section 46 controlled") == 5
     assert raw_plan.count("Revision 37 and Section 46 control ") == 0
     assert raw_plan.count("Revision 39 and Section 48 control ") ==2
     assert "# DSH Behavioral Parity Remediation Plan (Revision 34)" not in raw_plan
-    assert "## 43. Revision 34 Addendum — Round-31 merged PR #64 integration truth reconciliation and Kimi legacy failure boundary (historical; superseded by Revision 40 §49)" in raw_plan
-    assert "(historical; superseded by Revision 40 §49)\n\n### 43.1" in raw_plan
-    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 40 §49)" in active_r32_plan
-    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 40 §49)" in active_r33_plan
-    assert "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (historical; superseded by Revision 40 §49)" in active_r34_plan
-    assert "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 40 §49)" in active_r35_plan
+    assert "## 43. Revision 34 Addendum — Round-31 merged PR #64 integration truth reconciliation and Kimi legacy failure boundary (historical; superseded by Revision 41 §50)" in raw_plan
+    assert "(historical; superseded by Revision 41 §50)\n\n### 43.1" in raw_plan
+    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 41 §50)" in active_r32_plan
+    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 41 §50)" in active_r33_plan
+    assert "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (historical; superseded by Revision 41 §50)" in active_r34_plan
+    assert "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 41 §50)" in active_r35_plan
     assert "**Historical Round-31 status record, superseded by the Round-32 status above and retained for provenance only.**" in raw_plan
     assert "**Status:** Round-31 is the controlling truth" not in raw_plan
     assert "Round-31 is the controlling truth" not in readme
@@ -2688,7 +2688,7 @@ def test_round31_merged_pr64_integration_truth_is_bounded():
     assert "Round-31 was the controlling truth and truth-test reconciliation for the merged PR #64 delivery." in historical_r31_plan
     assert "Revision 34 and Section 43 controlled current truth." in historical_r31_plan
     assert "Revision 33 and Section 42 controlled current truth at that earlier freeze." in earlier_plan
-    assert "Revision 40 and Section 49 control current truth." in plan
+    assert "Revision 41 and Section 50 control current truth." in plan
     assert "Round-31 was the controlling truth" in _plain(next(line for line in raw_plan.splitlines() if line.startswith("**Historical Round-31 status record")))
 
     r31_readme_line = next(line for line in raw_readme.splitlines() if line.startswith("**Historical Round-31 record"))
@@ -2856,23 +2856,23 @@ def test_round32_evidence_archive_normalization_truth_is_bounded():
     plan_r32_history = _plain(plan_raw[r32_start:r33_start])
     plan_history = _plain(plan_raw[r31_start:r32_start])
 
-    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 40)"
+    assert plan_raw.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 41)"
     assert plan_raw.count("(controlling)") == 1
-    assert plan_raw.splitlines()[2].startswith("**Status:** Round-37 is the maintenance-candidate truth and truth-test reconciliation for the Linux Python 3.12 probe-fork portability repair to the original-driver G58 scenario.")
-    assert "**Historical Round-34 status record" in plan_r34_history and "its claims that exact mode is checked before fchmod and that later normalization failures propagate raw exceptions are withdrawn and corrected by Revision 40 §49." in plan_r34_history
+    assert plan_raw.splitlines()[2].startswith("**Status:** Round-38 is the maintenance-candidate truth and truth-test reconciliation for the test-only fixture portability repair to the native /tmp spelling in the project-memory ownership-guard canonical-lock test.")
+    assert "**Historical Round-34 status record" in plan_r34_history and "its claims that exact mode is checked before fchmod and that later normalization failures propagate raw exceptions are withdrawn and corrected by Revision 41 §50." in plan_r34_history
     assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (controlling)" not in plan_active
     assert "**Status:** Round-32 is the controlling truth" not in plan_raw
-    assert "**Historical Round-32 status record, superseded by the Round-33 status above and retained for provenance only; its absolute archive wording is withdrawn and corrected by Revision 40 §49.** At the earlier Round-32 freeze, Round-32 was the controlling truth and truth-test reconciliation for bounded evidence-archive normalization hygiene on the integrated PR #64 branch." in plan_r32_history
+    assert "**Historical Round-32 status record, superseded by the Round-33 status above and retained for provenance only; its absolute archive wording is withdrawn and corrected by Revision 41 §50.** At the earlier Round-32 freeze, Round-32 was the controlling truth and truth-test reconciliation for bounded evidence-archive normalization hygiene on the integrated PR #64 branch." in plan_r32_history
     assert "At that earlier freeze, Revision 35 and Section 44 controlled current truth." in plan_r32_history
     assert "Revision 37 and Section 46 control current truth." not in plan_active
-    assert "Revision 40 and Section 49 control current truth." in raw_plan.splitlines()[2]
+    assert "Revision 41 and Section 50 control current truth." in raw_plan.splitlines()[2]
     assert "Revision 37 and Section 46 controlled current truth." in plan_r34_history
     assert "Revision 36 and Section 45 controlled current truth." in plan_r33_history
     assert "Round-31 was the controlling truth and truth-test reconciliation for the merged PR #64 delivery." in plan_history
-    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 40 §49)" in plan_r32_history
-    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 40 §49)" in plan_r33_history
-    assert "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (historical; superseded by Revision 40 §49)" in plan_r34_history
-    assert "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 40 §49)" in plan_active
+    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 41 §50)" in plan_r32_history
+    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 41 §50)" in plan_r33_history
+    assert "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (historical; superseded by Revision 41 §50)" in plan_r34_history
+    assert "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 41 §50)" in plan_active
     assert "## 43. Revision 34 Addendum" in plan_raw and "(controlling)" not in plan_raw[plan_raw.index("## 43."):r33_start]
     for heading in ("### 44.1 Scope and status", "### 44.2 Evidence archive normalization contract and read-only verification", "### 44.3 Candidate identities and dated observations", "### 44.4 Truth tests and negative controls", "### 44.5 Evidence posture and carried limits"):
         assert heading in plan_r32_history, heading
@@ -2955,7 +2955,7 @@ def test_round32_evidence_archive_normalization_truth_is_bounded():
         assert surface.count(r32_past_open) == 1, label
     assert "**Historical Round-32 record, superseded by the Round-33 record above and retained for provenance only; its absolute archive wording is withdrawn and corrected by the Round-33 record.**" in readme
     assert "**Historical Round-32 record, superseded by the Round-33 record above and retained for provenance only; its absolute archive wording is withdrawn and corrected by the Round-33 record.**" in dsh_manual_only
-    assert "its absolute archive wording is withdrawn and corrected by Revision 40 §49." in plan_r32_history
+    assert "its absolute archive wording is withdrawn and corrected by Revision 41 §50." in plan_r32_history
 
     # The dated R32 living paragraph is also explicitly historical and uses past tense.
     living_round32_old = [
@@ -3106,25 +3106,25 @@ def test_round33_anchored_evidence_archive_hardening_truth_is_bounded():
     plan_r34_history = _plain(raw_plan[r34_start:r35_start])
     plan_active = _plain(raw_plan[r35_start:])
 
-    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 40)"
+    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 41)"
     assert raw_plan.count("(controlling)") == 1
     assert raw_plan.count("Revision 37 §46") == 0
-    assert raw_plan.count("Revision 40 §49") == 62
-    assert raw_plan.count("(historical; superseded by Revision 40 §49)") == 35
-    assert raw_plan.count("Revision 40 and Section 49 control ")==1
+    assert raw_plan.count("Revision 41 §50") == 64
+    assert raw_plan.count("(historical; superseded by Revision 41 §50)") == 36
+    assert raw_plan.count("Revision 41 and Section 50 control ")==1
     assert raw_plan.count("Revision 37 and Section 46 controlled") == 5
     assert raw_plan.count("Revision 35 §44") == 1
     assert raw_plan.count("Revision 34 and Section 43 controlled") == 3
-    assert raw_plan.splitlines()[2].startswith("**Status:** Round-37 is the maintenance-candidate truth and truth-test reconciliation for the Linux Python 3.12 probe-fork portability repair to the original-driver G58 scenario.")
-    assert "**Historical Round-34 status record" in plan_r34_history and "withdrawn and corrected by Revision 40 §49." in plan_r34_history
+    assert raw_plan.splitlines()[2].startswith("**Status:** Round-38 is the maintenance-candidate truth and truth-test reconciliation for the test-only fixture portability repair to the native /tmp spelling in the project-memory ownership-guard canonical-lock test.")
+    assert "**Historical Round-34 status record" in plan_r34_history and "withdrawn and corrected by Revision 41 §50." in plan_r34_history
     assert "**Status:** Round-33 is the controlling truth" not in _plain(raw_plan)
     assert "**Status:** Round-34 is the controlling truth" not in _plain(raw_plan)
-    assert "Revision 40 and Section 49 control current truth." in raw_plan.splitlines()[2]
-    assert "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (historical; superseded by Revision 40 §49)" in plan_r34_history
-    assert "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 40 §49)" in plan_active
-    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 40 §49)" in plan_controlling
-    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 40 §49)" in plan_r32_history
-    assert "its absolute archive wording is withdrawn and corrected by Revision 40 §49." in plan_r32_history
+    assert "Revision 41 and Section 50 control current truth." in raw_plan.splitlines()[2]
+    assert "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (historical; superseded by Revision 41 §50)" in plan_r34_history
+    assert "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 41 §50)" in plan_active
+    assert "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 41 §50)" in plan_controlling
+    assert "## 44. Revision 35 Addendum — Round-32 evidence archive normalization hygiene and carried merged PR #64 truth (historical; superseded by Revision 41 §50)" in plan_r32_history
+    assert "its absolute archive wording is withdrawn and corrected by Revision 41 §50." in plan_r32_history
     assert "At that earlier freeze, Revision 35 and Section 44 controlled current truth." in plan_r32_history
     for heading in (
         "### 45.1 Scope and status",
@@ -3208,7 +3208,7 @@ def test_round33_anchored_evidence_archive_hardening_truth_is_bounded():
     assert "**Historical Round-32 technical note, superseded by the Round-33 record above and retained for provenance only; its overbroad archive wording is withdrawn and corrected by the Round-33 record.**" in readme
     assert "**Historical Round-32 technical note, superseded by the Round-33 record above and retained for provenance only; its overbroad archive wording is withdrawn and corrected by the Round-33 record.**" in dsh_manual_only
     assert "its overbroad archive wording is withdrawn and corrected by the Round-33 record.**" not in plan_r32_history
-    assert "its absolute archive wording is withdrawn and corrected by Revision 40 §49." in plan_r32_history
+    assert "its absolute archive wording is withdrawn and corrected by Revision 41 §50." in plan_r32_history
 
     # Positive contract facts: scope, anchored descriptor operations, non-transactional limits and read-only verification.
     facts = [
@@ -3388,28 +3388,28 @@ def test_round34_docstring_only_archive_writer_truth_is_bounded():
     assert note.startswith(note_open) and living.startswith(living_open)
 
     # Plan control transitions: exactly one active addendum; older sections remain dated historical provenance.
-    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 40)"
+    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 41)"
     assert raw_plan.count("(controlling)") == 1
     assert raw_plan.count("Revision 37 §46") == 0
-    assert raw_plan.count("Revision 40 §49") == 62
-    assert raw_plan.count("(historical; superseded by Revision 40 §49)") == 35
-    assert raw_plan.count("Revision 40 and Section 49 control ")==1
+    assert raw_plan.count("Revision 41 §50") == 64
+    assert raw_plan.count("(historical; superseded by Revision 41 §50)") == 36
+    assert raw_plan.count("Revision 41 and Section 50 control ")==1
     assert raw_plan.count("Revision 37 and Section 46 controlled") == 5
     assert raw_plan.count("Revision 36 §45") == 0
     assert raw_plan.count("Revision 35 §44") == 1
     assert "At that earlier freeze, Revision 36 and Section 45 controlled current truth." in plan_r33_history
-    assert raw_plan.splitlines()[2].startswith("**Status:** Round-37 is the maintenance-candidate truth and truth-test reconciliation for the Linux Python 3.12 probe-fork portability repair to the original-driver G58 scenario.")
+    assert raw_plan.splitlines()[2].startswith("**Status:** Round-38 is the maintenance-candidate truth and truth-test reconciliation for the test-only fixture portability repair to the native /tmp spelling in the project-memory ownership-guard canonical-lock test.")
     # Original R34 payload survives as a verbatim dated historical quotation and in matrix history, never as current control.
     assert raw_plan.count(note) == 2 and plan_r34_history.count(note) == 1 and plan_active.count(note) == 0
     assert "**Status:** Round-34 is the controlling truth" not in _plain(raw_plan) and "**Status:** Round-33 is the controlling truth" not in plan
-    assert "withdrawn and corrected by Revision 40 §49." in plan_r34_history
-    assert "Revision 40 and Section 49 control current truth." in raw_plan.splitlines()[2]
+    assert "withdrawn and corrected by Revision 41 §50." in plan_r34_history
+    assert "Revision 41 and Section 50 control current truth." in raw_plan.splitlines()[2]
     assert "Revision 37 and Section 46 controlled current truth." in plan_r34_history
-    active_r35_heading = "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 40 §49)"
+    active_r35_heading = "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 41 §50)"
     assert active_r35_heading in plan_active_raw and raw_plan.count(active_r35_heading) == 1
-    r34_heading = "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (historical; superseded by Revision 40 §49)"
+    r34_heading = "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (historical; superseded by Revision 41 §50)"
     assert r34_heading in plan_r34_history and r34_heading not in plan_active_raw
-    r33_heading = "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 40 §49)"
+    r33_heading = "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 41 §50)"
     assert r33_heading in plan_r33_history and r33_heading not in plan_active_raw
     for heading in (
         "### 46.1 Scope and status",
@@ -3655,24 +3655,24 @@ def test_round35_archive_writer_two_phase_and_bounded_exceptions_truth_is_guarde
     assert note.startswith(note_open) and living.startswith(living_open)
 
     # One active addendum controls; older sections and quoted inaccurate records are historical provenance only.
-    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 40)"
+    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 41)"
     assert raw_plan.count("(controlling)") == 1
-    assert raw_plan.count("Revision 40 §49") == 62
-    assert raw_plan.count("(historical; superseded by Revision 40 §49)") == 35
-    assert raw_plan.count("Revision 40 and Section 49 control ")==1
+    assert raw_plan.count("Revision 41 §50") == 64
+    assert raw_plan.count("(historical; superseded by Revision 41 §50)") == 36
+    assert raw_plan.count("Revision 41 and Section 50 control ")==1
     assert raw_plan.count("Revision 37 and Section 46 controlled") == 5
     assert raw_plan.count("Revision 36 §45") == 0
     assert raw_plan.count("Revision 35 §44") == 1
-    assert raw_plan.splitlines()[2].startswith("**Status:** Round-37 is the maintenance-candidate truth and truth-test reconciliation for the Linux Python 3.12 probe-fork portability repair to the original-driver G58 scenario.")
-    assert " Revision 40 and Section 49 control current truth." in raw_plan.splitlines()[2]
+    assert raw_plan.splitlines()[2].startswith("**Status:** Round-38 is the maintenance-candidate truth and truth-test reconciliation for the test-only fixture portability repair to the native /tmp spelling in the project-memory ownership-guard canonical-lock test.")
+    assert " Revision 41 and Section 50 control current truth." in raw_plan.splitlines()[2]
     assert raw_plan.count(note) == 2 and plan_active_raw.count(note) == 1 and plan_r34_history.count(note) == 0
     assert plan_active.count(note) == 1 and plan_active.count(note_open) == 1
     assert raw_plan.count(living) == 0 and plan_active.count(living) == 0
-    active_heading = "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 40 §49)"
+    active_heading = "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 41 §50)"
     assert active_heading in plan_active_raw and raw_plan.count(active_heading) == 1
-    r34_heading = "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (historical; superseded by Revision 40 §49)"
+    r34_heading = "## 46. Revision 37 Addendum — Round-34 docstring-only correction of archive-writer truth and non-transactional contract (historical; superseded by Revision 41 §50)"
     assert r34_heading in plan_r34_history and r34_heading not in plan_active_raw
-    r33_heading = "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 40 §49)"
+    r33_heading = "## 45. Revision 36 Addendum — Round-33 anchored evidence-archive hardening and withdrawal of overbroad Round-32 archive wording (historical; superseded by Revision 41 §50)"
     assert r33_heading in plan_r33_history and r33_heading not in plan_active_raw
     for heading in (
         "### 47.1 Scope and status",
@@ -3691,7 +3691,7 @@ def test_round35_archive_writer_two_phase_and_bounded_exceptions_truth_is_guarde
         "### 46.5 Evidence posture, boundary truth and carried limits",
     ):
         assert heading in plan_r34_history and heading not in plan_active_raw, heading
-    withdrawn_plan = "Historical Round-34 status record, superseded by the Round-35 status above and retained for provenance only; its claims that exact mode is checked before fchmod and that later normalization failures propagate raw exceptions are withdrawn and corrected by Revision 40 §49.** At the earlier Round-34 freeze the inaccurate Round-34 record read verbatim:"
+    withdrawn_plan = "Historical Round-34 status record, superseded by the Round-35 status above and retained for provenance only; its claims that exact mode is checked before fchmod and that later normalization failures propagate raw exceptions are withdrawn and corrected by Revision 41 §50.** At the earlier Round-34 freeze the inaccurate Round-34 record read verbatim:"
     assert raw_plan.count(withdrawn_plan) == 2 and plan_r34_history.count(withdrawn_plan) == 1
     assert withdrawn_plan not in plan_active and withdrawn_plan not in note and withdrawn_plan not in living
     withdrawn_record = "Historical Round-34 record, superseded by the Round-35 record above and retained for provenance only; its claims that exact mode was checked before fchmod and that later normalization failures propagate raw exceptions are withdrawn and corrected by the Round-35 record.** At that earlier freeze the inaccurate Round-34 record read verbatim:"
@@ -4021,9 +4021,11 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     r35_start = raw_plan.index("## 47. Revision 38 Addendum")
     r36_start = raw_plan.index("## 48. Revision 39 Addendum")
     r37_start = raw_plan.index("## 49. Revision 40 Addendum")
+    r38_start = raw_plan.index("## 50. Revision 41 Addendum")
     plan_r35_history = _plain(raw_plan[r35_start:r36_start])
     plan_r36_history = _plain(raw_plan[r36_start:r37_start])
-    plan_controlling = _plain(raw_plan[r37_start:])
+    plan_r37_history = _plain(raw_plan[r37_start:r38_start])
+    plan_controlling = _plain(raw_plan[r38_start:])
 
     note = 'Round-36 is the maintenance-candidate truth and truth-test reconciliation for the PR #64 CI-portability repairs on the integrated branch. It records the accepted candidate changes to process-snapshot admissibility, controlled boundary-fixture runtime selection and provenance preflight, atomic private activation-state creation, focused regressions and the measured Python collection census. Earlier accepted product and tooling behavior, including the merged Round-31 delivery and Kimi Code legacy-failure boundary, the archive contracts and all carried shadow, blocked, documentation-only and static-governance limits, remains landed. No installed-host ASAR or pinned vendor hook is changed, no new runtime arm, predicate, gate verdict, parity verdict, promotion or closure is created, and no final candidate fingerprint, official Round-36 evidence, reviewer approval or actual Linux CI outcome is claimed here. This maintenance candidate corrects reception of normal Linux process snapshots and startup ordering for the adapter-owned private state directory. Strict process rows still require positive pid, nonnegative ppid and pgid, nonempty state and normalized start; negative, nonnumeric, duplicate or malformed identities fail closed. Zero-PGID rows such as Linux kernel threads are admitted only as unrelated non-ownable rows: they can never form or authorize an owned anchor or signal. recordActivation now publishes its owner-only record atomically through writeStateFileAtomic with strictExisting:true, creating a missing private socket parent mode0700 under a loose umask while refusing a pre-existing broad or symlinked parent untouched. Controlled forge fixtures no longer borrow an ambient installed-host version or nonexistent macOS-only runtime paths; the official boundary path rechecks real clean read-only provenance before and after probing. Real-host boundary observations skip only when named prerequisites are absent; present-but-invalid dependencies still run and fail closed. These are bounded candidate repairs, not an assertion of full portability, universal containment or generic absolute parity.'
     living = 'Round-36 is the maintenance-candidate truth reconciliation for PR #64 CI-portability repairs with no installed-host patch, no final official evidence round and no promotion change. Receipt supervision in both the module and embedded runner copies admits strict rows with positive pid, nonnegative ppid and pgid, nonempty state and normalized ps-start; zero-PGID Linux kernel rows are unrelated non-ownable rows that cannot anchor or authorize a signal, while negative, nonnumeric, duplicate or malformed identities still fail closed. Positive pid==pgid leader anchoring, fresh matching revalidation, numeric signalling limits, scratch preservation and all earlier cleanup boundaries remain unchanged. Synthetic Linux rows exercised on this macOS host are dated scoped candidate controls, not an actual Linux CI result. recordActivation in adapters/dsh/index.js now calls writeStateFileAtomic with strictExisting:true for pact-harness/dsh-activation.json; the optional strictExisting flag defaults false and nonboolean values are rejected. A missing private directory is created mode0700 independently of umask and the record is atomically published mode0600 with no temporary file left; a pre-existing broad or symlinked parent is refused typed and untouched, so the bridge activation record can no longer poison worker socket-parent validation. Controlled tools/parity_evidence/probe_fork.py fixtures record hostVersion not-observed-controlled-fixture and fixtureHostVersionObserved false without invoking any installed dsh executable. They prefer an existing pinned interpreter path, fail rather than silently fall back if that present path is broken, otherwise use resolved sys.executable with selection current-sys-executable-fallback, and record the actual driverRuntime path, version, selection and zero version-observation exit code. Their restricted PATH contains only existing absolute directories from the active runtime, discoverable Node, inherited absolute entries and conventional system directories. tools/parity_evidence/boundaries.py requires validate_ext_evidence to show real_read_only_worktree, frozen_unchanged true and gitCleanlinessAssessed true before boundary baseline, host probing, script archiving or raw writing, and rechecks the same provenance before binding receipts after probing; fixture, legacy, unclean, unassessed or invalid provenance is refused with BoundaryContractError and no artifact. Real-host boundary observations are gated only by absence of the installed ASAR, dsh executable, Node, pinned Python or read-only frozen analysis paths, with declared reason prefix real installed-host parity prerequisites unavailable: ; present-but-invalid prerequisites still run and fail closed, while controlled fixtures run without that real-host gate. The skip inventory is 120 distinct sites (118 skip calls plus two module-level pytestmarks), including test_parity_boundaries.py::_require_real_host_prerequisites[skip_call#0]; the counted default-firing opt-in skip registry remains one. Candidate regressions also make the live-fingerprint concurrency test deterministic with a scoped gate and exact staging cleanup. The final edited tree is independently measured by pytest --collect-only: the freshly measured P8_COLLECTED at this maintenance candidate is 1849 collected tests, also recorded in the Python ledger; that collection count is not a complete-suite pass or official evidence. Round-36 truth edits change the source fingerprint. The last settled Round-35 official receipts, audit, dispositions, provenance, closure and supplemental sidecar remain historical proof only for their exact frozen Round-35 source and supply no candidate proof. Matrix data is not edited: the twelve witness and honest-limit tails retain the Round-35 note as the last official matrix record and historical chronology. No final Round-36 fingerprint, commit, receipt hash, run label, eligibility, reviewer approval or Linux CI outcome is anticipated or claimed. Only a new lead freeze, official emission and audit on the exact final source can establish final Round-36 evidence; strict receipt freshness is not weakened, and the excluded sidecar remains supplementary provenance only.'
@@ -4034,20 +4036,20 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     assert note.startswith(note_open) and living.startswith(living_open)
 
     # Revision 40 controls; the full Round-36 section and its old status remain verbatim as history.
-    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 40)"
+    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 41)"
     assert raw_plan.count("(controlling)") == 1
     current_status = raw_plan.splitlines()[2]
-    assert current_status.startswith("**Status:** Round-37 is the maintenance-candidate truth and truth-test reconciliation for the Linux Python 3.12 probe-fork portability repair to the original-driver G58 scenario.")
-    assert current_status.endswith(" Revision 40 and Section 49 control current truth.")
+    assert current_status.startswith("**Status:** Round-38 is the maintenance-candidate truth and truth-test reconciliation for the test-only fixture portability repair to the native /tmp spelling in the project-memory ownership-guard canonical-lock test.")
+    assert current_status.endswith(" Revision 41 and Section 50 control current truth.")
     assert note not in current_status and living not in current_status
-    assert raw_plan[r37_start:].startswith("## 49. Revision 40 Addendum — Round-37 Linux Python 3.12 probe-fork portability maintenance candidate truth reconciliation (controlling)")
-    assert raw_plan[r36_start:r37_start].startswith("## 48. Revision 39 Addendum — Round-36 PR #64 CI-portability maintenance candidate truth reconciliation (historical; superseded by Revision 40 §49)")
-    r35_heading = "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 40 §49)"
+    assert raw_plan[r37_start:r38_start].startswith("## 49. Revision 40 Addendum — Round-37 Linux Python 3.12 probe-fork portability maintenance candidate truth reconciliation (historical; superseded by Revision 41 §50)")
+    assert raw_plan[r36_start:r37_start].startswith("## 48. Revision 39 Addendum — Round-36 PR #64 CI-portability maintenance candidate truth reconciliation (historical; superseded by Revision 41 §50)")
+    r35_heading = "## 47. Revision 38 Addendum — Round-35 archive truth correction for two-phase mode validation and bounded exceptions (historical; superseded by Revision 41 §50)"
     assert r35_heading in plan_r35_history and r35_heading not in raw_plan[r36_start:]
-    assert "**Historical Round-35 status record, superseded by Revision 40 §49 and retained for provenance only.**" in raw_plan
-    assert "**Historical Round-36 status record, superseded by Revision 40 §49 and retained for provenance only.** At the earlier Round-36 maintenance-candidate freeze the record read verbatim: **Status:** Round-36 is the maintenance-candidate truth and truth-test reconciliation" in raw_plan
+    assert "**Historical Round-35 status record, superseded by Revision 41 §50 and retained for provenance only.**" in raw_plan
+    assert "**Historical Round-36 status record, superseded by Revision 41 §50 and retained for provenance only.** At the earlier Round-36 maintenance-candidate freeze the record read verbatim: **Status:** Round-36 is the maintenance-candidate truth and truth-test reconciliation" in raw_plan
     assert "Revision 39 and Section 48 control current truth." in plan_r36_history and "Revision 39 and Section 48 control current truth." not in current_status
-    assert "Revision 39 and Section 48 control current truth." not in plan_controlling and "Revision 40 and Section 49 control current truth." not in plan_r36_history
+    assert "Revision 39 and Section 48 control current truth." not in plan_controlling and "Revision 41 and Section 50 control current truth." not in plan_r36_history
     assert raw_plan.count(note) == 2 and raw_plan[r36_start:r37_start].count(note) == 1
     assert raw_plan.count(living) == 1 and plan_r36_history.count(living) == 1 and living not in plan_controlling
     assert note not in plan_controlling and "Round-35 is the controlling truth" not in plan_controlling
@@ -4107,7 +4109,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("R36 historical plan", plan_r36_history)):
         missing = _missing(surface, note_facts + living_facts)
         assert missing == [], (label, missing)
-    assert "P8_COLLECTED = 1851" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 1852" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
 
     # Current measured identities: only the two Round-37 candidate files changed; the other six retain R36 identities.
@@ -4166,24 +4168,30 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
 
 
 def test_round37_probe_fork_portability_truth_is_bounded():
-    """R37 records only the original-driver runtime prerequisite binding, measured candidate identities and test census; it neither rewrites frozen inputs nor claims official proof."""
+    """Historical R37 record: original-driver runtime prerequisite binding, measured candidate identities and census; retained verbatim after supersession and neither rewritten nor promoted."""
     raw_readme = _page("README.md")
     raw_dsh = _page("docs/platforms/dsh.md")
     raw_plan = _page("docs/plans/dsh-behavioral-parity-remediation.md")
-    note = next(line for line in raw_readme.splitlines() if line.startswith("Round-37 is the maintenance-candidate truth and truth-test reconciliation for the Linux Python 3.12 probe-fork portability repair to the original-driver G58 scenario."))
-    living = next(line for line in raw_readme.splitlines() if line.startswith("Round-37 is the maintenance-candidate truth reconciliation for the Linux Python 3.12 probe-fork portability repair with no installed-host patch"))
-    # The canonical note and living paragraph are pinned by their exact measured bytes.
+    note_prefix = "**Historical Round-37 record, superseded by the Round-38 maintenance-candidate record above and retained for provenance only.** At the earlier Round-37 maintenance-candidate freeze the record read verbatim: "
+    living_prefix = "**Historical Round-37 technical record, superseded by the active Round-38 technical record above and retained for provenance only.** At the earlier Round-37 maintenance-candidate freeze the paragraph read verbatim: "
+    note = next(line for line in raw_readme.splitlines() if line.startswith(note_prefix))[len(note_prefix):]
+    living = next(line for line in raw_readme.splitlines() if line.startswith(living_prefix))[len(living_prefix):]
+    # The historical canonical note and living paragraph keep their exact measured bytes.
     assert len(note) == 1200 and hashlib.sha256(note.encode("utf-8")).hexdigest() == "af0c4b20c006970f0db3ddbadc9efe50076e86922ac829295221fa0e007a568c"
     assert len(living) == 3685 and hashlib.sha256(living.encode("utf-8")).hexdigest() == "f79e67872ec25001fc1688684a19247b3f28475d95f08c9cdc007cfc99949517"
     readme = _plain(raw_readme)
     dsh_manual_only = _plain(raw_dsh[: raw_dsh.index("<!-- gate-matrix:begin -->")])
     r37_start = raw_plan.index("## 49. Revision 40 Addendum")
-    plan_controlling = _plain(raw_plan[r37_start:])
+    r38_start = raw_plan.index("## 50. Revision 41 Addendum")
+    plan_history = raw_plan[r37_start:r38_start]
+    plan_controlling = _plain(plan_history)
     assert raw_readme.count(note) == 1 and raw_readme.count(living) == 1
     assert raw_dsh.count(note) == 1 and raw_dsh.count(living) == 1
-    assert raw_plan[r37_start:].count(note) == 1 and raw_plan[r37_start:].count(living) == 1
-    assert raw_plan[r37_start:].startswith("## 49. Revision 40 Addendum — Round-37 Linux Python 3.12 probe-fork portability maintenance candidate truth reconciliation (controlling)")
-    assert raw_plan.splitlines()[2] == "**Status:** " + note + " Revision 40 and Section 49 control current truth."
+    assert plan_history.count(note) == 1 and plan_history.count(living) == 1
+    assert plan_history.startswith("## 49. Revision 40 Addendum — Round-37 Linux Python 3.12 probe-fork portability maintenance candidate truth reconciliation (historical; superseded by Revision 41 §50)")
+    historical_status = next(line for line in raw_plan.splitlines() if line.startswith("**Historical Round-37 status record"))
+    assert historical_status == "**Historical Round-37 status record, superseded by Revision 41 §50 and retained for provenance only.** At the earlier Round-37 maintenance-candidate freeze the record read verbatim: **Status:** " + note + " Revision 40 and Section 49 control current truth."
+    assert raw_plan.splitlines()[2].startswith("**Status:** Round-38 is the maintenance-candidate truth and truth-test reconciliation for the test-only fixture portability repair")
     note_facts = [
         "Round-37 is the maintenance-candidate truth and truth-test reconciliation for the Linux Python 3.12 probe-fork portability repair to the original-driver G58 scenario.",
         "It records the accepted candidate changes to tools/parity_evidence/probe_fork.py and its focused coverage in python/tests/test_parity_boundaries.py, together with the measured Python collection census.",
@@ -4216,7 +4224,7 @@ def test_round37_probe_fork_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 1851" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 1852" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Actual candidate file identities match only the two accepted tracked edits.
     expected_sources = {
@@ -4278,3 +4286,138 @@ def test_round37_probe_fork_portability_truth_is_bounded():
     assert note not in combined_matrices and living not in combined_matrices
     for label, surface in (("note", note), ("living", living), ("controlling plan", plan_controlling)):
         assert "is the controlling truth" not in surface and "is the maintenance-candidate truth and truth-test reconciliation for PR #64" not in surface, label
+
+
+def test_round38_native_tmp_fixture_portability_truth_is_bounded():
+    """R38 records only the accepted test-fixture portability correction, measured candidate identities and census; production behavior is unchanged and no R38 official proof is claimed."""
+    raw_readme = _page("README.md")
+    raw_dsh = _page("docs/platforms/dsh.md")
+    raw_plan = _page("docs/plans/dsh-behavioral-parity-remediation.md")
+    note = next(line for line in raw_readme.splitlines() if line.startswith("Round-38 is the maintenance-candidate truth and truth-test reconciliation for the test-only fixture portability repair to the native /tmp spelling"))
+    living = next(line for line in raw_readme.splitlines() if line.startswith("Round-38 is the maintenance-candidate truth reconciliation for the test-only fixture portability repair to the native /tmp spelling"))
+    assert len(note) == 1249 and hashlib.sha256(note.encode("utf-8")).hexdigest() == "84d30f21f436452048c9205778f01cb9bf05e2f1add1b0044a33a214e75f5a5a"
+    assert len(living) == 4125 and hashlib.sha256(living.encode("utf-8")).hexdigest() == "b36ba2ef4f41fe31f5275f5d1e9a6703e0c6fb49e7e309b001ee93b2d6505aa2"
+    assert _plain(note) == note and _plain(living) == living
+    assert "\n" not in note and "\n" not in living
+    readme = _plain(raw_readme)
+    dsh_manual_only = _plain(raw_dsh[: raw_dsh.index("<!-- gate-matrix:begin -->")])
+    r37_start = raw_plan.index("## 49. Revision 40 Addendum")
+    r38_start = raw_plan.index("## 50. Revision 41 Addendum")
+    plan_controlling = _plain(raw_plan[r38_start:])
+    assert raw_plan.splitlines()[0] == "# DSH Behavioral Parity Remediation Plan (Revision 41)"
+    assert raw_plan.count("Revision 41 §50") == 64
+    assert raw_plan.count("(historical; superseded by Revision 41 §50)") == 36
+    assert raw_plan.count("(controlling)") == 1
+    assert raw_plan.count("Revision 41 and Section 50 control ") == 1
+    assert raw_plan.splitlines()[2] == "**Status:** " + note + " Revision 41 and Section 50 control current truth."
+    assert plan_controlling.startswith("## 50. Revision 41 Addendum — Round-38 test-only fixture portability for the native /tmp spelling maintenance candidate truth reconciliation (controlling)")
+    assert raw_plan[r37_start:r38_start].startswith("## 49. Revision 40 Addendum — Round-37 Linux Python 3.12 probe-fork portability maintenance candidate truth reconciliation (historical; superseded by Revision 41 §50)")
+    assert r37_start < r38_start
+    assert raw_readme.count(note) == 1 and raw_readme.count(living) == 1
+    assert raw_dsh.count(note) == 1 and raw_dsh.count(living) == 1
+    assert raw_plan[r38_start:].count(note) == 1 and raw_plan[r38_start:].count(living) == 1
+    assert raw_readme.count("Historical Round-37 record") == 1 and raw_readme.count("Historical Round-37 technical record") == 1
+    assert raw_readme.index(note) < raw_readme.index("Historical Round-37 record")
+    assert raw_dsh.index(note) < raw_dsh.index("Historical Round-37 record")
+    note_facts = [
+        "Round-38 is the maintenance-candidate truth and truth-test reconciliation for the test-only fixture portability repair to the native /tmp spelling in the project-memory ownership-guard canonical-lock test.",
+        "It records the accepted candidate change to adapters/dsh/test/project_memory_guard.test.js together with the measured Python collection census.",
+        "Earlier accepted product and tooling behavior, including the Round-37 Linux Python 3.12 probe-fork portability repair, the merged Round-31 delivery and Kimi Code legacy-failure boundary, the archive contracts and all carried shadow, blocked, documentation-only and static-governance limits, remains landed.",
+        "Production adapter and guard code, installed-host ASAR, pinned vendor hooks and the runtime contract are unchanged; the correction neither removes canonicalization nor weakens alias contention assertions.",
+        "No new runtime arm, predicate, gate verdict, parity verdict, promotion or closure is created, and no final Round-38 fingerprint, official evidence, reviewer approval or actual Round-38 GitHub CI outcome is claimed here.",
+        "This is a bounded test-fixture portability repair for the native /tmp spelling, not an assertion of full portability, universal containment or generic absolute parity.",
+    ]
+    assert _missing(note, note_facts) == []
+    for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
+        assert _missing(surface, note_facts) == [], label
+    living_facts = [
+        "Round-38 is the maintenance-candidate truth reconciliation for the test-only fixture portability repair to the native /tmp spelling in the project-memory ownership-guard alias and canonical lock test with no production patch, no new gate behavior, no final official evidence round and no promotion change.",
+        "The reported Round-37 GitHub contract-and-pin Linux Node bridge run recorded 557 tests: 554 passing, one failing and two skipped.",
+        "Its sole failure was sec_r2_01_alias_and_canonical_spellings_share_one_canonical_lock at the native-existing fixture: the test creates root with fs.mkdtempSync('/tmp/pact-guard-alias-lock-') and compares it with physicalRoot = fs.realpathSync(root).",
+        "On macOS /tmp is a symbolic link, for example to /private/tmp, so the raw mkdtemp spelling is genuinely distinct from physicalRoot and is a lexical alias.",
+        "On Linux /tmp is already physical and root === physicalRoot, so the raw-root spelling is the canonical target and only symlink variants provide actual aliases.",
+        "The accepted candidate adds rawRootIsAlias = root !== physicalRoot.",
+        "The symlink-existing and symlink-absent arms remain unconditional on every platform.",
+        "The native-existing and native-absent arms, including their path construction and exercise calls, now run only inside if (rawRootIsAlias).",
+        "Where the raw root equals physicalRoot those two native arms are omitted instead of passing an identical spelling to the helper that correctly requires aliasTarget != canonicalTarget.",
+        "The canonicalization, live contention, release and target-untouched assertions are unchanged and still exercise the genuine symlink alias arms everywhere and the raw-root alias arms only where that alias exists.",
+        "Comments describe the platform distinction and conditional fixture scope.",
+        "Production adapters/dsh/lib/project-memory-guard.js and adapters/dsh/index.js are unchanged; no alias or lock behavior is changed, and no canonicalization or contention check is removed.",
+        "The accepted test candidate is adapters/dsh/test/project_memory_guard.test.js at 192773 bytes, 2980 lines, SHA-256 2377bcbac9dfb8196589d8278f3a04e709e1da2f978afe2e6c90ae1cf6bde659 (+17/-6 from the Round-37 baseline at 192222 bytes, 2969 lines, SHA-256 71eb19d52952c3393a7bd7f9f494cbb4f1e08e6f39834c090f6f4f06df0b7246).",
+        "The unchanged production guard adapter is adapters/dsh/lib/project-memory-guard.js at 103699 bytes, 2012 lines, SHA-256 b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2.",
+        "As dated scoped coder candidate observations, not fresh official results, a Linux Node v22.23.2 arm64 container reproduced the original fixture failure and then passed the targeted corrected test; macOS passed the targeted test and its full hermetic Node run recorded 557 of 557 passing with exit 0, while a richer unprivileged Linux run encountered unrelated missing-ps failures in the full guard file so no full Linux green suite is claimed.",
+        "The final edited tree is independently measured by pytest --collect-only: the freshly measured P8_COLLECTED at this maintenance candidate is 1852 collected tests, also recorded in the Python ledger; that collection count is not a complete-suite pass or official evidence.",
+        "These are dated scoped candidate tests and reported prior failure facts, not an actual Round-38 GitHub CI result, complete-suite pass or final proof.",
+        "Round-38 truth edits change the source fingerprint.",
+        "The settled Round-37 official receipts, audit, dispositions, provenance, closure and supplemental sidecar bind exactly and remain historical proof only for their exact frozen Round-37 source and supply no Round-38 candidate proof.",
+        "Matrix data is not edited: the twelve witness and honest-limit tails retain the Round-35 note as the last official matrix record and historical chronology.",
+        "No final Round-38 fingerprint, commit, receipt hash, run label, eligibility, reviewer approval or GitHub CI outcome is anticipated or claimed.",
+        "Only a new lead freeze, official emission and audit on the exact final source can establish final Round-38 evidence; strict receipt freshness is not weakened, and the excluded sidecar remains supplementary provenance only.",
+    ]
+    assert _missing(living, living_facts) == []
+    for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
+        assert _missing(surface, living_facts) == [], label
+    assert "P8_COLLECTED = 1852" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 1851" not in _page("python/tests/test_docs_evidence_ledger.py")
+    # Only the accepted test fixture changed; production adapters/tooling retain their measured identities.
+    expected_sources = {
+        "adapters/dsh/test/project_memory_guard.test.js": (192773, 2980, "2377bcbac9dfb8196589d8278f3a04e709e1da2f978afe2e6c90ae1cf6bde659"),
+        "adapters/dsh/lib/project-memory-guard.js": (103699, 2012, "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"),
+        "adapters/dsh/index.js": (151289, 3432, "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"),
+        "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
+        "tools/parity_evidence/receipts.py": (213392, 3454, "abbdddd2fe4bb44f1c1b2af4c02689aa69751ae9ff6d854df8411396e0f97e33"),
+    }
+    for path, (size, lines, digest) in expected_sources.items():
+        source = _page(path)
+        raw = source.encode("utf-8")
+        assert len(raw) == size and len(source.splitlines()) == lines, path
+        assert hashlib.sha256(raw).hexdigest() == digest, path
+    fixture = _page("adapters/dsh/test/project_memory_guard.test.js")
+    guard = _page("adapters/dsh/lib/project-memory-guard.js")
+    alias_start = fixture.index("test('sec_r2_01_alias_and_canonical_spellings_share_one_canonical_lock'")
+    alias_end = fixture.index("test('sec_r2_01_lock_fails_closed_for_symlink_dangling_nonregular_and_unresolvable_targets'", alias_start)
+    alias_block = fixture[alias_start:alias_end]
+    assert "const root = fs.mkdtempSync('/tmp/pact-guard-alias-lock-');" in alias_block
+    assert "const physicalRoot = fs.realpathSync(root);" in alias_block
+    assert alias_block.count("const rawRootIsAlias = root !== physicalRoot;") == 1
+    assert alias_block.count("if (rawRootIsAlias) {") == 2
+    assert "exercise({ label: 'symlink-existing', aliasTarget: symlinkExistingAlias, canonicalTarget: existingCanonical });" in alias_block
+    assert "exercise({ label: 'symlink-absent', aliasTarget: symlinkAbsentAlias, canonicalTarget: absentCanonical });" in alias_block
+    assert "if (rawRootIsAlias) {\n    const nativeExistingAlias = path.join(root, 'existing-real', '.claude', 'CLAUDE.md');\n    exercise({ label: 'native-existing', aliasTarget: nativeExistingAlias, canonicalTarget: existingCanonical });\n  }" in alias_block
+    assert "if (rawRootIsAlias) {\n    const nativeAbsentAlias = path.join(root, 'absent-real', '.claude', 'CLAUDE.md');\n    exercise({ label: 'native-absent', aliasTarget: nativeAbsentAlias, canonicalTarget: absentCanonical });\n  }" in alias_block
+    assert "assert.notEqual(aliasTarget, canonicalTarget, label + ': fixture must actually use an alias spelling');" in alias_block
+    assert alias_block.index("exercise({ label: 'symlink-existing'") < alias_block.index("if (rawRootIsAlias) {") < alias_block.index("exercise({ label: 'native-existing'")
+    assert alias_block.index("exercise({ label: 'symlink-absent'") < alias_block.index("if (rawRootIsAlias) {", alias_block.index("exercise({ label: 'symlink-absent'")) < alias_block.index("exercise({ label: 'native-absent'")
+    assert "assert.notEqual(aliasTarget, canonicalTarget" in alias_block and "rawRootIsAlias" in alias_block
+    # Negative mutation controls: replace truthful bounded statements with plausible overclaims on each active surface.
+    replacements = [
+        ("the correction neither removes canonicalization nor weakens alias contention assertions.", "the correction removes canonicalization and weakens alias contention assertions."),
+        ("Production adapter and guard code, installed-host ASAR, pinned vendor hooks and the runtime contract are unchanged;", "Production adapter and guard code, installed-host ASAR, pinned vendor hooks and the runtime contract were changed;"),
+        ("The symlink-existing and symlink-absent arms remain unconditional on every platform.", "The symlink-existing and symlink-absent arms are disabled on every platform."),
+        ("The native-existing and native-absent arms, including their path construction and exercise calls, now run only inside if (rawRootIsAlias).", "The native-existing and native-absent arms always run on every platform using raw /tmp as a distinct alias."),
+        ("Where the raw root equals physicalRoot those two native arms are omitted instead of passing an identical spelling to the helper that correctly requires aliasTarget != canonicalTarget.", "Where the raw root equals physicalRoot the helper assertion aliasTarget != canonicalTarget is weakened or skipped."),
+        ("Production adapters/dsh/lib/project-memory-guard.js and adapters/dsh/index.js are unchanged; no alias or lock behavior is changed, and no canonicalization or contention check is removed.", "Production adapters/dsh/lib/project-memory-guard.js and adapters/dsh/index.js were changed to relax alias locking and remove a contention check."),
+        ("the freshly measured P8_COLLECTED at this maintenance candidate is 1852 collected tests, also recorded in the Python ledger; that collection count is not a complete-suite pass or official evidence.", "the 1852 collected tests prove a complete-suite pass and final Round-38 official evidence."),
+        ("As dated scoped coder candidate observations, not fresh official results, a Linux Node v22.23.2 arm64 container reproduced the original fixture failure and then passed the targeted corrected test; macOS passed the targeted test and its full hermetic Node run recorded 557 of 557 passing with exit 0, while a richer unprivileged Linux run encountered unrelated missing-ps failures in the full guard file so no full Linux green suite is claimed.", "Both Linux and macOS full guard suites are fresh official Round-38 green results."),
+        ("Matrix data is not edited: the twelve witness and honest-limit tails retain the Round-35 note as the last official matrix record and historical chronology.", "Round-38 rewrites all twelve matrix tails and attributes current official proof to them."),
+    ]
+    for canonical, stale in replacements:
+        assert canonical in living or canonical in note, canonical
+        for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
+            assert canonical in surface, (label, canonical)
+            mutated = surface.replace(canonical, stale, 1)
+            assert mutated != surface and stale in mutated, (label, canonical)
+            assert mutated.count(canonical) == surface.count(canonical) - 1, (label, canonical)
+            # README/manual retain shared carry-forward sentences in both active and historical records; one mutation removes only one copy.
+            if surface.count(canonical) == 1:
+                assert _missing(mutated, [canonical]) == [canonical], (label, canonical)
+    invented = ["final-round38-00000000", "Round-38 official receipts already exist", "1852 passed", "complete-suite pass count of 1852", "generic absolute parity is achieved", "actual Round-38 GitHub CI outcome passed", "universal portability and containment are proved", "production adapter was changed for Round-38", "full Linux guard suite is green", "final Round-38 evidence has been emitted and audited", "Round-38 official receipts are current proof"]
+    for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling), ("note", note), ("living", living)):
+        for stale in invented:
+            assert stale not in surface, (label, stale)
+    combined_matrices = _page("docs/conformance/gate-matrix.json") + _page("docs/conformance/claim-matrix.json")
+    assert note not in combined_matrices and living not in combined_matrices
+    for label, surface in (("note", note), ("living", living), ("controlling plan", plan_controlling)):
+        assert "is the controlling truth" not in surface and "is the maintenance-candidate truth and truth-test reconciliation for the Linux" not in surface, label
+    assert "Round-37 is the maintenance-candidate truth and truth-test reconciliation for the Linux Python 3.12 probe-fork portability repair to the original-driver G58 scenario." in raw_readme
+    assert "Round-38 is the maintenance-candidate truth and truth-test reconciliation for the test-only fixture portability repair" in raw_readme
