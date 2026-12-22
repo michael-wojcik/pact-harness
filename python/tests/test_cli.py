@@ -3606,11 +3606,6 @@ def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd
     ):
         with monkeypatch.context() as mp_s2:
             mp_s2.setenv("HOME", amb_home)
-            mp_s2.setattr(
-                cli,
-                "_probe_antigravity_mcp_server",
-                lambda *a, **kw: {"ok": True, "initialized": True, "tools": ["pact_status"]},
-            )
             peeked = cli._peek_antigravity_pinned_state_root(env=explicit_s2_env)
             assert peeked == sb_state, (amb_label, peeked)
             payload_s2, ag_paths_s2 = cli._doctor_antigravity_plugin_with_paths(
@@ -3621,6 +3616,9 @@ def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd
         assert ag_paths_s2.config_warm_socket == sb_warm_sock, (amb_label, ag_paths_s2)
         assert ag_paths_s2.config_plugin_root == sb_plugin, (amb_label, ag_paths_s2)
         assert payload_s2["errors"] == [], (amb_label, payload_s2["errors"])
+        assert payload_s2["mcp_probe"]["ok"] is True, (amb_label, payload_s2["mcp_probe"])
+        assert payload_s2["mcp_probe"]["initialized"] is True, (amb_label, payload_s2["mcp_probe"])
+        assert len(payload_s2["mcp_probe"]["tools"]) == 19, (amb_label, payload_s2["mcp_probe"])
         assert not any(
             w.startswith(
                 (
@@ -3631,7 +3629,183 @@ def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd
             )
             for w in payload_s2["warnings"]
         ), (amb_label, payload_s2["warnings"])
+        assert not (sb_res.plugin_dir / "~").exists(), (amb_label, sb_res.plugin_dir)
+        assert sorted(p.name for p in sb_state.iterdir()) == ["pact-harness"], (
+            amb_label,
+            list(sb_state.iterdir()),
+        )
         assert list(wrong_ambient.iterdir()) == [], (amb_label, list(wrong_ambient.iterdir()))
+
+    # R77-Cold-S1: live JSON-RPC stdio round-trip against the tilde-prefixed mcp_config.json
+    # command MUST expand ~/my-plugin and ~/my-state against HOME (not create <cwd>/~/my-state).
+    sb_project = tmp_path / "r77-tilde-project"
+    sb_project.mkdir()
+    live_mcp_args = [
+        cli._expand_antigravity_tokens(arg, sb_res.plugin_dir) for arg in sb_pact_srv["args"]
+    ]
+    live_mcp_env: dict[str, str] = {
+        k: v
+        for k, v in os.environ.items()
+        if k in ("PATH", "TMPDIR", "LANG", "LC_ALL")
+    }
+    for k, v in sb_pact_srv["env"].items():
+        live_mcp_env[k] = cli._expand_antigravity_tokens(v, sb_res.plugin_dir)
+    if "PYTHONPATH" not in live_mcp_env and isinstance(os.environ.get("PYTHONPATH"), str):
+        live_mcp_env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+    live_mcp_env["HOME"] = str(sandbox_home)
+    live_mcp_env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    live_requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "pact_status", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "pact_team_create",
+                "arguments": {
+                    "project_dir": str(sb_project),
+                    "session_id": "r77-tilde-session",
+                    "team": "r77-tilde-team",
+                },
+            },
+        },
+    ]
+    live_proc = subprocess.run(
+        [sb_pact_srv["command"], *live_mcp_args],
+        input="".join(json.dumps(req) + "\n" for req in live_requests),
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env=live_mcp_env,
+    )
+    assert live_proc.returncode == 0, (live_proc.returncode, live_proc.stderr, live_proc.stdout)
+    assert "Traceback" not in live_proc.stderr, live_proc.stderr
+    live_by_id = {
+        resp["id"]: resp
+        for resp in (json.loads(line) for line in live_proc.stdout.splitlines() if line.strip())
+    }
+    assert "error" not in live_by_id[1], live_by_id[1]
+    status_res = live_by_id[2]["result"]
+    assert status_res["isError"] is False, status_res
+    status_doc = json.loads(status_res["content"][0]["text"])
+    assert status_doc["plugin_root"] == str(sb_plugin), status_doc
+    assert status_doc["state_root"] == str(sb_state), status_doc
+    assert status_doc["hook_registry"] == {
+        "registrations": 0,
+        "events": 0,
+        "modules": 0,
+    }, status_doc
+
+    team_res = live_by_id[3]["result"]
+    assert team_res["isError"] is False, team_res
+    team_doc = json.loads(team_res["content"][0]["text"])
+    sb_project_id = team_doc["project_id"]
+    assert (
+        sb_state / "antigravity" / "board" / "projects" / sb_project_id / "state.json"
+    ).is_file()
+    assert (sb_state / "antigravity" / "legacy-project.json").is_file()
+    assert (sb_state / "teams" / "r77-tilde-team" / "config.json").is_file()
+    assert not (sb_res.plugin_dir / "~").exists(), sb_res.plugin_dir
+    assert list(wrong_ambient.iterdir()) == [], list(wrong_ambient.iterdir())
+
+    # R77-Cold-S1 negative fail-closed checks: unexpandable HOME="" or unknown ~user MUST
+    # fail closed with clean stderr (no traceback) and create ZERO literal ~ directories.
+    bad_home_env = {**live_mcp_env, "HOME": ""}
+    bad_home_proc = subprocess.run(
+        [sb_pact_srv["command"], *live_mcp_args],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env=bad_home_env,
+    )
+    assert bad_home_proc.returncode == cli.EXIT_USAGE, (bad_home_proc.returncode, bad_home_proc.stderr)
+    assert "Traceback" not in bad_home_proc.stderr, bad_home_proc.stderr
+    assert "--plugin-root" in bad_home_proc.stderr, bad_home_proc.stderr
+    assert not (sb_res.plugin_dir / "~").exists()
+
+    bad_state_args = [
+        "~no_such_pact_user_99999/my-state" if arg == "~/my-state" else arg
+        for arg in live_mcp_args
+    ]
+    bad_state_proc = subprocess.run(
+        [sb_pact_srv["command"], *bad_state_args],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env=live_mcp_env,
+    )
+    assert bad_state_proc.returncode == cli.EXIT_USAGE, (
+        bad_state_proc.returncode,
+        bad_state_proc.stderr,
+    )
+    assert "Traceback" not in bad_state_proc.stderr, bad_state_proc.stderr
+    assert "--state-root" in bad_state_proc.stderr, bad_state_proc.stderr
+    assert not (sb_res.plugin_dir / "~").exists()
+    assert not (sb_res.plugin_dir / "~no_such_pact_user_99999").exists()
+
+    bad_plugin_args = [
+        "~no_such_pact_user_99999/my-plugin" if arg == "~/my-plugin" else arg
+        for arg in live_mcp_args
+    ]
+    bad_plugin_proc = subprocess.run(
+        [sb_pact_srv["command"], *bad_plugin_args],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env=live_mcp_env,
+    )
+    assert bad_plugin_proc.returncode == cli.EXIT_USAGE, (
+        bad_plugin_proc.returncode,
+        bad_plugin_proc.stderr,
+    )
+    assert "Traceback" not in bad_plugin_proc.stderr, bad_plugin_proc.stderr
+    assert "--plugin-root" in bad_plugin_proc.stderr, bad_plugin_proc.stderr
+    assert not (sb_res.plugin_dir / "~no_such_pact_user_99999").exists()
+
+    # Env-sourced unexpandable PACT_PLUGIN_ROOT (without --plugin-root flag) returns EXIT_PROBLEM.
+    env_plugin_args = [
+        "-P",
+        "-m",
+        "pact_harness",
+        "mcp",
+        "serve",
+        "--adapter",
+        "antigravity",
+    ]
+    bad_env_plugin_proc = subprocess.run(
+        [sb_pact_srv["command"], *env_plugin_args],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env={**bad_home_env, "PACT_PLUGIN_ROOT": "~/my-plugin"},
+    )
+    assert bad_env_plugin_proc.returncode == cli.EXIT_PROBLEM, (
+        bad_env_plugin_proc.returncode,
+        bad_env_plugin_proc.stderr,
+    )
+    assert "Traceback" not in bad_env_plugin_proc.stderr, bad_env_plugin_proc.stderr
+    assert "PACT_PLUGIN_ROOT" in bad_env_plugin_proc.stderr, bad_env_plugin_proc.stderr
 
 
 def test_r41_c_s2_doctor_rejects_relative_and_symlink_state_roots_on_unpinned_install(

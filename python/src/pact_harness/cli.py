@@ -6206,10 +6206,9 @@ def _cmd_install_generic(args: argparse.Namespace, *, uninstall: bool = False) -
         uninstall_generic,
     )
 
-    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(getattr(args, "plugin_root", None))
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     target = Path(args.target or ".").expanduser()
     skills_root = Path(args.skills_root).expanduser() if getattr(args, "skills_root", None) else None
     try:
@@ -6488,7 +6487,7 @@ def _preflight_antigravity_install_args(
                 resolved_plugin is not None
                 and (resolved_plugin / "hooks" / "hooks.json").is_file()
             )
-        except OSError as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             return None, f"--plugin-root cannot be inspected: {_forge_display_text(str(exc), bound=1024)}"
         if not has_hooks_json:
             return (
@@ -6528,7 +6527,7 @@ def _preflight_antigravity_install_args(
                     resolved_plugin is not None
                     and (resolved_plugin / "hooks" / "hooks.json").is_file()
                 )
-            except OSError as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 return (
                     None,
                     f"PACT_PLUGIN_ROOT cannot be inspected: {_forge_display_text(str(exc), bound=1024)}",
@@ -7255,10 +7254,23 @@ def _cmd_event(args: argparse.Namespace) -> int:
         return EXIT_PROBLEM
     event = EventV1.from_dict(payload)
     adapter = get_adapter(args.adapter)
+    event_plugin_root: Path | None = None
+    if args.plugin_root:
+        try:
+            event_plugin_root = expand_tilde_path_strict(args.plugin_root)
+        except (ValueError, RuntimeError, OSError) as exc:
+            print(
+                f"pact: invalid --plugin-root: {_forge_display_text(str(exc), bound=240)}",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+    event_state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
     config = config_for(
         adapter_id=args.adapter,
-        plugin_root=Path(args.plugin_root) if args.plugin_root else None,
-        state_root=Path(args.state_root) if args.state_root else None,
+        plugin_root=event_plugin_root,
+        state_root=event_state_root,
         python=args.python,
         base_env=dict(os.environ),
     )
@@ -7271,10 +7283,12 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
     """Run every registration against the corpus and report."""
     from .conformance.suite import run_conformance
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
     extra_frames = ()
     recorded = getattr(args, "upstream_corpus", None)
     if recorded:
@@ -7290,7 +7304,7 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
             plugin_root,
             adapter_id=args.adapter,
             python=args.python,
-            state_root=Path(args.state_root) if args.state_root else None,
+            state_root=state_root,
             extra_frames=extra_frames,
         )
     except PactHarnessError as exc:
@@ -7345,10 +7359,9 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
     from .playbook.compile import PlaybookError, compile_playbook
     from .vendor import VendorError, load_pin
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     pact_version = ""
     commit = ""
     harness = find_harness_root()
@@ -7416,11 +7429,54 @@ def _plugin_root_from(value: str | None) -> Path | None:
 
     A caller who clones upstream points at the repository, whose plugin lives in
     a directory of the same name. Accepting both means the flag matches what the
-    caller sees in their editor.
+    caller sees in their editor. Explicit tilde prefixes expand strictly via
+    ``expand_tilde_path_strict()`` (matching ``resolve_plugin_root()``).
     """
     if value:
-        return plugin_dir(Path(value))
+        return plugin_dir(expand_tilde_path_strict(value))
     return resolve_plugin_root()
+
+
+def _resolve_cli_plugin_root(
+    value: str | None,
+    *,
+    missing_message: str = (
+        "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT"
+    ),
+) -> tuple[Path | None, int | None]:
+    """Resolve a CLI plugin root, mapping explicit flag errors to EXIT_USAGE and env errors to EXIT_PROBLEM."""
+    try:
+        plugin_root = _plugin_root_from(value)
+    except (ValueError, RuntimeError, OSError) as exc:
+        if value:
+            print(
+                f"pact: invalid --plugin-root: {_forge_display_text(str(exc), bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_USAGE
+        print(
+            f"pact: invalid PACT_PLUGIN_ROOT: {_forge_display_text(str(exc), bound=240)}",
+            file=sys.stderr,
+        )
+        return None, EXIT_PROBLEM
+    if plugin_root is None:
+        print(missing_message, file=sys.stderr)
+        return None, EXIT_PROBLEM
+    return plugin_root, None
+
+
+def _resolve_cli_state_root(value: str | None) -> tuple[Path | None, int | None]:
+    """Expand an explicit CLI --state-root strictly via ``expand_tilde_path_strict()``."""
+    if not value:
+        return None, None
+    try:
+        return expand_tilde_path_strict(value), None
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(
+            f"pact: invalid --state-root: {_forge_display_text(str(exc), bound=240)}",
+            file=sys.stderr,
+        )
+        return None, EXIT_USAGE
 
 
 def _load_surface_document(reference: str) -> dict[str, Any]:
@@ -7507,10 +7563,9 @@ def _cmd_upstream(args: argparse.Namespace) -> int:
     from .upstream.verify import verify_surface
     from .vendor import VendorError, load_pin
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     pact_version = ""
     commit = ""
     tag = ""
@@ -7600,10 +7655,9 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             print(f"pact: frame is neither pact.event.v1 nor a native event: {exc}", file=sys.stderr)
             return EXIT_PROBLEM
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     from .engine import manifest_event_for, tool_name_for
 
     manifest_event = manifest_event_for(event.kind)
@@ -7634,9 +7688,12 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         )
         return EXIT_PROBLEM
     registration = candidates[0]
+    explicit_state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
     state_root = (
-        Path(args.state_root)
-        if args.state_root
+        explicit_state_root
+        if explicit_state_root is not None
         else resolve_state_root(adapter=args.adapter).path
     )
     # The shim must be transparent: a directive tells Claude Code to run
@@ -7822,13 +7879,9 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
     if args.apply and args.dry_run:
         print("pact: --apply and --dry-run are mutually exclusive", file=sys.stderr)
         return EXIT_USAGE
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print(
-            "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT",
-            file=sys.stderr,
-        )
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     adapter = args.adapter or detect_adapter()
     state = resolve_state_root(adapter=adapter)
     backend = CliMemoryBackend(
@@ -7958,10 +8011,9 @@ def _cmd_install_claude_code(args: argparse.Namespace) -> int:
     from .runtime.registry import HookRegistry
 
     mode = args.mode if args.mode in ("native", "bridged") else "native"
-    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(getattr(args, "plugin_root", None))
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     if mode == "bridged":
         from .install.claude_code import ClaudeCodeInstallError, install_bridged
 
@@ -8069,10 +8121,9 @@ def _cmd_corpus(args: argparse.Namespace) -> int:
             print(f"pact: {exc}", file=sys.stderr)
             return EXIT_PROBLEM
 
-    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(getattr(args, "plugin_root", None))
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     version = commit = ""
     harness = find_harness_root()
     if harness is not None:
@@ -8170,10 +8221,9 @@ def _cmd_memory_status(args: argparse.Namespace) -> int:
     """Report the memory backend's location and presence."""
     from .memory import CliMemoryBackend, MemoryBackendError
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     backend = CliMemoryBackend(
         plugin_root=plugin_root,
         python=args.python or "",
@@ -8201,10 +8251,12 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
     from .mcp.server import McpServer
     from .mcp.tools import ToolOptions
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
     adapter_id = (
         normalize_adapter_id(args.adapter)
         if isinstance(args.adapter, str)
@@ -8213,7 +8265,7 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
     options = ToolOptions(
         adapter_id=adapter_id,
         plugin_root=plugin_root,
-        state_root=Path(args.state_root) if args.state_root else None,
+        state_root=state_root,
         python=args.python,
     )
     return McpServer(options=options).serve()
@@ -8232,14 +8284,15 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print(
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(
+        args.plugin_root,
+        missing_message=(
             "pact: no plugin root: pass --plugin-root, set PACT_PLUGIN_ROOT, "
-            "or run from a checkout with the vendored tree",
-            file=sys.stderr,
-        )
-        return EXIT_PROBLEM
+            "or run from a checkout with the vendored tree"
+        ),
+    )
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     try:
         serve(args.socket, plugin_root, idle_timeout_s=idle_timeout)
     except (WarmTransportError, PermissionError, OSError) as exc:
