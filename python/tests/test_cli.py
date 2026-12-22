@@ -5315,6 +5315,147 @@ def test_r45_c_b2_s1_s2_n1_doctor_install_state_root_precedence_and_non_agy_syml
     assert cap_enotdir.err.startswith("pact: "), cap_enotdir.err
     assert not (enotdir_agy / "plugins").exists()
 
+    # 6) R75-Cold-B1: valid non-existent --state-root MUST NOT be silently dropped by
+    #    os.lstat FileNotFoundError skipping an else: clause.
+    nonexistent_sr = tmp_path / "nonexistent-state-r75"
+    assert not nonexistent_sr.exists()
+
+    # 6a) Pinned Antigravity install with an activation record at <pinned> probed with
+    #     --state-root <nonexistent>: honors --state-root, emits mismatch warning, and
+    #     does NOT read <pinned>'s activation record.
+    pinned_act_dir = pinned_state / "pact-harness"
+    pinned_act_dir.mkdir(parents=True, exist_ok=True)
+    pinned_act_file = pinned_act_dir / "antigravity-activation.json"
+    pinned_act_file.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "adapter": "antigravity",
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "gates": {},
+                "defaultRole": "unknown",
+                "activatedAt": "2026-12-22T00:00:00Z",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with monkeypatch.context() as mp_pin_base:
+        mp_pin_base.delenv("PACT_HOME", raising=False)
+        rc_pin_base = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_pin_base = capsys.readouterr()
+    assert rc_pin_base == cli.EXIT_OK, cap_pin_base
+    doc_pin_base = json.loads(cap_pin_base.out)
+    assert doc_pin_base["activation"] is not None, doc_pin_base
+    assert doc_pin_base["activation"]["activatedAt"] == "2026-12-22T00:00:00Z"
+
+    with monkeypatch.context() as mp_r75_pin:
+        mp_r75_pin.delenv("PACT_HOME", raising=False)
+        rc_r75_pin = cli.main(
+            [
+                "doctor",
+                "--adapter",
+                "antigravity",
+                "--state-root",
+                str(nonexistent_sr),
+                "--json",
+            ]
+        )
+        cap_r75_pin = capsys.readouterr()
+    assert rc_r75_pin == cli.EXIT_OK, cap_r75_pin
+    doc_r75_pin = json.loads(cap_r75_pin.out)
+    assert doc_r75_pin["errors"] == [], doc_r75_pin["errors"]
+    assert doc_r75_pin["state_root"] == {
+        "path": str(nonexistent_sr),
+        "source": "--state-root",
+    }, doc_r75_pin["state_root"]
+    assert doc_r75_pin["antigravity_plugin"]["effective_state_root"] == str(nonexistent_sr)
+    assert any(
+        w.startswith("antigravity_mcp_state_root_mismatch:") for w in doc_r75_pin["warnings"]
+    ), doc_r75_pin["warnings"]
+    assert doc_r75_pin["activation"] is None, doc_r75_pin["activation"]
+    assert not nonexistent_sr.exists()
+
+    # 6b) Unpinned Antigravity install with HOME="" and PACT_HOME unset probed with
+    #     --state-root <nonexistent>: succeeds with source == "--state-root" (never
+    #     fails with invalid_state_root: HOME must be a non-empty absolute path).
+    unpinned_agy_r75 = tmp_path / "unpinned-agy-r75"
+    unpinned_agy_r75.mkdir()
+    with monkeypatch.context() as mp_r75_empty_home:
+        mp_r75_empty_home.setenv("HOME", "")
+        mp_r75_empty_home.delenv("PACT_HOME", raising=False)
+        mp_r75_empty_home.setenv("ANTIGRAVITY_CONFIG_DIR", str(unpinned_agy_r75))
+        rc_r75_eh = cli.main(
+            [
+                "doctor",
+                "--adapter",
+                "antigravity",
+                "--state-root",
+                str(nonexistent_sr),
+                "--json",
+            ]
+        )
+        cap_r75_eh = capsys.readouterr()
+    assert rc_r75_eh == cli.EXIT_OK, cap_r75_eh
+    doc_r75_eh = json.loads(cap_r75_eh.out)
+    assert doc_r75_eh["errors"] == [], doc_r75_eh["errors"]
+    assert doc_r75_eh["state_root"] == {
+        "path": str(nonexistent_sr),
+        "source": "--state-root",
+    }, doc_r75_eh["state_root"]
+
+    # 6c) Non-Antigravity adapter (`mcp`) with ambient PACT_HOME set probed with
+    #     --state-root <nonexistent>: honors --state-root instead of falling back to PACT_HOME.
+    with monkeypatch.context() as mp_r75_mcp:
+        mp_r75_mcp.setenv("PACT_HOME", str(pinned_state))
+        rc_r75_mcp = cli.main(
+            [
+                "doctor",
+                "--adapter",
+                "mcp",
+                "--state-root",
+                str(nonexistent_sr),
+                "--json",
+            ]
+        )
+        cap_r75_mcp = capsys.readouterr()
+    assert rc_r75_mcp == cli.EXIT_OK, cap_r75_mcp
+    doc_r75_mcp = json.loads(cap_r75_mcp.out)
+    assert doc_r75_mcp["errors"] == [], doc_r75_mcp["errors"]
+    assert doc_r75_mcp["state_root"] == {
+        "path": str(nonexistent_sr),
+        "source": "--state-root",
+    }, doc_r75_mcp["state_root"]
+
+    # 6d) Negative --state-root guards (symlink, regular file, ENOTDIR, relative, ..)
+    #     remain strictly fail-closed after dedenting the lstat check.
+    for neg_label, bad_sr, expected_frag in (
+        ("symlink", str(sym_pact_home), "must not be a symlink"),
+        ("reg_file", str(reg_file), "exists and is not a directory"),
+        ("enotdir", str(reg_file / "child"), "cannot be inspected"),
+        ("relative", "rel-state-r75", "must be an absolute path"),
+        ("dotdot", f"{tmp_path}/../escape-r75", "must not contain '.' or '..'"),
+    ):
+        rc_neg = cli.main(
+            [
+                "doctor",
+                "--adapter",
+                "antigravity",
+                "--state-root",
+                bad_sr,
+                "--json",
+            ]
+        )
+        cap_neg = capsys.readouterr()
+        assert rc_neg == cli.EXIT_PROBLEM, (neg_label, cap_neg)
+        doc_neg = json.loads(cap_neg.out)
+        assert any(
+            err.startswith("invalid_state_root:") and expected_frag in err
+            for err in doc_neg["errors"]
+        ), (neg_label, doc_neg["errors"])
+
 
 def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_root(
     tmp_path: Path,

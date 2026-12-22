@@ -2264,7 +2264,7 @@ test('R24-C-N4: pact-harness refuses dangling symlinks, non-directories, and sym
 });
 
 test('R25-C-S3/R26-B1/R26-B2/R26-S1: ensurePrivateHarnessDir refuses writable/special-bit/non-dedicated/HOME/CWD/sticky dirs before spawn without destructive fchmod', async () => {
-  const scratch = fs.mkdtempSync(path.join('/tmp', 'pact-dsh-r26-neg-'));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-r26-neg-'));
   const workers = [];
   const noSpawnPython = '/nonexistent-pact-python-must-not-spawn';
   const previousHome = process.env.HOME;
@@ -2913,7 +2913,7 @@ test('a completion write reaches the post frame with its status alias (G-39)', a
 });
 
 test('R38-S3: recordActivation, writeForgeReadinessRecord, socketPathFor, and HarnessWorker reject raw stateRoot traversal, dot segments, empty, non-string, and NUL before path.join', async () => {
-  const scratch = fs.mkdtempSync(path.join('/tmp', 'pact-r38-s3-'));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-r38-s3-'));
   const escaped = path.join(scratch, 'escaped');
   const inner = path.join(scratch, 'inner');
   const customSockDir = path.join(scratch, 'custom-sock');
@@ -2994,7 +2994,7 @@ test('R38-S3: recordActivation, writeForgeReadinessRecord, socketPathFor, and Ha
 });
 
 test('R57-C-S1: worker isCwdOrHome / ensurePrivateHarnessDir ignores invalid relative or whitespace HOME, preserves valid absolute HOME, and refuses filesystem root', () => {
-  const scratch = fs.mkdtempSync(path.join('/tmp', 'pact-dsh-r57-s1-'));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-r57-s1-'));
   const previousHome = process.env.HOME;
   const previousCwd = process.cwd();
   try {

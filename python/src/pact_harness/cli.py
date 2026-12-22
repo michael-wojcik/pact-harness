@@ -4966,8 +4966,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                             f"{_forge_display_text(stripped_sr)}"
                         )
                     else:
+                        sr_st: os.stat_result | None = None
                         try:
-                            sr_st: os.stat_result | None = os.lstat(expanded_sr)
+                            sr_st = os.lstat(expanded_sr)
                         except FileNotFoundError:
                             sr_st = None
                         except OSError as exc:
@@ -4975,7 +4976,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                                 "invalid_state_root: --state-root cannot be inspected: "
                                 f"{_forge_display_text(str(exc))}"
                             )
-                        else:
+                        if invalid_state_root_err is None:
                             if sr_st is not None and stat.S_ISLNK(sr_st.st_mode):
                                 invalid_state_root_err = (
                                     "invalid_state_root: --state-root must not be a symlink: "
