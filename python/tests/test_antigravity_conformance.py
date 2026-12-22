@@ -87,13 +87,13 @@ def _isolate_antigravity_env(
     return home, agy_config, state
 
 
-def test_antigravity_inventory_exposes_hooks_and_18_live_native_tools() -> None:
+def test_antigravity_inventory_exposes_hooks_and_19_live_native_tools() -> None:
     inventory = coverage.read_antigravity_inventory()
     assert len(inventory.emitted) == 7
     assert len(inventory.unsupported) == 7
     assert len(inventory.unsupported_tools) == 2
     assert inventory.native_tools == LIVE_NATIVE_TOOLS
-    assert len(inventory.native_tools) == 18
+    assert len(inventory.native_tools) == 19
     for item in inventory.emitted:
         assert item.dsh_hook == item.host_hook
         assert item.dsh_hook in {
@@ -337,15 +337,17 @@ def test_antigravity_tool_catalog_evaluates_clean_with_all_mutating_tools_and_mc
     )
     assert report.failures == (), report.failures
     assert report.warnings == (), report.warnings
-    assert report.declared == 49
+    assert report.declared == 50
     assert report.observed == 19
     assert report.unverified == 0
 
     rows = payload["tools"]
-    assert sum(1 for row in rows if row["availability"] == "live") == 18
+    assert sum(1 for row in rows if row["availability"] == "live") == 19
     assert sum(1 for row in rows if row["availability"] == "packaged") == 12
     assert sum(1 for row in rows if row["availability"] == "bridge") == 19
     assert set(payload["snapshot"]["tools"]) == LIVE_NATIVE_TOOLS
+    assert "generate_image" in LIVE_NATIVE_TOOLS
+    assert payload["observed"]["dshVersion"] == "agy-1.6.1"
     assert len(payload["unsupportedCanonical"]) == 5
 
     covered_canonical = {
@@ -597,7 +599,7 @@ def test_doctor_antigravity_installed_plugin_health_symlinks_and_config_drift(
     assert doc_uninstalled["antigravity_plugin"]["installed"] is False
     assert len(doc_uninstalled["gates"]["rows"]) == 13
     assert doc_uninstalled["gates"]["enforced"] == ["git_commit_check"]
-    assert doc_uninstalled["tool_catalog"]["summary"]["declared"] == 49
+    assert doc_uninstalled["tool_catalog"]["summary"]["declared"] == 50
     assert doc_uninstalled["claim_matrix"]["summary"]["claimed"] == 16
     assert doc_uninstalled["claim_matrix"]["summary"]["declared_unsupported"] == 14
     assert doc_uninstalled["worker_identity"] is not None

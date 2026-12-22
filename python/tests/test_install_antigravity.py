@@ -1444,7 +1444,7 @@ def test_cli_doctor_reports_antigravity_activation_without_dsh_errors(
     assert len(payload["gates"]["rows"]) == 13
     assert payload["gates"]["enforced"] == ["git_commit_check"]
     assert payload["tool_catalog"] is not None
-    assert payload["tool_catalog"]["summary"]["declared"] == 49
+    assert payload["tool_catalog"]["summary"]["declared"] == 50
     assert payload["claim_matrix"] is not None
     assert payload["claim_matrix"]["summary"]["claimed"] == 16
     assert payload["claim_matrix"]["summary"]["declared_unsupported"] == 14
@@ -4630,14 +4630,33 @@ def test_r9_n2_preserved_typo_enforce_gates_rejected_under_mode_off_until_reset(
         ):
             install_antigravity(source, antigravity_home=agy_home, mode=explicit_mode)
 
-    # Explicit CLI --enforce-gate override replaces the preserved list and recovers cleanly
+    # R81-Cold-S2: explicit non-empty --enforce-gate over existing mode="off" is refused;
+    # explicit mode="shadow" + --enforce-gate (or empty enforce_gates=()) replaces the corrupted list cleanly.
+    with pytest.raises(
+        AntigravityInstallError,
+        match="cannot be combined with existing mode='off' configuration",
+    ):
+        install_antigravity(
+            source,
+            antigravity_home=agy_home,
+            enforce_gates=("git_commit_check",),
+        )
+    cleared_off = install_antigravity(
+        source,
+        antigravity_home=agy_home,
+        enforce_gates=(),
+    )
+    assert cleared_off.mode == "off"
+    assert cleared_off.enforce_gates == ()
+    first.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     overridden = install_antigravity(
         source,
         antigravity_home=agy_home,
+        mode="shadow",
         enforce_gates=("git_commit_check",),
     )
-    assert overridden.mode == "off"
-    assert overridden.enforce_gates == ()
+    assert overridden.mode == "shadow"
+    assert overridden.enforce_gates == ("git_commit_check",)
 
     # Re-seed corrupted config and confirm --reset restores safe defaults
     first.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
@@ -5789,6 +5808,21 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     ).read_text(encoding="utf-8")
     assert "Portable workspace note" not in global_prune_md
 
+
+def test_r55_r56_r64_skill_dir_refs_and_vendored_command_link_rewrites(
+    tmp_path: Path,
+) -> None:
+    """R55-C-S1 / R56-S1 / R56-C-S1 / R64-Cold-N1: single-pass CLAUDE_SKILL_DIR rewrites and vendored command-link rewrites across global and workspace installs."""
+    from pact_harness.install.antigravity import _render_wrapped_skill_md
+
+    source = pin_plugin_root()
+    workspace = tmp_path / "ws-r55-r56"
+    workspace.mkdir(parents=True, exist_ok=True)
+    ws_res = install_antigravity(source, scope="workspace", target=workspace)
+    global_res = install_antigravity(
+        source, scope="global", antigravity_home=tmp_path / "agy-global-r55-r56"
+    )
+
     # (c) R55-C-S1: all ${CLAUDE_SKILL_DIR} & os.environ["CLAUDE_SKILL_DIR"] references in
     #     vendored skill Markdown (43 sites in pact-memory) are rewritten on both global and
     #     workspace installs, while non-.md scripts stay byte-identical to vendor.
@@ -6052,6 +6086,23 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     )
     assert len(extreme_wrapped.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
 
+
+def test_r64_r65_r66_bundled_hooks_standalone_cli_and_lifecycle(
+    tmp_path: Path,
+) -> None:
+    """R64-C-B1 / R65-Cold-S2 / NIT-R66-01 / R80-Cold-N1 / R81-Cold-N3: bundled hooks/**/*.py standalone CLI, lazy creation, manifest validation, symlink refusal, and --no-skills/uninstall lifecycle."""
+    import shutil
+
+    source = pin_plugin_root()
+    workspace = tmp_path / "ws-r64-hooks"
+    workspace.mkdir(parents=True, exist_ok=True)
+    ws_res = install_antigravity(source, scope="workspace", target=workspace)
+    ws_rules = ws_res.rules_path.read_text(encoding="utf-8")
+    global_res = install_antigravity(
+        source, scope="global", antigravity_home=tmp_path / "agy-global-r64-hooks"
+    )
+    global_rules = global_res.rules_path.read_text(encoding="utf-8")
+
     # (f) R64-C-B1: bundled hooks/**/*.py enables standalone copied skills/pact-memory/scripts/cli.py
     #     execution on BOTH global and workspace installs without PYTHONPATH, with strict manifest
     #     tracking, lazy creation, --no-skills pruning, destination symlink refusal, and uninstall cleanup.
@@ -6158,11 +6209,13 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         (min_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
     )
     assert min_manifest["bundledHooks"] == []
-    # NIT-R66-01 U08b + R80-Cold-N1: include_skills=True with 0 .py hooks and no reference/ omits both from AGENTS.md
+    # NIT-R66-01 U08b + R80-Cold-N1 + R81-Cold-N3: minimal plugin lacking protocols/, reference/,
+    # and .py hooks omits all bundled-dir mentions cleanly with zero dangling comma.
     min_rules = min_res.rules_path.read_text(encoding="utf-8")
-    assert "bundled `protocols/`, and 6 lifecycle hooks in `hooks.json`." in min_rules
-    assert "and `hooks/`" not in min_rules
+    assert "1 skill, and 6 lifecycle hooks in `hooks.json`." in min_rules
+    assert "bundled `protocols/`" not in min_rules
     assert "`reference/`" not in min_rules
+    assert "and `hooks/`" not in min_rules
 
     # Lifecycle: manifest corruption fail-closed, destination symlink refusal, --no-skills pruning,
     # and uninstall cleanup preserving user-added files under hooks/.
@@ -6307,6 +6360,13 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert (clean_res.plugin_dir / "hooks" / "pin_caps.py").is_file()
     uninstall_antigravity(scope="global", antigravity_home=clean_home)
     assert not clean_res.plugin_dir.exists()
+
+
+def test_r65_c_b1_and_nit_r65_01_hooks_pycache_cleanup_and_upgrade_shrink(
+    tmp_path: Path,
+) -> None:
+    """R65-C-B1 / NIT-R65-01 / NIT-R66-01 U06: runtime __pycache__ cleanup, symlinked __pycache__ refusal, and hooks upgrade-shrink / zero-.py upgrade."""
+    source = pin_plugin_root()
 
     # (g) R65-C-B1: runtime __pycache__ created by running installed skills/pact-memory/scripts/cli.py
     #     WITHOUT PYTHONDONTWRITEBYTECODE=1 must be cleaned cleanly on uninstall and --no-skills so
@@ -6501,6 +6561,11 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         (v3_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
     )["bundledHooks"] == []
 
+
+def test_r68_cold_s1_s2_wrapped_ref_collision_and_portable_workspace_note(
+    tmp_path: Path,
+) -> None:
+    """R68-Cold-S1 & R68-Cold-S2: exact wrapped_skill_refs tracking with upstream references/full-skill.md vs full.md and workspace Portable workspace note parity."""
     # (i) R68-Cold-S1 & R68-Cold-S2: exact wrapped_skill_refs tracking when upstream ships
     #     references/full-skill.md (without references/full.md) AND workspace Portable workspace
     #     note parity for both initially-oversized and newly-oversized-after-retargeting vendored skills.
@@ -6664,46 +6729,52 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     ).read_text(encoding="utf-8")
     assert "> **Portable workspace note**:" not in g_border_stub
 
-    # R78-Cold-S1: unwrapped -> wrapped upgrade collision guards (preflight + write-time,
-    # direct wrap + post-retargeting wrap + untracked user regular files + command symmetry).
+
+def _make_r78_synthetic_plugin(
+    root: Path,
+    *,
+    orch_version: str,
+    grow_body: str,
+    grow_has_source_full: bool = False,
+    extra_skills: dict[str, str] | None = None,
+    cmd_body: str | None = None,
+) -> Path:
+    (root / "hooks").mkdir(parents=True, exist_ok=True)
+    (root / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    (root / "agents").mkdir(exist_ok=True)
+    (root / "agents" / "pact-orchestrator.md").write_text(
+        f"---\nname: pact-orchestrator\ndescription: orch {orch_version}\n---\n"
+        f"# Orchestrator {orch_version}\n",
+        encoding="utf-8",
+    )
+    grow_dir = root / "skills" / "grow-skill"
+    grow_dir.mkdir(parents=True, exist_ok=True)
+    (grow_dir / "SKILL.md").write_text(grow_body, encoding="utf-8")
+    if grow_has_source_full:
+        (grow_dir / "references").mkdir(exist_ok=True)
+        (grow_dir / "references" / "full.md").write_text(
+            "# Source Full Reference\n", encoding="utf-8"
+        )
+    for sk_name, sk_text in (extra_skills or {}).items():
+        sk_dir = root / "skills" / sk_name
+        sk_dir.mkdir(parents=True, exist_ok=True)
+        (sk_dir / "SKILL.md").write_text(sk_text, encoding="utf-8")
+    if cmd_body is not None:
+        (root / "commands").mkdir(exist_ok=True)
+        (root / "commands" / "grow-cmd.md").write_text(cmd_body, encoding="utf-8")
+    return root
+
+
+def test_r78_cold_s1_unwrapped_to_wrapped_vendored_collision_guards(
+    tmp_path: Path,
+) -> None:
+    """R78-Cold-S1: preflight and write-time unwrapped->wrapped vendored skill collision guards (direct wrap, post-retarget wrap, untracked user full/full-skill files, and shift collisions)."""
     from pact_harness.install.antigravity import (
         _install_wrapped_vendored_skill,
         _retarget_split_skill_anchors,
     )
 
-    def _make_r78_plugin(
-        root: Path,
-        *,
-        orch_version: str,
-        grow_body: str,
-        grow_has_source_full: bool = False,
-        extra_skills: dict[str, str] | None = None,
-        cmd_body: str | None = None,
-    ) -> Path:
-        (root / "hooks").mkdir(parents=True, exist_ok=True)
-        (root / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
-        (root / "agents").mkdir(exist_ok=True)
-        (root / "agents" / "pact-orchestrator.md").write_text(
-            f"---\nname: pact-orchestrator\ndescription: orch {orch_version}\n---\n"
-            f"# Orchestrator {orch_version}\n",
-            encoding="utf-8",
-        )
-        grow_dir = root / "skills" / "grow-skill"
-        grow_dir.mkdir(parents=True, exist_ok=True)
-        (grow_dir / "SKILL.md").write_text(grow_body, encoding="utf-8")
-        if grow_has_source_full:
-            (grow_dir / "references").mkdir(exist_ok=True)
-            (grow_dir / "references" / "full.md").write_text(
-                "# Source Full Reference\n", encoding="utf-8"
-            )
-        for sk_name, sk_text in (extra_skills or {}).items():
-            sk_dir = root / "skills" / sk_name
-            sk_dir.mkdir(parents=True, exist_ok=True)
-            (sk_dir / "SKILL.md").write_text(sk_text, encoding="utf-8")
-        if cmd_body is not None:
-            (root / "commands").mkdir(exist_ok=True)
-            (root / "commands" / "grow-cmd.md").write_text(cmd_body, encoding="utf-8")
-        return root
+    _make_r78_plugin = _make_r78_synthetic_plugin
 
     r78_small_body = (
         "---\nname: grow-skill\ndescription: Small v1 skill\n---\n\n# Grow Skill\nSmall body.\n"
@@ -7035,6 +7106,23 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert "references/full.md" in mf_d4_ok["ownedSkillFiles"]["grow-skill"]
     assert "references/full-skill.md" in mf_d4_ok["ownedSkillFiles"]["grow-skill"]
 
+
+def test_r79_command_full_ref_ownership_toctou_and_crlf_retarget_parity(
+    tmp_path: Path,
+) -> None:
+    """R78-Cold-S1 (d5) / R79-W-S1 / NIT-R79-01 (W04) / R79-Cold-N2: command skill full.md ownership across wrap/prune/--no-skills/uninstall, TOCTOU guard, and CRLF universal-newline retarget parity."""
+    _make_r78_plugin = _make_r78_synthetic_plugin
+    r78_small_body = (
+        "---\nname: grow-skill\ndescription: Small v1 skill\n---\n\n# Grow Skill\nSmall body.\n"
+    )
+    r78_new_target_body = (
+        "---\nname: r78-new-target\ndescription: New big target\n---\n\n"
+        "# New Target\n\n## Deep Anchor\n\n" + ("t" * (MAX_SKILL_BODY_BYTES + 200)) + "\n"
+    )
+    r78_a_v1 = _make_r78_plugin(
+        tmp_path / "r79-a-v1", orch_version="v1", grow_body=r78_small_body
+    )
+
     # (d5) Command-skill symmetry: v1 unwrapped command -> v2 wrapped command with untracked user full.md
     r78_cmd_v1 = _make_r78_plugin(
         tmp_path / "r78-cmd-v1",
@@ -7226,6 +7314,246 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     mf_crlf_v2 = json.loads((res_crlf_v2.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
     assert "grow-skill" not in mf_crlf_v2["wrappedVendoredSkillNames"]
     assert "references/full.md" not in mf_crlf_v2["ownedSkillFiles"]["grow-skill"]
+
+
+def test_r81_cold_s2_mode_off_rejects_explicit_enforce_gate(tmp_path: Path) -> None:
+    """R81-Cold-S2: --mode off (or inherited mode='off') rejects explicit non-empty --enforce-gate while preserving typo errors first and plain mode='off' clearing."""
+    source = pin_plugin_root()
+
+    # (a) Fresh install with mode="off" + valid explicit enforce_gates fails closed with zero files written
+    agy_a = tmp_path / "agy-r81-s2-fresh"
+    with pytest.raises(AntigravityInstallError, match="cannot be combined with --mode off"):
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=agy_a,
+            plugin_root=source,
+            mode="off",
+            enforce_gates=("git_commit_check",),
+            include_mcp=False,
+            include_skills=False,
+        )
+    with pytest.raises(AntigravityInstallError, match="cannot be combined with --mode off"):
+        install_antigravity(
+            source,
+            antigravity_home=agy_a,
+            mode="off",
+            enforce_gates=("git_commit_check",),
+            include_mcp=False,
+            include_skills=False,
+        )
+    assert not agy_a.exists()
+
+    # (b) Existing mode="off" install + reinstall with explicit enforce_gates (no --mode) fails leaving prior install untouched
+    agy_b = tmp_path / "agy-r81-s2-inherited"
+    res_off = install_antigravity(
+        source,
+        antigravity_home=agy_b,
+        mode="off",
+        include_mcp=False,
+        include_skills=False,
+    )
+    cfg_before = res_off.config_path.read_bytes()
+    rules_before = res_off.rules_path.read_bytes()
+    with pytest.raises(
+        AntigravityInstallError, match="cannot be combined with existing mode='off' configuration"
+    ):
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=agy_b,
+            plugin_root=source,
+            enforce_gates=("git_commit_check",),
+            include_mcp=False,
+            include_skills=False,
+        )
+    with pytest.raises(
+        AntigravityInstallError, match="cannot be combined with existing mode='off' configuration"
+    ):
+        install_antigravity(
+            source,
+            antigravity_home=agy_b,
+            enforce_gates=("git_commit_check",),
+            include_mcp=False,
+            include_skills=False,
+        )
+    assert res_off.config_path.read_bytes() == cfg_before
+    assert res_off.rules_path.read_bytes() == rules_before
+
+    # (c) Typo validation still fires BEFORE the mode="off" contradiction error (Cold r04 N1 preserved)
+    with pytest.raises(AntigravityInstallError, match='unknown gate "totally_bogus_gate"'):
+        install_antigravity(
+            source,
+            antigravity_home=tmp_path / "agy-r81-s2-typo",
+            mode="off",
+            enforce_gates=("totally_bogus_gate",),
+            include_mcp=False,
+            include_skills=False,
+        )
+
+    # (d) Plain mode="off" without --enforce-gate still succeeds and clears inherited enforceGates
+    agy_d = tmp_path / "agy-r81-s2-clear"
+    install_antigravity(
+        source,
+        antigravity_home=agy_d,
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        include_mcp=False,
+        include_skills=False,
+    )
+    res_cleared = install_antigravity(
+        source,
+        antigravity_home=agy_d,
+        mode="off",
+        include_mcp=False,
+        include_skills=False,
+    )
+    assert res_cleared.mode == "off"
+    assert res_cleared.enforce_gates == ()
+
+
+def test_r81_cold_n3_rules_packaged_artifacts_8way_matrix_and_minimal_plugin(
+    tmp_path: Path,
+) -> None:
+    """R81-Cold-N3: _render_rules_md covers all 8 (protocols, reference, hooks) combinations cleanly and minimal custom --plugin-root omits nonexistent protocols/ and reference/."""
+    from pact_harness.install.antigravity import _render_rules_md
+
+    expected_cases = (
+        (False, False, False, "0 skills, and 6 lifecycle hooks in `hooks.json`."),
+        (True, False, False, "0 skills, bundled `protocols/`, and 6 lifecycle hooks in `hooks.json`."),
+        (False, True, False, "0 skills, bundled `reference/`, and 6 lifecycle hooks in `hooks.json`."),
+        (
+            False,
+            False,
+            True,
+            "34 skills, bundled `hooks/` (`.py` support modules), and 6 lifecycle hooks in `hooks.json`.",
+        ),
+        (
+            True,
+            True,
+            False,
+            "0 skills, bundled `protocols/` and `reference/`, and 6 lifecycle hooks in `hooks.json`.",
+        ),
+        (
+            True,
+            False,
+            True,
+            "34 skills, bundled `protocols/` and `hooks/` (`.py` support modules), and 6 lifecycle hooks in `hooks.json`.",
+        ),
+        (
+            False,
+            True,
+            True,
+            "34 skills, bundled `reference/` and `hooks/` (`.py` support modules), and 6 lifecycle hooks in `hooks.json`.",
+        ),
+        (
+            True,
+            True,
+            True,
+            "34 skills, bundled `protocols/`, `reference/`, and `hooks/` (`.py` support modules), and 6 lifecycle hooks in `hooks.json`.",
+        ),
+    )
+    for has_proto, has_ref, has_hooks, expected_tail in expected_cases:
+        rendered = _render_rules_md(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="unknown",
+            include_mcp=True,
+            coverage_counts=(21, 8, 29, 25, 10, 35),
+            command_count=13 if has_hooks else 0,
+            vendored_skill_count=21 if has_hooks else 0,
+            include_skills=has_hooks,
+            has_bundled_hooks=has_hooks,
+            has_bundled_references=has_ref,
+            has_bundled_protocols=has_proto,
+        )
+        assert len(rendered.encode("utf-8")) <= MAX_RULE_BYTES
+        assert expected_tail in rendered, (has_proto, has_ref, has_hooks, rendered)
+        if not has_proto:
+            assert "`protocols/`" not in rendered, (has_proto, has_ref, has_hooks)
+        if not has_ref:
+            assert "`reference/`" not in rendered, (has_proto, has_ref, has_hooks)
+        if not has_hooks:
+            assert "`hooks/`" not in rendered, (has_proto, has_ref, has_hooks)
+            if has_proto:
+                assert "read bundled `protocols/` directly or re-run without `--no-skills`" in rendered
+            else:
+                assert "| `Skill` | omitted for this install (`--no-skills`); re-run without `--no-skills` |" in rendered
+
+    # Live minimal custom --plugin-root lacking protocols/, reference/, and hooks/*.py
+    min_src = tmp_path / "r81-n3-minimal-src"
+    (min_src / "hooks").mkdir(parents=True)
+    (min_src / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    (min_src / "agents").mkdir()
+    (min_src / "agents" / "pact-backend-coder.md").write_text(
+        "---\nname: pact-backend-coder\ndescription: coder\n---\nBody\n",
+        encoding="utf-8",
+    )
+    (min_src / "skills" / "demo-skill").mkdir(parents=True)
+    (min_src / "skills" / "demo-skill" / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: demo\n---\nDemo\n",
+        encoding="utf-8",
+    )
+
+    for inc_skills, expected_skill_tail in (
+        (True, "1 skill, and 6 lifecycle hooks in `hooks.json`."),
+        (False, "0 skills, and 6 lifecycle hooks in `hooks.json`."),
+    ):
+        agy_min = tmp_path / f"r81-n3-agy-{inc_skills}"
+        res_min = install_antigravity(
+            min_src,
+            antigravity_home=agy_min,
+            include_mcp=False,
+            include_skills=inc_skills,
+        )
+        rules_min = res_min.rules_path.read_text(encoding="utf-8")
+        assert len(rules_min.encode("utf-8")) <= MAX_RULE_BYTES
+        assert expected_skill_tail in rules_min, (inc_skills, rules_min)
+        assert "`protocols/`" not in rules_min
+        assert "`reference/`" not in rules_min
+        assert "`hooks/`" not in rules_min
+        if not inc_skills:
+            assert (
+                "| `Skill` | omitted for this install (`--no-skills`); re-run without `--no-skills` |"
+                in rules_min
+            )
+
+
+def test_r81_cold_s3_standalone_hook_shim_file_stdlib_ast_and_sentinel() -> None:
+    """R81-Cold-S3: standalone _antigravity_hook_shim.py is pure-stdlib, carries a single checkout sentinel, and stays constant-synced with antigravity_bridge."""
+    import ast
+
+    import pact_harness.install.antigravity as agy_mod
+
+    shim_file = Path(agy_mod.__file__).with_name("_antigravity_hook_shim.py")
+    assert shim_file.is_file()
+    raw_template = shim_file.read_text(encoding="utf-8")
+    assert raw_template.count("_EMBEDDED_CHECKOUT_SRC: str | None = None\n_CHECKOUT_SRC = None\n") == 1
+
+    rendered_none = _render_hook_shim(None)
+    assert rendered_none == raw_template
+    assert "_CHECKOUT_SRC = None" in rendered_none
+
+    rendered_src = _render_hook_shim(Path("/opt/pact-src"))
+    assert "_EMBEDDED_CHECKOUT_SRC: str | None = '/opt/pact-src'" in rendered_src
+    assert "_CHECKOUT_SRC = '/opt/pact-src'" in rendered_src
+
+    stdlib = sys.stdlib_module_names
+    for label, source_text in (
+        ("standalone_file", raw_template),
+        ("rendered_none", rendered_none),
+        ("rendered_src", rendered_src),
+    ):
+        tree = ast.parse(source_text, filename=label)
+        top_non_stdlib: list[str] = []
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] not in stdlib:
+                        top_non_stdlib.append(alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                root = (node.module or "").split(".")[0]
+                if root and root not in stdlib:
+                    top_non_stdlib.append(node.module or "")
+        assert top_non_stdlib == [], (label, top_non_stdlib)
 
 
 def test_r15_n3_rules_workflow_count_bootstrap_only_edge_case_and_post_skills_actual_counts(

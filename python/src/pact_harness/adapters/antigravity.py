@@ -188,7 +188,7 @@ UNSUPPORTED_TOOLS: tuple[dict[str, str], ...] = (
     },
 )
 
-#: Exact 18 live built-in tools declared by agy 1.6.0 (verified via Probe E2).
+#: Exact 19 live built-in tools declared by agy 1.6.1 (verified via Probe E2 + generate_image).
 LIVE_NATIVE_TOOLS: frozenset[str] = frozenset(
     {
         "run_command",
@@ -209,6 +209,7 @@ LIVE_NATIVE_TOOLS: frozenset[str] = frozenset(
         "call_mcp_tool",
         "list_resources",
         "read_resource",
+        "generate_image",
     }
 )
 

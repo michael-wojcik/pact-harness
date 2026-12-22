@@ -287,8 +287,10 @@ def test_antigravity_modules_import_no_other_concrete_adapter() -> None:
         "kimi_code",
         "portable",
     }
-    for rel in ("adapters/antigravity.py", "adapters/antigravity_bridge.py"):
-        path = PACKAGE_ROOT / rel
+    ag_files = sorted((PACKAGE_ROOT / "adapters").glob("*antigravity*.py"))
+    assert len(ag_files) >= 2
+    for path in ag_files:
+        rel = f"adapters/{path.name}"
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -3858,6 +3860,37 @@ def test_cold_r02_s4_bootstrap_md_does_not_promote_and_transient_late_init_retri
     assert roles_after_ok["sessions"][conv_retry]["bootstrappedSessionInit"] is True
 
 
+def _make_r58_cwd_fixture(
+    tmp_path: Path,
+) -> tuple[AntigravityAdapter, Path, Path, Path, Path, Path, Path, BridgeConfig]:
+    """Create shared isolated git repos, home dir, and bridge config for R58-R67 CWD/path tests."""
+    adapter = AntigravityAdapter()
+    non_git_plugin_root = tmp_path / "non-git-plugin-root"
+    non_git_plugin_root.mkdir()
+    r58_repo = tmp_path / "r58-repo"
+    _init_git_repo(r58_repo)
+    r58_api_dir = r58_repo / "packages" / "api"
+    r58_api_dir.mkdir(parents=True)
+    (r58_repo / ".env").write_text("SECRET_TOKEN=r58-secret-value\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", ".env"], cwd=r58_repo, check=True, capture_output=True)
+    r59_clean_repo = tmp_path / "r59-clean-repo"
+    _init_git_repo(r59_clean_repo)
+    r58_home = tmp_path / "r58-home"
+    (r58_home / "sub").mkdir(parents=True)
+    r59_ws = tmp_path / "r59-ws"
+    r59_ws.mkdir()
+    r58_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=tmp_path / "st-r58",
+        python=sys.executable,
+        warm_worker=False,
+    )
+    return adapter, non_git_plugin_root, r58_repo, r58_api_dir, r59_clean_repo, r58_home, r59_ws, r58_cfg
+
+
 def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3933,6 +3966,13 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
         )
         assert fail_ev.kind == "tool.fail"
         assert fail_ev.session.cwd == "/workspace/repo/sub2"
+
+
+def test_r58_r59_r60_run_command_cwd_resolution_and_symlink_dotdot_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R58-C-B1, R59-B1/B2, NIT-R59-01 (M10), R60-C-B1, MIN-R60-01 (N09/N13), NIT-R60-01 (N17): CWD resolution and symlink-before-.. parity."""
+    adapter = AntigravityAdapter()
 
     # R58-C-B1: relative/tilde/tainted run_command Cwd and frame cwd resolve safely against
     # workspacePaths so a non-git hook process CWD (<plugin_root>) never bypasses git_commit_check
@@ -4320,6 +4360,21 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
         assert r59_clean_repo.resolve() not in trusted_enotdir
         assert raw_enotdir == ()
 
+
+def test_r59_r60_r61_posix_whitespace_cwd_workspace_scan_and_leaf_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R59-B3, R60-C-S1, R60-C-S2, and NIT-R61-01 (P03/P05/P16/P18): POSIX whitespace CWD, workspace scan, and regular-file leaf stat."""
+    from pact_harness.adapters import antigravity as ag_mod
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.adapters.antigravity import RunCommandCwdError
+    from pact_harness.mcp import board as board_mod
+
+    adapter, non_git_plugin_root, r58_repo, r58_api_dir, r59_clean_repo, r58_home, r59_ws, r58_cfg = _make_r58_cwd_fixture(tmp_path)
+    with monkeypatch.context() as mp_r59:
+        mp_r59.chdir(non_git_plugin_root)
+        mp_r59.setenv("HOME", str(r58_home))
+
         # 9) R59-B3: Never .strip() leading/trailing whitespace in Cwd/cwd (POSIX chdir(2) parity).
         r59_lead_space_repo = r59_ws / " " / "tmp" / "clean"
         r59_lead_space_repo.mkdir(parents=True)
@@ -4583,6 +4638,18 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
         )
         assert "CLAUDE_PROJECT_DIR" not in env_p18.values
         assert all("\x00" not in str(v) for v in env_p18.values.values())
+
+
+def test_r61_r62_r63_r64_bootstrap_allowed_roots_and_read_trigger_hardening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R61-S1/C-N1/C-S3, NIT-R62-01 (Q25/Q26), R62-Cold-N1, R63-C-S1, R64-A-S1/A-N1: bootstrap allowed roots and read trigger hardening."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    _adapter, non_git_plugin_root, _r58_repo, _r58_api_dir, r59_clean_repo, r58_home, _r59_ws, _r58_cfg = _make_r58_cwd_fixture(tmp_path)
+    with monkeypatch.context() as mp_r61:
+        mp_r61.chdir(non_git_plugin_root)
+        mp_r61.setenv("HOME", str(r58_home))
 
         # 13) R61-S1 / R61-C-N1 / R61-C-S3: _bootstrap_allowed_plugin_roots / _is_bootstrap_read_trigger
         #     reject leading-space / relative cwd (no lead claim) while preserving POSIX trailing-space
@@ -4965,6 +5032,20 @@ def test_cold_r02_n1_n2_whitespace_identity_parity_and_posttooluse_run_command_c
                 roles_state_path(st_clean).read_text(encoding="utf-8")
             )["sessions"]
             assert clean_roles[clean_sid]["role"] == "lead", clean_path
+
+
+def test_r61_r62_r67_python_setting_cli_override_and_claude_md_posix_whitespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R61-C-S1, R62-B1/S1/S2, and R67-Cold-S1: python executable validation, CLI override trailing spaces, and CLAUDE.md POSIX whitespace."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    adapter, non_git_plugin_root, _r58_repo, _r58_api_dir, r59_clean_repo, r58_home, _r59_ws, _r58_cfg = _make_r58_cwd_fixture(tmp_path)
+    r61_trail_plugin = tmp_path / "r61-plugin "
+    r61_trail_plugin.mkdir()
+    with monkeypatch.context() as mp_r62:
+        mp_r62.chdir(non_git_plugin_root)
+        mp_r62.setenv("HOME", str(r58_home))
 
         # 14) R61-C-S1 / R62-B1 / R62-S1 / R62-S2:
         #     - R61-C-S1 + R62-B1: strict basename + trailing-sep + symlink/dir target validation.
@@ -7146,10 +7227,10 @@ def test_ws1_conformance_attrs_gates_and_detect_adapter() -> None:
 
 
 def test_ws1_f13_live_tool_vocabulary_and_conditional_mappings() -> None:
-    """F-13: exact 18 agy 1.6.0 LIVE_NATIVE_TOOLS, manage_task(kill), swarm(add|kill), zero upstream-only collisions."""
+    """F-13 / R81-Cold-N1: exact 19 agy 1.6.1 LIVE_NATIVE_TOOLS, manage_task(kill), swarm(add|kill), zero upstream-only collisions."""
     from pact_harness.runtime.vocabulary import CANONICAL_TOOLS, DECLARED_UPSTREAM_ONLY
 
-    assert len(LIVE_NATIVE_TOOLS) == 18
+    assert len(LIVE_NATIVE_TOOLS) == 19
     assert LIVE_NATIVE_TOOLS == frozenset(
         {
             "run_command",
@@ -7170,8 +7251,11 @@ def test_ws1_f13_live_tool_vocabulary_and_conditional_mappings() -> None:
             "call_mcp_tool",
             "list_resources",
             "read_resource",
+            "generate_image",
         }
     )
+    # generate_image passes through unmapped outside canonical PACT tool vocabulary
+    assert canonicalize_tool("generate_image", {"Prompt": "diagram"}) == "generate_image"
     # Every canonical name emitted by this adapter stays strictly inside CANONICAL_TOOLS
     assert CANONICAL_TOOL_NAMES <= CANONICAL_TOOLS
     assert not (CANONICAL_TOOL_NAMES & set(DECLARED_UPSTREAM_ONLY))
@@ -16244,8 +16328,8 @@ def test_cycle22_track1_regressions(
     source_str = catalog["snapshot"]["source"]
     assert "pact_harness.adapters.antigravity.LIVE_NATIVE_TOOLS" in source_str
     assert "AntigravityAdapter.LIVE_NATIVE_TOOLS" not in source_str
-    assert catalog["observed"]["dshVersion"] == "agy-1.6.0"
-    assert claim_matrix["evidenceProfile"]["dshVersion"] == "agy-1.6.0"
+    assert catalog["observed"]["dshVersion"] == "agy-1.6.1"
+    assert claim_matrix["evidenceProfile"]["dshVersion"] == "agy-1.6.1"
 
     # ── 8. R24-C-S2: non-UUID trailing-hyphen session ("my-test-1" -> "session--e-") end-to-end ──
     st_r24 = tmp_path / "st-c24-s2"
@@ -16974,6 +17058,51 @@ def test_cycle27_and_cycle28_warm_parent_dir_and_truncation_regressions(
 # ─── Cycle 29 Regressions (R29-B1, NIT-R29-01, R29-S1, R29-N1) ──────────────
 
 
+def _make_r29_board_team_fixture(
+    r29_root: Path,
+) -> tuple[Path, Path, Path, Path, Path]:
+    """Create a valid 0700/0600 Antigravity board-owned team fixture for R29/R66-R71 tests."""
+    r29_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    st_board_r29 = r29_root / "st-board-r29"
+    repo_r29 = r29_root / "repo-r29"
+    repo_r29.mkdir(mode=0o700)
+    ag_dir_r29 = st_board_r29 / "antigravity"
+    ag_dir_r29.mkdir(parents=True, mode=0o700)
+    os.chmod(ag_dir_r29, 0o700)
+    marker_r29 = ag_dir_r29 / "legacy-project.json"
+    marker_r29.write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "project_id": "proj-r29",
+                "namespace": "antigravity",
+                "canonical_path": str(repo_r29.resolve()),
+                "legacy_root": str(st_board_r29.resolve()),
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(marker_r29, 0o600)
+    teams_dir_r29 = st_board_r29 / "teams"
+    team_dir_r29 = teams_dir_r29 / "session-b29"
+    team_dir_r29.mkdir(parents=True, mode=0o700)
+    os.chmod(teams_dir_r29, 0o700)
+    os.chmod(team_dir_r29, 0o700)
+    board_cfg_r29 = team_dir_r29 / "config.json"
+    board_cfg_r29.write_text(
+        json.dumps(
+            {
+                "name": "session-b29",
+                "leadSessionId": "sess-b29-1111",
+                "members": [{"name": "team-lead"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(board_cfg_r29, 0o600)
+    return st_board_r29, repo_r29, marker_r29, team_dir_r29, board_cfg_r29
+
+
 def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -17210,6 +17339,16 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
                 ), (target_p.name, oct(bm))
             finally:
                 os.chmod(target_p, restore_m)
+
+
+def test_r66_r67_r68_symlink_loop_resolve_nul_identity_and_trailing_space_warm(
+    tmp_path: Path,
+) -> None:
+    """R66-Cold-S2/N1, R67-N1/RN1/RN2, and R68-Cold-RS1: symlink-loop Path.resolve() guards, NUL JSON catches, and trailing-space warm worker reuse."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    r29_root = tmp_path / "r66-68"
+    st_board_r29, repo_r29, marker_r29, _team_dir_r29, _board_cfg_r29 = _make_r29_board_team_fixture(r29_root)
 
     # R66-Cold-S2 / R66-Cold-N1 / proactive Path.resolve() RuntimeError parity:
     from pact_harness import paths as paths_mod
@@ -17550,6 +17689,18 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
                     except OSError:
                         pass
 
+
+def test_r68_r69_pending_queue_post_stdout_ack_and_inode_reuse_protection(
+    tmp_path: Path,
+) -> None:
+    """R68-Cold-S3 & R69-C-B1: post-stdout-flush pending queue ack, concurrent tail preservation, and SHA-256 prefix-digest inode-reuse guard."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    r29_root = tmp_path / "r68-69"
+    r29_root.mkdir(mode=0o700)
+    repo_r29 = r29_root / "repo-r29"
+    repo_r29.mkdir(mode=0o700)
+
     # (7) R68-Cold-S3: Post-stdout-flush pending advisory queue ack across PreInvocation,
     #     PostInvocation, and concurrent enqueue_pending_steps tail preservation.
     class _BrokenFlushStream(io.StringIO):
@@ -17746,6 +17897,15 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
         assert drain_pending_steps(st_r68_s3, r69_ino_sid) == [
             {"systemMessage": {"systemMessage": new_msg}}
         ], (old_msg, new_msg)
+
+
+def test_r70_r71_pending_queue_streaming_1mib_cap_and_boundary_triad(
+    tmp_path: Path,
+) -> None:
+    """R70-Cold-S1, NIT-R70-01 (Q07b/Q08d/Q08e), R71-C-N1, and NIT-R71-01 (R04b): streaming 1 MiB pending queue tail cap and exact boundary triad."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    st_r68_s3 = tmp_path / "st-r70-71"
 
     # (9) R70-Cold-S1: concurrent >MAX_PENDING_QUEUE_FILE_BYTES (~1.26 MiB) tail retains
     #     newest complete lines (including trailing R70-SURVIVOR) on a newline boundary,
@@ -18055,6 +18215,14 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
     empty_steps, _ = bridge_mod._drain_pending_steps_with_ack(st_r68_s3, r69_empty_sid)
     assert empty_steps == []
     assert not r69_empty_q.exists()
+
+
+def test_r29_b1e_s1_n1_inboxes_validation_hashed_queues_and_explicit_lead_pinning(
+    tmp_path: Path,
+) -> None:
+    """R29-B1(e), R29-S1, and R29-N1: atomic inboxes/ validation, >64-char hashed pending queues, and explicit-lead persistence."""
+    r29_root = tmp_path / "r29-b1e"
+    st_board_r29, repo_r29, _marker_r29, team_dir_r29, board_cfg_r29 = _make_r29_board_team_fixture(r29_root)
 
     # R29-B1(e): record_team_member validates inboxes/ & inbox file BEFORE writing config.json
     # (1) Board-owned team: 0o755 or 0o2700 inboxes/ fails without mutating config.json or inboxes/ mode
@@ -24563,13 +24731,10 @@ def test_cycle51_r51_c_b1_r51_c_s1_and_r51_b_s1_bridge(
 # ─── Cycle 52 Regressions (Cluster A & Cluster B1 SSOT Isolation) ─────────────
 
 
-def test_cycle52_cluster_a_and_b1_ssot_isolation(
+def _make_r52_ssot_fixture(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """R52-C-B1 (type_blocked across all 3 modes), R52-C-B2/R52-A-S2 (paths a-e), R52-C-B3 (mirroring), R52-C-S2 (role=unknown), R52-B1 (_resolve_state_root/PreToolUse deny + ~// containment)."""
-    from pact_harness.adapters import antigravity as ag_mod
-    from pact_harness.adapters import antigravity_bridge as bridge_mod
+) -> tuple[Path, str, AntigravityAdapter, Any, Any, tuple[str, ...]]:
+    """Build isolated board/bridge helpers shared by Cycle 52-67 SSOT isolation tests."""
     from pact_harness.mcp import board as board_mod
 
     repo = tmp_path / "repo-r52"
@@ -24658,6 +24823,13 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         "lead",
         "orchestrator",
     )
+    return repo, root_sid, adapter, _setup, _preinv, lead_tokens
+
+def test_cycle52_cluster_a_and_b1_ssot_isolation(
+    tmp_path: Path,
+) -> None:
+    """R52-C-B1 & R59-C-B1: untrusted PostToolUse.result lead-impersonation across all 3 modes and multi-spec competing-sibling claim accounting."""
+    repo, root_sid, _adapter, _setup, _preinv, lead_tokens = _make_r52_ssot_fixture(tmp_path)
 
     # ── 1. R52-C-B1: Untrusted PostToolUse.result lead-impersonating typeName/name across ALL 3 modes ──
     alice_spec = [{"TypeName": "pact-backend-coder", "Name": "alice"}]
@@ -24843,6 +25015,22 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         assert roles_r59n[c2]["agentType"] == "pact-architect", case_lbl
         assert roles_r59n[c2]["agentName"] is None, case_lbl
         assert roles_r59n[c2]["identitySource"] == "post_tool_use", case_lbl
+
+
+def test_r60_r61_r62_multispec_surface_b_and_cross_field_sibling_contestation(
+    tmp_path: Path,
+) -> None:
+    """R60-A-S1/C-S3, NIT-R60-01 (N06), R61-C-S2, and R62-S3: single/multi-spec Surface B fail-closed symmetry and cross-field sibling contestation."""
+    repo, root_sid, _adapter, _setup, _preinv, _lead_tokens = _make_r52_ssot_fixture(tmp_path)
+    alice_spec = [{"TypeName": "pact-backend-coder", "Name": "alice"}]
+    multi_specs = [
+        {"TypeName": "pact-backend-coder", "Name": "alice"},
+        {"TypeName": "pact-teammate", "Name": "swarm-w1"},
+    ]
+    nameless_multi_specs = [
+        {"TypeName": "pact-backend-coder"},
+        {"TypeName": "pact-architect"},
+    ]
 
     # ── 1e. R60-A-S1 / R60-C-S3 + Surface B symmetry + NIT-R60-01 (N06) ──
     # (1) Multi-spec [alice(backend), swarm-w1(teammate)]: c0=(alice, backend) +
@@ -25100,6 +25288,15 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         assert any(f"PRIVATE-alice-{pos_lbl}" in m for m in _preinv(cfg_61p, c61p_0)[0]), pos_mode
         assert board_61p.list_messages(alice_61p, unread_only=True)["messages"] == [], pos_mode
 
+
+def test_r52_lead_impersonation_paths_a_to_e_and_mirroring_refusal(
+    tmp_path: Path,
+) -> None:
+    """R52-C-B2, R52-A-S2, and R52-C-B3: Gate 2.3/spec/tampered-disk lead impersonation blocks and team mirroring refusal."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    repo, root_sid, adapter, _setup, _preinv, lead_tokens = _make_r52_ssot_fixture(tmp_path)
+
     # ── 2. R52-C-B2 / R52-A-S2: ALL 5 paths (a)-(e) ──
     st_b2, board_b2, lead_ctx_b2, alice_ctx_b2, swarm_ctx_b2, cfg_b2 = _setup("b2-all")
     rpath_b2 = roles_state_path(st_b2)
@@ -25301,6 +25498,16 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
         mem_entry = next(m for m in rec_safe["members"] if m["name"] == f"safe-worker-{idx}")
         assert mem_entry["agentType"] == TEAMMATE_FALLBACK_AGENT_TYPE, bad_type
 
+
+def test_r52_r53_explicit_unknown_role_precedence_over_lead_type(
+    tmp_path: Path,
+) -> None:
+    """R52-C-S2 & MIN-R53-01: explicit role="unknown" never promotes to lead, strips lead agentType/agentName, and never drains team-lead inbox."""
+    repo, root_sid, adapter, _setup, _preinv, _lead_tokens = _make_r52_ssot_fixture(tmp_path)
+    st_b2, board_b2, lead_ctx_b2, alice_ctx_b2, _swarm_ctx_b2, cfg_b2 = _setup("b2-unknown")
+    rpath_b2 = roles_state_path(st_b2)
+    claim_lead_role(st_b2, session_id=root_sid, project_dir=str(repo))
+
     # ── 4. R52-C-S2: role="unknown" NEVER promotes to lead & strips lead agentType/agentName ──
     u_cid = "ee520001-1111-4111-8111-000000000001"
     for bad_t, bad_n in (
@@ -25370,6 +25577,20 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
     assert len(u_lead_evs) == 1 and u_lead_evs[0].actor.role == "unknown"
     assert not any("PRIVATE-lead-r53-min01" in m for m in u_lead_msgs), u_lead_msgs
     assert len(board_b2.list_messages(lead_ctx_b2, unread_only=True)["messages"]) == 1
+
+
+def test_r52_to_r67_state_root_bad_home_tilde_containment_and_bridge_env_overrides(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R52-B1, R53-C-S2, NIT-R54-01, R55-C-S2, NIT-R56-01, and R67-Cold-S1: bad HOME state root, ~// containment, simulation path hardening, and bridge env= overrides."""
+    from pact_harness.adapters import antigravity as ag_mod
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    repo = tmp_path / "repo-r52"
+    repo.mkdir()
+    root_sid = "aa520001-1111-4111-8111-000000000001"
+    adapter = AntigravityAdapter()
 
     # ── 5. R52-B1: _resolve_state_root & live enforced PreToolUse deny under bad HOME + ~// containment ──
     evil_home = tmp_path / "evil-space-home"
@@ -25686,3 +25907,91 @@ def test_cycle52_cluster_a_and_b1_ssot_isolation(
             assert loaded_cfg.config_dir == r55_cfg_dir.resolve(), ambient_home
 
     assert list(wrong_home.iterdir()) == []
+
+# ─── Cycle 81 Regressions (R81-Cold-S1) ──────────────────────────────────────
+
+
+def test_r81_cold_s1_missing_hook_event_name_and_empty_response_for(
+    tmp_path: Path,
+) -> None:
+    """R81-Cold-S1: missing/blank hookEventName fails closed on enforced PreToolUse, allows when unenforced/off, and _empty_response_for('PreToolUse') emits valid protojson."""
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+
+    # 1) _empty_response_for returns valid protojson with required decision field for PreToolUse and Stop.
+    assert bridge_mod._empty_response_for("PreToolUse") == {"decision": "allow"}
+    assert bridge_mod._empty_response_for("Stop") == {"decision": "allow"}
+    for non_decision_event in ("SessionStart", "PreInvocation", "PostInvocation", "PostToolUse", ""):
+        assert bridge_mod._empty_response_for(non_decision_event) == {}, non_decision_event
+
+    enforced_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=tmp_path / "st-enforced",
+        python=sys.executable,
+        warm_worker=False,
+    )
+    unenforced_cfg = BridgeConfig(
+        mode="shadow",
+        enforce_gates=(),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=tmp_path / "st-unenforced",
+        python=sys.executable,
+        warm_worker=False,
+    )
+    off_cfg = BridgeConfig(
+        mode="off",
+        enforce_gates=("git_commit_check",),
+        default_role="lead",
+        plugin_root=plugin_root(),
+        state_root=tmp_path / "st-off",
+        python=sys.executable,
+        warm_worker=False,
+    )
+
+    for bad_payload in ({}, {"hookEventName": ""}, {"hookEventName": "   "}, {"hookEventName": 123}):
+        # Enforced PreToolUse hint -> fail-closed deny with explicit reason
+        for hint in ("PreToolUse", " PreToolUse "):
+            err_enf = io.StringIO()
+            res_enf, ack_enf = bridge_mod._handle_hook_with_ack(
+                bad_payload, enforced_cfg, stderr=err_enf, event_hint=hint
+            )
+            assert ack_enf is None
+            assert res_enf == {
+                "decision": "deny",
+                "reason": "PACT harness unavailable: missing hookEventName in stdin payload.",
+            }, (bad_payload, hint, res_enf)
+            assert "missing hookEventName" in err_enf.getvalue()
+
+        # Unenforced shadow PreToolUse hint -> valid protojson allow (never bare {})
+        err_un = io.StringIO()
+        res_un, ack_un = bridge_mod._handle_hook_with_ack(
+            bad_payload, unenforced_cfg, stderr=err_un, event_hint="PreToolUse"
+        )
+        assert ack_un is None
+        assert res_un == {"decision": "allow"}, (bad_payload, res_un)
+
+        # mode="off" PreToolUse hint -> valid protojson allow (never deny or bare {})
+        err_off = io.StringIO()
+        res_off, ack_off = bridge_mod._handle_hook_with_ack(
+            bad_payload, off_cfg, stderr=err_off, event_hint="PreToolUse"
+        )
+        assert ack_off is None
+        assert res_off == {"decision": "allow"}, (bad_payload, res_off)
+
+        # Stop hint -> valid protojson allow
+        res_stop, ack_stop = bridge_mod._handle_hook_with_ack(
+            bad_payload, enforced_cfg, stderr=io.StringIO(), event_hint="Stop"
+        )
+        assert ack_stop is None
+        assert res_stop == {"decision": "allow"}, (bad_payload, res_stop)
+
+        # Empty or non-decision hint -> {}
+        for other_hint in ("", "SessionStart", "PreInvocation", "PostInvocation", "PostToolUse"):
+            res_other, ack_other = bridge_mod._handle_hook_with_ack(
+                bad_payload, enforced_cfg, stderr=io.StringIO(), event_hint=other_hint
+            )
+            assert ack_other is None
+            assert res_other == {}, (bad_payload, other_hint, res_other)

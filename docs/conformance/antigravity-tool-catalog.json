@@ -1,19 +1,20 @@
 {
   "schemaVersion": 1,
   "observed": {
-    "dshVersion": "agy-1.6.0",
+    "dshVersion": "agy-1.6.1",
     "profile": "pact-harness native plugin (Tier T2)",
     "agentPreset": null,
     "captureScope": "agent",
-    "at": "2026-12-18"
+    "at": "2026-12-22"
   },
   "snapshot": {
-    "source": "Live agy 1.6.0 tool declaration capture (Probe E2) and pact_harness.adapters.antigravity.LIVE_NATIVE_TOOLS",
+    "source": "Live agy 1.6.1 tool declaration capture (Probe E2 + generate_image verification) and pact_harness.adapters.antigravity.LIVE_NATIVE_TOOLS",
     "tools": [
       "ask_question",
       "call_mcp_tool",
       "define_subagent",
       "edit_file",
+      "generate_image",
       "invoke_subagent",
       "list_resources",
       "manage_subagents",
@@ -76,6 +77,7 @@
     {"native":"call_mcp_tool","canonical":null,"mutating":true,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"generic Antigravity MCP dispatch wrapper; PACT MCP server tools are accounted for individually in the 19 bridge rows below"},
     {"native":"list_resources","canonical":null,"mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"read-only MCP resource discovery"},
     {"native":"read_resource","canonical":null,"mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"read-only MCP resource read"},
+    {"native":"generate_image","canonical":null,"mutating":true,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"host image generation tool in agy 1.6.1 passes through unmapped outside canonical PACT tool vocabulary; never granted to generated PACT agent frontmatter"},
     {"native":"send_command_input","canonical":"Bash","mutating":true,"channel":"tool","policy":"gated","gate":"git_commit_check","appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility alias for Bash stdin input; not present in live agy 1.6.0 toolset"},
     {"native":"view_file","canonical":"Read","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility read alias; not present in live agy 1.6.0 toolset"},
     {"native":"write_to_file","canonical":"Write","mutating":true,"channel":"tool","policy":"gated","gate":"worktree_guard","appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility write alias; not present in live agy 1.6.0 toolset"},

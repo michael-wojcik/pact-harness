@@ -1124,6 +1124,42 @@ def test_r47_c_s2_git_discovery_across_filesystem_forwarded_per_request(
             handle.stop()
 
 
+
+_ABI_STALE_TREE_KEYS = {
+    "type",
+    "status",
+    "error",
+    "started_digest",
+    "current_digest",
+    "pin",
+    "current_pin",
+    "reason",
+}
+
+
+def _make_minimal_warm_tree(root: Path) -> Path:
+    tree_root = root / "tree"
+    hooks = tree_root / "hooks"
+    (hooks / "shared").mkdir(parents=True)
+    (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+    return tree_root
+
+
+def _read_jsonl_frame(sock_obj: object) -> dict[str, object]:
+    import json
+
+    sock_obj.settimeout(5.0)  # type: ignore[attr-defined]
+    buf = b""
+    while b"\n" not in buf:
+        chunk = sock_obj.recv(65536)  # type: ignore[attr-defined]
+        if not chunk:
+            break
+        buf += chunk
+    assert buf, "expected JSONL frame before EOF"
+    return json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+
+
 def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1133,12 +1169,7 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
 
     with tempfile.TemporaryDirectory(prefix="warm-r49-", dir="/tmp") as short_raw:
         short_root = Path(short_raw)
-        tree_root = short_root / "tree"
-        hooks = tree_root / "hooks"
-        (hooks / "shared").mkdir(parents=True)
-        (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
-        (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
-
+        tree_root = _make_minimal_warm_tree(short_root)
         monkeypatch.setattr(warm, "warm_import", lambda _hooks_dir: 0)
 
         # 1) Invalid idle_timeout_s values fail pre-bind with zero socket file or fd leak.
@@ -1194,6 +1225,15 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
         assert not bind_sock.exists()
         gc.collect()
 
+
+
+def test_r54_r55_default_state_root_and_is_cwd_or_home_strict_home(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R54-C-S3 & R55-C-N1: strict HOME/tilde expansion in _default_state_root and _is_cwd_or_home."""
+    with tempfile.TemporaryDirectory(prefix="warm-r54-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+
         # 5) R54-C-S3: _default_state_root() uses Cluster B SSOT strict HOME / tilde expansion.
         explicit_abs = short_root / "explicit-pact-home"
         valid_home = short_root / "valid-home"
@@ -1236,17 +1276,25 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
             )
             assert (rel_sub.stat().st_mode & 0o777) == 0o700
 
-        # 7) R56-C-B1: Graceful pre-dispatch shutdown & backlog drain (stale-tree,
-        #    idle-timeout, SIGTERM subprocess), plus _roundtrip recovery and
-        #    non-retry of genuine unframed ECONNRESET.
-        import errno
-        import json
-        import subprocess
-        import threading
-        import time
 
-        from pact_harness.runtime.warm import WarmTransport
-        from pact_harness.runtime.worker_identity import identity_record_path
+
+def test_r56_graceful_shutdown_backlog_drain_stale_tree_and_idle_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R56-C-B1: stale-tree and idle-timeout exits unlink socket first and drain queued backlog cleanly."""
+    import json
+    import socket
+    import threading
+    import time
+
+    from pact_harness.runtime.worker_identity import identity_record_path
+
+    with tempfile.TemporaryDirectory(prefix="warm-r56a-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = _make_minimal_warm_tree(short_root)
+        monkeypatch.setattr(warm, "warm_import", lambda _hooks_dir: 0)
+        real_socket_cls = socket.socket
+        abi_stale_tree_keys = _ABI_STALE_TREE_KEYS
 
         # 7a) stale-tree: unlinks socket_path BEFORE draining backlog and replies
         #     with status=="stale-tree" to every queued connection.
@@ -1431,6 +1479,21 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
                 except OSError:
                     pass
 
+
+
+def test_r56_sigterm_subprocess_drains_backlog_with_stale_tree_status() -> None:
+    """R56-C-B1: real warm worker subprocess handles SIGTERM by draining queued backlog with status==stale-tree."""
+    import socket
+    import subprocess
+    import time
+
+    from pact_harness.runtime.worker_identity import identity_record_path
+
+    with tempfile.TemporaryDirectory(prefix="warm-r56c-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = _make_minimal_warm_tree(short_root)
+        abi_stale_tree_keys = _ABI_STALE_TREE_KEYS
+
         # 7c) Real subprocess SIGTERM: drains queued backlog with ABI-compatible status=="stale-tree".
         sigterm_sock = short_root / "r56-sigterm" / "pact-harness" / "worker.sock"
         sub_env = dict(os.environ)
@@ -1543,6 +1606,23 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
                     sigterm_proc.wait(timeout=5.0)
             if sigterm_proc.stderr is not None:
                 sigterm_proc.stderr.close()
+
+
+
+def test_r56_r57_roundtrip_recovery_and_deep_json_recursion_guards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R56-C-B1 & R57-S1: WarmTransport._roundtrip recovery, deep JSON RecursionError guards, and unframed ECONNRESET."""
+    import errno
+    import json
+    import socket
+
+    from pact_harness.runtime.warm import WarmTransport
+
+    with tempfile.TemporaryDirectory(prefix="warm-r57-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = _make_minimal_warm_tree(short_root)
+        abi_stale_tree_keys = _ABI_STALE_TREE_KEYS
 
         # 7d) WarmTransport._roundtrip() recovers ONLY buffered ABI status=="stale-tree" on
         #     BrokenPipeError/ConnectionResetError, NEVER retries unframed/non-stale-tree resets,
@@ -1750,6 +1830,26 @@ def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
             assert rst_eval["status"] == "error", rst_eval
             assert rst_eval.get("pre_dispatch") is None, rst_eval
             assert "warm worker unreachable:" in str(rst_eval.get("error", "")), rst_eval
+
+
+
+def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R58-C-S1, NIT-R59-01 (M18/M19), R67-Cold-S2, and R67-S1: pre-handle SIGTERM, ping echo, malformed JSON recovery, and cyclic plugin_root."""
+    import gc
+    import socket
+    import threading
+    import time
+
+    from pact_harness.runtime.warm import WarmTransport
+    from pact_harness.runtime.worker_identity import identity_record_path
+
+    with tempfile.TemporaryDirectory(prefix="warm-r67-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = _make_minimal_warm_tree(short_root)
+        monkeypatch.setattr(warm, "warm_import", lambda _hooks_dir: 0)
+        real_handle = warm._handle
 
         # 7f) R58-C-S1: live WarmTransport.evaluate() pre-_handle() SIGTERM receives
         #     ABI stale-tree + pre_dispatch=True (NOT bare EOF JSONDecodeError), while

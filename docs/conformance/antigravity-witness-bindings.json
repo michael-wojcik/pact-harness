@@ -165,7 +165,7 @@
       "status": "claimed",
       "witnesses": [
         "python/tests/test_antigravity_conformance.py (direct Claude/Antigravity real vendored git_commit_check staged-secret verdict parity)",
-        "python/tests/test_antigravity_adapter.py (18 live agy 1.6.0 tools and 12 legacy aliases normalized to canonical vocabulary with fail-closed PreToolUse)"
+        "python/tests/test_antigravity_adapter.py (19 live agy 1.6.1 tools and 12 legacy aliases normalized to canonical vocabulary with fail-closed PreToolUse)"
       ]
     },
     "event.turn.stop": {

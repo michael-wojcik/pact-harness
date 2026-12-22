@@ -17,7 +17,7 @@
     "protocols": 22
   },
   "host": {
-    "cliVersion": "1.6.0",
+    "cliVersion": "1.6.1",
     "wiredHooks": [
       "SessionStart",
       "PreInvocation",
@@ -26,7 +26,7 @@
       "PostToolUse",
       "Stop"
     ],
-    "liveNativeTools": 18,
+    "liveNativeTools": 19,
     "warmSocket": "PACT_HOME/pact-harness/ag-<sha256(resolved_plugin_root)[:12]>.sock",
     "boardRoot": "PACT_HOME/antigravity/board/projects/<project-hash>/",
     "pluginValidation": "agy plugin validate --strict (0 errors, 0 warnings, 34 copied skills, 0 symlinks)"
