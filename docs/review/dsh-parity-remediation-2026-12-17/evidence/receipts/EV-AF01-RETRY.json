@@ -14,8 +14,8 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-22T04:31:27Z",
-  "endedAtUtc": "2026-12-22T04:31:29Z",
+  "startedAtUtc": "2026-12-22T07:48:36Z",
+  "endedAtUtc": "2026-12-22T07:48:38Z",
   "baseline": {
     "worktree": "committed-fixture://python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
     "head": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
@@ -142,11 +142,11 @@
       }
     },
     "predecessorReceiptId": "EV-AF01-ORIGINAL",
-    "predecessorReceiptSha256": "02275cafd4a4acbe032ed31ff0fde011209785c0f8f08788736af26536d3896b",
+    "predecessorReceiptSha256": "c7915e6b274fbdbe67e5cabf747dc4562d83a163ee88b093e89f85614412a5fc",
     "snapshot": {
       "fixtureArchive": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
       "fixtureSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
-      "ephemeralScratch": "/tmp/pact-af01-corrected.zi2po45x",
+      "ephemeralScratch": "/tmp/pact-af01-corrected.n38em8fb",
       "treeFiles": {
         "scenarios_a.py": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
         "l1_core.py": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
@@ -157,7 +157,7 @@
   },
   "oracle": {
     "description": "Corrected versioned fork helper in fresh scratch with frozen l1_core.py + scenarios_a.py bytes from the committed fixture preserved; controlled forge=None explicit normalization with a bounded readiness waiter; no live host invocation.",
-    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-corrected.zi2po45x/lane/scripts/driver_corrected.py /tmp/pact-af01-corrected.zi2po45x/baseline",
+    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-corrected.n38em8fb/lane/scripts/driver_corrected.py /tmp/pact-af01-corrected.n38em8fb/baseline",
     "hookPaths": [
       "fixture:python/tests/fixtures/frozen-baseline-98959a6.tar.gz!/docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py"
     ]
@@ -166,12 +166,12 @@
     {
       "argv": [
         "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
-        "/tmp/pact-af01-corrected.zi2po45x/lane/scripts/driver_corrected.py",
-        "/tmp/pact-af01-corrected.zi2po45x/baseline"
+        "/tmp/pact-af01-corrected.n38em8fb/lane/scripts/driver_corrected.py",
+        "/tmp/pact-af01-corrected.n38em8fb/baseline"
       ],
-      "cwd": "/tmp/pact-af01-corrected.zi2po45x",
+      "cwd": "/tmp/pact-af01-corrected.n38em8fb",
       "exitCode": 0,
-      "durationMs": 1111.195
+      "durationMs": 1118.201
     }
   ],
   "expected": {
@@ -215,7 +215,7 @@
     "controlledInput": {
       "activationSource": "controlled-explicit-absent-input",
       "forge": "explicit Python None",
-      "forgePath": "/private/tmp/pact-parity-L1.y6by2ekl/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
+      "forgePath": "/private/tmp/pact-parity-L1.ekntxyb8/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
       "forgePathExists": false,
       "sessionId": "af01-controlled-explicit-absent-session"
     },
@@ -227,7 +227,7 @@
     "observedAt": "explicit-forge-None-branch",
     "readiness": {
       "attempts": 20,
-      "elapsedMs": 1004.487,
+      "elapsedMs": 1003.082,
       "reason": "forge-readiness-record-not-observed-within-bound",
       "record": null,
       "status": "timeout",
@@ -249,7 +249,7 @@
       "forkVersion": "af-01-probe-fork-v2",
       "predecessorReceiptId": "EV-AF01-ORIGINAL",
       "predecessorReceiptRelativePath": "receipts/EV-AF01-ORIGINAL.json",
-      "predecessorReceiptSha256": "02275cafd4a4acbe032ed31ff0fde011209785c0f8f08788736af26536d3896b",
+      "predecessorReceiptSha256": "c7915e6b274fbdbe67e5cabf747dc4562d83a163ee88b093e89f85614412a5fc",
       "successorReceiptId": "EV-AF01-RETRY",
       "originalErrorType": "AttributeError",
       "correctedExplicitAbsent": true,
@@ -345,12 +345,12 @@
     {
       "path": "raw/EV-AF01-RETRY/lineage.json",
       "bytes": 593,
-      "sha256": "e088690d2d5c73161ce763034fcecebbce0162220f5da39f85de5c35253bccbe"
+      "sha256": "eeaf3979ebde8439c8fa6d781d23bc97e4778c38ded806980f47008ca14c8193"
     },
     {
       "path": "raw/EV-AF01-RETRY/report.json",
       "bytes": 3763,
-      "sha256": "7e1cbf6538471314f80e122a79bebe6efc70d0a9fa45130c731aaccc9378b590"
+      "sha256": "598b09286c23135b7715a2847d72aa6280c5388c393f598da391e0f6d02439a7"
     }
   ],
   "controls": {
@@ -366,7 +366,7 @@
         "observed": {
           "status": "timeout",
           "timeoutMs": 1000,
-          "elapsedMs": 1004.487
+          "elapsedMs": 1003.082
         }
       }
     ],

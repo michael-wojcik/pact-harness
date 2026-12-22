@@ -13,11 +13,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-22T04:18:35Z",
-  "endedAtUtc": "2026-12-22T04:18:36Z",
+  "startedAtUtc": "2026-12-22T07:38:28Z",
+  "endedAtUtc": "2026-12-22T07:38:28Z",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
-    "head": "8c8c95529b369f353846b15f2041b95727793016",
+    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -47,7 +47,7 @@
     },
     "sourceTreeDirtyAtRun": true,
     "sourceTreeStatusEntryCount": 154,
-    "sourceTreeSha256": "1ac3b116623064cb19d3db26331a6529a073e802e42ccc08f249efaff8e04695",
+    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
     "sourceTreeFileCount": 660,
     "sourceTreeScope": {
       "trackedAndUntrackedNonIgnoredPaths": 661,
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -110,8 +110,8 @@
         "dsh",
         "--json"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/project",
-      "durationMs": 869,
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/project",
+      "durationMs": 480,
       "exitCode": 0
     }
   ],
@@ -127,10 +127,10 @@
       "adapter_implemented": true,
       "agent_memory": {
         "agents": 0,
-        "root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/home/.claude/agent-memory",
+        "root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/home/.claude/agent-memory",
         "with_memory_index": 0
       },
-      "agent_memory_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/home/.claude/agent-memory",
+      "agent_memory_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/home/.claude/agent-memory",
       "applicability": [
         {
           "applies": "run",
@@ -499,7 +499,7 @@
         "kimi-code",
         "mcp"
       ],
-      "backlog_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/home/.claude/pact-backlog",
+      "backlog_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/home/.claude/pact-backlog",
       "bundles": {
         "plugin_manager": null,
         "plugin_market": null,
@@ -925,31 +925,31 @@
         },
         "warnings": []
       },
-      "compat_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/pact-home/claude-compat",
+      "compat_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/pact-home/claude-compat",
       "compat_writes": {
         "agent-memory": {
           "exists": false,
           "id": "agent-memory",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/home/.claude/agent-memory"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/home/.claude/agent-memory"
         },
         "backlog": {
           "exists": false,
           "id": "backlog",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/home/.claude/pact-backlog"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/home/.claude/pact-backlog"
         },
         "memory-db": {
           "exists": false,
           "id": "memory-db",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/home/.claude/pact-memory/memory.db"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/home/.claude/pact-memory/memory.db"
         },
         "project-memory": {
           "exists": false,
           "id": "project-memory",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/project/.claude/CLAUDE.md"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/project/.claude/CLAUDE.md"
         }
       },
       "contract": 1,
@@ -1618,7 +1618,7 @@
         "findings_total": 0,
         "journals": 0,
         "malformed_lines": 0,
-        "root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/pact-home/pact-sessions",
+        "root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/pact-home/pact-sessions",
         "scanned": true,
         "unanchored": [],
         "unreadable": []
@@ -1630,7 +1630,7 @@
         "stop": "interrupt + tombstone; the subagent session persists until session end (declared residual)",
         "wake": "bounded wait_agent; accepted-but-unconsumed sends are surfaced by the wake ledger (visibility, not delivery proof); no --teammate-mode tmux mitigation on DSH"
       },
-      "memory_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/home/.claude/pact-memory",
+      "memory_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/home/.claude/pact-memory",
       "modules": [
         {
           "async": false,
@@ -1872,7 +1872,7 @@
         }
       ],
       "notes": [
-        "memory directory not created yet: /private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/home/.claude/pact-memory (upstream creates it on first memory use)"
+        "memory directory not created yet: /private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/home/.claude/pact-memory (upstream creates it on first memory use)"
       ],
       "pin": {
         "commit": "edfea49920a29789717c31c856e79e591fe76ab4",
@@ -2060,12 +2060,12 @@
         }
       ],
       "state_root": {
-        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/pact-home",
+        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/pact-home",
         "source": "PACT_HOME"
       },
       "task_mirror": {
         "errors": [],
-        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/pact-home/tasks",
+        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/pact-home/tasks",
         "root": "absent",
         "teams": []
       },
@@ -3049,7 +3049,7 @@
       "wake_ledger": {
         "entries": 0,
         "ledgers": [],
-        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/pact-home/pact-harness",
+        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/pact-home/pact-harness",
         "stale_unconfirmed": [],
         "unconfirmed": [],
         "unconfirmed_count": 0
@@ -3069,7 +3069,7 @@
       }
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-3w10wo9n/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-8e0ogp3q/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -3106,7 +3106,7 @@
     {
       "path": "raw/EV-L1-009/runner-stdout.txt",
       "bytes": 1596789,
-      "sha256": "ccf57b8283d9f0e74abd6825a86258c39b7e198f7633269439c4fa18d9618d09"
+      "sha256": "ba4fd4cc9db6b998a5d0e4da7360eb0e56f0dbf5767969591b1d9e580ad6ea96"
     }
   ],
   "controls": {

@@ -37,11 +37,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-22T04:28:12Z",
-  "endedAtUtc": "2026-12-22T04:28:14Z",
+  "startedAtUtc": "2026-12-22T07:49:15Z",
+  "endedAtUtc": "2026-12-22T07:49:16Z",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
-    "head": "8c8c95529b369f353846b15f2041b95727793016",
+    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -70,8 +70,8 @@
       "pact": "v4.9.5 (edfea49920a2)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 140,
-    "sourceTreeSha256": "1ac3b116623064cb19d3db26331a6529a073e802e42ccc08f249efaff8e04695",
+    "sourceTreeStatusEntryCount": 157,
+    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
     "sourceTreeFileCount": 660,
     "sourceTreeScope": {
       "trackedAndUntrackedNonIgnoredPaths": 661,
@@ -101,7 +101,7 @@
       "XDG_STATE_HOME",
       "__CF_USER_TEXT_ENCODING"
     ],
-    "scratchRoot": "/private/tmp/rw.7tnymt8d",
+    "scratchRoot": "/private/tmp/rw.5a0ddrav",
     "isolation": "subprocess launched with only receipts._probe_env(worktree, scratch); env -i equivalent, no inherited host vars",
     "platformAddedKeys": [
       "__CF_USER_TEXT_ENCODING"
@@ -119,12 +119,12 @@
     },
     "executedArgv": [
       "/Users/mj/n/bin/node",
-      "/private/tmp/rw.7tnymt8d/runtime_witness_driver.mjs",
+      "/private/tmp/rw.5a0ddrav/runtime_witness_driver.mjs",
       "d7",
-      "/private/tmp/rw.7tnymt8d",
+      "/private/tmp/rw.5a0ddrav",
       "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21"
     ],
-    "scratchRoot": "/private/tmp/rw.7tnymt8d",
+    "scratchRoot": "/private/tmp/rw.5a0ddrav",
     "workerEnvExport": {
       "CLAUDE_CONFIG_DIR": "stateRoot"
     },
@@ -199,14 +199,14 @@
     {
       "argv": [
         "/Users/mj/n/bin/node",
-        "/private/tmp/rw.7tnymt8d/runtime_witness_driver.mjs",
+        "/private/tmp/rw.5a0ddrav/runtime_witness_driver.mjs",
         "d7",
-        "/private/tmp/rw.7tnymt8d",
+        "/private/tmp/rw.5a0ddrav",
         "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21"
       ],
       "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
       "exitCode": 0,
-      "durationMs": 1915
+      "durationMs": 1092
     }
   ],
   "expected": {
@@ -372,8 +372,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-1"
             },
@@ -435,8 +435,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-2"
             },
@@ -498,8 +498,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-3"
             },
@@ -562,8 +562,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-4"
             },
@@ -626,8 +626,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-5"
             },
@@ -701,8 +701,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-6"
             },
@@ -813,8 +813,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-1"
             },
@@ -876,8 +876,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-2"
             },
@@ -939,8 +939,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-3"
             },
@@ -1007,8 +1007,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-4"
             },
@@ -1075,8 +1075,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-5"
             },
@@ -1153,8 +1153,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-6"
             },
@@ -1295,7 +1295,7 @@
       ]
     },
     "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
-    "scratch": "/private/tmp/rw.7tnymt8d",
+    "scratch": "/private/tmp/rw.5a0ddrav",
     "rawTraceArtifact": "raw/d7-calls.trace.json",
     "rawStderrArtifact": "raw/d7-calls.stderr.txt",
     "runtimeWatchdog": {
@@ -1305,19 +1305,19 @@
       "status": "ok",
       "timeoutReason": null,
       "timedOut": false,
-      "rootPid": 77812,
+      "rootPid": 12862,
       "returncode": 0,
-      "durationMs": 1915,
+      "durationMs": 1092,
       "inactivityTimeoutMs": 180000,
       "hardCeilingMs": 1200000,
-      "lastActivityAgeMs": 57,
+      "lastActivityAgeMs": 62,
       "lastActivityStream": "stdout",
       "progressEventCount": 59,
       "lastProgress": {
         "event": "run-complete",
         "seq": 59,
-        "pid": 77812,
-        "elapsedMs": 1814,
+        "pid": 12862,
+        "elapsedMs": 990,
         "mode": "d7"
       },
       "rejectedProgressLines": 0,
@@ -1333,39 +1333,34 @@
         "rootAnchorState": "verified_empty",
         "descendantObservation": {
           "intervalMs": 100,
-          "attempts": 13,
-          "successes": 13,
+          "attempts": 9,
+          "successes": 9,
           "errors": 0,
           "probeErrors": 0,
           "lastError": null,
-          "observedUniquePids": 13,
+          "observedUniquePids": 8,
           "observedDescendantPids": [
-            77821,
-            77826,
-            77832,
-            77869,
-            77888,
-            77909,
-            77910,
-            77932,
-            77942,
-            77950,
-            77965,
-            77975,
-            77990
+            12865,
+            12869,
+            12874,
+            12891,
+            12906,
+            12915,
+            12924,
+            12948
           ],
           "observedDescendantGroups": []
         },
         "readersJoined": true
       },
       "stdoutBytes": 117250,
-      "stderrBytes": 8188,
+      "stderrBytes": 8169,
       "stdoutTruncated": false,
       "stderrTruncated": false,
       "captureErrors": {},
       "diagnosticTails": {
-        "stdoutText": "are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\\\",\\\"shadowed\\\":true}\"\n        },\n        {\n          \"level\": \"warn\",\n          \"message\": \"pact-dsh: PACT would have denied (acceptance_stall_launcher): PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\"\n        },\n        {\n          \"level\": \"warn\",\n          \"message\": \"pact-dsh: turn_stop_requested {\\\"code\\\":\\\"turn_stop_requested\\\",\\\"boundary\\\":\\\"tools/pre-execute\\\",\\\"hook\\\":\\\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\\\",\\\"gate\\\":\\\"acceptance_stall_launcher\\\",\\\"reason\\\":\\\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\\\",\\\"shadowed\\\":true}\"\n        }\n      ],\n      \"initialFixture\": {\n        \"team\": \"session-acceptance-stall\",\n        \"leadSession\": \"aaaaaaaa-0000-4000-8000-000000000101\",\n        \"pendingGateIds\": [\n          \"101\",\n          \"102\",\n          \"103\",\n          \"104\",\n          \"105\"\n        ],\n        \"projectSlug\": \"project\"\n      },\n      \"teardown\": {\n        \"scope\": \"d7:shadow\",\n        \"pid\": 77932,\n        \"exitObserved\": true,\n        \"exitCode\": 0,\n        \"signal\": null,\n        \"exitWaitMs\": 21,\n        \"forcedKill\": false,\n        \"stopError\": null,\n        \"socketPath\": \"stall-shadow/config/pact-harness/dsh-77812-2.sock\",\n        \"socketChecked\": true,\n        \"socketRemoved\": true,\n        \"socketWaitMs\": 0,\n        \"elapsedMs\": 21\n      }\n    }\n  }\n}\n",
-        "stderrText": "T_RUNTIME_PROGRESS {\"event\":\"scenario-begin\",\"seq\":31,\"pid\":77812,\"elapsedMs\":886,\"scope\":\"d7:shadow\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-create\",\"seq\":32,\"pid\":77812,\"elapsedMs\":889,\"scope\":\"d7:shadow\",\"stateRoot\":\"stall-shadow/config\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":33,\"pid\":77812,\"elapsedMs\":889,\"scope\":\"d7:shadow\",\"call\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":1,\"pid\":77812,\"elapsedMs\":889,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":1,\"pid\":77812,\"elapsedMs\":507,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":36,\"pid\":77812,\"elapsedMs\":1396,\"scope\":\"d7:shadow\",\"call\":1,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":37,\"pid\":77812,\"elapsedMs\":1397,\"scope\":\"d7:shadow\",\"call\":2}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":2,\"pid\":77812,\"elapsedMs\":1397,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":2,\"pid\":77812,\"elapsedMs\":79,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":40,\"pid\":77812,\"elapsedMs\":1476,\"scope\":\"d7:shadow\",\"call\":2,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":41,\"pid\":77812,\"elapsedMs\":1476,\"scope\":\"d7:shadow\",\"call\":3}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":3,\"pid\":77812,\"elapsedMs\":1476,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":3,\"pid\":77812,\"elapsedMs\":82,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":44,\"pid\":77812,\"elapsedMs\":1558,\"scope\":\"d7:shadow\",\"call\":3,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":45,\"pid\":77812,\"elapsedMs\":1558,\"scope\":\"d7:shadow\",\"call\":4}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":4,\"pid\":77812,\"elapsedMs\":1559,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":4,\"pid\":77812,\"elapsedMs\":77,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":48,\"pid\":77812,\"elapsedMs\":1636,\"scope\":\"d7:shadow\",\"call\":4,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":49,\"pid\":77812,\"elapsedMs\":1636,\"scope\":\"d7:shadow\",\"call\":5}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":5,\"pid\":77812,\"elapsedMs\":1636,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":5,\"pid\":77812,\"elapsedMs\":78,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":2}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":52,\"pid\":77812,\"elapsedMs\":1714,\"scope\":\"d7:shadow\",\"call\":5,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":53,\"pid\":77812,\"elapsedMs\":1714,\"scope\":\"d7:shadow\",\"call\":6}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":6,\"pid\":77812,\"elapsedMs\":1714,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":6,\"pid\":77812,\"elapsedMs\":78,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":2}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":56,\"pid\":77812,\"elapsedMs\":1793,\"scope\":\"d7:shadow\",\"call\":6,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-teardown\",\"seq\":57,\"pid\":77932,\"elapsedMs\":21,\"scope\":\"d7:shadow\",\"exitObserved\":true,\"exitCode\":0,\"signal\":null,\"exitWaitMs\":21,\"forcedKill\":false,\"stopError\":null,\"socketPath\":\"stall-shadow/config/pact-harness/dsh-77812-2.sock\",\"socketChecked\":true,\"socketRemoved\":true,\"socketWaitMs\":0}\nPACT_RUNTIME_PROGRESS {\"event\":\"scenario-complete\",\"seq\":58,\"pid\":77812,\"elapsedMs\":928,\"scope\":\"d7:shadow\",\"exitCode\":0,\"forcedKill\":false}\nPACT_RUNTIME_PROGRESS {\"event\":\"run-complete\",\"seq\":59,\"pid\":77812,\"elapsedMs\":1814,\"mode\":\"d7\"}\n"
+        "stdoutText": "are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\\\",\\\"shadowed\\\":true}\"\n        },\n        {\n          \"level\": \"warn\",\n          \"message\": \"pact-dsh: PACT would have denied (acceptance_stall_launcher): PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\"\n        },\n        {\n          \"level\": \"warn\",\n          \"message\": \"pact-dsh: turn_stop_requested {\\\"code\\\":\\\"turn_stop_requested\\\",\\\"boundary\\\":\\\"tools/pre-execute\\\",\\\"hook\\\":\\\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\\\",\\\"gate\\\":\\\"acceptance_stall_launcher\\\",\\\"reason\\\":\\\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\\\",\\\"shadowed\\\":true}\"\n        }\n      ],\n      \"initialFixture\": {\n        \"team\": \"session-acceptance-stall\",\n        \"leadSession\": \"aaaaaaaa-0000-4000-8000-000000000101\",\n        \"pendingGateIds\": [\n          \"101\",\n          \"102\",\n          \"103\",\n          \"104\",\n          \"105\"\n        ],\n        \"projectSlug\": \"project\"\n      },\n      \"teardown\": {\n        \"scope\": \"d7:shadow\",\n        \"pid\": 12915,\n        \"exitObserved\": true,\n        \"exitCode\": 0,\n        \"signal\": null,\n        \"exitWaitMs\": 14,\n        \"forcedKill\": false,\n        \"stopError\": null,\n        \"socketPath\": \"stall-shadow/config/pact-harness/dsh-12862-2.sock\",\n        \"socketChecked\": true,\n        \"socketRemoved\": true,\n        \"socketWaitMs\": 0,\n        \"elapsedMs\": 14\n      }\n    }\n  }\n}\n",
+        "stderrText": "dKill\":false}\nPACT_RUNTIME_PROGRESS {\"event\":\"scenario-begin\",\"seq\":31,\"pid\":12862,\"elapsedMs\":509,\"scope\":\"d7:shadow\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-create\",\"seq\":32,\"pid\":12862,\"elapsedMs\":510,\"scope\":\"d7:shadow\",\"stateRoot\":\"stall-shadow/config\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":33,\"pid\":12862,\"elapsedMs\":510,\"scope\":\"d7:shadow\",\"call\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":1,\"pid\":12862,\"elapsedMs\":511,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":1,\"pid\":12862,\"elapsedMs\":206,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":36,\"pid\":12862,\"elapsedMs\":717,\"scope\":\"d7:shadow\",\"call\":1,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":37,\"pid\":12862,\"elapsedMs\":717,\"scope\":\"d7:shadow\",\"call\":2}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":2,\"pid\":12862,\"elapsedMs\":717,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":2,\"pid\":12862,\"elapsedMs\":51,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":40,\"pid\":12862,\"elapsedMs\":768,\"scope\":\"d7:shadow\",\"call\":2,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":41,\"pid\":12862,\"elapsedMs\":768,\"scope\":\"d7:shadow\",\"call\":3}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":3,\"pid\":12862,\"elapsedMs\":768,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":3,\"pid\":12862,\"elapsedMs\":54,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":44,\"pid\":12862,\"elapsedMs\":823,\"scope\":\"d7:shadow\",\"call\":3,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":45,\"pid\":12862,\"elapsedMs\":823,\"scope\":\"d7:shadow\",\"call\":4}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":4,\"pid\":12862,\"elapsedMs\":823,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":4,\"pid\":12862,\"elapsedMs\":49,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":48,\"pid\":12862,\"elapsedMs\":872,\"scope\":\"d7:shadow\",\"call\":4,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":49,\"pid\":12862,\"elapsedMs\":872,\"scope\":\"d7:shadow\",\"call\":5}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":5,\"pid\":12862,\"elapsedMs\":872,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":5,\"pid\":12862,\"elapsedMs\":55,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":2}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":52,\"pid\":12862,\"elapsedMs\":927,\"scope\":\"d7:shadow\",\"call\":5,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":53,\"pid\":12862,\"elapsedMs\":927,\"scope\":\"d7:shadow\",\"call\":6}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":6,\"pid\":12862,\"elapsedMs\":927,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":6,\"pid\":12862,\"elapsedMs\":49,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":2}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":56,\"pid\":12862,\"elapsedMs\":976,\"scope\":\"d7:shadow\",\"call\":6,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-teardown\",\"seq\":57,\"pid\":12915,\"elapsedMs\":14,\"scope\":\"d7:shadow\",\"exitObserved\":true,\"exitCode\":0,\"signal\":null,\"exitWaitMs\":14,\"forcedKill\":false,\"stopError\":null,\"socketPath\":\"stall-shadow/config/pact-harness/dsh-12862-2.sock\",\"socketChecked\":true,\"socketRemoved\":true,\"socketWaitMs\":0}\nPACT_RUNTIME_PROGRESS {\"event\":\"scenario-complete\",\"seq\":58,\"pid\":12862,\"elapsedMs\":481,\"scope\":\"d7:shadow\",\"exitCode\":0,\"forcedKill\":false}\nPACT_RUNTIME_PROGRESS {\"event\":\"run-complete\",\"seq\":59,\"pid\":12862,\"elapsedMs\":990,\"mode\":\"d7\"}\n"
       }
     }
   },
@@ -1588,12 +1583,12 @@
     {
       "path": "raw/d7-calls.trace.json",
       "bytes": 117250,
-      "sha256": "c263beacde76db93271238b41c06e726668bf39e323ceb10af1f7c0771a3d7d6"
+      "sha256": "1fd4f45040af5d6e2db4be2ccf5f312cf5ea353f51e1bedbf49b9ca261605c0b"
     },
     {
       "path": "raw/d7-calls.stderr.txt",
-      "bytes": 8188,
-      "sha256": "8aec0cdd127e73cc55a4382bfb57b4cf1277768c52460d20b17823b2d122528d"
+      "bytes": 8169,
+      "sha256": "6af10b0fa9556c0034b7f1f8e7c6e904ac17aa2e1afb2042dbc956e2bdae277b"
     }
   ],
   "controls": {
@@ -1614,9 +1609,9 @@
   },
   "stateDiff": {
     "liveHostStateTouched": false,
-    "scratchRoot": "/private/tmp/rw.7tnymt8d",
+    "scratchRoot": "/private/tmp/rw.5a0ddrav",
     "canonicalTmpRoot": "/private/tmp",
-    "resolvedScratchRoot": "/private/tmp/rw.7tnymt8d",
+    "resolvedScratchRoot": "/private/tmp/rw.5a0ddrav",
     "scratchUnderTmpOnly": true,
     "stallStateSequences": {
       "enforce": {
@@ -1645,8 +1640,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-1"
             },
@@ -1708,8 +1703,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-2"
             },
@@ -1771,8 +1766,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-3"
             },
@@ -1835,8 +1830,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-4"
             },
@@ -1899,8 +1894,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-5"
             },
@@ -1974,8 +1969,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
               },
               "callId": "stall-call-6"
             },
@@ -2086,8 +2081,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-1"
             },
@@ -2149,8 +2144,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-2"
             },
@@ -2212,8 +2207,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-3"
             },
@@ -2280,8 +2275,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-4"
             },
@@ -2348,8 +2343,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-5"
             },
@@ -2426,8 +2421,8 @@
               },
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
               },
               "callId": "stall-call-6"
             },
@@ -2523,7 +2518,7 @@
     "notes": "Fresh scratch only; synthetic PR #42 merge command, fixture team/tasks, scratch paths and pinned messages only. No credentials, tokens, user data, or live profile content. Raw trace retained verbatim; no redaction was needed."
   },
   "replayable": true,
-  "replayCommand": "PYTHONPATH=/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools:/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/python/src /Users/mj/.pyenv/versions/3.14.6/bin/python3 /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_witnesses/runtime_witness_runner.py --worktree /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21 --evidence-root /tmp/runtime-witnesses-replay",
+  "replayCommand": "PYTHONPATH=/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools:/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/python/src /Users/mj/.pyenv/versions/3.14.6/bin/python /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_witnesses/runtime_witness_runner.py --worktree /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21 --evidence-root /tmp/runtime-witnesses-replay",
   "limitations": [
     "Harness drives real exported adapter wire() with a capturing Cordis-like ctx and a fake next() sentinel. It does not boot or control the installed DSH GUI host; enforce calls 3-6 return the adapter's real deny object and calls 1-2/shadow pass through to the sentinel.",
     "Pinned launcher emitted attributed structured turn_stop intent at call5-6 with validated additive origin gate 'acceptance_stall_launcher'; the adapter can only return a supported PreToolDecision deny plus explicit PACT_TURN_STOP_GUIDANCE telling the model/user to stop. It cannot gracefully end an installed host turn; EXT-F05 is a separate installed-host API proof and remains a documented external limit. D7 remains shadow/ineligible and is not upgraded to host graceful-end enforcement.",
@@ -2552,7 +2547,7 @@
       "mode": "0444"
     },
     "node": "/Users/mj/n/bin/node",
-    "python": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+    "python": "/Users/mj/.pyenv/versions/3.14.6/bin/python",
     "pythonVersion": "3.14.6",
     "platform": "macOS-27.4-arm64-arm-64bit-Mach-O"
   }

@@ -13,10 +13,10 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-22T04:31:35Z",
-  "endedAtUtc": "2026-12-22T04:31:39Z",
+  "startedAtUtc": "2026-12-22T07:48:58Z",
+  "endedAtUtc": "2026-12-22T07:49:05Z",
   "baseline": {
-    "head": "8c8c95529b369f353846b15f2041b95727793016",
+    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -205,7 +205,7 @@
       ],
       "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
       "exitCode": 0,
-      "durationMs": 3599.7
+      "durationMs": 5219.4
     }
   ],
   "expected": {
@@ -547,7 +547,7 @@
       }
     },
     "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
-    "timestamp": "2026-12-22T04:31:36.157Z",
+    "timestamp": "2026-12-22T07:49:00.531Z",
     "observation": {
       "boundary": "installed-host optional-jobs static contract + real adapter wire and real pinned-hook worker controls with controlled installed-shaped jobs fixtures; not a live host ctx.jobs observation or live LLM turn steering; each control explicitly awaits worker.start() before performance.now() timing of the single emit, with cold worker startup reported separately as workerStartupMs",
       "controlKind": "controlled installed-shaped JobView fixtures injected as plain ctx.get(\"jobs\") services through the real adapter wire and real Python HarnessWorker with pinned hooks",
@@ -624,9 +624,9 @@
           "name": "absent",
           "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
           "callerSeen": [],
-          "elapsedMs": 13.482,
+          "elapsedMs": 20.761,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 105.275,
+          "workerStartupMs": 209.598,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-service-unavailable\"}"
@@ -660,7 +660,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 2
+              "elapsed_ms": 4
             }
           },
           "envelopeDirectiveKinds": [
@@ -679,9 +679,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 16.045,
+          "elapsedMs": 23.416,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 103.579,
+          "workerStartupMs": 209.886,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":15}"
@@ -895,7 +895,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 4
+              "elapsed_ms": 7
             }
           },
           "envelopeDirectiveKinds": [
@@ -921,9 +921,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 13,
+          "elapsedMs": 25.391,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 103.581,
+          "workerStartupMs": 209.499,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":1}"
@@ -967,7 +967,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 3
+              "elapsed_ms": 6
             }
           },
           "envelopeDirectiveKinds": [
@@ -986,9 +986,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 13.085,
+          "elapsedMs": 19.884,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 104.618,
+          "workerStartupMs": 208.782,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":1}"
@@ -1032,7 +1032,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 2
+              "elapsed_ms": 4
             }
           },
           "envelopeDirectiveKinds": [
@@ -1051,9 +1051,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 13.307,
+          "elapsedMs": 18.993,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 104.839,
+          "workerStartupMs": 208.479,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-threw: jobs offline\"}"
@@ -1087,7 +1087,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 2
+              "elapsed_ms": 4
             }
           },
           "envelopeDirectiveKinds": [
@@ -1106,9 +1106,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 13.293,
+          "elapsedMs": 20.319,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 104.813,
+          "workerStartupMs": 206.593,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-invalid-shape\"}"
@@ -1142,7 +1142,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 2
+              "elapsed_ms": 4
             }
           },
           "envelopeDirectiveKinds": [
@@ -1161,9 +1161,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 1037.413,
+          "elapsedMs": 1020.168,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 104.364,
+          "workerStartupMs": 206.646,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-timeout\"}"
@@ -1197,7 +1197,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 7
+              "elapsed_ms": 4
             }
           },
           "envelopeDirectiveKinds": [
@@ -1386,8 +1386,8 @@
   "rawArtifacts": [
     {
       "path": "boundaries/host-contract-report.json",
-      "bytes": 308128,
-      "sha256": "cecf0246e299fe919c1c6e499322c85c359b22f9c3d544b31bc4ae2d7c6e621f"
+      "bytes": 308132,
+      "sha256": "eae18981f870b2928bbcf538b9d141b7f8d1e37bf7cbbd6195793b92ccff9a85"
     }
   ],
   "controls": {
