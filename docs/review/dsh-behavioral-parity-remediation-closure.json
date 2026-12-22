@@ -624,6 +624,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -686,6 +687,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -783,6 +785,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -873,6 +876,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -950,6 +954,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1055,6 +1060,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1193,6 +1199,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1266,6 +1273,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1328,6 +1336,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1424,6 +1433,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1520,6 +1530,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1621,6 +1632,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1675,6 +1687,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1741,6 +1754,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1827,6 +1841,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1881,6 +1896,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -1955,6 +1971,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
@@ -2420,7 +2437,7 @@
     {
       "actionId": "A30",
       "status": "verified",
-      "summary": "T-01..T-08 documentation truth corrections remain in force: v0.11.1 is the current released package with GitHub release artifacts and PyPI verified, while absorbed PACT v4.9.5 pin is unreleased and not claimed verified as a release; PACT4.8.36 latency figures are prominently historical (recorded 2026-12-03 when five PreToolUse hooks existed, six since v4.9.4 acceptance_stall_launcher) and not remeasured for v4.9.5/DSH; the catalog observed profile remains a dated snapshot and the veto-capable count is scoped accordingly; UNASSESSED raw-parity areas retain warning scope; release/pin evidence distinguishes v0.11.1 verified on upstream v4.9.4 from unreleased absorption v4.9.5; generic/MCP roadmap tier row agrees with T0 implementation truth; current matrix/lifecycle/coverage counts are qualified against dated historical counts; npm publish job succeeded with registry propagation recorded as awaiting confirmation at close-out and never upgraded to verified without fresh authorized registry evidence. Historical CHANGELOG entries are preserved as dated history. Fresh author hermetic docs six-module group on renewed excluded R36 sidecar candidate exited 0: 204 passed, 1 third-party anyio deprecation warning in 4.15s. Candid carried limitation: at frozen tracked HEAD 4dd2d62250a36160fa0598209bb6e0d95d72937b, the tracked documentation prose still self-describes Round-36 as a maintenance candidate / no final official round because Lead has not authorized tracked edits after official evidence emission (such edits would change the canonical fingerprint). The official R36 evidence and this excluded signed report are truthful for the emitted evidence binding; no claim is made that tracked prose already states post-emission final status.",
+      "summary": "T-01..T-08 documentation truth corrections remain in force: v0.11.1 is the current released package with GitHub release artifacts and PyPI verified, while absorbed PACT v4.9.5 pin is unreleased and not claimed verified as a release; PACT4.8.36 latency figures are prominently historical (recorded 2026-12-03 when five PreToolUse hooks existed, six since v4.9.4 acceptance_stall_launcher) and not remeasured for v4.9.5/DSH; the catalog observed profile remains a dated snapshot and the veto-capable count is scoped accordingly; UNASSESSED raw-parity areas retain warning scope; release/pin evidence distinguishes v0.11.1 verified on upstream v4.9.4 from unreleased absorption v4.9.5; generic/MCP roadmap tier row agrees with T0 implementation truth; current matrix/lifecycle/coverage counts are qualified against dated historical counts; npm publish job succeeded with registry propagation recorded as awaiting confirmation at close-out and never upgraded to verified without fresh authorized registry evidence. Historical CHANGELOG entries are preserved as dated history. Fresh author hermetic docs six-module group on renewed excluded R36 sidecar candidate exited 0: 204 passed, 1 third-party anyio deprecation warning in 4.15s. Candid carried limitation: at frozen tracked HEAD 4dd2d62250a36160fa0598209bb6e0d95d72937b, the tracked documentation prose still self-describes Round-36 as a maintenance candidate / no final official round because Lead has not authorized tracked documentation, matrix, or test edits after official evidence emission; such tracked edits would change the canonical product fingerprint and invalidate the emitted binding. Excluded evidence, the closure report, and the supplemental sidecar are not part of that canonical product fingerprint. The official R36 evidence and this excluded revised signed report are truthful for the emitted evidence binding; no claim is made that tracked prose already states post-emission final status.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2473,7 +2490,7 @@
     {
       "actionId": "A31",
       "status": "verified",
-      "summary": "ROUND-36 CLOSURE — LEAD-SIGNED BOUNDED REPORT. Authored unsigned by remediation-architect under explicit Lead GO. Lead reviewed the delivered report, verified the bindings and recorded the bounded sign-off while amending only excluded closure status and attestation wording, including this A31 summary. This signed report asserts no independent reviewer approval, no product sign-off beyond the Lead bounded attestation, and no merge authorization; fresh independent certification of these exact signed bytes is commissioned separately and its verdict is not asserted or pre-filled here. The strict nine-key report binds to official Round-36 evidence on frozen tracked source HEAD 4dd2d62250a36160fa0598209bb6e0d95d72937b, canonical fingerprint 9ed4bd86622b5cfbab7c371e509a8d8a1e8f0465c56d40daeda8f761f6ddb689/660 files, Plan Revision 39. Official evidence and both closure paths are excluded from that frozen canonical product fingerprint. Measured official artifacts: manifest SHA-256 c81ed9ef09be8b7b2dc33bf547d8a70002804028948acac81fe2479d1b8dddc3/241612 bytes generated 2026-12-21T23:38:01Z, inventoryUpdated 23:54:20Z; audit SHA-256 b1cb2322b3b72261a507b45da7e61109393331ec641f5474581e0510ed95d8b0/48883 bytes/1114 lines generated 2026-12-21T23:54:20Z, pass true, audited75, comparison match74/divergence1, archive 44 objects/2,113,853 bytes/75 refs; dispositions SHA-256 02f8ea21da8aa52d6db539478f9bf911ed4cb21a09074909db29f63fabeff258/23765 bytes/524 lines generated 2026-12-21T23:54:20Z; runtime-witnesses nested audit SHA-256 5b61f3df6f6f310d831bb161ed1b6a1de6c7f218c5d25149fad458e7e649bd99/3370 bytes/86 lines generated 2026-12-21T23:44:10Z, pass true, match2; provenance SHA-256 b1e52bf149dcf834ec9690d5702b242f03fb55d2c132fa14fad0e722574fe83e/21968 bytes; host contract report SHA-256 20f496b8b463e478d77539edebd58183b70d21ffc9e65c13df46ab15894e0c27/308132 bytes. The report has exactly 41 closure rows and zero unfixed register items (32 closed_fixed, 4 closed_verified_not_a_defect, 5 closed_documented_external_limit), exactly 31 verified actions A01-A31 with actually observed exit-0 author hermetic commands, and exactly 15 frozen verdict mappings with zero upgrades. Fresh author clean-group observations on this tree used isolated HOME/PACT_HOME/CLAUDE_CONFIG_DIR/DSH_HOME/TMPDIR, worktree-first PYTHONPATH, PYTHONDONTWRITEBYTECODE=1 and no cacheprovider: contract 204 passed/1 third-party anyio warning/1.85s (shell real2.32s); state 138 passed/1 warning/28.07s (shell real28.58s); catalog/evidence 251 passed/1 warning/124.85s (shell real125.63s); boundaries 19 passed/1 warning/66.04s (shell real67.03s); runtime 69 passed/1 warning/73.61s (shell real75.80s); complete Node 557 passed, zero failed/cancelled/skipped/todo, 29 discovered files, duration_ms19867.635042 (shell real19.90s). Fresh author hermetic docs six-module group on renewed excluded R36 sidecar candidate exited 0: 204 passed, 1 third-party anyio deprecation warning in 4.15s. These targeted groups are not a full-suite inventory. Lead final whole-suite reruns on frozen Round-36 tracked source before signing: complete Node adapter suite over 29 files, tests 557, pass 557, fail 0, cancelled 0, skipped 0, todo 0, payload duration_ms 37670.360541, exit 0, elapsed wall 37s, full physical log SHA-256 29674de46ecb639e2674a1852994e5855a4962d677963f20fa59eb890e9a6732 (115092 bytes); full Python discovered suite, 1848 passed, 1 skipped (not counted as passed), 1 counted third-party anyio warning in 604.27s (0:10:04), pytest exit 0, started 2026-12-22T02:37:56Z and ended 2026-12-22T02:48:01Z, full physical log SHA-256 4be0fabb997095b155b449b4343bca9d4ca61f9fa773803c27327da70deb1364 (3413 bytes); the raw Python log additionally contains an uncounted third-party pytest_asyncio startup deprecation warning, and auxiliary wrapper timing metadata elapsed_ms=-11 is an invalid arithmetic convenience that is disregarded rather than used as duration. These are Lead observations on the frozen source, distinct from the author targeted groups above and not independent reviewer reruns. Strict read-only verify-closure checks structural/evidence consistency, hashes, bindings and command shape; it is not independent reviewer approval or product sign-off. Reviewer verdicts are separate from these signed bytes. Candid carried limitation: at frozen tracked HEAD 4dd2d62250a36160fa0598209bb6e0d95d72937b, the tracked documentation prose still self-describes Round-36 as a maintenance candidate / no final official round because Lead has not authorized tracked edits after official evidence emission (such edits would change the canonical fingerprint). The official R36 evidence and this excluded signed report are truthful for the emitted evidence binding; no claim is made that tracked prose already states post-emission final status.",
+      "summary": "ROUND-36 CLOSURE — LEAD-CORRECTED AND RE-SIGNED BOUNDED REPORT. Authored unsigned by remediation-architect under explicit Lead GO. Lead reviewed the delivered report, verified the bindings, initially signed the excluded closure report, then corrected it after independent adversarial review finding F-RA-01 identified that every recorded Node argv omitted test/activation_record_state.test.js (inherited from the prior round) and therefore could not reproduce the observed three activation tests and 557-pass result. This revision corrects all 18 Node argv records to include all 29 discovered files, the Markdown argv, overbroad excluded-path fingerprint wording, and an uncounted-warning plurality note. The earlier signed bytes (JSON SHA-256 959675a6d302c24483d19f55eeed75cfb66980421bfe14113a6cfb84cac00c38 and Markdown SHA-256 5ee0ae607bef31a8e7dda4aceecf684b10038678a3e9126b32633d991200a220) are withdrawn historical bytes and are not the certification target. This revised signed report asserts no independent reviewer approval, no product sign-off beyond the Lead bounded attestation, and no merge authorization; fresh independent certification of these exact revised bytes is required and its verdict is not asserted or pre-filled here. The strict nine-key report binds to official Round-36 evidence on frozen tracked source HEAD 4dd2d62250a36160fa0598209bb6e0d95d72937b, canonical fingerprint 9ed4bd86622b5cfbab7c371e509a8d8a1e8f0465c56d40daeda8f761f6ddb689/660 files, Plan Revision 39. Official evidence and both closure paths are excluded from that frozen canonical product fingerprint. Measured official artifacts: manifest SHA-256 c81ed9ef09be8b7b2dc33bf547d8a70002804028948acac81fe2479d1b8dddc3/241612 bytes generated 2026-12-21T23:38:01Z, inventoryUpdated 23:54:20Z; audit SHA-256 b1cb2322b3b72261a507b45da7e61109393331ec641f5474581e0510ed95d8b0/48883 bytes/1114 lines generated 2026-12-21T23:54:20Z, pass true, audited75, comparison match74/divergence1, archive 44 objects/2,113,853 bytes/75 refs; dispositions SHA-256 02f8ea21da8aa52d6db539478f9bf911ed4cb21a09074909db29f63fabeff258/23765 bytes/524 lines generated 2026-12-21T23:54:20Z; runtime-witnesses nested audit SHA-256 5b61f3df6f6f310d831bb161ed1b6a1de6c7f218c5d25149fad458e7e649bd99/3370 bytes/86 lines generated 2026-12-21T23:44:10Z, pass true, match2; provenance SHA-256 b1e52bf149dcf834ec9690d5702b242f03fb55d2c132fa14fad0e722574fe83e/21968 bytes; host contract report SHA-256 20f496b8b463e478d77539edebd58183b70d21ffc9e65c13df46ab15894e0c27/308132 bytes. The report has exactly 41 closure rows and zero unfixed register items (32 closed_fixed, 4 closed_verified_not_a_defect, 5 closed_documented_external_limit), exactly 31 verified actions A01-A31 with actually observed exit-0 author hermetic commands, and exactly 15 frozen verdict mappings with zero upgrades. Fresh author clean-group observations on this tree used isolated HOME/PACT_HOME/CLAUDE_CONFIG_DIR/DSH_HOME/TMPDIR, worktree-first PYTHONPATH, PYTHONDONTWRITEBYTECODE=1 and no cacheprovider: contract 204 passed/1 third-party anyio warning/1.85s (shell real2.32s); state 138 passed/1 warning/28.07s (shell real28.58s); catalog/evidence 251 passed/1 warning/124.85s (shell real125.63s); boundaries 19 passed/1 warning/66.04s (shell real67.03s); runtime 69 passed/1 warning/73.61s (shell real75.80s); complete Node 557 passed, zero failed/cancelled/skipped/todo, 29 discovered files, duration_ms19867.635042 (shell real19.90s). Fresh author hermetic docs six-module group on renewed excluded R36 sidecar candidate exited 0: 204 passed, 1 third-party anyio deprecation warning in 4.15s. These targeted groups are not a full-suite inventory. Lead final whole-suite reruns on frozen Round-36 tracked source before signing: complete Node adapter suite over 29 files, tests 557, pass 557, fail 0, cancelled 0, skipped 0, todo 0, payload duration_ms 37670.360541, exit 0, elapsed wall 37s, full physical log SHA-256 29674de46ecb639e2674a1852994e5855a4962d677963f20fa59eb890e9a6732 (115092 bytes); full Python discovered suite, 1848 passed, 1 skipped (not counted as passed), 1 counted third-party anyio warning in 604.27s (0:10:04), pytest exit 0, started 2026-12-22T02:37:56Z and ended 2026-12-22T02:48:01Z, full physical log SHA-256 4be0fabb997095b155b449b4343bca9d4ca61f9fa773803c27327da70deb1364 (3413 bytes); the raw Python log additionally contains an uncounted third-party pytest_asyncio startup deprecation warning, and auxiliary wrapper timing metadata elapsed_ms=-11 is an invalid arithmetic convenience that is disregarded rather than used as duration. These are Lead observations on the frozen source, distinct from the author targeted groups above and not independent reviewer reruns. Strict read-only verify-closure checks structural/evidence consistency, hashes, bindings and command shape; it is not independent reviewer approval or product sign-off. Reviewer verdicts are separate from these signed bytes. Candid carried limitation: at frozen tracked HEAD 4dd2d62250a36160fa0598209bb6e0d95d72937b, the tracked documentation prose still self-describes Round-36 as a maintenance candidate / no final official round because Lead has not authorized tracked documentation, matrix, or test edits after official evidence emission; such tracked edits would change the canonical product fingerprint and invalidate the emitted binding. Excluded evidence, the closure report, and the supplemental sidecar are not part of that canonical product fingerprint. The official R36 evidence and this excluded revised signed report are truthful for the emitted evidence binding; no claim is made that tracked prose already states post-emission final status.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2615,6 +2632,7 @@
           "argv": [
             "node",
             "--test",
+            "test/activation_record_state.test.js",
             "test/adoption_reconcile.test.js",
             "test/agent_memory_tool.test.js",
             "test/apply_patch_oracle.test.js",
