@@ -253,6 +253,7 @@ report = {
     "driver": "original",
     "controlledEvidence": True,
     "liveHostTimingMeasured": False,
+    "frozenModuleInterpreter": sys.executable,
 }
 exit_code = 5
 try:
@@ -276,6 +277,12 @@ try:
         "forgePath": str(forge_path),
         "forgePathExists": forge_path.is_file(),
     })
+    # Runtime-only portability binding: adapt the loaded frozen module's
+    # hardcoded development-interpreter prerequisite to the actual controlled
+    # interpreter for this scratch run. Frozen scenarios_a.py source bytes and
+    # probe_g58 function code/behavior are unchanged; only this prerequisite
+    # attribute is bound here, without rewriting or monkeypatching probe_g58.
+    a.PINNED_PYTHON = sys.executable
     # Byte-identical frozen scenarios_a.py: inspect record_ok precedence by
     # calling probe_g58 unchanged. No host_evidence() or live install is run.
     a.probe_g58(ev)
@@ -798,6 +805,11 @@ def run_probe_fork(out_dir: Path, timeout_s: float | None = None) -> dict[str, A
         "liveHostTimingMeasuredFalse": original.get("liveHostTimingMeasured") is False,
         "fixtureArchiveHashPinned": fixture["archiveSha256"] == FIXTURE_ARCHIVE_SHA256 and fixture["archiveMemberCount"] == FIXTURE_MEMBER_COUNT,
         "frozenHashUnchanged": frozen_unchanged_original,
+        "frozenModuleInterpreterMatchesDriverRuntime": (
+            isinstance(original.get("frozenModuleInterpreter"), str)
+            and original.get("frozenModuleInterpreter") == original.get("driverRuntime", {}).get("path")
+            and original.get("frozenModuleInterpreter") == original.get("driverCommand", {}).get("argv", [None])[0]
+        ),
     }
     original_pass = all(original_predicates.values()) and original.get("driverCommand", {}).get("exitCode") == 4
     original_expected = {
@@ -808,11 +820,13 @@ def run_probe_fork(out_dir: Path, timeout_s: float | None = None) -> dict[str, A
         "liveHostTimingMeasured": False,
         "frozenHashUnchanged": frozen_unchanged_original,
         "expectedOutcome": "observed_error.type == AttributeError at record_ok precedence line 313 when forge is None; no corrected behavior in original",
+        "frozenRuntimeBinding": "Driver-only runtime binding of the loaded frozen module attribute PINNED_PYTHON to sys.executable adapts its hardcoded development-interpreter prerequisite so controlled explicit forge=None reaches the original scenarios_a.py:313 record_ok precedence. Frozen file bytes and the constant on disk are unchanged.",
     }
     original_observed = {
         "mode": "original-frozen",
         "controlledEvidence": controlled_evidence,
         "observed_error": original_error,
+        "frozenModuleInterpreter": original.get("frozenModuleInterpreter"),
         "forgePresent": original.get("forgePresent"),
         "forgeInputWasNone": original.get("forgeInputWasNone"),
         "activationPresent": original.get("activationPresent"),
@@ -831,7 +845,7 @@ def run_probe_fork(out_dir: Path, timeout_s: float | None = None) -> dict[str, A
         scope_claims=[{
             "rowId": "AF-01",
             "aspect": "original frozen probe failure lineage",
-            "statement": "The immutable frozen scenarios_a.py probe_g58 raises AttributeError on controlled explicit forge None at the precedence bug; original script bytes are archived unchanged and the failure is retained as predecessor evidence. This is controlled explicit-absence input, not a live host timing measurement.",
+            "statement": "The immutable frozen scenarios_a.py probe_g58 raises AttributeError on controlled explicit forge None at the precedence bug; original script bytes are archived unchanged and the failure is retained as predecessor evidence. Only the original driver binds the loaded frozen module attribute PINNED_PYTHON to its actual controlled interpreter at runtime. This is controlled explicit-absence input, not a live host timing measurement.",
         }],
         started_at=started_at,
         ended_at=utcnow(),
@@ -853,6 +867,7 @@ def run_probe_fork(out_dir: Path, timeout_s: float | None = None) -> dict[str, A
             "Controlled explicit-absence evidence: forge=None is supplied deliberately to the byte-identical frozen probe_g58. No live DSH host, install, forge service or readiness timing is measured here.",
             "The baseline fixture is a pinned, committed 98959a6 snapshot independent of A15 runtime changes and external read-only worktrees; baseline doctor and source-scan outputs are supplementary to the scored AttributeError lineage.",
             "The original failure is intentionally retained in predecessor evidence, never repaired in frozen bytes.",
+            "Driver-only runtime portability binding: before invoking probe_g58, the original driver assigns the loaded frozen module attribute PINNED_PYTHON to sys.executable, the actual controlled interpreter. This adapts the frozen module's hardcoded development-interpreter prerequisite so controlled forge=None reaches the original record_ok precedence at scenarios_a.py:313; frozen scenarios_a.py bytes and the constant on disk are unchanged.",
         ],
         supersedes=None,
     )

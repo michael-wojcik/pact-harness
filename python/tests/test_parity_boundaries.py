@@ -79,6 +79,13 @@ def test_forge_frozen_inputs_immutable_and_lineage_bug_retained():
     assert "a.host_evidence(" not in probe_fork.ORIGINAL_DRIVER and "No host_evidence() or live install is run." in probe_fork.ORIGINAL_DRIVER
     assert '\"forge\": None' in probe_fork.ORIGINAL_DRIVER
     assert "liveHostTimingMeasured" in probe_fork.ORIGINAL_DRIVER and "liveHostTimingMeasured" in probe_fork.CORRECTED_DRIVER
+    original_driver = probe_fork.ORIGINAL_DRIVER
+    binding = "a.PINNED_PYTHON = sys.executable"
+    probe_call = "a.probe_g58(ev)"
+    assert original_driver.count(binding) == 1 and original_driver.count(probe_call) == 1
+    assert original_driver.index(binding) < original_driver.index(probe_call)
+    assert '"frozenModuleInterpreter": sys.executable' in original_driver
+    assert binding not in probe_fork.CORRECTED_DRIVER
     assert "forgeAbsent" in probe_fork.CORRECTED_DRIVER and "normalized_forge_state" in probe_fork.CORRECTED_DRIVER
     assert probe_fork.ORIGINAL_RECEIPT_ID == "EV-AF01-ORIGINAL"
     assert probe_fork.RETRY_RECEIPT_ID == "EV-AF01-RETRY"
@@ -138,6 +145,74 @@ def test_forge_missing_pinned_runtime_falls_back_and_records_actual_driver(tmp_p
     assert report["driverRuntime"]["version"].startswith("Python ")
     assert report["driverRuntime"]["selection"] == "current-sys-executable-fallback"
     assert report["fixtureHostVersionObserved"] is False
+
+
+def test_forge_original_driver_missing_pinned_runtime_binds_frozen_module_and_records_match(tmp_path, monkeypatch):
+    executable = str(Path(sys.executable).resolve())
+    monkeypatch.setattr(probe_fork, "PINNED_PYTHON", str(tmp_path / "absent-pinned-python"))
+    # Complete the required evidence environment with scratch values so the
+    # full run stays in-process and both drivers observe the monkeypatched
+    # missing-pinned-path selection instead of being re-brokered in a child.
+    hermetic_fallbacks = {
+        "HOME": str(tmp_path / "home"),
+        "TMPDIR": str(tmp_path / "tmp"),
+        "DSH_HOME": str(tmp_path / "dsh-home"),
+        "PACT_HOME": str(tmp_path / "pact-home"),
+        "CLAUDE_CONFIG_DIR": str(tmp_path / "claude-config"),
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg-config"),
+        "XDG_STATE_HOME": str(tmp_path / "xdg-state"),
+        "XDG_CACHE_HOME": str(tmp_path / "xdg-cache"),
+        "XDG_DATA_HOME": str(tmp_path / "xdg-data"),
+        "LANG": "C.UTF-8",
+        "PATH": os.environ.get("PATH") or "/usr/bin:/bin",
+        "PYTHONPATH": f"{ROOT / 'python/src'}{os.pathsep}{ROOT}",
+        "PACT_PLUGIN_ROOT": str(ROOT / "vendor/pact-plugin/pact-plugin"),
+    }
+    for key, fallback in hermetic_fallbacks.items():
+        if not os.environ.get(key):
+            monkeypatch.setenv(key, fallback)
+    fixture_bytes_before = probe_fork.FIXTURE_ARCHIVE_PATH.read_bytes()
+    root = tmp_path / "evidence"
+    result = probe_fork.run_probe_fork(root)
+    original = _json(root / "receipts/EV-AF01-ORIGINAL.json")
+    retry = _json(root / "receipts/EV-AF01-RETRY.json")
+    raw_original = _json(root / "raw/EV-AF01-ORIGINAL/report.json")
+    raw_retry = _json(root / "raw/EV-AF01-RETRY/report.json")
+    command = raw_original["driverCommand"]
+    assert command["exitCode"] == 4 and command["exitCode"] != 5
+    assert command["argv"][0] == executable
+    assert raw_original["driverRuntime"]["path"] == executable
+    assert raw_original["driverRuntime"]["selection"] == "current-sys-executable-fallback"
+    assert raw_original["frozenModuleInterpreter"] == executable
+    error = raw_original["observed_error"]
+    assert error["type"] == "AttributeError"
+    assert "'NoneType' object has no attribute 'get'" in error["message"]
+    assert "line 313, in probe_g58" in error["traceback"] and "scenarios_a.py" in error["traceback"]
+    snapshot_files = raw_original["snapshot"]["treeFiles"]
+    for name in probe_fork.FROZEN_HASHES:
+        assert snapshot_files[name] == probe_fork.FROZEN_HASHES[name]
+    assert raw_original["snapshot"]["fixtureSha256"] == probe_fork.FIXTURE_ARCHIVE_SHA256
+    assert original["comparison"]["result"] == "match"
+    assert original["comparison"]["predicateResults"] and all(original["comparison"]["predicateResults"].values())
+    assert original["comparison"]["predicateResults"]["frozenModuleInterpreterMatchesDriverRuntime"] is True
+    assert original["observed"]["frozenModuleInterpreter"] == executable
+    assert original["observed"]["frozenHashUnchanged"] is True
+    assert original["observed"]["controlledEvidence"]["driverRuntime"]["selection"] == "current-sys-executable-fallback"
+    assert "sys.executable" in original["expected"]["frozenRuntimeBinding"]
+    assert any(
+        "PINNED_PYTHON to sys.executable" in item
+        and "hardcoded development-interpreter prerequisite" in item
+        and "frozen scenarios_a.py bytes and the constant on disk are unchanged" in item
+        for item in original["limitations"]
+    )
+    assert retry["comparison"]["result"] == "match"
+    assert raw_retry["driverRuntime"]["selection"] == "current-sys-executable-fallback"
+    assert "frozenModuleInterpreter" not in raw_retry
+    assert probe_fork.FIXTURE_ARCHIVE_PATH.read_bytes() == fixture_bytes_before
+    assert hashlib.sha256(fixture_bytes_before).hexdigest() == probe_fork.FIXTURE_ARCHIVE_SHA256
+    for name, data in probe_fork.verify_frozen_inputs().items():
+        assert hashlib.sha256(data).hexdigest() == probe_fork.FROZEN_HASHES[name]
+    assert result["original"]["comparison"]["result"] == "match" and result["retry"]["comparison"]["result"] == "match"
 
 
 def test_forge_changed_frozen_script_fails_closed(tmp_path, monkeypatch):
@@ -322,6 +397,7 @@ def test_forge_real_run_original_attributeerror_then_corrected_absent_with_linea
     err = original["observed"]["observed_error"]
     assert err["type"] == "AttributeError" and "'NoneType' object has no attribute 'get'" in err["message"]
     assert "probe_g58" in err["traceback"] and "scenarios_a.py" in err["traceback"]
+    assert "line 313, in probe_g58" in err["traceback"]
     assert original["observed"]["forgePresent"] is False and original["observed"]["activationPresent"] is True
     original_observed = original["observed"]
     assert original_observed["forgeInputWasNone"] is True and original_observed["liveHostTimingMeasured"] is False
@@ -333,6 +409,10 @@ def test_forge_real_run_original_attributeerror_then_corrected_absent_with_linea
     raw_original = _json(root / "raw/EV-AF01-ORIGINAL/report.json")
     assert raw_original["driverRuntime"]["path"] == raw_original["driverCommand"]["argv"][0]
     assert raw_original["driverRuntime"]["version"].startswith("Python ")
+    assert raw_original["frozenModuleInterpreter"] == raw_original["driverRuntime"]["path"]
+    assert original_observed["frozenModuleInterpreter"] == raw_original["frozenModuleInterpreter"]
+    assert "sys.executable" in original["expected"]["frozenRuntimeBinding"]
+    assert any("PINNED_PYTHON to sys.executable" in item and "on disk are unchanged" in item for item in original["limitations"])
     assert raw_original["fixtureHostVersionObserved"] is False
     assert raw_original["observed_error"]["type"] == "AttributeError"
     assert raw_original["forgeInputWasNone"] is True and raw_original["forgePathExists"] is False
