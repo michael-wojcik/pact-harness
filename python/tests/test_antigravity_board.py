@@ -2450,34 +2450,44 @@ def test_r13_s3_order1_and_order2_bridge_member_preservation_lifecycle_and_tampe
     }
     cfg2_path = state_ord2 / "teams" / "session-ord2" / "config.json"
 
-    def _inject_mirrored_member(member_dict: dict[str, Any]) -> None:
-        doc = json.loads(cfg2_path.read_text(encoding="utf-8"))
-        doc["members"].append(member_dict)
-        cfg2_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-        cfg2_path.chmod(0o600)
+    # R76-Cold-N1: use real record_team_member() for Order 2 legitimate mirrored members so
+    # "subscriptions": [], .config.lock, and inboxes/<name>.json are genuinely written and
+    # exercised across pact_task_create -> pact_member_add -> joined_at takeover -> remove.
+    sec_mirrored = record_team_member(
+        state_ord2,
+        team_name="session-ord2",
+        session_id="sid-ord2",
+        cwd=str(project),
+        name="secretary",
+        agent_type="pact-secretary",
+    )
+    assert sec_mirrored is not None
+    peer_mirrored = record_team_member(
+        state_ord2,
+        team_name="session-ord2",
+        session_id="sid-ord2",
+        cwd=str(project),
+        name="peer-a",
+        agent_type="pact-backend-coder",
+    )
+    assert peer_mirrored is not None
 
-    _inject_mirrored_member(
-        {
-            "agentId": "secretary@session-ord2",
-            "name": "secretary",
-            "agentType": "pact-secretary",
-            "cwd": str(project),
-            "joinedAt": 1734500001000,
-            "backendType": "in-process",
-            "mirroredBy": "antigravity-bridge",
-        }
-    )
-    _inject_mirrored_member(
-        {
-            "agentId": "peer-a@session-ord2",
-            "name": "peer-a",
-            "agentType": "pact-backend-coder",
-            "cwd": str(project),
-            "joinedAt": 1734500002000,
-            "backendType": "in-process",
-            "mirroredBy": "antigravity-bridge",
-        }
-    )
+    team2_dir = state_ord2 / "teams" / "session-ord2"
+    assert (team2_dir / ".config.lock").is_file()
+    assert (team2_dir / "inboxes" / "secretary.json").is_file()
+    assert (team2_dir / "inboxes" / "peer-a.json").is_file()
+    cfg2_raw = json.loads(cfg2_path.read_text(encoding="utf-8"))
+    assert "mirroredBy" not in cfg2_raw
+    mirrored_by_name = {m["name"]: m for m in cfg2_raw["members"]}
+    for expected_name, expected_type in (
+        ("secretary", "pact-secretary"),
+        ("peer-a", "pact-backend-coder"),
+    ):
+        entry = mirrored_by_name[expected_name]
+        assert entry["agentType"] == expected_type
+        assert entry["mirroredBy"] == "antigravity-bridge"
+        assert entry["subscriptions"] == []
+        assert entry["cwd"] == str(project.resolve())
 
     # 1) pact_task_create preserves both mirrored members sorted by name after team-lead.
     _ok(
@@ -2659,10 +2669,17 @@ def test_r13_s3_order1_and_order2_bridge_member_preservation_lifecycle_and_tampe
             "malformed_state",
         ),
     )
+    def _inject_tampered_member(member_dict: dict[str, Any]) -> None:
+        """Splice an intentionally malformed/tampered member entry for negative guards only."""
+        doc = json.loads(cfg2_path.read_text(encoding="utf-8"))
+        doc["members"].append(member_dict)
+        cfg2_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        cfg2_path.chmod(0o600)
+
     for label, bad_member, expected_code in tamper_cases:
         cfg2_path.write_bytes(clean_bytes)
         cfg2_path.chmod(0o600)
-        _inject_mirrored_member(bad_member)
+        _inject_tampered_member(bad_member)
         before = cfg2_path.read_bytes()
         _error(
             call_board_tool(

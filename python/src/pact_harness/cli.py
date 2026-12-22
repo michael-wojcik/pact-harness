@@ -1253,12 +1253,12 @@ def _validate_antigravity_mcp_command(
     if is_mcp:
         untrusted_msg = (
             f"untrusted {command_label}; refusing to execute {_forge_display_text(cleaned)} "
-            "(run `pact doctor` with the configured Python interpreter or a root-owned system Python)"
+            "(run `pact doctor` with the configured Python interpreter or configure a root-owned system Python)"
         )
     else:
         untrusted_msg = (
             f"untrusted {command_label}: {_forge_display_text(cleaned)} "
-            "(run `pact doctor` with the configured Python interpreter or a root-owned system Python)"
+            "(run `pact doctor` with the configured Python interpreter or configure a root-owned system Python)"
         )
     return None, untrusted_msg
 

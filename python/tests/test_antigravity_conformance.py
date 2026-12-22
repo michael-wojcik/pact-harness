@@ -1463,7 +1463,18 @@ def test_doctor_antigravity_r4_c1_c4_c6_c8_venv_rce_hardlink_ancestors_paths_and
             e for e in doc_venv["errors"] if e.startswith("antigravity_mcp_command_invalid:")
         ]
         assert cmd_errs, doc_venv["errors"]
-        assert "configured Python interpreter or a root-owned system Python" in cmd_errs[0]
+        assert "configured Python interpreter or configure a root-owned system Python" in cmd_errs[0]
+        # R76-Cold-S1: also verify the non-MCP (is_mcp=False) hook command error carries the same wording
+        hook_cmd, hook_err = cli._validate_antigravity_mcp_command(
+            str(evil_py),
+            host_path=os.environ.get("PATH"),
+            plugin_dir=res.plugin_dir,
+            state_root=state,
+            command_label="hook command",
+        )
+        assert hook_cmd is None and hook_err is not None
+        assert "refusing to execute" not in hook_err
+        assert "configured Python interpreter or configure a root-owned system Python" in hook_err
 
     # Dot segments in command are rejected before abspath
     dot_cmd, dot_err = cli._validate_antigravity_mcp_command(
