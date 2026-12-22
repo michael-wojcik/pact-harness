@@ -156,7 +156,7 @@
       "witnesses": [
         "python/tests/test_antigravity_adapter.py (Stop normalization preserving continuationActive and terminationReason without fabricating background_tasks from fullyIdle)"
       ],
-      "honestLimit": "agy 1.6.0 Stop reports boolean fullyIdle rather than structured background_tasks[] or session_crons[], so stop_background_gate stays shadow/blocked.",
+      "honestLimit": "agy 1.6.1 Stop reports boolean fullyIdle rather than structured background_tasks[] or session_crons[], so stop_background_gate stays shadow/blocked.",
       "status": "claimed"
     },
     "control.tool.veto": {
@@ -286,7 +286,7 @@
       "witnesses": [
         "python/tests/test_install_antigravity.py (34 zero-symlink copied skills, <=24,000-byte SKILL.md wrappers with relative references/full.md, and bundled protocols)"
       ],
-      "honestLimit": "All 34 skills (21 copied vendored + 13 compiled commands) are installed with zero symlinks because agy 1.6.0 skips external symlinks; bodies exceeding 24,000 bytes are split into SKILL.md + references/full.md.",
+      "honestLimit": "All 34 skills (21 copied vendored + 13 compiled commands) are installed with zero symlinks because agy 1.6.1 skips external symlinks; bodies exceeding 24,000 bytes are split into SKILL.md + references/full.md.",
       "status": "claimed"
     },
     "native.commands": {

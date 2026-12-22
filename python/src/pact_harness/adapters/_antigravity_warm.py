@@ -94,7 +94,7 @@ from ._antigravity_state import (
 def directives_to_inject_steps(directives: Sequence[Directive]) -> list[dict[str, Any]]:
     """Convert visible inject/notify directives into sanitized Antigravity injectSteps.
 
-    Verified via Probe A on agy 1.6.0 (F-21):
+    Verified via Probe A on agy 1.6.1 (F-21):
       - ``inject`` directives emit model-visible
         ``{"systemMessage": {"systemMessage": cleaned}}`` (``CONTEXT_MAX_CHARS`` = 8,000).
       - ``notify`` directives emit user-facing markdown via

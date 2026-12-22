@@ -134,13 +134,17 @@ def _default_orchestrator_notes(
     *,
     include_mcp: bool = True,
     include_skills: bool = True,
+    has_bundled_protocols: bool = True,
 ) -> str:
-    """Fallback Antigravity orchestrator notes when compiled platform_notes is empty (R69-Cold-N1, R70-Cold-N1)."""
-    skill_map = (
-        "Skill->/<skill> or read_file on skills/<skill>/SKILL.md (and references/full.md when split).\n"
-        if include_skills
-        else "Skill->omitted via --no-skills (read bundled protocols/ directly).\n"
-    )
+    """Fallback Antigravity orchestrator notes when compiled platform_notes is empty (R69-Cold-N1, R70-Cold-N1, R82-Cold-N2)."""
+    if include_skills:
+        skill_map = (
+            "Skill->/<skill> or read_file on skills/<skill>/SKILL.md (and references/full.md when split).\n"
+        )
+    elif has_bundled_protocols:
+        skill_map = "Skill->omitted via --no-skills (read bundled protocols/ directly).\n"
+    else:
+        skill_map = "Skill->omitted via --no-skills (re-run without --no-skills).\n"
     mcp_note = (
         ""
         if include_mcp
@@ -158,7 +162,7 @@ def _default_orchestrator_notes(
     )
     return (
         "Platform notes (Antigravity — Tier T2):\n"
-        "- Active Antigravity (agy 1.6.0) tool mapping: Bash->run_command (and manage_task with "
+        "- Active Antigravity (agy 1.6.1) tool mapping: Bash->run_command (and manage_task with "
         'Action="send_input"), TaskStop->manage_task(Action="kill"), '
         "Edit->edit_file, Write->write_file, Read->read_file, "
         "Glob/Grep->run_command or read_file, WebSearch/WebFetch->search_web, "
@@ -728,7 +732,7 @@ def _render_rules_md(
         "## Tool Vocabulary Map\n"
         "\n"
         "PACT personas, protocols, and skills reference canonical Claude Code tool names.\n"
-        "Translate them to Antigravity's active built-in tools (`agy 1.6.0`) as follows:\n"
+        "Translate them to Antigravity's active built-in tools (`agy 1.6.1`) as follows:\n"
         "\n"
         "| PACT Canonical | Antigravity Active Tool |\n"
         "| :--- | :--- |\n"
@@ -835,6 +839,7 @@ def _render_agent_md(
     platform_notes: str = "",
     include_mcp: bool = True,
     include_skills: bool = True,
+    has_bundled_protocols: bool = True,
 ) -> str:
     """Render one Antigravity ``agents/<name>.md`` with valid YAML frontmatter."""
     name = _validate_safe_entry_name(persona.name, "agent")
@@ -863,7 +868,9 @@ def _render_agent_md(
     body = persona.body.lstrip("\n")
     if is_orchestrator:
         default_notes = _default_orchestrator_notes(
-            include_mcp=include_mcp, include_skills=include_skills
+            include_mcp=include_mcp,
+            include_skills=include_skills,
+            has_bundled_protocols=has_bundled_protocols,
         )
         notes_block = platform_notes.strip() or default_notes
         body = f"{notes_block}\n\n{body}"

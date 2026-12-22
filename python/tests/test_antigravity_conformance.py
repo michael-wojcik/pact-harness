@@ -473,6 +473,21 @@ def test_antigravity_parity_matrix_matches_vendored_pin_and_registry() -> None:
     )
     assert parity_errs == [], parity_errs
 
+    # R82-Cold-N1: keep host version synced to agy 1.6.1 with zero stale prior-version markers
+    # across all 5 Antigravity conformance JSONs, platform doc, and README.
+    assert parity["host"]["cliVersion"] == "1.6.1"
+    assert parity["host"]["liveNativeTools"] == len(LIVE_NATIVE_TOOLS) == 19
+    stale_tokens = ("agy 1.6." + "0", "agy-1.6." + "0")
+    checked_docs = sorted((root / "docs" / "conformance").glob("antigravity-*.json")) + [
+        root / "docs" / "platforms" / "antigravity.md",
+        root / "README.md",
+    ]
+    assert len(checked_docs) == 7, checked_docs
+    for doc_path in checked_docs:
+        doc_text = doc_path.read_text(encoding="utf-8")
+        for stale in stale_tokens:
+            assert stale not in doc_text, f"stale {stale!r} in {doc_path.relative_to(root)}"
+
 
 def test_antigravity_conformance_mutations_fail_loudly() -> None:
     root = _harness_root()

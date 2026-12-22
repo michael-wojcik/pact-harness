@@ -147,12 +147,35 @@ def antigravity_platform_notes(
     *,
     include_mcp: bool = True,
     include_skills: bool = True,
+    has_bundled_protocols: bool = True,
+    has_bundled_references: bool = True,
 ) -> str:
-    """Return Antigravity platform notes, omitting MCP/skills instructions when disabled (R69-Cold-N1, R70-Cold-N1)."""
+    """Return Antigravity platform notes, omitting MCP/skills/absent-dir instructions when disabled (R69-Cold-N1, R70-Cold-N1, R82-Cold-N2)."""
+    bundled_dirs = [
+        f"`{dirname}`"
+        for dirname, present in (
+            ("protocols/", has_bundled_protocols),
+            ("skills/", include_skills),
+            ("agents/", True),
+            ("reference/", has_bundled_references),
+        )
+        if present
+    ]
+    dirs_joined = ", ".join(bundled_dirs)
+    dir_noun = "directory" if len(bundled_dirs) == 1 else "directories"
+    link_kinds = "/".join(
+        kind
+        for kind, present in (
+            ("protocol", has_bundled_protocols),
+            ("skill", include_skills),
+            ("agent", True),
+        )
+        if present
+    )
     if include_skills:
         bundled_dirs_clause = (
-            "- In installed Antigravity plugins, protocol/skill/agent links resolve to the bundled "
-            "plugin directories (`protocols/`, `skills/`, `agents/`, `reference/`); standalone "
+            f"- In installed Antigravity plugins, {link_kinds} links resolve to the bundled "
+            f"plugin {dir_noun} ({dirs_joined}); standalone "
             "compiled playbooks keep absolute paths into the vendored PACT tree.\n"
         )
         skill_mapping_clause = (
@@ -167,20 +190,31 @@ def antigravity_platform_notes(
         )
     else:
         bundled_dirs_clause = (
-            "- In installed Antigravity plugins, protocol/agent links resolve to the bundled "
-            "plugin directories (`protocols/`, `agents/`, `reference/`; `skills/` omitted via "
+            f"- In installed Antigravity plugins, {link_kinds} links resolve to the bundled "
+            f"plugin {dir_noun} ({dirs_joined}; `skills/` omitted via "
             "`--no-skills`); standalone compiled playbooks keep absolute paths into the vendored "
             "PACT tree.\n"
         )
-        skill_mapping_clause = (
-            "Skill -> omitted for this install (`--no-skills`); read bundled `protocols/` "
-            "directly or re-run without `--no-skills`.\n"
-        )
-        skills_commands_bullet = (
-            "- Skills and commands: omitted for this install (`--no-skills`); do not read "
-            "`skills/` or invoke uninstalled `/pact-*` slash commands — read bundled `protocols/` "
-            "directly or re-run without `--no-skills`.\n"
-        )
+        if has_bundled_protocols:
+            skill_mapping_clause = (
+                "Skill -> omitted for this install (`--no-skills`); read bundled `protocols/` "
+                "directly or re-run without `--no-skills`.\n"
+            )
+            skills_commands_bullet = (
+                "- Skills and commands: omitted for this install (`--no-skills`); do not read "
+                "`skills/` or invoke uninstalled `/pact-*` slash commands — read bundled `protocols/` "
+                "directly or re-run without `--no-skills`.\n"
+            )
+        else:
+            skill_mapping_clause = (
+                "Skill -> omitted for this install (`--no-skills`); re-run without `--no-skills` "
+                "to install bundled skills and commands.\n"
+            )
+            skills_commands_bullet = (
+                "- Skills and commands: omitted for this install (`--no-skills`); do not read "
+                "`skills/` or invoke uninstalled `/pact-*` slash commands — re-run without "
+                "`--no-skills` to install bundled skills and commands.\n"
+            )
     if include_mcp:
         reviewer_mcp_clause = (
             "Read-only reviewers (`pact-auditor`, `pact-security-engineer`) omit "
@@ -226,7 +260,7 @@ def antigravity_platform_notes(
         "- ToolSearch does not exist on Antigravity; all tools are already loaded. Ignore any "
         "instruction to load deferred tools with it.\n"
         "- {arguments} is the placeholder for the user's text in a command body.\n"
-        "- PACT prose uses Claude Code tool names. On live Antigravity (agy 1.6.0) use: "
+        "- PACT prose uses Claude Code tool names. On live Antigravity (agy 1.6.1) use: "
         "Bash -> run_command (and manage_task with Action=\"send_input\" for running tasks), "
         "TaskStop -> manage_task with Action=\"kill\", "
         "Read -> read_file, "

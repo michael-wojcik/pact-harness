@@ -3412,8 +3412,10 @@ def test_f09_f18_f19_f28_f31_playbook_notes_dynamic_rules_mcp_isolation_and_logo
     from pact_harness.install.antigravity import _render_rules_md
     from pact_harness.playbook.compile import _PLATFORM_NOTES
 
-    # F-18 & F-31: _PLATFORM_NOTES["antigravity"] matches live agy 1.6.0 with zero stale tool names
+    # F-18 & F-31 & R82-Cold-N1: _PLATFORM_NOTES["antigravity"] matches live agy 1.6.1 with zero stale tool names
     agy_notes = _PLATFORM_NOTES["antigravity"]
+    assert "agy 1.6.1" in agy_notes
+    assert ("agy 1.6." + "0") not in agy_notes
     for required in (
         "run_command",
         "invoke_subagent(Subagents=[",
@@ -7483,6 +7485,10 @@ def test_r81_cold_n3_rules_packaged_artifacts_8way_matrix_and_minimal_plugin(
     (min_src / "hooks").mkdir(parents=True)
     (min_src / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
     (min_src / "agents").mkdir()
+    (min_src / "agents" / "pact-orchestrator.md").write_text(
+        "---\nname: pact-orchestrator\ndescription: orchestrator\n---\nOrchestrate\n",
+        encoding="utf-8",
+    )
     (min_src / "agents" / "pact-backend-coder.md").write_text(
         "---\nname: pact-backend-coder\ndescription: coder\n---\nBody\n",
         encoding="utf-8",
@@ -7493,6 +7499,7 @@ def test_r81_cold_n3_rules_packaged_artifacts_8way_matrix_and_minimal_plugin(
         encoding="utf-8",
     )
 
+    stale_agy_ver = "agy 1.6." + "0"
     for inc_skills, expected_skill_tail in (
         (True, "1 skill, and 6 lifecycle hooks in `hooks.json`."),
         (False, "0 skills, and 6 lifecycle hooks in `hooks.json`."),
@@ -7510,23 +7517,150 @@ def test_r81_cold_n3_rules_packaged_artifacts_8way_matrix_and_minimal_plugin(
         assert "`protocols/`" not in rules_min
         assert "`reference/`" not in rules_min
         assert "`hooks/`" not in rules_min
+        assert "agy 1.6.1" in rules_min
+        assert stale_agy_ver not in rules_min
         if not inc_skills:
             assert (
                 "| `Skill` | omitted for this install (`--no-skills`); re-run without `--no-skills` |"
                 in rules_min
             )
+        # R82-Cold-N2 & R82-Cold-N1: orchestrator persona also omits nonexistent protocols/ and reference/ and reports agy 1.6.1
+        orch_min = (res_min.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
+            encoding="utf-8"
+        )
+        assert "agy 1.6.1" in orch_min
+        assert stale_agy_ver not in orch_min
+        assert "`protocols/`" not in orch_min
+        assert "`reference/`" not in orch_min
+        assert "read bundled `protocols/` directly" not in orch_min
+        if inc_skills:
+            assert (
+                "skill/agent links resolve to the bundled plugin directories (`skills/`, `agents/`);"
+                in orch_min
+            )
+        else:
+            assert (
+                "agent links resolve to the bundled plugin directory (`agents/`; `skills/` omitted via `--no-skills`);"
+                in orch_min
+            )
+            assert "re-run without `--no-skills` to install bundled skills and commands." in orch_min
+
+    # R82-Cold-N2: direct antigravity_platform_notes() matrix across all 8 (include_skills, has_bundled_protocols, has_bundled_references) combinations
+    from pact_harness.install.antigravity import _render_agent_md
+    from pact_harness.playbook.compile import Persona, antigravity_platform_notes
+
+    expected_notes_cases = (
+        (
+            True,
+            True,
+            True,
+            "protocol/skill/agent links resolve to the bundled plugin directories (`protocols/`, `skills/`, `agents/`, `reference/`);",
+        ),
+        (
+            True,
+            True,
+            False,
+            "protocol/skill/agent links resolve to the bundled plugin directories (`protocols/`, `skills/`, `agents/`);",
+        ),
+        (
+            True,
+            False,
+            True,
+            "skill/agent links resolve to the bundled plugin directories (`skills/`, `agents/`, `reference/`);",
+        ),
+        (
+            True,
+            False,
+            False,
+            "skill/agent links resolve to the bundled plugin directories (`skills/`, `agents/`);",
+        ),
+        (
+            False,
+            True,
+            True,
+            "protocol/agent links resolve to the bundled plugin directories (`protocols/`, `agents/`, `reference/`; `skills/` omitted via `--no-skills`);",
+        ),
+        (
+            False,
+            True,
+            False,
+            "protocol/agent links resolve to the bundled plugin directories (`protocols/`, `agents/`; `skills/` omitted via `--no-skills`);",
+        ),
+        (
+            False,
+            False,
+            True,
+            "agent links resolve to the bundled plugin directories (`agents/`, `reference/`; `skills/` omitted via `--no-skills`);",
+        ),
+        (
+            False,
+            False,
+            False,
+            "agent links resolve to the bundled plugin directory (`agents/`; `skills/` omitted via `--no-skills`);",
+        ),
+    )
+    for inc_skills, has_proto, has_ref, expected_clause in expected_notes_cases:
+        notes_text = antigravity_platform_notes(
+            include_mcp=True,
+            include_skills=inc_skills,
+            has_bundled_protocols=has_proto,
+            has_bundled_references=has_ref,
+        )
+        assert expected_clause in notes_text, (inc_skills, has_proto, has_ref, notes_text)
+        assert "agy 1.6.1" in notes_text
+        assert stale_agy_ver not in notes_text
+        assert ("`protocols/`" in notes_text) is has_proto
+        assert ("`reference/`" in notes_text) is has_ref
+        if not inc_skills:
+            assert ("read bundled `protocols/` directly" in notes_text) is has_proto
+            if not has_proto:
+                assert (
+                    "re-run without `--no-skills` to install bundled skills and commands."
+                    in notes_text
+                )
+
+    # R82-Cold-N2 & R82-Cold-N1: _render_agent_md fallback _default_orchestrator_notes when platform_notes is empty
+    orch_persona = Persona(
+        name="pact-orchestrator", description="Orchestrator", body="Body.\n", source="a.md"
+    )
+    fb_no_proto = _render_agent_md(
+        orch_persona,
+        platform_notes="",
+        include_mcp=True,
+        include_skills=False,
+        has_bundled_protocols=False,
+    )
+    assert "agy 1.6.1" in fb_no_proto
+    assert stale_agy_ver not in fb_no_proto
+    assert "protocols/" not in fb_no_proto
+    assert "Skill->omitted via --no-skills (re-run without --no-skills)." in fb_no_proto
+
+    fb_with_proto = _render_agent_md(
+        orch_persona,
+        platform_notes="",
+        include_mcp=True,
+        include_skills=False,
+        has_bundled_protocols=True,
+    )
+    assert "agy 1.6.1" in fb_with_proto
+    assert stale_agy_ver not in fb_with_proto
+    assert "Skill->omitted via --no-skills (read bundled protocols/ directly)." in fb_with_proto
 
 
-def test_r81_cold_s3_standalone_hook_shim_file_stdlib_ast_and_sentinel() -> None:
-    """R81-Cold-S3: standalone _antigravity_hook_shim.py is pure-stdlib, carries a single checkout sentinel, and stays constant-synced with antigravity_bridge."""
+def test_r81_cold_s3_standalone_hook_shim_file_stdlib_ast_and_sentinel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R81-Cold-S3 & NIT-R82-01: standalone _antigravity_hook_shim.py is pure-stdlib, enforces single checkout sentinel, and rejects constant drift against antigravity_bridge."""
     import ast
 
+    from pact_harness.adapters.antigravity_bridge import MAX_STDIN_BYTES
     import pact_harness.install.antigravity as agy_mod
 
     shim_file = Path(agy_mod.__file__).with_name("_antigravity_hook_shim.py")
     assert shim_file.is_file()
     raw_template = shim_file.read_text(encoding="utf-8")
-    assert raw_template.count("_EMBEDDED_CHECKOUT_SRC: str | None = None\n_CHECKOUT_SRC = None\n") == 1
+    sentinel = "_EMBEDDED_CHECKOUT_SRC: str | None = None\n_CHECKOUT_SRC = None\n"
+    assert raw_template.count(sentinel) == 1
 
     rendered_none = _render_hook_shim(None)
     assert rendered_none == raw_template
@@ -7554,6 +7688,34 @@ def test_r81_cold_s3_standalone_hook_shim_file_stdlib_ast_and_sentinel() -> None
                 if root and root not in stdlib:
                     top_non_stdlib.append(node.module or "")
         assert top_non_stdlib == [], (label, top_non_stdlib)
+
+    # NIT-R82-01 (kills ablations S3a & S3b): fail-closed sentinel-count and constant-drift guards
+    orig_read_text = Path.read_text
+    override_template = ""
+
+    def _patched_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if self.name == "_antigravity_hook_shim.py":
+            return override_template
+        return orig_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", _patched_read_text)
+
+    # S3a: 0 sentinel occurrences raises AntigravityInstallError matching "checkout sentinel"
+    override_template = raw_template.replace(sentinel, "")
+    with pytest.raises(AntigravityInstallError, match="checkout sentinel"):
+        _render_hook_shim(None)
+
+    # S3a: 2 sentinel occurrences raises AntigravityInstallError matching "checkout sentinel"
+    override_template = raw_template + sentinel
+    with pytest.raises(AntigravityInstallError, match="checkout sentinel"):
+        _render_hook_shim(Path("/opt/pact-src"))
+
+    # S3b: drifted constant line raises AntigravityInstallError matching "constant drift detected"
+    max_peek_line = f"_MAX_STDIN_PEEK_BYTES = {MAX_STDIN_BYTES}\n"
+    assert max_peek_line in raw_template
+    override_template = raw_template.replace(max_peek_line, "_MAX_STDIN_PEEK_BYTES = 1\n", 1)
+    with pytest.raises(AntigravityInstallError, match="constant drift detected"):
+        _render_hook_shim(None)
 
 
 def test_r15_n3_rules_workflow_count_bootstrap_only_edge_case_and_post_skills_actual_counts(

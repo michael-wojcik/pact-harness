@@ -245,7 +245,7 @@ ANTIGRAVITY_TOOLS: dict[str, str] = {
 #: Every canonical PACT tool name this adapter maps onto (strictly within CANONICAL_TOOLS).
 CANONICAL_TOOL_NAMES: frozenset[str] = frozenset(ANTIGRAVITY_TOOLS.values()) | {"TaskStop"}
 
-#: Verified agy 1.6.0 PostToolUse result format for run_command (Probe C),
+#: Verified agy 1.6.1 PostToolUse result format for run_command (Probe C),
 #: tolerating truncation banners and negative signal exit codes (e.g. -1).
 _RUN_COMMAND_RESULT_RE = re.compile(
     r"^(?:The tool's output was truncated[^\n]{0,400}\n(?:\n?Here is a preview[^\n]{0,200}\n)?\n?)?(?:Duration:[^\n]*\n)?"
@@ -378,7 +378,7 @@ def _extract_subagent_specs(raw_args: Mapping[str, Any]) -> list[Mapping[str, An
 
 #: Antigravity slash/skill names rewritten to PACT's canonical plugin-qualified
 #: names so unmodified ``pin_marker_writer.py`` fires on Antigravity invocations
-#: (including plugin-namespaced ``/pact:pact-*`` forms emitted by agy 1.6.0).
+#: (including plugin-namespaced ``/pact:pact-*`` forms emitted by agy 1.6.1).
 _PIN_SKILL_REWRITES: dict[str, str] = {
     "pact-pin-memory": "PACT:pin-memory",
     "pact-prune-memory": "PACT:prune-memory",

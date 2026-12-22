@@ -2162,11 +2162,21 @@ def install_antigravity(
 
         # 7) agents/<persona.name>.md (+ prune stale owned agents on upgrade)
         _ensure_real_dir(agents_dir)
+        has_bundled_protocols = bool(bundled_protocols)
+        has_bundled_references = bool(bundled_references)
         agent_platform_notes = (
             playbook.platform_notes
-            if (include_mcp and include_skills)
+            if (
+                include_mcp
+                and include_skills
+                and has_bundled_protocols
+                and has_bundled_references
+            )
             else antigravity_platform_notes(
-                include_mcp=include_mcp, include_skills=include_skills
+                include_mcp=include_mcp,
+                include_skills=include_skills,
+                has_bundled_protocols=has_bundled_protocols,
+                has_bundled_references=has_bundled_references,
             )
         )
         generated_agents: list[str] = []
@@ -2195,6 +2205,7 @@ def install_antigravity(
                     platform_notes=agent_platform_notes,
                     include_mcp=include_mcp,
                     include_skills=include_skills,
+                    has_bundled_protocols=has_bundled_protocols,
                 ),
             )
             generated_agents.append(agent_name)

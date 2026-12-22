@@ -74,7 +74,7 @@ pact doctor --adapter antigravity
 ```
 
 That installs a self-contained native Antigravity plugin (**Tier T2**, verified
-on `agy 1.6.0`) into `~/.gemini/config/plugins/pact/` (or a portable workspace
+on `agy 1.6.1`) into `~/.gemini/config/plugins/pact/` (or a portable workspace
 plugin at `.agents/plugins/pact/` with `pact install antigravity --scope workspace --target .`),
 bundling schema-clean `plugin.json`, 128×128 `assets/logo.svg`, root `hooks.json`
 wiring all 6 host hooks (`SessionStart`, `PreInvocation`, `PostInvocation`,

@@ -384,7 +384,7 @@
       "promotion": {
         "eligible": false,
         "blockedBy": [
-          "P2: agy 1.6.0 Stop provides boolean fullyIdle rather than structured background_tasks[]/session_crons[]",
+          "P2: agy 1.6.1 Stop provides boolean fullyIdle rather than structured background_tasks[]/session_crons[]",
           "P3: no direct Claude/Antigravity background-job Stop verdict witness"
         ]
       }

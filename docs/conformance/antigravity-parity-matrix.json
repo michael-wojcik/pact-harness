@@ -161,7 +161,7 @@
     {"event": "PostToolUse", "hook": "task_lifecycle_gate", "matcher": "TaskCreate|TaskUpdate", "async": false, "status": "declared-unsupported", "policy": "board-replacement"},
     {"event": "PostToolUse", "hook": "bootstrap_marker_writer", "matcher": "Agent", "async": false, "status": "reachable", "policy": "native"},
     {"event": "PostToolUse", "hook": "roster_writer", "matcher": "Agent", "async": false, "status": "reachable", "policy": "identity-hybrid"},
-    {"event": "PostToolUse", "hook": "pin_marker_writer", "matcher": "Skill", "async": true, "status": "reachable", "policy": "synchronous-async", "notes": "Live agy 1.6.0 triggers pin/prune via PreInvocation slash-command rewrite (/pact-pin-memory, /pact:pact-pin-memory, /pact-prune-memory, /pact:pact-prune-memory); PostToolUse:Skill fires only via legacy lookup_skill/lookup_skills aliases"},
+    {"event": "PostToolUse", "hook": "pin_marker_writer", "matcher": "Skill", "async": true, "status": "reachable", "policy": "synchronous-async", "notes": "Live agy 1.6.1 triggers pin/prune via PreInvocation slash-command rewrite (/pact-pin-memory, /pact:pact-pin-memory, /pact-prune-memory, /pact:pact-prune-memory); PostToolUse:Skill fires only via legacy lookup_skill/lookup_skills aliases"},
     {"event": "PostToolUseFailure", "hook": "track_files", "matcher": "Bash", "async": false, "status": "reachable", "policy": "observation-only"},
     {"event": "PostToolUseFailure", "hook": "merge_guard_post", "matcher": "Bash", "async": false, "status": "reachable", "policy": "observation-only"}
   ],

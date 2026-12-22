@@ -644,7 +644,7 @@ def _read_json_safe(
 def _validate_and_sanitize_step(raw: Any) -> dict[str, Any] | None:
     """Accept ONLY strict ``systemMessage`` steps with optional ``metadata.user_markdown``.
 
-    Allowed shapes (verified via Probe A on agy 1.6.0):
+    Allowed shapes (verified via Probe A on agy 1.6.1):
       - ``{"systemMessage": {"systemMessage": <non-empty str>}}``
       - ``{"systemMessage": {"systemMessage": <str>, "metadata": {"user_markdown": <non-empty str>}}}``
     Any unknown outer, inner, or metadata keys are rejected.

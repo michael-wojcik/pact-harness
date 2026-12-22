@@ -9633,7 +9633,7 @@ def test_rem12_adapter_and_bridge_edge_case_regressions(
     import pact_harness.adapters.antigravity_bridge as bridge_mod
     from pact_harness.adapters.antigravity import is_child_conversation
 
-    # 1. Truncated run_command output (single-line and multi-line agy 1.6.0 banner), negative signal exit codes, whitespace-only body
+    # 1. Truncated run_command output (single-line and multi-line agy 1.6.1 banner), negative signal exit codes, whitespace-only body
     truncated_res = normalize_events(
         _base_frame(
             "PostToolUse",

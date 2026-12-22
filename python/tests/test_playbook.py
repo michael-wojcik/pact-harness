@@ -200,6 +200,47 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
             assert "pact_pact" not in no_skills_notes
 
 
+    # R82-Cold-N1 & R82-Cold-N2: live agy 1.6.1 label and absent protocols/ / reference/ omission
+    stale_agy_ver = "agy 1.6." + "0"
+    assert "agy 1.6.1" in notes
+    assert stale_agy_ver not in notes
+    assert (
+        antigravity_platform_notes(
+            include_mcp=True,
+            include_skills=True,
+            has_bundled_protocols=True,
+            has_bundled_references=True,
+        )
+        == _PLATFORM_NOTES["antigravity"]
+    )
+    minimal_no_skills = antigravity_platform_notes(
+        include_mcp=False,
+        include_skills=False,
+        has_bundled_protocols=False,
+        has_bundled_references=False,
+    )
+    assert (
+        "agent links resolve to the bundled plugin directory (`agents/`; `skills/` omitted via `--no-skills`);"
+        in minimal_no_skills
+    )
+    assert "`protocols/`" not in minimal_no_skills
+    assert "`reference/`" not in minimal_no_skills
+    assert "read bundled `protocols/` directly" not in minimal_no_skills
+    assert "re-run without `--no-skills` to install bundled skills and commands." in minimal_no_skills
+    minimal_with_skills = antigravity_platform_notes(
+        include_mcp=True,
+        include_skills=True,
+        has_bundled_protocols=False,
+        has_bundled_references=False,
+    )
+    assert (
+        "skill/agent links resolve to the bundled plugin directories (`skills/`, `agents/`);"
+        in minimal_with_skills
+    )
+    assert "`protocols/`" not in minimal_with_skills
+    assert "`reference/`" not in minimal_with_skills
+
+
 def test_the_document_serialises(playbook, pin) -> None:
     payload = playbook.to_dict()
     assert payload["v"] == 1
