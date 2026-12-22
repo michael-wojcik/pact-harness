@@ -37,6 +37,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import socket
 import stat
 import subprocess
@@ -5677,22 +5678,148 @@ def _socket_matches_plugin_root(
     return _plugin_roots_match(reply.get("plugin_root"), expected_plugin_root)
 
 
+_DETACHED_LAUNCHER_CODE = (
+    "import json, os, subprocess, sys\n"
+    "def _stat_start(pid):\n"
+    "    try:\n"
+    "        with open(f'/proc/{pid}/stat', 'rb') as fh:\n"
+    "            raw = fh.read()\n"
+    "        rp = raw.rfind(b')')\n"
+    "        if rp != -1:\n"
+    "            parts = raw[rp + 1:].split()\n"
+    "            if len(parts) > 19:\n"
+    "                return int(parts[19])\n"
+    "    except Exception:\n"
+    "        pass\n"
+    "    return None\n"
+    "try:\n"
+    "    cmd = json.loads(sys.stdin.read())\n"
+    "    proc = subprocess.Popen(\n"
+    "        cmd,\n"
+    "        stdin=subprocess.DEVNULL,\n"
+    "        stdout=subprocess.DEVNULL,\n"
+    "        stderr=subprocess.DEVNULL,\n"
+    "        start_new_session=True,\n"
+    "        close_fds=True,\n"
+    "    )\n"
+    "    sys.stdout.write(\n"
+    "        json.dumps({'pid': proc.pid, 'starttime': _stat_start(proc.pid)}) + '\\n'\n"
+    "    )\n"
+    "    sys.stdout.flush()\n"
+    "    os._exit(0)\n"
+    "except (OSError, ValueError) as exc:\n"
+    "    sys.stdout.write(\n"
+    "        json.dumps({'errno': getattr(exc, 'errno', None), 'error': str(exc)}) + '\\n'\n"
+    "    )\n"
+    "    sys.stdout.flush()\n"
+    "    os._exit(1)\n"
+)
+
+
+def _read_proc_stat(pid: int) -> tuple[str, int] | None:
+    """Return ``(state, starttime)`` from Linux ``/proc/<pid>/stat``, or ``None``."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    rparen = raw.rfind(b")")
+    if rparen == -1:
+        return None
+    parts = raw[rparen + 1 :].split()
+    if len(parts) <= 19:
+        return None
+    try:
+        state = parts[0].decode("ascii", errors="replace")
+        starttime = int(parts[19])
+    except ValueError:
+        return None
+    return state, starttime
+
+
+class _DetachedWorkerHandle:
+    """Lightweight handle for a reparented detached warm worker (R79-Cold-B1).
+
+    Unlike ``subprocess.Popen``, this object owns no child process or open
+    pipes, so dropping it once the worker is ready emits zero
+    ``ResourceWarning`` and leaves zero zombie children when the worker exits.
+    """
+
+    __slots__ = ("pid", "_starttime", "_exited")
+
+    def __init__(self, pid: int, starttime: int | None = None) -> None:
+        self.pid = int(pid)
+        self._starttime = starttime
+        self._exited = self.pid <= 0
+
+    def _is_same_live_process(self) -> bool:
+        if self._exited:
+            return False
+        try:
+            os.kill(self.pid, 0)
+        except (ProcessLookupError, PermissionError, OSError):
+            self._exited = True
+            return False
+        proc_stat = _read_proc_stat(self.pid)
+        if proc_stat is not None:
+            state, cur_starttime = proc_stat
+            if state == "Z":
+                self._exited = True
+                return False
+            if self._starttime is not None and cur_starttime != self._starttime:
+                self._exited = True
+                return False
+        return True
+
+    def poll(self) -> int | None:
+        return None if self._is_same_live_process() else 0
+
+    def terminate(self) -> None:
+        if not self._is_same_live_process():
+            return
+        try:
+            os.kill(self.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            self._exited = True
+
+    def kill(self) -> None:
+        if not self._is_same_live_process():
+            return
+        try:
+            os.kill(self.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            self._exited = True
+
+    def wait(self, timeout: float | None = None) -> int:
+        deadline = None if timeout is None else time.monotonic() + max(timeout, 0.0)
+        while self._is_same_live_process():
+            if deadline is not None and time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(
+                    cmd=f"detached-worker:{self.pid}", timeout=timeout
+                )
+            time.sleep(0.02)
+        return 0
+
+
 def _spawn_warm_worker_detached(
     *,
     python_exe: str,
     plugin_root: Path,
     state_root: Path,
     socket_path: Path,
-) -> subprocess.Popen[bytes]:
-    """Spawn a detached ``pact serve`` worker with strict env allowlist and idle timeout.
+) -> _DetachedWorkerHandle:
+    """Spawn a reparented ``pact serve`` worker with strict env allowlist and idle timeout.
 
-    Attaching stdin/stdout/stderr to ``subprocess.DEVNULL``, closing inherited
-    FDs, starting a new session, constructing the child environment strictly
-    from ``_WARM_WORKER_ALLOWED_ENV_KEYS``, and pinning ``PYTHONPATH`` strictly
-    to ``pact_harness``'s own package root guarantees Antigravity's hook stdout
-    pipe never hangs (F-06) and per-session secrets or ambient host variables
-    (including ambient ``PYTHONPATH`` shadowing entries) never leak into the
-    shared long-lived worker (SEC-B2-RES / R6-B1).
+    Spawns via a short-lived stdlib launcher subprocess that starts the
+    grandchild ``pact serve`` with ``stdin/stdout/stderr=DEVNULL``,
+    ``start_new_session=True``, and ``close_fds=True``, prints its PID and
+    Linux ``/proc/<pid>/stat`` starttime, and exits via ``os._exit(0)``. The
+    parent reaps the launcher synchronously via ``communicate()``, so the
+    long-lived worker immediately reparents away from the hook process with
+    zero ``ResourceWarning`` and zero zombie children on exit (R79-Cold-B1),
+    while constructing the environment strictly from
+    ``_WARM_WORKER_ALLOWED_ENV_KEYS`` and pinning ``PYTHONPATH`` to
+    ``pact_harness``'s own package root (F-06 / SEC-B2-RES / R6-B1).
     """
     cmd = [
         python_exe,
@@ -5718,15 +5845,48 @@ def _spawn_warm_worker_detached(
     env["CLAUDE_CONFIG_DIR"] = str(state_root)
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
 
-    return subprocess.Popen(
-        cmd,
+    payload = json.dumps(cmd).encode("utf-8")
+    with subprocess.Popen(
+        [sys.executable, "-P", "-c", _DETACHED_LAUNCHER_CODE],
         env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        start_new_session=True,
         close_fds=True,
+    ) as launcher:
+        try:
+            stdout_bytes, _ = launcher.communicate(input=payload, timeout=5.0)
+        except subprocess.TimeoutExpired as exc:
+            launcher.kill()
+            launcher.communicate()
+            raise OSError("detached warm worker launcher timed out") from exc
+        launcher_rc = launcher.returncode
+
+    text = stdout_bytes.decode("utf-8", errors="replace").strip()
+    try:
+        info = json.loads(text) if text else {}
+    except ValueError as exc:
+        raise OSError(
+            f"detached warm worker launcher returned invalid output: {text[:200]!r}"
+        ) from exc
+    if not isinstance(info, dict):
+        raise OSError("detached warm worker launcher returned non-object payload")
+    if launcher_rc != 0 or "error" in info:
+        err_msg = str(info.get("error") or f"launcher exited {launcher_rc}")
+        err_no = info.get("errno")
+        if isinstance(err_no, int):
+            raise OSError(err_no, err_msg)
+        raise OSError(err_msg)
+    raw_pid = info.get("pid")
+    if not isinstance(raw_pid, int) or isinstance(raw_pid, bool) or raw_pid <= 0:
+        raise OSError(f"detached warm worker launcher returned invalid pid: {raw_pid!r}")
+    raw_start = info.get("starttime")
+    starttime = (
+        raw_start
+        if isinstance(raw_start, int) and not isinstance(raw_start, bool)
+        else None
     )
+    return _DetachedWorkerHandle(raw_pid, starttime=starttime)
 
 
 def _wait_for_socket_release(

@@ -2963,7 +2963,13 @@ def _predict_wrapped_skills(
                 _extract_gfm_heading_anchors(shifted_full),
             )
         else:
-            unwrapped_skills[skill_name] = (rewritten, full_ref_name, False)
+            # R79-Cold-N2: Step 8c reads installed SKILL.md via Path.read_text(encoding="utf-8")
+            # (universal newlines translating CRLF/CR -> LF) before checking MAX_SKILL_BODY_BYTES.
+            unwrapped_skills[skill_name] = (
+                rewritten.replace("\r\n", "\n").replace("\r", "\n"),
+                full_ref_name,
+                False,
+            )
 
     for cmd_name, command in owned_commands_to_install:
         skill_relativized_body = _relativize_plugin_refs(
@@ -3020,7 +3026,11 @@ def _predict_wrapped_skills(
                 _extract_gfm_heading_anchors(full_ref_disk_body),
             )
         else:
-            unwrapped_skills[cmd_name] = (rendered_skill_md, "full.md", True)
+            unwrapped_skills[cmd_name] = (
+                rendered_skill_md.replace("\r\n", "\n").replace("\r", "\n"),
+                "full.md",
+                True,
+            )
 
     if split_targets and unwrapped_skills:
         max_passes = len(unwrapped_skills) + 2
@@ -5514,7 +5524,12 @@ def _parse_preserved_config(
     )
 
 
-def _remove_owned_command_skill(cmd_dir: Path, notes: list[str]) -> bool:
+def _remove_owned_command_skill(
+    cmd_dir: Path,
+    notes: list[str],
+    *,
+    remove_full_ref: bool = True,
+) -> bool:
     """Remove installer-owned files in a command skill dir; return True if dir removed."""
     if not cmd_dir.is_dir() or cmd_dir.is_symlink():
         return False
@@ -5522,7 +5537,7 @@ def _remove_owned_command_skill(cmd_dir: Path, notes: list[str]) -> bool:
     if skill_md.is_file() and not skill_md.is_symlink():
         skill_md.unlink()
     refs_dir = cmd_dir / "references"
-    if refs_dir.is_dir() and not refs_dir.is_symlink():
+    if remove_full_ref and refs_dir.is_dir() and not refs_dir.is_symlink():
         full_md = refs_dir / "full.md"
         if full_md.is_file() and not full_md.is_symlink():
             full_md.unlink()
@@ -6996,7 +7011,11 @@ def install_antigravity(
             # Prune stale command skills removed in a newer PACT version.
             for prev_cmd in sorted(previous_command_set):
                 if prev_cmd not in current_command_names:
-                    _remove_owned_command_skill(skills_dir / prev_cmd, notes)
+                    _remove_owned_command_skill(
+                        skills_dir / prev_cmd,
+                        notes,
+                        remove_full_ref=(prev_cmd in owned_previous_wrapped_commands),
+                    )
         else:
             if skills_dir.is_dir():
                 for entry in sorted(skills_dir.iterdir(), key=lambda p: p.name):
@@ -7026,7 +7045,11 @@ def install_antigravity(
                             wrapped_dir, previous_source_roots, notes
                         )
                 for cmd_name in sorted(previous_command_set):
-                    _remove_owned_command_skill(skills_dir / cmd_name, notes)
+                    _remove_owned_command_skill(
+                        skills_dir / cmd_name,
+                        notes,
+                        remove_full_ref=(cmd_name in owned_previous_wrapped_commands),
+                    )
                 if not any(skills_dir.iterdir()):
                     skills_dir.rmdir()
             notes.append("skills skipped (--no-skills)")
@@ -7374,6 +7397,11 @@ def uninstall_antigravity(
         owned_references,
         owned_hooks,
     ) = _validate_uninstall_manifest_entries(loaded)
+    owned_wrapped_commands = _resolve_owned_previous_wrapped_commands(
+        loaded,
+        previous_command_skills=owned_commands,
+        previous_wrapped_vendored=owned_wrapped_vendored,
+    )
 
     # Remove installer-owned root files (never follow symlinks).
     for root_file in ("plugin.json", "hooks.json", CONFIG_NAME, "mcp_config.json"):
@@ -7474,7 +7502,11 @@ def uninstall_antigravity(
             ):
                 _remove_owned_wrapped_vendored_skill(wrapped_dir, source_roots, notes)
         for safe_name in owned_commands:
-            _remove_owned_command_skill(skills_dir / safe_name, notes)
+            _remove_owned_command_skill(
+                skills_dir / safe_name,
+                notes,
+                remove_full_ref=(safe_name in owned_wrapped_commands),
+            )
         remaining_skills = sorted(entry.name for entry in skills_dir.iterdir())
         if not remaining_skills:
             skills_dir.rmdir()

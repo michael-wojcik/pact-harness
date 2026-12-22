@@ -2184,6 +2184,7 @@ def test_min04_05_06_07_13_16_20_installer_safety_and_lifecycle_edge_cases(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["agentNames"].append("pact-obsolete")
     manifest["commandSkillNames"].append("pact-obsolete-cmd")
+    manifest["wrappedSkillNames"].append("pact-obsolete-cmd")
     manifest["wrappedVendoredSkillNames"].append("pact-obsolete-wrapped")
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
@@ -6934,6 +6935,30 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert (direct_grow_dir / "references" / "full.md").read_text(encoding="utf-8") == "# User RT File\n"
     assert not (direct_grow_dir / "references" / "full-skill.md").exists()
 
+    # NIT-R79-01 (W05 / W05b): direct _retarget_split_skill_anchors on a command skill with
+    # an untracked regular references/full.md fails closed without overwriting or full-skill fallback.
+    direct_cmd_dir = direct_rt_root / "skills" / "cmd-rt"
+    (direct_cmd_dir / "references").mkdir(parents=True)
+    (direct_cmd_dir / "SKILL.md").write_text(
+        r78_rt_body.replace("name: grow-skill", "name: cmd-rt"), encoding="utf-8"
+    )
+    (direct_cmd_dir / "references" / "full.md").write_text(
+        "# User Command RT File\n", encoding="utf-8"
+    )
+    with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+        _retarget_split_skill_anchors(
+            direct_rt_root,
+            wrapped_skill_refs={"r78-new-target": "references/full.md"},
+            owned_md_files=[direct_cmd_dir / "SKILL.md"],
+            owned_skill_names={"r78-new-target", "cmd-rt"},
+            command_skill_names={"cmd-rt"},
+            owned_previous_wrapped_commands=set(),
+        )
+    assert (direct_cmd_dir / "references" / "full.md").read_text(
+        encoding="utf-8"
+    ) == "# User Command RT File\n"
+    assert not (direct_cmd_dir / "references" / "full-skill.md").exists()
+
     # (d1) Positive: v1 unwrapped -> v2 STILL unwrapped preserves user references/full.md
     r78_d1_v2 = _make_r78_plugin(
         tmp_path / "r78-d1-v2",
@@ -7048,6 +7073,155 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     # Unwrapped command reinstall also leaves user's untracked references/full.md intact
     install_antigravity(r78_cmd_v1, antigravity_home=agy_d5, include_mcp=False, include_skills=True)
     assert user_cmd_ref.read_text(encoding="utf-8") == "# User Command Notes\n"
+
+    # NIT-R79-01 (W04): post-preflight TOCTOU check proves Step 8 command write-time guard refuses
+    # an untracked user references/full.md planted immediately after preflight returns.
+    from unittest.mock import patch as _mock_patch
+    import pact_harness.install.antigravity as _agy_mod
+
+    agy_d5_toctou = tmp_path / "r78-d5-toctou"
+    res_d5_toctou = install_antigravity(
+        r78_cmd_v1, antigravity_home=agy_d5_toctou, include_mcp=False, include_skills=True
+    )
+    toctou_cmd_ref = (
+        res_d5_toctou.plugin_dir / "skills" / "pact-grow-cmd" / "references" / "full.md"
+    )
+    orig_preflight_nested = _agy_mod._preflight_nested_owned_entries
+
+    def _plant_after_preflight(*args, **kwargs):
+        result = orig_preflight_nested(*args, **kwargs)
+        toctou_cmd_ref.parent.mkdir(exist_ok=True)
+        toctou_cmd_ref.write_text("# TOCTOU User Cmd\n", encoding="utf-8")
+        return result
+
+    with _mock_patch.object(
+        _agy_mod, "_preflight_nested_owned_entries", side_effect=_plant_after_preflight
+    ):
+        with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+            install_antigravity(
+                r78_cmd_v2, antigravity_home=agy_d5_toctou, include_mcp=False, include_skills=True
+            )
+    assert toctou_cmd_ref.read_text(encoding="utf-8") == "# TOCTOU User Cmd\n"
+
+    # R79-W-S1: untracked user references/full.md inside an unwrapped command skill survives ALL
+    # THREE removal paths (--no-skills, stale-command prune, and uninstall_antigravity), while a
+    # wrapped command skill still cleans up its installer-owned references/full.md across all 3.
+    # (1) --no-skills reinstall preserves unwrapped command user full.md
+    agy_d5_ns = tmp_path / "r79-w-s1-noskills"
+    res_ns = install_antigravity(
+        r78_cmd_v1, antigravity_home=agy_d5_ns, include_mcp=False, include_skills=True
+    )
+    ns_user_ref = res_ns.plugin_dir / "skills" / "pact-grow-cmd" / "references" / "full.md"
+    ns_user_ref.parent.mkdir()
+    ns_user_ref.write_text("# Keep On No-Skills\n", encoding="utf-8")
+    install_antigravity(
+        r78_cmd_v1, antigravity_home=agy_d5_ns, include_mcp=False, include_skills=False
+    )
+    assert not (res_ns.plugin_dir / "skills" / "pact-grow-cmd" / "SKILL.md").exists()
+    assert ns_user_ref.read_text(encoding="utf-8") == "# Keep On No-Skills\n"
+
+    # (2) stale-command prune preserves unwrapped command user full.md
+    agy_d5_prune = tmp_path / "r79-w-s1-prune"
+    res_prune = install_antigravity(
+        r78_cmd_v1, antigravity_home=agy_d5_prune, include_mcp=False, include_skills=True
+    )
+    prune_user_ref = res_prune.plugin_dir / "skills" / "pact-grow-cmd" / "references" / "full.md"
+    prune_user_ref.parent.mkdir()
+    prune_user_ref.write_text("# Keep On Stale Prune\n", encoding="utf-8")
+    install_antigravity(
+        r78_a_v1, antigravity_home=agy_d5_prune, include_mcp=False, include_skills=True
+    )
+    assert not (res_prune.plugin_dir / "skills" / "pact-grow-cmd" / "SKILL.md").exists()
+    assert prune_user_ref.read_text(encoding="utf-8") == "# Keep On Stale Prune\n"
+
+    # (3) uninstall_antigravity preserves unwrapped command user full.md
+    uninstall_antigravity(antigravity_home=agy_d5)
+    assert not (res_d5_v1.plugin_dir / "skills" / "pact-grow-cmd" / "SKILL.md").exists()
+    assert user_cmd_ref.read_text(encoding="utf-8") == "# User Command Notes\n"
+
+    # Wrapped command positive control: installer-owned references/full.md IS removed across all 3 paths
+    for ctrl_path in ("noskills", "prune", "uninstall"):
+        agy_ctrl = tmp_path / f"r79-w-s1-wrapped-{ctrl_path}"
+        res_ctrl = install_antigravity(
+            r78_cmd_v2, antigravity_home=agy_ctrl, include_mcp=False, include_skills=True
+        )
+        ctrl_cmd_dir = res_ctrl.plugin_dir / "skills" / "pact-grow-cmd"
+        assert (ctrl_cmd_dir / "references" / "full.md").is_file()
+        if ctrl_path == "noskills":
+            install_antigravity(
+                r78_cmd_v2, antigravity_home=agy_ctrl, include_mcp=False, include_skills=False
+            )
+            assert not ctrl_cmd_dir.exists()
+        elif ctrl_path == "prune":
+            install_antigravity(
+                r78_a_v1, antigravity_home=agy_ctrl, include_mcp=False, include_skills=True
+            )
+            assert not ctrl_cmd_dir.exists()
+        else:
+            uninstall_antigravity(antigravity_home=agy_ctrl)
+            assert not res_ctrl.plugin_dir.exists()
+
+    # R79-Cold-N2: borderline CRLF vendored skill (raw 23,996B with 8 CRLFs -> 23,988B after
+    # universal-newline translation -> 23,998B <= 24,000B after +10B anchor retargeting) stays
+    # unwrapped and does NOT false-positive in preflight when an untracked user full.md exists.
+    r79_crlf_prefix = (
+        "---\r\nname: grow-skill\r\ndescription: Borderline CRLF\r\n---\r\n\r\n"
+        "# CRLF Skill\r\n\r\nSee [Target](../r78-new-target/SKILL.md#deep-anchor).\r\n"
+    )
+    assert r79_crlf_prefix.count("\r\n") == 8
+    r79_crlf_pad = MAX_SKILL_BODY_BYTES - len(r79_crlf_prefix.encode("utf-8")) - 4
+    r79_crlf_raw = r79_crlf_prefix + ("k" * r79_crlf_pad)
+    assert len(r79_crlf_raw.encode("utf-8")) == MAX_SKILL_BODY_BYTES - 4
+    assert len(r79_crlf_raw.replace("\r\n", "\n").encode("utf-8")) == MAX_SKILL_BODY_BYTES - 12
+
+    r79_crlf_v2 = _make_r78_plugin(
+        tmp_path / "r79-crlf-v2",
+        orch_version="v2",
+        grow_body=r78_small_body,
+        extra_skills={"r78-new-target": r78_new_target_body},
+    )
+    (r79_crlf_v2 / "skills" / "grow-skill" / "SKILL.md").write_bytes(
+        r79_crlf_raw.encode("utf-8")
+    )
+
+    agy_crlf_clean = tmp_path / "r79-crlf-clean"
+    res_crlf_clean = install_antigravity(
+        r79_crlf_v2, antigravity_home=agy_crlf_clean, include_mcp=False, include_skills=True
+    )
+    mf_crlf_clean = json.loads(
+        (res_crlf_clean.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8")
+    )
+    assert "grow-skill" not in mf_crlf_clean["wrappedVendoredSkillNames"]
+    assert not (
+        res_crlf_clean.plugin_dir / "skills" / "grow-skill" / "references" / "full.md"
+    ).exists()
+    crlf_installed_bytes = (
+        res_crlf_clean.plugin_dir / "skills" / "grow-skill" / "SKILL.md"
+    ).read_bytes()
+    assert len(crlf_installed_bytes) == MAX_SKILL_BODY_BYTES - 2
+    assert b"../r78-new-target/references/full.md#deep-anchor" in crlf_installed_bytes
+
+    agy_crlf_upg = tmp_path / "r79-crlf-upg"
+    res_crlf_v1 = install_antigravity(
+        r78_a_v1, antigravity_home=agy_crlf_upg, include_mcp=False, include_skills=True
+    )
+    crlf_user_ref = res_crlf_v1.plugin_dir / "skills" / "grow-skill" / "references" / "full.md"
+    crlf_user_ref.parent.mkdir()
+    crlf_user_ref.write_text("# CRLF Unwrapped User Notes\n", encoding="utf-8")
+    preflight_install_destination(
+        scope="global",
+        antigravity_home=agy_crlf_upg,
+        plugin_root=r79_crlf_v2,
+        include_mcp=False,
+        include_skills=True,
+    )
+    res_crlf_v2 = install_antigravity(
+        r79_crlf_v2, antigravity_home=agy_crlf_upg, include_mcp=False, include_skills=True
+    )
+    assert crlf_user_ref.read_text(encoding="utf-8") == "# CRLF Unwrapped User Notes\n"
+    mf_crlf_v2 = json.loads((res_crlf_v2.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert "grow-skill" not in mf_crlf_v2["wrappedVendoredSkillNames"]
+    assert "references/full.md" not in mf_crlf_v2["ownedSkillFiles"]["grow-skill"]
 
 
 def test_r15_n3_rules_workflow_count_bootstrap_only_edge_case_and_post_skills_actual_counts(

@@ -51,7 +51,6 @@ from typing import Any, Mapping
 from ..errors import PactHarnessError
 from ..paths import expand_tilde_path_strict, is_cwd_or_home, resolve_safe_home
 from .launch import HookResult
-import signal
 
 from .transport import warm_supported
 from .worker_identity import (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import errno
+import gc
 import io
 import json
 import os
@@ -8726,10 +8727,26 @@ def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retr
     )
     assert time.monotonic() - t_ens0 < 0.5
 
-    # 3. _spawn_warm_worker_detached uses strict env allowlist (SEC-B2-RES) & passes --idle-timeout 600
+    # 3. _spawn_warm_worker_detached uses strict env allowlist (SEC-B2-RES), passes --idle-timeout 600,
+    #    and spawns via a short-lived stdlib launcher returning a non-Popen handle (R79-Cold-B1).
     captured_popen: dict[str, Any] = {}
 
     class DummyPopen:
+        returncode = 0
+
+        def __enter__(self) -> DummyPopen:
+            return self
+
+        def __exit__(self, *_exc: Any) -> bool:
+            return False
+
+        def communicate(
+            self, input: bytes | None = None, timeout: float | None = None
+        ) -> tuple[bytes, bytes | None]:
+            captured_popen["stdin_payload"] = input
+            captured_popen["timeout"] = timeout
+            return (b'{"pid": 999999, "starttime": 12345}\n', None)
+
         def poll(self) -> int | None:
             return None
 
@@ -8762,20 +8779,28 @@ def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retr
         # and extra trailing session entries must NEVER leak into the warm worker.
         mp.setenv("PYTHONPATH", f"/tmp/evil_shadow:{PACKAGE_ROOT.parent}:/tmp/repo_a_src")
         mp.setattr(bridge_mod.subprocess, "Popen", spy_popen)
-        bridge_mod._spawn_warm_worker_detached(
+        spawned_handle = bridge_mod._spawn_warm_worker_detached(
             python_exe=sys.executable,
             plugin_root=plugin_a,
             state_root=st,
             socket_path=Path("/tmp/test-spy.sock"),
         )
-    assert "--idle-timeout" in captured_popen["cmd"]
-    idx = captured_popen["cmd"].index("--idle-timeout")
-    assert captured_popen["cmd"][idx + 1] == str(bridge_mod.WARM_IDLE_TIMEOUT_S)
-    assert captured_popen["kwargs"]["stdin"] is subprocess.DEVNULL
-    assert captured_popen["kwargs"]["stdout"] is subprocess.DEVNULL
+    assert not isinstance(spawned_handle, subprocess.Popen)
+    assert spawned_handle.pid == 999999
+    worker_cmd = json.loads(captured_popen["stdin_payload"].decode("utf-8"))
+    assert "--idle-timeout" in worker_cmd
+    idx = worker_cmd.index("--idle-timeout")
+    assert worker_cmd[idx + 1] == str(bridge_mod.WARM_IDLE_TIMEOUT_S)
+    assert captured_popen["kwargs"]["stdin"] is subprocess.PIPE
+    assert captured_popen["kwargs"]["stdout"] is subprocess.PIPE
     assert captured_popen["kwargs"]["stderr"] is subprocess.DEVNULL
-    assert captured_popen["kwargs"]["start_new_session"] is True
     assert captured_popen["kwargs"]["close_fds"] is True
+    assert "stdin=subprocess.DEVNULL" in bridge_mod._DETACHED_LAUNCHER_CODE
+    assert "stdout=subprocess.DEVNULL" in bridge_mod._DETACHED_LAUNCHER_CODE
+    assert "stderr=subprocess.DEVNULL" in bridge_mod._DETACHED_LAUNCHER_CODE
+    assert "start_new_session=True" in bridge_mod._DETACHED_LAUNCHER_CODE
+    assert "close_fds=True" in bridge_mod._DETACHED_LAUNCHER_CODE
+    assert "os._exit(0)" in bridge_mod._DETACHED_LAUNCHER_CODE
     spawned_env = captured_popen["kwargs"]["env"]
     for var in leaked_vars:
         assert var not in spawned_env, f"{var} leaked into spawned worker env"
@@ -8817,6 +8842,72 @@ def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retr
         assert not idle_thread.is_alive(), "warm serve did not exit on idle_timeout_s"
         assert not idle_sock.exists()
         assert not Path(str(idle_sock) + ".identity.json").exists()
+
+        # 4b. R79-Cold-B1: _ensure_warm_worker spawns a reparented grandchild
+        #     (PPid != os.getpid()), drops no live Popen (zero ResourceWarning after
+        #     gc.collect()), and leaves zero zombie child on SIGTERM exit.
+        r79_st = short_root / "st-r79-b1"
+        r79_sock = r79_st / "pact-harness" / "r79-b1.sock"
+        r79_cfg = BridgeConfig(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="lead",
+            plugin_root=plugin_a,
+            state_root=r79_st,
+            python=sys.executable,
+            warm_worker=True,
+        )
+        assert (
+            bridge_mod._ensure_warm_worker(
+                r79_sock,
+                config=r79_cfg,
+                plugin_root=plugin_a,
+                state_root=r79_st,
+                budget_s=5.0,
+            )
+            is True
+        )
+        gc.collect()
+        r79_ident = json.loads(
+            identity_record_path(r79_sock).read_text(encoding="utf-8")
+        )
+        r79_pid = int(r79_ident["pid"])
+        try:
+            proc_status_path = Path(f"/proc/{r79_pid}/status")
+            if proc_status_path.is_file():
+                status_text = proc_status_path.read_text(encoding="utf-8")
+                ppid_line = next(
+                    (ln for ln in status_text.splitlines() if ln.startswith("PPid:")),
+                    "",
+                )
+                assert ppid_line, status_text
+                assert int(ppid_line.split(":", 1)[1].strip()) != os.getpid(), status_text
+                assert "\nState:\tZ" not in ("\n" + status_text), status_text
+            os.kill(r79_pid, signal.SIGTERM)
+            exit_deadline = time.monotonic() + 5.0
+            while time.monotonic() < exit_deadline:
+                if not proc_status_path.exists():
+                    break
+                try:
+                    st_txt = proc_status_path.read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    break
+                if "\nState:\tZ" in ("\n" + st_txt):
+                    time.sleep(0.05)
+                    continue
+                time.sleep(0.025)
+            if proc_status_path.exists():
+                try:
+                    final_txt = proc_status_path.read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    final_txt = ""
+                assert "\nState:\tZ" not in ("\n" + final_txt), final_txt
+            gc.collect()
+        finally:
+            try:
+                os.kill(r79_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
         # 5. _validate_warm_socket refuses overly permissive mode (0o644) and symlinked parent dir
         bad_mode_sock = short_root / "world.sock"
@@ -10185,38 +10276,39 @@ def test_cycle3_track_b_regressions(
             "from pact_harness.runtime.warm import serve; "
             f"serve(pathlib.Path({str(sock_path)!r}), pathlib.Path({str(plugin_c3)!r}), idle_timeout_s=0.6)"
         )
-        proc = subprocess.Popen(
+        with subprocess.Popen(
             [sys.executable, "-c", script],
             env=env_sub,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
-        )
-        try:
-            deadline = time.monotonic() + 10.0
-            while time.monotonic() < deadline:
-                if proc.poll() is not None:
-                    raise AssertionError(
-                        f"worker subprocess exited early ({proc.returncode}): {proc.stderr.read()}"
-                    )
-                if sock_path.exists() and ident_path.is_file():
-                    break
-                time.sleep(0.02)
-            assert sock_path.exists(), "warm worker socket was not created"
-            assert ident_path.is_file(), "warm worker identity file was not created"
-            # R3-S3: bind() itself created inode at 0600 without needing os.chmod()
-            assert (os.lstat(sock_path).st_mode & 0o777) == 0o600
-            # R3-N1: write_identity_record created *.identity.json at 0600
-            assert (os.lstat(ident_path).st_mode & 0o777) == 0o600
-            assert proc.wait(timeout=10.0) == 0
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5.0)
+        ) as proc:
+            try:
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        stderr_out = proc.stderr.read() if proc.stderr is not None else ""
+                        raise AssertionError(
+                            f"worker subprocess exited early ({proc.returncode}): {stderr_out}"
+                        )
+                    if sock_path.exists() and ident_path.is_file():
+                        break
+                    time.sleep(0.02)
+                assert sock_path.exists(), "warm worker socket was not created"
+                assert ident_path.is_file(), "warm worker identity file was not created"
+                # R3-S3: bind() itself created inode at 0600 without needing os.chmod()
+                assert (os.lstat(sock_path).st_mode & 0o777) == 0o600
+                # R3-N1: write_identity_record created *.identity.json at 0600
+                assert (os.lstat(ident_path).st_mode & 0o777) == 0o600
+                assert proc.wait(timeout=10.0) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5.0)
 
         # Direct unit check of R3-N1 under umask 0022
         direct_sock = short_root / "direct.sock"
@@ -23038,6 +23130,18 @@ def test_cycle47_r47_c_s2_git_discovery_per_request_zero_ambient_bleed(
 
         class _FakeProc:
             pid = 999999
+            returncode = 0
+
+            def __enter__(self) -> _FakeProc:
+                return self
+
+            def __exit__(self, *_exc: Any) -> bool:
+                return False
+
+            def communicate(
+                self, input: bytes | None = None, timeout: float | None = None
+            ) -> tuple[bytes, bytes | None]:
+                return (b'{"pid": 999999}\n', None)
 
         def _spy_popen(*args: Any, **kwargs: Any) -> _FakeProc:
             captured_popen_env.update(kwargs.get("env") or {})
