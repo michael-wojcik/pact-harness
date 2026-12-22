@@ -7399,6 +7399,134 @@ def test_r18_n1_and_s2_commonmark_inline_fence_uppercase_scheme_and_depth_relati
     assert "../../../../../../protocols/" not in shifted_inline
     assert "[fenced](protocols/pact-variety.md#f)" in shifted_inline
 
+    # R74-Cold-S1: Read(file_path=...) calls stay CWD-resolvable on global, workspace, and
+    # --no-skills installs, match Claim-on-Bootstrap triggers, and never re-strip when
+    # installed_plugin_dir == resolved_plugin_root while keeping Markdown links file-relative.
+    import re
+    from pact_harness.adapters import antigravity_bridge
+
+    same_root_res = _relativize_plugin_refs(
+        sample,
+        root.resolve(),
+        installed_plugin_dir=root.resolve(),
+        link_depth=1,
+    )
+    assert f'Read(file_path="{root_str}/protocols/pact-variety.md")' in same_root_res
+    assert "[variety](../protocols/pact-variety.md#top)" in same_root_res
+    assert "[team](../skills/pact-agent-teams/SKILL.md)" in same_root_res
+
+    source = pin_plugin_root()
+    read_call_re = re.compile(r'\bRead\(\s*file_path\s*=\s*["\']([^"\']+)["\']\s*\)')
+    bare_read_re = re.compile(
+        r'\bRead\(\s*file_path\s*=\s*["\'](?:protocols|skills|reference|agents)/'
+    )
+    required_protocol_files = (
+        "protocols/pact-s5-policy.md",
+        "protocols/algedonic.md",
+        "protocols/pact-state-recovery.md",
+        "protocols/pact-s4-tension.md",
+        "protocols/pact-completion-authority.md",
+    )
+
+    # (a) Global install: all 10 concrete Read(file_path=...) resolve under <resolved_destination>
+    g_res = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=tmp_path / "r74-global-home",
+        include_mcp=False,
+        include_skills=True,
+    )
+    g_orch = (g_res.plugin_dir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    assert bare_read_re.search(g_orch) is None
+    g_read_paths = read_call_re.findall(g_orch)
+    g_concrete = [p for p in g_read_paths if not p.endswith("/pact-X.md")]
+    assert len(g_concrete) == 10, g_concrete
+    g_prefix = str(g_res.plugin_dir.resolve()).rstrip("/") + "/"
+    for p in g_concrete:
+        assert p.startswith(g_prefix), p
+        assert Path(p).is_file(), p
+    for req in required_protocol_files:
+        assert f"{g_prefix}{req}" in g_concrete
+    g_boot_path = f"{g_prefix}skills/pact-bootstrap/SKILL.md"
+    assert g_boot_path in g_concrete
+    unrelated_cwd = tmp_path / "r74-unrelated-project"
+    unrelated_cwd.mkdir()
+    assert antigravity_bridge._is_bootstrap_read_trigger(
+        {"toolCall": {"name": "read_file", "args": {"Path": g_boot_path}}, "cwd": str(unrelated_cwd)},
+        config_dir=g_res.plugin_dir,
+    )
+    # Markdown links stay file-relative (../protocols/..., ../skills/...)
+    assert "(../protocols/" in g_orch
+    assert "(../skills/" in g_orch
+
+    # (b) Workspace install: all 10 concrete Read(file_path=...) use portable .agents/plugins/pact/
+    ws_repo = tmp_path / "r74-ws-repo"
+    ws_repo.mkdir()
+    ws_res = install_antigravity(
+        source,
+        scope="workspace",
+        target=ws_repo,
+        include_mcp=False,
+        include_skills=True,
+    )
+    ws_orch = (ws_res.plugin_dir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    assert bare_read_re.search(ws_orch) is None
+    assert str(source.resolve()) not in ws_orch
+    assert str(ws_repo.resolve()) not in ws_orch
+    ws_read_paths = read_call_re.findall(ws_orch)
+    ws_concrete = [p for p in ws_read_paths if not p.endswith("/pact-X.md")]
+    assert len(ws_concrete) == 10, ws_concrete
+    ws_prefix = f".agents/plugins/{PLUGIN_NAME}/"
+    for p in ws_concrete:
+        assert p.startswith(ws_prefix), p
+        assert (ws_repo / p).is_file(), p
+    for req in required_protocol_files:
+        assert f"{ws_prefix}{req}" in ws_concrete
+    ws_boot_path = f"{ws_prefix}skills/pact-bootstrap/SKILL.md"
+    assert ws_boot_path in ws_concrete
+    assert antigravity_bridge._is_bootstrap_read_trigger(
+        {"toolCall": {"name": "read_file", "args": {"Path": ws_boot_path}}, "cwd": str(ws_repo)},
+        project_dir=str(ws_repo),
+    )
+    assert "(../protocols/" in ws_orch
+    assert "(../skills/" in ws_orch
+
+    # (c) --no-skills (global & workspace): protocols stay prefixed; commands/bootstrap.md stays unbundled
+    g_ns_res = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=tmp_path / "r74-global-noskills",
+        include_mcp=False,
+        include_skills=False,
+    )
+    g_ns_orch = (g_ns_res.plugin_dir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    g_ns_paths = read_call_re.findall(g_ns_orch)
+    g_ns_prefix = str(g_ns_res.plugin_dir.resolve()).rstrip("/") + "/"
+    for req in required_protocol_files:
+        full_req = f"{g_ns_prefix}{req}"
+        assert full_req in g_ns_paths
+        assert Path(full_req).is_file()
+    assert f"{str(source.resolve()).rstrip('/')}/commands/bootstrap.md" in g_ns_paths
+
+    ws_ns_repo = tmp_path / "r74-ws-noskills"
+    ws_ns_repo.mkdir()
+    ws_ns_res = install_antigravity(
+        source,
+        scope="workspace",
+        target=ws_ns_repo,
+        include_mcp=False,
+        include_skills=False,
+    )
+    ws_ns_orch = (ws_ns_res.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
+        encoding="utf-8"
+    )
+    ws_ns_paths = read_call_re.findall(ws_ns_orch)
+    for req in required_protocol_files:
+        rel_req = f"{ws_prefix}{req}"
+        assert rel_req in ws_ns_paths
+        assert (ws_ns_repo / rel_req).is_file()
+    assert "${PACT_PLUGIN_ROOT}/commands/bootstrap.md" in ws_ns_paths
+
 
 def test_r18_n2_r19_s2_and_r19_n1_shim_jwt_redaction_and_broken_import_cli_override_fail_closed(
     tmp_path: Path,

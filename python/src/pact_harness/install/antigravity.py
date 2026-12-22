@@ -4626,7 +4626,13 @@ def _relativize_plugin_refs(
     (``skills/<skill>/scripts/...``) are rewritten so CLI commands stay runnable
     from any project cwd (installed plugin path on global installs; portable
     ``.agents/plugins/pact/skills/<skill>/scripts/...`` on workspace installs)
-    and command/skill doc links become plugin-relative. When ``link_depth > 0``,
+    and command/skill doc links become plugin-relative. When an installed base
+    is known (``portable_workspace=True`` or ``installed_plugin_dir`` is set),
+    ``Read(file_path=...)`` calls targeting bundled plugin subdirectories
+    (``protocols/``, ``reference/``, ``agents/``, plus ``skills/`` when
+    ``include_skills`` is True) are similarly prefixed so imperative Read
+    instructions stay resolvable from any project cwd and match
+    Claim-on-Bootstrap triggers (R74-Cold-S1). When ``link_depth > 0``,
     Markdown ``[label](target)`` links pointing at bundled plugin subdirectories
     are additionally prefixed with ``"../" * link_depth`` so every Markdown link
     resolves strictly relative to the emitting file's parent directory. When
@@ -4647,22 +4653,24 @@ def _relativize_plugin_refs(
     )
     rewritten = body
     if has_root:
+        if portable_workspace:
+            installed_base = f".agents/plugins/{PLUGIN_NAME}"
+        elif installed_plugin_dir is not None:
+            try:
+                resolved_inst_dir = installed_plugin_dir.resolve()
+            except (OSError, RuntimeError) as exc:
+                raise AntigravityInstallError(
+                    f"cannot resolve plugin directory {installed_plugin_dir}: {exc}"
+                ) from exc
+            installed_base = str(resolved_inst_dir).rstrip("/")
+        else:
+            installed_base = ""
+
         if include_skills:
             script_re = re.compile(
                 re.escape(root_str) + r"/skills/([A-Za-z0-9][A-Za-z0-9._-]*)/scripts/"
             )
-            if portable_workspace:
-                script_prefix = f".agents/plugins/{PLUGIN_NAME}/skills"
-            elif installed_plugin_dir is not None:
-                try:
-                    resolved_inst_dir = installed_plugin_dir.resolve()
-                except (OSError, RuntimeError) as exc:
-                    raise AntigravityInstallError(
-                        f"cannot resolve plugin directory {installed_plugin_dir}: {exc}"
-                    ) from exc
-                script_prefix = f"{str(resolved_inst_dir).rstrip('/')}/skills"
-            else:
-                script_prefix = "skills"
+            script_prefix = f"{installed_base}/skills" if installed_base else "skills"
             rewritten = script_re.sub(
                 lambda match: f"{script_prefix}/{match.group(1)}/scripts/",
                 rewritten,
@@ -4683,6 +4691,16 @@ def _relativize_plugin_refs(
             rewritten = cmd_re.sub(_replace_cmd_ref, rewritten)
         for subdir in relativized_subdirs:
             rewritten = rewritten.replace(f"{root_str}/{subdir}/", f"{subdir}/")
+        if installed_base:
+            read_file_re = re.compile(
+                r"""(\bRead\(\s*file_path\s*=\s*["'])("""
+                + "|".join(relativized_subdirs)
+                + r")/"
+            )
+            rewritten = read_file_re.sub(
+                lambda match: f"{match.group(1)}{installed_base}/{match.group(2)}/",
+                rewritten,
+            )
     if link_depth > 0:
         depth_prefix = "../" * link_depth
         dir_prefixes = tuple(f"{subdir}/" for subdir in relativized_subdirs)
