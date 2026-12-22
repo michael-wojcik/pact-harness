@@ -6158,10 +6158,11 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         (min_res.plugin_dir / ".pact-antigravity.json").read_text(encoding="utf-8")
     )
     assert min_manifest["bundledHooks"] == []
-    # NIT-R66-01 U08b: include_skills=True with 0 .py hooks omits bundled hooks/ from AGENTS.md
+    # NIT-R66-01 U08b + R80-Cold-N1: include_skills=True with 0 .py hooks and no reference/ omits both from AGENTS.md
     min_rules = min_res.rules_path.read_text(encoding="utf-8")
     assert "bundled `protocols/`, and 6 lifecycle hooks in `hooks.json`." in min_rules
     assert "and `hooks/`" not in min_rules
+    assert "`reference/`" not in min_rules
 
     # Lifecycle: manifest corruption fail-closed, destination symlink refusal, --no-skills pruning,
     # and uninstall cleanup preserving user-added files under hooks/.
@@ -6269,12 +6270,15 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert not (lc_hooks / "shared").exists()
     assert user_hook_note.read_text(encoding="utf-8") == "keep me\n"
     assert json.loads(lc_manifest_path.read_text(encoding="utf-8"))["bundledHooks"] == []
-    # R65-Cold-S2: Packaged artifacts mentions bundled hooks/ only when hooks are bundled
-    assert "bundled `protocols/` and `hooks/` (`.py` support modules)" in ws_rules
-    assert "bundled `protocols/` and `hooks/` (`.py` support modules)" in global_rules
+    # R65-Cold-S2 + R80-Cold-N1: Packaged artifacts mentions bundled reference/ and hooks/ only when bundled
+    assert "bundled `protocols/`, `reference/`, and `hooks/` (`.py` support modules)" in ws_rules
+    assert "bundled `protocols/`, `reference/`, and `hooks/` (`.py` support modules)" in global_rules
     noskills_rules = noskills_lc_res.rules_path.read_text(encoding="utf-8")
     assert len(noskills_rules.encode("utf-8")) <= MAX_RULE_BYTES
-    assert "bundled `protocols/`, and 6 lifecycle hooks in `hooks.json`." in noskills_rules
+    assert (
+        "bundled `protocols/` and `reference/`, and 6 lifecycle hooks in `hooks.json`."
+        in noskills_rules
+    )
     assert "and `hooks/`" not in noskills_rules
 
     # Re-enable skills, then uninstall: removes bundled hooks while preserving user_note.txt
@@ -7312,6 +7316,41 @@ def test_r15_n3_rules_workflow_count_bootstrap_only_edge_case_and_post_skills_ac
     assert int(match_user.group(1)) == len(listed_user) == 11
     assert "/pact-compact" not in listed_user
     assert "/pact-bootstrap" not in listed_user
+
+    # (4) R80-Cold-N1: _render_rules_md() covers all 4 (has_bundled_references, has_bundled_hooks)
+    # combinations cleanly under MAX_RULE_BYTES, and default/no-skills installs match disk inventory.
+    assert "bundled `protocols/`, `reference/`, and `hooks/` (`.py` support modules)" in rules_std
+    assert "bundled `protocols/`, `reference/`, and `hooks/` (`.py` support modules)" in rules_user
+    for has_refs, has_hooks, expected_phrase in (
+        (False, False, "bundled `protocols/`, and 6 lifecycle hooks in `hooks.json`."),
+        (True, False, "bundled `protocols/` and `reference/`, and 6 lifecycle hooks in `hooks.json`."),
+        (
+            False,
+            True,
+            "bundled `protocols/` and `hooks/` (`.py` support modules), and 6 lifecycle hooks in `hooks.json`.",
+        ),
+        (
+            True,
+            True,
+            "bundled `protocols/`, `reference/`, and `hooks/` (`.py` support modules), and 6 lifecycle hooks in `hooks.json`.",
+        ),
+    ):
+        matrix_rules = _render_rules_md(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="unknown",
+            include_mcp=True,
+            coverage_counts=(21, 8, 29, 25, 10, 35),
+            include_skills=has_hooks,
+            has_bundled_hooks=has_hooks,
+            has_bundled_references=has_refs,
+        )
+        assert len(matrix_rules.encode("utf-8")) <= MAX_RULE_BYTES
+        assert expected_phrase in matrix_rules, (has_refs, has_hooks, matrix_rules)
+        if not has_refs:
+            assert "`reference/`" not in matrix_rules, (has_refs, has_hooks)
+        if not has_hooks:
+            assert "`hooks/`" not in matrix_rules, (has_refs, has_hooks)
 
 
 def test_r16_s4_uninstall_preserves_custom_agents_on_explicit_empty_or_nonlist_agent_names(

@@ -8812,6 +8812,139 @@ def test_rem07_warm_worker_isolation_identity_mode_sunpath_idle_timeout_and_retr
     assert "HOME" in spawned_env
     assert spawned_env["PYTHONPATH"] == str(PACKAGE_ROOT.parent)
 
+    # 3b. NIT-R80-01 (B05): _DetachedWorkerHandle PID-reuse starttime & zombie guards
+    #     prevent signaling recycled/zombie PIDs while still signaling a matching live PID.
+    with monkeypatch.context() as mp_b05:
+        recorded_kills: list[tuple[int, int]] = []
+        mp_b05.setattr(bridge_mod, "_read_proc_stat", lambda _pid: ("S", 99999))
+        mp_b05.setattr(
+            bridge_mod.os, "kill", lambda pid, sig: recorded_kills.append((pid, sig))
+        )
+        # (i) Post-poll() latched exit: poll() returns 0 (only harmless sig 0 probe),
+        #     then terminate() and kill() emit ZERO os.kill calls (not even sig 0).
+        handle_b05 = bridge_mod._DetachedWorkerHandle(os.getpid(), starttime=1)
+        assert handle_b05.poll() == 0
+        assert all(sig == 0 for _pid, sig in recorded_kills), recorded_kills
+        recorded_kills.clear()
+        handle_b05.terminate()
+        handle_b05.kill()
+        assert recorded_kills == [], recorded_kills
+
+        # (ii) Fresh handles invoking terminate()/kill() directly without prior poll()
+        #      still refuse to emit SIGTERM or SIGKILL on starttime mismatch.
+        handle_b05_term = bridge_mod._DetachedWorkerHandle(os.getpid(), starttime=1)
+        handle_b05_kill = bridge_mod._DetachedWorkerHandle(os.getpid(), starttime=1)
+        handle_b05_term.terminate()
+        handle_b05_kill.kill()
+        assert all(sig == 0 for _pid, sig in recorded_kills), recorded_kills
+        assert handle_b05_term.poll() == 0 and handle_b05_kill.poll() == 0
+
+        # (iii) Zombie state ("Z") with matching starttime is treated as exited.
+        recorded_kills.clear()
+        mp_b05.setattr(bridge_mod, "_read_proc_stat", lambda _pid: ("Z", 1))
+        handle_b05_z = bridge_mod._DetachedWorkerHandle(os.getpid(), starttime=1)
+        assert handle_b05_z.poll() == 0
+        recorded_kills.clear()
+        handle_b05_z.terminate()
+        handle_b05_z.kill()
+        assert recorded_kills == [], recorded_kills
+
+        # (iv) Positive control: matching live ("S", 1) stays alive and delivers signals.
+        recorded_kills.clear()
+        mp_b05.setattr(bridge_mod, "_read_proc_stat", lambda _pid: ("S", 1))
+        handle_b05_live = bridge_mod._DetachedWorkerHandle(os.getpid(), starttime=1)
+        assert handle_b05_live.poll() is None
+        handle_b05_live.terminate()
+        handle_b05_live.kill()
+        assert (os.getpid(), signal.SIGTERM) in recorded_kills
+        assert (os.getpid(), signal.SIGKILL) in recorded_kills
+
+    # 3c. NIT-R80-01 (B06): _spawn_warm_worker_detached propagates launcher error errno/msg
+    #     and cleans up on launcher TimeoutExpired.
+    with monkeypatch.context() as mp_b06:
+        class _ErrLauncherPopen:
+            def __init__(self, out_bytes: bytes, rc: int = 1) -> None:
+                self._out_bytes = out_bytes
+                self.returncode = rc
+
+            def __enter__(self) -> _ErrLauncherPopen:
+                return self
+
+            def __exit__(self, *_exc: Any) -> bool:
+                return False
+
+            def communicate(
+                self, input: bytes | None = None, timeout: float | None = None
+            ) -> tuple[bytes, bytes | None]:
+                return (self._out_bytes, None)
+
+        mp_b06.setattr(
+            bridge_mod.subprocess,
+            "Popen",
+            lambda *_a, **_kw: _ErrLauncherPopen(b'{"errno": 2, "error": "boom"}\n', rc=1),
+        )
+        with pytest.raises(OSError) as exc_b06:
+            bridge_mod._spawn_warm_worker_detached(
+                python_exe=sys.executable,
+                plugin_root=plugin_a,
+                state_root=st,
+                socket_path=Path("/tmp/test-spy-err.sock"),
+            )
+        assert exc_b06.value.errno == 2
+        assert "boom" in str(exc_b06.value)
+
+        mp_b06.setattr(
+            bridge_mod.subprocess,
+            "Popen",
+            lambda *_a, **_kw: _ErrLauncherPopen(
+                b'{"errno": null, "error": "no-errno-boom"}\n', rc=1
+            ),
+        )
+        with pytest.raises(OSError) as exc_b06_no_errno:
+            bridge_mod._spawn_warm_worker_detached(
+                python_exe=sys.executable,
+                plugin_root=plugin_a,
+                state_root=st,
+                socket_path=Path("/tmp/test-spy-err2.sock"),
+            )
+        assert exc_b06_no_errno.value.errno is None
+        assert "no-errno-boom" in str(exc_b06_no_errno.value)
+
+        class _TimeoutLauncherPopen:
+            def __init__(self) -> None:
+                self.returncode = -9
+                self.killed = False
+                self.comm_calls = 0
+
+            def __enter__(self) -> _TimeoutLauncherPopen:
+                return self
+
+            def __exit__(self, *_exc: Any) -> bool:
+                return False
+
+            def kill(self) -> None:
+                self.killed = True
+
+            def communicate(
+                self, input: bytes | None = None, timeout: float | None = None
+            ) -> tuple[bytes, bytes | None]:
+                self.comm_calls += 1
+                if self.comm_calls == 1:
+                    raise subprocess.TimeoutExpired(cmd="launcher", timeout=timeout or 5.0)
+                return (b"", None)
+
+        to_proc = _TimeoutLauncherPopen()
+        mp_b06.setattr(bridge_mod.subprocess, "Popen", lambda *_a, **_kw: to_proc)
+        with pytest.raises(OSError, match="timed out"):
+            bridge_mod._spawn_warm_worker_detached(
+                python_exe=sys.executable,
+                plugin_root=plugin_a,
+                state_root=st,
+                socket_path=Path("/tmp/test-spy-timeout.sock"),
+            )
+        assert to_proc.killed is True
+        assert to_proc.comm_calls == 2
+
     # 4. serve(..., idle_timeout_s=...) rejects invalid values and exits cleanly on timeout
     for bad_timeout in (0, -1.0, float("nan"), float("inf"), True):
         with pytest.raises(ValueError):

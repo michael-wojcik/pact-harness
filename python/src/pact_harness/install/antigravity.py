@@ -1397,6 +1397,7 @@ def _render_rules_md(
     skipped_skill_count: int = 0,
     include_skills: bool | None = None,
     has_bundled_hooks: bool | None = None,
+    has_bundled_references: bool = False,
 ) -> str:
     """Render plain Markdown ``rules/AGENTS.md`` (no YAML frontmatter, <= 24 KB)."""
     (
@@ -1552,11 +1553,17 @@ def _render_rules_md(
         else "- **Diagnostics**: run `pact doctor --adapter antigravity` to inspect wired hooks,\n"
         "  plugin health, warm worker state, and the last session activation record.\n"
     )
-    bundled_dirs_label = (
-        "`protocols/` and `hooks/` (`.py` support modules)"
-        if (has_bundled_hooks if has_bundled_hooks is not None else skills_enabled)
-        else "`protocols/`"
+    effective_has_bundled_hooks = (
+        has_bundled_hooks if has_bundled_hooks is not None else skills_enabled
     )
+    if has_bundled_references and effective_has_bundled_hooks:
+        bundled_dirs_label = "`protocols/`, `reference/`, and `hooks/` (`.py` support modules)"
+    elif has_bundled_references:
+        bundled_dirs_label = "`protocols/` and `reference/`"
+    elif effective_has_bundled_hooks:
+        bundled_dirs_label = "`protocols/` and `hooks/` (`.py` support modules)"
+    else:
+        bundled_dirs_label = "`protocols/`"
     cli_state_share_line = (
         "  helpers share state with PACT hooks and the MCP server.\n"
         if include_mcp
@@ -7092,6 +7099,7 @@ def install_antigravity(
             skipped_skill_count=len(skipped_skills),
             include_skills=include_skills,
             has_bundled_hooks=bool(bundled_hooks),
+            has_bundled_references=bool(bundled_references),
         )
         rules_bytes = len(rules_text.encode("utf-8"))
         if rules_bytes > MAX_RULE_BYTES:
