@@ -3735,6 +3735,34 @@ def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd
     assert "--plugin-root" in bad_home_proc.stderr, bad_home_proc.stderr
     assert not (sb_res.plugin_dir / "~").exists()
 
+    # NIT-R78-01: absolute --plugin-root + tilde --state-root under HOME="" reaches
+    # _resolve_cli_state_root() directly and fails closed on ValueError (not short-circuited
+    # by _resolve_cli_plugin_root).
+    bad_home_state_args = [
+        str(sb_plugin) if arg == "~/my-plugin" else arg
+        for arg in live_mcp_args
+    ]
+    assert str(sb_plugin) in bad_home_state_args and "~/my-state" in bad_home_state_args, (
+        bad_home_state_args
+    )
+    bad_home_state_proc = subprocess.run(
+        [sb_pact_srv["command"], *bad_home_state_args],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env=bad_home_env,
+    )
+    assert bad_home_state_proc.returncode == cli.EXIT_USAGE, (
+        bad_home_state_proc.returncode,
+        bad_home_state_proc.stderr,
+    )
+    assert "Traceback" not in bad_home_state_proc.stderr, bad_home_state_proc.stderr
+    assert "--state-root" in bad_home_state_proc.stderr, bad_home_state_proc.stderr
+    assert not (sb_res.plugin_dir / "~").exists()
+
     bad_state_args = [
         "~no_such_pact_user_99999/my-state" if arg == "~/my-state" else arg
         for arg in live_mcp_args

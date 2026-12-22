@@ -28,6 +28,7 @@ import datetime as _datetime
 import errno
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -2692,6 +2693,425 @@ def _validate_source_plugin_tree(
     return _validated_source_vendored_skills(resolved_plugin_root)
 
 
+def _build_command_stem_map(playbook: Any | None) -> dict[str, str]:
+    """Map compiled command source stems and names to their canonical command skill names."""
+    command_stem_map: dict[str, str] = {}
+    if playbook is None:
+        return command_stem_map
+    for cmd in playbook.commands:
+        safe_cmd_name = _validate_safe_entry_name(cmd.name, "command skill")
+        command_stem_map[Path(cmd.source).stem.lower()] = safe_cmd_name
+        command_stem_map[safe_cmd_name.lower()] = safe_cmd_name
+    return command_stem_map
+
+
+def _vendored_skill_full_ref_name(source_skill_dir: Path) -> str:
+    """Return ``'full-skill.md'`` iff contained ``source_skill_dir/references`` ships a ``full.md`` entry."""
+    source_refs_dir = source_skill_dir / "references"
+    resolved_refs: Path | None = None
+    if source_refs_dir.is_symlink():
+        candidate = _resolve_contained_asset(source_refs_dir, source_skill_dir)
+        if candidate.is_dir():
+            resolved_refs = candidate
+    elif source_refs_dir.is_dir():
+        resolved_refs = source_refs_dir
+    if resolved_refs is not None:
+        ref_full = resolved_refs / "full.md"
+        if ref_full.is_symlink() or ref_full.exists():
+            return "full-skill.md"
+    return "full.md"
+
+
+def _resolve_owned_previous_wrapped_commands(
+    existing_manifest: Mapping[str, Any] | None,
+    *,
+    previous_command_skills: Sequence[str],
+    previous_wrapped_vendored: set[str],
+) -> set[str]:
+    """Return previously installed command skills whose ``references/full.md`` is installer-owned."""
+    if existing_manifest is None:
+        return set()
+    prev_cmd_set = {
+        _validate_safe_entry_name(cmd_name, "command skill")
+        for cmd_name in previous_command_skills
+    }
+    if "wrappedSkillNames" not in existing_manifest:
+        # Legacy manifest omitting wrappedSkillNames: preserve backward-compatible ownership.
+        return prev_cmd_set
+    prev_wrapped_all = set(_extract_manifest_str_list(existing_manifest, "wrappedSkillNames"))
+    return (prev_wrapped_all - previous_wrapped_vendored) & prev_cmd_set
+
+
+def _transform_vendored_skill_md(
+    text: str,
+    *,
+    skill_name: str,
+    destination: Path,
+    scope: str,
+    resolved_plugin_root: Path,
+    command_stem_map: Mapping[str, str],
+    rel_depth: int = 0,
+) -> str:
+    """Apply Step 8 ``CLAUDE_SKILL_DIR`` and command-link rewrites to a vendored skill Markdown file."""
+    rewritten = _rewrite_skill_dir_refs(
+        text,
+        skill_name=skill_name,
+        destination=destination,
+        scope=scope,
+        resolved_plugin_root=resolved_plugin_root,
+    )
+    return _rewrite_vendored_skill_command_links(
+        rewritten,
+        command_stem_map=command_stem_map,
+        rel_depth=rel_depth,
+    )
+
+
+def _audit_wrapped_skill_target(
+    skill_dir: Path,
+    *,
+    full_ref_name: str,
+    is_command: bool,
+    previous_source_roots: Sequence[Path],
+    allow_existing_regular_file: bool,
+) -> None:
+    """Fail closed before writing a wrapped skill's ``references/{full_ref_name}`` (R78-Cold-S1).
+
+    Skips missing or top-level symlinked skill directories (owned legacy
+    symlinks are unlinked before fresh directory creation; foreign symlinks
+    are skipped by R8-B1). For existing real skill directories:
+    - Refuses foreign symlinks or non-directory entries at ``references/``
+      (while returning without traversing owned vendored ``references/``
+      symlinks that Step 8 unlinks before creating a real directory).
+    - Refuses foreign symlinks (or any symlink on command skills), directories,
+      non-regular files (FIFO/socket/device), AND untracked pre-existing
+      regular user files (when ``allow_existing_regular_file`` is False) at
+      ``references/{full_ref_name}``.
+    """
+    if skill_dir.is_symlink() or not skill_dir.exists() or not skill_dir.is_dir():
+        return
+
+    refs_dir = skill_dir / "references"
+    if is_command:
+        _assert_absent_or_real_dir(refs_dir, "command skill references directory")
+    else:
+        if refs_dir.is_symlink():
+            if _is_owned_skill_link(refs_dir, previous_source_roots):
+                return
+            raise AntigravityInstallError(
+                f"{refs_dir} is a foreign symlink; refusing to overwrite"
+            )
+        if refs_dir.exists() and not refs_dir.is_dir():
+            raise AntigravityInstallError(f"{refs_dir} exists and is not a directory")
+
+    if not refs_dir.is_dir():
+        return
+
+    label = "command skill full reference" if is_command else "vendored skill full reference"
+    full_dest = refs_dir / full_ref_name
+    try:
+        st_full = os.lstat(full_dest)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise AntigravityInstallError(
+            f"{full_dest} is invalid ({exc}); refusing to overwrite {label}"
+        ) from exc
+
+    if stat.S_ISLNK(st_full.st_mode):
+        if is_command or not _is_owned_skill_link(full_dest, previous_source_roots):
+            raise AntigravityInstallError(
+                f"{full_dest} is a foreign symlink; refusing to overwrite {label}"
+            )
+        return
+    if stat.S_ISDIR(st_full.st_mode):
+        raise AntigravityInstallError(
+            f"{full_dest} is a directory; refusing to overwrite {label}"
+        )
+    if not stat.S_ISREG(st_full.st_mode):
+        raise AntigravityInstallError(
+            f"{full_dest} is not a regular file; refusing to overwrite {label}"
+        )
+    if not allow_existing_regular_file:
+        raise AntigravityInstallError(
+            f"{full_dest} already exists and is not owned by this installer; "
+            f"refusing to overwrite {label}"
+        )
+
+
+def _predict_wrapped_skills(
+    destination: Path,
+    *,
+    resolved_plugin_root: Path,
+    playbook: Any | None,
+    skill_entries: Sequence[tuple[str, Path]],
+    previous_command_set: set[str],
+    previous_copied_vendored: set[str],
+    previous_wrapped_vendored: set[str],
+    previous_source_roots: Sequence[Path],
+    scope: str,
+    command_stem_map: Mapping[str, str],
+) -> dict[str, tuple[str, bool]]:
+    """Pure read-only in-memory prediction of every owned skill that will wrap in Step 8 or Step 8c.
+
+    Returns ``{skill_name: (full_ref_name, is_command)}`` without writing a
+    single byte to disk, faithfully mirroring Step 8 transformations and
+    Step 8c fixed-point ``#anchor`` retargeting (R78-Cold-S1).
+    """
+    skills_dir = destination / "skills"
+    if not skills_dir.is_dir():
+        return {}
+    portable_ws = scope == "workspace"
+
+    owned_vendored_to_install: list[tuple[str, Path]] = []
+    has_existing_real_owned_dir = False
+    for skill_name, resolved_skill_dir in skill_entries:
+        dest_entry = skills_dir / skill_name
+        if dest_entry.is_symlink():
+            if not _is_owned_skill_link(dest_entry, previous_source_roots):
+                continue
+        elif dest_entry.exists():
+            if not dest_entry.is_dir():
+                continue
+            is_owned_dest = (
+                skill_name in previous_copied_vendored
+                or _is_owned_wrapped_vendored_dir(
+                    dest_entry,
+                    skill_name,
+                    previous_wrapped_vendored,
+                    previous_source_roots,
+                )
+            )
+            if not is_owned_dest:
+                continue
+            has_existing_real_owned_dir = True
+        owned_vendored_to_install.append((skill_name, resolved_skill_dir))
+
+    owned_commands_to_install: list[tuple[str, Any]] = []
+    if playbook is not None:
+        for command in playbook.commands:
+            cmd_name = _validate_safe_entry_name(command.name, "command skill")
+            cmd_dir = skills_dir / cmd_name
+            is_owned_cmd = cmd_name in previous_command_set
+            if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
+                continue
+            if cmd_dir.is_dir() and not cmd_dir.is_symlink():
+                has_existing_real_owned_dir = True
+            owned_commands_to_install.append((cmd_name, command))
+
+    if not has_existing_real_owned_dir:
+        return {}
+
+    split_targets: dict[str, tuple[str, set[str], set[str]]] = {}
+    predicted_wraps: dict[str, tuple[str, bool]] = {}
+    unwrapped_skills: dict[str, tuple[str, str, bool]] = {}
+
+    for skill_name, resolved_skill_dir in owned_vendored_to_install:
+        full_ref_name = _vendored_skill_full_ref_name(resolved_skill_dir)
+        full_ref_rel = f"references/{full_ref_name}"
+        skill_md_path = _resolve_contained_asset(
+            resolved_skill_dir / "SKILL.md", resolved_skill_dir
+        )
+        skill_md_bytes, _ = _read_regular_file_bytes(
+            skill_md_path, allow_verified_symlink=False
+        )
+        try:
+            skill_md_text = skill_md_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise AntigravityInstallError(
+                f"vendored skill file {skill_md_path} is not valid UTF-8: {exc}"
+            ) from exc
+        rewritten = _transform_vendored_skill_md(
+            skill_md_text,
+            skill_name=skill_name,
+            destination=destination,
+            scope=scope,
+            resolved_plugin_root=resolved_plugin_root,
+            command_stem_map=command_stem_map,
+            rel_depth=0,
+        )
+        if len(rewritten.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
+            front, body = split_frontmatter(rewritten)
+            shifted_full = _shift_wrapped_skill_links(
+                rewritten,
+                command_stem_map=command_stem_map,
+            )
+            raw_declared = front.get("name")
+            cand_name = raw_declared.strip() if isinstance(raw_declared, str) else ""
+            declared_name = (
+                cand_name
+                if cand_name and _SAFE_ENTRY_NAME_RE.fullmatch(cand_name)
+                else skill_name
+            )
+            declared_desc = (
+                str(front.get("description") or "").strip() or f"PACT {skill_name} skill"
+            )
+            wrapper_md = _render_wrapped_skill_md(
+                name=declared_name,
+                description=declared_desc,
+                full_body=body,
+                full_ref_rel=full_ref_rel,
+                portable_plugin_root_note=(
+                    portable_ws and "${PACT_PLUGIN_ROOT}" in shifted_full
+                ),
+                full_ref_bytes=len(shifted_full.encode("utf-8")),
+            )
+            predicted_wraps[skill_name] = (full_ref_name, False)
+            split_targets[skill_name] = (
+                full_ref_rel,
+                _extract_gfm_heading_anchors(wrapper_md),
+                _extract_gfm_heading_anchors(shifted_full),
+            )
+        else:
+            unwrapped_skills[skill_name] = (rewritten, full_ref_name, False)
+
+    for cmd_name, command in owned_commands_to_install:
+        skill_relativized_body = _relativize_plugin_refs(
+            command.body,
+            resolved_plugin_root,
+            portable_workspace=portable_ws,
+            installed_plugin_dir=destination,
+            link_depth=2,
+            command_stem_map=command_stem_map,
+        )
+        skill_depth_body = _rewrite_command_sibling_links(
+            skill_relativized_body,
+            command_stem_map=command_stem_map,
+            parent_prefix="../",
+        )
+        relativized_cmd = Command(
+            name=command.name,
+            description=command.description,
+            argument_hint=command.argument_hint,
+            body=skill_depth_body,
+            source=command.source,
+        )
+        rendered_skill_md, full_ref_body = _render_command_skill_md(relativized_cmd)
+        if full_ref_body is not None:
+            full_ref_relativized = _relativize_plugin_refs(
+                command.body,
+                resolved_plugin_root,
+                portable_workspace=portable_ws,
+                installed_plugin_dir=destination,
+                link_depth=3,
+                command_stem_map=command_stem_map,
+            )
+            full_ref_disk_body = _rewrite_command_sibling_links(
+                full_ref_relativized.lstrip("\n"),
+                command_stem_map=command_stem_map,
+                parent_prefix="../../",
+            )
+            if full_ref_disk_body and not full_ref_disk_body.endswith("\n"):
+                full_ref_disk_body += "\n"
+            wrapper_md = _render_wrapped_skill_md(
+                name=cmd_name,
+                description=command.description.strip() or f"PACT {cmd_name} command",
+                full_body=full_ref_body,
+                full_ref_rel="references/full.md",
+                portable_plugin_root_note=(
+                    portable_ws and "${PACT_PLUGIN_ROOT}" in full_ref_disk_body
+                ),
+                full_ref_bytes=len(full_ref_disk_body.encode("utf-8")),
+            )
+            predicted_wraps[cmd_name] = ("full.md", True)
+            split_targets[cmd_name] = (
+                "references/full.md",
+                _extract_gfm_heading_anchors(wrapper_md),
+                _extract_gfm_heading_anchors(full_ref_disk_body),
+            )
+        else:
+            unwrapped_skills[cmd_name] = (rendered_skill_md, "full.md", True)
+
+    if split_targets and unwrapped_skills:
+        max_passes = len(unwrapped_skills) + 2
+        for _ in range(max_passes):
+            newly_wrapped = False
+            for skill_name in list(unwrapped_skills):
+                current_text, full_ref_name, is_cmd = unwrapped_skills[skill_name]
+                virtual_parent = f"skills/{skill_name}"
+
+                def _virtual_transform_pair(
+                    path_part: str,
+                    fragment: str,
+                    _parent: str = virtual_parent,
+                ) -> str:
+                    if not path_part or path_part.startswith("/"):
+                        return path_part
+                    norm = posixpath.normpath(posixpath.join(_parent, path_part))
+                    parts = norm.split("/")
+                    if len(parts) != 3 or parts[0] != "skills" or parts[2] != "SKILL.md":
+                        return path_part
+                    target_skill = parts[1]
+                    entry = split_targets.get(target_skill)
+                    if entry is None:
+                        return path_part
+                    target_full_rel, stub_anchors, full_anchors = entry
+                    frag_key = fragment.lower()
+                    if frag_key in stub_anchors or frag_key not in full_anchors:
+                        return path_part
+                    return posixpath.relpath(
+                        f"skills/{target_skill}/{target_full_rel}",
+                        start=_parent,
+                    )
+
+                updated = _rewrite_markdown_links_with_fragments(
+                    current_text, _virtual_transform_pair
+                )
+                if updated == current_text:
+                    continue
+                if len(updated.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
+                    full_ref_rel = f"references/{full_ref_name}"
+                    front, body = split_frontmatter(updated)
+                    if is_cmd:
+                        full_ref_text = _shift_wrapped_skill_links(
+                            body.lstrip("\n"),
+                            command_stem_map=command_stem_map,
+                            include_inline_code=True,
+                        )
+                        if full_ref_text and not full_ref_text.endswith("\n"):
+                            full_ref_text += "\n"
+                    else:
+                        full_ref_text = _shift_wrapped_skill_links(
+                            updated,
+                            command_stem_map=command_stem_map,
+                        )
+                    raw_name = front.get("name")
+                    cand_name = raw_name.strip() if isinstance(raw_name, str) else ""
+                    declared_name = (
+                        cand_name
+                        if cand_name and _SAFE_ENTRY_NAME_RE.fullmatch(cand_name)
+                        else skill_name
+                    )
+                    declared_desc = (
+                        str(front.get("description") or "").strip()
+                        or f"PACT {skill_name} skill"
+                    )
+                    wrapper_md = _render_wrapped_skill_md(
+                        name=declared_name,
+                        description=declared_desc,
+                        full_body=body,
+                        full_ref_rel=full_ref_rel,
+                        portable_plugin_root_note=(
+                            portable_ws and "${PACT_PLUGIN_ROOT}" in full_ref_text
+                        ),
+                        full_ref_bytes=len(full_ref_text.encode("utf-8")),
+                    )
+                    predicted_wraps[skill_name] = (full_ref_name, is_cmd)
+                    split_targets[skill_name] = (
+                        full_ref_rel,
+                        _extract_gfm_heading_anchors(wrapper_md),
+                        _extract_gfm_heading_anchors(full_ref_text),
+                    )
+                    del unwrapped_skills[skill_name]
+                    newly_wrapped = True
+                else:
+                    unwrapped_skills[skill_name] = (updated, full_ref_name, is_cmd)
+            if not newly_wrapped:
+                break
+
+    return predicted_wraps
+
+
 def _preflight_nested_owned_entries(
     destination: Path,
     *,
@@ -2702,12 +3122,15 @@ def _preflight_nested_owned_entries(
     previous_wrapped_vendored: set[str],
     previous_copied_vendored: set[str],
     previous_owned_skill_files: Mapping[str, Sequence[str]] | None = None,
+    owned_previous_wrapped_commands: Collection[str] | None = None,
     previous_bundled_protocols: Sequence[str],
     previous_bundled_references: Sequence[str],
     previous_bundled_hooks: Sequence[str] = (),
     previous_source_roots: Sequence[Path],
     include_skills: bool,
     validated_vendored_skills: Sequence[tuple[str, Path]] | None = None,
+    scope: str = "global",
+    command_stem_map: Mapping[str, str] | None = None,
 ) -> None:
     """Audit installer-owned nested files/dirs under protocols/, reference/, hooks/, agents/, and skills/ (R24-C-S3/R25-C-S1/R64-C-B1).
 
@@ -2982,6 +3405,54 @@ def _preflight_nested_owned_entries(
                 label="vendored skill file",
             )
 
+        # R78-Cold-S1: audit synthesized wrapper targets (references/full*.md) before any
+        # disk write for every owned skill predicted to wrap directly or after Step 8c
+        # fixed-point anchor retargeting.
+        if skills_dir.is_dir():
+            owned_files_map = previous_owned_skill_files or {}
+            owned_wrapped_cmd_set = (
+                set(owned_previous_wrapped_commands)
+                if owned_previous_wrapped_commands is not None
+                else set(previous_command_set)
+            )
+            effective_cmd_map = (
+                command_stem_map
+                if command_stem_map is not None
+                else _build_command_stem_map(playbook)
+            )
+            predicted_wraps = _predict_wrapped_skills(
+                destination,
+                resolved_plugin_root=resolved_plugin_root,
+                playbook=playbook,
+                skill_entries=skill_entries,
+                previous_command_set=previous_command_set,
+                previous_copied_vendored=previous_copied_vendored,
+                previous_wrapped_vendored=previous_wrapped_vendored,
+                previous_source_roots=previous_source_roots,
+                scope=scope,
+                command_stem_map=effective_cmd_map,
+            )
+            for wrapped_name, (full_ref_name, is_cmd) in sorted(predicted_wraps.items()):
+                if is_cmd:
+                    allow_existing = wrapped_name in owned_wrapped_cmd_set
+                else:
+                    full_ref_rel = f"references/{full_ref_name}"
+                    prev_tracked = set(owned_files_map.get(wrapped_name, ()))
+                    allow_existing = (
+                        full_ref_rel in prev_tracked
+                        or (
+                            wrapped_name in previous_wrapped_vendored
+                            and wrapped_name not in owned_files_map
+                        )
+                    )
+                _audit_wrapped_skill_target(
+                    skills_dir / wrapped_name,
+                    full_ref_name=full_ref_name,
+                    is_command=is_cmd,
+                    previous_source_roots=previous_source_roots,
+                    allow_existing_regular_file=allow_existing,
+                )
+
 
 def preflight_install_destination(
     *,
@@ -3129,6 +3600,11 @@ def preflight_install_destination(
             existing_manifest, "bundledHooks"
         )
 
+    owned_previous_wrapped_commands = _resolve_owned_previous_wrapped_commands(
+        existing_manifest,
+        previous_command_skills=previous_command_skills,
+        previous_wrapped_vendored=previous_wrapped_vendored,
+    )
     _preflight_nested_owned_entries(
         destination,
         resolved_plugin_root=resolved_plugin_root,
@@ -3138,12 +3614,14 @@ def preflight_install_destination(
         previous_wrapped_vendored=previous_wrapped_vendored,
         previous_copied_vendored=previous_copied_vendored,
         previous_owned_skill_files=previous_owned_skill_files,
+        owned_previous_wrapped_commands=owned_previous_wrapped_commands,
         previous_bundled_protocols=previous_bundled_protocols,
         previous_bundled_references=previous_bundled_references,
         previous_bundled_hooks=previous_bundled_hooks,
         previous_source_roots=previous_source_roots,
         include_skills=include_skills,
         validated_vendored_skills=validated_skills,
+        scope=scope,
     )
 
     config_path = destination / CONFIG_NAME
@@ -4269,6 +4747,10 @@ def _retarget_split_skill_anchors(
     command_stem_map: Mapping[str, str] | None = None,
     portable_workspace: bool = False,
     previous_source_roots: Sequence[Path] = (),
+    source_vendored_full_ref_names: Mapping[str, str] | None = None,
+    previous_owned_skill_files: Mapping[str, Sequence[str]] | None = None,
+    previous_wrapped_vendored: Collection[str] | None = None,
+    owned_previous_wrapped_commands: Collection[str] | None = None,
 ) -> None:
     """Retarget ``.../SKILL.md#<anchor>`` links pointing at split skills to ``references/full*.md#<anchor>`` (R43-C-N1 / R44-C-B2 / R44-C-S1).
 
@@ -4412,32 +4894,54 @@ def _retarget_split_skill_anchors(
         refs_dir = skill_dir / "references"
         is_cmd = skill_name in cmd_skill_set
         if is_cmd:
-            # R46-C-N1: Owned command skills have no vendored references/ files and
-            # every preflight/shrink/uninstall path exclusively owns references/full.md.
-            # Fail closed on pre-existing symlinks or non-regular entries rather than
-            # falling back to an untracked references/full-skill.md.
-            _assert_absent_or_real_dir(refs_dir, "command skill references directory")
-            _ensure_real_dir(refs_dir)
-            os.chmod(refs_dir, 0o755)
+            # R46-C-N1 / R78-Cold-S1: Owned command skills have no vendored references/
+            # files and exclusively own references/full.md; fail closed on symlinks,
+            # non-regular entries, or untracked user files rather than overwriting or
+            # falling back to references/full-skill.md.
             full_ref_name = "full.md"
             full_ref_rel = f"references/{full_ref_name}"
+            allow_existing_cmd = (
+                owned_previous_wrapped_commands is not None
+                and skill_name in owned_previous_wrapped_commands
+            )
+            _audit_wrapped_skill_target(
+                skill_dir,
+                full_ref_name=full_ref_name,
+                is_command=True,
+                previous_source_roots=previous_source_roots,
+                allow_existing_regular_file=allow_existing_cmd,
+            )
+            _ensure_real_dir(refs_dir)
+            os.chmod(refs_dir, 0o755)
             full_dest = refs_dir / full_ref_name
-            _assert_absent_or_non_dir_file(full_dest, "command skill full reference")
-            try:
-                st_full = os.lstat(full_dest)
-            except FileNotFoundError:
-                st_full = None
-            except OSError as exc:
-                raise AntigravityInstallError(
-                    f"{full_dest} is invalid ({exc}); refusing to overwrite "
-                    "command skill full reference"
-                ) from exc
-            if st_full is not None and not stat.S_ISREG(st_full.st_mode):
-                raise AntigravityInstallError(
-                    f"{full_dest} is not a regular file; refusing to overwrite "
-                    "command skill full reference"
-                )
         else:
+            # R78-Cold-S1: determine full_ref_name strictly from whether the source
+            # skill ships references/full.md (never from untracked files on disk),
+            # and fail closed on symlinks, non-regular entries, or untracked user files.
+            if (
+                source_vendored_full_ref_names is not None
+                and skill_name in source_vendored_full_ref_names
+            ):
+                full_ref_name = source_vendored_full_ref_names[skill_name]
+            else:
+                tracked_current = set((owned_skill_files or {}).get(skill_name, ()))
+                full_ref_name = (
+                    "full-skill.md" if "references/full.md" in tracked_current else "full.md"
+                )
+            full_ref_rel = f"references/{full_ref_name}"
+            prev_owned_map = previous_owned_skill_files or {}
+            prev_wrapped_vend = set(previous_wrapped_vendored or ())
+            allow_existing_vend = (
+                full_ref_rel in set(prev_owned_map.get(skill_name, ()))
+                or (skill_name in prev_wrapped_vend and skill_name not in prev_owned_map)
+            )
+            _audit_wrapped_skill_target(
+                skill_dir,
+                full_ref_name=full_ref_name,
+                is_command=False,
+                previous_source_roots=previous_source_roots,
+                allow_existing_regular_file=allow_existing_vend,
+            )
             if refs_dir.is_symlink():
                 if _is_owned_skill_link(refs_dir, previous_source_roots):
                     refs_dir.unlink()
@@ -4447,12 +4951,6 @@ def _retarget_split_skill_anchors(
                     )
             _ensure_real_dir(refs_dir)
             os.chmod(refs_dir, 0o755)
-            full_ref_name = (
-                "full-skill.md"
-                if ((refs_dir / "full.md").exists() or (refs_dir / "full.md").is_symlink())
-                else "full.md"
-            )
-            full_ref_rel = f"references/{full_ref_name}"
             full_dest = refs_dir / full_ref_name
             if full_dest.is_symlink():
                 if _is_owned_skill_link(full_dest, previous_source_roots):
@@ -5170,6 +5668,7 @@ def _install_wrapped_vendored_skill(
     md_transform: Callable[[str, int], str] | None = None,
     portable_workspace: bool = False,
     wrapped_ref_out: dict[str, str] | None = None,
+    allow_existing_full_ref: bool = False,
 ) -> list[str]:
     """Populate a zero-symlink wrapped ``skills/<name>/`` dir whose ``SKILL.md`` stays ``<= 24,000`` bytes.
 
@@ -5178,6 +5677,14 @@ def _install_wrapped_vendored_skill(
     as real regular files, unlinking any owned legacy symlinks on upgrade.
     Returns sorted POSIX relative file paths written inside ``dest_skill_dir``.
     """
+    full_ref_name = _vendored_skill_full_ref_name(source_skill_dir)
+    _audit_wrapped_skill_target(
+        dest_skill_dir,
+        full_ref_name=full_ref_name,
+        is_command=False,
+        previous_source_roots=previous_source_roots,
+        allow_existing_regular_file=allow_existing_full_ref,
+    )
     _ensure_real_dir(dest_skill_dir)
     os.chmod(dest_skill_dir, 0o755)
     refs_dir = dest_skill_dir / "references"
@@ -5230,7 +5737,6 @@ def _install_wrapped_vendored_skill(
             written_files.append(f"references/{rel_file}")
             copied_ref_top_names.add(rel_file.split("/", 1)[0])
 
-    full_ref_name = "full-skill.md" if "full.md" in copied_ref_top_names else "full.md"
     full_dest = refs_dir / full_ref_name
     if full_dest.is_symlink():
         if _is_owned_skill_link(full_dest, previous_source_roots):
@@ -5898,11 +6404,12 @@ def install_antigravity(
 
     source_vendored_skills = validated_vendored_skills if include_skills else []
     coverage_counts = _compute_coverage_counts(resolved_plugin_root)
-    command_stem_map: dict[str, str] = {}
-    for cmd in playbook.commands:
-        safe_cmd_name = _validate_safe_entry_name(cmd.name, "command skill")
-        command_stem_map[Path(cmd.source).stem.lower()] = safe_cmd_name
-        command_stem_map[safe_cmd_name.lower()] = safe_cmd_name
+    command_stem_map = _build_command_stem_map(playbook)
+    owned_previous_wrapped_commands = _resolve_owned_previous_wrapped_commands(
+        existing_manifest,
+        previous_command_skills=previous_command_skills,
+        previous_wrapped_vendored=previous_wrapped_vendored,
+    )
 
     # Pre-flight symlink and type-collision audit on every installer-owned file
     # and subdirectory before writing a single byte so a planted symlink or
@@ -5937,12 +6444,15 @@ def install_antigravity(
         previous_wrapped_vendored=previous_wrapped_vendored,
         previous_copied_vendored=previous_copied_vendored,
         previous_owned_skill_files=previous_owned_skill_files,
+        owned_previous_wrapped_commands=owned_previous_wrapped_commands,
         previous_bundled_protocols=previous_bundled_protocols,
         previous_bundled_references=previous_bundled_references,
         previous_bundled_hooks=previous_bundled_hooks,
         previous_source_roots=previous_source_roots,
         include_skills=include_skills,
         validated_vendored_skills=validated_vendored_skills,
+        scope=scope,
+        command_stem_map=command_stem_map,
     )
     source_protocols_dir = resolved_plugin_root / "protocols"
     source_reference_dir = resolved_plugin_root / "reference"
@@ -6231,6 +6741,7 @@ def install_antigravity(
         wrapped_command_skills: list[str] = []
         wrapped_vendored_skills: list[str] = []
         wrapped_vendored_refs: dict[str, str] = {}
+        source_vendored_full_ref_names: dict[str, str] = {}
 
         if include_skills:
             _ensure_real_dir(skills_dir)
@@ -6238,6 +6749,9 @@ def install_antigravity(
             current_vendored_names: set[str] = set()
             for skill_name, resolved_skill_dir in source_vendored_skills:
                 current_vendored_names.add(skill_name)
+                source_vendored_full_ref_names[skill_name] = _vendored_skill_full_ref_name(
+                    resolved_skill_dir
+                )
                 dest_entry = skills_dir / skill_name
 
                 is_tracked_copied = skill_name in previous_copied_vendored
@@ -6290,15 +6804,12 @@ def install_antigravity(
                     *,
                     _skill_name: str = skill_name,
                 ) -> str:
-                    rewritten = _rewrite_skill_dir_refs(
+                    return _transform_vendored_skill_md(
                         text,
                         skill_name=_skill_name,
                         destination=destination,
                         scope=scope,
                         resolved_plugin_root=resolved_plugin_root,
-                    )
-                    return _rewrite_vendored_skill_command_links(
-                        rewritten,
                         command_stem_map=command_stem_map,
                         rel_depth=rel_depth,
                     )
@@ -6325,6 +6836,14 @@ def install_antigravity(
                     copied_vendored.append(skill_name)
                     owned_skill_files[skill_name] = written
                 else:
+                    full_ref_rel = f"references/{source_vendored_full_ref_names[skill_name]}"
+                    allow_existing_full_ref = (
+                        full_ref_rel in set(prev_files)
+                        or (
+                            skill_name in previous_wrapped_vendored
+                            and skill_name not in previous_owned_skill_files
+                        )
+                    )
                     written = _install_wrapped_vendored_skill(
                         source_skill_dir=resolved_skill_dir,
                         dest_skill_dir=dest_entry,
@@ -6337,6 +6856,7 @@ def install_antigravity(
                         md_transform=_skill_md_transform,
                         portable_workspace=portable_ws,
                         wrapped_ref_out=wrapped_vendored_refs,
+                        allow_existing_full_ref=allow_existing_full_ref,
                     )
                     copied_vendored.append(skill_name)
                     wrapped_vendored_skills.append(skill_name)
@@ -6417,6 +6937,15 @@ def install_antigravity(
                 )
                 rendered_skill_md, full_ref_body = _render_command_skill_md(relativized_cmd)
                 if full_ref_body is not None:
+                    _audit_wrapped_skill_target(
+                        cmd_dir,
+                        full_ref_name="full.md",
+                        is_command=True,
+                        previous_source_roots=previous_source_roots,
+                        allow_existing_regular_file=(
+                            cmd_name in owned_previous_wrapped_commands
+                        ),
+                    )
                     refs_dir = cmd_dir / "references"
                     _ensure_real_dir(refs_dir)
                     full_ref_path = refs_dir / "full.md"
@@ -6452,7 +6981,11 @@ def install_antigravity(
                 else:
                     _write_text_nofollow(cmd_dir / "SKILL.md", rendered_skill_md)
                     stale_refs = cmd_dir / "references"
-                    if stale_refs.is_dir() and not stale_refs.is_symlink():
+                    if (
+                        cmd_name in owned_previous_wrapped_commands
+                        and stale_refs.is_dir()
+                        and not stale_refs.is_symlink()
+                    ):
                         stale_full = stale_refs / "full.md"
                         if stale_full.is_file() and not stale_full.is_symlink():
                             stale_full.unlink()
@@ -6588,6 +7121,10 @@ def install_antigravity(
                     command_stem_map=command_stem_map,
                     portable_workspace=portable_ws,
                     previous_source_roots=previous_source_roots,
+                    source_vendored_full_ref_names=source_vendored_full_ref_names,
+                    previous_owned_skill_files=previous_owned_skill_files,
+                    previous_wrapped_vendored=previous_wrapped_vendored,
+                    owned_previous_wrapped_commands=owned_previous_wrapped_commands,
                 )
                 post_rules_bytes = len(rules_path.read_bytes())
                 if post_rules_bytes > MAX_RULE_BYTES:

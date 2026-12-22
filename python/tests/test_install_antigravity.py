@@ -6659,6 +6659,396 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     ).read_text(encoding="utf-8")
     assert "> **Portable workspace note**:" not in g_border_stub
 
+    # R78-Cold-S1: unwrapped -> wrapped upgrade collision guards (preflight + write-time,
+    # direct wrap + post-retargeting wrap + untracked user regular files + command symmetry).
+    from pact_harness.install.antigravity import (
+        _install_wrapped_vendored_skill,
+        _retarget_split_skill_anchors,
+    )
+
+    def _make_r78_plugin(
+        root: Path,
+        *,
+        orch_version: str,
+        grow_body: str,
+        grow_has_source_full: bool = False,
+        extra_skills: dict[str, str] | None = None,
+        cmd_body: str | None = None,
+    ) -> Path:
+        (root / "hooks").mkdir(parents=True, exist_ok=True)
+        (root / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+        (root / "agents").mkdir(exist_ok=True)
+        (root / "agents" / "pact-orchestrator.md").write_text(
+            f"---\nname: pact-orchestrator\ndescription: orch {orch_version}\n---\n"
+            f"# Orchestrator {orch_version}\n",
+            encoding="utf-8",
+        )
+        grow_dir = root / "skills" / "grow-skill"
+        grow_dir.mkdir(parents=True, exist_ok=True)
+        (grow_dir / "SKILL.md").write_text(grow_body, encoding="utf-8")
+        if grow_has_source_full:
+            (grow_dir / "references").mkdir(exist_ok=True)
+            (grow_dir / "references" / "full.md").write_text(
+                "# Source Full Reference\n", encoding="utf-8"
+            )
+        for sk_name, sk_text in (extra_skills or {}).items():
+            sk_dir = root / "skills" / sk_name
+            sk_dir.mkdir(parents=True, exist_ok=True)
+            (sk_dir / "SKILL.md").write_text(sk_text, encoding="utf-8")
+        if cmd_body is not None:
+            (root / "commands").mkdir(exist_ok=True)
+            (root / "commands" / "grow-cmd.md").write_text(cmd_body, encoding="utf-8")
+        return root
+
+    r78_small_body = (
+        "---\nname: grow-skill\ndescription: Small v1 skill\n---\n\n# Grow Skill\nSmall body.\n"
+    )
+    r78_big_body = (
+        "---\nname: grow-skill\ndescription: Big v2 skill\n---\n\n"
+        "# Grow Skill\n\n## Deep Section\n\n" + ("g" * (MAX_SKILL_BODY_BYTES + 200)) + "\n"
+    )
+    r78_outside = tmp_path / "r78-outside.md"
+    r78_outside.write_text("outside secret\n", encoding="utf-8")
+
+    # (a) v1 unwrapped -> v2 directly oversized with foreign symlink / dir / regular-file references
+    r78_a_v1 = _make_r78_plugin(
+        tmp_path / "r78-a-v1", orch_version="v1", grow_body=r78_small_body
+    )
+    r78_a_v2 = _make_r78_plugin(
+        tmp_path / "r78-a-v2", orch_version="v2", grow_body=r78_big_body
+    )
+    for shape in ("foreign_symlink_full", "dir_full", "regular_file_references"):
+        agy_a = tmp_path / f"r78-a-agy-{shape}"
+        res_v1 = install_antigravity(
+            r78_a_v1, antigravity_home=agy_a, include_mcp=False, include_skills=True
+        )
+        pdir_a = res_v1.plugin_dir
+        mf_v1 = json.loads((pdir_a / MANIFEST_NAME).read_text(encoding="utf-8"))
+        assert "grow-skill" not in mf_v1["wrappedVendoredSkillNames"]
+        assert "references/full.md" not in mf_v1["ownedSkillFiles"]["grow-skill"]
+
+        orch_before = (pdir_a / "agents" / "pact-orchestrator.md").read_bytes()
+        plugin_before = (pdir_a / "plugin.json").read_bytes()
+        hooks_before = (pdir_a / "hooks.json").read_bytes()
+        mf_before = (pdir_a / MANIFEST_NAME).read_bytes()
+
+        grow_dest = pdir_a / "skills" / "grow-skill"
+        if shape == "foreign_symlink_full":
+            (grow_dest / "references").mkdir()
+            (grow_dest / "references" / "full.md").symlink_to(r78_outside)
+        elif shape == "dir_full":
+            (grow_dest / "references" / "full.md").mkdir(parents=True)
+        else:
+            (grow_dest / "references").write_text("not a dir\n", encoding="utf-8")
+
+        with pytest.raises(AntigravityInstallError):
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=agy_a,
+                plugin_root=r78_a_v2,
+                include_mcp=False,
+                include_skills=True,
+            )
+        with pytest.raises(AntigravityInstallError):
+            install_antigravity(
+                r78_a_v2, antigravity_home=agy_a, include_mcp=False, include_skills=True
+            )
+        assert (pdir_a / "agents" / "pact-orchestrator.md").read_bytes() == orch_before
+        assert (pdir_a / "plugin.json").read_bytes() == plugin_before
+        assert (pdir_a / "hooks.json").read_bytes() == hooks_before
+        assert (pdir_a / MANIFEST_NAME).read_bytes() == mf_before
+
+    # (b) v1 unwrapped -> v2 post-retargeting oversized (with brand-new v2 oversized target)
+    r78_new_target_body = (
+        "---\nname: r78-new-target\ndescription: New big target\n---\n\n"
+        "# New Target\n\n## Deep Anchor\n\n" + ("t" * (MAX_SKILL_BODY_BYTES + 200)) + "\n"
+    )
+    r78_rt_prefix = (
+        "---\nname: grow-skill\ndescription: Borderline retarget v2\n---\n\n"
+        "# Grow Retarget\n\nSee [Target](../r78-new-target/SKILL.md#deep-anchor).\n\n"
+    )
+    r78_rt_pad = MAX_SKILL_BODY_BYTES - len(r78_rt_prefix.encode("utf-8")) - 5
+    r78_rt_body = r78_rt_prefix + ("x" * r78_rt_pad) + "\n"
+    assert len(r78_rt_body.encode("utf-8")) == MAX_SKILL_BODY_BYTES - 4
+
+    r78_b_v1 = _make_r78_plugin(
+        tmp_path / "r78-b-v1", orch_version="v1", grow_body=r78_small_body
+    )
+    r78_b_v2 = _make_r78_plugin(
+        tmp_path / "r78-b-v2",
+        orch_version="v2",
+        grow_body=r78_rt_body,
+        extra_skills={"r78-new-target": r78_new_target_body},
+    )
+    for rt_shape in ("foreign_symlink", "directory", "untracked_user_file"):
+        agy_b = tmp_path / f"r78-b-agy-{rt_shape}"
+        res_b1 = install_antigravity(
+            r78_b_v1, antigravity_home=agy_b, include_mcp=False, include_skills=True
+        )
+        pdir_b = res_b1.plugin_dir
+        orch_b_before = (pdir_b / "agents" / "pact-orchestrator.md").read_bytes()
+        mf_b_before = (pdir_b / MANIFEST_NAME).read_bytes()
+        refs_b = pdir_b / "skills" / "grow-skill" / "references"
+        refs_b.mkdir()
+        if rt_shape == "foreign_symlink":
+            (refs_b / "full.md").symlink_to(r78_outside)
+        elif rt_shape == "directory":
+            (refs_b / "full.md").mkdir()
+        else:
+            (refs_b / "full.md").write_text("# User Retarget Notes\n", encoding="utf-8")
+
+        with pytest.raises(AntigravityInstallError):
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=agy_b,
+                plugin_root=r78_b_v2,
+                include_mcp=False,
+                include_skills=True,
+            )
+        with pytest.raises(AntigravityInstallError):
+            install_antigravity(
+                r78_b_v2, antigravity_home=agy_b, include_mcp=False, include_skills=True
+            )
+        assert (pdir_b / "agents" / "pact-orchestrator.md").read_bytes() == orch_b_before
+        assert (pdir_b / MANIFEST_NAME).read_bytes() == mf_b_before
+        assert not (refs_b / "full-skill.md").exists()
+        if rt_shape == "untracked_user_file":
+            assert (refs_b / "full.md").read_text(encoding="utf-8") == "# User Retarget Notes\n"
+
+    # Clean post-retargeting upgrade without collision succeeds and tracks references/full.md
+    agy_b_ok = tmp_path / "r78-b-agy-clean"
+    install_antigravity(r78_b_v1, antigravity_home=agy_b_ok, include_mcp=False, include_skills=True)
+    res_b2 = install_antigravity(
+        r78_b_v2, antigravity_home=agy_b_ok, include_mcp=False, include_skills=True
+    )
+    mf_b2 = json.loads((res_b2.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert "grow-skill" in mf_b2["wrappedVendoredSkillNames"]
+    assert "references/full.md" in mf_b2["ownedSkillFiles"]["grow-skill"]
+    assert (res_b2.plugin_dir / "skills" / "grow-skill" / "references" / "full.md").is_file()
+
+    # (c1) Untracked user regular file at references/full.md on v1 unwrapped -> v2 wrapped
+    agy_c1 = tmp_path / "r78-c1-agy"
+    res_c1 = install_antigravity(
+        r78_a_v1, antigravity_home=agy_c1, include_mcp=False, include_skills=True
+    )
+    user_c1_file = res_c1.plugin_dir / "skills" / "grow-skill" / "references" / "full.md"
+    user_c1_file.parent.mkdir()
+    user_c1_file.write_text("# My Precious User Notes\n", encoding="utf-8")
+    orch_c1_before = (res_c1.plugin_dir / "agents" / "pact-orchestrator.md").read_bytes()
+    mf_c1_before = (res_c1.plugin_dir / MANIFEST_NAME).read_bytes()
+    with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=agy_c1,
+            plugin_root=r78_a_v2,
+            include_mcp=False,
+            include_skills=True,
+        )
+    with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+        install_antigravity(
+            r78_a_v2, antigravity_home=agy_c1, include_mcp=False, include_skills=True
+        )
+    assert (res_c1.plugin_dir / "agents" / "pact-orchestrator.md").read_bytes() == orch_c1_before
+    assert (res_c1.plugin_dir / MANIFEST_NAME).read_bytes() == mf_c1_before
+    assert user_c1_file.read_text(encoding="utf-8") == "# My Precious User Notes\n"
+    assert not (user_c1_file.parent / "full-skill.md").exists()
+    uninstall_antigravity(antigravity_home=agy_c1)
+    assert user_c1_file.read_text(encoding="utf-8") == "# My Precious User Notes\n"
+
+    # (c2) Source ships references/full.md; user drops untracked references/full-skill.md
+    r78_c2_v1 = _make_r78_plugin(
+        tmp_path / "r78-c2-v1",
+        orch_version="v1",
+        grow_body=r78_small_body,
+        grow_has_source_full=True,
+    )
+    r78_c2_v2 = _make_r78_plugin(
+        tmp_path / "r78-c2-v2",
+        orch_version="v2",
+        grow_body=r78_big_body,
+        grow_has_source_full=True,
+    )
+    agy_c2 = tmp_path / "r78-c2-agy"
+    res_c2 = install_antigravity(
+        r78_c2_v1, antigravity_home=agy_c2, include_mcp=False, include_skills=True
+    )
+    user_c2_file = res_c2.plugin_dir / "skills" / "grow-skill" / "references" / "full-skill.md"
+    user_c2_file.write_text("# User Full-Skill Notes\n", encoding="utf-8")
+    orch_c2_before = (res_c2.plugin_dir / "agents" / "pact-orchestrator.md").read_bytes()
+    with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=agy_c2,
+            plugin_root=r78_c2_v2,
+            include_mcp=False,
+            include_skills=True,
+        )
+    with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+        install_antigravity(
+            r78_c2_v2, antigravity_home=agy_c2, include_mcp=False, include_skills=True
+        )
+    assert (res_c2.plugin_dir / "agents" / "pact-orchestrator.md").read_bytes() == orch_c2_before
+    assert user_c2_file.read_text(encoding="utf-8") == "# User Full-Skill Notes\n"
+    mf_c2 = json.loads((res_c2.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert "references/full-skill.md" not in mf_c2["ownedSkillFiles"]["grow-skill"]
+    uninstall_antigravity(antigravity_home=agy_c2)
+    assert user_c2_file.read_text(encoding="utf-8") == "# User Full-Skill Notes\n"
+
+    # (c3) Direct defense-in-depth on _install_wrapped_vendored_skill & _retarget_split_skill_anchors
+    direct_dest = tmp_path / "r78-direct-wrapped"
+    (direct_dest / "references").mkdir(parents=True)
+    (direct_dest / "references" / "full.md").write_text("# Untracked Direct\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+        _install_wrapped_vendored_skill(
+            source_skill_dir=r78_a_v2 / "skills" / "grow-skill",
+            dest_skill_dir=direct_dest,
+            skill_name="grow-skill",
+            frontmatter={"name": "grow-skill", "description": "Big v2 skill"},
+            body=r78_big_body,
+            previous_source_roots=(),
+        )
+    assert (direct_dest / "references" / "full.md").read_text(encoding="utf-8") == "# Untracked Direct\n"
+
+    direct_rt_root = tmp_path / "r78-direct-rt"
+    (direct_rt_root / "skills" / "r78-new-target" / "references").mkdir(parents=True)
+    (direct_rt_root / "skills" / "r78-new-target" / "SKILL.md").write_text(
+        "---\nname: r78-new-target\ndescription: target\n---\n# Stub\n", encoding="utf-8"
+    )
+    (direct_rt_root / "skills" / "r78-new-target" / "references" / "full.md").write_text(
+        "# New Target\n\n## Deep Anchor\nBody\n", encoding="utf-8"
+    )
+    direct_grow_dir = direct_rt_root / "skills" / "grow-skill"
+    (direct_grow_dir / "references").mkdir(parents=True)
+    (direct_grow_dir / "SKILL.md").write_text(r78_rt_body, encoding="utf-8")
+    (direct_grow_dir / "references" / "full.md").write_text("# User RT File\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+        _retarget_split_skill_anchors(
+            direct_rt_root,
+            wrapped_skill_refs={"r78-new-target": "references/full.md"},
+            owned_md_files=[direct_grow_dir / "SKILL.md"],
+            owned_skill_names={"r78-new-target", "grow-skill"},
+            owned_skill_files={"grow-skill": ["SKILL.md"]},
+            source_vendored_full_ref_names={"grow-skill": "full.md"},
+            previous_owned_skill_files={"grow-skill": ["SKILL.md"]},
+        )
+    assert (direct_grow_dir / "references" / "full.md").read_text(encoding="utf-8") == "# User RT File\n"
+    assert not (direct_grow_dir / "references" / "full-skill.md").exists()
+
+    # (d1) Positive: v1 unwrapped -> v2 STILL unwrapped preserves user references/full.md
+    r78_d1_v2 = _make_r78_plugin(
+        tmp_path / "r78-d1-v2",
+        orch_version="v2",
+        grow_body="---\nname: grow-skill\ndescription: Small v2 skill\n---\n\n# Grow v2\nStill small.\n",
+    )
+    agy_d1 = tmp_path / "r78-d1-agy"
+    res_d1_v1 = install_antigravity(
+        r78_a_v1, antigravity_home=agy_d1, include_mcp=False, include_skills=True
+    )
+    user_d1_file = res_d1_v1.plugin_dir / "skills" / "grow-skill" / "references" / "full.md"
+    user_d1_file.parent.mkdir()
+    user_d1_file.write_text("# Unwrapped User Ref\n", encoding="utf-8")
+    res_d1_v2 = install_antigravity(
+        r78_d1_v2, antigravity_home=agy_d1, include_mcp=False, include_skills=True
+    )
+    assert user_d1_file.read_text(encoding="utf-8") == "# Unwrapped User Ref\n"
+    mf_d1_v2 = json.loads((res_d1_v2.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert "references/full.md" not in mf_d1_v2["ownedSkillFiles"]["grow-skill"]
+    uninstall_antigravity(antigravity_home=agy_d1)
+    assert user_d1_file.read_text(encoding="utf-8") == "# Unwrapped User Ref\n"
+
+    # (d2) Positive: v1 unwrapped -> v2 wrapped (no collision) & (d3) v1 wrapped -> v2 wrapped
+    # & (d4) v1 wrapped (full.md) -> v2 source adds references/full.md with untracked full-skill.md
+    agy_d2 = tmp_path / "r78-d2-agy"
+    install_antigravity(r78_a_v1, antigravity_home=agy_d2, include_mcp=False, include_skills=True)
+    res_d2_wrap = install_antigravity(
+        r78_a_v2, antigravity_home=agy_d2, include_mcp=False, include_skills=True
+    )
+    mf_d2 = json.loads((res_d2_wrap.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert "grow-skill" in mf_d2["wrappedVendoredSkillNames"]
+    assert "references/full.md" in mf_d2["ownedSkillFiles"]["grow-skill"]
+
+    # (d3) v1 wrapped -> v2 wrapped reinstall succeeds cleanly
+    res_d3 = install_antigravity(
+        r78_a_v2, antigravity_home=agy_d2, include_mcp=False, include_skills=True
+    )
+    assert (res_d3.plugin_dir / "skills" / "grow-skill" / "references" / "full.md").is_file()
+
+    # (d4) v1 wrapped (full.md) -> v2 source adds references/full.md while user has untracked full-skill.md
+    user_d4_file = res_d3.plugin_dir / "skills" / "grow-skill" / "references" / "full-skill.md"
+    user_d4_file.write_text("# User Shift Collision\n", encoding="utf-8")
+    orch_d4_before = (res_d3.plugin_dir / "agents" / "pact-orchestrator.md").read_bytes()
+    mf_d4_before = (res_d3.plugin_dir / MANIFEST_NAME).read_bytes()
+    with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=agy_d2,
+            plugin_root=r78_c2_v2,
+            include_mcp=False,
+            include_skills=True,
+        )
+    with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+        install_antigravity(
+            r78_c2_v2, antigravity_home=agy_d2, include_mcp=False, include_skills=True
+        )
+    assert (res_d3.plugin_dir / "agents" / "pact-orchestrator.md").read_bytes() == orch_d4_before
+    assert (res_d3.plugin_dir / MANIFEST_NAME).read_bytes() == mf_d4_before
+    assert user_d4_file.read_text(encoding="utf-8") == "# User Shift Collision\n"
+    # Removing the untracked user file lets the shift to references/full-skill.md succeed cleanly
+    user_d4_file.unlink()
+    res_d4_ok = install_antigravity(
+        r78_c2_v2, antigravity_home=agy_d2, include_mcp=False, include_skills=True
+    )
+    assert (res_d4_ok.plugin_dir / "skills" / "grow-skill" / "references" / "full.md").read_text(
+        encoding="utf-8"
+    ) == "# Source Full Reference\n"
+    assert (res_d4_ok.plugin_dir / "skills" / "grow-skill" / "references" / "full-skill.md").is_file()
+    mf_d4_ok = json.loads((res_d4_ok.plugin_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert "references/full.md" in mf_d4_ok["ownedSkillFiles"]["grow-skill"]
+    assert "references/full-skill.md" in mf_d4_ok["ownedSkillFiles"]["grow-skill"]
+
+    # (d5) Command-skill symmetry: v1 unwrapped command -> v2 wrapped command with untracked user full.md
+    r78_cmd_v1 = _make_r78_plugin(
+        tmp_path / "r78-cmd-v1",
+        orch_version="v1",
+        grow_body=r78_small_body,
+        cmd_body="---\ndescription: Small cmd\n---\n# Grow Cmd\nSmall body.\n",
+    )
+    r78_cmd_v2 = _make_r78_plugin(
+        tmp_path / "r78-cmd-v2",
+        orch_version="v2",
+        grow_body=r78_small_body,
+        cmd_body=(
+            "---\ndescription: Big cmd\n---\n# Grow Cmd\n\n## Details\n\n"
+            + ("c" * (MAX_SKILL_BODY_BYTES + 200))
+            + "\n"
+        ),
+    )
+    agy_d5 = tmp_path / "r78-d5-agy"
+    res_d5_v1 = install_antigravity(
+        r78_cmd_v1, antigravity_home=agy_d5, include_mcp=False, include_skills=True
+    )
+    user_cmd_ref = res_d5_v1.plugin_dir / "skills" / "pact-grow-cmd" / "references" / "full.md"
+    user_cmd_ref.parent.mkdir()
+    user_cmd_ref.write_text("# User Command Notes\n", encoding="utf-8")
+    orch_d5_before = (res_d5_v1.plugin_dir / "agents" / "pact-orchestrator.md").read_bytes()
+    with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+        preflight_install_destination(
+            scope="global",
+            antigravity_home=agy_d5,
+            plugin_root=r78_cmd_v2,
+            include_mcp=False,
+            include_skills=True,
+        )
+    with pytest.raises(AntigravityInstallError, match="not owned by this installer"):
+        install_antigravity(
+            r78_cmd_v2, antigravity_home=agy_d5, include_mcp=False, include_skills=True
+        )
+    assert (res_d5_v1.plugin_dir / "agents" / "pact-orchestrator.md").read_bytes() == orch_d5_before
+    assert user_cmd_ref.read_text(encoding="utf-8") == "# User Command Notes\n"
+    # Unwrapped command reinstall also leaves user's untracked references/full.md intact
+    install_antigravity(r78_cmd_v1, antigravity_home=agy_d5, include_mcp=False, include_skills=True)
+    assert user_cmd_ref.read_text(encoding="utf-8") == "# User Command Notes\n"
+
 
 def test_r15_n3_rules_workflow_count_bootstrap_only_edge_case_and_post_skills_actual_counts(
     tmp_path: Path,
