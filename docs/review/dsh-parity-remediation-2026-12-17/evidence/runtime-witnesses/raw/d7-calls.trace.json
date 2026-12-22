@@ -20,7 +20,7 @@
     ]
   },
   "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
-  "scratch": "/private/tmp/rw.aomtaalo",
+  "scratch": "/private/tmp/rw.7tnymt8d",
   "scenarios": {
     "enforce": {
       "scenario": "enforce",
@@ -40,7 +40,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-1.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-1.txt",
             "content": "call 1"
           },
           "result": {
@@ -52,12 +52,12 @@
               "v": 1,
               "id": "evt_716155e0d8dd1bf4",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.117Z",
+              "at": "2026-12-22T04:28:12.355Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-enforce/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
               },
               "actor": {
                 "role": "lead",
@@ -68,7 +68,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-1.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-1.txt",
                   "content": "call 1"
                 },
                 "call_id": "stall-call-1",
@@ -91,7 +91,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 32
+                "elapsed_ms": 59
               }
             }
           ],
@@ -141,7 +141,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-2.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-2.txt",
             "content": "call 2"
           },
           "result": {
@@ -153,12 +153,12 @@
               "v": 1,
               "id": "evt_2671b5a4a41967f8",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.269Z",
+              "at": "2026-12-22T04:28:12.806Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-enforce/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
               },
               "actor": {
                 "role": "lead",
@@ -169,7 +169,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-2.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-2.txt",
                   "content": "call 2"
                 },
                 "call_id": "stall-call-2",
@@ -192,7 +192,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 28
+                "elapsed_ms": 57
               }
             }
           ],
@@ -259,7 +259,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-3.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-3.txt",
             "content": "call 3"
           },
           "result": {
@@ -272,12 +272,12 @@
               "v": 1,
               "id": "evt_0b9e4f779fb6a7a3",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.309Z",
+              "at": "2026-12-22T04:28:12.881Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-enforce/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
               },
               "actor": {
                 "role": "lead",
@@ -288,7 +288,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-3.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-3.txt",
                   "content": "call 3"
                 },
                 "call_id": "stall-call-3",
@@ -316,7 +316,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 28
+                "elapsed_ms": 59
               }
             }
           ],
@@ -378,7 +378,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-4.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-4.txt",
             "content": "call 4"
           },
           "result": {
@@ -391,12 +391,12 @@
               "v": 1,
               "id": "evt_543ca46bb9261bb3",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.348Z",
+              "at": "2026-12-22T04:28:12.959Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-enforce/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
               },
               "actor": {
                 "role": "lead",
@@ -407,7 +407,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-4.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-4.txt",
                   "content": "call 4"
                 },
                 "call_id": "stall-call-4",
@@ -435,7 +435,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 28
+                "elapsed_ms": 60
               }
             }
           ],
@@ -497,7 +497,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-5.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-5.txt",
             "content": "call 5"
           },
           "result": {
@@ -510,12 +510,12 @@
               "v": 1,
               "id": "evt_ffb2fbf62b6938cd",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.387Z",
+              "at": "2026-12-22T04:28:13.036Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-enforce/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
               },
               "actor": {
                 "role": "lead",
@@ -526,7 +526,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-5.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-5.txt",
                   "content": "call 5"
                 },
                 "call_id": "stall-call-5",
@@ -560,7 +560,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 28
+                "elapsed_ms": 61
               }
             }
           ],
@@ -627,7 +627,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-6.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-6.txt",
             "content": "call 6"
           },
           "result": {
@@ -640,12 +640,12 @@
               "v": 1,
               "id": "evt_91221e420421ad9b",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.427Z",
+              "at": "2026-12-22T04:28:13.115Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-enforce/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-enforce/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-enforce/project"
               },
               "actor": {
                 "role": "lead",
@@ -656,7 +656,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-enforce/project/unrelated-call-6.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-enforce/project/unrelated-call-6.txt",
                   "content": "call 6"
                 },
                 "call_id": "stall-call-6",
@@ -690,7 +690,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 27
+                "elapsed_ms": 60
               }
             }
           ],
@@ -785,18 +785,18 @@
       },
       "teardown": {
         "scope": "d7:enforce",
-        "pid": 52181,
+        "pid": 77821,
         "exitObserved": true,
         "exitCode": 0,
         "signal": null,
-        "exitWaitMs": 12,
+        "exitWaitMs": 26,
         "forcedKill": false,
         "stopError": null,
-        "socketPath": "stall-enforce/config/pact-harness/dsh-52178-1.sock",
+        "socketPath": "stall-enforce/config/pact-harness/dsh-77812-1.sock",
         "socketChecked": true,
         "socketRemoved": true,
         "socketWaitMs": 0,
-        "elapsedMs": 12
+        "elapsedMs": 27
       }
     },
     "shadow": {
@@ -817,7 +817,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-1.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-1.txt",
             "content": "call 1"
           },
           "result": {
@@ -829,12 +829,12 @@
               "v": 1,
               "id": "evt_716155e0d8dd1bf4",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.477Z",
+              "at": "2026-12-22T04:28:13.223Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-shadow/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
               },
               "actor": {
                 "role": "lead",
@@ -845,7 +845,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-1.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-1.txt",
                   "content": "call 1"
                 },
                 "call_id": "stall-call-1",
@@ -868,7 +868,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 29
+                "elapsed_ms": 68
               }
             }
           ],
@@ -918,7 +918,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-2.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-2.txt",
             "content": "call 2"
           },
           "result": {
@@ -930,12 +930,12 @@
               "v": 1,
               "id": "evt_2671b5a4a41967f8",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.622Z",
+              "at": "2026-12-22T04:28:13.730Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-shadow/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
               },
               "actor": {
                 "role": "lead",
@@ -946,7 +946,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-2.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-2.txt",
                   "content": "call 2"
                 },
                 "call_id": "stall-call-2",
@@ -969,7 +969,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 27
+                "elapsed_ms": 60
               }
             }
           ],
@@ -1036,7 +1036,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-3.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-3.txt",
             "content": "call 3"
           },
           "result": {
@@ -1048,12 +1048,12 @@
               "v": 1,
               "id": "evt_0b9e4f779fb6a7a3",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.661Z",
+              "at": "2026-12-22T04:28:13.810Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-shadow/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
               },
               "actor": {
                 "role": "lead",
@@ -1064,7 +1064,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-3.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-3.txt",
                   "content": "call 3"
                 },
                 "call_id": "stall-call-3",
@@ -1092,7 +1092,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 27
+                "elapsed_ms": 61
               }
             }
           ],
@@ -1159,7 +1159,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-4.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-4.txt",
             "content": "call 4"
           },
           "result": {
@@ -1171,12 +1171,12 @@
               "v": 1,
               "id": "evt_543ca46bb9261bb3",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.700Z",
+              "at": "2026-12-22T04:28:13.892Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-shadow/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
               },
               "actor": {
                 "role": "lead",
@@ -1187,7 +1187,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-4.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-4.txt",
                   "content": "call 4"
                 },
                 "call_id": "stall-call-4",
@@ -1215,7 +1215,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 30
+                "elapsed_ms": 58
               }
             }
           ],
@@ -1282,7 +1282,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-5.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-5.txt",
             "content": "call 5"
           },
           "result": {
@@ -1294,12 +1294,12 @@
               "v": 1,
               "id": "evt_ffb2fbf62b6938cd",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.742Z",
+              "at": "2026-12-22T04:28:13.970Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-shadow/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
               },
               "actor": {
                 "role": "lead",
@@ -1310,7 +1310,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-5.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-5.txt",
                   "content": "call 5"
                 },
                 "call_id": "stall-call-5",
@@ -1344,7 +1344,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 29
+                "elapsed_ms": 59
               }
             }
           ],
@@ -1415,7 +1415,7 @@
           "nativeTool": "write",
           "canonicalTool": "Write",
           "input": {
-            "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-6.txt",
+            "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-6.txt",
             "content": "call 6"
           },
           "result": {
@@ -1427,12 +1427,12 @@
               "v": 1,
               "id": "evt_91221e420421ad9b",
               "kind": "tool.pre",
-              "at": "2026-12-21T23:41:18.784Z",
+              "at": "2026-12-22T04:28:14.048Z",
               "adapter": "dsh",
               "session": {
                 "id": "aaaaaaaa-0000-4000-8000-000000000101",
-                "cwd": "/private/tmp/rw.aomtaalo/stall-shadow/project",
-                "project_dir": "/private/tmp/rw.aomtaalo/stall-shadow/project"
+                "cwd": "/private/tmp/rw.7tnymt8d/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.7tnymt8d/stall-shadow/project"
               },
               "actor": {
                 "role": "lead",
@@ -1443,7 +1443,7 @@
                 "canonical": "Write",
                 "native": "write",
                 "input": {
-                  "file_path": "/private/tmp/rw.aomtaalo/stall-shadow/project/unrelated-call-6.txt",
+                  "file_path": "/private/tmp/rw.7tnymt8d/stall-shadow/project/unrelated-call-6.txt",
                   "content": "call 6"
                 },
                 "call_id": "stall-call-6",
@@ -1477,7 +1477,7 @@
                 "event": "tool.pre",
                 "adapter": "dsh",
                 "tier": "T0",
-                "elapsed_ms": 28
+                "elapsed_ms": 61
               }
             }
           ],
@@ -1592,18 +1592,18 @@
       },
       "teardown": {
         "scope": "d7:shadow",
-        "pid": 52228,
+        "pid": 77932,
         "exitObserved": true,
         "exitCode": 0,
         "signal": null,
-        "exitWaitMs": 11,
+        "exitWaitMs": 21,
         "forcedKill": false,
         "stopError": null,
-        "socketPath": "stall-shadow/config/pact-harness/dsh-52178-2.sock",
+        "socketPath": "stall-shadow/config/pact-harness/dsh-77812-2.sock",
         "socketChecked": true,
         "socketRemoved": true,
         "socketWaitMs": 0,
-        "elapsedMs": 11
+        "elapsedMs": 21
       }
     }
   }

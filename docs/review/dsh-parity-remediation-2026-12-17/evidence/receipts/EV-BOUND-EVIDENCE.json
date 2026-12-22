@@ -13,10 +13,10 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T23:48:07Z",
-  "endedAtUtc": "2026-12-21T23:48:10Z",
+  "startedAtUtc": "2026-12-22T04:31:35Z",
+  "endedAtUtc": "2026-12-22T04:31:39Z",
   "baseline": {
-    "head": "4dd2d62250a36160fa0598209bb6e0d95d72937b",
+    "head": "8c8c95529b369f353846b15f2041b95727793016",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -160,7 +160,7 @@
   },
   "oracle": {
     "provenance": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
-    "provenanceSha256": "b1e52bf149dcf834ec9690d5702b242f03fb55d2c132fa14fad0e722574fe83e",
+    "provenanceSha256": "b759bbfe6254d3834fea37bf8ee3f5b99c66d1f8d6d8503337c8d49cb692b6d5",
     "archiveVerifier": "tools.parity_evidence.archive.verify_archive",
     "frozenOldReceiptHashesRecomputed": true,
     "freshL8ReceiptSchema": "tools.parity_evidence.receipts.validate_receipt"
@@ -176,7 +176,7 @@
       ],
       "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
       "exitCode": 0,
-      "durationMs": 3666.8
+      "durationMs": 4025.2
     }
   ],
   "expected": {
@@ -229,7 +229,7 @@
     "sourceHashes": {
       "provenance": {
         "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
-        "sha256": "b1e52bf149dcf834ec9690d5702b242f03fb55d2c132fa14fad0e722574fe83e"
+        "sha256": "b759bbfe6254d3834fea37bf8ee3f5b99c66d1f8d6d8503337c8d49cb692b6d5"
       },
       "boundariesOrchestrator": {
         "path": "tools/parity_evidence/boundaries.py",
@@ -241,46 +241,46 @@
           "supersedes": "RCPT-L8-015",
           "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
           "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-          "receiptSha256": "ed630b045d6ae429f48273277250c94beeb8c0667c231a68c06bd8a3e7f41876"
+          "receiptSha256": "1f1c67834715ee3b8534f82b8429c75352f75a7e5b34d6920ec3c2288be3e877"
         },
         {
           "receiptId": "EV-L8-016",
           "supersedes": "RCPT-L8-016",
           "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
           "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-          "receiptSha256": "458b36c86c4ae3b9dd28ff081b7bcae9301d61c72844ddf0230d2169f045a691"
+          "receiptSha256": "78ced9e6baf40a3468bc2e0de12471598770f90ffe57a40923713bcd3ca7b3ca"
         },
         {
           "receiptId": "EV-L8-017",
           "supersedes": "RCPT-L8-017",
           "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
           "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-          "receiptSha256": "658e4137fa10819b7f07bbdc00a213e46e7ef2a66eef268ddec41c947d0fb478"
+          "receiptSha256": "1043b90f5a3e8b09f224b5b6fdfeb39d917532aa804952a4aa81a2a73eae1158"
         },
         {
           "receiptId": "EV-L8-018",
           "supersedes": "RCPT-L8-018",
           "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
           "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-          "receiptSha256": "dd8d1c5f6609d08a127c08a8b9dbe502b1cbaa7040a39511d97ab59cecd5bdb7"
+          "receiptSha256": "fff7a2d201eaac695ed3487c0449c0f2fbc1e4cd65b351114ee8f4d04e91fc16"
         },
         {
           "receiptId": "EV-L8-019",
           "supersedes": "RCPT-L8-019",
           "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
           "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-          "receiptSha256": "d74c4a08250cb3feb28190899cc40cb26c352e8663a42e53f4a421af797134db"
+          "receiptSha256": "9a3ccb08b6648c779e2814aac99ce0fd67d6caed4fc9704e49083f5c0ad03f0d"
         }
       ]
     },
     "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_evidence/cli.py boundaries --out /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence",
-    "timestamp": "2026-12-21T23:48:10Z",
+    "timestamp": "2026-12-22T04:31:39Z",
     "observation": {
       "provenance": {
         "root": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence",
         "provenancePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
-        "provenanceSha256": "b1e52bf149dcf834ec9690d5702b242f03fb55d2c132fa14fad0e722574fe83e",
-        "generatedAtUtc": "2026-12-21T23:38:01Z",
+        "provenanceSha256": "b759bbfe6254d3834fea37bf8ee3f5b99c66d1f8d6d8503337c8d49cb692b6d5",
+        "generatedAtUtc": "2026-12-22T04:19:06Z",
         "frozenEvidenceRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16/docs/review/dsh-behavioral-parity-2026-12-16",
         "declaredProvenanceFrozenEvidenceRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16/docs/review/dsh-behavioral-parity-2026-12-16",
         "fixtureRootIndependentlyMaterialized": false,
@@ -550,40 +550,40 @@
             "supersedes": "RCPT-L8-015",
             "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
             "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-            "receiptSha256": "ed630b045d6ae429f48273277250c94beeb8c0667c231a68c06bd8a3e7f41876"
+            "receiptSha256": "1f1c67834715ee3b8534f82b8429c75352f75a7e5b34d6920ec3c2288be3e877"
           },
           {
             "receiptId": "EV-L8-016",
             "supersedes": "RCPT-L8-016",
             "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
             "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-            "receiptSha256": "458b36c86c4ae3b9dd28ff081b7bcae9301d61c72844ddf0230d2169f045a691"
+            "receiptSha256": "78ced9e6baf40a3468bc2e0de12471598770f90ffe57a40923713bcd3ca7b3ca"
           },
           {
             "receiptId": "EV-L8-017",
             "supersedes": "RCPT-L8-017",
             "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
             "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-            "receiptSha256": "658e4137fa10819b7f07bbdc00a213e46e7ef2a66eef268ddec41c947d0fb478"
+            "receiptSha256": "1043b90f5a3e8b09f224b5b6fdfeb39d917532aa804952a4aa81a2a73eae1158"
           },
           {
             "receiptId": "EV-L8-018",
             "supersedes": "RCPT-L8-018",
             "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
             "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-            "receiptSha256": "dd8d1c5f6609d08a127c08a8b9dbe502b1cbaa7040a39511d97ab59cecd5bdb7"
+            "receiptSha256": "fff7a2d201eaac695ed3487c0449c0f2fbc1e4cd65b351114ee8f4d04e91fc16"
           },
           {
             "receiptId": "EV-L8-019",
             "supersedes": "RCPT-L8-019",
             "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
             "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-            "receiptSha256": "d74c4a08250cb3feb28190899cc40cb26c352e8663a42e53f4a421af797134db"
+            "receiptSha256": "9a3ccb08b6648c779e2814aac99ce0fd67d6caed4fc9704e49083f5c0ad03f0d"
           }
         ],
         "archiveVerification": {
           "archive_verify": true,
-          "objectCount": 44,
+          "objectCount": 46,
           "receiptReferenceCount": 70,
           "declaredHistoricalObjectsAbsent": true
         },
@@ -647,7 +647,7 @@
     {
       "path": "raw/EV-BOUND-EVIDENCE/provenance.ext-evidence.json",
       "bytes": 21968,
-      "sha256": "b1e52bf149dcf834ec9690d5702b242f03fb55d2c132fa14fad0e722574fe83e"
+      "sha256": "b759bbfe6254d3834fea37bf8ee3f5b99c66d1f8d6d8503337c8d49cb692b6d5"
     }
   ],
   "controls": {

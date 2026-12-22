@@ -13,11 +13,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T23:37:56Z",
-  "endedAtUtc": "2026-12-21T23:37:56Z",
+  "startedAtUtc": "2026-12-22T04:18:45Z",
+  "endedAtUtc": "2026-12-22T04:18:45Z",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
-    "head": "4dd2d62250a36160fa0598209bb6e0d95d72937b",
+    "head": "8c8c95529b369f353846b15f2041b95727793016",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -47,7 +47,7 @@
     },
     "sourceTreeDirtyAtRun": true,
     "sourceTreeStatusEntryCount": 154,
-    "sourceTreeSha256": "9ed4bd86622b5cfbab7c371e509a8d8a1e8f0465c56d40daeda8f761f6ddb689",
+    "sourceTreeSha256": "1ac3b116623064cb19d3db26331a6529a073e802e42ccc08f249efaff8e04695",
     "sourceTreeFileCount": 660,
     "sourceTreeScope": {
       "trackedAndUntrackedNonIgnoredPaths": 661,
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-mq96rntr/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-hhdm_1n1/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -108,8 +108,8 @@
         "hook",
         "--help"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-mq96rntr/project",
-      "durationMs": 79,
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-hhdm_1n1/project",
+      "durationMs": 146,
       "exitCode": 0
     }
   ],
@@ -120,7 +120,7 @@
   "observed": {
     "commandResult": "usage: pact hook [-h] [--adapter ID] [--plugin-root DIR] [--state-root DIR]\n                 [--python PATH] [--raw] [--passthrough]\n                 HOOK\n\npositional arguments:\n  HOOK\n\noptions:\n  -h, --help         show this help message a",
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-mq96rntr/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-hhdm_1n1/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -156,8 +156,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L9-004/runner-stdout.txt",
-      "bytes": 1633,
-      "sha256": "12be71733d28e1f911edfa35fd10fa4bae2c8a720399504c8e4a22e0c94a9905"
+      "bytes": 1634,
+      "sha256": "9d010575ccb9743369891ec4ef9ead8e9f3745eef41dbf4d0d02de5b85fecdf8"
     }
   ],
   "controls": {

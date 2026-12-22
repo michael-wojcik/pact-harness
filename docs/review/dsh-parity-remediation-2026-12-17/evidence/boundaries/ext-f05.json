@@ -13,10 +13,10 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T23:48:07Z",
-  "endedAtUtc": "2026-12-21T23:48:10Z",
+  "startedAtUtc": "2026-12-22T04:31:35Z",
+  "endedAtUtc": "2026-12-22T04:31:39Z",
   "baseline": {
-    "head": "4dd2d62250a36160fa0598209bb6e0d95d72937b",
+    "head": "8c8c95529b369f353846b15f2041b95727793016",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -190,7 +190,7 @@
       ],
       "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
       "exitCode": 0,
-      "durationMs": 3239.3
+      "durationMs": 3599.7
     }
   ],
   "expected": {
@@ -412,7 +412,7 @@
       }
     },
     "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
-    "timestamp": "2026-12-21T23:48:07.965Z",
+    "timestamp": "2026-12-22T04:31:36.157Z",
     "observation": {
       "boundary": "controlled synthetic canonical tools/pre-execute event through the real adapter wire and real pinned-hook worker; NOT a live installed-host invocation",
       "controlKind": "direct ctx.emit of a controlled synthetic canonical uppercase Write event (hook-frame-shaped fixture), evaluated by the real adapter listener and real pinned-hook worker",
@@ -570,8 +570,8 @@
   "rawArtifacts": [
     {
       "path": "boundaries/host-contract-report.json",
-      "bytes": 308132,
-      "sha256": "20f496b8b463e478d77539edebd58183b70d21ffc9e65c13df46ab15894e0c27"
+      "bytes": 308128,
+      "sha256": "cecf0246e299fe919c1c6e499322c85c359b22f9c3d544b31bc4ae2d7c6e621f"
     }
   ],
   "controls": {

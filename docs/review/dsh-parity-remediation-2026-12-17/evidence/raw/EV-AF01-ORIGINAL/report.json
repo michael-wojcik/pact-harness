@@ -7,42 +7,43 @@
   "driverCommand": {
     "argv": [
       "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
-      "/tmp/pact-af01-original.m_cb_d4a/lane/scripts/driver_original.py",
-      "/tmp/pact-af01-original.m_cb_d4a/baseline"
+      "/tmp/pact-af01-original.k1uqbq27/lane/scripts/driver_original.py",
+      "/tmp/pact-af01-original.k1uqbq27/baseline"
     ],
-    "cwd": "/tmp/pact-af01-original.m_cb_d4a",
-    "durationMs": 457.362,
+    "cwd": "/tmp/pact-af01-original.k1uqbq27",
+    "durationMs": 424.616,
     "exitCode": 4
   },
-  "driverEndedAtUtc": "2026-12-21T23:48:02Z",
+  "driverEndedAtUtc": "2026-12-22T04:31:28Z",
   "driverRuntime": {
     "path": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
     "selection": "pinned-existing-path",
     "version": "Python 3.14.6",
     "versionObservationExitCode": 0
   },
-  "driverStartedAtUtc": "2026-12-21T23:48:02Z",
+  "driverStartedAtUtc": "2026-12-22T04:31:27Z",
   "driverStderr": "",
   "fixtureHostVersionObserved": false,
   "forgeInputWasNone": true,
-  "forgePath": "/private/tmp/pact-parity-L1.60zulgcs/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
+  "forgePath": "/private/tmp/pact-parity-L1.ngnwdg0v/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
   "forgePathExists": false,
   "forgePresent": false,
-  "l1ScratchRoot": "/private/tmp/pact-parity-L1.60zulgcs",
+  "frozenModuleInterpreter": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+  "l1ScratchRoot": "/private/tmp/pact-parity-L1.ngnwdg0v",
   "liveHostTimingMeasured": false,
   "mode": "original-frozen",
   "observed_error": {
     "message": "'NoneType' object has no attribute 'get'",
-    "traceback": "Traceback (most recent call last):\n  File \"/tmp/pact-af01-original.m_cb_d4a/lane/scripts/driver_original.py\", line 40, in <module>\n    a.probe_g58(ev)\n    ~~~~~~~~~~~^^^^\n  File \"/private/tmp/pact-af01-original.m_cb_d4a/lane/scripts/scenarios_a.py\", line 313, in probe_g58\n    and str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(\"/private/tmp/\") or str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(str(ROOT)))\n                                                                                             ^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'get'\n",
+    "traceback": "Traceback (most recent call last):\n  File \"/tmp/pact-af01-original.k1uqbq27/lane/scripts/driver_original.py\", line 47, in <module>\n    a.probe_g58(ev)\n    ~~~~~~~~~~~^^^^\n  File \"/private/tmp/pact-af01-original.k1uqbq27/lane/scripts/scenarios_a.py\", line 313, in probe_g58\n    and str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(\"/private/tmp/\") or str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(str(ROOT)))\n                                                                                             ^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'get'\n",
     "type": "AttributeError"
   },
   "ok": false,
   "snapshot": {
-    "ephemeralScratch": "/tmp/pact-af01-original.m_cb_d4a",
+    "ephemeralScratch": "/tmp/pact-af01-original.k1uqbq27",
     "fixtureArchive": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
     "fixtureSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
     "treeFiles": {
-      "driver": "9c807e8830e23399ea377cebde23cc5e3042b8fa318883e32448c135e55a8f46",
+      "driver": "0dfa816ee7bac7ac15f731abcc5626ff87c9db50b9412a5e0e5f46a9248a7a38",
       "l1_core.py": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
       "probe_l1.py": "6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
       "scenarios_a.py": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9"

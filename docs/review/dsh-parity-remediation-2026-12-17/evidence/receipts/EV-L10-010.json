@@ -13,11 +13,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T23:37:59Z",
-  "endedAtUtc": "2026-12-21T23:37:59Z",
+  "startedAtUtc": "2026-12-22T04:18:58Z",
+  "endedAtUtc": "2026-12-22T04:18:59Z",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
-    "head": "4dd2d62250a36160fa0598209bb6e0d95d72937b",
+    "head": "8c8c95529b369f353846b15f2041b95727793016",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -47,7 +47,7 @@
     },
     "sourceTreeDirtyAtRun": true,
     "sourceTreeStatusEntryCount": 154,
-    "sourceTreeSha256": "9ed4bd86622b5cfbab7c371e509a8d8a1e8f0465c56d40daeda8f761f6ddb689",
+    "sourceTreeSha256": "1ac3b116623064cb19d3db26331a6529a073e802e42ccc08f249efaff8e04695",
     "sourceTreeFileCount": 660,
     "sourceTreeScope": {
       "trackedAndUntrackedNonIgnoredPaths": 661,
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-29v8nvzd/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-4i3w5ckk/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -107,8 +107,8 @@
         "import importlib,json,sys; m=importlib.import_module(sys.argv[1]); print(json.dumps({'module':m.__name__,'file':getattr(m,'__file__',None),'hasAll':sorted(x for x in dir(m) if not x.startswith('_'))}))",
         "pact_harness.contract.directives"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-29v8nvzd/project",
-      "durationMs": 50,
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-4i3w5ckk/project",
+      "durationMs": 266,
       "exitCode": 0
     }
   ],
@@ -156,7 +156,7 @@
       "module": "pact_harness.contract.directives"
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-29v8nvzd/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-4i3w5ckk/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -192,8 +192,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L10-010/runner-stdout.txt",
-      "bytes": 3438,
-      "sha256": "a94520d6c7346e1f759f6e907634fa7f06af31a45fd771bfe894a7c73a95fff1"
+      "bytes": 3439,
+      "sha256": "f2e7dcee9fa0167d81d6b468a2e34743cbfc925aa1fe39560db9c96f43388715"
     }
   ],
   "controls": {

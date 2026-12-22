@@ -18,26 +18,26 @@
   "driverCommand": {
     "argv": [
       "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
-      "/tmp/pact-af01-corrected.jo17fc39/lane/scripts/driver_corrected.py",
-      "/tmp/pact-af01-corrected.jo17fc39/baseline"
+      "/tmp/pact-af01-corrected.zi2po45x/lane/scripts/driver_corrected.py",
+      "/tmp/pact-af01-corrected.zi2po45x/baseline"
     ],
-    "cwd": "/tmp/pact-af01-corrected.jo17fc39",
-    "durationMs": 1105.674,
+    "cwd": "/tmp/pact-af01-corrected.zi2po45x",
+    "durationMs": 1111.195,
     "exitCode": 0
   },
-  "driverEndedAtUtc": "2026-12-21T23:48:03Z",
+  "driverEndedAtUtc": "2026-12-22T04:31:29Z",
   "driverRuntime": {
     "path": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
     "selection": "pinned-existing-path",
     "version": "Python 3.14.6",
     "versionObservationExitCode": 0
   },
-  "driverStartedAtUtc": "2026-12-21T23:48:02Z",
+  "driverStartedAtUtc": "2026-12-22T04:31:28Z",
   "driverStderr": "",
   "fixtureHostVersionObserved": false,
   "forgePresent": false,
   "forkVersion": "af-01-probe-fork-v2",
-  "l1ScratchRoot": "/private/tmp/pact-parity-L1.0stqetfa",
+  "l1ScratchRoot": "/private/tmp/pact-parity-L1.y6by2ekl",
   "lineage": {
     "controlledEvidence": true,
     "correctedExplicitAbsent": true,
@@ -47,7 +47,7 @@
     "originalErrorType": "AttributeError",
     "predecessorReceiptId": "EV-AF01-ORIGINAL",
     "predecessorReceiptRelativePath": "receipts/EV-AF01-ORIGINAL.json",
-    "predecessorReceiptSha256": "c65611167f02f9d59e0897772f19d7fb3509a177fb9fd04bdcd3cff29842bdc4",
+    "predecessorReceiptSha256": "02275cafd4a4acbe032ed31ff0fde011209785c0f8f08788736af26536d3896b",
     "successorReceiptId": "EV-AF01-RETRY"
   },
   "liveHostTimingMeasured": false,
@@ -57,7 +57,7 @@
     "controlledInput": {
       "activationSource": "controlled-explicit-absent-input",
       "forge": "explicit Python None",
-      "forgePath": "/private/tmp/pact-parity-L1.0stqetfa/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
+      "forgePath": "/private/tmp/pact-parity-L1.y6by2ekl/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
       "forgePathExists": false,
       "sessionId": "af01-controlled-explicit-absent-session"
     },
@@ -68,8 +68,8 @@
     "no_unhandled_rejection": true,
     "observedAt": "explicit-forge-None-branch",
     "readiness": {
-      "attempts": 19,
-      "elapsedMs": 1001.897,
+      "attempts": 20,
+      "elapsedMs": 1004.487,
       "reason": "forge-readiness-record-not-observed-within-bound",
       "record": null,
       "status": "timeout",
@@ -89,7 +89,7 @@
   "observed_error": null,
   "ok": true,
   "snapshot": {
-    "ephemeralScratch": "/tmp/pact-af01-corrected.jo17fc39",
+    "ephemeralScratch": "/tmp/pact-af01-corrected.zi2po45x",
     "fixtureArchive": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
     "fixtureSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
     "treeFiles": {

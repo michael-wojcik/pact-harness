@@ -13,11 +13,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T23:37:49Z",
-  "endedAtUtc": "2026-12-21T23:37:49Z",
+  "startedAtUtc": "2026-12-22T04:18:31Z",
+  "endedAtUtc": "2026-12-22T04:18:33Z",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
-    "head": "4dd2d62250a36160fa0598209bb6e0d95d72937b",
+    "head": "8c8c95529b369f353846b15f2041b95727793016",
     "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
     "pactVersion": "4.9.5",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -47,7 +47,7 @@
     },
     "sourceTreeDirtyAtRun": true,
     "sourceTreeStatusEntryCount": 154,
-    "sourceTreeSha256": "9ed4bd86622b5cfbab7c371e509a8d8a1e8f0465c56d40daeda8f761f6ddb689",
+    "sourceTreeSha256": "1ac3b116623064cb19d3db26331a6529a073e802e42ccc08f249efaff8e04695",
     "sourceTreeFileCount": 660,
     "sourceTreeScope": {
       "trackedAndUntrackedNonIgnoredPaths": 661,
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -110,8 +110,8 @@
         "dsh",
         "--json"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/project",
-      "durationMs": 527,
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/project",
+      "durationMs": 1622,
       "exitCode": 0
     }
   ],
@@ -127,10 +127,10 @@
       "adapter_implemented": true,
       "agent_memory": {
         "agents": 0,
-        "root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/home/.claude/agent-memory",
+        "root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/home/.claude/agent-memory",
         "with_memory_index": 0
       },
-      "agent_memory_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/home/.claude/agent-memory",
+      "agent_memory_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/home/.claude/agent-memory",
       "applicability": [
         {
           "applies": "run",
@@ -499,7 +499,7 @@
         "kimi-code",
         "mcp"
       ],
-      "backlog_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/home/.claude/pact-backlog",
+      "backlog_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/home/.claude/pact-backlog",
       "bundles": {
         "plugin_manager": null,
         "plugin_market": null,
@@ -925,31 +925,31 @@
         },
         "warnings": []
       },
-      "compat_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/pact-home/claude-compat",
+      "compat_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/pact-home/claude-compat",
       "compat_writes": {
         "agent-memory": {
           "exists": false,
           "id": "agent-memory",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/home/.claude/agent-memory"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/home/.claude/agent-memory"
         },
         "backlog": {
           "exists": false,
           "id": "backlog",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/home/.claude/pact-backlog"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/home/.claude/pact-backlog"
         },
         "memory-db": {
           "exists": false,
           "id": "memory-db",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/home/.claude/pact-memory/memory.db"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/home/.claude/pact-memory/memory.db"
         },
         "project-memory": {
           "exists": false,
           "id": "project-memory",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/project/.claude/CLAUDE.md"
+          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/project/.claude/CLAUDE.md"
         }
       },
       "contract": 1,
@@ -1618,7 +1618,7 @@
         "findings_total": 0,
         "journals": 0,
         "malformed_lines": 0,
-        "root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/pact-home/pact-sessions",
+        "root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/pact-home/pact-sessions",
         "scanned": true,
         "unanchored": [],
         "unreadable": []
@@ -1630,7 +1630,7 @@
         "stop": "interrupt + tombstone; the subagent session persists until session end (declared residual)",
         "wake": "bounded wait_agent; accepted-but-unconsumed sends are surfaced by the wake ledger (visibility, not delivery proof); no --teammate-mode tmux mitigation on DSH"
       },
-      "memory_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/home/.claude/pact-memory",
+      "memory_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/home/.claude/pact-memory",
       "modules": [
         {
           "async": false,
@@ -1872,7 +1872,7 @@
         }
       ],
       "notes": [
-        "memory directory not created yet: /private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/home/.claude/pact-memory (upstream creates it on first memory use)"
+        "memory directory not created yet: /private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/home/.claude/pact-memory (upstream creates it on first memory use)"
       ],
       "pin": {
         "commit": "edfea49920a29789717c31c856e79e591fe76ab4",
@@ -1889,7 +1889,7 @@
         "executable": "python3",
         "meets_floor": true,
         "source": "python3",
-        "version": "3.13.7"
+        "version": "3.14.6"
       },
       "registry": {
         "events": 13,
@@ -2060,12 +2060,12 @@
         }
       ],
       "state_root": {
-        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/pact-home",
+        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/pact-home",
         "source": "PACT_HOME"
       },
       "task_mirror": {
         "errors": [],
-        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/pact-home/tasks",
+        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/pact-home/tasks",
         "root": "absent",
         "teams": []
       },
@@ -3049,13 +3049,13 @@
       "wake_ledger": {
         "entries": 0,
         "ledgers": [],
-        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/pact-home/pact-harness",
+        "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/pact-home/pact-harness",
         "stale_unconfirmed": [],
         "unconfirmed": [],
         "unconfirmed_count": 0
       },
       "warnings": [
-        "Python 3.13.7 is above the certified 3.12; upstream CI does not cover it",
+        "Python 3.14.6 is above the certified 3.12; upstream CI does not cover it",
         "PreCompact hooks (precompact_state_reminder.py) cannot run on DSH; the custom_instructions channel is unsupported",
         "catalog_row_unverified: office_convert",
         "catalog_row_unverified: office_recalculate",
@@ -3069,7 +3069,7 @@
       }
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-t2nbzry_/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-oxzhkhuy/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -3105,8 +3105,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L1-006/runner-stdout.txt",
-      "bytes": 1596789,
-      "sha256": "463bd48fbaf1a44ddb859d401196161884f8ee24cdf0b0431ebda15605a759fe"
+      "bytes": 1596790,
+      "sha256": "ec815a411b7d44bd3fe42ac59d36961f6b0fe12182b5ae5ee0284155b11e4521"
     }
   ],
   "controls": {

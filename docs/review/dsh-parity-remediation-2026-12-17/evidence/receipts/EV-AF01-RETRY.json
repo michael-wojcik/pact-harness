@@ -14,8 +14,8 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-21T23:48:02Z",
-  "endedAtUtc": "2026-12-21T23:48:03Z",
+  "startedAtUtc": "2026-12-22T04:31:27Z",
+  "endedAtUtc": "2026-12-22T04:31:29Z",
   "baseline": {
     "worktree": "committed-fixture://python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
     "head": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
@@ -100,9 +100,9 @@
     "toolArchives": {
       "probe_fork.py": {
         "path": "tools/parity_evidence/probe_fork.py",
-        "sha256": "fc56bf2c495925328708a4bebadb5e546e080c1edb7f0e924c2f9bcb6ee51907",
-        "archivePath": "archive/scripts/fc56bf2c495925328708a4bebadb5e546e080c1edb7f0e924c2f9bcb6ee51907",
-        "bytes": 50613,
+        "sha256": "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+        "archivePath": "archive/scripts/081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+        "bytes": 52441,
         "mode": "0444"
       },
       "frozen/l1_core.py": {
@@ -128,9 +128,9 @@
       },
       "driver_original.py": {
         "path": "generated/driver_original.py",
-        "sha256": "9c807e8830e23399ea377cebde23cc5e3042b8fa318883e32448c135e55a8f46",
-        "archivePath": "archive/scripts/9c807e8830e23399ea377cebde23cc5e3042b8fa318883e32448c135e55a8f46",
-        "bytes": 2005,
+        "sha256": "0dfa816ee7bac7ac15f731abcc5626ff87c9db50b9412a5e0e5f46a9248a7a38",
+        "archivePath": "archive/scripts/0dfa816ee7bac7ac15f731abcc5626ff87c9db50b9412a5e0e5f46a9248a7a38",
+        "bytes": 2474,
         "mode": "0444"
       },
       "driver_corrected.py": {
@@ -142,11 +142,11 @@
       }
     },
     "predecessorReceiptId": "EV-AF01-ORIGINAL",
-    "predecessorReceiptSha256": "c65611167f02f9d59e0897772f19d7fb3509a177fb9fd04bdcd3cff29842bdc4",
+    "predecessorReceiptSha256": "02275cafd4a4acbe032ed31ff0fde011209785c0f8f08788736af26536d3896b",
     "snapshot": {
       "fixtureArchive": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
       "fixtureSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
-      "ephemeralScratch": "/tmp/pact-af01-corrected.jo17fc39",
+      "ephemeralScratch": "/tmp/pact-af01-corrected.zi2po45x",
       "treeFiles": {
         "scenarios_a.py": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
         "l1_core.py": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
@@ -157,7 +157,7 @@
   },
   "oracle": {
     "description": "Corrected versioned fork helper in fresh scratch with frozen l1_core.py + scenarios_a.py bytes from the committed fixture preserved; controlled forge=None explicit normalization with a bounded readiness waiter; no live host invocation.",
-    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-corrected.jo17fc39/lane/scripts/driver_corrected.py /tmp/pact-af01-corrected.jo17fc39/baseline",
+    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-corrected.zi2po45x/lane/scripts/driver_corrected.py /tmp/pact-af01-corrected.zi2po45x/baseline",
     "hookPaths": [
       "fixture:python/tests/fixtures/frozen-baseline-98959a6.tar.gz!/docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py"
     ]
@@ -166,12 +166,12 @@
     {
       "argv": [
         "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
-        "/tmp/pact-af01-corrected.jo17fc39/lane/scripts/driver_corrected.py",
-        "/tmp/pact-af01-corrected.jo17fc39/baseline"
+        "/tmp/pact-af01-corrected.zi2po45x/lane/scripts/driver_corrected.py",
+        "/tmp/pact-af01-corrected.zi2po45x/baseline"
       ],
-      "cwd": "/tmp/pact-af01-corrected.jo17fc39",
+      "cwd": "/tmp/pact-af01-corrected.zi2po45x",
       "exitCode": 0,
-      "durationMs": 1105.674
+      "durationMs": 1111.195
     }
   ],
   "expected": {
@@ -215,7 +215,7 @@
     "controlledInput": {
       "activationSource": "controlled-explicit-absent-input",
       "forge": "explicit Python None",
-      "forgePath": "/private/tmp/pact-parity-L1.0stqetfa/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
+      "forgePath": "/private/tmp/pact-parity-L1.y6by2ekl/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
       "forgePathExists": false,
       "sessionId": "af01-controlled-explicit-absent-session"
     },
@@ -226,8 +226,8 @@
     "no_unhandled_rejection": true,
     "observedAt": "explicit-forge-None-branch",
     "readiness": {
-      "attempts": 19,
-      "elapsedMs": 1001.897,
+      "attempts": 20,
+      "elapsedMs": 1004.487,
       "reason": "forge-readiness-record-not-observed-within-bound",
       "record": null,
       "status": "timeout",
@@ -249,7 +249,7 @@
       "forkVersion": "af-01-probe-fork-v2",
       "predecessorReceiptId": "EV-AF01-ORIGINAL",
       "predecessorReceiptRelativePath": "receipts/EV-AF01-ORIGINAL.json",
-      "predecessorReceiptSha256": "c65611167f02f9d59e0897772f19d7fb3509a177fb9fd04bdcd3cff29842bdc4",
+      "predecessorReceiptSha256": "02275cafd4a4acbe032ed31ff0fde011209785c0f8f08788736af26536d3896b",
       "successorReceiptId": "EV-AF01-RETRY",
       "originalErrorType": "AttributeError",
       "correctedExplicitAbsent": true,
@@ -260,9 +260,9 @@
     "toolArchives": {
       "probe_fork.py": {
         "path": "tools/parity_evidence/probe_fork.py",
-        "sha256": "fc56bf2c495925328708a4bebadb5e546e080c1edb7f0e924c2f9bcb6ee51907",
-        "archivePath": "archive/scripts/fc56bf2c495925328708a4bebadb5e546e080c1edb7f0e924c2f9bcb6ee51907",
-        "bytes": 50613,
+        "sha256": "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+        "archivePath": "archive/scripts/081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+        "bytes": 52441,
         "mode": "0444"
       },
       "frozen/l1_core.py": {
@@ -288,9 +288,9 @@
       },
       "driver_original.py": {
         "path": "generated/driver_original.py",
-        "sha256": "9c807e8830e23399ea377cebde23cc5e3042b8fa318883e32448c135e55a8f46",
-        "archivePath": "archive/scripts/9c807e8830e23399ea377cebde23cc5e3042b8fa318883e32448c135e55a8f46",
-        "bytes": 2005,
+        "sha256": "0dfa816ee7bac7ac15f731abcc5626ff87c9db50b9412a5e0e5f46a9248a7a38",
+        "archivePath": "archive/scripts/0dfa816ee7bac7ac15f731abcc5626ff87c9db50b9412a5e0e5f46a9248a7a38",
+        "bytes": 2474,
         "mode": "0444"
       },
       "driver_corrected.py": {
@@ -345,12 +345,12 @@
     {
       "path": "raw/EV-AF01-RETRY/lineage.json",
       "bytes": 593,
-      "sha256": "83da1f8a2c52c5a86655aa88a542c2896df026f7f8faff17c6c9dc202d82c1bc"
+      "sha256": "e088690d2d5c73161ce763034fcecebbce0162220f5da39f85de5c35253bccbe"
     },
     {
       "path": "raw/EV-AF01-RETRY/report.json",
       "bytes": 3763,
-      "sha256": "b48cbc7ee9af84ba0daeb70efdc68151fb4b5162ce3cc65565c286036c280027"
+      "sha256": "7e1cbf6538471314f80e122a79bebe6efc70d0a9fa45130c731aaccc9378b590"
     }
   ],
   "controls": {
@@ -366,7 +366,7 @@
         "observed": {
           "status": "timeout",
           "timeoutMs": 1000,
-          "elapsedMs": 1001.897
+          "elapsedMs": 1004.487
         }
       }
     ],
@@ -403,9 +403,9 @@
   "supersedes": "EV-AF01-ORIGINAL",
   "script": {
     "path": "tools/parity_evidence/probe_fork.py",
-    "sha256": "fc56bf2c495925328708a4bebadb5e546e080c1edb7f0e924c2f9bcb6ee51907",
-    "archivePath": "archive/scripts/fc56bf2c495925328708a4bebadb5e546e080c1edb7f0e924c2f9bcb6ee51907",
-    "bytes": 50613,
+    "sha256": "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+    "archivePath": "archive/scripts/081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+    "bytes": 52441,
     "mode": "0444"
   }
 }
