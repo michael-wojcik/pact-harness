@@ -419,7 +419,7 @@ propagation was pending at close-out — v0.11.1 npm availability was not claime
 verified then. This is maintained static documentation, not a live release-status
 feed: consult GitHub Releases, PyPI and npm for the current latest version and
 availability, because release publication does not rewrite these dated notes.
-The manifests and [CHANGELOG.md](CHANGELOG.md) in this tree prepare **v0.12.0**
+The manifests and [CHANGELOG.md](CHANGELOG.md) in this tree prepared **v0.12.0**
 as the first automatic release candidate; when this release-lane snapshot was
 recorded on 2026-12-23, it had not yet been tagged, released or published.
 **PACT v4.9.9** (pin `c56c722b`) is absorbed as the pinned plugin, but it is

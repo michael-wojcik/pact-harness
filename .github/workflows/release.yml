@@ -246,11 +246,20 @@ jobs:
           set -euo pipefail
           python tools/release_lane.py preflight-pypi --version "$VERSION" --dist dist --github-output "$GITHUB_OUTPUT"
 
+      - name: Stage a disposable copy of the distribution for PyPI
+        run: |
+          set -euo pipefail
+          # The PyPI publisher writes attestation sidecars beside its upload files.
+          # Upload from a fresh copy so post-publish verification still scans pristine dist.
+          test ! -e pypi-upload
+          mkdir pypi-upload
+          cp -R -- dist/. pypi-upload/
+
       - name: Publish to PyPI
         if: steps.pypi-preflight.outputs.state == 'absent'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          packages-dir: dist/
+          packages-dir: pypi-upload/
 
       - name: Verify PyPI now serves the built artifacts
         env:

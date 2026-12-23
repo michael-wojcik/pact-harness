@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import ssl
 import subprocess
@@ -137,7 +138,7 @@ def test_resolve_manifest_version_accepts_equal_tree(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "field,value",
-    [("pyproject", "0.12.1"), ("adapter", "0.12.1"), ("package", "0.12.1")],
+    [("pyproject", NEXT_VERSION), ("adapter", NEXT_VERSION), ("package", NEXT_VERSION)],
 )
 def test_resolve_manifest_version_rejects_any_disagreement(
     tmp_path: Path, field: str, value: str
@@ -605,26 +606,26 @@ def test_release_lane_has_no_tag_trigger_mode() -> None:
 def test_check_pr_requires_strictly_greater_version(tmp_path: Path) -> None:
     _write_manifests(tmp_path)
     (tmp_path / "CHANGELOG.md").write_text(
-        "# Changelog\n\n## v0.12.0: release\n\n- release notes here\n\n## v0.11.1: old\n\n- old\n",
+        f"# Changelog\n\n## v{VERSION}: release\n\n- release notes here\n\n## v0.11.1: old\n\n- old\n",
         encoding="utf-8",
     )
     readiness = lane.check_pr(tmp_path, "")
     assert readiness.ready is True
-    assert readiness.version == "0.12.0"
+    assert readiness.version == VERSION
     assert readiness.max_tag is None
-    assert readiness.to_dict() == {"ready": True, "version": "0.12.0", "max_tag": None}
+    assert readiness.to_dict() == {"ready": True, "version": VERSION, "max_tag": None}
     older = _tag_lines("v0.9.9", object_sha=SHA_B) + _tag_lines("v0.11.1", object_sha=SHA_C)
     readiness = lane.check_pr(tmp_path, older)
     assert readiness.ready is True
     assert readiness.max_tag == "v0.11.1"
-    equal_at_event = older + _tag_lines("v0.12.0", object_sha=TAG_OBJECT, peeled=SHA_A)
+    equal_at_event = older + _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A)
     with pytest.raises(lane.ReleaseError, match="strictly greater"):
         lane.check_pr(tmp_path, equal_at_event)
     with pytest.raises(lane.ReleaseError, match="strictly greater"):
-        lane.check_pr(tmp_path, _tag_lines("v0.13.0", object_sha=SHA_C))
+        lane.check_pr(tmp_path, _tag_lines(f"v{NEXT_VERSION}", object_sha=SHA_C))
     with pytest.raises(lane.ReleaseError, match="malformed version-like"):
-        lane.check_pr(tmp_path, _tag_lines("v0.12-rc.1", object_sha=SHA_C))
-    _write_manifests(tmp_path, package="0.12.1")
+        lane.check_pr(tmp_path, _tag_lines(f"v{_MAJOR}.{_MINOR}-rc.1", object_sha=SHA_C))
+    _write_manifests(tmp_path, package=NEXT_VERSION)
     with pytest.raises(lane.ReleaseError, match="manifest versions disagree"):
         lane.check_pr(tmp_path, "")
 
@@ -634,14 +635,15 @@ def test_check_pr_requires_a_nonempty_release_notes_section(tmp_path: Path) -> N
     changelog = tmp_path / "CHANGELOG.md"
     with pytest.raises(lane.ReleaseError, match="cannot read CHANGELOG"):
         lane.check_pr(tmp_path, "")
+    heading = f"## v{VERSION}"
     bad_documents = [
-        ("", "has no '## v0.12.0' section"),
-        ("# Changelog\n\n## v0.12.1: next\n\n- future only\n", "has no '## v0.12.0' section"),
-        ("# Changelog\n\n## v0.12.0:release\n\n- bad heading separator\n", "has no '## v0.12.0' section"),
-        ("# Changelog\n\n## v0.12.0: release\n\n   \n\n## v0.11.1: old\n\n- old\n", "is empty"),
-        ("# Changelog\n\n## v0.12.0: release\n## v0.11.1: old\n\n- old\n", "is empty"),
-        ("# Changelog\n\n## v0.12.0: release\n\n# Appendix\nnot release notes\n", "is empty"),
-        ("# Changelog\n\n## v0.12.0: release\n\n- one\n\n## v0.12.0: duplicate\n\n- two\n", "more than one"),
+        ("", f"has no '{heading}' section"),
+        (f"# Changelog\n\n## v{NEXT_VERSION}: next\n\n- future only\n", f"has no '{heading}' section"),
+        (f"# Changelog\n\n{heading}:release\n\n- bad heading separator\n", f"has no '{heading}' section"),
+        (f"# Changelog\n\n{heading}: release\n\n   \n\n## v0.11.1: old\n\n- old\n", "is empty"),
+        (f"# Changelog\n\n{heading}: release\n## v0.11.1: old\n\n- old\n", "is empty"),
+        (f"# Changelog\n\n{heading}: release\n\n# Appendix\nnot release notes\n", "is empty"),
+        (f"# Changelog\n\n{heading}: release\n\n- one\n\n{heading}: duplicate\n\n- two\n", "more than one"),
     ]
     for document, message in bad_documents:
         changelog.write_text(document, encoding="utf-8")
@@ -649,7 +651,7 @@ def test_check_pr_requires_a_nonempty_release_notes_section(tmp_path: Path) -> N
             lane.check_pr(tmp_path, "")
         with pytest.raises(lane.ReleaseError):
             lane.check_pr(tmp_path, _tag_lines("v0.11.1", object_sha=SHA_A))
-    changelog.write_text("# Changelog\n\n## v0.12.0: release\n\n- actual release note\n", encoding="utf-8")
+    changelog.write_text(f"# Changelog\n\n{heading}: release\n\n- actual release note\n", encoding="utf-8")
     assert lane.check_pr(tmp_path, _tag_lines("v0.11.1", object_sha=SHA_A)).ready is True
     assert lane.check_pr(ROOT, _tag_lines("v0.11.1", object_sha=SHA_A)).ready is True
 
@@ -661,14 +663,14 @@ def test_cli_check_pr_accepts_only_version_ahead_and_valid_notes(tmp_path):
     tags = tmp_path / "tags.remote"
     tags.write_text(_tag_lines("v0.11.1", object_sha=TAG_OBJECT, peeled=SHA_A), encoding="utf-8")
     changelog = root / "CHANGELOG.md"
-    changelog.write_text("# Changelog\n\n## v0.12.0: release\n\n- a real note\n", encoding="utf-8")
+    changelog.write_text(f"# Changelog\n\n## v{VERSION}: release\n\n- a real note\n", encoding="utf-8")
     out = tmp_path / "readiness.json"
     gh = tmp_path / "readiness-gh.txt"
     result = _run_lane_cli(tmp_path, "check-pr", "--root", root, "--tags-file", tags, "--output", out, "--github-output", gh)
     assert result.returncode == 0, result.stderr
-    assert json.loads(out.read_text(encoding="utf-8")) == {"ready": True, "version": "0.12.0", "max_tag": "v0.11.1"}
-    assert _github_outputs(gh) == {"ready": "true", "version": "0.12.0", "max_tag": "v0.11.1"}
-    for index, document in enumerate(("# Changelog\n\n## v0.12.0: release\n\n   \n", "")):
+    assert json.loads(out.read_text(encoding="utf-8")) == {"ready": True, "version": VERSION, "max_tag": "v0.11.1"}
+    assert _github_outputs(gh) == {"ready": "true", "version": VERSION, "max_tag": "v0.11.1"}
+    for index, document in enumerate((f"# Changelog\n\n## v{VERSION}: release\n\n   \n", "")):
         changelog.write_text(document, encoding="utf-8")
         bad_out = tmp_path / ("bad-readiness-" + str(index) + ".json")
         bad_gh = tmp_path / ("bad-readiness-gh-" + str(index) + ".txt")
@@ -686,8 +688,8 @@ def test_cli_check_pr_accepts_only_version_ahead_and_valid_notes(tmp_path):
 def test_changelog_notes_extracts_real_section_without_swallowing_subsections() -> None:
     text = (
         "# Changelog\n\n"
-        "## v0.13.0: next\n\n- future\n\n"
-        "## v0.12.0: release\n\n- one\n- two\n### Subsection\n- three\n\n"
+        f"## v{NEXT_VERSION}: next\n\n- future\n\n"
+        f"## v{VERSION}: release\n\n- one\n- two\n### Subsection\n- three\n\n"
         "# Appendix\nnot release notes\n"
     )
     notes = lane.changelog_notes(text, VERSION)
@@ -699,11 +701,11 @@ def test_changelog_notes_extracts_real_section_without_swallowing_subsections() 
 @pytest.mark.parametrize(
     "heading",
     [
-        "## v0.12.0",
-        "## v0.12.0: title",
-        "## v0.12.0 title",
-        "## v0.12.0:\tcolon-space title",
-        "## v0.12.0   ",
+        f"## v{VERSION}",
+        f"## v{VERSION}: title",
+        f"## v{VERSION} title",
+        f"## v{VERSION}:\tcolon-space title",
+        f"## v{VERSION}   ",
     ],
 )
 def test_changelog_notes_accepts_documented_heading_suffixes(heading: str) -> None:
@@ -711,22 +713,22 @@ def test_changelog_notes_accepts_documented_heading_suffixes(heading: str) -> No
 
 
 def test_changelog_section_at_eof_runs_to_end() -> None:
-    assert lane.changelog_notes("## v0.12.0\nline one\nline two\n", VERSION) == "line one\nline two"
+    assert lane.changelog_notes(f"## v{VERSION}\nline one\nline two\n", VERSION) == "line one\nline two"
 
 
 @pytest.mark.parametrize(
     "text,message",
     [
         ("# Changelog\n\n## v0.11.1\nold\n", "has no"),
-        ("## v0.12.0\n\n\n", "empty"),
-        ("## v0.12.0: title", "empty"),
-        ("## v0.12.0\n## v0.13.0\nnext\n", "empty"),
-        ("## v0.12.0\nbody\n## v0.12.0\nagain\n", "more than one"),
-        ("## v0.12.0:empty-no-space\nbody\n", "has no|empty"),
-        ("## v0.12.00\nbody\n", "has no"),
-        ("## v0.12\nbody\n", "has no"),
-        ("##v0.12.0\nbody\n", "has no"),
-        (" ### v0.12.0\nbody\n", "has no"),
+        (f"## v{VERSION}\n\n\n", "empty"),
+        (f"## v{VERSION}: title", "empty"),
+        (f"## v{VERSION}\n## v{NEXT_VERSION}\nnext\n", "empty"),
+        (f"## v{VERSION}\nbody\n## v{VERSION}\nagain\n", "more than one"),
+        (f"## v{VERSION}:empty-no-space\nbody\n", "has no|empty"),
+        (f"## v{VERSION}.0\nbody\n", "has no"),
+        (f"## v{_MAJOR}.{_MINOR}\nbody\n", "has no"),
+        (f"##v{VERSION}\nbody\n", "has no"),
+        (f" ### v{VERSION}\nbody\n", "has no"),
     ],
 )
 def test_changelog_notes_rejects_missing_empty_or_ambiguous_sections(
@@ -744,7 +746,7 @@ def test_changelog_notes_rejects_non_text_and_invalid_version() -> None:
 
 
 def test_changelog_notes_from_root_reads_file_and_reports_missing(tmp_path: Path) -> None:
-    (tmp_path / "CHANGELOG.md").write_text("# Changelog\n\n## v0.12.0: x\n- note\n", encoding="utf-8")
+    (tmp_path / "CHANGELOG.md").write_text(f"# Changelog\n\n## v{VERSION}: x\n- note\n", encoding="utf-8")
     assert lane.changelog_notes_from_root(tmp_path, VERSION) == "- note"
     (tmp_path / "CHANGELOG.md").unlink()
     with pytest.raises(lane.ReleaseError, match="cannot read CHANGELOG"):
@@ -2357,30 +2359,31 @@ def test_ensure_tag_creates_annotated_tag_then_reuses_exact_remote_target(tmp_pa
     head = lane.head_commit(repo)
     listing = lane.remote_tag_listing(repo)
     assert lane.parse_tag_listing(listing) == []
+    tag = f"v{VERSION}"
     decision = lane.decide_release(repo, listing, event_sha=head)
     assert (decision.decision, decision.action, decision.tag, decision.tag_commit) == (
-        "create", "create-tag", "v0.12.0", None,
+        "create", "create-tag", tag, None,
     )
-    outcome = lane.ensure_tag(repo, "v0.12.0", head)
+    outcome = lane.ensure_tag(repo, tag, head)
     assert (outcome.action, outcome.created, outcome.pushed, outcome.tag, outcome.commit) == (
-        "created", True, True, "v0.12.0", head,
+        "created", True, True, tag, head,
     )
     assert outcome.recovered_ambiguous_push is False
-    assert _git(repo, "cat-file", "-t", "refs/tags/v0.12.0").stdout.strip() == "tag"
-    assert _git(repo, "rev-parse", "v0.12.0^{commit}").stdout.strip() == head
-    subject = _git(repo, "for-each-ref", "--format=%(subject)", "refs/tags/v0.12.0").stdout.strip()
-    assert "v0.12.0" in subject
-    tag_object = _git(repo, "rev-parse", "refs/tags/v0.12.0").stdout.strip()
-    remote = _tag_entry(lane.remote_tag_listing(repo), "v0.12.0")
+    assert _git(repo, "cat-file", "-t", f"refs/tags/{tag}").stdout.strip() == "tag"
+    assert _git(repo, "rev-parse", tag + "^{commit}").stdout.strip() == head
+    subject = _git(repo, "for-each-ref", "--format=%(subject)", f"refs/tags/{tag}").stdout.strip()
+    assert tag in subject
+    tag_object = _git(repo, "rev-parse", f"refs/tags/{tag}").stdout.strip()
+    remote = _tag_entry(lane.remote_tag_listing(repo), tag)
     assert remote.object_sha == tag_object
     assert remote.peeled_sha == head
     assert remote.commit_sha == head
-    again = lane.ensure_tag(repo, "v0.12.0", head)
+    again = lane.ensure_tag(repo, tag, head)
     assert (again.action, again.created, again.pushed, again.commit) == ("existing", False, False, head)
-    assert _git(repo, "rev-parse", "refs/tags/v0.12.0").stdout.strip() == tag_object
+    assert _git(repo, "rev-parse", f"refs/tags/{tag}").stdout.strip() == tag_object
     decision = lane.decide_release(repo, lane.remote_tag_listing(repo), event_sha=head)
     assert (decision.decision, decision.action, decision.tag_commit, decision.max_tag) == (
-        "recovery", "reuse-tag", head, "v0.12.0",
+        "recovery", "reuse-tag", head, tag,
     )
 
 
@@ -2618,6 +2621,7 @@ def _fresh_release_tags(tmp_path: Path, *, older_recovery: bool = False) -> Path
 def test_cli_release_plan_requires_a_github_token_before_network(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    tag = f"v{VERSION}"
     def forbidden(*_args, **_kwargs):
         raise AssertionError("network must not be reached without a token")
     monkeypatch.setattr(lane, "fetch_github_release", forbidden)
@@ -2626,7 +2630,7 @@ def test_cli_release_plan_requires_a_github_token_before_network(tmp_path, monke
     _pypi_artifacts(dist)
     out = tmp_path / "plan"
     tags = _fresh_release_tags(tmp_path)
-    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(out)]) == 2
+    assert lane.main(["release-plan", "--tag", tag, "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(out)]) == 2
     assert "GH_TOKEN" in capsys.readouterr().err
     assert not out.exists()
 
@@ -2637,6 +2641,7 @@ def test_cli_release_plan_absent_and_partial_fail_closed(tmp_path, monkeypatch, 
     artifacts = _pypi_artifacts(dist)
     names = sorted(artifacts)
     calls = []
+    tag = f"v{VERSION}"
     tags = _fresh_release_tags(tmp_path)
     def absent(tag, *, token, repository, api_base):
         calls.append((tag, token, repository, api_base))
@@ -2646,26 +2651,26 @@ def test_cli_release_plan_absent_and_partial_fail_closed(tmp_path, monkeypatch, 
     monkeypatch.setattr(lane, "fetch_github_release", absent)
     out = tmp_path / "plan"
     gh = tmp_path / "gh-out.txt"
-    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(out), "--github-output", str(gh)]) == 0
-    assert calls == [("v0.12.0", FAKE_TOKEN, REPOSITORY, lane.GITHUB_API_BASE)]
+    assert lane.main(["release-plan", "--tag", tag, "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(out), "--github-output", str(gh)]) == 0
+    assert calls == [(tag, FAKE_TOKEN, REPOSITORY, lane.GITHUB_API_BASE)]
     assert (out / "missing.txt").read_text(encoding="utf-8") == "".join(name + "\n" for name in names)
     assert _github_outputs(gh) == {"state": "absent", "complete": "false", "missing_count": "2", "make_latest": "true"}
     capsys.readouterr()
     first = names[0]
     partial_payload = _release_payload(
-        "v0.12.0", artifacts,
+        tag, artifacts,
         assets=[{"name": first, "size": artifacts[first].size, "digest": artifacts[first].digest()}],
     )
     monkeypatch.setattr(lane, "fetch_github_release", lambda *a, **k: partial_payload)
     partial_out = tmp_path / "plan-partial"
     partial_gh = tmp_path / "gh-partial.txt"
-    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(partial_out), "--github-output", str(partial_gh)]) == 0
+    assert lane.main(["release-plan", "--tag", tag, "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(partial_out), "--github-output", str(partial_gh)]) == 0
     assert (partial_out / "missing.txt").read_text(encoding="utf-8") == names[1] + "\n"
     assert _github_outputs(partial_gh) == {"state": "exists", "complete": "false", "missing_count": "1", "make_latest": "true"}
     capsys.readouterr()
     required_out = tmp_path / "plan-required"
     required_gh = tmp_path / "gh-required.txt"
-    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(required_out), "--require-complete", "--github-output", str(required_gh)]) == 2
+    assert lane.main(["release-plan", "--tag", tag, "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(required_out), "--require-complete", "--github-output", str(required_gh)]) == 2
     assert "release_lane: error: " in capsys.readouterr().err
     assert not (required_out / "missing.txt").exists() and not required_gh.exists()
 
@@ -2675,6 +2680,7 @@ def test_cli_release_plan_complete_has_empty_missing_list_and_fallback_env(tmp_p
     dist.mkdir()
     artifacts = _pypi_artifacts(dist)
     seen_tokens = []
+    tag = f"v{VERSION}"
     tags = _fresh_release_tags(tmp_path)
     def complete(tag, *, token, repository, api_base):
         seen_tokens.append(token)
@@ -2684,7 +2690,7 @@ def test_cli_release_plan_complete_has_empty_missing_list_and_fallback_env(tmp_p
     monkeypatch.setattr(lane, "fetch_github_release", complete)
     out = tmp_path / "plan-final"
     gh = tmp_path / "gh-final.txt"
-    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(out), "--require-complete", "--github-output", str(gh)]) == 0
+    assert lane.main(["release-plan", "--tag", tag, "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(out), "--require-complete", "--github-output", str(gh)]) == 0
     assert seen_tokens == ["fallback-test-token"]
     assert (out / "missing.txt").read_text(encoding="utf-8") == ""
     assert _github_outputs(gh) == {"state": "exists", "complete": "true", "missing_count": "0", "make_latest": "true"}
@@ -3096,12 +3102,21 @@ def test_release_workflow_publishes_pypi_with_oidc_and_exact_artifact_reconcilia
     assert preflight["id"] == "pypi-preflight"
     assert preflight["env"] == {"VERSION": "${{ needs.release.outputs.version }}"}
     assert "preflight-pypi --version \"$VERSION\" --dist dist --github-output \"$GITHUB_OUTPUT\"" in preflight["run"]
+    stage = by_name["Stage a disposable copy of the distribution for PyPI"]
+    assert stage["run"] == (
+        "set -euo pipefail\n"
+        "# The PyPI publisher writes attestation sidecars beside its upload files.\n"
+        "# Upload from a fresh copy so post-publish verification still scans pristine dist.\n"
+        "test ! -e pypi-upload\n"
+        "mkdir pypi-upload\n"
+        "cp -R -- dist/. pypi-upload/\n"
+    )
     publish = by_name["Publish to PyPI"]
     assert publish == {
         "name": "Publish to PyPI",
         "if": "steps.pypi-preflight.outputs.state == 'absent'",
         "uses": "pypa/gh-action-pypi-publish@release/v1",
-        "with": {"packages-dir": "dist/"},
+        "with": {"packages-dir": "pypi-upload/"},
     }
     guard = by_name["Refuse an old PyPI publish after a newer stable release"]
     assert guard["env"] == {
@@ -3118,10 +3133,74 @@ def test_release_workflow_publishes_pypi_with_oidc_and_exact_artifact_reconcilia
     assert verify["env"] == {"VERSION": "${{ needs.release.outputs.version }}"}
     # Post-publish readback uses the bounded 10-minute exponential defaults.
     assert verify["run"].endswith("preflight-pypi --version \"$VERSION\" --dist dist --require-present\n")
+    assert "pypi-upload" not in verify["run"]
     for obsolete in ("--attempts", "--delay", "--wait-timeout", "--initial-delay", "--max-delay", "--max-attempts"):
         assert obsolete not in verify["run"]
-    assert names.index(guard["name"]) < names.index(preflight["name"]) < names.index(publish["name"]) < names.index(verify["name"])
+    assert names.index(guard["name"]) < names.index(preflight["name"]) < names.index(stage["name"]) < names.index(publish["name"]) < names.index(verify["name"])
     assert "password" not in json.dumps(job) and "secrets." not in json.dumps(job)
+
+
+def test_release_workflow_stages_pypi_upload_and_keeps_pristine_dist_verifiable(tmp_path: Path) -> None:
+    """Run the exact staging shell block and simulate the publisher's sidecar.
+
+    This executes the workflow's staging command locally with fixture artifacts;
+    it does not run the GitHub Action or upload anything."""
+    workflow = _load_workflow("release.yml")
+    _steps, by_name, names = _named_steps(workflow["jobs"]["publish-pypi"])
+    download = by_name["Download the distribution"]
+    preflight = by_name["Check whether PyPI already has this exact version"]
+    stage = by_name["Stage a disposable copy of the distribution for PyPI"]
+    publish = by_name["Publish to PyPI"]
+    verify = by_name["Verify PyPI now serves the built artifacts"]
+    assert (
+        names.index(download["name"])
+        < names.index(preflight["name"])
+        < names.index(stage["name"])
+        < names.index(publish["name"])
+        < names.index(verify["name"])
+    )
+    assert publish["with"] == {"packages-dir": "pypi-upload/"}
+    assert "--dist dist --require-present" in verify["run"]
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("the release workflow's staging shell runs on ubuntu-latest with bash")
+
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    dist, files = _make_dist(fresh)
+    staged = subprocess.run([bash, "-c", stage["run"]], cwd=fresh, capture_output=True, text=True)
+    assert staged.returncode == 0, staged.stderr
+    upload = fresh / "pypi-upload"
+    assert {path.name: path.read_bytes() for path in upload.iterdir()} == files
+
+    # Simulate the publisher writing its local attestation beside the staged files.
+    sidecar = upload / (next(iter(files)) + ".publish.attestation")
+    sidecar.write_text("attestation", encoding="utf-8")
+    assert {path.name: path.read_bytes() for path in dist.iterdir()} == files
+    pristine = lane.local_artifacts(dist)
+    assert {name: artifact.sha256 for name, artifact in pristine.items()} == {
+        name: hashlib.sha256(data).hexdigest() for name, data in files.items()
+    }
+    staged_artifacts = lane.local_artifacts(upload)
+    assert sidecar.name in staged_artifacts
+
+    def unexpected_http(*_args: Any) -> lane.HttpResponse:
+        pytest.fail("PyPI preflight must reject the sidecar before making an HTTP request")
+
+    with pytest.raises(lane.ReleaseError, match="unexpected distribution artifact for PyPI"):
+        lane.plan_pypi(VERSION, staged_artifacts, http_get_fn=unexpected_http)
+
+    stale = tmp_path / "stale"
+    stale.mkdir()
+    _make_dist(stale)
+    stale_upload = stale / "pypi-upload"
+    stale_upload.mkdir()
+    (stale_upload / "stale-copy.whl").write_bytes(b"stale")
+    reused = subprocess.run([bash, "-c", stage["run"]], cwd=stale, capture_output=True, text=True)
+    assert reused.returncode != 0
+    assert {path.name: path.read_bytes() for path in stale_upload.iterdir()} == {
+        "stale-copy.whl": b"stale"
+    }
 
 
 def test_release_workflow_publishes_npm_with_trusted_provenance_and_integrity_readback():
