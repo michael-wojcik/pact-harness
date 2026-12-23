@@ -375,7 +375,7 @@ An ordinary proven single-select click on an exact offered label, or an unambigu
 
 The `merge_guard_pre` matrix row keeps its actual `enforce`/`proven` runtime mode. Its human-maintained static promotion declaration is demoted to `eligible: false` with the explicit `archived-R38-receipt` blocker: the archived Round-38 official `EV-RUNTIME-F01-ARMS` receipt binds an earlier frozen delivery source tree and supplies no current-source promotion proof, and no current final official emitted-and-audited F01 receipt exists. The stored declaration is static governance metadata, never a dynamically computed result; stale or archived evidence never rewrites the declaration or live gate behavior. Promotion eligibility is human-maintained in the governance matrix, bound by owned docs and tests rather than enforced or verified by `audit_receipts`. The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads `gate-matrix.json` or checks per-receipt gate coverage or promotion eligibility. `gates.py` checks static parity/blocker consistency only, not measured evidence coverage. Audit success therefore says nothing about whether promotion eligibility is declared or justified; missing, stale, unaudited, archived or mismatching evidence supplies no current proof, and owned tests, local candidate counts, superseded receipts or the archived Round-38 generation never supply current eligibility.
 
-Archived Round-38 artifacts are untrusted bytes until raw identity pins match: `evidence/manifest.json` is 241612 bytes with SHA-256 `302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7`; `evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json` is 404761 bytes with SHA-256 `9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625`; `evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json` is 193620 bytes with SHA-256 `5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1`; and `claims/claim-corrections.json` is 416887 bytes with SHA-256 `47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0` (all under `docs/review/dsh-parity-remediation-2026-12-17/`). The freshness helper and its tests verify these exact raw hashes and sizes before parsing any artifact and fail closed on mismatch; a byte change, including a self-consistent rewrite that recomputes embedded hashes and labels so parsing succeeds, is rejected rather than trusted.
+Archived Round-38 artifacts are untrusted bytes until raw identity pins match: `evidence/manifest.json` is 241612 bytes with SHA-256 `302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7`; `evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json` is 404761 bytes with SHA-256 `9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625`; `evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json` is 193620 bytes with SHA-256 `5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1`; and `claims/claim-corrections.json` is 416887 bytes with SHA-256 `47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0` (all under `docs/review/dsh-parity-remediation-2026-12-17/`). The test-side freshness helper and its tests verify these exact raw hashes and sizes before parsing any archived artifact and fail closed on mismatch; this is a test trust guard, not a new production audit or gate check; a byte change, including a self-consistent rewrite that recomputes embedded hashes and labels so parsing succeeds, is rejected rather than trusted.
 
 Every other refusing gate remains `shadow` and promotion-ineligible for the reasons recorded per row in the matrices; a matching deterministic runtime receipt does not promote a gate whose host control channel remains an external limit.
 
@@ -450,7 +450,7 @@ The upstream loop is automated as far as judgement allows:
   release lane — no manual tagging step is needed. If dispatching the auto-bump
   workflow fails, the helper writes opened=false with a visible reason and exits
   nonzero; opened=true is reported only after a successful dispatch.
-- Release-lane configuration truth for this accepted change: npm allowlist comments are forward-compatible and advisory under bundled npm 11, not an enforced security boundary. The workflow queue:max comment says it retains up to 100 pending jobs FIFO and drops older excess. The installed actionlint schema lacks queue:max and emits only that known warning. Legacy interactive tools/publish-npm.sh is unchanged and outside CI. Pinned independent Python 3.14.6 release-focused validation for this change recorded 452 passed, one third-party anyio warning and 23.85 seconds as dated local candidate observations only; it is not live GitHub Actions, npm 12, live HTTP registry or actual publication proof, and no fresh official Round-39 receipt is claimed. Publish-order checks remain non-atomic with registry writes, synchronous OS calls can outlast the total deadline, and an untagged failed first run after a higher stable release is not automatically recovered — ship forward.
+- Release-lane configuration truth for this accepted change: npm allowlist comments are forward-compatible and advisory under bundled npm 11, not an enforced security boundary. The workflow queue:max setting allows up to 100 pending runs in the concurrency group. Once that limit is reached, additional runs are canceled. Pending runs are processed FIFO by when they started waiting, not by dispatch order, and the ordering of pending runs is not guaranteed. The installed actionlint schema lacks queue:max and emits only that known warning. Legacy interactive tools/publish-npm.sh is unchanged and outside CI. Pinned Python 3.14.6 release-lane validation for this change recorded 475 passed in 26.52 seconds for tools/release_lane.py plus python/tests/test_version.py, and adjacent test_cli_extra.py plus test_docs_claims.py recorded 69 passed in 25.98 seconds on 2026-12-23. These are dated local candidate observations only; they are not live GitHub Actions, npm 12, live HTTP registry or actual publication proof, and no fresh official Round-39 receipt is claimed. Publish-order checks remain non-atomic with registry writes, and an untagged failed first run after a higher stable release is not automatically recovered — ship forward.
 - The model-nightly workflow also runs the orchestration lane twice: a keyless
 run with a scripted provider, and a real-model run, both asserting the bootstrap
 skill, the shared task board, the secretary spawn, the team roster and the marker.
@@ -821,10 +821,14 @@ when there are no stable release tags yet. That run:
 - creates or verifies the GitHub release with the nonempty `## vX.Y.Z` section
   from `CHANGELOG.md` as its notes, and attaches the exact built artifacts; only
   byte-identical existing assets are skipped;
-- in separate publish jobs, publishes to PyPI and/or npm only when the version
-  is absent from that registry and the matching repository variable
-  (`PYPI_PUBLISH` / `NPM_PUBLISH`) is `true`; after publishing, the lane verifies
-  the served artifacts with `--require-present`.
+- the separate PyPI and npm publish jobs are gated at job level only by their
+  repository variables: `publish-pypi` runs when `vars.PYPI_PUBLISH == 'true'`
+  and `publish-npm` runs when `vars.NPM_PUBLISH == 'true'`. Within an enabled
+  job, publish-order checking, artifact preparation or packing, preflight,
+  readback and the other steps still run when that registry already has the
+  version; only the actual publish step is gated on its preflight reporting
+  that registry state as `absent`. After publishing, the lane verifies the
+  served artifacts with `--require-present`.
 
 Registry checks retry only bounded transient conditions: HTTP 408, 425, 429,
 5xx and transport failures; an absent version is retried only for post-publish
@@ -835,14 +839,26 @@ preflight commands default to `--max-attempts 32`, `--wait-timeout 600` seconds,
 10, 20, 40, then cap at 60 seconds, with the final delay clipped to the deadline.
 The pre-tag preflight runs without `--require-present`, so absence means publish;
 post-publish readback uses `--require-present` and retries absence or transients
-within those bounds. One monotonic total deadline covers every retry attempt and
-each HTTP connect, response-header and incremental body read; only the remaining
-budget is passed into the retry wait and HTTP reads. An attempt returning at or
-after the deadline fails closed as a timeout even if it verified exact contents
-or absence. All HTTP redirects, including same-origin redirects, are permanently
-refused and `Authorization` is never forwarded. Synchronous OS calls already in
-progress can still block beyond the deadline, and that uninterruptible residual
-is disclosed. The accepted pinned validation made no live HTTP registry call.
+within those bounds. Registry transport uses direct origin-only connections through Python's
+standard-library socket/TLS support and `http.client.HTTPResponse`.
+`HTTP_PROXY` and `HTTPS_PROXY` are intentionally not consulted; the previous
+urllib opener honored them. One shared monotonic deadline covers registry retry
+waits and, within HTTP transport, address attempts, TLS setup, request writes,
+the status line, every response-header byte, body reads and final classification;
+every low-level `recv` receives only the remaining budget. A slow status,
+header or body drip that passes the deadline raises `TransientRegistryError` as
+a timeout. A response arriving at or after the deadline is a timeout even if it
+is a complete 200, 404 or 302. A complete 3xx response arriving before the
+deadline remains a permanent `ReleaseError`: redirects are refused and never
+followed, same-origin or cross-origin, and `Authorization` is never forwarded.
+A non-finite clock fails closed with `ReleaseError`; a backwards clock cannot
+restore budget because the high-water observation is retained, and retry
+preflight uses the same high-water rule. Synchronous DNS resolution and an OS
+call that ignores the socket timeout cannot be synchronously preempted; the
+budget is enforced at the next observation or return. The registry URLs and CLI
+contract are unchanged, including `--max-attempts 32`, `--wait-timeout 600`,
+`--initial-delay 5` and `--max-delay 60`. The accepted pinned validation made no
+live HTTP registry call.
 `preflight-pypi --root` defaults to `.`, so relative `--dist` paths resolve
 relative to that root. Each publish job first checks the remote tags with
 `check-publish-order`: it refuses to publish a version older than the highest

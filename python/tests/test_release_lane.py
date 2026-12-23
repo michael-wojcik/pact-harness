@@ -11,12 +11,12 @@ import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import textwrap
 import threading
 import time
-import urllib.error
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -1512,16 +1512,6 @@ def _respond(handler, status: int, body: bytes = b"", headers: dict[str, str] | 
     handler.wfile.flush()
 
 
-class _RaisingOpener:
-    def __init__(self, error: BaseException) -> None:
-        self.error = error
-        self.timeouts: list[float] = []
-
-    def open(self, request: Any, timeout: float) -> Any:
-        self.timeouts.append(timeout)
-        raise self.error
-
-
 def test_http_get_sends_user_agent_and_returns_status_body() -> None:
     with _http_server(lambda handler, _: _respond(handler, 200, b'{"ok": true}')) as (base, requests):
         response = lane.http_get(base + "/path?q=1", {"Accept": "application/json"}, timeout=4.5)
@@ -1549,27 +1539,43 @@ def test_http_get_rejects_every_redirect_status_without_following(code: int) -> 
 
 @pytest.mark.parametrize(
     "error",
-    [
-        urllib.error.URLError("dns down"),
-        TimeoutError("timed out"),
-        OSError("socket lost"),
-        http.client.HTTPException("incomplete response"),
-    ],
+    [socket.gaierror(-2, "Name or service not known"), UnicodeError("invalid hostname")],
 )
-def test_http_get_classifies_transport_errors_as_transient_registry_errors(
+def test_http_get_classifies_dns_failures_as_transient_without_retrying(
     monkeypatch: pytest.MonkeyPatch, error: BaseException
 ) -> None:
-    opener = _RaisingOpener(error)
-    captured_handlers: list[Any] = []
-    def fake_build_opener(*handlers: Any) -> _RaisingOpener:
-        captured_handlers.extend(handlers)
-        return opener
-    monkeypatch.setattr(lane.urlrequest, "build_opener", fake_build_opener)
+    def fail_resolution(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+    monkeypatch.setattr(lane.socket, "getaddrinfo", fail_resolution)
     with pytest.raises(lane.TransientRegistryError, match="request failed") as caught:
-        lane.http_get("https://example.test/path", timeout=7.5)
+        lane.http_get("http://origin.invalid/path", timeout=7.5)
     assert isinstance(caught.value, lane.ReleaseError)
-    assert any(isinstance(handler, lane._RejectRedirects) for handler in captured_handlers)
-    assert len(opener.timeouts) == 1 and 0 < opener.timeouts[0] <= 7.5
+    assert str(error) in str(caught.value)
+
+
+def test_http_get_classifies_real_connection_refusal_as_transient() -> None:
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()  # free a loopback port with no listener
+    with pytest.raises(lane.TransientRegistryError, match=f"request failed for http://127\\.0\\.0\\.1:{port}/unreachable") as caught:
+        lane.http_get(f"http://127.0.0.1:{port}/unreachable", timeout=2.0)
+    assert isinstance(caught.value, lane.ReleaseError)
+
+
+def test_http_get_classifies_real_truncated_body_as_transient() -> None:
+    def truncate(handler, _requests) -> None:
+        handler.send_response(200)
+        handler.send_header("Content-Length", "10")
+        handler.end_headers()
+        handler.wfile.write(b"short")
+        handler.wfile.flush()
+        handler.close_connection = True
+    with _http_server(truncate) as (base, requests):
+        with pytest.raises(lane.TransientRegistryError, match="request failed") as caught:
+            lane.http_get(base + "/truncated", timeout=2.0)
+    assert isinstance(caught.value, lane.ReleaseError)
+    assert [request["path"] for request in requests] == ["/truncated"]
 
 
 def test_retry_policy_defaults_cover_ten_minute_propagation_window() -> None:
@@ -2925,9 +2931,19 @@ def test_release_workflow_triggers_every_main_merge_and_remains_serial():
     assert workflow["permissions"] == {"contents": "read"}
     assert workflow["concurrency"] == {"group": "release-lane", "cancel-in-progress": False, "queue": "max"}
     assert set(workflow["jobs"]) == {"release", "publish-pypi", "publish-npm"}
-    # Queue truth: FIFO retention up to 100 pending, with excess dropped.
-    assert "up to 100 pending runs in FIFO order" in raw
-    assert "shared across all refs and commits" not in raw and "drops older" in raw
+    # Queue truth: 100 pending maximum; excess is canceled, and pending order
+    # is FIFO by when a run started waiting, not dispatch order or a promise.
+    assert "allows up to 100 pending runs in this concurrency group" in raw
+    assert "additional runs are canceled" in raw
+    assert "processed FIFO by when they started waiting, not by dispatch order" in raw
+    assert "ordering of pending runs is not guaranteed" in raw
+    for inaccurate in (
+        "shared across all refs and commits",
+        "drops older",
+        "retains up to 100 pending runs in FIFO order",
+        "FIFO by dispatch order",
+    ):
+        assert inaccurate not in raw, inaccurate
     assert "publishes the tag it creates in the same run" in raw
     assert "not atomic with the registry" in raw and "Tags never move" in raw
 
@@ -3891,3 +3907,198 @@ def test_cli_release_plan_refuses_unusable_fresh_tags_before_network_or_outputs(
     assert captured.out == "" and error in captured.err
     assert "token" not in captured.err.lower() and "retrying" not in captured.err
     assert not out.exists() and not gh.exists()
+
+
+# ---------------------------------------------------------------------------
+# PR #65 round two: the total deadline also governs status line and every header byte
+# ---------------------------------------------------------------------------
+
+
+def _dripping_header_response(payload: bytes, delay: float):
+    """Send a raw HTTP response one byte at a time on a real loopback socket."""
+    def responder(handler, _requests) -> None:
+        try:
+            for index in range(len(payload)):
+                handler.connection.sendall(payload[index:index + 1])
+                time.sleep(delay)
+        except OSError:
+            pass  # the client correctly abandoned a response past its deadline
+        finally:
+            handler.close_connection = True
+    return responder
+
+
+@pytest.mark.parametrize("status,reason,expected", [(200, "OK", lane.HttpResponse(200, b"")), (404, "Not Found", lane.HttpResponse(404, b""))])
+def test_http_get_slow_header_drip_completes_before_the_deadline(status: int, reason: str, expected: lane.HttpResponse) -> None:
+    payload = f"HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode("ascii")
+    with _http_server(_dripping_header_response(payload, 0.002)) as (base, requests):
+        started = time.monotonic()
+        response = lane.http_get(base + "/header-drip", timeout=3.0)
+        elapsed = time.monotonic() - started
+    assert response == expected and response.body == b""
+    assert [request["path"] for request in requests] == ["/header-drip"]
+    assert elapsed < 1.5, elapsed
+
+
+def test_http_get_completed_slow_302_before_the_deadline_stays_permanent() -> None:
+    payload = (
+        b"HTTP/1.1 302 Found\r\nLocation: /must-not-be-requested\r\n"
+        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    with _http_server(_dripping_header_response(payload, 0.002)) as (base, requests):
+        started = time.monotonic()
+        with pytest.raises(lane.ReleaseError, match="redirect refused.*HTTP 302") as caught:
+            lane.http_get(base + "/slow-redirect", {"Authorization": "Bearer must-not-forward"}, timeout=3.0)
+        elapsed = time.monotonic() - started
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert [request["path"] for request in requests] == ["/slow-redirect"]
+    assert elapsed < 1.5, elapsed
+
+
+@pytest.mark.parametrize(
+    "status,reason,extra",
+    [
+        (200, "OK", b""),
+        (404, "Not Found", b""),
+        (302, "Found", b"Location: /must-not-be-requested\r\n"),
+    ],
+)
+def test_http_get_slow_header_drip_past_the_deadline_is_a_transient_timeout(status: int, reason: str, extra: bytes) -> None:
+    delay = 0.02
+    payload = (
+        f"HTTP/1.1 {status} {reason}\r\n".encode("ascii") + extra
+        + b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    full_response_seconds = len(payload) * delay
+    with _http_server(_dripping_header_response(payload, delay)) as (base, requests):
+        started = time.monotonic()
+        with pytest.raises(lane.TransientRegistryError) as caught:
+            lane.http_get(base + "/headers", {"Authorization": "Bearer must-not-forward"}, timeout=0.2)
+        elapsed = time.monotonic() - started
+    assert isinstance(caught.value, lane.ReleaseError)
+    assert "timed out" in str(caught.value) and "total deadline" in str(caught.value)
+    assert "redirect refused" not in str(caught.value)
+    assert [request["path"] for request in requests] == ["/headers"]
+    assert 0.10 <= elapsed < min(1.0, full_response_seconds * 0.85), (elapsed, full_response_seconds)
+
+
+def test_http_get_unterminated_real_headers_are_bounded_by_the_total_deadline() -> None:
+    def hold_unfinished_headers(handler, _requests) -> None:
+        try:
+            # No blank line completes the headers; holding the socket open used
+            # to let an idle per-read timeout allow an unbounded header phase.
+            handler.connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n")
+            time.sleep(0.8)
+        except OSError:
+            pass
+        finally:
+            handler.close_connection = True
+    with _http_server(hold_unfinished_headers) as (base, requests):
+        started = time.monotonic()
+        with pytest.raises(lane.TransientRegistryError, match="response receipt.*total deadline") as caught:
+            lane.http_get(base + "/unfinished-headers", timeout=0.18)
+        elapsed = time.monotonic() - started
+    assert isinstance(caught.value, lane.ReleaseError)
+    assert [request["path"] for request in requests] == ["/unfinished-headers"]
+    assert 0.10 <= elapsed < 0.65, elapsed
+
+
+class _OneRecvSocket:
+    def __init__(self, payload: bytes, advance_clock) -> None:
+        self.payload = payload
+        self.advance_clock = advance_clock
+        self.timeouts: list[float] = []
+
+    def settimeout(self, timeout: float) -> None:
+        self.timeouts.append(timeout)
+
+    def recv_into(self, view: Any) -> int:
+        payload = self.payload
+        view[:len(payload)] = payload
+        self.advance_clock()
+        return len(payload)
+
+
+def test_raw_reader_rejects_a_complete_redirect_that_arrives_on_the_deadline() -> None:
+    now = [100.0]
+    budget = lane._HttpBudget(1.0, lambda: now[0], "http://origin.test/complete-redirect")
+    payload = b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"
+    sock = _OneRecvSocket(payload, lambda: now.__setitem__(0, now[0] + 1.0))
+    reader = lane._DeadlineSocketReader(sock, budget)
+    with pytest.raises(lane.TransientRegistryError, match="response receipt.*total deadline") as caught:
+        reader.readinto(bytearray(8192))
+    assert isinstance(caught.value, lane.ReleaseError) and "redirect refused" not in str(caught.value)
+    assert sock.timeouts == [1.0]
+
+
+def test_http_budget_never_restores_time_after_a_backwards_clock_jump() -> None:
+    readings = iter([100.0, 95.0, 99.0, 110.0])
+    budget = lane._HttpBudget(10.0, lambda: next(readings), "http://origin.test/backwards")
+    assert budget.remaining("first receive") == 10.0
+    assert budget.remaining("after backwards jump") == 10.0
+    with pytest.raises(lane.TransientRegistryError, match="total deadline") as caught:
+        budget.remaining("after reaching the high-water deadline")
+    assert isinstance(caught.value, lane.ReleaseError)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), None, True, "100"])
+def test_http_get_rejects_non_finite_or_non_numeric_clock_before_network(monkeypatch: pytest.MonkeyPatch, bad: Any) -> None:
+    def unexpected_resolution(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("network must not be touched before clock validation")
+    monkeypatch.setattr(lane.socket, "getaddrinfo", unexpected_resolution)
+    with pytest.raises(lane.ReleaseError, match="monotonic clock must return a finite number") as caught:
+        lane.http_get("http://origin.invalid/", timeout=1.0, clock=lambda: bad)
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+
+
+def test_monotonic_observation_rejects_a_non_finite_reading_mid_request() -> None:
+    readings = iter([100.0, 100.0, float("nan")])
+    observation = lane._MonotonicObservation(lambda: next(readings))
+    assert observation.elapsed() == 0.0
+    with pytest.raises(lane.ReleaseError, match="monotonic clock must return a finite number"):
+        observation.elapsed()
+
+
+def test_retry_backwards_clock_jump_cannot_restore_budget_or_extend_the_deadline() -> None:
+    now = [100.0]
+    seen: list[float] = []
+    sleeps: list[float] = []
+    logs: list[str] = []
+    def clock() -> float:
+        return now[0]
+    def sleeper(delay: float) -> None:
+        sleeps.append(delay)
+        now[0] = 90.0  # backwards, even below the original start
+    def check(remaining: float) -> lane.RegistryPlan:
+        seen.append(remaining)
+        if len(seen) == 1:
+            now[0] = 102.0  # two seconds of real work before a transient answer
+            raise lane.TransientRegistryError("not propagated yet")
+        now[0] = 91.0  # still behind the high-water observation
+        return _verified_plan("PyPI")
+    result = lane.run_registry_preflight(
+        "PyPI", "pact-harness", check, require_present=True,
+        policy=lane.RetryPolicy(timeout=10.0, initial_delay=2.0, max_delay=8.0, max_attempts=5),
+        clock=clock, sleeper=sleeper, logger=logs.append,
+    )
+    assert result.state == "verified"
+    assert seen == [10.0, 8.0]  # the backwards jump must not hand back the two elapsed seconds
+    assert sleeps == [2.0] and now[0] == 91.0
+    assert len(logs) == 1 and "at 2.0s elapsed" in logs[0] and "retrying in 2.0s" in logs[0]
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), None, True, "100"])
+def test_retry_refuses_non_finite_clock_reading_after_a_check_returns_verified(bad: Any) -> None:
+    readings = iter([100.0, 100.0, bad])
+    seen: list[float] = []
+    def check(remaining: float) -> lane.RegistryPlan:
+        seen.append(remaining)
+        return _verified_plan("PyPI")
+    with pytest.raises(lane.ReleaseError, match="monotonic clock must return a finite number") as caught:
+        lane.run_registry_preflight(
+            "PyPI", "pact-harness", check, require_present=True,
+            policy=lane.RetryPolicy(timeout=10.0, initial_delay=2.0, max_delay=8.0, max_attempts=5),
+            clock=lambda: next(readings), sleeper=lambda _delay: None, logger=lambda _message: None,
+        )
+    assert not isinstance(caught.value, lane.TransientRegistryError)  # fail closed, never a verified result
+    assert seen == [10.0]

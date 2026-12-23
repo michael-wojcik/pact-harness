@@ -31,8 +31,10 @@ permissions:
   contents: read
 
 # One lane at a time, and never cancel a queued or running release.
-# `queue: max` retains up to 100 pending runs in FIFO order and drops older
-# excess requests once that bound is reached; it is not just one pending run.
+# `queue: max` allows up to 100 pending runs in this concurrency group. Once
+# that limit is reached, additional runs are canceled. Pending runs are
+# processed FIFO by when they started waiting, not by dispatch order, and the
+# ordering of pending runs is not guaranteed.
 concurrency:
   group: release-lane
   cancel-in-progress: false

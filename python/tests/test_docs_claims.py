@@ -718,7 +718,7 @@ _RELEASE_AUTOMATION_REQUIRED = (
     "An absent version is publish-ready, an exact complete version is verified and skipped, and a partial, extra, malformed or digest-mismatched version fails closed",
     "creates and pushes a non-force annotated vX.Y.Z tag at the merged commit and confirms the final tag decision against the remote before publishing",
     "creates or verifies the GitHub release with the nonempty ## vX.Y.Z section from CHANGELOG.md as its notes, and attaches the exact built artifacts; only byte-identical existing assets are skipped",
-    "in separate publish jobs, publishes to PyPI and/or npm only when the version is absent from that registry and the matching repository variable (PYPI_PUBLISH / NPM_PUBLISH) is true; after publishing, the lane verifies the served artifacts with --require-present",
+    "the separate PyPI and npm publish jobs are gated at job level only by their repository variables: publish-pypi runs when vars.PYPI_PUBLISH == 'true' and publish-npm runs when vars.NPM_PUBLISH == 'true'. Within an enabled job, publish-order checking, artifact preparation or packing, preflight, readback and the other steps still run when that registry already has the version; only the actual publish step is gated on its preflight reporting that registry state as absent. After publishing, the lane verifies the served artifacts with --require-present",
     "Registry checks retry only bounded transient conditions: HTTP 408, 425, 429, 5xx and transport failures; an absent version is retried only for post-publish verification",
     "Permanent errors such as partial or mismatched contents, malformed metadata, wrong integrity or authorization failures fail immediately",
     "default to --max-attempts 32, --wait-timeout 600 seconds, --initial-delay 5 seconds and --max-delay 60 seconds: delays double as 5, 10, 20, 40, then cap at 60 seconds, with the final delay clipped to the deadline",
@@ -770,8 +770,16 @@ def test_release_automation_contract_is_documented_and_pinned() -> None:
             "reads a version-specific PEP 691 JSON cache",
         ),
         "unconditional publish": (
-            "publishes to PyPI and/or npm only when the version is absent from that registry",
-            "publishes to PyPI and npm regardless of registry state",
+            "publish-pypi runs when vars.PYPI_PUBLISH == 'true' and publish-npm runs when vars.NPM_PUBLISH == 'true'",
+            "publishes to PyPI and npm regardless of registry state or job gating",
+        ),
+        "publish jobs gated only by absence": (
+            "the separate PyPI and npm publish jobs are gated at job level only by their repository variables",
+            "the separate PyPI and npm publish jobs run only when the version is absent from each registry",
+        ),
+        "publish step not absence-gated": (
+            "only the actual publish step is gated on its preflight reporting that registry state as absent",
+            "the actual publish step runs regardless of whether that registry already has the version",
         ),
         "atomic publish-order overclaim": (
             "This check is fail-closed but not atomic with the registry write, so a concurrent newer release can still race an older job's publish; that residual is disclosed rather than claimed impossible",
@@ -832,7 +840,9 @@ def test_roadmap_and_progress_state_automatic_release_without_manual_tagging() -
         "it runs both test suites, the vendor-pin check and python -m build, then revalidates the checkout and remote tags after building.",
         "Pre-tag preflight checks the PyPI upload-purged PEP 691 JSON simple index (application/vnd.pypi.simple.v1+json) for exact target filenames and SHA-256 against the built wheel and sdist, and npm for dist.integrity SHA-512 matching the locally packed tarball.",
         "Absence means publish-ready; an exact complete copy is verified and skipped; partial, extra, malformed or digest-mismatched contents fail closed.",
-        "The separate publish jobs run only when the version is absent and PYPI_PUBLISH or NPM_PUBLISH is true, then read back with --require-present.",
+        "The separate PyPI and npm publish jobs are gated at job level only by the repository variables PYPI_PUBLISH and NPM_PUBLISH being true.",
+        "Within an enabled job, publish-order checking, artifact preparation, preflight, readback and the other job steps still run when the version is already present; only the actual registry publish step is gated on that job's preflight reporting the version absent.",
+        "After publishing, the lane verifies the served artifacts with --require-present.",
         "Registry retries cover only HTTP 408/425/429/5xx and transport failures, plus absence during post-publish readback; permanent mismatches and authorization failures fail immediately.",
         "Defaults are --max-attempts 32, --wait-timeout 600 seconds, --initial-delay 5 and --max-delay 60, delaying 5, 10, 20, 40, then capping at 60 seconds with the last delay clipped to the deadline.",
         "Only byte-identical existing release assets are skipped.",
@@ -4463,7 +4473,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("R36 historical plan", plan_r36_history)):
         missing = _missing(surface, note_facts + living_facts)
         assert missing == [], (label, missing)
-    assert "P8_COLLECTED = 2309" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2332" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
 
     # Current measured identities: only the two Round-37 candidate files changed; the other six retain R36 identities.
@@ -4578,7 +4588,7 @@ def test_round37_probe_fork_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2309" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2332" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Actual candidate file identities match only the two accepted tracked edits.
     expected_sources = {
@@ -4711,7 +4721,7 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2309" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2332" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1851" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Only the accepted test fixture changed; production adapters/tooling retain their measured identities.
     expected_sources = {
@@ -4894,6 +4904,7 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
             "CHANGELOG.md",
             "docs/roadmap.md",
             "docs/architecture/absorb-upstream-v4.9.5.md",
+            "docs/plans/dsh-behavioral-parity-remediation.md",
         )
     }
     required = [
@@ -4901,20 +4912,53 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
         "freshly fetched",
         "highest stable tag",
         "gh release create --latest",
-        "monotonic total deadline",
-        "same-origin",
+        "direct origin-only connections",
+        "http.client.HTTPResponse",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "intentionally not consulted",
+        "previous urllib opener honored them",
+        "one shared monotonic deadline",
+        "tls setup",
+        "request writes",
+        "status line",
+        "every response-header byte",
+        "final classification",
+        "every low-level recv receives only the remaining budget",
+        "slow status, header or body drip",
+        "TransientRegistryError",
+        "even if it is a complete 200, 404 or 302",
+        "complete 3xx response",
+        "permanent ReleaseError",
+        "same-origin or cross-origin",
         "Authorization is never forwarded",
+        "non-finite clock fails closed",
+        "backwards clock cannot restore budget",
+        "high-water",
+        "retry preflight uses the same high-water rule",
+        "Synchronous DNS resolution",
+        "ignores the socket timeout",
+        "cannot be synchronously preempted",
+        "next observation or return",
+        "cli contract",
+        "unchanged",
         "preflight-pypi --root defaults to .",
         "opened=false",
         "opened=true",
         "advisory",
         "queue:max",
-        "100 pending",
+        "up to 100 pending runs",
+        "additional runs are canceled",
+        "started waiting",
+        "not by dispatch order",
+        "ordering of pending runs is not guaranteed",
         "npm 11",
         "actionlint",
-        "452 passed",
-        "one third-party anyio warning",
-        "23.85",
+        "475 passed",
+        "26.52",
+        "69 passed",
+        "25.98",
+        "2026-12-23",
         "non-atomic",
         "no live",
         "no fresh official",
@@ -4924,11 +4968,13 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
         low = surface.lower()
         return (
             all(phrase.lower() in low for phrase in required)
-            and ("uninterruptible" in low or "synchronous os" in low)
             and ("not an enforced security boundary" in low or "rather than an enforced security boundary" in low)
             and ("tests prove live github actions" not in low)
             and ("authorization is forwarded" not in low)
             and ("redirects are followed" not in low)
+            and ("drops older excess" not in low)
+            and ("retains up to 100 pending jobs" not in low)
+            and ("fifo and drops" not in low)
         )
 
     for label, surface in surfaces.items():
@@ -4937,12 +4983,72 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
         # the local-candidate caveat or advisory status breaks the truth contract.
         forwarded = surface.replace("Authorization is never forwarded", "Authorization is forwarded on same-origin redirects")
         assert forwarded != surface and not accepted_release_truth(forwarded), label
-        per_request = surface.replace("monotonic total deadline", "per-request deadline")
+        per_request = surface.replace("One shared monotonic deadline", "A per-request deadline")
         assert per_request != surface and not accepted_release_truth(per_request), label
+        honored_proxy = surface.replace("intentionally not consulted", "honored from the environment")
+        assert honored_proxy != surface and not accepted_release_truth(honored_proxy), label
+        fresh_recv_budget = surface.replace("receives only the remaining budget", "receives a fresh full timeout")
+        assert fresh_recv_budget != surface and not accepted_release_truth(fresh_recv_budget), label
+        deadline_after_complete = surface.replace("even if it is a complete 200, 404 or 302", "unless it is a complete 200, 404 or 302")
+        assert deadline_after_complete != surface and not accepted_release_truth(deadline_after_complete), label
+        permanent_redirect = surface.replace("permanent ReleaseError", "transient redirect")
+        assert permanent_redirect != surface and not accepted_release_truth(permanent_redirect), label
+        restored_clock_budget = surface.replace("high-water", "low-water")
+        assert restored_clock_budget != surface and not accepted_release_truth(restored_clock_budget), label
+        sync_preemptable = surface.replace("cannot be synchronously preempted", "can be synchronously preempted at any OS call")
+        assert sync_preemptable != surface and not accepted_release_truth(sync_preemptable), label
+        stale_validation = surface.replace("475 passed", "452 passed")
+        assert stale_validation != surface and not accepted_release_truth(stale_validation), label
         promoted_validation = surface.replace("no fresh official", "fresh official")
         assert promoted_validation != surface and not accepted_release_truth(promoted_validation), label
         enforced_allowlist = surface.replace("not an enforced security boundary", "is an enforced security boundary").replace("rather than an enforced security boundary", "and is an enforced security boundary")
         assert enforced_allowlist != surface and not accepted_release_truth(enforced_allowlist), label
+        # Negative controls for queue:max: capacity overflow cancels additional
+        # queued runs; it neither drops older excess nor guarantees FIFO by
+        # dispatch order.
+        dropped_older = surface.replace("additional runs are canceled", "drops older excess")
+        assert dropped_older != surface and not accepted_release_truth(dropped_older), label
+        dispatch_order = surface.replace("started waiting, not by dispatch order", "dispatch order, not by when they started waiting")
+        assert dispatch_order != surface and not accepted_release_truth(dispatch_order), label
+        guaranteed_order = surface.replace("ordering of pending runs is not guaranteed", "ordering of pending runs is guaranteed")
+        assert guaranteed_order != surface and not accepted_release_truth(guaranteed_order), label
+
+    # P2: job-level variable gating is distinct from the absence-gated publish
+    # step. An enabled job still checks order, prepares, runs preflight/readback
+    # and executes its other steps when the version is already present.
+    publish_surfaces = {
+        label: surfaces[label] for label in ("README.md", "docs/progress.md", "CHANGELOG.md")
+    }
+
+    def publish_job_truth(surface: str) -> bool:
+        low = surface.lower()
+        return (
+            "gated at job level only by" in low
+            and "pypi_publish" in low
+            and "npm_publish" in low
+            and "only the actual" in low
+            and "publish step is gated on" in low
+            and ("version absent" in low or "state as absent" in low)
+            and "preflight" in low
+            and ("already present" in low or "already has the version" in low)
+            and ("still run" in low or "still runs" in low)
+        )
+
+    for label, surface in publish_surfaces.items():
+        assert publish_job_truth(surface), label
+        assert "run only when the version is absent" not in surface.lower(), label
+        # Reintroducing the old conflation of job-level variable gating with
+        # absence-gated publishing must fail the truth predicate.
+        old_conflated = surface.replace(
+            "gated at job level only by",
+            "run only when the version is absent and repository variables gate",
+            1,
+        )
+        assert old_conflated != surface and not publish_job_truth(old_conflated), label
+        absent_only = surface.replace("only the actual", "every", 1)
+        assert absent_only != surface and not publish_job_truth(absent_only), label
+        gated_at_wrong_level = surface.replace("gated at job level only by", "gated at step level only by", 1)
+        assert gated_at_wrong_level != surface and not publish_job_truth(gated_at_wrong_level), label
 
     # Release status cites a stable heading rather than a brittle line number.
     roadmap = surfaces["docs/roadmap.md"]

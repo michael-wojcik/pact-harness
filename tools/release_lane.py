@@ -29,18 +29,20 @@ import binascii
 import hashlib
 import http.client
 import inspect
+import io
 import json
 import math
 import os
 import re
+import selectors
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
 import tomllib
-import urllib.error as urlerror
 import urllib.parse as urlparse
-import urllib.request as urlrequest
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -670,63 +672,246 @@ class HttpResponse:
     body: bytes
 
 
-class _RejectRedirects(urlrequest.HTTPRedirectHandler):
-    """Never follow a redirect, including same-origin ones with credentials."""
-
-    def _reject(self, req, fp, code, msg, headers):  # type: ignore[no-untyped-def]
-        raise urlerror.HTTPError(req.full_url, code, f"redirect refused: {msg}", headers, fp)
-
-    http_error_301 = _reject
-    http_error_302 = _reject
-    http_error_303 = _reject
-    http_error_307 = _reject
-    http_error_308 = _reject
+# A synchronous blocking recv can consume at most the socket timeout configured
+# for that call. The raw reader below recomputes and installs the remaining
+# total budget before EVERY low-level receive, including status-line and header
+# parsing inside http.client. A slow drip therefore cannot reset a fresh idle
+# allowance and outlive the request deadline.
+_REQUEST_HEADER_NAME_RE = re.compile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
+_RESERVED_REQUEST_HEADERS = frozenset({"host", "connection", "content-length", "transfer-encoding"})
 
 
-def _remaining_http_budget(
-    deadline: float,
-    clock_fn: Callable[[], float],
-    url: str,
-    timeout: float,
-    phase: str,
-) -> float:
-    remaining = deadline - clock_fn()
-    if remaining <= 0:
-        raise TransientRegistryError(
-            f"registry/API request timed out for {url}: {phase} exceeded the {timeout:g}s total deadline"
-        )
-    return remaining
+def _clock_reading(clock_fn: Callable[[], float]) -> float:
+    value = clock_fn()
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        raise ReleaseError("monotonic clock must return a finite number")
+    return float(value)
 
 
-def _set_response_read_timeout(response: Any, remaining: float) -> None:
-    """Best-effort tightening of the socket timeout for the next blocking read."""
-    raw = getattr(getattr(response, "fp", None), "raw", None)
-    sock = getattr(raw, "_sock", None)
-    setter = getattr(sock, "settimeout", None)
-    if callable(setter):
+class _MonotonicObservation:
+    """High-water elapsed time; a backwards clock jump cannot grant new budget."""
+
+    def __init__(self, clock_fn: Callable[[], float]) -> None:
+        self._clock_fn = clock_fn
+        started = _clock_reading(clock_fn)
+        self._started = started
+        self._high = started
+
+    def elapsed(self) -> float:
+        current = _clock_reading(self._clock_fn)
+        if current > self._high:
+            self._high = current
+        return max(0.0, self._high - self._started)
+
+
+class _HttpBudget:
+    """One absolute monotonic budget shared by connect, TLS, headers and body."""
+
+    def __init__(self, timeout: float, clock_fn: Callable[[], float], url: str) -> None:
+        self.timeout = float(timeout)
+        self.url = url
+        self.observation = _MonotonicObservation(clock_fn)
+
+    def remaining(self, phase: str) -> float:
+        remaining = self.timeout - self.observation.elapsed()
+        if remaining <= 0:
+            raise TransientRegistryError(
+                f"registry/API request timed out for {self.url}: {phase} exceeded the {self.timeout:g}s total deadline"
+            )
+        return remaining
+
+
+class _DeadlineSocketReader(io.RawIOBase):
+    """Raw socket reader that charges every recv to the one request budget."""
+
+    def __init__(self, sock: Any, budget: _HttpBudget) -> None:
+        super().__init__()
+        self._sock = sock
+        self._budget = budget
+        self._phase = "response receipt (status line, headers or body)"
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        view = memoryview(buffer).cast("B")
+        if not len(view):
+            return 0
+        remaining = self._budget.remaining(self._phase)
         try:
-            setter(remaining)
-        except OSError:
-            pass
+            self._sock.settimeout(remaining)
+            count = self._sock.recv_into(view)
+        except TimeoutError as exc:
+            raise TransientRegistryError(
+                f"registry/API request timed out for {self._budget.url}: {self._phase} exceeded the {self._budget.timeout:g}s total deadline"
+            ) from exc
+        # Data that arrives after the deadline is a timeout, even if the peer
+        # closed the response or sent its last status/header/body byte.
+        self._budget.remaining(self._phase)
+        return count
+
+
+class _BufferedResponseSocket:
+    """Adapter supplying http.client an already deadline-aware buffered reader."""
+
+    def __init__(self, reader: io.BufferedReader) -> None:
+        self._reader = reader
+
+    def makefile(self, mode: str) -> io.BufferedReader:
+        return self._reader
+
+
+def _open_deadline_socket(host: str, port: int, budget: _HttpBudget) -> Any:
+    """Resolve and connect, charging DNS completion and each address attempt."""
+    budget.remaining("connection")
+    try:
+        addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise TransientRegistryError(f"registry/API request failed for {budget.url}: {exc}") from exc
+    budget.remaining("connection")
+    if not addresses:
+        raise TransientRegistryError(f"registry/API request failed for {budget.url}: no addresses for host")
+    last_error: OSError | None = None
+    for family, socktype, protocol, _, address in addresses:
+        remaining = budget.remaining("connection")
+        candidate: Any = None
+        try:
+            candidate = socket.socket(family, socktype, protocol)
+            candidate.settimeout(remaining)
+            candidate.connect(address)
+        except OSError as exc:
+            last_error = exc
+            if candidate is not None:
+                candidate.close()
+            # A timeout or later address failure is charged against the same
+            # budget before deciding whether another address may be tried.
+            budget.remaining("connection")
+            continue
+        try:
+            budget.remaining("connection")
+            try:
+                candidate.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+        except BaseException:
+            candidate.close()
+            raise
+        return candidate
+    raise TransientRegistryError(f"registry/API request failed for {budget.url}: {last_error}") from last_error
+
+
+def _wrap_deadline_tls(sock: Any, host: str, budget: _HttpBudget) -> Any:
+    """Authenticate TLS with nonblocking handshake steps inside the budget."""
+    context = ssl.create_default_context()
+    tls: Any = None
+    try:
+        tls = context.wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False)
+        tls.setblocking(False)
+        selector = selectors.DefaultSelector()
+        try:
+            while True:
+                remaining = budget.remaining("TLS handshake")
+                try:
+                    tls.do_handshake()
+                    budget.remaining("TLS handshake")
+                    tls.setblocking(True)
+                    return tls
+                except ssl.SSLWantReadError:
+                    event = selectors.EVENT_READ
+                except ssl.SSLWantWriteError:
+                    event = selectors.EVENT_WRITE
+                selector.register(tls, event)
+                try:
+                    ready = selector.select(remaining)
+                finally:
+                    selector.unregister(tls)
+                if not ready:
+                    # selector may wake a hair early on some platforms.
+                    budget.remaining("TLS handshake")
+        finally:
+            selector.close()
+    except BaseException:
+        if tls is not None:
+            tls.close()
+        elif sock is not None:
+            sock.close()
+        raise
+
+
+def _build_http_request(url: str, headers: Mapping[str, str] | None) -> tuple[str, int, bool, bytes]:
+    """Validate one direct-origin GET request; never trust header line breaks."""
+    if not isinstance(url, str) or not url or any(ord(char) <= 32 or ord(char) >= 127 for char in url):
+        raise ReleaseError(f"invalid non-ASCII or control characters in HTTP URL: {url!r}")
+    try:
+        parts = urlparse.urlsplit(url)
+        scheme = parts.scheme.lower()
+        host = parts.hostname
+        port = parts.port
+    except ValueError as exc:
+        raise ReleaseError(f"cannot construct request for {url}: {exc}") from exc
+    if scheme not in ("http", "https") or not host:
+        raise ReleaseError(f"unsupported or invalid HTTP URL: {url!r}")
+    if parts.username is not None or parts.password is not None:
+        raise ReleaseError("credentials in an HTTP URL are not supported")
+    default_port = 443 if scheme == "https" else 80
+    if port is None:
+        port = default_port
+    if not 1 <= port <= 65535:
+        raise ReleaseError(f"invalid HTTP port in URL: {url!r}")
+    if ":" in host:
+        host_for_header = "[" + host + "]"
+    else:
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ReleaseError(f"invalid HTTP hostname in URL: {url!r}") from exc
+        host_for_header = host
+    if port != default_port:
+        host_for_header += f":{port}"
+    target = parts.path or "/"
+    if parts.query:
+        target += "?" + parts.query
+    if any(ord(char) <= 32 or ord(char) >= 127 for char in target):
+        raise ReleaseError(f"invalid HTTP request target in URL: {url!r}")
+    merged: dict[str, tuple[str, str]] = {"user-agent": ("User-Agent", GITHUB_USER_AGENT), "accept-encoding": ("Accept-Encoding", "identity")}
+    if headers is not None:
+        if not isinstance(headers, Mapping):
+            raise ReleaseError("HTTP request headers must be a mapping")
+        for raw_name, raw_value in headers.items():
+            if not isinstance(raw_name, str) or not isinstance(raw_value, str):
+                raise ReleaseError("HTTP header names and values must be strings")
+            if _REQUEST_HEADER_NAME_RE.fullmatch(raw_name) is None:
+                raise ReleaseError(f"invalid HTTP request header name: {raw_name!r}")
+            if any(ord(char) < 32 or ord(char) == 127 for char in raw_value):
+                raise ReleaseError(f"invalid control character in HTTP request header {raw_name!r}")
+            try:
+                raw_value.encode("latin-1")
+            except UnicodeEncodeError as exc:
+                raise ReleaseError(f"non-Latin-1 HTTP request header value for {raw_name!r}") from exc
+            key = raw_name.lower()
+            if key in _RESERVED_REQUEST_HEADERS:
+                raise ReleaseError(f"caller cannot override HTTP transport header {raw_name!r}")
+            merged[key] = (raw_name, raw_value)
+    lines = [f"GET {target} HTTP/1.1", f"Host: {host_for_header}", "Connection: close"]
+    lines.extend(f"{name}: {value}" for name, value in merged.values())
+    return host, port, scheme == "https", ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
 
 
 def _read_bounded_body(
     response: Any,
-    deadline: float,
-    clock_fn: Callable[[], float],
+    budget: _HttpBudget,
     url: str,
     timeout: float,
 ) -> bytes:
-    """Read the body incrementally, charging every read to the same deadline."""
+    """Read status-framed body chunks, checking the same deadline around each read."""
     fp = getattr(response, "fp", None)
     if fp is None:
         raise ReleaseError(f"HTTP response for {url} has no body stream")
 
     def read_at_most(limit: int) -> bytes:
-        remaining = _remaining_http_budget(deadline, clock_fn, url, timeout, "response read")
-        _set_response_read_timeout(response, remaining)
+        budget.remaining("response read")
         chunk = fp.read1(limit)
-        _remaining_http_budget(deadline, clock_fn, url, timeout, "response read")
+        budget.remaining("response read")
         return chunk
 
     def read_line() -> bytes:
@@ -793,14 +978,20 @@ def http_get(
     timeout: float = 30.0,
     clock: Callable[[], float] | None = None,
 ) -> HttpResponse:
-    """Fail-closed HTTP GET with a total monotonic deadline and no redirects.
+    """Fail-closed direct HTTP(S) GET with one total monotonic deadline.
 
-    `timeout` covers connection, headers and incremental body reads, not just
-    one idle socket operation. Any 3xx is rejected as a permanent error rather
-    than followed, so Authorization can never be forwarded to another origin.
-    The socket timeout bounds one blocking OS read; between reads the deadline
-    is checked explicitly. An OS call that ignores its socket timeout is the
-    unavoidable residual of synchronous stdlib HTTP, not preemptible here.
+    The deadline covers address attempts, TLS handshake, request write, status
+    line, every header byte, body bytes and classification before any return.
+    Each blocking receive is given only the budget still remaining, so status
+    or header drips cannot reset a per-read idle allowance. Redirects are never
+    followed: a complete 3xx received before the deadline is a permanent error.
+    A response that reaches the deadline while arriving (including a final 200,
+    non-2xx or 3xx byte), or completes parsing at/after it, is a transient
+    timeout instead. A backwards or non-finite monotonic clock never extends
+    the budget: high-water observations are retained and non-finite readings
+    fail closed. Residual: DNS resolution and an OS call that ignores its socket
+    timeout cannot be preempted by synchronous Python. Connections are direct
+    origin connections (environment HTTP proxy variables are not used).
     """
     if (
         not isinstance(timeout, (int, float))
@@ -810,41 +1001,61 @@ def http_get(
     ):
         raise ReleaseError("HTTP timeout must be a finite positive number")
     clock_fn = time.monotonic if clock is None else clock
-    started = clock_fn()
-    deadline = started + float(timeout)
-    request_headers = {"User-Agent": GITHUB_USER_AGENT}
-    if headers:
-        request_headers.update(headers)
+    host, port, use_tls, request_bytes = _build_http_request(url, headers)
+    budget = _HttpBudget(float(timeout), clock_fn, url)
+    sock: Any = None
+    response: Any = None
     try:
-        request = urlrequest.Request(url, headers=request_headers)
-    except ValueError as exc:
-        raise ReleaseError(f"cannot construct request for {url}: {exc}") from exc
-    opener = urlrequest.build_opener(_RejectRedirects())
-    try:
-        remaining = _remaining_http_budget(deadline, clock_fn, url, timeout, "request start")
-        response = opener.open(request, timeout=remaining)
-    except urlerror.HTTPError as exc:
-        code = int(exc.code)
+        sock = _open_deadline_socket(host, port, budget)
+        if use_tls:
+            raw = sock
+            try:
+                sock = _wrap_deadline_tls(raw, host, budget)
+            except BaseException:
+                raw.close()
+                sock = None
+                raise
+        remaining = budget.remaining("request write")
         try:
-            exc.close()
-        except Exception:
-            pass
-        if 300 <= code < 400:
-            raise ReleaseError(f"redirect refused for {url}: HTTP {code}") from exc
-        return HttpResponse(code, b"")
-    except (urlerror.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            sock.settimeout(remaining)
+            sock.sendall(request_bytes)
+        except TimeoutError as exc:
+            raise TransientRegistryError(
+                f"registry/API request timed out for {url}: request write exceeded the {float(timeout):g}s total deadline"
+            ) from exc
+        budget.remaining("request write")
+        reader = io.BufferedReader(_DeadlineSocketReader(sock, budget), buffer_size=8192)
+        response = http.client.HTTPResponse(_BufferedResponseSocket(reader), method="GET")
+        budget.remaining("response status and headers")
+        response.begin()
+        # Check even for an immediately complete empty/error/redirect response:
+        # receipt at or after the deadline is never a final classification.
+        budget.remaining("response status and headers")
+        status = int(response.status)
+        if 300 <= status < 400:
+            raise ReleaseError(f"redirect refused for {url}: HTTP {status}")
+        if not 200 <= status < 300:
+            return HttpResponse(status, b"")
+        body = _read_bounded_body(response, budget, url, timeout)
+        budget.remaining("response read")
+        return HttpResponse(status, body)
+    except ReleaseError:
+        raise
+    except (TimeoutError, OSError, http.client.HTTPException) as exc:
+        budget.remaining("response receipt or transport")
         raise TransientRegistryError(f"registry/API request failed for {url}: {exc}") from exc
-    try:
-        with response:
-            status = int(response.status)
-            if not 200 <= status < 300:
-                if 300 <= status < 400:
-                    raise ReleaseError(f"redirect refused for {url}: HTTP {status}")
-                return HttpResponse(status, b"")
-            body = _read_bounded_body(response, deadline, clock_fn, url, timeout)
-            return HttpResponse(status, body)
-    except (urlerror.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
-        raise TransientRegistryError(f"registry/API request failed for {url}: {exc}") from exc
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
 
 
 def sha256_file(path: Path) -> str:
@@ -1669,6 +1880,9 @@ def run_registry_preflight(
     No attempt starts at or after the deadline, no sleep extends past it, and
     a check that returns verified/absent after consuming the deadline is a
     fail-closed timeout, never a success or a reason for another attempt.
+    Elapsed time uses the same high-water monotonic observation as HTTP
+    requests: a backwards clock jump cannot restore budget, and a non-finite
+    clock reading fails closed with ReleaseError.
     """
     policy = RetryPolicy() if policy is None else policy
     if not isinstance(policy, RetryPolicy):
@@ -1679,18 +1893,17 @@ def run_registry_preflight(
     sleep_fn = time.sleep if sleeper is None else sleeper
     log = _log_progress if logger is None else logger
     accepts_remaining = _check_accepts_remaining(check)
-    started = clock_fn()
-    deadline = started + float(policy.timeout)
+    observation = _MonotonicObservation(clock_fn)
     next_backoff = min(policy.initial_delay, policy.max_delay)
     last_error: TransientRegistryError | None = None
     last_plan: RegistryPlan | None = None
     attempt = 0
     while True:
-        now = clock_fn()
-        if now >= deadline or attempt >= policy.max_attempts:
+        elapsed = observation.elapsed()
+        if elapsed >= policy.timeout or attempt >= policy.max_attempts:
             break
         attempt += 1
-        remaining = deadline - now
+        remaining = float(policy.timeout) - elapsed
         last_error = None
         last_plan = None
         plan: RegistryPlan | None = None
@@ -1698,9 +1911,8 @@ def run_registry_preflight(
             plan = check(remaining) if accepts_remaining else check()
         except TransientRegistryError as exc:
             last_error = exc
-        after = clock_fn()
-        elapsed = max(0.0, after - started)
-        if after >= deadline:
+        after_elapsed = observation.elapsed()
+        if after_elapsed >= policy.timeout:
             if last_error is not None:
                 detail = f"last error: {last_error}"
             elif isinstance(plan, RegistryPlan):
@@ -1709,7 +1921,7 @@ def run_registry_preflight(
                 detail = "check returned no valid plan"
             message = (
                 f"{registry} {target} timed out after {attempt} attempt(s): the "
-                f"{policy.timeout:g}s total deadline was exceeded at {elapsed:.1f}s elapsed ({detail})"
+                f"{policy.timeout:g}s total deadline was exceeded at {after_elapsed:.1f}s elapsed ({detail})"
             )
             log(message)
             raise TransientRegistryError(message) from last_error
@@ -1725,18 +1937,18 @@ def run_registry_preflight(
                 return plan
         if attempt >= policy.max_attempts:
             break
-        remaining = deadline - after
+        remaining = float(policy.timeout) - after_elapsed
         if remaining <= 0:
             break
         delay = min(next_backoff, remaining)
         detail = f"last error: {last_error}" if last_error is not None else "state=absent"
         log(
             f"{registry} {target}: attempt {attempt}/{policy.max_attempts} not verified "
-            f"at {elapsed:.1f}s elapsed ({detail}); retrying in {delay:.1f}s"
+            f"at {after_elapsed:.1f}s elapsed ({detail}); retrying in {delay:.1f}s"
         )
         sleep_fn(delay)
         next_backoff = min(policy.max_delay, next_backoff * 2)
-    elapsed = max(0.0, clock_fn() - started)
+    elapsed = observation.elapsed()
     if last_error is not None:
         message = (
             f"{registry} {target} not verified after {attempt} attempt(s) and "

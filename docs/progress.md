@@ -451,21 +451,37 @@ for `dist.integrity` SHA-512 matching the locally packed tarball. Absence means
 publish-ready; an exact complete copy is verified and skipped; partial, extra,
 malformed or digest-mismatched contents fail closed. `preflight-pypi --root`
 defaults to `.`, so relative `--dist` paths resolve relative to that root. The
-separate publish jobs
-run only when the version is absent and `PYPI_PUBLISH` or `NPM_PUBLISH` is
-`true`, then read back with `--require-present`. Registry retries cover only
+separate PyPI and npm publish jobs are gated at job level only by the
+repository variables `PYPI_PUBLISH` and `NPM_PUBLISH` being `true`. Within an
+enabled job, publish-order checking, artifact preparation, preflight, readback
+and the other job steps still run when the version is already present; only
+the actual registry publish step is gated on that job's preflight reporting
+the version absent. After publishing, the lane verifies the served artifacts
+with `--require-present`. Registry retries cover only
 HTTP 408/425/429/5xx and transport failures, plus absence during post-publish
 readback; permanent mismatches and authorization failures fail immediately.
 Defaults are `--max-attempts 32`, `--wait-timeout 600` seconds, `--initial-delay 5`
 and `--max-delay 60`, delaying 5, 10, 20, 40, then capping at 60 seconds with the
-last delay clipped to the deadline. One monotonic total deadline covers retry
-attempts and each HTTP connect, response-header and incremental body read; only
-the remaining budget is passed to the retry wait and HTTP reads. An attempt that
-returns at or after the deadline fails closed as a timeout even when it verified
-exact contents or absence. All HTTP redirects, including same-origin redirects,
-are permanently refused and `Authorization` is never forwarded. Synchronous OS
-calls already in progress may still block beyond the deadline; that residual is
-disclosed. The accepted pinned validation made no live HTTP registry call. Only
+last delay clipped to the deadline. Registry transport uses direct origin-only
+connections through Python's standard-library socket/TLS support and
+`http.client.HTTPResponse`. `HTTP_PROXY` and `HTTPS_PROXY` are intentionally
+not consulted; the previous urllib opener honored them. One shared monotonic
+deadline covers registry retry waits and, within HTTP transport, address
+attempts, TLS setup, request writes, the status line, every response-header
+byte, body reads and final classification; every low-level `recv` receives only
+the remaining budget. A slow status, header or body drip that passes the
+deadline raises `TransientRegistryError` as a timeout. A response arriving at or
+after the deadline is a timeout even if it is a complete 200, 404 or 302. A
+complete 3xx response arriving before the deadline remains a permanent
+`ReleaseError`: redirects are refused and never followed, same-origin or
+cross-origin, and `Authorization` is never forwarded. A non-finite clock fails
+closed with `ReleaseError`; a backwards clock cannot restore budget because the
+high-water observation is retained, and retry preflight uses the same high-water
+rule. Synchronous DNS resolution and an OS call that ignores the socket timeout
+cannot be synchronously preempted; the budget is enforced at the next
+observation or return. The registry URLs and CLI contract are unchanged,
+including the defaults above. The accepted pinned validation made no live HTTP
+registry call. Only
 byte-identical existing release assets are skipped.
 
 Tags never move. An existing candidate tag at the event commit can be reused by
@@ -489,12 +505,16 @@ fetches fresh `tags.plan` and `tags.verify` and passes
 `false`; `true` applies only when the candidate equals the highest stable tag
 and older recovery uses `false`. npm allowlist comments are forward-compatible
 and advisory under bundled npm 11, not an enforced security boundary. The
-workflow `queue:max` comment says it retains up to 100 pending jobs FIFO and
-drops older excess. The final accepted implementation was independently
-validated by pinned Python 3.14.6 release-focused tests recording 452 passed,
-one third-party anyio warning and 23.85 seconds; those are dated local candidate
-observations, not live GitHub Actions, npm 12 or publication proof and no fresh
-official Round-39 receipt is claimed. Legacy interactive
+workflow `queue:max` setting allows up to 100 pending runs in the concurrency
+group. Once that limit is reached, additional runs are canceled. Pending runs
+are processed FIFO by when they started waiting, not by dispatch order, and the
+ordering of pending runs is not guaranteed. The final accepted implementation was validated by
+pinned Python 3.14.6: tools/release_lane.py plus python/tests/test_version.py
+recorded 475 passed in 26.52 seconds, and adjacent test_cli_extra.py plus
+test_docs_claims.py recorded 69 passed in 25.98 seconds on 2026-12-23. Those are
+dated local candidate observations, not live GitHub Actions, npm 12, live
+HTTP registry or publication proof, and no fresh official Round-39 receipt is
+claimed. Legacy interactive
 `tools/publish-npm.sh` is unchanged and outside CI. The installed `actionlint`
 schema lacks `queue:max` and produces only that known warning. The non-atomic
 publish-order race and forward-fix rule for an untagged failed first release
