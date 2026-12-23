@@ -648,9 +648,11 @@ test('the bridge and Python resolve one state root from the same environment', (
     { label: 'empty PACT_HOME is absent', env: { PACT_HOME: '' } },
     { label: 'PACT_HOME set', env: { PACT_HOME: custom } },
     { label: 'tilde expands against home', env: { PACT_HOME: '~/state' } },
-    // pathlib: home / '/x' is '/x'; Node's path.join would keep the home
-    // prefix, so the bridge resolver rebases the same way.
+    // Match pact_harness.paths._expanded (and POSIX expanduser): strip leading
+    // separators after `~/` so `~//x` stays strictly contained inside home.
     { label: 'tilde with an absolute tail', env: { PACT_HOME: '~//x' } },
+    { label: 'tilde with trailing slash', env: { PACT_HOME: '~/' } },
+    { label: 'tilde with repeated leading slashes', env: { PACT_HOME: '~///x' } },
   ];
   const python = process.env.PACT_DSH_PYTHON || 'python3';
   // F3a: a scrubbed child environment. Ambient PACT_HOME must not skew the

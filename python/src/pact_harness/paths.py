@@ -50,9 +50,121 @@ def _expanded(value: str, home: Path) -> Path:
     text = value.strip()
     if text == "~":
         return home
-    if text.startswith("~/"):
-        return home / text[2:]
+    if text.startswith(("~/", "~\\")):
+        tail = text[2:].lstrip("/\\")
+        return home / tail if tail else home
     return Path(text)
+
+
+def resolve_safe_home(
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> Path:
+    """Resolve user home directory strictly, rejecting empty, whitespace, NUL, or non-absolute values.
+
+    Precedence:
+      1. Explicit ``home`` parameter (validated as non-empty, NUL-free, and absolute without stripping).
+      2. Explicit ``env["HOME"]`` when ``env is not None and env is not os.environ and "HOME" in env``
+         (never delegates to ``os.environ`` or ``Path.home()``).
+      3. Ambient ``os.environ["HOME"]`` validation (including when ``env is None``, ``env is os.environ``,
+         or ``env`` omits ``"HOME"``), followed by ``Path.home()`` so monkeypatched or OS home-lookup errors
+         still surface cleanly while invalid ambient ``HOME`` values fail closed before ``Path.home()`` runs.
+
+    ``Path(raw_home).is_absolute()`` is tested on the unstripped string so leading-whitespace
+    values like ``HOME=" /tmp/evil"`` fail closed as non-absolute rather than resolving to ``/tmp/evil``.
+    """
+    if home is not None:
+        raw_home = os.fspath(home)
+        if not isinstance(raw_home, str) or not raw_home.strip():
+            raise ValueError("HOME is empty or whitespace")
+        if "\x00" in raw_home:
+            raise ValueError("HOME must not contain NUL byte")
+        candidate = Path(raw_home)
+        if not candidate.is_absolute():
+            raise ValueError(f"home directory {raw_home!r} is not absolute")
+        return candidate
+
+    if env is not None and env is not os.environ and "HOME" in env:
+        env_home = env["HOME"]
+        if not isinstance(env_home, str) or not env_home.strip():
+            raise ValueError("HOME is empty or whitespace")
+        if "\x00" in env_home:
+            raise ValueError("HOME must not contain NUL byte")
+        candidate = Path(env_home)
+        if not candidate.is_absolute():
+            raise ValueError(f"home directory {env_home!r} is not absolute")
+        return candidate
+
+    os_home = os.environ.get("HOME")
+    if os_home is not None:
+        if not os_home.strip():
+            raise ValueError("HOME is empty or whitespace")
+        if "\x00" in os_home:
+            raise ValueError("HOME must not contain NUL byte")
+        candidate = Path(os_home)
+        if not candidate.is_absolute():
+            raise ValueError(f"home directory {os_home!r} is not absolute")
+
+    resolved = Path.home()
+    if "\x00" in str(resolved):
+        raise ValueError("home directory must not contain NUL byte")
+    if not resolved.is_absolute():
+        raise ValueError(f"home directory {str(resolved)!r} is not absolute")
+    return resolved
+
+
+def expand_tilde_path_strict(
+    raw_value: Path | str,
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> Path:
+    """Expand ``~`` strictly against validated ``HOME`` without escaping ``$HOME`` on ``~//<abs>``.
+
+    Raises:
+      - ``ValueError``: NUL byte, empty/whitespace/relative/leading-space ``HOME``, or unexpanded/non-absolute ``~`` result.
+      - ``RuntimeError`` / ``OSError``: OS/pwd failure when expanding an explicit ``~user`` prefix (e.g. unknown user).
+    """
+    raw_text = os.fspath(raw_value)
+    if not isinstance(raw_text, str):
+        raise ValueError(f"path must be a string or Path, got {type(raw_value).__name__}")
+    if "\x00" in raw_text:
+        raise ValueError("path must not contain NUL byte")
+    if raw_text == "~":
+        return resolve_safe_home(env=env, home=home)
+    if raw_text.startswith(("~/", "~\\")):
+        resolved_home = resolve_safe_home(env=env, home=home)
+        tail = raw_text[2:].lstrip("/\\")
+        return resolved_home / tail if tail else resolved_home
+    if raw_text.startswith("~"):
+        expanded = Path(raw_text).expanduser()
+        expanded_text = str(expanded)
+        if "\x00" in expanded_text or expanded_text.startswith("~") or not expanded.is_absolute():
+            raise ValueError(f"unexpandable home prefix {raw_text!r}")
+        return expanded
+    return Path(raw_text)
+
+
+def is_cwd_or_home(directory: Path) -> bool:
+    """True when ``directory`` resolves to the filesystem root, process CWD, or user home directory."""
+    try:
+        resolved = directory.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return True
+    if resolved == Path(resolved.anchor):
+        return True
+    try:
+        if resolved == Path.cwd().resolve():
+            return True
+    except (OSError, ValueError, RuntimeError):
+        pass
+    try:
+        if resolved == resolve_safe_home().resolve():
+            return True
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return False
 
 
 def find_harness_root(start: Path | None = None) -> Path | None:
@@ -94,9 +206,13 @@ def dev_link_file(
     environ = os.environ if env is None else env
     override = (environ.get("PACT_DEV_LINK") or "").strip()
     if override:
-        return _expanded(override, Path.home())
+        return expand_tilde_path_strict(override, env=environ)
     home_env = (environ.get("PACT_HOME") or "").strip()
-    home = _expanded(home_env, Path.home()) if home_env else Path.home()
+    home = (
+        expand_tilde_path_strict(home_env, env=environ)
+        if home_env
+        else resolve_safe_home(env=environ)
+    )
     return home / ".pact" / "pact-harness" / "dev-link.json"
 
 
@@ -104,16 +220,19 @@ def read_dev_link(*, env: Mapping[str, str] | None = None) -> Path | None:
     """Read the linked checkout, ignoring a link whose tree has gone."""
     import json
 
-    path = dev_link_file(env=env)
     try:
+        path = dev_link_file(env=env)
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError, RecursionError):
         return None
     recorded = data.get("pluginRoot") if isinstance(data, dict) else None
-    if not isinstance(recorded, str) or not recorded.strip():
+    if not isinstance(recorded, str) or not recorded.strip() or "\x00" in recorded:
         return None
-    candidate = plugin_dir(Path(recorded))
-    if not candidate.is_dir():
+    try:
+        candidate = plugin_dir(Path(recorded))
+        if not candidate.is_dir():
+            return None
+    except (OSError, ValueError):
         return None
     return candidate
 
@@ -143,7 +262,7 @@ def resolve_plugin_root(
     environ = os.environ if env is None else env
     override = (environ.get("PACT_PLUGIN_ROOT") or "").strip()
     if override:
-        return plugin_dir(_expanded(override, Path.home()))
+        return plugin_dir(expand_tilde_path_strict(override, env=environ))
     linked = read_dev_link(env=environ)
     if linked is not None:
         return linked
@@ -175,10 +294,10 @@ def resolve_kimi_code_home(
 ) -> Path:
     """Resolve Kimi's per-user data root independently of PACT state."""
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else home
     override = (environ.get("KIMI_CODE_HOME") or "").strip()
     if override:
-        return _expanded(override, resolved_home)
+        return expand_tilde_path_strict(override, env=environ, home=home)
+    resolved_home = resolve_safe_home(env=environ, home=home)
     return resolved_home / ".kimi-code"
 
 
@@ -196,21 +315,25 @@ def resolve_state_root(
     relocating a sandbox cannot silently split or inherit host state.
     """
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else home
     override = (environ.get("PACT_HOME") or "").strip()
     if override:
-        return StateRoot(path=_expanded(override, resolved_home), source="PACT_HOME")
+        return StateRoot(
+            path=expand_tilde_path_strict(override, env=environ, home=home),
+            source="PACT_HOME",
+        )
     if adapter == "kimi-code":
-        kimi_home = resolve_kimi_code_home(env=environ, home=resolved_home)
+        kimi_home = resolve_kimi_code_home(env=environ, home=home)
         return StateRoot(path=kimi_home.parent / ".pact", source="KIMI_CODE_HOME sibling")
     if adapter == "claude-code":
         config_override = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
         if config_override:
             return StateRoot(
-                path=_expanded(config_override, resolved_home),
+                path=expand_tilde_path_strict(config_override, env=environ, home=home),
                 source="CLAUDE_CONFIG_DIR",
             )
+        resolved_home = resolve_safe_home(env=environ, home=home)
         return StateRoot(path=resolved_home / ".claude", source="claude-code default")
+    resolved_home = resolve_safe_home(env=environ, home=home)
     return StateRoot(path=resolved_home / ".pact", source="adapter default")
 
 
@@ -220,13 +343,13 @@ def resolve_memory_dir(*, home: Path | None = None) -> Path:
     Deliberately independent of the state root and of the adapter; see this
     module's docstring.
     """
-    resolved_home = Path.home() if home is None else home
+    resolved_home = resolve_safe_home(home=home)
     return resolved_home / ".claude" / "pact-memory"
 
 
 def resolve_backlog_dir(*, home: Path | None = None) -> Path:
     """The backlog's directory, also pinned upstream to the home."""
-    resolved_home = Path.home() if home is None else home
+    resolved_home = resolve_safe_home(home=home)
     return resolved_home / ".claude" / "pact-backlog"
 
 
@@ -259,13 +382,13 @@ def is_temp_root(state_root: Path) -> bool:
     """
     try:
         target = Path(state_root).resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return False
     bases = [tempfile.gettempdir(), *TEMP_ROOT_CANDIDATES]
     for base in bases:
         try:
             resolved = Path(base).resolve()
-        except OSError:
+        except (OSError, RuntimeError):
             continue
         if target == resolved or resolved in target.parents:
             return True
@@ -320,7 +443,7 @@ def _probe(executable: str) -> tuple[int, int, int] | None:
             check=False,
             env=probe_env,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if completed.returncode != 0:
         return None

@@ -1,4 +1,15 @@
-"""Strict MCP schemas and dispatch for the executable PACT board."""
+"""Strict MCP schemas and dispatch for the executable PACT board.
+
+Location: python/src/pact_harness/mcp/board_tools.py
+Summary: Validates MCP tool arguments against strict JSON schemas and routes
+         board tool calls into the adapter-scoped Board namespace after
+         normalizing adapter aliases via ``normalize_adapter_id()``
+         (``"antigravity"`` for ``"antigravity"``; ``"kimi-code"`` for
+         ``"kimi-code"``, ``"mcp"`` including its ``"generic"`` alias, or
+         ``None``; raises ``BoardError("invalid_namespace", ...)`` for other
+         adapters).
+Used by: pact_harness.mcp.tools (TOOL_DEFINITIONS, call_tool).
+"""
 
 from __future__ import annotations
 
@@ -7,6 +18,7 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
+from ..adapters.registry import normalize_adapter_id
 from ..paths import resolve_state_root
 from .board import Board, BoardError
 
@@ -304,16 +316,49 @@ def _error(code: str, message: str) -> dict[str, Any]:
     return _result({"error": {"code": code, "message": message}}, is_error=True)
 
 
+def _normalized_adapter_id(options: Any) -> Any:
+    adapter_id = getattr(options, "adapter_id", None)
+    if isinstance(adapter_id, str):
+        return normalize_adapter_id(adapter_id)
+    return adapter_id
+
+
 def _state_root(options: Any) -> Any:
     if options.state_root is not None:
         return options.state_root
-    return resolve_state_root(adapter=options.adapter_id).path
+    return resolve_state_root(adapter=_normalized_adapter_id(options)).path
+
+
+#: Explicit adapter-to-board-namespace table (keyed by canonical adapter ID
+#: after ``normalize_adapter_id()``). Generic MCP callers (``adapter_id`` of
+#: ``"mcp"``, its legacy ``"generic"`` alias, or ``None``) default to
+#: ``"kimi-code"`` for backwards compatibility with existing MCP and Kimi Code
+#: clients.
+_ADAPTER_BOARD_NAMESPACES: Mapping[str | None, str] = {
+    "antigravity": "antigravity",
+    "kimi-code": "kimi-code",
+    "mcp": "kimi-code",
+    None: "kimi-code",
+}
+
+
+def _board_namespace(options: Any) -> str:
+    adapter_id = _normalized_adapter_id(options)
+    if (adapter_id is not None and not isinstance(adapter_id, str)) or (
+        adapter_id not in _ADAPTER_BOARD_NAMESPACES
+    ):
+        raise BoardError(
+            "invalid_namespace",
+            f"unsupported adapter for MCP board namespace: {adapter_id!r}",
+        )
+    return _ADAPTER_BOARD_NAMESPACES[adapter_id]
 
 
 def call_board_tool(name: str, arguments: Mapping[str, Any], options: Any) -> dict[str, Any]:
     try:
         _validate(arguments, _SCHEMAS[name])
-        board = Board(_state_root(options))
+        namespace = _board_namespace(options)
+        board = Board(_state_root(options), namespace=namespace)
         if name == "pact_team_create":
             payload = board.create_team(
                 arguments["project_dir"],

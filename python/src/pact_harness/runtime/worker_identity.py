@@ -87,7 +87,7 @@ def _validate_private_dir_fd(path: Path, expected_uid: int) -> None:
                 raise _private_dir_error(path, "directory is owned by another user")
             os.fchmod(fd, 0o700)
             info = os.fstat(fd)
-            if (info.st_mode & 0o777) != 0o700:
+            if stat.S_IMODE(info.st_mode) != 0o700:
                 raise _private_dir_error(path, "could not establish mode 0700")
         finally:
             os.close(fd)
@@ -100,7 +100,7 @@ def _validate_private_dir_fd(path: Path, expected_uid: int) -> None:
 def _validate_existing_private_dir_fd(path: Path, expected_uid: int) -> None:
     """Validate an existing final directory at exact 0700 without chmod."""
     def refuse_mode(mode: int) -> PrivateDirError:
-        actual = mode & 0o777
+        actual = stat.S_IMODE(mode)
         return _private_dir_error(
             path,
             f"existing directory is not private (mode {actual:04o}, expected 0700); "
@@ -113,7 +113,7 @@ def _validate_existing_private_dir_fd(path: Path, expected_uid: int) -> None:
             raise _private_dir_error(path, "not a real directory")
         if st.st_uid != expected_uid:
             raise _private_dir_error(path, "directory is owned by another user")
-        if (st.st_mode & 0o777) != 0o700:
+        if stat.S_IMODE(st.st_mode) != 0o700:
             raise refuse_mode(st.st_mode)
         flags = os.O_RDONLY
         flags |= getattr(os, "O_DIRECTORY", 0)
@@ -126,7 +126,7 @@ def _validate_existing_private_dir_fd(path: Path, expected_uid: int) -> None:
                 raise _private_dir_error(path, "not a directory")
             if info.st_uid != expected_uid:
                 raise _private_dir_error(path, "directory is owned by another user")
-            if (info.st_mode & 0o777) != 0o700:
+            if stat.S_IMODE(info.st_mode) != 0o700:
                 raise refuse_mode(info.st_mode)
         finally:
             os.close(fd)
@@ -250,7 +250,7 @@ def ensure_private_dir(path: Path, *, strict_existing: bool = False) -> Path:
         raise _private_dir_error(final, str(exc), exc) from exc
     if not stat.S_ISDIR(fst.st_mode) or stat.S_ISLNK(fst.st_mode) or fst.st_uid != euid:
         raise _private_dir_error(final, "final directory is not a private owned directory")
-    if (fst.st_mode & 0o777) != 0o700:
+    if stat.S_IMODE(fst.st_mode) != 0o700:
         raise _private_dir_error(final, "private directory mode was not established")
     return Path(os.path.realpath(final, strict=True))
 
@@ -296,34 +296,42 @@ def _entries(root: Path) -> tuple[tuple[str, Path], ...]:
     return files
 
 
+def _resolve_plugin_root(plugin_root: Path) -> Path:
+    """Resolve ``plugin_root``, converting OS/loop/NUL errors into ``TreeUnstableError``."""
+    try:
+        return Path(plugin_root).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise TreeUnstableError(f"cannot resolve plugin root {plugin_root}: {exc}") from exc
+
+
 def tree_stamp(plugin_root: Path) -> tuple[tuple[str, int, int], ...]:
     """The cheap identity check: every hooks file's path, size and mtime."""
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     stamp: list[tuple[str, int, int]] = []
     for relative, path in _entries(root):
         try:
-            stat = path.stat()
+            info = path.stat()
         except OSError as exc:
             # A tree vanishing under the check is a change, never a stable tree.
             raise TreeUnstableError(f"cannot stat {relative}: {exc}") from exc
-        stamp.append((relative, stat.st_size, stat.st_mtime_ns))
+        stamp.append((relative, info.st_size, info.st_mtime_ns))
     return tuple(stamp)
 
 
 def digest_of(plugin_root: Path) -> str:
     """Hash the tree's content. Callers use tree_digest, not this per call."""
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     hasher = hashlib.sha256()
     for relative, path in _entries(root):
         try:
-            stat = path.stat()
+            info = path.stat()
             content = path.read_bytes()
         except OSError as exc:
             # Unreadable is a change, not a stable tree: fail the observation.
             raise TreeUnstableError(f"cannot read {relative}: {exc}") from exc
         hasher.update(relative.encode("utf-8"))
         hasher.update(b"\0")
-        hasher.update(str(stat.st_size).encode("ascii"))
+        hasher.update(str(info.st_size).encode("ascii"))
         hasher.update(b"\0")
         hasher.update(content)
         hasher.update(b"\0")
@@ -339,7 +347,7 @@ def tree_digest(plugin_root: Path) -> str:
     of stat calls in the steady state. The mtime_ns granularity is the honest
     limit: a content change that preserves both size and mtime_ns is not seen.
     """
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     stamp = tree_stamp(root)
     cached = _DIGEST_CACHE.get(root)
     if cached is not None and cached[0] == stamp:
@@ -357,14 +365,14 @@ def clear_cache() -> None:
 
 def pin_identity(plugin_root: Path) -> dict[str, str]:
     """The pin that describes this tree, when a harness checkout is above it."""
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     for candidate in (root, *root.parents):
         pin_path = candidate / PIN_RELATIVE
         if not pin_path.is_file():
             continue
         try:
             data = json.loads(pin_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if not isinstance(data, dict):
             continue
@@ -387,10 +395,11 @@ def pin_label(pin: Mapping[str, str]) -> str:
 
 def identity_payload(plugin_root: Path) -> dict[str, Any]:
     """The worker's identity: tree digest plus the pin describing it."""
+    root = _resolve_plugin_root(plugin_root)
     return {
-        "digest": tree_digest(plugin_root),
-        "pin": pin_identity(plugin_root),
-        "plugin_root": str(plugin_root.resolve()),
+        "digest": tree_digest(root),
+        "pin": pin_identity(root),
+        "plugin_root": str(root),
     }
 
 
@@ -440,9 +449,9 @@ def _prune_dead_identity_records(socket_path: Path) -> None:
                 continue
             if _pid_alive(pid):
                 continue
-            # S3: a live writer may have replaced the path after our read.
+            # S3: a live writer (or symlink swap) may have replaced the path after our read.
             try:
-                fresh = path.stat()
+                fresh = os.lstat(str(path))
             except OSError:
                 continue
             if (fresh.st_dev, fresh.st_ino) != (info.st_dev, info.st_ino):
@@ -625,7 +634,7 @@ def write_identity_record(
             raise _private_dir_error(temporary, "identity temp is owned by another user")
         os.fchmod(fd, 0o600)
         info = os.fstat(fd)
-        if (info.st_mode & 0o777) != 0o600:
+        if stat.S_IMODE(info.st_mode) != 0o600:
             raise _private_dir_error(temporary, "could not establish identity temp mode 0600")
         view = memoryview(data)
         while view:
@@ -653,10 +662,45 @@ def write_identity_record(
     return path
 
 
-def remove_identity_record(socket_path: Path) -> None:
-    """Remove the record when the worker exits; absence is not an error."""
+def remove_identity_record(
+    socket_path: Path, *, expected_pid: int | None = None
+) -> None:
+    """Remove the record when the worker exits; absence is not an error.
+
+    When ``expected_pid`` is supplied, unlinks the identity file ONLY when its
+    recorded ``pid`` matches ``expected_pid`` and the inode has not changed, so
+    an older or orphaned worker never removes a replacement worker's record.
+    """
+    path = identity_record_path(socket_path)
+    if expected_pid is not None:
+        try:
+            opened = read_regular_file(path, max_bytes=WORKER_RECORD_MAX_BYTES)
+        except (RecordReadError, OSError):
+            return
+        if opened is None:
+            return
+        raw, info = opened
+        try:
+            record = json.loads(raw.decode("utf-8"))
+        except (RecursionError, ValueError, OSError):
+            return
+        if not isinstance(record, dict):
+            return
+        recorded_pid = record.get("pid")
+        if (
+            not isinstance(recorded_pid, int)
+            or isinstance(recorded_pid, bool)
+            or recorded_pid != expected_pid
+        ):
+            return
+        try:
+            fresh = os.lstat(str(path))
+        except OSError:
+            return
+        if (fresh.st_dev, fresh.st_ino) != (info.st_dev, info.st_ino):
+            return
     try:
-        identity_record_path(socket_path).unlink()
+        path.unlink()
     except FileNotFoundError:
         pass
 
@@ -756,7 +800,7 @@ def _process_command(pid: int) -> tuple[str | None, bool]:
     return None, False
 
 
-def _pid_owns_record(record: Mapping[str, Any]) -> bool:
+def pid_owns_record(record: Mapping[str, Any]) -> bool:
     """Whether a live pid still belongs to the worker that wrote this record.
 
     A bare kill(0) cannot distinguish our worker from a reused pid. The record
@@ -780,8 +824,68 @@ def _pid_owns_record(record: Mapping[str, Any]) -> bool:
     return not reliable
 
 
+_DEFAULT_PID_OWNS_RECORD = pid_owns_record
+#: Backward-compatible alias for callers/tests referencing the private name.
+_pid_owns_record = pid_owns_record
+
+
 def _short_digest(value: Any) -> str:
     return value[:12] if isinstance(value, str) and value else "unreadable"
+
+
+def _stale_finding_for_record(
+    record: Mapping[str, Any],
+    current: Mapping[str, Any],
+    *,
+    fallback_socket: str = "unknown socket",
+) -> str | None:
+    """Inspect one identity record against ``current``; return a finding or None.
+
+    Enforces ``pid_owns_record`` (which checks ``MAX_PID`` to prevent
+    ``OverflowError``, liveness, and non-truncating command-line socket
+    ownership to filter reused PIDs).
+    """
+    ownership_record = record
+    raw_socket = record.get("socket")
+    if (
+        (not isinstance(raw_socket, str) or not raw_socket)
+        and fallback_socket
+        and fallback_socket != "unknown socket"
+    ):
+        ownership_record = dict(record)
+        ownership_record["socket"] = fallback_socket
+    owner_check = (
+        _pid_owns_record
+        if pid_owns_record is _DEFAULT_PID_OWNS_RECORD
+        and _pid_owns_record is not _DEFAULT_PID_OWNS_RECORD
+        else pid_owns_record
+    )
+    if not owner_check(ownership_record):
+        return None
+    pid = record.get("pid")
+    started_digest = record.get("digest")
+    started_pin = record.get("pin") if isinstance(record.get("pin"), dict) else {}
+    recorded_root = record.get("plugin_root")
+    current_digest = current["digest"]
+    current_pin = current["pin"]
+    current_root = current["plugin_root"]
+    reasons: list[str] = []
+    if started_digest != current_digest:
+        reasons.append(
+            f"digest {_short_digest(started_digest)} -> {_short_digest(current_digest)}"
+        )
+    if started_pin != current_pin:
+        reasons.append(
+            f"pin {pin_label(started_pin)} -> {pin_label(current_pin)}"
+        )
+    if isinstance(recorded_root, str) and recorded_root != current_root:
+        reasons.append(f"plugin root {recorded_root} -> {current_root}")
+    if not reasons:
+        return None
+    if started_digest == current_digest:
+        reasons.insert(0, "digest matches")
+    socket_label = raw_socket if isinstance(raw_socket, str) and raw_socket else fallback_socket
+    return f"stale_worker: pid {pid} ({socket_label}): " + "; ".join(reasons)
 
 
 def stale_worker_findings(state_root: Path, plugin_root: Path) -> list[str]:
@@ -794,37 +898,57 @@ def stale_worker_findings(state_root: Path, plugin_root: Path) -> list[str]:
     TreeUnstableError for the doctor to report.
     """
     current = identity_payload(plugin_root)
-    current_digest = current["digest"]
-    current_pin = current["pin"]
-    current_root = current["plugin_root"]
     findings: list[str] = []
     for record in worker_records(state_root):
-        if not _pid_owns_record(record):
-            continue
-        pid = record.get("pid")
-        started_digest = record.get("digest")
-        started_pin = record.get("pin") if isinstance(record.get("pin"), dict) else {}
-        recorded_root = record.get("plugin_root")
-        reasons: list[str] = []
-        if started_digest != current_digest:
-            reasons.append(
-                f"digest {_short_digest(started_digest)} -> {_short_digest(current_digest)}"
-            )
-        if started_pin != current_pin:
-            reasons.append(
-                f"pin {pin_label(started_pin)} -> {pin_label(current_pin)}"
-            )
-        if isinstance(recorded_root, str) and recorded_root != current_root:
-            reasons.append(f"plugin root {recorded_root} -> {current_root}")
-        if not reasons:
-            continue
-        if started_digest == current_digest:
-            reasons.insert(0, "digest matches")
-        findings.append(
-            "stale_worker: pid "
-            f"{pid} ({record.get('socket', 'unknown socket')}): " + "; ".join(reasons)
-        )
+        finding = _stale_finding_for_record(record, current)
+        if finding is not None:
+            findings.append(finding)
     return findings
+
+
+def stale_findings_for_socket(
+    socket_path: Path,
+    plugin_root: Path,
+    *,
+    state_root: Path | None = None,
+) -> list[str]:
+    """Report a stale live worker for one explicit socket path (e.g. custom ``warmSocket``).
+
+    Skips ``*.sock`` sockets inside ``<state_root>/<WORKER_DIR>`` when
+    ``state_root`` is supplied (already covered by :func:`stale_worker_findings`),
+    while still inspecting non-``.sock`` custom sockets under that directory
+    (R17-N1). Enforces the exact same bounded symlink-safe file read,
+    ``MAX_PID`` guard, and PID-reuse command-line ownership check as
+    :func:`stale_worker_findings`.
+    """
+    rec_path = identity_record_path(socket_path)
+    if state_root is not None:
+        try:
+            if (
+                rec_path.parent.resolve() == (Path(state_root) / WORKER_DIR).resolve()
+                and rec_path.name.endswith(".sock.identity.json")
+            ):
+                return []
+        except (OSError, RuntimeError):
+            pass
+    try:
+        opened = read_regular_file(rec_path, max_bytes=WORKER_RECORD_MAX_BYTES)
+    except (RecordReadError, OSError):
+        return []
+    if opened is None:
+        return []
+    raw, _ = opened
+    try:
+        record = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return []
+    if not isinstance(record, dict):
+        return []
+    current = identity_payload(plugin_root)
+    finding = _stale_finding_for_record(
+        record, current, fallback_socket=str(socket_path)
+    )
+    return [finding] if finding is not None else []
 
 
 def worker_identity_limit() -> str:
@@ -848,15 +972,19 @@ def worker_identity_limit() -> str:
 
 __all__ = [
     "WORKER_DIR",
+    "PrivateDirError",
     "TreeUnstableError",
     "clear_cache",
     "digest_of",
     "ensure_adapter_socket_parent",
+    "ensure_private_dir",
     "identity_payload",
     "identity_record_path",
+    "pid_owns_record",
     "pin_identity",
     "pin_label",
     "remove_identity_record",
+    "stale_findings_for_socket",
     "stale_worker_findings",
     "tree_digest",
     "tree_stamp",

@@ -72,15 +72,60 @@ def test_the_record_round_trips_and_is_removed(tmp_path: Path) -> None:
     assert not path.exists()
     assert worker_identity.worker_records(tmp_path / "state") == []
 
+    # TST-B1: strict_existing=True / strict_parent=True must catch special mode bits
+    # (0o2700 setgid, 0o1700 sticky) via stat.S_IMODE without mutating the directory,
+    # and strict_existing=False must strip inherited setgid back to exact 0o700.
+    import stat
+
+    for sp_mode, expected_label in ((0o2700, "mode 2700, expected 0700"), (0o1700, "mode 1700, expected 0700")):
+        sp_dir = tmp_path / f"special-{sp_mode:o}"
+        sp_dir.mkdir(mode=0o700)
+        os.chmod(sp_dir, sp_mode)
+        try:
+            assert stat.S_IMODE(os.lstat(sp_dir).st_mode) == sp_mode
+            with pytest.raises(worker_identity.PrivateDirError) as dir_err:
+                worker_identity.ensure_private_dir(sp_dir, strict_existing=True)
+            assert expected_label in str(dir_err.value)
+            assert "refusing to chmod it" in str(dir_err.value)
+            assert stat.S_IMODE(os.lstat(sp_dir).st_mode) == sp_mode
+
+            with pytest.raises(worker_identity.PrivateDirError) as rec_err:
+                worker_identity.write_identity_record(
+                    sp_dir / "worker.sock", root, strict_parent=True
+                )
+            assert f"mode {sp_mode:04o}" in str(rec_err.value)
+            assert "refusing to chmod it" in str(rec_err.value)
+            assert stat.S_IMODE(os.lstat(sp_dir).st_mode) == sp_mode
+            assert not worker_identity.identity_record_path(sp_dir / "worker.sock").exists()
+        finally:
+            os.chmod(sp_dir, 0o700)
+
+    sgid_parent = tmp_path / "sgid-parent"
+    sgid_parent.mkdir(mode=0o700)
+    os.chmod(sgid_parent, 0o2700)
+    try:
+        inherited_child = sgid_parent / "inherited"
+        os.mkdir(inherited_child, 0o700)
+        os.chmod(inherited_child, 0o2700)
+        assert stat.S_IMODE(os.lstat(inherited_child).st_mode) == 0o2700
+        assert worker_identity.ensure_private_dir(
+            inherited_child, strict_existing=False
+        ) == inherited_child.resolve()
+        assert stat.S_IMODE(os.lstat(inherited_child).st_mode) == 0o700
+    finally:
+        os.chmod(sgid_parent, 0o700)
+
 
 def test_a_live_worker_with_a_different_digest_is_stale(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    assert "pid_owns_record" in worker_identity.__all__
+    assert worker_identity.pid_owns_record is worker_identity._pid_owns_record
     root = tree(tmp_path)
     state = tmp_path / "state"
     socket = state / "pact-harness" / "dsh-1-1.sock"
     worker_identity.write_identity_record(socket, root)
-    monkeypatch.setattr(worker_identity, "_pid_owns_record", lambda record: True)
+    monkeypatch.setattr(worker_identity, "pid_owns_record", lambda record: True)
     assert worker_identity.stale_worker_findings(state, root) == []
     (root / "hooks" / "shared" / "version.py").write_text('MARKER = "B"\n', encoding="utf-8")
     findings = worker_identity.stale_worker_findings(state, root)
@@ -269,6 +314,8 @@ def test_a_real_worker_writes_and_removes_its_identity_record(tmp_path: Path) ->
     finally:
         process.terminate()
         process.wait(timeout=10)
+        if process.stderr is not None:
+            process.stderr.close()
     assert not worker_identity.identity_record_path(socket).exists()
     assert not socket.exists()
     shutil.rmtree(short_root)
@@ -334,6 +381,8 @@ def test_sigterm_during_a_request_still_cleans_up(tmp_path: Path) -> None:
         if process.poll() is None:
             process.kill()
             process.wait(timeout=10)
+        if process.stderr is not None:
+            process.stderr.close()
         shutil.rmtree(short_root, ignore_errors=True)
 
 
@@ -438,6 +487,8 @@ def test_a_huge_pid_record_does_not_crash_the_doctor(
 def test_a_record_write_failure_cleans_up_the_socket(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import shutil
+    import sys
     import tempfile
     from pact_harness.runtime import warm
 
@@ -449,12 +500,25 @@ def test_a_record_write_failure_cleans_up_the_socket(
         raise worker_identity.TreeUnstableError("moved between identity and record")
 
     monkeypatch.setattr(warm, "write_identity_record", unstable)
+    saved_sys_path = list(sys.path)
+    saved_shared = {
+        key: mod
+        for key, mod in sys.modules.items()
+        if key == "shared" or key.startswith("shared.")
+    }
     try:
+        for key in list(sys.modules):
+            if key == "shared" or key.startswith("shared."):
+                sys.modules.pop(key, None)
         with pytest.raises(warm.WarmTransportError):
             warm.serve(socket_path, root)
         assert not socket_path.exists()
     finally:
-        import shutil
+        sys.path[:] = saved_sys_path
+        for key in list(sys.modules):
+            if key == "shared" or key.startswith("shared."):
+                sys.modules.pop(key, None)
+        sys.modules.update(saved_shared)
         shutil.rmtree(short_root, ignore_errors=True)
 
 
@@ -657,6 +721,103 @@ def test_a_swapped_in_live_record_is_not_unlinked(
     assert sibling_path.exists(), "a swapped-in live record must survive"
     assert json.loads(sibling_path.read_text(encoding="utf-8"))["pid"] == os.getpid()
 
+    # SEC-N2: _prune_dead_identity_records re-checks via os.lstat so a path swapped
+    # to a symlink pointing at the original dead-record inode is NOT unlinked.
+    sym_sibling = directory / "dead-sym.sock"
+    sym_path = worker_identity.identity_record_path(sym_sibling)
+    sym_path.write_text(
+        json.dumps({"pid": dead_pid, "socket": str(sym_sibling)}), encoding="utf-8"
+    )
+    moved_target = directory / "moved-dead-target.json"
+
+    def swap_to_symlink(path: Path, *, max_bytes: int):
+        opened = real(path, max_bytes=max_bytes)
+        if opened is not None and path == sym_path:
+            os.replace(path, moved_target)
+            path.symlink_to(moved_target)
+        return opened
+
+    with monkeypatch.context() as mp_sym:
+        mp_sym.setattr(worker_identity, "read_regular_file", swap_to_symlink)
+        worker_identity._prune_dead_identity_records(directory / "current.sock")
+    assert sym_path.is_symlink(), "lstat inode check must refuse to unlink a swapped-in symlink"
+    assert moved_target.is_file()
+
+    # TST-B1 individual-site kill guards for stat.S_IMODE at lines 90, 129, 253, 637:
+    import stat
+    from types import SimpleNamespace
+
+    # Site 90: _validate_private_dir_fd refuses if special bits survive fchmod.
+    s90_dir = tmp_path / "site90"
+    s90_dir.mkdir(mode=0o700)
+    os.chmod(s90_dir, 0o2700)
+    try:
+        with monkeypatch.context() as mp_s90:
+            mp_s90.setattr(worker_identity.os, "chmod", lambda *_a, **_kw: None)
+            mp_s90.setattr(worker_identity.os, "fchmod", lambda *_a, **_kw: None)
+            with pytest.raises(worker_identity.PrivateDirError, match="could not establish mode 0700"):
+                worker_identity._validate_private_dir_fd(s90_dir, os.geteuid())
+    finally:
+        os.chmod(s90_dir, 0o700)
+
+    # Site 129: _validate_existing_private_dir_fd post-open fstat catches special bits.
+    s129_dir = tmp_path / "site129"
+    s129_dir.mkdir(mode=0o700)
+    os.chmod(s129_dir, 0o700)
+    real_os_open = os.open
+
+    def _open_then_setgid(path_arg, flags, *args, **kwargs):
+        fd = real_os_open(path_arg, flags, *args, **kwargs)
+        if Path(path_arg) == s129_dir:
+            os.fchmod(fd, 0o2700)
+        return fd
+
+    try:
+        with monkeypatch.context() as mp_s129:
+            mp_s129.setattr(worker_identity.os, "open", _open_then_setgid)
+            with pytest.raises(worker_identity.PrivateDirError) as s129_err:
+                worker_identity._validate_existing_private_dir_fd(s129_dir, os.geteuid())
+        assert "mode 2700, expected 0700" in str(s129_err.value)
+        assert "refusing to chmod it" in str(s129_err.value)
+    finally:
+        os.chmod(s129_dir, 0o700)
+
+    # Site 253: ensure_private_dir final lstat check catches special bits.
+    s253_dir = tmp_path / "site253"
+    s253_dir.mkdir(mode=0o700)
+    os.chmod(s253_dir, 0o2700)
+    try:
+        with monkeypatch.context() as mp_s253:
+            mp_s253.setattr(worker_identity, "_validate_existing_private_dir_fd", lambda *_a, **_kw: None)
+            with pytest.raises(
+                worker_identity.PrivateDirError, match="private directory mode was not established"
+            ):
+                worker_identity.ensure_private_dir(s253_dir, strict_existing=True)
+    finally:
+        os.chmod(s253_dir, 0o700)
+
+    # Site 637: write_identity_record temp fstat check catches special bits on 0600 temp.
+    s637_dir = tmp_path / "site637"
+    s637_dir.mkdir(mode=0o700)
+    os.chmod(s637_dir, 0o700)
+    real_fstat = os.fstat
+
+    def _fstat_with_setgid_on_reg(fd_arg: int):
+        st = real_fstat(fd_arg)
+        if stat.S_ISREG(st.st_mode):
+            return SimpleNamespace(st_mode=st.st_mode | 0o2000, st_uid=st.st_uid)
+        return st
+
+    with monkeypatch.context() as mp_s637:
+        mp_s637.setattr(worker_identity.os, "fstat", _fstat_with_setgid_on_reg)
+        with pytest.raises(
+            worker_identity.PrivateDirError, match="could not establish identity temp mode 0600"
+        ):
+            worker_identity.write_identity_record(
+                s637_dir / "temp-check.sock", root, strict_parent=True
+            )
+    assert list(s637_dir.iterdir()) == []
+
 
 def test_worker_records_ignores_a_fifo_identity_record(tmp_path: Path) -> None:
     import subprocess
@@ -682,3 +843,161 @@ def test_worker_records_ignores_a_fifo_identity_record(tmp_path: Path) -> None:
     )
     assert process.returncode == 0, process.stderr[-500:]
     assert process.stdout.strip() == b"0 0"
+
+
+def test_stale_findings_for_socket_guards_overflow_pid_reuse_and_detects_live_owner(
+    tmp_path: Path,
+) -> None:
+    """R4-C3: stale_findings_for_socket guards MAX_PID overflow, filters recycled PIDs, and detects real owners."""
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    ext_dir = tmp_path / "external-sock"
+    ext_dir.mkdir()
+    ext_sock = ext_dir / "custom-worker.sock"
+    rec_path = worker_identity.identity_record_path(ext_sock)
+
+    # 1) Out-of-range PID (2**40) must NOT raise OverflowError, and unrelated live PIDs must return [].
+    for ignored_pid in (2**40, os.getpid(), 1):
+        rec_path.write_text(
+            json.dumps(
+                {
+                    "pid": ignored_pid,
+                    "socket": str(ext_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(root),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        assert worker_identity.stale_findings_for_socket(ext_sock, root, state_root=state) == []
+
+    # 2) Live subprocess whose command line contains str(ext_sock) IS reported as stale.
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(ext_sock)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        rec_path.write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "socket": str(ext_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(root),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        findings = worker_identity.stale_findings_for_socket(ext_sock, root, state_root=state)
+        assert len(findings) == 1
+        assert findings[0].startswith(f"stale_worker: pid {proc.pid} ({ext_sock}):")
+
+        # 3) Socket inside <state_root>/pact-harness is skipped when state_root is passed (deduped).
+        default_dir = state / worker_identity.WORKER_DIR
+        default_dir.mkdir(parents=True)
+        default_sock = default_dir / "ag-dup.sock"
+        default_rec = worker_identity.identity_record_path(default_sock)
+        default_rec.write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "socket": str(default_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(root),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        assert worker_identity.stale_findings_for_socket(default_sock, root, state_root=state) == []
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
+def test_r17_n1_stale_findings_for_socket_detects_non_sock_under_worker_dir_and_dedupes_sock(
+    tmp_path: Path,
+) -> None:
+    """R17-N1: non-.sock warmSocket under <state_root>/pact-harness is inspected while .sock is deduplicated."""
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    worker_dir = state / worker_identity.WORKER_DIR
+    worker_dir.mkdir(parents=True)
+
+    non_sock = worker_dir / "ag-warm"
+    dot_sock = worker_dir / "ag-abc.sock"
+    non_sock_rec = worker_identity.identity_record_path(non_sock)
+    dot_sock_rec = worker_identity.identity_record_path(dot_sock)
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(non_sock), str(dot_sock)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for sock_path, rec_path in ((non_sock, non_sock_rec), (dot_sock, dot_sock_rec)):
+            rec_path.write_text(
+                json.dumps(
+                    {
+                        "pid": proc.pid,
+                        "socket": str(sock_path),
+                        "digest": "0" * 64,
+                        "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                        "plugin_root": str(root),
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+        # worker_records / stale_worker_findings scans ONLY *.sock.identity.json (sees ag-abc.sock, not ag-warm).
+        dir_findings = worker_identity.stale_worker_findings(state, root)
+        assert len(dir_findings) == 1
+        assert str(dot_sock) in dir_findings[0]
+        assert str(non_sock) not in dir_findings[0]
+
+        # stale_findings_for_socket detects non-.sock ag-warm under pact-harness/...
+        custom_findings = worker_identity.stale_findings_for_socket(
+            non_sock, root, state_root=state
+        )
+        assert len(custom_findings) == 1
+        assert custom_findings[0].startswith(f"stale_worker: pid {proc.pid} ({non_sock}):")
+
+        # ...while still deduplicating *.sock under pact-harness/ so ag-abc.sock is never emitted twice.
+        assert worker_identity.stale_findings_for_socket(dot_sock, root, state_root=state) == []
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+    # R67-S1: Cyclic symlink plugin_root raises TreeUnstableError (never raw RuntimeError)
+    # across all 5 identity inspection entrypoints.
+    loop_root = tmp_path / "r67-loop"
+    loop_root.mkdir()
+    loop_a = loop_root / "a"
+    loop_b = loop_root / "b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    cyclic_plugin = loop_a / "plugin"
+    with pytest.raises(RuntimeError):
+        cyclic_plugin.resolve()
+    for fn in (
+        worker_identity.tree_stamp,
+        worker_identity.digest_of,
+        worker_identity.tree_digest,
+        worker_identity.pin_identity,
+        worker_identity.identity_payload,
+    ):
+        with pytest.raises(worker_identity.TreeUnstableError):
+            fn(cyclic_plugin)

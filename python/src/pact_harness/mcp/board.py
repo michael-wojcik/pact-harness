@@ -1,4 +1,13 @@
-"""Durable, project-isolated PACT teams, tasks, and message inboxes."""
+"""Durable, project-isolated PACT teams, tasks, and message inboxes.
+
+Location: python/src/pact_harness/mcp/board.py
+Summary: Namespace-isolated executable PACT board engine storing canonical
+         project state under ``<state_root>/<namespace>/board/projects/<hash>/``
+         with strict 0700/0600 O_NOFOLLOW containment, flock locking, teachback
+         and HANDOFF validation, and bound hook inbox drain/acknowledgement.
+Used by: pact_harness.mcp.board_tools, pact_harness.mcp.board_legacy,
+         pact_harness.mcp, Kimi Code board worker, and Antigravity hook bridge.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +23,7 @@ import re
 import secrets
 import stat
 import unicodedata
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
@@ -22,14 +32,30 @@ from . import board_journal
 
 FILE_MODE = 0o600
 DIR_MODE = 0o700
+_VALID_NAMESPACES: frozenset[str] = board_journal.VALID_NAMESPACES
 MAX_STATE_BYTES = 32 * 1024 * 1024
 HOST_MESSAGE_MAX_BYTES = 256 * 1024
 HOST_DRAIN_MAX_BYTES = 8 * 1024 * 1024
 HOST_MESSAGE_FIELDS = ("id", "from", "message", "text", "payload", "task_id", "timestamp")
 STATE_VERSION = 1
 NAME_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+LEAD_AGENT_TYPE = "pact-orchestrator"
+LEAD_IMPERSONATING_TOKENS: frozenset[str] = frozenset(
+    {LEAD_AGENT_TYPE, "team-lead", "lead", "orchestrator"}
+)
 RESERVED_NAMES = frozenset(
-    {"team-lead", "main", "lead", "user", "peer", "external", "unknown", "solo"}
+    {
+        "team-lead",
+        "main",
+        "lead",
+        "orchestrator",
+        "pact-orchestrator",
+        "user",
+        "peer",
+        "external",
+        "unknown",
+        "solo",
+    }
 )
 TEACHBACK_FIELDS = (
     "understanding",
@@ -72,6 +98,41 @@ class BoardError(ValueError):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def strip_pact_namespace(value: str) -> str:
+    """Strip one optional leading ``PACT:``/``pact:`` plugin namespace prefix."""
+    return value[5:] if len(value) >= 5 and value[:5].lower() == "pact:" else value
+
+
+def is_lead_impersonating_value(value: Any) -> bool:
+    """Return True if ``value`` impersonates a lead persona across NFKC/namespace/slug forms.
+
+    Matches all four canonical lead persona tokens (``pact-orchestrator``,
+    ``team-lead``, ``lead``, ``orchestrator``) after NFKC normalization,
+    optional ``PACT:``/``pact:`` namespace stripping, casefolding, and
+    non-alphanumeric-to-hyphen slug collapse (covering underscore, space,
+    punctuation, mixed-case, and fullwidth Unicode variants).
+    """
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    if not cleaned:
+        return False
+    nfkc = unicodedata.normalize("NFKC", cleaned).strip()
+    if not nfkc:
+        return False
+    for candidate in (nfkc, strip_pact_namespace(nfkc).strip()):
+        if not candidate:
+            continue
+        folded = candidate.casefold()
+        if folded in LEAD_IMPERSONATING_TOKENS:
+            return True
+        slug = re.sub(r"[^a-z0-9-]+", "-", folded)
+        slug = re.sub(r"-+", "-", slug).strip("-")
+        if slug in LEAD_IMPERSONATING_TOKENS:
+            return True
+    return False
 
 
 def _now() -> str:
@@ -129,7 +190,24 @@ def _new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def _canonical_project(project_dir: str) -> tuple[str, str]:
+def _validate_namespace(namespace: str) -> str:
+    if not isinstance(namespace, str) or namespace not in _VALID_NAMESPACES:
+        raise BoardError("invalid_namespace", f"unsupported board namespace: {namespace!r}")
+    return namespace
+
+
+def _domain_prefix(namespace: str) -> str:
+    validated = _validate_namespace(namespace)
+    # Preserve Kimi Code's historical digest prefix byte-for-byte.
+    return "pact-kimi-board" if validated == "kimi-code" else f"pact-{validated}-board"
+
+
+def _canonical_project(
+    project_dir: str | Path, *, namespace: str = "kimi-code"
+) -> tuple[str, str]:
+    prefix = _domain_prefix(namespace)
+    if isinstance(project_dir, Path):
+        project_dir = str(project_dir)
     if not isinstance(project_dir, str) or not project_dir:
         raise BoardError("invalid_project", "project_dir is required")
     path = Path(project_dir)
@@ -137,29 +215,41 @@ def _canonical_project(project_dir: str) -> tuple[str, str]:
         raise BoardError("invalid_project", "project_dir must be absolute")
     try:
         canonical = path.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise BoardError("invalid_project", "project_dir must name an existing directory") from exc
     if not canonical.is_dir():
         raise BoardError("invalid_project", "project_dir must name an existing directory")
     text = str(canonical)
-    return text, _digest("pact-kimi-board-project", text)
+    return text, _digest(f"{prefix}-project", text)
 
 
-def _team_identity(project_id: str, session_id: str, team_name: str) -> tuple[str, str]:
+def _team_identity(
+    project_id: str, session_id: str, team_name: str, *, namespace: str = "kimi-code"
+) -> tuple[str, str]:
+    prefix = _domain_prefix(namespace)
     normalized = _slug(team_name)
-    return normalized, _digest("pact-kimi-board-team", project_id, session_id, normalized)
+    return normalized, _digest(f"{prefix}-team", project_id, session_id, normalized)
 
 
-def _member_identity(team_id: str, name: str, role: str) -> str:
-    return "mem_" + _digest("pact-kimi-board-member", team_id, name, role)[:24]
+def _member_identity(
+    team_id: str, name: str, role: str, *, namespace: str = "kimi-code"
+) -> str:
+    prefix = _domain_prefix(namespace)
+    return "mem_" + _digest(f"{prefix}-member", team_id, name, role)[:24]
 
 
-def _message_identity(team_id: str, sequence: int) -> str:
-    return "msg_" + _digest("pact-kimi-board-message", team_id, str(sequence))[:24]
+def _message_identity(
+    team_id: str, sequence: int, *, namespace: str = "kimi-code"
+) -> str:
+    prefix = _domain_prefix(namespace)
+    return "msg_" + _digest(f"{prefix}-message", team_id, str(sequence))[:24]
 
 
-def _hook_binding_key(session_id: str, profile: str, member_name: str) -> str:
-    return _digest("pact-kimi-board-hook", session_id, profile, member_name)
+def _hook_binding_key(
+    session_id: str, profile: str, member_name: str, *, namespace: str = "kimi-code"
+) -> str:
+    prefix = _domain_prefix(namespace)
+    return _digest(f"{prefix}-hook", session_id, profile, member_name)
 
 
 def _empty_state(canonical_path: str, project_id: str) -> dict[str, Any]:
@@ -209,6 +299,11 @@ def _validate_actor_record(value: Any, label: str) -> None:
         _require_text(actor.get(field), f"{label}.{field}")
     if actor["role"] not in {"lead", "teammate"}:
         raise BoardError("malformed_state", f"{label}.role is invalid")
+    if actor["role"] == "teammate":
+        if is_lead_impersonating_value(actor["name"]):
+            raise BoardError("malformed_state", f"{label}.name cannot impersonate lead")
+        if is_lead_impersonating_value(actor["agent_type"]):
+            raise BoardError("malformed_state", f"{label}.agent_type cannot impersonate lead")
     _require_boolean(actor.get("active"), f"{label}.active")
     if actor.get("joined_at") is not None:
         _require_text(actor["joined_at"], f"{label}.joined_at")
@@ -281,7 +376,9 @@ def _validate_pending_journal(value: Any) -> None:
             raise BoardError("malformed_state", f"pending_journal[{index}].type is unsupported")
 
 
-def _validate_state(state: Any, canonical_path: str, project_id: str) -> dict[str, Any]:
+def _validate_state(
+    state: Any, canonical_path: str, project_id: str, *, namespace: str = "kimi-code"
+) -> dict[str, Any]:
     root = _require_mapping(state, "board state")
     if root.get("v") != STATE_VERSION:
         raise BoardError("malformed_state", "unsupported board state version")
@@ -363,7 +460,12 @@ def _validate_state(state: Any, canonical_path: str, project_id: str) -> dict[st
             "profile": actor["agent_type"],
             "member_name": actor["name"],
         })
-        key = _hook_binding_key(binding["session_id"], binding["profile"], binding["member_name"])
+        key = _hook_binding_key(
+            binding["session_id"],
+            binding["profile"],
+            binding["member_name"],
+            namespace=namespace,
+        )
         if key in rebound:
             raise BoardError("malformed_state", "duplicate canonical hook binding")
         rebound[key] = binding
@@ -409,19 +511,22 @@ def _dir_flags() -> int:
 
 
 def _file_flags(extra: int) -> int:
-    return extra | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    return extra | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
 def _check_regular(fd: int, label: str) -> None:
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode):
         raise BoardError("unsafe_state", f"{label} must be a regular file")
-    if stat.S_IMODE(info.st_mode) & 0o077:
+    if stat.S_IMODE(info.st_mode) & 0o7077:
         raise BoardError("unsafe_state", f"{label} permissions must be 0600")
 
 
 @contextmanager
-def _project_directory(root: Path, project_id: str, *, create: bool) -> Iterator[int]:
+def _project_directory(
+    root: Path, project_id: str, *, create: bool, namespace: str = "kimi-code"
+) -> Iterator[int]:
+    validated = _validate_namespace(namespace)
     if create:
         root.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
     try:
@@ -431,10 +536,12 @@ def _project_directory(root: Path, project_id: str, *, create: bool) -> Iterator
     fds = [root_fd]
     try:
         fd = root_fd
-        for part in ("kimi-code", "board", "projects", project_id):
+        for part in (validated, "board", "projects", project_id):
+            created_part = False
             if create:
                 try:
                     os.mkdir(part, DIR_MODE, dir_fd=fd)
+                    created_part = True
                 except FileExistsError:
                     pass
             try:
@@ -442,11 +549,27 @@ def _project_directory(root: Path, project_id: str, *, create: bool) -> Iterator
             except OSError as exc:
                 code = "state_not_found" if exc.errno == errno.ENOENT and not create else "unsafe_state"
                 raise BoardError(code, f"board directory component is unavailable: {part}") from exc
-            info = os.fstat(next_fd)
-            if not stat.S_ISDIR(info.st_mode):
-                raise BoardError("unsafe_state", f"board component is not a directory: {part}")
-            if stat.S_IMODE(info.st_mode) & 0o077:
-                raise BoardError("unsafe_state", f"board directory permissions must be 0700: {part}")
+            try:
+                info = os.fstat(next_fd)
+                if not stat.S_ISDIR(info.st_mode):
+                    raise BoardError("unsafe_state", f"board component is not a directory: {part}")
+                if created_part and stat.S_IMODE(info.st_mode) != DIR_MODE:
+                    try:
+                        os.fchmod(next_fd, DIR_MODE)
+                        info = os.fstat(next_fd)
+                    except OSError as exc:
+                        raise BoardError(
+                            "unsafe_state", f"board directory permissions must be 0700: {part}"
+                        ) from exc
+                if (
+                    stat.S_IMODE(info.st_mode) != DIR_MODE
+                    if created_part
+                    else bool(stat.S_IMODE(info.st_mode) & 0o7077)
+                ):
+                    raise BoardError("unsafe_state", f"board directory permissions must be 0700: {part}")
+            except BaseException:
+                os.close(next_fd)
+                raise
             fds.append(next_fd)
             fd = next_fd
         yield fd
@@ -455,7 +578,13 @@ def _project_directory(root: Path, project_id: str, *, create: bool) -> Iterator
             os.close(descriptor)
 
 
-def _read_state(directory_fd: int, canonical_path: str, project_id: str) -> dict[str, Any]:
+def _read_state(
+    directory_fd: int,
+    canonical_path: str,
+    project_id: str,
+    *,
+    namespace: str = "kimi-code",
+) -> dict[str, Any]:
     try:
         fd = os.open("state.json", _file_flags(os.O_RDONLY), dir_fd=directory_fd)
     except FileNotFoundError as exc:
@@ -474,9 +603,9 @@ def _read_state(directory_fd: int, canonical_path: str, project_id: str) -> dict
         raise BoardError("malformed_state", "board state exceeds the 32 MiB limit")
     try:
         decoded = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise BoardError("malformed_state", "board state is not valid UTF-8 JSON") from exc
-    return _validate_state(decoded, canonical_path, project_id)
+    return _validate_state(decoded, canonical_path, project_id, namespace=namespace)
 
 
 def _write_state(directory_fd: int, state: Mapping[str, Any]) -> None:
@@ -506,12 +635,13 @@ def _write_state(directory_fd: int, state: Mapping[str, Any]) -> None:
 
 
 class Board:
-    def __init__(self, state_root: Path) -> None:
+    def __init__(self, state_root: str | Path, *, namespace: str = "kimi-code") -> None:
+        self.namespace = _validate_namespace(namespace)
         self.state_root = Path(state_root).absolute()
 
     def _transaction(
         self,
-        project_dir: str,
+        project_dir: str | Path,
         operation: Callable[[dict[str, Any]], Any],
         *,
         create: bool = False,
@@ -519,8 +649,10 @@ class Board:
         legacy: bool = False,
         legacy_root: str | None = None,
     ) -> Any:
-        canonical_path, project_id = _canonical_project(project_dir)
-        with _project_directory(self.state_root, project_id, create=create) as directory_fd:
+        canonical_path, project_id = _canonical_project(project_dir, namespace=self.namespace)
+        with _project_directory(
+            self.state_root, project_id, create=create, namespace=self.namespace
+        ) as directory_fd:
             try:
                 lock_fd = os.open(
                     "state.lock",
@@ -535,7 +667,12 @@ class Board:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX)
                 try:
                     try:
-                        state = _read_state(directory_fd, canonical_path, project_id)
+                        state = _read_state(
+                            directory_fd,
+                            canonical_path,
+                            project_id,
+                            namespace=self.namespace,
+                        )
                     except BoardError as exc:
                         if not (create and exc.code == "state_not_found"):
                             raise
@@ -563,7 +700,9 @@ class Board:
                     if legacy:
                         from .board_legacy import LegacyTransaction
 
-                        with LegacyTransaction(self.state_root, state, legacy_root) as projection:
+                        with LegacyTransaction(
+                            self.state_root, state, legacy_root, namespace=self.namespace
+                        ) as projection:
                             projection.project()
                             commit()
                     else:
@@ -576,7 +715,9 @@ class Board:
 
     def _team(self, state: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:
         session_id = _session_id(context["session_id"])
-        team_name, team_id = _team_identity(state["project"]["id"], session_id, context["team"])
+        team_name, team_id = _team_identity(
+            state["project"]["id"], session_id, context["team"], namespace=self.namespace
+        )
         team = state["teams"].get(team_id)
         if team is None or team["session_id"] != session_id or team["name"] != team_name:
             raise BoardError("team_not_found", "team does not exist in this project and session")
@@ -694,7 +835,7 @@ class Board:
 
     def create_team(
         self,
-        project_dir: str,
+        project_dir: str | Path,
         session_id: str,
         team: str,
         lead_name: str = "team-lead",
@@ -704,14 +845,18 @@ class Board:
         _slug(team)
         normalized_lead = _slug(lead_name, allow_lead=True)
         if normalized_lead != "team-lead":
-            raise BoardError("unsupported_lead_name", "Kimi host lead identity must be team-lead")
+            raise BoardError("unsupported_lead_name", "host lead identity must be team-lead")
         token = _new_token()
 
         def create(state: dict[str, Any]) -> dict[str, Any]:
-            name, team_id = _team_identity(state["project"]["id"], session, team)
+            name, team_id = _team_identity(
+                state["project"]["id"], session, team, namespace=self.namespace
+            )
             if team_id in state["teams"]:
                 raise BoardError("team_exists", "team already exists in this project and session")
-            lead_id = _member_identity(team_id, normalized_lead, "lead")
+            lead_id = _member_identity(
+                team_id, normalized_lead, "lead", namespace=self.namespace
+            )
             lead = {
                 "id": lead_id,
                 "name": normalized_lead,
@@ -736,7 +881,9 @@ class Board:
                 "next_message_sequence": 1,
                 "next_event_sequence": 1,
             }
-            binding_key = _hook_binding_key(session, "pact-orchestrator", normalized_lead)
+            binding_key = _hook_binding_key(
+                session, "pact-orchestrator", normalized_lead, namespace=self.namespace
+            )
             existing_binding = state["hook_bindings"].get(binding_key)
             if existing_binding is not None:
                 raise BoardError("session_team_conflict", "this session/profile is already bound to a team")
@@ -779,8 +926,13 @@ class Board:
     ) -> dict[str, Any]:
         normalized = _slug(name)
         normalized_type = _agent_type(agent_type)
-        if normalized_type == "pact-orchestrator":
-            raise BoardError("invalid_agent_type", "teammates cannot bind the orchestrator profile")
+        if is_lead_impersonating_value(normalized):
+            raise BoardError("reserved_name", f"name is reserved: {normalized}")
+        if is_lead_impersonating_value(normalized_type):
+            raise BoardError(
+                "invalid_agent_type",
+                "teammates cannot bind a lead-impersonating profile",
+            )
         token = _new_token()
 
         def add(state: dict[str, Any]) -> dict[str, Any]:
@@ -793,7 +945,9 @@ class Board:
                 (member for member in team["members"].values() if member["name"] == normalized),
                 None,
             )
-            member_id = _member_identity(team["id"], normalized, "teammate")
+            member_id = _member_identity(
+                team["id"], normalized, "teammate", namespace=self.namespace
+            )
             if existing is not None and existing.get("active", True):
                 raise BoardError("member_exists", "an active member already has this name")
             member = {
@@ -805,7 +959,9 @@ class Board:
                 "active": True,
                 "joined_at": None,
             }
-            binding_key = _hook_binding_key(team["session_id"], normalized_type, normalized)
+            binding_key = _hook_binding_key(
+                team["session_id"], normalized_type, normalized, namespace=self.namespace
+            )
             existing_binding = state["hook_bindings"].get(binding_key)
             if existing_binding is not None and existing_binding.get("actor_id") != member_id:
                 raise BoardError("session_team_conflict", "this session/profile/member is already bound")
@@ -841,7 +997,9 @@ class Board:
             if member is None:
                 raise BoardError("actor_not_found", "active teammate does not exist")
             member["active"] = False
-            binding_key = _hook_binding_key(team["session_id"], member["agent_type"], normalized)
+            binding_key = _hook_binding_key(
+                team["session_id"], member["agent_type"], normalized, namespace=self.namespace
+            )
             binding = state["hook_bindings"].get(binding_key)
             if binding is not None and binding.get("actor_id") == member["id"]:
                 del state["hook_bindings"][binding_key]
@@ -1526,7 +1684,10 @@ class Board:
             team, _actor = self._authenticated_team(state, context)
             task = self._task(team, task_id)
             journal_dir = board_journal.session_directory(
-                self.state_root, state["project"]["id"], team["session_id"]
+                self.state_root,
+                state["project"]["id"],
+                team["session_id"],
+                namespace=self.namespace,
             )
             return {
                 "task": self._task_view(team, task),
@@ -1638,7 +1799,7 @@ class Board:
                 self._task(team, task_id)
             sequence = team["next_message_sequence"]
             team["next_message_sequence"] += 1
-            identifier = _message_identity(team["id"], sequence)
+            identifier = _message_identity(team["id"], sequence, namespace=self.namespace)
             record = {
                 "id": identifier,
                 "sequence": sequence,
@@ -1713,7 +1874,7 @@ class Board:
 
 def _session_context(
     board: Board,
-    project_dir: str,
+    project_dir: str | Path,
     session_id: str,
     profile: str,
     *,
@@ -1763,16 +1924,17 @@ def _session_context(
 
 
 def drain_session(
-    state_root: Path,
-    project_dir: str,
+    state_root: str | Path,
+    project_dir: str | Path,
     session_id: str,
     profile: str,
     *,
     member_name: str | None = None,
     limit: int = 100,
+    namespace: str = "kimi-code",
 ) -> dict[str, Any]:
     """Read a native hook's bound inbox without exposing its credential to MCP."""
-    board = Board(state_root)
+    board = Board(state_root, namespace=namespace)
     context = _session_context(board, project_dir, session_id, profile, member_name=member_name)
     result = board.list_messages(context, unread_only=True, limit=limit)
     result["team"] = context["team"]
@@ -1783,15 +1945,16 @@ def drain_session(
 
 
 def acknowledge_session(
-    state_root: Path,
-    project_dir: str,
+    state_root: str | Path,
+    project_dir: str | Path,
     session_id: str,
     profile: str,
-    message_ids: list[str],
+    message_ids: Sequence[str],
     *,
     member_name: str | None = None,
+    namespace: str = "kimi-code",
 ) -> dict[str, Any]:
     """Acknowledge hook-injected messages after the host emits their context."""
-    board = Board(state_root)
+    board = Board(state_root, namespace=namespace)
     context = _session_context(board, project_dir, session_id, profile, member_name=member_name)
-    return board.acknowledge_messages(context, message_ids)
+    return board.acknowledge_messages(context, list(message_ids))
