@@ -48,7 +48,7 @@ def test_doc_and_code_rows_match() -> None:
 
 def test_contract_has_one_row_per_path_and_a_known_owner() -> None:
     names = [row.path for row in state_contract.CONTRACT]
-    assert len(names) == len(set(names)) == 23
+    assert len(names) == len(set(names)) == 27
     for row in state_contract.CONTRACT:
         assert row.owner in state_contract.OWNERS, row.path
 
@@ -193,6 +193,41 @@ def test_kimi_board_and_journal_resolve_under_the_same_project_root(tmp_path: Pa
         ) == (projects,)
 
 
+def test_antigravity_board_and_journal_resolve_under_the_same_project_root(tmp_path: Path) -> None:
+    projects = tmp_path / "state" / "antigravity" / "board" / "projects"
+    for row_id in ("Antigravity PACT board", "Antigravity canonical HANDOFF journal"):
+        assert state_contract.resolve_row(
+            row_id,
+            state_root=tmp_path / "state",
+            env={},
+            home=tmp_path / "home",
+            cwd=tmp_path / "project",
+        ) == (projects,)
+    assert "antigravity" in state_contract.AUDITOR_ALLOWED_TOP
+    assert len(state_contract.AUDITOR_ALLOWED_TOP) == 17
+    plugin_row = next(
+        row for row in state_contract.CONTRACT if row.path == "Antigravity plugin (host config)"
+    )
+    assert "installer destination override" in plugin_row.mechanism
+    assert "zero external symlinks" in plugin_row.mechanism
+    bridge_row = next(
+        row for row in state_contract.CONTRACT if row.path == "antigravity bridge state"
+    )
+    assert "PostInvocation" in bridge_row.mechanism
+    assert ".legacy-projection.lock" in bridge_row.resolved_under
+    assert ".antigravity-worker.start.lock" in bridge_row.resolved_under
+    assert ".antigravity-pending.lock" in bridge_row.resolved_under
+    assert ".antigravity-roles.json.lock" in bridge_row.resolved_under
+    assert ".antigravity-shadow.jsonl.lock" in bridge_row.resolved_under
+    assert "antigravity-shadow.jsonl.1" in bridge_row.resolved_under
+    assert "*.identity.json" in bridge_row.resolved_under
+    board_row = next(
+        row for row in state_contract.CONTRACT if row.path == "Antigravity PACT board"
+    )
+    assert "legacy-project.json" in board_row.resolved_under
+    assert "legacy.lock" in board_row.resolved_under
+
+
 def test_doctor_flags_a_missing_memory_compat_symlink(tmp_path: Path) -> None:
     state = tmp_path / "state"
     canonical = state / "memory" / "memory.db"
@@ -315,6 +350,20 @@ def test_install_paths_already_follow_pact_home_and_dsh_home(tmp_path: Path) -> 
         "DSH profile (host config)", state_root=state, env={}, home=tmp_path
     ) == (tmp_path / ".dsh" / "profiles",)
 
+    # Antigravity state contract entries bind to the real install resolver and pact-harness dir.
+    from pact_harness.install.antigravity import PLUGIN_NAME, resolve_antigravity_home
+
+    agy_env = {"ANTIGRAVITY_CONFIG_DIR": "~/custom-agy"}
+    assert state_contract.resolve_row(
+        "Antigravity plugin (host config)", state_root=state, env=agy_env, home=tmp_path
+    ) == (resolve_antigravity_home(env=agy_env, home=tmp_path) / "plugins" / PLUGIN_NAME,)
+    assert state_contract.resolve_row(
+        "Antigravity plugin (host config)", state_root=state, env={}, home=tmp_path
+    ) == (tmp_path / ".gemini" / "config" / "plugins" / PLUGIN_NAME,)
+    assert state_contract.resolve_row(
+        "antigravity bridge state", state_root=state, env={}, home=tmp_path
+    ) == (state / "pact-harness",)
+
 
 def test_the_auditor_allowlist_is_bound_to_the_contract() -> None:
     # T-B1: a contract row missing from the auditor, or an auditor top with no
@@ -404,11 +453,311 @@ def test_doctor_reports_the_contract_payload(
 
     monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+    for marker in (
+        "PACT_TEST_MEMORY_DIR",
+        "PACT_ADAPTER",
+        "DSH_SESSION_ID",
+        "DSH_PROFILE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_PLUGIN_ROOT",
+        "ANTIGRAVITY_SESSION_ID",
+        "ANTIGRAVITY_CONFIG_DIR",
+        "AGY_SESSION_ID",
+        "CLAUDE_PLUGIN_ROOT",
+        "KIMI_PLUGIN_ROOT",
+    ):
+        monkeypatch.delenv(marker, raising=False)
     code = cli.main(["doctor", "--json"])
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
     assert "compat_root" in payload
     assert sorted(payload["compat_writes"]) == sorted(state_contract.COMPAT_WRITES)
-    assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 23
+    assert len(payload["state_contract"]) == len(state_contract.CONTRACT) == 27
     assert payload["contract_artifact"] == "docs/state-contract.md"
+
+    # R37-S2 / R48-C-S2: source tools/state-contract-lane.sh directly (zero side effects)
+    # and invoke the real sandbox_env() and migration_sandbox_env() functions to prove
+    # ANTIGRAVITY_CONFIG_DIR is pinned under $WORK (outside $PACT_HOME) and host adapter/session
+    # auto-detection env vars are unset so `pact doctor --json` never escapes to the caller's live plugin.
+    repo_root = Path(__file__).resolve().parents[2]
+    lane_script = repo_root / "tools" / "state-contract-lane.sh"
+
+    # Verify sourcing alone causes zero side effects (no output, no EXIT trap, no mktemp).
+    source_only = subprocess.run(
+        ["bash", "-c", 'set -euo pipefail; source "$LANE_SCRIPT"; trap -p EXIT'],
+        cwd=str(repo_root),
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANE_SCRIPT": str(lane_script)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert source_only.returncode == 0, (source_only.stdout, source_only.stderr)
+    assert source_only.stdout == "", source_only.stdout
+    assert source_only.stderr == "", source_only.stderr
+
+    poisoned_agy = tmp_path / "poisoned-agy"
+    broken_plugin = poisoned_agy / "plugins" / "pact"
+    broken_plugin.mkdir(parents=True)
+    (broken_plugin / "plugin.json").write_text("{broken\n", encoding="utf-8")
+    (broken_plugin / "hooks.json").write_text("{broken\n", encoding="utf-8")
+    (broken_plugin / "pact-config.json").write_text("{broken\n", encoding="utf-8")
+
+    host_adapter_vars = (
+        "PACT_ADAPTER",
+        "ANTIGRAVITY_PLUGIN_ROOT",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_SESSION_ID",
+        "AGY_SESSION_ID",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_AGENT",
+        "DSH_SESSION_ID",
+        "DSH_PROFILE",
+        "KIMI_CODE_SESSION_ID",
+        "KIMI_PLUGIN_ROOT",
+        "CLAUDE_PLUGIN_ROOT",
+    )
+    poisoned_env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PYTHONPATH": str(repo_root / "python" / "src"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "LANE_SCRIPT": str(lane_script),
+        "ANTIGRAVITY_CONFIG_DIR": str(poisoned_agy),
+        "PACT_ADAPTER": "antigravity",
+        "ANTIGRAVITY_PLUGIN_ROOT": str(broken_plugin),
+        "ANTIGRAVITY_CONVERSATION_ID": "host-conv",
+        "ANTIGRAVITY_SESSION_ID": "host-sess",
+        "AGY_SESSION_ID": "host-agy",
+        "ANTIGRAVITY_APP_DATA_DIR": str(tmp_path / "host-app-data"),
+        "ANTIGRAVITY_AGENT": "pact-orchestrator",
+        "DSH_SESSION_ID": "host-dsh",
+        "DSH_PROFILE": "host-prof",
+        "KIMI_CODE_SESSION_ID": "host-kimi",
+        "KIMI_PLUGIN_ROOT": str(tmp_path / "host-kimi-plugin"),
+        "CLAUDE_PLUGIN_ROOT": str(tmp_path / "host-claude-plugin"),
+        "PACT_TEST_MEMORY_DIR": str(tmp_path / "host-test-mem"),
+    }
+
+    sb_work = tmp_path / "lane-sandbox-work"
+    sb_work.mkdir()
+    sb_script = (
+        "set -euo pipefail\n"
+        'source "$LANE_SCRIPT"\n'
+        "sandbox_env\n"
+        '"$PYTHON" -c "import json, os, sys; '
+        'open(sys.argv[1], \'w\').write(json.dumps(dict(os.environ)))" "$WORK/env.json"\n'
+        '"$PYTHON" -m pact_harness doctor --json > "$WORK/doctor.json"\n'
+    )
+    sb_res = subprocess.run(
+        ["bash", "-c", sb_script],
+        cwd=str(repo_root),
+        env={**poisoned_env, "WORK": str(sb_work), "PYTHON": sys.executable},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sb_res.returncode == 0, (sb_res.stdout, sb_res.stderr)
+    sb_env = json.loads((sb_work / "env.json").read_text(encoding="utf-8"))
+    assert sb_env["ANTIGRAVITY_CONFIG_DIR"] == str(sb_work / "antigravity-config")
+    assert not Path(sb_env["ANTIGRAVITY_CONFIG_DIR"]).is_relative_to(Path(sb_env["PACT_HOME"]))
+    for key in host_adapter_vars:
+        assert key not in sb_env, (key, sb_env.get(key))
+    sb_doc_text = (sb_work / "doctor.json").read_text(encoding="utf-8")
+    sb_doc = json.loads(sb_doc_text)
+    assert sb_doc["adapter"] == "mcp", sb_doc
+    assert sb_doc.get("antigravity_plugin") is None, sb_doc
+    assert sb_doc["errors"] == [], sb_doc
+    assert str(poisoned_agy) not in sb_doc_text and str(poisoned_agy) not in sb_res.stderr
+
+    mig_work = tmp_path / "lane-migration-work"
+    mig_work.mkdir()
+    mig_script = (
+        "set -euo pipefail\n"
+        'source "$LANE_SCRIPT"\n'
+        "migration_sandbox_env\n"
+        '"$PYTHON" -c "import json, os, sys; '
+        'open(sys.argv[1], \'w\').write(json.dumps(dict(os.environ)))" "$WORK/mig-env.json"\n'
+        '"$PYTHON" -m pact_harness doctor --json > "$WORK/mig-doctor.json"\n'
+    )
+    mig_res = subprocess.run(
+        ["bash", "-c", mig_script],
+        cwd=str(repo_root),
+        env={**poisoned_env, "WORK": str(mig_work), "PYTHON": sys.executable},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert mig_res.returncode == 0, (mig_res.stdout, mig_res.stderr)
+    mig_env = json.loads((mig_work / "mig-env.json").read_text(encoding="utf-8"))
+    assert mig_env["ANTIGRAVITY_CONFIG_DIR"] == str(mig_work / "migration" / "antigravity-config")
+    assert not Path(mig_env["ANTIGRAVITY_CONFIG_DIR"]).is_relative_to(Path(mig_env["PACT_HOME"]))
+    for key in (*host_adapter_vars, "PACT_TEST_MEMORY_DIR"):
+        assert key not in mig_env, (key, mig_env.get(key))
+    mig_doc_text = (mig_work / "mig-doctor.json").read_text(encoding="utf-8")
+    mig_doc = json.loads(mig_doc_text)
+    assert mig_doc["adapter"] == "mcp", mig_doc
+    assert mig_doc.get("antigravity_plugin") is None, mig_doc
+    assert mig_doc["errors"] == [], mig_doc
+    assert str(poisoned_agy) not in mig_doc_text and str(poisoned_agy) not in mig_res.stderr
+
+
+def test_r23_c_s1_resolve_row_is_lazy_for_antigravity_config_dir(tmp_path: Path) -> None:
+    """R23-C-S1: malformed ANTIGRAVITY_CONFIG_DIR must not break unrelated rows or unknown-row KeyError."""
+    from pact_harness.install.antigravity import AntigravityInstallError
+
+    state = tmp_path / "state"
+    home = tmp_path / "home"
+    for bad_agy_dir in ("../escape", "~no_such_user_99999/cfg", "/tmp/evil\x1b[31m"):
+        bad_env = {"ANTIGRAVITY_CONFIG_DIR": bad_agy_dir}
+        assert state_contract.resolve_row(
+            "sessions", state_root=state, env=bad_env, home=home
+        ) == (state / "pact-sessions",)
+        assert state_contract.resolve_row(
+            "DSH profile (host config)", state_root=state, env=bad_env, home=home
+        ) == (home / ".dsh" / "profiles",)
+        assert state_contract.resolve_row(
+            "Kimi PACT board", state_root=state, env=bad_env, home=home
+        ) == (state / "kimi-code" / "board" / "projects",)
+        with pytest.raises(KeyError):
+            state_contract.resolve_row(
+                "nonexistent-row", state_root=state, env=bad_env, home=home
+            )
+        with pytest.raises(AntigravityInstallError):
+            state_contract.resolve_row(
+                "Antigravity plugin (host config)", state_root=state, env=bad_env, home=home
+            )
+
+
+def test_cycle52_r52_n1_tilde_double_slash_contained_in_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cycle 52 (R52-N1/R52-S2/B1/B2): ~//<abs> stays strictly inside home across paths & state_contract, and home=None uses resolve_safe_home."""
+    from pact_harness import paths
+
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    other_home = tmp_path / "other-home"
+    other_home.mkdir()
+    state = tmp_path / "state"
+    state.mkdir()
+
+    # 1) Direct _expand / _expanded containment across ~//, ~///, ~\//, ~\\
+    for raw_val, expected_rel in (
+        ("~//etc/escape", Path("etc/escape")),
+        ("~///tmp/escape", Path("tmp/escape")),
+        ("~\\//tmp/escape", Path("tmp/escape")),
+        ("~\\\\etc/escape", Path("etc/escape")),
+        ("~/", Path(".")),
+        ("~//", Path(".")),
+        ("~\\", Path(".")),
+        ("~", Path(".")),
+        ("~/sub/dir", Path("sub/dir")),
+    ):
+        expected = fake_home if expected_rel == Path(".") else fake_home / expected_rel
+        assert paths._expanded(raw_val, fake_home) == expected, raw_val
+        assert state_contract._expand(raw_val, fake_home) == expected, raw_val
+        assert paths.expand_tilde_path_strict(raw_val, home=fake_home) == expected, raw_val
+
+    assert paths._expanded("/abs/path", fake_home) == Path("/abs/path")
+    assert state_contract._expand("rel/path", fake_home) == Path("rel/path")
+
+    # 2) End-to-end state_contract & paths env expansion never escapes home on ~//<abs>
+    escape_env = {
+        "CLAUDE_PROJECT_DIR": "~//etc/escape",
+        "PACT_TEST_MEMORY_DIR": "~//tmp/escape",
+        "PACT_HOME": "~//tmp/escape",
+    }
+    writes = state_contract.resolved_compat_writes(env=escape_env, home=fake_home, cwd=tmp_path)
+    assert writes["project-memory"].path == fake_home / "etc" / "escape" / ".claude" / "CLAUDE.md"
+    assert writes["memory-db"].path == fake_home / "tmp" / "escape" / "memory.db"
+    assert state_contract.resolve_row(
+        "project memory", state_root=state, env=escape_env, home=fake_home, cwd=tmp_path
+    ) == (fake_home / "etc" / "escape" / ".claude" / "CLAUDE.md",)
+    assert (
+        paths.resolve_state_root(
+            adapter="antigravity", env=escape_env, home=fake_home
+        ).path
+        == fake_home / "tmp" / "escape"
+    )
+
+    # 3) resolve_safe_home & state_contract home=None enforce strict HOME invariants
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", str(other_home))
+        assert paths.resolve_safe_home(env={"HOME": str(fake_home)}) == fake_home
+        writes_env = state_contract.resolved_compat_writes(
+            env={"HOME": str(fake_home)}, cwd=tmp_path
+        )
+        assert writes_env["backlog"].path == fake_home / ".claude" / "pact-backlog"
+        assert state_contract.resolve_row(
+            "backlog", state_root=state, env={"HOME": str(fake_home)}, cwd=tmp_path
+        ) == (fake_home / ".claude" / "pact-backlog",)
+        assert state_contract.contract_problems(
+            state_root=state, env={"HOME": str(fake_home)}, cwd=tmp_path
+        ) == []
+
+    for bad_home in ("", "   ", " /tmp/evil", "relative-home", "/tmp/bad\x00home"):
+        with pytest.raises(ValueError):
+            paths.resolve_safe_home(env={"HOME": bad_home})
+        with pytest.raises(ValueError):
+            paths.resolve_safe_home(home=bad_home)
+        with pytest.raises(ValueError):
+            state_contract.resolved_compat_writes(env={"HOME": bad_home}, cwd=tmp_path)
+        with pytest.raises(ValueError):
+            state_contract.resolve_row("backlog", state_root=state, env={"HOME": bad_home}, cwd=tmp_path)
+        with pytest.raises(ValueError):
+            state_contract.contract_problems(state_root=state, env={"HOME": bad_home}, cwd=tmp_path)
+
+    # R63-C-N1: explicit home= is symmetrically validated via resolve_safe_home()
+    # across resolve_row, resolved_compat_writes, contract_payload, and contract_problems.
+    for bad_explicit_home in (
+        Path("relative-home"),
+        Path("/tmp/a\x00b"),
+        Path(" /tmp/evil"),
+        Path(""),
+    ):
+        with pytest.raises(ValueError):
+            state_contract.resolve_row(
+                "agent memory / ledger", state_root=state, env={}, home=bad_explicit_home
+            )
+        with pytest.raises(ValueError):
+            state_contract.resolve_row(
+                "project memory", state_root=state, env={}, home=bad_explicit_home
+            )
+        with pytest.raises(ValueError):
+            state_contract.resolved_compat_writes(env={}, home=bad_explicit_home, cwd=tmp_path)
+        with pytest.raises(ValueError):
+            state_contract.contract_problems(
+                state_root=state, env={}, home=bad_explicit_home, cwd=tmp_path
+            )
+
+    # Empty ambient os.environ["HOME"] fails closed even when explicit env omits "HOME"
+    with monkeypatch.context() as mp_amb:
+        mp_amb.setenv("HOME", "")
+        with pytest.raises(ValueError):
+            paths.resolve_safe_home(env={})
+        with pytest.raises(ValueError):
+            paths.expand_tilde_path_strict("~/cfg", env={})
+
+    # Lead refinement: valid ambient os.environ["HOME"] still falls through to Path.home()
+    # so monkeypatched/OS Path.home() errors surface, while explicit env["HOME"] bypasses Path.home().
+    with monkeypatch.context() as mp_home_err:
+        mp_home_err.setenv("HOME", str(other_home))
+
+        def _boom_home(cls: type[Path] = Path) -> Path:
+            raise RuntimeError("Could not determine home directory.")
+
+        mp_home_err.setattr(Path, "home", classmethod(_boom_home))
+        assert paths.resolve_safe_home(env={"HOME": str(fake_home)}) == fake_home
+        with pytest.raises(RuntimeError, match="Could not determine home directory"):
+            paths.resolve_safe_home(env={})
+        with pytest.raises(RuntimeError, match="Could not determine home directory"):
+            paths.resolve_safe_home(env=os.environ)
+        with pytest.raises(RuntimeError, match="Could not determine home directory"):
+            paths.expand_tilde_path_strict("~/cfg", env=os.environ)
+
+    # 4) Frozen state-contract count pins remain exact
+    assert len(state_contract.CONTRACT) == 27
+    assert len(state_contract.COMPAT_WRITES) == 4
+    assert len(state_contract.AUDITOR_ALLOWED_TOP) == 17

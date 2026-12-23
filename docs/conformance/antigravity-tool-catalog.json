@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "observed": {
+    "dshVersion": "agy-1.6.1",
+    "profile": "pact-harness native plugin (Tier T2)",
+    "agentPreset": null,
+    "captureScope": "agent",
+    "at": "2026-12-22"
+  },
+  "snapshot": {
+    "source": "Live agy 1.6.1 tool declaration capture (Probe E2 + generate_image verification) and pact_harness.adapters.antigravity.LIVE_NATIVE_TOOLS",
+    "tools": [
+      "ask_question",
+      "call_mcp_tool",
+      "define_subagent",
+      "edit_file",
+      "generate_image",
+      "invoke_subagent",
+      "list_resources",
+      "manage_subagents",
+      "manage_task",
+      "read_file",
+      "read_resource",
+      "run_command",
+      "run_workflow",
+      "schedule",
+      "search_web",
+      "send_message",
+      "swarm",
+      "update_steps",
+      "write_file"
+    ]
+  },
+  "unsupportedCanonical": [
+    {
+      "canonical": "NotebookEdit",
+      "appliesTo": ["antigravity"],
+      "reason": "Antigravity has no native notebook editor tool; edit_file operates on plain files without cell-index NotebookEdit arguments."
+    },
+    {
+      "canonical": "RunCode",
+      "appliesTo": ["antigravity"],
+      "reason": "Antigravity has no RunCode programmatic tool-calling transport; run_command (Bash) is the shell execution channel."
+    },
+    {
+      "canonical": "TaskCreate",
+      "appliesTo": ["antigravity"],
+      "reason": "Antigravity has no native PACT task board; MCP pact_task_create on the Antigravity PACT board is the replacement and is not spoofed as TaskCreate."
+    },
+    {
+      "canonical": "TaskUpdate",
+      "appliesTo": ["antigravity"],
+      "reason": "Antigravity has no native PACT task board; MCP pact_task_update enforces ordering/schema/acceptance predicates directly and is not spoofed as TaskUpdate."
+    },
+    {
+      "canonical": "TaskStop",
+      "appliesTo": ["antigravity"],
+      "reason": "No standalone native TaskStop tool; manage_task(Action='kill') and swarm(action='kill') conditionally canonicalize to TaskStop in python/src/pact_harness/adapters/antigravity.py while their catalog rows track their primary Bash/Agent channels."
+    }
+  ],
+  "tools": [
+    {"native":"run_command","canonical":"Bash","mutating":true,"channel":"tool","policy":"gated","gate":"git_commit_check","appliesTo":["antigravity"],"availability":"live","evidence":"witness","reason":"CommandLine maps to canonical Bash command with Cwd propagation; git_commit_check enforced with proven Claude/Antigravity parity"},
+    {"native":"manage_task","canonical":"Bash","mutating":true,"channel":"tool","policy":"gated","gate":"git_commit_check","appliesTo":["antigravity"],"availability":"live","evidence":"witness","reason":"Action='send_input' maps to Bash (Input->command) reaching git_commit_check; Action='kill' conditionally canonicalizes to TaskStop; list/status pass through unmapped"},
+    {"native":"edit_file","canonical":"Edit","mutating":true,"channel":"tool","policy":"gated","gate":"worktree_guard","appliesTo":["antigravity"],"availability":"live","evidence":"witness","reason":"Path/Target/Replacement and CLAUDE.md multi-hunk Edits map to canonical Edit; worktree_guard and pin gates remain shadow"},
+    {"native":"write_file","canonical":"Write","mutating":true,"channel":"tool","policy":"gated","gate":"worktree_guard","appliesTo":["antigravity"],"availability":"live","evidence":"witness","reason":"Path/Content (plus Append=True CLAUDE.md simulation with F-27 symlink refusal) map to canonical Write; worktree_guard remains shadow"},
+    {"native":"invoke_subagent","canonical":"Agent","mutating":true,"channel":"tool","policy":"gated","gate":"dispatch_gate","appliesTo":["antigravity"],"availability":"live","evidence":"witness","reason":"Subagents[] entries upgrade PreToolUse to agent.spawn.pre; dispatch_gate stays shadow/blocked without a native task board"},
+    {"native":"swarm","canonical":"Agent","mutating":true,"channel":"tool","policy":"gated","gate":"dispatch_gate","appliesTo":["antigravity"],"availability":"live","evidence":"witness","reason":"action='add' upgrades PreToolUse to agent.spawn.pre; action='kill' conditionally canonicalizes to TaskStop; list/status pass through unmapped"},
+    {"native":"send_message","canonical":"SendMessage","mutating":true,"channel":"tool","policy":"gated","gate":"bootstrap_gate","appliesTo":["antigravity"],"availability":"live","evidence":"witness","reason":"Recipient/Message map to canonical SendMessage reaching PreToolUse gates (bootstrap_gate/acceptance_stall_launcher in shadow)"},
+    {"native":"read_file","canonical":"Read","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"witness","reason":"read-only file access; reading installed skills/pact-bootstrap/SKILL.md triggers Claim-on-Bootstrap lead promotion"},
+    {"native":"search_web","canonical":"WebSearch","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"witness","reason":"read-only web search channel"},
+    {"native":"ask_question","canonical":"AskUserQuestion","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"witness","reason":"native user interaction; PostToolUse output format remains unverified (Probe E3), so merge_guard_pre stays shadow","nativeAsk":true},
+    {"native":"define_subagent","canonical":null,"mutating":true,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"witness","reason":"declares a dynamic subagent template without spawning execution; actual spawns fire invoke_subagent"},
+    {"native":"manage_subagents","canonical":null,"mutating":true,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"host subagent management control surface outside canonical PACT tool vocabulary; never granted to generated PACT agent frontmatter"},
+    {"native":"run_workflow","canonical":null,"mutating":true,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"host workflow invocation passes through unmapped (never emits DECLARED_UPSTREAM_ONLY Workflow); nested tool calls fire PreToolUse independently; residual: in a non-persona default agy session (without --agent pact-orchestrator), run_workflow remains host-available outside generated PACT agent frontmatter"},
+    {"native":"schedule","canonical":null,"mutating":true,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"host scheduler tool passes through unmapped (never emits DECLARED_UPSTREAM_ONLY CronCreate/CronDelete); outside PACT board state"},
+    {"native":"update_steps","canonical":null,"mutating":true,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"host UI step-progress display only; not PACT board task state"},
+    {"native":"call_mcp_tool","canonical":null,"mutating":true,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"generic Antigravity MCP dispatch wrapper; PACT MCP server tools are accounted for individually in the 19 bridge rows below"},
+    {"native":"list_resources","canonical":null,"mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"read-only MCP resource discovery"},
+    {"native":"read_resource","canonical":null,"mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"read-only MCP resource read"},
+    {"native":"generate_image","canonical":null,"mutating":true,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"live","evidence":"source","reason":"host image generation tool in agy 1.6.1 passes through unmapped outside canonical PACT tool vocabulary; never granted to generated PACT agent frontmatter"},
+    {"native":"send_command_input","canonical":"Bash","mutating":true,"channel":"tool","policy":"gated","gate":"git_commit_check","appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility alias for Bash stdin input; not present in live agy 1.6.1 toolset"},
+    {"native":"view_file","canonical":"Read","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility read alias; not present in live agy 1.6.1 toolset"},
+    {"native":"write_to_file","canonical":"Write","mutating":true,"channel":"tool","policy":"gated","gate":"worktree_guard","appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility write alias; not present in live agy 1.6.1 toolset"},
+    {"native":"replace_file_content","canonical":"Edit","mutating":true,"channel":"tool","policy":"gated","gate":"worktree_guard","appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility ranged edit alias; not present in live agy 1.6.1 toolset"},
+    {"native":"multi_replace_file_content","canonical":"Edit","mutating":true,"channel":"tool","policy":"gated","gate":"worktree_guard","appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility multi-hunk edit alias; not present in live agy 1.6.1 toolset"},
+    {"native":"find_by_name","canonical":"Glob","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility glob alias; not present in live agy 1.6.1 toolset"},
+    {"native":"list_dir","canonical":"Glob","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility directory listing alias; not present in live agy 1.6.1 toolset"},
+    {"native":"grep_search","canonical":"Grep","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility search alias; not present in live agy 1.6.1 toolset"},
+    {"native":"google_search","canonical":"WebSearch","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility web search alias; not present in live agy 1.6.1 toolset"},
+    {"native":"read_url_content","canonical":"WebFetch","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility web fetch alias; not present in live agy 1.6.1 toolset"},
+    {"native":"lookup_skill","canonical":"Skill","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility skill lookup alias; not present in live agy 1.6.1 toolset"},
+    {"native":"lookup_skills","canonical":"Skill","mutating":false,"channel":"tool","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"packaged","evidence":"witness","declaredOnly":true,"reason":"legacy IDE compatibility multi-skill lookup alias; not present in live agy 1.6.1 toolset"},
+    {"native":"mcp__pact__pact_event","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_event'); advisory evaluation while native hooks.json owns enforcement"},
+    {"native":"mcp__pact__pact_gate","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_gate'); advisory gate check while native PreToolUse hook owns enforcement"},
+    {"native":"mcp__pact__pact_status","canonical":null,"mutating":false,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_status'); read-only harness status report"},
+    {"native":"mcp__pact__pact_journal_append","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_journal_append'); explicit journal append with OS-buffer durability"},
+    {"native":"mcp__pact__pact_journal_read","canonical":null,"mutating":false,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_journal_read'); read-only journal query"},
+    {"native":"mcp__pact__pact_memory_status","canonical":null,"mutating":false,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_memory_status'); status check that never opens the store"},
+    {"native":"mcp__pact__pact_memory_save","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_memory_save'); explicit scoped memory write"},
+    {"native":"mcp__pact__pact_memory_search","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_memory_search'); may initialize store/vectors on first call"},
+    {"native":"mcp__pact__pact_team_create","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_team_create'); Antigravity PACT board atomic team transaction and safe bridge-mirror adoption"},
+    {"native":"mcp__pact__pact_team_get","canonical":null,"mutating":false,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_team_get'); scoped Antigravity board team/audit read"},
+    {"native":"mcp__pact__pact_member_add","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_member_add'); lead-only Antigravity board membership and one-time member token"},
+    {"native":"mcp__pact__pact_member_remove","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_member_remove'); lead-only Antigravity board member deactivation"},
+    {"native":"mcp__pact__pact_task_create","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_task_create'); Antigravity PACT board task transaction (not spoofed as TaskCreate)"},
+    {"native":"mcp__pact__pact_task_update","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_task_update'); Antigravity PACT board teachback/HANDOFF/acceptance validation (not spoofed as TaskUpdate)"},
+    {"native":"mcp__pact__pact_task_list","canonical":null,"mutating":false,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_task_list'); scoped Antigravity board task list"},
+    {"native":"mcp__pact__pact_task_get","canonical":null,"mutating":false,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_task_get'); raw Antigravity board task metadata and journal path read"},
+    {"native":"mcp__pact__pact_message_send","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_message_send'); durable recipient-scoped board message drained by bridge hooks"},
+    {"native":"mcp__pact__pact_message_list","canonical":null,"mutating":false,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_message_list'); recipient-scoped unread-by-default board inbox read"},
+    {"native":"mcp__pact__pact_message_ack","canonical":null,"mutating":true,"channel":"bridge","policy":"exempt","gate":null,"appliesTo":["antigravity"],"availability":"bridge","evidence":"witness","reason":"invoked via call_mcp_tool(ServerName='pact_pact', ToolName='pact_message_ack'); atomic board message acknowledgment paired with post-stdout hook ack"}
+  ]
+}

@@ -139,8 +139,195 @@ _PLATFORM_NOTES = {
         "remains available to a teammate for peer discovery, but it is not PACT roster delivery; "
         "make the lead's dispatch task-text `Your peers:` line from the live roster a PACT "
         "dispatch convention repeated in every Task B description.\n"
-    )
+    ),
 }
+
+
+def antigravity_platform_notes(
+    *,
+    include_mcp: bool = True,
+    include_skills: bool = True,
+    has_bundled_protocols: bool = True,
+    has_bundled_references: bool = True,
+) -> str:
+    """Return Antigravity platform notes, omitting MCP/skills/absent-dir instructions when disabled (R69-Cold-N1, R70-Cold-N1, R82-Cold-N2)."""
+    bundled_dirs = [
+        f"`{dirname}`"
+        for dirname, present in (
+            ("protocols/", has_bundled_protocols),
+            ("skills/", include_skills),
+            ("agents/", True),
+            ("reference/", has_bundled_references),
+        )
+        if present
+    ]
+    dirs_joined = ", ".join(bundled_dirs)
+    dir_noun = "directory" if len(bundled_dirs) == 1 else "directories"
+    link_kinds = "/".join(
+        kind
+        for kind, present in (
+            ("protocol", has_bundled_protocols),
+            ("skill", include_skills),
+            ("agent", True),
+        )
+        if present
+    )
+    if include_skills:
+        bundled_dirs_clause = (
+            f"- In installed Antigravity plugins, {link_kinds} links resolve to the bundled "
+            f"plugin {dir_noun} ({dirs_joined}); standalone "
+            "compiled playbooks keep absolute paths into the vendored PACT tree.\n"
+        )
+        skill_mapping_clause = (
+            "Skill -> /<skill-name> slash command or read_file on skills/<skill-name>/SKILL.md "
+            "(and references/full.md when split for the 24,000-byte body cap).\n"
+        )
+        skills_commands_bullet = (
+            "- Skills and commands: vendored PACT skills are copied as real directories (no symlinks) "
+            "into the plugin's skills/ directory alongside the compiled `/pact-<name>` command skills. "
+            "Oversized skills (>24,000 bytes) keep a concise <=24,000-byte SKILL.md wrapper pointing "
+            "to relative `references/full.md`.\n"
+        )
+    else:
+        bundled_dirs_clause = (
+            f"- In installed Antigravity plugins, {link_kinds} links resolve to the bundled "
+            f"plugin {dir_noun} ({dirs_joined}; `skills/` omitted via "
+            "`--no-skills`); standalone compiled playbooks keep absolute paths into the vendored "
+            "PACT tree.\n"
+        )
+        if has_bundled_protocols:
+            skill_mapping_clause = (
+                "Skill -> omitted for this install (`--no-skills`); read bundled `protocols/` "
+                "directly or re-run without `--no-skills`.\n"
+            )
+            skills_commands_bullet = (
+                "- Skills and commands: omitted for this install (`--no-skills`); do not read "
+                "`skills/` or invoke uninstalled `/pact-*` slash commands — read bundled `protocols/` "
+                "directly or re-run without `--no-skills`.\n"
+            )
+        else:
+            skill_mapping_clause = (
+                "Skill -> omitted for this install (`--no-skills`); re-run without `--no-skills` "
+                "to install bundled skills and commands.\n"
+            )
+            skills_commands_bullet = (
+                "- Skills and commands: omitted for this install (`--no-skills`); do not read "
+                "`skills/` or invoke uninstalled `/pact-*` slash commands — re-run without "
+                "`--no-skills` to install bundled skills and commands.\n"
+            )
+    if include_mcp:
+        reviewer_mcp_clause = (
+            "Read-only reviewers (`pact-auditor`, `pact-security-engineer`) omit "
+            "mutating/shell tools and set `inheritMcp: false`.\n"
+        )
+        mcp_tools_bullet = (
+            "- MCP tools (`call_mcp_tool` on server `pact_pact`, 19 tools total): core harness tools "
+            "(`pact_gate`, `pact_event`, `pact_status`, `pact_journal_append`, `pact_journal_read`, "
+            "`pact_memory_save`, `pact_memory_search`, `pact_memory_status`) plus the 11 PACT Board "
+            "tools (`pact_team_create`, `pact_team_get`, `pact_member_add`, `pact_member_remove`, "
+            "`pact_task_create`, `pact_task_update`, `pact_task_list`, `pact_task_get`, "
+            "`pact_message_send`, `pact_message_list`, `pact_message_ack`) persisted under "
+            "`<state-root>/antigravity/board/`.\n"
+        )
+        post_invocation_drain = (
+            "`PostInvocation` drains queued notices and unread MCP PACT Board messages into "
+            "`injectSteps`. "
+        )
+        task_state_hint = "(use the MCP PACT Board tools or `send_message` for task state).\n"
+        peer_wait_coord = (
+            "durable board coordination uses the MCP PACT Board (`pact_task_*`, `pact_message_*`) "
+            "plus `send_message` rather than native Claude task files. "
+        )
+    else:
+        reviewer_mcp_clause = (
+            "Read-only reviewers (`pact-auditor`, `pact-security-engineer`) omit "
+            "mutating/shell tools, and all agents set `inheritMcp: false` because the "
+            "MCP server is disabled for this install (`--no-mcp`).\n"
+        )
+        mcp_tools_bullet = (
+            "- MCP server: disabled for this install (`--no-mcp`); do not invoke MCP tools — "
+            "re-run without `--no-mcp` to enable core harness and PACT Board MCP tools.\n"
+        )
+        post_invocation_drain = "`PostInvocation` drains queued notices into `injectSteps`. "
+        task_state_hint = "(use `send_message` and session journals for task state).\n"
+        peer_wait_coord = (
+            "task coordination uses `send_message` and session journals "
+            "rather than native Claude task files. "
+        )
+    return (
+        "Platform notes (generated by pact playbook build).\n"
+        f"{bundled_dirs_clause}"
+        "- ToolSearch does not exist on Antigravity; all tools are already loaded. Ignore any "
+        "instruction to load deferred tools with it.\n"
+        "- {arguments} is the placeholder for the user's text in a command body.\n"
+        "- PACT prose uses Claude Code tool names. On live Antigravity (agy 1.6.1) use: "
+        "Bash -> run_command (and manage_task with Action=\"send_input\" for running tasks), "
+        "TaskStop -> manage_task with Action=\"kill\", "
+        "Read -> read_file, "
+        "Write -> write_file, "
+        "Edit -> edit_file, "
+        "Glob / Grep -> run_command (e.g. `find`, `rg`/`grep`) or read_file when read-only, "
+        "WebSearch / WebFetch -> search_web, "
+        "Agent -> invoke_subagent(Subagents=[{\"TypeName\": \"<persona>\", \"Name\": \"<short-name>\", "
+        "\"Prompt\": \"<task>\"}]), "
+        "SendMessage -> send_message, "
+        "AskUserQuestion -> ask_question, "
+        f"{skill_mapping_clause}"
+        "- Active Antigravity built-in toolset granted to pact-orchestrator: read_file, write_file, "
+        "edit_file, run_command, manage_task, search_web, invoke_subagent, define_subagent "
+        "(to declare dynamic subagent templates), send_message, ask_question. "
+        f"{reviewer_mcp_clause}"
+        f"{mcp_tools_bullet}"
+        "- Subagents: specialist personas are installed under agents/*.md with subagent: true, "
+        "and the orchestrator runs via `agy --agent pact-orchestrator` (mainAgent: true). "
+        "There is no --teammate-mode tmux on Antigravity; subagents run inside Antigravity.\n"
+        f"{skills_commands_bullet}"
+        "- Direct python3 helper CLI invocations (`pact_harvest.py`, `session_journal.py`, "
+        "`pact-memory` scripts) run via `run_command`; prefix them with "
+        "`CLAUDE_CONFIG_DIR=\"${PACT_HOME:-$HOME/.pact}\"` so CLI helpers share the active PACT "
+        "state root instead of defaulting to `~/.claude`.\n"
+        "- Honest platform limits (Tier T2): Antigravity hooks.json wires all 6 host hooks "
+        "(`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`). "
+        f"{post_invocation_drain}"
+        "`PostToolUse.result` supplies `run_command` stdout and exit code "
+        "(enabling `PostToolUse:Bash` stdout parsing and `PostToolUseFailure:Bash` synthesis), "
+        "whereas `ask_question` output is not exposed (so `merge_guard_pre` stays shadowed by "
+        "default) and `PostToolUse` stdout does not accept `injectSteps`. `rootConversationId` "
+        "vs `conversationId` provides deterministic lead-vs-teammate identity alongside parent "
+        "`PostToolUse(invoke_subagent)` child-UUID persona mapping. Antigravity has no native task "
+        "board (`TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`) and declares `SessionEnd`, "
+        "`SubagentStart`, `SubagentStop`, `TeammateIdle`, `TaskCompleted`, `PreCompact`, and "
+        "`PostCompact` unsupported "
+        f"{task_state_hint}"
+        "- Team contract (PACT v4.9.5): compiled bodies keep the literal `{team_config_path}` "
+        "placeholder; substitute it manually from the bridge's active state root (`stateRoot` "
+        "in `pact-config.json` when configured, else `PACT_HOME`, else `~/.pact` — never "
+        "hardcode `~/.claude`). When a team config exists, its path is "
+        "`<state-root>/teams/<team_name>/config.json` (`members[]` is a snapshot, not proof of "
+        "a live subagent); omit `Team config: ...` when none exists. These platform notes are "
+        "prepended to `pact-orchestrator` only and carry no live roster, so include the resolved "
+        "`Team config: <path>` line, a `Your peers: ...` line from your live roster, and the "
+        "boundary-drain rule below in every specialist dispatch prompt (including the bootstrap "
+        "secretary spawn).\n"
+        "- Boundary drain (PACT v4.9.5): mirrored `inboxes/<name>.json` files under the team "
+        "directory are static empty existence witnesses "
+        '(`{"name": "<member>", "team": "<team>", "messages": []}`), never populated '
+        "from Antigravity's native `send_message` (which Antigravity delivers directly at turn "
+        "start). Instruct teammates not to report `boundary-drain: inbox empty`, and instead to "
+        "report `boundary-drain: unavailable — mirrored inbox is an existence witness only, not "
+        "populated from native Antigravity messages` at protocol boundaries while proceeding "
+        "fail-safe without marking directives reconciled from the stub.\n"
+        "- Peer-wait alarms & roster delivery (PACT v4.9.5): `missed_wake_scan` runs on "
+        "`SessionStart` and `UserPromptSubmit` (`PreInvocation` when `invocationNum == 0`), and "
+        f"{peer_wait_coord}"
+        "`SubagentStart` (`peer_inject`) "
+        "and `PostCompact` are declared unsupported on Antigravity, so the lead's dispatch "
+        "`Your peers:` line is the primary peer roster channel and no compaction-time alarm or "
+        "roster refresh fires."
+    )
+
+
+_PLATFORM_NOTES["antigravity"] = antigravity_platform_notes(include_mcp=True, include_skills=True)
 
 
 class PlaybookError(PactHarnessError):
@@ -241,6 +428,19 @@ def _read(path: Path) -> str:
         raise PlaybookError(f"cannot read {path}: {exc}") from exc
 
 
+def _resolve_contained(path: Path, root: Path) -> Path:
+    """Resolve ``path`` strictly inside ``root``, rejecting escaping or broken symlinks (R43-C-B2)."""
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise PlaybookError(f"cannot resolve {path}: {exc}") from exc
+    if not resolved.is_relative_to(root):
+        raise PlaybookError(
+            f"playbook source {path} resolves outside {root} ({resolved}); refusing escaping symlink"
+        )
+    return resolved
+
+
 def compile_playbook(
     plugin_root: Path,
     *,
@@ -249,7 +449,10 @@ def compile_playbook(
     commit: str = "",
 ) -> Playbook:
     """Compile the vendored tree for one platform."""
-    root = plugin_root.resolve()
+    try:
+        root = plugin_root.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise PlaybookError(f"cannot resolve plugin root {plugin_root}: {exc}") from exc
     warnings: list[str] = []
     notes: list[str] = []
     #: Every body the kit emits. The prose declarations are counted over these
@@ -257,57 +460,111 @@ def compile_playbook(
     prose_texts: list[str] = []
 
     personas: list[Persona] = []
-    for path in sorted((root / "agents").glob("*.md")):
-        front, body = split_frontmatter(_read(path))
-        name = str(front.get("name") or path.stem)
-        rewritten, _stats = rewrite_text(body, root)
-        prose_texts.append(rewritten)
-        metadata = {key: value for key, value in front.items() if key not in ("name", "description")}
-        personas.append(
-            Persona(
-                name=name,
-                description=str(front.get("description", "")).strip(),
-                body=rewritten,
-                source=f"agents/{path.name}",
-                metadata=metadata,
+    agents_dir = root / "agents"
+    if agents_dir.is_symlink() or agents_dir.exists():
+        resolved_agents_dir = _resolve_contained(agents_dir, root)
+        if not resolved_agents_dir.is_dir():
+            raise PlaybookError(f"agents path is not a directory: {agents_dir}")
+        for path in sorted(resolved_agents_dir.glob("*.md")):
+            resolved_path = _resolve_contained(path, root)
+            if not resolved_path.is_file():
+                raise PlaybookError(f"agent source is not a file: {path}")
+            front, body = split_frontmatter(_read(resolved_path))
+            name = str(front.get("name") or path.stem)
+            rewritten, _stats = rewrite_text(body, root)
+            prose_texts.append(rewritten)
+            metadata = {
+                key: value for key, value in front.items() if key not in ("name", "description")
+            }
+            personas.append(
+                Persona(
+                    name=name,
+                    description=str(front.get("description", "")).strip(),
+                    body=rewritten,
+                    source=f"agents/{path.name}",
+                    metadata=metadata,
+                )
             )
-        )
     if not personas:
         raise PlaybookError(f"no agent personas found under {root / 'agents'}")
 
     commands: list[Command] = []
-    for path in sorted((root / "commands").glob("*.md")):
-        if path.name in EXCLUDED_COMMANDS:
-            notes.append(f"excluded commands/{path.name}: not applicable off Claude Code")
-            continue
-        front, body = split_frontmatter(_read(path))
-        rewritten, _stats = rewrite_text(body, root)
-        prose_texts.append(rewritten)
-        commands.append(
-            Command(
-                name=_command_name(path.stem),
-                description=str(front.get("description", "")).strip(),
-                argument_hint=str(front.get("argument-hint", "")).strip(),
-                body=rewritten,
-                source=f"commands/{path.name}",
+    commands_dir = root / "commands"
+    if commands_dir.is_symlink() or commands_dir.exists():
+        resolved_commands_dir = _resolve_contained(commands_dir, root)
+        if not resolved_commands_dir.is_dir():
+            raise PlaybookError(f"commands path is not a directory: {commands_dir}")
+        for path in sorted(resolved_commands_dir.glob("*.md")):
+            resolved_path = _resolve_contained(path, root)
+            if not resolved_path.is_file():
+                raise PlaybookError(f"command source is not a file: {path}")
+            if path.name in EXCLUDED_COMMANDS:
+                notes.append(f"excluded commands/{path.name}: not applicable off Claude Code")
+                continue
+            front, body = split_frontmatter(_read(resolved_path))
+            rewritten, _stats = rewrite_text(body, root)
+            prose_texts.append(rewritten)
+            commands.append(
+                Command(
+                    name=_command_name(path.stem),
+                    description=str(front.get("description", "")).strip(),
+                    argument_hint=str(front.get("argument-hint", "")).strip(),
+                    body=rewritten,
+                    source=f"commands/{path.name}",
+                )
             )
-        )
 
     skills: list[SkillSummary] = []
-    for path in sorted((root / "skills").glob("*/SKILL.md")):
-        front, _ = split_frontmatter(_read(path))
-        name = str(front.get("name") or path.parent.name)
-        skills.append(
-            SkillSummary(
-                name=name,
-                description=str(front.get("description", "")).strip(),
-                path=str(path.parent),
-                source=f"skills/{path.parent.name}/SKILL.md",
+    skills_dir = root / "skills"
+    if skills_dir.is_symlink() or skills_dir.exists():
+        resolved_skills_dir = _resolve_contained(skills_dir, root)
+        if not resolved_skills_dir.is_dir():
+            raise PlaybookError(f"skills path is not a directory: {skills_dir}")
+        for path in sorted(resolved_skills_dir.glob("*/SKILL.md")):
+            resolved_skill_dir = _resolve_contained(path.parent, root)
+            resolved_skill_md = _resolve_contained(path, resolved_skill_dir)
+            if not resolved_skill_md.is_file():
+                raise PlaybookError(f"skill source is not a file: {path}")
+            front, _ = split_frontmatter(_read(resolved_skill_md))
+            name = str(front.get("name") or path.parent.name)
+            skills.append(
+                SkillSummary(
+                    name=name,
+                    description=str(front.get("description", "")).strip(),
+                    path=str(path.parent),
+                    source=f"skills/{path.parent.name}/SKILL.md",
+                )
             )
-        )
 
-    protocols = tuple(sorted(path.stem for path in (root / "protocols").glob("*.md")))
-    references = tuple(sorted(path.stem for path in (root / "reference").glob("*.md")))
+    protocols_dir = root / "protocols"
+    if protocols_dir.is_symlink() or protocols_dir.exists():
+        resolved_protocols_dir = _resolve_contained(protocols_dir, root)
+        if not resolved_protocols_dir.is_dir():
+            raise PlaybookError(f"protocols path is not a directory: {protocols_dir}")
+        protocol_stems: list[str] = []
+        for path in sorted(resolved_protocols_dir.glob("*.md")):
+            resolved_path = _resolve_contained(path, root)
+            if not resolved_path.is_file():
+                raise PlaybookError(f"protocol source is not a file: {path}")
+            protocol_stems.append(path.stem)
+        protocols = tuple(sorted(protocol_stems))
+    else:
+        protocols = ()
+
+    reference_dir = root / "reference"
+    if reference_dir.is_symlink() or reference_dir.exists():
+        resolved_reference_dir = _resolve_contained(reference_dir, root)
+        if not resolved_reference_dir.is_dir():
+            raise PlaybookError(f"reference path is not a directory: {reference_dir}")
+        reference_stems: list[str] = []
+        for path in sorted(resolved_reference_dir.glob("*.md")):
+            resolved_path = _resolve_contained(path, root)
+            if not resolved_path.is_file():
+                raise PlaybookError(f"reference source is not a file: {path}")
+            reference_stems.append(path.stem)
+        references = tuple(sorted(reference_stems))
+    else:
+        references = ()
 
     # G-15: platform-only prose is classified, not rewritten. A declared token
     # with its pinned count is silent; a drifted count or an undeclared token is

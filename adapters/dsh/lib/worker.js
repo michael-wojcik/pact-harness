@@ -18,7 +18,15 @@
 
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
-import { mkdirSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fchmodSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -32,14 +40,189 @@ const CHILD_EXIT_TIMEOUT_MS = 5000;
 //: gate; the bound only stops a pathological tree that keeps changing.
 export const MAX_TREE_RETRIES = 4;
 
+/** Resolve user home directory strictly, aligned with Python `paths.resolve_safe_home()`. */
+function resolveSafeHome() {
+  const isValidHome = (raw) =>
+    typeof raw === 'string' &&
+    raw.length > 0 &&
+    raw.trim().length > 0 &&
+    !raw.includes('\0') &&
+    path.isAbsolute(raw);
+  if (Object.prototype.hasOwnProperty.call(process.env, 'HOME') && process.env.HOME !== undefined) {
+    const raw = process.env.HOME;
+    return isValidHome(raw) ? raw : null;
+  }
+  try {
+    const osHome = os.homedir();
+    return isValidHome(osHome) ? osHome : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when `directory` resolves to filesystem root, process CWD, or user HOME (fail-closed on realpath errors). */
+export function isCwdOrHome(directory) {
+  let resolved;
+  try {
+    resolved = realpathSync(directory);
+  } catch {
+    return true;
+  }
+  if (path.parse(resolved).root === resolved) return true;
+  try {
+    if (resolved === realpathSync(process.cwd())) return true;
+  } catch {
+    // ignore unreadable cwd
+  }
+  const safeHome = resolveSafeHome();
+  if (safeHome !== null) {
+    try {
+      if (resolved === realpathSync(safeHome)) return true;
+    } catch {
+      // ignore unresolvable home candidate
+    }
+  }
+  return false;
+}
+
+/**
+ * Create (if missing) and atomically validate/tighten a private harness or socket
+ * directory via `O_NOFOLLOW | O_DIRECTORY` + `fstatSync` + `fchmodSync`, aligned
+ * with `python/src/pact_harness/runtime/warm.py::_validate_or_prepare_socket_parent`.
+ *
+ * Refuses `..` segments, symlinks, non-directories, foreign ownership, special mode
+ * bits (`0o7000`), group/world-writable directories (`0o022`), and arbitrary
+ * pre-existing permissive directories (such as `$HOME`, CWD, or custom non-`pact-harness`
+ * dirs) without calling `fchmodSync`. Only a newly created directory or a dedicated
+ * legacy `pact-harness` directory (not `$HOME` or CWD) with non-writable extra bits
+ * (e.g. `0o755`) is tightened to `0o700`.
+ */
+export function ensurePrivateHarnessDir(directory, { label } = {}) {
+  if (typeof directory !== 'string' || !directory.trim() || directory.includes('\0')) {
+    const fallbackLabel = label || 'pact-harness';
+    throw new Error(`refusing invalid ${fallbackLabel} directory: ${String(directory)}`);
+  }
+  const nonEmptySegs = directory.split(/[\\/]+/).filter(Boolean);
+  const targetDir =
+    directory.replace(/[\\/]+$/, '') || (directory.startsWith('/') ? '/' : directory);
+  const dirLabel =
+    label || (path.basename(targetDir) === 'pact-harness' ? 'pact-harness' : 'socket');
+  if (nonEmptySegs.includes('..') || (directory !== '.' && nonEmptySegs.includes('.'))) {
+    throw new Error(`refusing relative dot segment in ${dirLabel} directory: ${directory}`);
+  }
+  let created = false;
+  try {
+    mkdirSync(targetDir, { mode: 0o700 });
+    created = true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      const parent = path.dirname(targetDir);
+      if (parent && parent !== targetDir) {
+        mkdirSync(parent, { recursive: true });
+      }
+      try {
+        mkdirSync(targetDir, { mode: 0o700 });
+        created = true;
+      } catch (retryError) {
+        if (retryError?.code !== 'EEXIST') throw retryError;
+      }
+    } else if (error?.code !== 'EEXIST') {
+      throw error;
+    }
+  }
+  const flags =
+    fsConstants.O_RDONLY |
+    (fsConstants.O_DIRECTORY || 0) |
+    (fsConstants.O_NOFOLLOW || 0);
+  let fd;
+  try {
+    fd = openSync(targetDir, flags);
+  } catch (error) {
+    if (error && (error.code === 'ELOOP' || error.code === 'ENOTDIR')) {
+      throw new Error(
+        `refusing symlinked or non-directory ${dirLabel} path: ${directory}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isDirectory()) {
+      throw new Error(`refusing non-directory ${dirLabel} path: ${directory}`);
+    }
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new Error(`refusing ${dirLabel} directory not owned by current user: ${directory}`);
+    }
+    const mode = st.mode & 0o7777;
+    if (!created) {
+      if ((mode & 0o7000) !== 0) {
+        throw new Error(
+          `refusing ${dirLabel} directory with special mode bits 0o${mode.toString(8)}: ${directory}`,
+        );
+      }
+      if ((mode & 0o022) !== 0) {
+        throw new Error(`refusing group- or world-writable ${dirLabel} directory: ${directory}`);
+      }
+      if ((mode & 0o077) !== 0) {
+        const normalized = path.normalize(targetDir);
+        const isDedicatedPactDir =
+          path.basename(targetDir) === 'pact-harness' &&
+          targetDir !== '.' &&
+          normalized !== '.' &&
+          !isCwdOrHome(targetDir);
+        if (!isDedicatedPactDir) {
+          throw new Error(
+            `refusing overly permissive ${dirLabel} directory mode 0o${mode.toString(8)}: ${directory}`,
+          );
+        }
+        fchmodSync(fd, 0o700);
+        const verified = fstatSync(fd).mode & 0o7777;
+        if (verified !== 0o700) {
+          throw new Error(
+            `unable to secure ${dirLabel} directory to 0o700 (got 0o${verified.toString(8)}): ${directory}`,
+          );
+        }
+      }
+    } else if (mode !== 0o700) {
+      fchmodSync(fd, 0o700);
+      const verified = fstatSync(fd).mode & 0o7777;
+      if (verified !== 0o700) {
+        throw new Error(
+          `unable to secure ${dirLabel} directory to 0o700 (got 0o${verified.toString(8)}): ${directory}`,
+        );
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Validate a raw stateRoot string before path.join collapses dot segments. */
+export function validateStateRoot(stateRoot) {
+  if (typeof stateRoot !== 'string' || !stateRoot.trim() || stateRoot !== stateRoot.trim()) {
+    throw new Error('refusing invalid stateRoot: must be a non-empty string without surrounding whitespace');
+  }
+  if (stateRoot.includes('\0')) {
+    throw new Error('refusing invalid stateRoot: contains NUL byte');
+  }
+  if (stateRoot.split(/[\\/]+/).some((seg) => seg === '.' || seg === '..')) {
+    throw new Error(`refusing invalid stateRoot with relative dot segment: ${stateRoot}`);
+  }
+  return stateRoot;
+}
+
 let socketCounter = 0;
 
 /** A per-process socket path short enough for a unix socket. */
 export function socketPathFor(stateRoot, pid = process.pid) {
+  if (stateRoot !== undefined && stateRoot !== null) {
+    const validRoot = validateStateRoot(stateRoot);
+    socketCounter += 1;
+    return path.join(validRoot, 'pact-harness', `dsh-${pid}-${socketCounter}.sock`);
+  }
   socketCounter += 1;
-  const stem = `dsh-${pid}-${socketCounter}.sock`;
-  if (stateRoot) return path.join(String(stateRoot), 'pact-harness', stem);
-  return path.join(os.tmpdir(), 'pact-harness', stem);
+  return path.join(os.tmpdir(), 'pact-harness', `dsh-${pid}-${socketCounter}.sock`);
 }
 
 /** Send one JSON request over a unix socket and read one JSON response. */
@@ -182,8 +365,28 @@ export class HarnessWorker {
   async #start() {
     this.generation += 1;
     this.stopping = false;
+    if (this.stateRoot !== undefined && this.stateRoot !== null) {
+      validateStateRoot(this.stateRoot);
+    }
     this.socketPath = this.#nextSocketPath(this.generation === 1);
-    mkdirSync(path.dirname(this.socketPath), { recursive: true });
+    const rawSocketPath = String(this.socketPath ?? '');
+    const socketBase = path.basename(rawSocketPath);
+    if (
+      !rawSocketPath.trim() ||
+      rawSocketPath.includes('\0') ||
+      rawSocketPath.endsWith('/') ||
+      rawSocketPath.endsWith('\\') ||
+      !socketBase ||
+      socketBase === '.' ||
+      socketBase === '..' ||
+      rawSocketPath.split(/[\\/]+/).some((seg) => seg === '.' || seg === '..')
+    ) {
+      throw new Error(`refusing invalid warm socket path: ${rawSocketPath}`);
+    }
+    const socketDir = path.dirname(rawSocketPath);
+    ensurePrivateHarnessDir(socketDir, {
+      label: path.basename(socketDir) === 'pact-harness' ? 'pact-harness' : 'socket',
+    });
     const args = ['-m', 'pact_harness', 'serve', '--socket', this.socketPath];
     if (this.pluginRoot) args.push('--plugin-root', String(this.pluginRoot));
     const child = spawn(this.python, args, {

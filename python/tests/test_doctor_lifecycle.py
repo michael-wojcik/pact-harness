@@ -23,13 +23,23 @@ def prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PACT_HOME", str(state))
     monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-config"))
     for marker in (
         "PACT_TEST_MEMORY_DIR",
+        "PACT_PLUGIN_ROOT",
         "CLAUDE_CONFIG_DIR",
         "CLAUDE_PLUGIN_ROOT",
+        "KIMI_CODE_HOME",
+        "KIMI_PLUGIN_ROOT",
         "PACT_ADAPTER",
         "DSH_SESSION_ID",
         "DSH_PROFILE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_PLUGIN_ROOT",
+        "AGY_SESSION_ID",
     ):
         monkeypatch.delenv(marker, raising=False)
     return home, state
@@ -266,6 +276,19 @@ def test_lifecycle_surface_is_dsh_only(
     assert payload["lifecycle"] is not None
     assert payload["wake_ledger"] is not None
     assert payload["agent_memory"] is not None
+
+    # G-61: antigravity also receives the PACT-generic journal block while
+    # keeping DSH-only lifecycle fields null.
+    code = cli.main(["doctor", "--json", "--adapter", "antigravity"])
+    assert code == 0
+    agy_payload = json.loads(capsys.readouterr().out)
+    assert agy_payload["lifecycle"] is None
+    assert agy_payload["wake_ledger"] is None
+    assert agy_payload["agent_memory"] is None
+    assert agy_payload["agent_memory_root"] is None
+    assert isinstance(agy_payload["journal"], dict)
+    assert agy_payload["journal"]["scanned"] is True
+    assert agy_payload["journal"]["journals"] == 0
 
 
 def test_doctor_adapter_auto_detection_is_controlled(
@@ -725,3 +748,301 @@ def test_doctor_journal_has_no_ignore_list_for_the_known_anomaly(
     assert strict_code == 1
     assert "work_outside_session" in journal_rules(strict["journal"])
 
+
+def test_doctor_reports_stale_antigravity_warm_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F-06: doctor wires worker_identity.stale_worker_findings for adapter == 'antigravity'."""
+    from pact_harness import paths
+    from pact_harness.runtime import worker_identity
+
+    _home, state = prepare(tmp_path, monkeypatch)
+    root = paths.find_harness_root()
+    assert root is not None
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    assert plugin is not None and plugin.is_dir()
+
+    sock = state / "pact-harness" / "antigravity.sock"
+    worker_identity.write_identity_record(sock, plugin)
+    record_path = worker_identity.identity_record_path(sock)
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["digest"] = "0" * 64
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(worker_identity, "_pid_owns_record", lambda _rec: True)
+
+    code, payload = run_doctor(capsys, adapter="antigravity")
+    assert code == 0, payload["errors"]
+    assert payload["worker_identity"] is not None
+    assert payload["worker_identity"]["findings"]
+    assert any(
+        item.startswith("stale_worker:") for item in payload["worker_identity"]["findings"]
+    )
+    assert any(item.startswith("stale_worker:") for item in payload["warnings"])
+
+
+def test_doctor_antigravity_r15_n4_parity_matrix_rejects_renamed_registrations_events_and_flipped_applicability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R15-N4: `pact doctor --adapter antigravity` cross-checks actual event/registration/module identities and applicability, not just counts."""
+    import copy
+
+    from pact_harness import paths
+
+    prepare(tmp_path, monkeypatch)
+    real_root = paths.find_harness_root()
+    assert real_root is not None
+    fake_root = tmp_path / "fake-root-r15-n4"
+    shutil.copytree(real_root / "docs" / "conformance", fake_root / "docs" / "conformance")
+    (fake_root / "docs" / "platforms").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        real_root / "docs" / "platforms" / "antigravity.md",
+        fake_root / "docs" / "platforms" / "antigravity.md",
+    )
+    shutil.copytree(real_root / "harness", fake_root / "harness")
+    (fake_root / "python").symlink_to(real_root / "python", target_is_directory=True)
+    (fake_root / "vendor").symlink_to(real_root / "vendor", target_is_directory=True)
+    # Positive control: untouched real harness root passes doctor cleanly with parity_matrix populated,
+    # and untouched fake_root also produces zero parity_matrix_invalid errors.
+    code_real, payload_real = run_doctor(capsys, adapter="antigravity")
+    assert code_real == 0, payload_real["errors"]
+    assert payload_real["parity_matrix"] is not None
+
+    monkeypatch.setattr(cli, "find_harness_root", lambda: fake_root)
+
+    parity_file = fake_root / "docs" / "conformance" / "antigravity-parity-matrix.json"
+    orig_matrix = json.loads(parity_file.read_text(encoding="utf-8"))
+
+    _code_fake_ok, payload_fake_ok = run_doctor(capsys, adapter="antigravity")
+    assert payload_fake_ok["parity_matrix"] is not None
+    assert not any(
+        err.startswith("parity_matrix_invalid:") for err in payload_fake_ok["errors"]
+    ), payload_fake_ok["errors"]
+
+    # (a) Renamed hook in `registrations` keeping total count (35) unchanged.
+    mut_reg = copy.deepcopy(orig_matrix)
+    mut_reg["registrations"][0]["hook"] = "forged_renamed_hook"
+    parity_file.write_text(json.dumps(mut_reg, indent=2) + "\n", encoding="utf-8")
+    code_reg, payload_reg = run_doctor(capsys, adapter="antigravity")
+    assert code_reg == 1, payload_reg["errors"]
+    assert payload_reg["parity_matrix"] is None
+    assert any(
+        err.startswith("parity_matrix_invalid: registrations ")
+        and "forged_renamed_hook" in err
+        for err in payload_reg["errors"]
+    ), payload_reg["errors"]
+
+    # (b) Swapped `applicability` between a "run" and a "disable" module keeping 21/8 counts unchanged.
+    mut_app = copy.deepcopy(orig_matrix)
+    run_idx = next(i for i, row in enumerate(mut_app["modules"]) if row["applicability"] == "run")
+    dis_idx = next(
+        i for i, row in enumerate(mut_app["modules"]) if row["applicability"] == "disable"
+    )
+    run_mod = mut_app["modules"][run_idx]["module"]
+    dis_mod = mut_app["modules"][dis_idx]["module"]
+    mut_app["modules"][run_idx]["applicability"] = "disable"
+    mut_app["modules"][dis_idx]["applicability"] = "run"
+    parity_file.write_text(json.dumps(mut_app, indent=2) + "\n", encoding="utf-8")
+    code_app, payload_app = run_doctor(capsys, adapter="antigravity")
+    assert code_app == 1, payload_app["errors"]
+    assert payload_app["parity_matrix"] is None
+    assert any(
+        f"parity_matrix_invalid: modules.{run_mod}.applicability=" in err
+        for err in payload_app["errors"]
+    ), payload_app["errors"]
+    assert any(
+        f"parity_matrix_invalid: modules.{dis_mod}.applicability=" in err
+        for err in payload_app["errors"]
+    ), payload_app["errors"]
+
+    # (c) Renamed event in `events` keeping len(events)==13 and sum(registrations)==35 unchanged.
+    mut_ev = copy.deepcopy(orig_matrix)
+    mut_ev["events"][0]["event"] = "ForgedRenamedEvent"
+    parity_file.write_text(json.dumps(mut_ev, indent=2) + "\n", encoding="utf-8")
+    code_ev, payload_ev = run_doctor(capsys, adapter="antigravity")
+    assert code_ev == 1, payload_ev["errors"]
+    assert payload_ev["parity_matrix"] is None
+    assert any(
+        err.startswith("parity_matrix_invalid: events contains unknown event(s):")
+        and "ForgedRenamedEvent" in err
+        for err in payload_ev["errors"]
+    ), payload_ev["errors"]
+
+
+def test_doctor_antigravity_r16_s1_n1_none_safe_reg_sort_and_sanitized_duplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R16-S1 + R16-N1: registration diff sorting handles mixed None/str matchers without TypeError and sanitizes ANSI in duplicate events/modules."""
+    import copy
+
+    from pact_harness import paths
+
+    prepare(tmp_path, monkeypatch)
+    real_root = paths.find_harness_root()
+    assert real_root is not None
+    fake_root = tmp_path / "fake-root-r16-s1-n1"
+    shutil.copytree(real_root / "docs" / "conformance", fake_root / "docs" / "conformance")
+    (fake_root / "docs" / "platforms").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        real_root / "docs" / "platforms" / "antigravity.md",
+        fake_root / "docs" / "platforms" / "antigravity.md",
+    )
+    shutil.copytree(real_root / "harness", fake_root / "harness")
+    (fake_root / "python").symlink_to(real_root / "python", target_is_directory=True)
+    (fake_root / "vendor").symlink_to(real_root / "vendor", target_is_directory=True)
+    monkeypatch.setattr(cli, "find_harness_root", lambda: fake_root)
+
+    parity_file = fake_root / "docs" / "conformance" / "antigravity-parity-matrix.json"
+    orig_matrix = json.loads(parity_file.read_text(encoding="utf-8"))
+
+    # (a) R16-S1: two registrations sharing (event="PreToolUse", hook="same_hook") with
+    #     matcher=None vs matcher="Bash" must sort cleanly without TypeError.
+    mut_sort = copy.deepcopy(orig_matrix)
+    mut_sort["registrations"][0]["event"] = "PreToolUse"
+    mut_sort["registrations"][0]["hook"] = "same_hook"
+    mut_sort["registrations"][0]["matcher"] = None
+    mut_sort["registrations"][1]["event"] = "PreToolUse"
+    mut_sort["registrations"][1]["hook"] = "same_hook"
+    mut_sort["registrations"][1]["matcher"] = "Bash"
+    parity_file.write_text(json.dumps(mut_sort, indent=2) + "\n", encoding="utf-8")
+    code_sort, payload_sort = run_doctor(capsys, adapter="antigravity")
+    assert code_sort == 1, payload_sort["errors"]
+    assert payload_sort["parity_matrix"] is None
+    assert any(
+        err.startswith("parity_matrix_invalid: registrations contains unexpected entry(ies):")
+        and "PreToolUse:same_hook" in err
+        for err in payload_sort["errors"]
+    ), payload_sort["errors"]
+
+    # (b) R16-N1: ANSI escape sequences in duplicate events and duplicate modules are stripped.
+    mut_ansi = copy.deepcopy(orig_matrix)
+    evil_event = "\x1b[31mEvilEvent\x1b[0m"
+    evil_mod = "\x1b[31mEvilMod\x1b[0m"
+    mut_ansi["events"][0]["event"] = evil_event
+    mut_ansi["events"][1]["event"] = evil_event
+    mut_ansi["modules"][0]["module"] = evil_mod
+    mut_ansi["modules"][1]["module"] = evil_mod
+    parity_file.write_text(json.dumps(mut_ansi, indent=2) + "\n", encoding="utf-8")
+    code_ansi, payload_ansi = run_doctor(capsys, adapter="antigravity")
+    assert code_ansi == 1, payload_ansi["errors"]
+    assert payload_ansi["parity_matrix"] is None
+    assert any(
+        err.startswith("parity_matrix_invalid: events contains duplicate event(s):")
+        for err in payload_ansi["errors"]
+    ), payload_ansi["errors"]
+    assert any(
+        err.startswith("parity_matrix_invalid: modules contains duplicate module(s):")
+        for err in payload_ansi["errors"]
+    ), payload_ansi["errors"]
+    for err in payload_ansi["errors"]:
+        assert "\x1b" not in err, err
+
+
+def test_doctor_antigravity_r17_n1_detects_non_sock_warm_socket_under_pact_harness_and_dedupes_sock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R17-N1: `pact doctor --adapter antigravity` surfaces stale_worker for custom non-.sock warmSocket under <state_root>/pact-harness and deduplicates .sock."""
+    import subprocess
+    import sys
+
+    from pact_harness import paths
+    from pact_harness.install.antigravity import install_antigravity
+    from pact_harness.runtime import worker_identity
+
+    home, state = prepare(tmp_path, monkeypatch)
+    agy_cfg = Path(os.environ["ANTIGRAVITY_CONFIG_DIR"])
+    agy_cfg.mkdir(parents=True, exist_ok=True)
+    root = paths.find_harness_root()
+    assert root is not None
+    plugin = paths.resolve_plugin_root(env={}, harness_root=root)
+    assert plugin is not None and plugin.is_dir()
+
+    res = install_antigravity(
+        plugin,
+        scope="global",
+        antigravity_home=agy_cfg,
+        state_root=state,
+        include_mcp=False,
+        include_skills=False,
+        home=home,
+        env=os.environ,
+    )
+    cfg_path = res.plugin_dir / "pact-config.json"
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    worker_dir = state / worker_identity.WORKER_DIR
+    worker_dir.mkdir(parents=True, exist_ok=True)
+    non_sock = worker_dir / "ag-warm"
+    dot_sock = worker_dir / "ag-abc.sock"
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(non_sock), str(dot_sock)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        # 1) Non-.sock warmSocket under <state_root>/pact-harness/ag-warm IS detected by doctor.
+        worker_identity.identity_record_path(non_sock).write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "socket": str(non_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(plugin),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        cfg_path.write_text(
+            json.dumps({**orig_cfg, "warmSocket": str(non_sock)}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        code_non, payload_non = run_doctor(capsys, adapter="antigravity")
+        assert code_non == 0, payload_non["errors"]
+        non_matches = [
+            item
+            for item in payload_non["worker_identity"]["findings"]
+            if item.startswith("stale_worker:") and str(non_sock) in item
+        ]
+        assert len(non_matches) == 1, payload_non["worker_identity"]
+        assert any(
+            w.startswith("stale_worker:") and str(non_sock) in w for w in payload_non["warnings"]
+        ), payload_non["warnings"]
+
+        # 2) .sock warmSocket under <state_root>/pact-harness/ag-abc.sock is deduplicated (emitted once).
+        worker_identity.identity_record_path(non_sock).unlink(missing_ok=True)
+        worker_identity.identity_record_path(dot_sock).write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "socket": str(dot_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(plugin),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        cfg_path.write_text(
+            json.dumps({**orig_cfg, "warmSocket": str(dot_sock)}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        code_dot, payload_dot = run_doctor(capsys, adapter="antigravity")
+        assert code_dot == 0, payload_dot["errors"]
+        dot_matches = [
+            item
+            for item in payload_dot["worker_identity"]["findings"]
+            if item.startswith("stale_worker:") and str(dot_sock) in item
+        ]
+        assert len(dot_matches) == 1, payload_dot["worker_identity"]
+        dot_warns = [
+            w
+            for w in payload_dot["warnings"]
+            if w.startswith("stale_worker:") and str(dot_sock) in w
+        ]
+        assert len(dot_warns) == 1, payload_dot["warnings"]
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)

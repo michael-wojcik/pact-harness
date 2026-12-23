@@ -123,6 +123,34 @@ DECLARATIONS: tuple[ProseDeclaration, ...] = (
             "only and reported 129, leaving the persona occurrences uncounted."
         ),
     ),
+    ProseDeclaration(
+        platform="antigravity",
+        pattern="ToolSearch",
+        expected_count=15,
+        disposition="declare",
+        rationale=(
+            "The Antigravity platform notes state that ToolSearch does not exist here and that "
+            "all tools are already loaded, so the prose remains accurate once the platform notes "
+            "are read. Rewriting fifteen prose sites would risk altering meaning for no "
+            "behavioural gain."
+        ),
+    ),
+    ProseDeclaration(
+        platform="antigravity",
+        pattern="python3",
+        expected_count=135,
+        disposition="declare",
+        rationale=(
+            "Direct python3 helper invocations run via run_command on Antigravity: standalone "
+            "compiled playbooks resolve paths against {plugin_root}, while installed plugins "
+            "rewrite bundled skill script paths to portable repo-relative (workspace) or "
+            "installed-plugin (global) paths and instruct operators to prefix CLI helpers "
+            "(pact_harvest.py, session_journal.py, pact-memory) with "
+            'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}" so they share the active PACT state '
+            "root. The pinned count covers every emitted body (135 = 2 persona occurrences + 133 "
+            "non-excluded command occurrences at PACT 4.9.5)."
+        ),
+    ),
 )
 
 

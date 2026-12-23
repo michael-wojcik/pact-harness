@@ -438,6 +438,8 @@ def test_a_huge_pid_record_does_not_crash_the_doctor(
 def test_a_record_write_failure_cleans_up_the_socket(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import shutil
+    import sys
     import tempfile
     from pact_harness.runtime import warm
 
@@ -449,12 +451,25 @@ def test_a_record_write_failure_cleans_up_the_socket(
         raise worker_identity.TreeUnstableError("moved between identity and record")
 
     monkeypatch.setattr(warm, "write_identity_record", unstable)
+    saved_sys_path = list(sys.path)
+    saved_shared = {
+        key: mod
+        for key, mod in sys.modules.items()
+        if key == "shared" or key.startswith("shared.")
+    }
     try:
+        for key in list(sys.modules):
+            if key == "shared" or key.startswith("shared."):
+                sys.modules.pop(key, None)
         with pytest.raises(warm.WarmTransportError):
             warm.serve(socket_path, root)
         assert not socket_path.exists()
     finally:
-        import shutil
+        sys.path[:] = saved_sys_path
+        for key in list(sys.modules):
+            if key == "shared" or key.startswith("shared."):
+                sys.modules.pop(key, None)
+        sys.modules.update(saved_shared)
         shutil.rmtree(short_root, ignore_errors=True)
 
 
@@ -682,3 +697,161 @@ def test_worker_records_ignores_a_fifo_identity_record(tmp_path: Path) -> None:
     )
     assert process.returncode == 0, process.stderr[-500:]
     assert process.stdout.strip() == b"0 0"
+
+
+def test_stale_findings_for_socket_guards_overflow_pid_reuse_and_detects_live_owner(
+    tmp_path: Path,
+) -> None:
+    """R4-C3: stale_findings_for_socket guards MAX_PID overflow, filters recycled PIDs, and detects real owners."""
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    ext_dir = tmp_path / "external-sock"
+    ext_dir.mkdir()
+    ext_sock = ext_dir / "custom-worker.sock"
+    rec_path = worker_identity.identity_record_path(ext_sock)
+
+    # 1) Out-of-range PID (2**40) must NOT raise OverflowError, and unrelated live PIDs must return [].
+    for ignored_pid in (2**40, os.getpid(), 1):
+        rec_path.write_text(
+            json.dumps(
+                {
+                    "pid": ignored_pid,
+                    "socket": str(ext_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(root),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        assert worker_identity.stale_findings_for_socket(ext_sock, root, state_root=state) == []
+
+    # 2) Live subprocess whose command line contains str(ext_sock) IS reported as stale.
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(ext_sock)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        rec_path.write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "socket": str(ext_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(root),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        findings = worker_identity.stale_findings_for_socket(ext_sock, root, state_root=state)
+        assert len(findings) == 1
+        assert findings[0].startswith(f"stale_worker: pid {proc.pid} ({ext_sock}):")
+
+        # 3) Socket inside <state_root>/pact-harness is skipped when state_root is passed (deduped).
+        default_dir = state / worker_identity.WORKER_DIR
+        default_dir.mkdir(parents=True)
+        default_sock = default_dir / "ag-dup.sock"
+        default_rec = worker_identity.identity_record_path(default_sock)
+        default_rec.write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "socket": str(default_sock),
+                    "digest": "0" * 64,
+                    "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                    "plugin_root": str(root),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        assert worker_identity.stale_findings_for_socket(default_sock, root, state_root=state) == []
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
+def test_r17_n1_stale_findings_for_socket_detects_non_sock_under_worker_dir_and_dedupes_sock(
+    tmp_path: Path,
+) -> None:
+    """R17-N1: non-.sock warmSocket under <state_root>/pact-harness is inspected while .sock is deduplicated."""
+    import subprocess
+    import sys
+
+    root = tree(tmp_path)
+    state = tmp_path / "state"
+    worker_dir = state / worker_identity.WORKER_DIR
+    worker_dir.mkdir(parents=True)
+
+    non_sock = worker_dir / "ag-warm"
+    dot_sock = worker_dir / "ag-abc.sock"
+    non_sock_rec = worker_identity.identity_record_path(non_sock)
+    dot_sock_rec = worker_identity.identity_record_path(dot_sock)
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(non_sock), str(dot_sock)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for sock_path, rec_path in ((non_sock, non_sock_rec), (dot_sock, dot_sock_rec)):
+            rec_path.write_text(
+                json.dumps(
+                    {
+                        "pid": proc.pid,
+                        "socket": str(sock_path),
+                        "digest": "0" * 64,
+                        "pin": {"pact_version": "0.0.0", "commit": "deadbeef"},
+                        "plugin_root": str(root),
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+        # worker_records / stale_worker_findings scans ONLY *.sock.identity.json (sees ag-abc.sock, not ag-warm).
+        dir_findings = worker_identity.stale_worker_findings(state, root)
+        assert len(dir_findings) == 1
+        assert str(dot_sock) in dir_findings[0]
+        assert str(non_sock) not in dir_findings[0]
+
+        # stale_findings_for_socket detects non-.sock ag-warm under pact-harness/...
+        custom_findings = worker_identity.stale_findings_for_socket(
+            non_sock, root, state_root=state
+        )
+        assert len(custom_findings) == 1
+        assert custom_findings[0].startswith(f"stale_worker: pid {proc.pid} ({non_sock}):")
+
+        # ...while still deduplicating *.sock under pact-harness/ so ag-abc.sock is never emitted twice.
+        assert worker_identity.stale_findings_for_socket(dot_sock, root, state_root=state) == []
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+    # R67-S1: Cyclic symlink plugin_root raises TreeUnstableError (never raw RuntimeError)
+    # across all 5 identity inspection entrypoints.
+    loop_root = tmp_path / "r67-loop"
+    loop_root.mkdir()
+    loop_a = loop_root / "a"
+    loop_b = loop_root / "b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    cyclic_plugin = loop_a / "plugin"
+    with pytest.raises(RuntimeError):
+        cyclic_plugin.resolve()
+    for fn in (
+        worker_identity.tree_stamp,
+        worker_identity.digest_of,
+        worker_identity.tree_digest,
+        worker_identity.pin_identity,
+        worker_identity.identity_payload,
+    ):
+        with pytest.raises(worker_identity.TreeUnstableError):
+            fn(cyclic_plugin)

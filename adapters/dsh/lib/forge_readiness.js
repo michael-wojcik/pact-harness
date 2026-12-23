@@ -59,11 +59,11 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home = os
   }
   if (!raw) return path.join(String(home), '.pact');
   if (raw === '~') return String(home);
-  if (raw.startsWith('~/')) {
-    const remainder = raw.slice(2);
-    // Match pathlib: home / '/x' is '/x' (an absolute tail rebases), while
-    // path.join(home, '/x') would keep the home prefix under Node.
-    return remainder.startsWith('/') ? remainder : path.join(String(home), remainder);
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    const tail = raw.slice(2).replace(/^[/\\]+/, '');
+    // Match pact_harness.paths._expanded (and POSIX expanduser): strip leading
+    // separators after `~/` so `~//x` stays strictly contained inside home.
+    return tail ? path.join(String(home), tail) : String(home);
   }
   return raw;
 }
@@ -354,34 +354,241 @@ function cleanupStaleTemporaries(directory) {
   }
 }
 
+/** Resolve user home directory strictly, aligned with Python `paths.resolve_safe_home()`. */
+function resolveSafeHome() {
+  const isValidHome = (raw) =>
+    typeof raw === 'string' &&
+    raw.length > 0 &&
+    raw.trim().length > 0 &&
+    !raw.includes('\0') &&
+    path.isAbsolute(raw);
+  if (Object.prototype.hasOwnProperty.call(process.env, 'HOME') && process.env.HOME !== undefined) {
+    const raw = process.env.HOME;
+    return isValidHome(raw) ? raw : null;
+  }
+  try {
+    const osHome = os.homedir();
+    return isValidHome(osHome) ? osHome : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when `directory` resolves to filesystem root, process CWD, or user HOME (fail-closed on realpath errors). */
+export function isCwdOrHome(directory) {
+  let resolved;
+  try {
+    resolved = fs.realpathSync(directory);
+  } catch {
+    return true;
+  }
+  if (path.parse(resolved).root === resolved) return true;
+  try {
+    if (resolved === fs.realpathSync(process.cwd())) return true;
+  } catch {
+    // ignore unreadable cwd
+  }
+  const safeHome = resolveSafeHome();
+  if (safeHome !== null) {
+    try {
+      if (resolved === fs.realpathSync(safeHome)) return true;
+    } catch {
+      // ignore unresolvable home candidate
+    }
+  }
+  return false;
+}
+
+/**
+ * Create (if missing) and atomically validate/tighten a private harness directory
+ * via `O_NOFOLLOW | O_DIRECTORY` + `fstatSync` + `fchmodSync`.
+ *
+ * Kept self-contained in strict sync with
+ * `adapters/dsh/lib/worker.js::ensurePrivateHarnessDir` (and
+ * `python/src/pact_harness/runtime/warm.py::_validate_or_prepare_socket_parent`)
+ * because `W2b` (`adapters/dsh/test/forge_readiness.test.js`) restricts this
+ * module's static imports strictly to `['node:fs', 'node:os', 'node:path']`.
+ */
+function ensurePrivateHarnessDir(directory, { label } = {}) {
+  if (typeof directory !== 'string' || !directory.trim() || directory.includes('\0')) {
+    const fallbackLabel = label || 'pact-harness';
+    throw new Error(`refusing invalid ${fallbackLabel} directory: ${String(directory)}`);
+  }
+  const nonEmptySegs = directory.split(/[\\/]+/).filter(Boolean);
+  const targetDir =
+    directory.replace(/[\\/]+$/, '') || (directory.startsWith('/') ? '/' : directory);
+  const dirLabel =
+    label || (path.basename(targetDir) === 'pact-harness' ? 'pact-harness' : 'socket');
+  if (nonEmptySegs.includes('..') || (directory !== '.' && nonEmptySegs.includes('.'))) {
+    throw new Error(`refusing relative dot segment in ${dirLabel} directory: ${directory}`);
+  }
+  let created = false;
+  try {
+    fs.mkdirSync(targetDir, { mode: 0o700 });
+    created = true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      const parent = path.dirname(targetDir);
+      if (parent && parent !== targetDir) {
+        fs.mkdirSync(parent, { recursive: true });
+      }
+      try {
+        fs.mkdirSync(targetDir, { mode: 0o700 });
+        created = true;
+      } catch (retryError) {
+        if (retryError?.code !== 'EEXIST') throw retryError;
+      }
+    } else if (error?.code !== 'EEXIST') {
+      throw error;
+    }
+  }
+  const flags =
+    fs.constants.O_RDONLY |
+    (fs.constants.O_DIRECTORY || 0) |
+    (fs.constants.O_NOFOLLOW || 0);
+  let fd;
+  try {
+    fd = fs.openSync(targetDir, flags);
+  } catch (error) {
+    if (error && (error.code === 'ELOOP' || error.code === 'ENOTDIR')) {
+      throw new Error(
+        `refusing symlinked or non-directory ${dirLabel} path: ${directory}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isDirectory()) {
+      throw new Error(`refusing non-directory ${dirLabel} path: ${directory}`);
+    }
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new Error(`refusing ${dirLabel} directory not owned by current user: ${directory}`);
+    }
+    const mode = st.mode & 0o7777;
+    if (!created) {
+      if ((mode & 0o7000) !== 0) {
+        throw new Error(
+          `refusing ${dirLabel} directory with special mode bits 0o${mode.toString(8)}: ${directory}`,
+        );
+      }
+      if ((mode & 0o022) !== 0) {
+        throw new Error(`refusing group- or world-writable ${dirLabel} directory: ${directory}`);
+      }
+      if ((mode & 0o077) !== 0) {
+        const normalized = path.normalize(targetDir);
+        const isDedicatedPactDir =
+          path.basename(targetDir) === 'pact-harness' &&
+          targetDir !== '.' &&
+          normalized !== '.' &&
+          !isCwdOrHome(targetDir);
+        if (!isDedicatedPactDir) {
+          throw new Error(
+            `refusing overly permissive ${dirLabel} directory mode 0o${mode.toString(8)}: ${directory}`,
+          );
+        }
+        fs.fchmodSync(fd, 0o700);
+        const verified = fs.fstatSync(fd).mode & 0o7777;
+        if (verified !== 0o700) {
+          throw new Error(
+            `unable to secure ${dirLabel} directory to 0o700 (got 0o${verified.toString(8)}): ${directory}`,
+          );
+        }
+      }
+    } else if (mode !== 0o700) {
+      fs.fchmodSync(fd, 0o700);
+      const verified = fs.fstatSync(fd).mode & 0o7777;
+      if (verified !== 0o700) {
+        throw new Error(
+          `unable to secure ${dirLabel} directory to 0o700 (got 0o${verified.toString(8)}): ${directory}`,
+        );
+      }
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+let tempSequence = 0;
+
+function nextTempToken() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  tempSequence += 1;
+  return Date.now() + '.' + tempSequence;
+}
+
+// Kept self-contained in sync with adapters/dsh/lib/worker.js::validateStateRoot
+// because W2b (forge_readiness.test.js) restricts static imports here to node:fs/os/path.
+function validateStateRoot(stateRoot) {
+  if (typeof stateRoot !== 'string' || !stateRoot.trim() || stateRoot !== stateRoot.trim()) {
+    throw new Error('refusing invalid stateRoot: must be a non-empty string without surrounding whitespace');
+  }
+  if (stateRoot.includes('\0')) {
+    throw new Error('refusing invalid stateRoot: contains NUL byte');
+  }
+  if (stateRoot.split(/[\\/]+/).some((seg) => seg === '.' || seg === '..')) {
+    throw new Error(`refusing invalid stateRoot with relative dot segment: ${stateRoot}`);
+  }
+  return stateRoot;
+}
+
 /** Atomic temp+rename, mode 0600; a failed write keeps the previous record. */
 export function writeForgeReadinessRecord(stateRoot, record) {
-  const directory = path.join(String(stateRoot), 'pact-harness');
-  fs.mkdirSync(directory, { recursive: true });
+  const validRoot = validateStateRoot(stateRoot);
+  const directory = path.join(validRoot, 'pact-harness');
+  ensurePrivateHarnessDir(directory, { label: 'pact-harness' });
   cleanupStaleTemporaries(directory);
   const target = path.join(directory, RECORD_FILE);
+  try {
+    if (fs.lstatSync(target).isSymbolicLink()) {
+      throw new Error(`refusing symlinked forge readiness record path: ${target}`);
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
   const temporary = path.join(
     directory,
-    '.forge-readiness.' + process.pid + '.' + Date.now() + '.tmp',
+    '.forge-readiness.' + process.pid + '.' + nextTempToken() + '.tmp',
   );
+  const tmpFlags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW || 0);
+  let createdTemp = false;
   try {
-    fs.writeFileSync(temporary, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
-    fs.chmodSync(temporary, 0o600);
+    const tmpFd = fs.openSync(temporary, tmpFlags, 0o600);
+    createdTemp = true;
+    try {
+      fs.writeFileSync(tmpFd, JSON.stringify(record, null, 2) + '\n');
+      fs.fchmodSync(tmpFd, 0o600);
+    } finally {
+      fs.closeSync(tmpFd);
+    }
     fs.renameSync(temporary, target);
+    createdTemp = false;
     return target;
   } catch (error) {
-    try {
-      fs.rmSync(temporary, { force: true });
-    } catch {
-      // nothing to clean
+    if (createdTemp) {
+      try {
+        fs.rmSync(temporary, { force: true });
+      } catch {
+        // nothing to clean
+      }
+      createdTemp = false;
     }
     throw error;
   } finally {
-    // The record copy is the deliverable; a temp file must never survive.
-    try {
-      if (fs.existsSync(temporary)) fs.rmSync(temporary, { force: true });
-    } catch {
-      // already gone
+    // The record copy is the deliverable; a temp file we created must never survive.
+    if (createdTemp) {
+      try {
+        if (fs.existsSync(temporary)) fs.rmSync(temporary, { force: true });
+      } catch {
+        // already gone
+      }
     }
   }
 }

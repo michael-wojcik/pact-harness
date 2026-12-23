@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -34,14 +35,18 @@ from .capabilities import CapabilitySet, Tier
 from .errors import PactHarnessError, VendorError
 from .journal_lifecycle import scan_journals, session_journals
 from .paths import (
+    StateRoot,
+    expand_tilde_path_strict,
     find_harness_root,
     plugin_dir,
     plugin_source,
     resolve_backlog_dir,
+    resolve_compat_root,
     resolve_kimi_code_home,
     resolve_memory_dir,
     resolve_plugin_root,
     resolve_python,
+    resolve_safe_home,
     resolve_state_root,
 )
 from .runtime.decode import sanitize_directive_text
@@ -50,11 +55,85 @@ from .runtime.registry import HookRegistry, RegistryError
 from .runtime.transport import warm_supported
 from .vendor import inspect_vendor, load_pin
 
-EXIT_OK = 0
-EXIT_PROBLEM = 1
-#: A command-line usage refusal (design §5 names exit 2 for a bad --gate value
-#: and for a profile with no managed block), distinct from a failed check.
-EXIT_USAGE = 2
+from .cli_antigravity import (  # noqa: F401 -- backwards-compatible re-exports
+    EXIT_OK,
+    EXIT_PROBLEM,
+    EXIT_USAGE,
+    _ANTIGRAVITY_ACTIVATION_FIELDS,
+    _ANTIGRAVITY_FLAT_HOOK_EVENTS,
+    _ANTIGRAVITY_GROUPED_HOOK_EVENTS,
+    _ANTIGRAVITY_HOOK_SAFE_PY_FLAGS,
+    _ANTIGRAVITY_HOOK_SHELL_OPS,
+    _ANTIGRAVITY_HOOK_SHIM_FLAGS,
+    _ANTIGRAVITY_MCP_ALLOWED_OPTIONS,
+    _ANTIGRAVITY_MCP_CONFIG_ALLOWED_ENV_KEYS,
+    _ANTIGRAVITY_MCP_PROBE_TIMEOUT_S,
+    _ANTIGRAVITY_MCP_SAFE_ENV_KEYS,
+    _ANTIGRAVITY_OS_ROOT_SYMLINKS,
+    _ANTIGRAVITY_PLUGIN_JSON_MAX_BYTES,
+    _ANTIGRAVITY_REQUIRED_HOOKS,
+    _ANTIGRAVITY_VALID_MODES,
+    _AntigravityPluginPaths,
+    _MAX_ACTIVATION_BYTES,
+    _NormalizedAntigravityInstallArgs,
+    _PATH_ANSI_ESCAPE_RE,
+    _RecordAntigravityHookFlag,
+    _UNSAFE_PATH_CONTROL_RE,
+    _ancestors_root_owned_and_unwritable,
+    _check_padded_raw_path_not_symlink,
+    _cmd_antigravity_hook,
+    _cmd_install_antigravity,
+    _cmd_uninstall_antigravity,
+    _command_references_hook_shim,
+    _doctor_antigravity_plugin,
+    _doctor_antigravity_plugin_with_paths,
+    _entry_exists_at,
+    _expand_antigravity_tokens,
+    _expand_cli_tilde_path,
+    _explicit_warm_socket_stale_findings,
+    _extract_mcp_arg_option,
+    _forge_display_text,
+    _forge_scrub_surrogates,
+    _has_dot_segments,
+    _has_only_trusted_mount_symlinks,
+    _has_unsafe_hook_shell_syntax,
+    _has_unsafe_path_controls,
+    _is_antigravity_hook_help_request,
+    _is_plugin_hook_shim_token,
+    _is_trusted_parent_alias,
+    _lstat_non_symlink_dir,
+    _path_is_inside_untrusted,
+    _peek_antigravity_pinned_state_root,
+    _preflight_antigravity_install_args,
+    _preflight_antigravity_venv_state,
+    _probe_antigravity_mcp_server,
+    _read_antigravity_activation,
+    _read_plugin_json_nofollow,
+    _resolve_antigravity_default_socket,
+    _resolve_default_antigravity_plugin_root,
+    _resolve_validated_env_plugin_root,
+    _resolve_validated_state_root,
+    _sanitize_path_display,
+    _sanitize_projected_value,
+    _scan_symlinks_at,
+    _trusted_pact_harness_src,
+    _validate_antigravity_cli_path,
+    _validate_antigravity_event_handlers,
+    _validate_antigravity_flat_hook_handler,
+    _validate_antigravity_grouped_hook_entry,
+    _validate_antigravity_mcp_args,
+    _validate_antigravity_mcp_command,
+    _validate_antigravity_mcp_cwd,
+    _validate_antigravity_mcp_env,
+    _validate_antigravity_parity_matrix,
+    _validate_antigravity_scope_args,
+    _validate_cli_state_root_flag,
+    _validate_hook_shim_command,
+    _validate_pact_home_env,
+    _validate_strict_dir_path,
+    _verify_antigravity_hook_shim_nofollow,
+    _verify_direct_hook_shim_executable_nofollow,
+)
 
 PASSTHROUGH_AGENT = "PACT:pact-orchestrator"
 
@@ -236,9 +315,10 @@ def _schema_problems() -> list[str]:
     return problems
 
 
-def _agent_memory_root() -> Path:
+def _agent_memory_root(*, home: Path | None = None) -> Path:
     """The agent-memory root declared as P3 compat #4 (no contract amendment)."""
-    return Path.home() / ".claude" / "agent-memory"
+    resolved_home = home if home is not None else resolve_safe_home()
+    return resolved_home / ".claude" / "agent-memory"
 
 
 def _agent_memory_counts(root: Path) -> dict[str, Any]:
@@ -522,10 +602,10 @@ def _journal_report(state_root: Path) -> dict[str, object]:
         # A wholesale scan failure is a REPORTED condition, never a silent zero:
         # the summary entry and the strict flag both key on scanned=False, and the
         # bounded, single-line error text is carried so the failure is diagnosable.
-        detail = " ".join(str(exc).split())[:240]
+        detail = _forge_display_text(str(exc), bound=240)
         error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
         return {
-            "root": str(root),
+            "root": _sanitize_path_display(str(root), bound=512),
             "journals": 0,
             "anchored": 0,
             "unanchored": [],
@@ -547,7 +627,7 @@ def _journal_report(state_root: Path) -> dict[str, object]:
         ]
         findings_total += len(items)
     return {
-        "root": str(root),
+        "root": _sanitize_path_display(str(root), bound=512),
         "journals": scan.journals,
         "anchored": scan.anchored,
         "unanchored": list(scan.unanchored),
@@ -890,32 +970,6 @@ FORGE_FUTURE_SKEW_SECONDS = 300
 FORGE_RECORD_MARKERS = ("forge-readiness", 1, "dsh-bridge")
 
 
-def _forge_scrub_surrogates(text: str) -> str:
-    """Replace lone surrogates so a print can never raise UnicodeEncodeError."""
-    return "".join(
-        "\ufffd" if 0xD800 <= ord(char) <= 0xDFFF else char for char in text
-    )
-
-
-def _forge_display_text(raw: object, *, bound: int = 240) -> str:
-    """One sanitized, bounded display line of unparseable record text."""
-    if not isinstance(raw, str):
-        return ""
-    cleaned = sanitize_directive_text(raw, bound=bound)
-    # A JSON payload can carry a lone surrogate (U+D800..U+DFFF); stripping
-    # controls does not remove it, and printing it raises. Replace, never crash.
-    cleaned = _forge_scrub_surrogates(cleaned)
-    collapsed = " ".join(cleaned.split())
-    # The bound is the TOTAL: sanitize_directive_text may add a marker line,
-    # which must not push the display field past its nominal bound.
-    if len(collapsed) <= bound:
-        return collapsed
-    suffix = " [truncated]"
-    if bound <= len(suffix):
-        return collapsed[:bound]
-    return collapsed[: bound - len(suffix)] + suffix
-
-
 def _forge_clean_repository(raw: object) -> dict[str, str] | None:
     """Whitelist the four identity fields; every value is untrusted text."""
     if not isinstance(raw, dict):
@@ -1183,16 +1237,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     root = find_harness_root()
     pin_payload: dict[str, Any] | None = None
     vendor_payload: dict[str, Any] | None = None
-    plugin = resolve_plugin_root(harness_root=root)
+    plugin, plugin_env_err, _plugin_env_invalid = _resolve_validated_env_plugin_root(
+        harness_root=root
+    )
+    if plugin_env_err is not None:
+        errors.append(plugin_env_err)
     from .dev import git_dirty
 
-    source = plugin_source()
-    plugin_dirty = git_dirty(plugin) if plugin is not None else None
-    if source == "dev-link":
-        notes.append("plugin root is a development link; remove it with: pact dev unlink")
-    if plugin_dirty:
-        warnings.append("the tree in use has uncommitted changes (development link or PACT_PLUGIN_ROOT)")
-    registry_payload: dict[str, Any] | None = None
+    try:
+        source = plugin_source()
+    except (OSError, RuntimeError, ValueError):
+        source = "env" if (os.environ.get("PACT_PLUGIN_ROOT") or "").strip() else "vendored"
     if root is None:
         errors.append("harness root not found (no harness/pact-pin.json above this package)")
     else:
@@ -1211,11 +1266,162 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         except VendorError as exc:
             errors.append(str(exc))
 
-    if plugin is None:
+    python = resolve_python()
+    if python.runtime is None:
+        considered = ", ".join(
+            f"{py_source}={result}" for py_source, _, result in python.considered
+        )
+        errors.append(f"no Python >= 3.12 found (considered: {considered or 'none'})")
+    elif not python.runtime.certified:
+        warnings.append(
+            f"Python {python.runtime.version_text} is above the certified 3.12; upstream CI does not cover it"
+        )
+
+    raw_cli_state_root = getattr(args, "state_root", None)
+    invalid_state_root_source = "--state-root"
+    cli_state_root, invalid_state_root_err, invalid_state_root_display = (
+        _validate_cli_state_root_flag(raw_cli_state_root)
+    )
+
+    effective_state: StateRoot | None = None
+    if invalid_state_root_err is None:
+        if cli_state_root is not None:
+            effective_state = StateRoot(path=cli_state_root, source="--state-root")
+        elif adapter == "antigravity":
+            pinned_state_root = _peek_antigravity_pinned_state_root(env=os.environ)
+            if pinned_state_root is not None:
+                effective_state = StateRoot(
+                    path=pinned_state_root, source="pact-config.json"
+                )
+            else:
+                resolved_sr, sr_err, sr_display, sr_source = _resolve_validated_state_root(
+                    adapter
+                )
+                if sr_err is not None or resolved_sr is None:
+                    invalid_state_root_display = sr_display
+                    invalid_state_root_source = sr_source
+                    invalid_state_root_err = (
+                        f"invalid_state_root: {sr_err or 'cannot resolve state root'}"
+                    )
+                else:
+                    effective_state = resolved_sr
+        else:
+            try:
+                effective_state = resolve_state_root(adapter=adapter)
+            except (OSError, RuntimeError, ValueError) as exc:
+                invalid_state_root_display = ""
+                invalid_state_root_source = "default"
+                invalid_state_root_err = (
+                    f"invalid_state_root: cannot resolve state root: {_forge_display_text(str(exc))}"
+                )
+
+    if invalid_state_root_err is not None or effective_state is None:
+        early_errors = [*errors, invalid_state_root_err or "invalid_state_root: unavailable"]
+        if args.json:
+            early_payload: dict[str, Any] = {
+                "harness": __version__,
+                "contract": CONTRACT_VERSION,
+                "adapter": adapter,
+                "adapter_implemented": implemented,
+                "available_adapters": list(available_adapters()),
+                "tier": tier.value,
+                "state_root": {
+                    "path": _sanitize_path_display(invalid_state_root_display, bound=512),
+                    "source": invalid_state_root_source,
+                },
+                "errors": early_errors,
+                "warnings": warnings,
+                "notes": notes,
+            }
+            if adapter == "antigravity":
+                early_payload["antigravity_plugin"] = None
+            print(json.dumps(early_payload, indent=2, sort_keys=True))
+        else:
+            print(f"pact: {early_errors[-1]}", file=sys.stderr)
+        return EXIT_PROBLEM
+
+    effective_state_root = effective_state.path
+    kimi_code_payload: dict[str, Any] | None = None
+    if adapter == "kimi-code":
+        from .install.kimi_code import doctor_kimi_code
+
+        kimi_code_payload = doctor_kimi_code(
+            kimi_home=resolve_kimi_code_home(),
+            state_root=effective_state_root,
+            env=os.environ,
+        )
+        errors.extend(kimi_code_payload["errors"])
+        warnings.extend(kimi_code_payload["warnings"])
+        notes.extend(kimi_code_payload["notes"])
+
+    # R5-S3: resolve Antigravity plugin config (stateRoot, pluginRoot, warmSocket)
+    # BEFORE HookRegistry, modules, applicability, event_coverage, and matrix_registry
+    # so pact-config.json pluginRoot is honored uniformly with zero split-tree drift.
+    antigravity_plugin_payload: dict[str, Any] | None = None
+    effective_plugin_root = plugin
+    configured_warm_socket: Path | None = None
+    if adapter == "antigravity":
+        antigravity_plugin_payload, ag_paths = _doctor_antigravity_plugin_with_paths(
+            effective_state_root,
+            env=os.environ,
+            explicit_state_root=cli_state_root is not None,
+        )
+        if (
+            cli_state_root is None
+            and ag_paths.config_state_root is not None
+            and ag_paths.effective_state_root == ag_paths.config_state_root
+        ):
+            effective_state = StateRoot(
+                path=ag_paths.effective_state_root, source="pact-config.json"
+            )
+        elif ag_paths.effective_state_root != effective_state.path:
+            effective_state = StateRoot(
+                path=ag_paths.effective_state_root, source=effective_state.source
+            )
+        effective_state_root = effective_state.path
+        if (
+            ag_paths.config_plugin_root is not None
+            and (ag_paths.config_plugin_root / "hooks" / "hooks.json").is_file()
+        ):
+            effective_plugin_root = ag_paths.config_plugin_root
+            try:
+                changed_plugin = (
+                    plugin is None or effective_plugin_root.resolve() != plugin.resolve()
+                )
+            except (OSError, RuntimeError, ValueError):
+                changed_plugin = plugin is None or effective_plugin_root != plugin
+            if changed_plugin:
+                source = "pact-config.json"
+        if ag_paths.config_warm_socket is not None:
+            configured_warm_socket = ag_paths.config_warm_socket
+            antigravity_plugin_payload["warm_socket"] = _sanitize_path_display(
+                str(configured_warm_socket), bound=512
+            )
+        else:
+            antigravity_plugin_payload["warm_socket"] = _sanitize_path_display(
+                str(
+                    _resolve_antigravity_default_socket(
+                        effective_state_root, effective_plugin_root
+                    )
+                ),
+                bound=512,
+            )
+        errors.extend(antigravity_plugin_payload["errors"])
+        warnings.extend(antigravity_plugin_payload["warnings"])
+        notes.extend(antigravity_plugin_payload["notes"])
+
+    plugin_dirty = git_dirty(effective_plugin_root) if effective_plugin_root is not None else None
+    if source == "dev-link":
+        notes.append("plugin root is a development link; remove it with: pact dev unlink")
+    if plugin_dirty:
+        warnings.append("the tree in use has uncommitted changes (development link or PACT_PLUGIN_ROOT)")
+    registry: HookRegistry | None = None
+    registry_payload: dict[str, Any] | None = None
+    if effective_plugin_root is None:
         errors.append("plugin root unresolved: no PACT_PLUGIN_ROOT and no vendored tree")
     else:
         try:
-            registry = HookRegistry.from_plugin_root(plugin)
+            registry = HookRegistry.from_plugin_root(effective_plugin_root)
             registry_payload = {
                 "registrations": len(registry),
                 "events": len(registry.events),
@@ -1224,38 +1430,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         except RegistryError as exc:
             errors.append(str(exc))
 
-    python = resolve_python()
-    if python.runtime is None:
-        considered = ", ".join(
-            f"{source}={result}" for source, _, result in python.considered
-        )
-        errors.append(f"no Python >= 3.12 found (considered: {considered or 'none'})")
-    elif not python.runtime.certified:
-        warnings.append(
-            f"Python {python.runtime.version_text} is above the certified 3.12; upstream CI does not cover it"
-        )
-
-    state = resolve_state_root(adapter=adapter)
-    kimi_code_payload: dict[str, Any] | None = None
-    if adapter == "kimi-code":
-        from .install.kimi_code import doctor_kimi_code
-
-        kimi_code_payload = doctor_kimi_code(
-            kimi_home=resolve_kimi_code_home(),
-            state_root=state.path,
-            env=os.environ,
-        )
-        errors.extend(kimi_code_payload["errors"])
-        warnings.extend(kimi_code_payload["warnings"])
-        notes.extend(kimi_code_payload["notes"])
-
     # ALERT fix: a warm worker that outlived its plugin tree still caches the
     # old imports and registry, so report live workers whose identity differs
     # from the current tree. Doctor sees records under its own resolved state
     # root only, and the digest covers hooks/** only; both limits are stated in
     # the payload so a reader is not misled by the check's coverage.
     worker_identity_payload: dict[str, Any] | None = None
-    if adapter == "dsh" and plugin is not None:
+    if adapter in {"dsh", "antigravity"} and effective_plugin_root is not None:
         from .runtime.worker_identity import (
             TreeUnstableError,
             stale_worker_findings,
@@ -1268,12 +1449,27 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "limit": worker_identity_limit(),
         }
         try:
-            worker_findings = stale_worker_findings(state.path, plugin)
-        except (OSError, TreeUnstableError) as exc:
+            worker_findings = [
+                _forge_display_text(item, bound=512)
+                for item in stale_worker_findings(
+                    effective_state_root, effective_plugin_root
+                )
+            ]
+            if configured_warm_socket is not None:
+                extra_findings = _explicit_warm_socket_stale_findings(
+                    configured_warm_socket,
+                    effective_plugin_root,
+                    effective_state_root,
+                )
+                for item in extra_findings:
+                    if item not in worker_findings:
+                        worker_findings.append(item)
+        except (OSError, RuntimeError, ValueError, TreeUnstableError) as exc:
             # An unreadable tree is a finding, never a crash: the identity is
             # exactly what cannot be trusted, and the doctor must say so.
-            worker_identity_payload["unreadable"] = str(exc)
-            warnings.append(f"worker_identity_unreadable: {exc}")
+            safe_exc = _forge_display_text(str(exc), bound=240)
+            worker_identity_payload["unreadable"] = safe_exc
+            warnings.append(f"worker_identity_unreadable: {safe_exc}")
         else:
             worker_identity_payload["findings"] = worker_findings
             warnings.extend(worker_findings)
@@ -1281,7 +1477,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # G-61: the journal lifecycle block is PACT-generic state (every adapter).
     # Findings aggregate into exactly ONE warning entry by default; the strict
     # flag promotes findings and unreadable journals to errors (exit 1).
-    journal_payload = _journal_report(state.path)
+    journal_payload = _journal_report(effective_state_root)
     journal_entry = _journal_summary_entry(journal_payload)
     if journal_entry is not None:
         journal_findings = (
@@ -1299,14 +1495,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # bridge will refuse every read and write through it.
     mirror_payload: dict[str, Any] | None = None
     if adapter == "dsh":
-        mirror_payload = _task_mirror_report(state.path)
+        mirror_payload = _task_mirror_report(effective_state.path)
         errors.extend(mirror_payload["errors"])
 
     modules_payload: list[dict[str, object]] | None = None
-    if plugin is not None:
+    if effective_plugin_root is not None:
         try:
             modules: dict[str, dict[str, object]] = {}
-            for registration in HookRegistry.from_plugin_root(plugin).registrations:
+            for registration in HookRegistry.from_plugin_root(effective_plugin_root).registrations:
                 entry = modules.setdefault(
                     registration.hook,
                     {"hook": registration.hook, "registrations": 0, "events": [], "async": False},
@@ -1321,12 +1517,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             modules_payload = None
 
     applicability_payload: list[dict[str, object]] | None = None
-    if plugin is not None and implemented:
+    if effective_plugin_root is not None and implemented:
         try:
             from .capabilities import applicability_for
 
             applicability_payload = [
-                row.to_dict() for row in applicability_for(plugin, declared)
+                row.to_dict() for row in applicability_for(effective_plugin_root, declared)
             ]
         except PactHarnessError:
             applicability_payload = None
@@ -1334,36 +1530,58 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     adapter_definition = get_adapter(adapter) if implemented else None
     tool_catalog_declaration = getattr(adapter_definition, "tool_catalog", None)
     claim_declaration = getattr(adapter_definition, "claim_matrix", None)
-    conformance_enabled = implemented and adapter in {"dsh", "kimi-code"}
+    conformance_enabled = implemented and adapter in {"dsh", "kimi-code", "antigravity"}
 
     event_coverage_payload: dict[str, object] | None = None
-    if adapter in {"dsh", "kimi-code"} and root is not None and plugin is not None:
+    if adapter in {"dsh", "kimi-code", "antigravity"} and effective_plugin_root is not None:
         from .conformance.coverage import (
             CoverageError,
             bridge_inventory_paths,
             evaluate_coverage,
+            read_antigravity_inventory,
             read_bridge_inventory,
             read_kimi_bridge_inventory,
             summarize,
         )
 
-        try:
-            if adapter == "dsh":
-                events_js, tools_js = bridge_inventory_paths(root)
-                inventory = read_bridge_inventory(events_js, tools_js)
-            else:
-                inventory = read_kimi_bridge_inventory(root)
-            report = evaluate_coverage(plugin, adapter, inventory)
-        except (CoverageError, PactHarnessError) as exc:
-            if adapter == "dsh":
-                warnings.append(f"event coverage unavailable: {exc}")
-            else:
-                errors.append(f"event_coverage_load_failed: {exc}")
+        if adapter in {"dsh", "kimi-code"}:
+            if root is not None:
+                try:
+                    if adapter == "dsh":
+                        events_js, tools_js = bridge_inventory_paths(root)
+                        inventory = read_bridge_inventory(events_js, tools_js)
+                    else:
+                        inventory = read_kimi_bridge_inventory(root)
+                    report = evaluate_coverage(effective_plugin_root, adapter, inventory)
+                except (CoverageError, PactHarnessError) as exc:
+                    if adapter == "dsh":
+                        # An installed wheel need not ship adapters/dsh, and node may be
+                        # absent: the evidence is unreadable, not the platform broken. One
+                        # warning keeps the doctor usable while saying the check did not run.
+                        warnings.append(f"event coverage unavailable: {exc}")
+                    else:
+                        errors.append(f"event_coverage_load_failed: {exc}")
+                else:
+                    event_coverage_payload = summarize(report)
+                    for declaration in report.unsupported:
+                        warnings.append(declaration.warning)
+                    for tool_declaration in report.unsupported_tools:
+                        warnings.append(tool_declaration.warning)
+                    errors.extend(report.failures)
         else:
-            event_coverage_payload = summarize(report)
-            for declaration in report.unsupported:
-                warnings.append(declaration.warning)
-            errors.extend(report.failures)
+            try:
+                report = evaluate_coverage(
+                    effective_plugin_root, adapter, read_antigravity_inventory()
+                )
+            except (CoverageError, PactHarnessError) as exc:
+                errors.append(f"event_coverage_load_failed: {exc}")
+            else:
+                event_coverage_payload = summarize(report)
+                for declaration in report.unsupported:
+                    warnings.append(declaration.warning)
+                for tool_declaration in report.unsupported_tools:
+                    warnings.append(tool_declaration.warning)
+                errors.extend(report.failures)
 
     matrix_obj: Any = None
     matrix_error: str | None = None
@@ -1387,13 +1605,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     activation_payload: dict[str, object] | None = None
     activation_error: str | None = None
-    activation_path = state.path / "pact-harness" / "dsh-activation.json"
-    if adapter == "dsh" and activation_path.is_file():
-        try:
-            loaded = json.loads(activation_path.read_text(encoding="utf-8"))
-            activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
-        except (OSError, ValueError) as exc:
-            activation_error = f"cannot read {activation_path}: {exc}"
+    if adapter == "antigravity":
+        activation_payload, activation_error, activation_errors = _read_antigravity_activation(
+            effective_state_root
+        )
+        errors.extend(activation_errors)
+    elif adapter == "dsh":
+        activation_path = effective_state.path / "pact-harness" / "dsh-activation.json"
+        if activation_path.is_file():
+            try:
+                loaded = json.loads(activation_path.read_text(encoding="utf-8"))
+                activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
+            except (OSError, ValueError) as exc:
+                activation_error = f"cannot read {activation_path}: {exc}"
     elif adapter == "kimi-code" and isinstance(kimi_code_payload, dict):
         managed_gates = kimi_code_payload.get("gates")
         if isinstance(managed_gates, dict) and managed_gates.get("mode") in {"shadow", "enforce"}:
@@ -1403,7 +1627,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             }
 
     profile_settings: Mapping[str, Any] | None = None
-    if matrix_obj is not None:
+    if matrix_obj is not None and adapter == "dsh":
         from .install.dsh import resolve_dsh_home
         from .install.modes import find_profile_targets, read_profile_table
 
@@ -1428,6 +1652,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             )
     if adapter == "kimi-code" and isinstance(activation_payload, dict):
         profile_settings = {"mode": activation_payload.get("mode")}
+    elif (
+        adapter == "antigravity"
+        and isinstance(antigravity_plugin_payload, dict)
+        and isinstance(antigravity_plugin_payload.get("profile_settings"), Mapping)
+    ):
+        profile_settings = antigravity_plugin_payload["profile_settings"]
 
     gates_payload: dict[str, object] | None = None
     if matrix_obj is not None:
@@ -1436,6 +1666,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
         emitted_kinds: list[str] | None = None
         emitted_hooks: dict[str, str] | None = None
+        unsupported_manifest_events: list[str] | None = None
+        unsupported_tool_names: list[str] | None = None
         if event_coverage_payload:
             emitted_value = event_coverage_payload.get("emitted")
             if isinstance(emitted_value, list):
@@ -1445,14 +1677,28 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     if isinstance(item, dict)
                 ]
                 emitted_hooks = {
-                    str(item.get("kind")): str(item.get("dsh_hook"))
+                    str(item.get("kind")): str(item.get("dsh_hook") or item.get("host_hook") or "")
                     for item in emitted_value
                     if isinstance(item, dict) and item.get("kind")
                 }
+            unsupported_value = event_coverage_payload.get("unsupported")
+            if isinstance(unsupported_value, list):
+                unsupported_manifest_events = [
+                    str(item.get("manifest"))
+                    for item in unsupported_value
+                    if isinstance(item, dict) and isinstance(item.get("manifest"), str)
+                ]
+            unsupported_tools_value = event_coverage_payload.get("unsupported_tools")
+            if isinstance(unsupported_tools_value, list):
+                unsupported_tool_names = [
+                    str(item.get("tool"))
+                    for item in unsupported_tools_value
+                    if isinstance(item, dict) and isinstance(item.get("tool"), str)
+                ]
         matrix_registry: HookRegistry | None = None
-        if plugin is not None:
+        if effective_plugin_root is not None:
             try:
-                matrix_registry = HookRegistry.from_plugin_root(plugin)
+                matrix_registry = HookRegistry.from_plugin_root(effective_plugin_root)
             except RegistryError:
                 matrix_registry = None
         gate_env = dict(os.environ)
@@ -1475,6 +1721,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             activation=activation_payload,
             env=gate_env,
             adapter_id=adapter,
+            unsupported_events=unsupported_manifest_events,
+            unsupported_tools=unsupported_tool_names,
         )
         gates_payload = summarize_gates(gates_report)
         errors.extend(gates_report.failures)
@@ -1493,13 +1741,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 catalog_file = root / catalog_file
             live_tools: list[str] | None = None
             live_scope: str | None = None
+            live_channel: str | None = None
+            live_drift_is_error = False
             if adapter == "dsh" and isinstance(activation_payload, dict):
                 tools_record = activation_payload.get("tools")
                 if isinstance(tools_record, dict) and isinstance(tools_record.get("names"), list):
                     live_tools = [str(name) for name in tools_record["names"]]
                     scope_value = tools_record.get("scope")
                     live_scope = scope_value if isinstance(scope_value, str) else None
-            elif isinstance(kimi_code_payload, dict):
+            elif adapter == "kimi-code" and isinstance(kimi_code_payload, dict):
+                live_channel = "bridge"
+                live_drift_is_error = True
                 tools_record = kimi_code_payload.get("tool_claims")
                 if isinstance(tools_record, dict) and isinstance(tools_record.get("tools"), list):
                     live_tools = [
@@ -1507,6 +1759,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         for name in tools_record["tools"]
                         if isinstance(name, str)
                     ]
+            elif (
+                adapter == "antigravity"
+                and isinstance(antigravity_plugin_payload, dict)
+                and antigravity_plugin_payload.get("mcp_enabled") is True
+                and isinstance(antigravity_plugin_payload.get("live_mcp_tools"), list)
+            ):
+                live_channel = "bridge"
+                live_drift_is_error = True
+                live_tools = [
+                    str(name)
+                    for name in antigravity_plugin_payload["live_mcp_tools"]
+                    if isinstance(name, str)
+                ]
             observed_tools = (
                 event_coverage_payload.get("native_tools")
                 if isinstance(event_coverage_payload, dict)
@@ -1525,8 +1790,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     live_scope=live_scope,
                     adapter_id=adapter,
                     observed_tools=observed_names,
-                    live_channel="bridge" if adapter == "kimi-code" else None,
-                    live_drift_is_error=adapter == "kimi-code",
+                    live_channel=live_channel,
+                    live_drift_is_error=live_drift_is_error,
                 )
             except ToolCatalogError as exc:
                 if adapter == "dsh":
@@ -1589,6 +1854,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 errors.extend(claim_report.failures)
                 warnings.extend(claim_report.warnings)
 
+    parity_matrix_payload: dict[str, object] | None = None
+    if adapter == "antigravity" and conformance_enabled and root is not None:
+        parity_matrix_payload, parity_errors = _validate_antigravity_parity_matrix(
+            root,
+            registry=registry,
+            plugin_root=effective_plugin_root,
+            allow_resolve_plugin_root=False,
+        )
+        errors.extend(parity_errors)
+
     bundles_payload: dict[str, object] | None = None
     if adapter == "dsh":
         services_record = (
@@ -1625,30 +1900,103 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "the G-21 amendment is void and the fallback tools are required"
             )
 
-    memory = resolve_memory_dir()
-    if not memory.is_dir():
+    doctor_home: Path | None
+    doctor_home_err: str | None = None
+    try:
+        doctor_home = resolve_safe_home()
+    except (OSError, RuntimeError, ValueError) as exc:
+        doctor_home = None
+        doctor_home_err = _forge_display_text(str(exc))
+
+    if doctor_home is None:
+        memory_display: str | None = None
         notes.append(
-            f"memory directory not created yet: {memory} (upstream creates it on first memory use)"
+            "memory directory unavailable: cannot resolve home directory: "
+            f"{doctor_home_err or 'invalid HOME'}"
         )
+    else:
+        try:
+            memory = resolve_memory_dir(home=doctor_home)
+        except (OSError, RuntimeError, ValueError) as exc:
+            memory_display = None
+            notes.append(
+                "memory directory unavailable: cannot resolve home directory: "
+                f"{_forge_display_text(str(exc))}"
+            )
+        else:
+            memory_display = _sanitize_path_display(str(memory), bound=512)
+            try:
+                memory_exists = memory.is_dir()
+            except (OSError, ValueError):
+                memory_exists = False
+            if not memory_exists:
+                notes.append(
+                    f"memory directory not created yet: {memory_display} "
+                    "(upstream creates it on first memory use)"
+                )
 
-    from .state_contract import contract_payload, contract_problems
+    from .state_contract import CONTRACT, CONTRACT_ARTIFACT, contract_payload, contract_problems
 
-    contract = contract_payload(
-        state_root=state.path, env=os.environ, home=Path.home(), cwd=Path.cwd()
-    )
-    errors.extend(
-        contract_problems(
-            state_root=state.path, env=os.environ, home=Path.home(), cwd=Path.cwd()
+    def _fallback_contract() -> dict[str, Any]:
+        return {
+            "compat_root": str(resolve_compat_root(effective_state.path)),
+            "compat_writes": {},
+            "state_contract": [row.to_dict() for row in CONTRACT],
+            "contract_artifact": CONTRACT_ARTIFACT,
+        }
+
+    if doctor_home is None:
+        notes.append(
+            "state contract home-pinned checks skipped: cannot resolve home directory: "
+            f"{doctor_home_err or 'invalid HOME'}"
         )
-    )
+        contract = _fallback_contract()
+        contract_issues: list[str] = []
+    else:
+        try:
+            doctor_cwd = Path.cwd()
+            contract = contract_payload(
+                state_root=effective_state.path,
+                env=os.environ,
+                home=doctor_home,
+                cwd=doctor_cwd,
+            )
+            contract_issues = contract_problems(
+                state_root=effective_state.path,
+                env=os.environ,
+                home=doctor_home,
+                cwd=doctor_cwd,
+            )
+        except PactHarnessError as exc:
+            contract = _fallback_contract()
+            contract_issues = []
+            errors.append(
+                f"state_contract_error: {_forge_display_text(str(exc), bound=240)}"
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            contract = _fallback_contract()
+            contract_issues = []
+            notes.append(
+                "state contract checks skipped: "
+                f"{_forge_display_text(str(exc), bound=240)}"
+            )
+    errors.extend(_sanitize_path_display(item, bound=512) for item in contract_issues)
 
     # The lifecycle/wake-ledger/agent-memory block is DSH-specific (its strings
     # describe DSH's platform reality); other adapters report null there.
     if adapter == "dsh":
         lifecycle = _lifecycle_report()
-        agent_memory_root = _agent_memory_root()
-        agent_memory = _agent_memory_counts(agent_memory_root)
-        wake_ledger = _wake_ledger_report(state.path)
+        if doctor_home is not None:
+            agent_memory_root = _agent_memory_root(home=doctor_home)
+            agent_memory = _agent_memory_counts(agent_memory_root)
+        else:
+            agent_memory_root = None
+            agent_memory = None
+            notes.append(
+                "agent memory unavailable: cannot resolve home directory: "
+                f"{doctor_home_err or 'invalid HOME'}"
+            )
+        wake_ledger = _wake_ledger_report(effective_state.path)
     else:
         lifecycle = None
         agent_memory_root = None
@@ -1662,10 +2010,24 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # no bridge decision may consult it, and the adapter still never calls
     # forge). A non-ready state adds exactly one warning; ready leaves the
     # doctor green. PACT_GH overrides the command path for the tests' fake gh.
-    github = _github_readiness(
-        (os.environ.get("PACT_GH") or "").strip() or "gh",
-        timeout_seconds=GITHUB_READINESS_TIMEOUT_SECONDS,
-    )
+    # Under an invalid HOME without an explicit PACT_GH stub, skip spawning
+    # system `gh` so Go's os.UserHomeDir() never creates relative `.local/state/gh`
+    # files inside CWD (R53-A-S1).
+    gh_override = (os.environ.get("PACT_GH") or "").strip()
+    if doctor_home is None and not gh_override:
+        github = {
+            "state": "unavailable",
+            "command": "gh",
+            "reason": (
+                "cannot resolve home directory: "
+                f"{_forge_display_text(doctor_home_err or 'invalid HOME', bound=240)}"
+            ),
+        }
+    else:
+        github = _github_readiness(
+            gh_override or "gh",
+            timeout_seconds=GITHUB_READINESS_TIMEOUT_SECONDS,
+        )
     if github["state"] != "ready":
         warnings.append(f"github readiness: {github['state']} -- {github['reason']}")
 
@@ -1676,7 +2038,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     # decision consults it; this row is the whole consumer.
     forge: dict[str, Any] | None = None
     if adapter == "dsh":
-        forge = _forge_readiness(state.path / "pact-harness" / "forge-readiness.json")
+        forge = _forge_readiness(effective_state.path / "pact-harness" / "forge-readiness.json")
         if forge["status"] in ("unauthenticated", "unavailable", "unknown", "stale"):
             warnings.append(f"forge readiness: {forge['status']} -- {forge['reason']}")
 
@@ -1692,6 +2054,49 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     f"adapter {adapter!r} is {tier.value}, below the required {required.value}"
                 )
 
+    state_root_payload = effective_state.to_dict()
+    if isinstance(state_root_payload.get("path"), str):
+        state_root_payload["path"] = _sanitize_path_display(
+            state_root_payload["path"], bound=512
+        )
+    compat_root_display = _sanitize_path_display(
+        str(contract["compat_root"]), bound=512
+    )
+    compat_writes_display: dict[str, dict[str, Any]] = {}
+    for class_id, entry in contract["compat_writes"].items():
+        if isinstance(entry, dict):
+            clean_entry = dict(entry)
+            if isinstance(clean_entry.get("path"), str):
+                clean_entry["path"] = _sanitize_path_display(
+                    clean_entry["path"], bound=512
+                )
+            if isinstance(clean_entry.get("target"), str):
+                clean_entry["target"] = _sanitize_path_display(
+                    clean_entry["target"], bound=512
+                )
+            compat_writes_display[class_id] = clean_entry
+        else:
+            compat_writes_display[class_id] = entry
+    if doctor_home is None:
+        backlog_display: str | None = None
+    else:
+        try:
+            backlog_display = _sanitize_path_display(
+                str(resolve_backlog_dir(home=doctor_home)), bound=512
+            )
+        except (OSError, RuntimeError, ValueError):
+            backlog_display = None
+    plugin_root_display = (
+        _sanitize_path_display(str(effective_plugin_root), bound=512)
+        if effective_plugin_root is not None
+        else None
+    )
+    agent_memory_root_display = (
+        _sanitize_path_display(str(agent_memory_root), bound=512)
+        if agent_memory_root is not None
+        else None
+    )
+
     payload = {
         "harness": __version__,
         "contract": CONTRACT_VERSION,
@@ -1701,11 +2106,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "tier": tier.value,
         "capabilities": list(declared.sorted_names()),
         "python": python.runtime.to_dict() if python.runtime else None,
-        "state_root": state.to_dict(),
-        "memory_dir": str(memory),
-        "backlog_dir": str(resolve_backlog_dir()),
-        "compat_root": contract["compat_root"],
-        "compat_writes": contract["compat_writes"],
+        "state_root": state_root_payload,
+        "memory_dir": memory_display,
+        "backlog_dir": backlog_display,
+        "compat_root": compat_root_display,
+        "compat_writes": compat_writes_display,
         "state_contract": contract["state_contract"],
         "contract_artifact": contract["contract_artifact"],
         "lifecycle": lifecycle,
@@ -1714,9 +2119,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "github_readiness": github,
         "task_mirror": mirror_payload,
         "worker_identity": worker_identity_payload,
-        "agent_memory_root": str(agent_memory_root) if agent_memory_root is not None else None,
+        "agent_memory_root": agent_memory_root_display,
         "agent_memory": agent_memory,
-        "plugin_root": str(plugin) if plugin else None,
+        "plugin_root": plugin_root_display,
         "plugin_source": source,
         "plugin_dirty": plugin_dirty,
         "pin": pin_payload,
@@ -1727,6 +2132,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "event_coverage": event_coverage_payload,
         "tool_catalog": tool_catalog_payload,
         "claim_matrix": claim_matrix_payload,
+        "parity_matrix": parity_matrix_payload,
         "bundles": bundles_payload,
         "gates": gates_payload,
         "gate_matrix_error": matrix_error,
@@ -1742,6 +2148,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "warnings": warnings,
         "notes": notes,
     }
+    if adapter == "antigravity":
+        payload["antigravity_plugin"] = antigravity_plugin_payload
     if forge is not None:
         payload["forge_readiness"] = forge
 
@@ -1758,25 +2166,25 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             print(f"python       : {runtime.version_text} at {runtime.executable} via {runtime.source}{note}")
         else:
             print("python       : none resolved")
-        print(f"state root   : {state.path} ({state.source})")
-        print(f"memory       : {memory} (upstream-pinned)")
-        print(f"compat root  : {contract['compat_root']}")
+        print(f"state root   : {state_root_payload['path']} ({effective_state.source})")
+        print(f"memory       : {memory_display or 'unavailable'} (upstream-pinned)")
+        print(f"compat root  : {compat_root_display}")
         print(
             f"state contract: {contract['contract_artifact']} "
             f"({len(contract['state_contract'])} rows, "
-            f"{len(contract['compat_writes'])} compat writes)"
+            f"{len(compat_writes_display)} compat writes)"
         )
         owners: dict[str, int] = {}
         for row in contract["state_contract"]:
             owner_name = str(row["owner"])
             owners[owner_name] = owners.get(owner_name, 0) + 1
         print("  owners       : " + ", ".join(f"{name} {count}" for name, count in sorted(owners.items())))
-        for class_id, entry in contract["compat_writes"].items():
+        for class_id, entry in compat_writes_display.items():
             target = f" -> {entry['target']}" if entry.get("target") else ""
             print(f"  compat {class_id:13}: {entry['path']} ({entry['kind']}){target}")
         source_suffix = "" if source == "vendored" else f" ({source})"
         dirty_suffix = ", dirty" if plugin_dirty else ""
-        print(f"plugin root  : {plugin}{source_suffix}{dirty_suffix}")
+        print(f"plugin root  : {plugin_root_display}{source_suffix}{dirty_suffix}")
         if registry_payload:
             print(
                 "hook registry: "
@@ -1794,11 +2202,31 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if event_coverage_payload:
             reachable = event_coverage_payload["reachable"]
             registrations = event_coverage_payload["registrations"]
-            unsupported = len(event_coverage_payload["unsupported"])
+            declared_unsupported = event_coverage_payload.get("declared_unsupported")
+            if not isinstance(declared_unsupported, int):
+                coverage_rows = event_coverage_payload.get("rows")
+                if isinstance(coverage_rows, list):
+                    declared_unsupported = sum(
+                        1
+                        for row in coverage_rows
+                        if isinstance(row, dict)
+                        and row.get("verdict") == "DECLARE-UNSUPPORTED"
+                    )
+                else:
+                    declared_unsupported = 0
+            unsupported_events = event_coverage_payload.get("unsupported", [])
+            unsupported_tools = event_coverage_payload.get("unsupported_tools", [])
+            event_count = len(unsupported_events) if isinstance(unsupported_events, list) else 0
+            tool_count = len(unsupported_tools) if isinstance(unsupported_tools, list) else 0
+            breakdown = (
+                f" ({event_count} events, {tool_count} tools)"
+                if tool_count
+                else ""
+            )
             print(
                 "event coverage: "
                 f"{reachable}/{registrations} registrations reachable, "
-                f"{unsupported} declared unsupported"
+                f"{declared_unsupported} declared unsupported{breakdown}"
             )
         if adapter == "dsh" and lifecycle is not None:
             print(f"lifecycle    : {lifecycle['stop']}")
@@ -1836,10 +2264,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     f"age={oldest.get('age_seconds')}s (warning, not an error)"
                 )
             memory_counts = payload["agent_memory"]
-            print(
-                f"agent memory : {payload['agent_memory_root']} "
-                f"({memory_counts['agents']} agent(s), {memory_counts['with_memory_index']} with MEMORY.md)"
-            )
+            if isinstance(memory_counts, dict):
+                print(
+                    f"agent memory : {payload['agent_memory_root']} "
+                    f"({memory_counts['agents']} agent(s), {memory_counts['with_memory_index']} with MEMORY.md)"
+                )
+            else:
+                print("agent memory : unavailable (cannot resolve home directory)")
             if mirror_payload is not None:
                 print(
                     f"task mirror  : {mirror_payload['path']} "
@@ -1852,7 +2283,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if isinstance(journal_text, dict):
             unreadable_rows = journal_text["unreadable"]
             unreadable_count = len(unreadable_rows) if isinstance(unreadable_rows, list) else 0
-            scan_error = str(journal_text.get("scan_error") or "").strip()
+            scan_error = _forge_display_text(
+                str(journal_text.get("scan_error") or "").strip(), bound=240
+            )
             if journal_text["scanned"]:
                 scan_suffix = ""
             elif scan_error:
@@ -1861,7 +2294,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 scan_suffix = "; scan failed"
             print(
                 "journal      : "
-                f"{journal_text['root']} ({journal_text['journals']} journal(s), "
+                f"{_sanitize_path_display(str(journal_text['root']), bound=512)} "
+                f"({journal_text['journals']} journal(s), "
                 f"{journal_text['anchored']} anchored, "
                 f"{journal_text['findings_total']} finding(s), "
                 f"{journal_text['malformed_lines']} malformed line(s), "
@@ -1883,13 +2317,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             enforced_rows = gates_payload["enforced"]
             gate_count = len(matrix_obj.gates()) if matrix_obj is not None else 0
             policy_count = len(matrix_obj.policies()) if matrix_obj is not None else 0
+            raw_source = gates_payload.get("source")
+            display_source = (
+                "pact-config.json"
+                if adapter == "antigravity" and raw_source == "profile"
+                else raw_source
+            )
             print(
                 "gate matrix : "
                 f"{len(gate_rows) if isinstance(gate_rows, list) else 0} controls "
                 f"({gate_count} gates + {policy_count} policies), "
                 f"{len(enforced_rows) if isinstance(enforced_rows, list) else 0} enforced, "
                 f"{gates_payload['ineligible']} ineligible "
-                f"(global mode source: {gates_payload.get('source')})"
+                f"(global mode source: {display_source})"
             )
             if isinstance(gate_rows, list):
                 for row in gate_rows:
@@ -1944,13 +2384,58 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     )
         if modules_payload:
             print(f"hook modules : {len(modules_payload)}")
-            if activation_payload:
+            if activation_payload is not None:
+                if activation_payload:
+                    mode_text = _forge_display_text(
+                        str(activation_payload.get("mode")), bound=64
+                    )
+                    at_text = _forge_display_text(
+                        str(activation_payload.get("activatedAt")), bound=80
+                    )
+                    print(f"activation   : mode {mode_text} at {at_text}")
+                else:
+                    print("activation   : recorded (no allowlisted fields)")
+            elif activation_error:
                 print(
-                    "activation   : "
-                    f"mode {activation_payload.get('mode')} at {activation_payload.get('activatedAt')}"
+                    f"activation   : error ({_forge_display_text(activation_error, bound=240)})"
                 )
             else:
                 print("activation   : none recorded for this adapter")
+        if antigravity_plugin_payload is not None:
+            plugin_dir_text = _sanitize_path_display(
+                str(antigravity_plugin_payload.get("plugin_dir", "")), bound=240
+            )
+            if antigravity_plugin_payload.get("installed"):
+                hooks_count = len(antigravity_plugin_payload.get("hooks_events", []))
+                mcp_state = (
+                    "enabled" if antigravity_plugin_payload.get("mcp_enabled") else "disabled"
+                )
+                link_count = len(antigravity_plugin_payload.get("skill_symlinks", []))
+                other_link_count = sum(
+                    len(antigravity_plugin_payload.get(k, []))
+                    for k in (
+                        "hook_symlinks",
+                        "protocol_symlinks",
+                        "reference_symlinks",
+                        "agent_symlinks",
+                        "rule_symlinks",
+                        "script_symlinks",
+                        "asset_symlinks",
+                    )
+                )
+                extra_links_text = (
+                    f", {other_link_count} bundled symlink(s)"
+                    if other_link_count > 0
+                    else ""
+                )
+                print(
+                    "antigravity  : "
+                    f"{plugin_dir_text} "
+                    f"(installed, {hooks_count} hooks, mcp {mcp_state}, "
+                    f"{link_count} skill symlink(s){extra_links_text})"
+                )
+            else:
+                print(f"antigravity  : {plugin_dir_text} (not installed)")
         if kimi_code_payload is not None:
             activation = kimi_code_payload.get("activation", {})
             coverage = kimi_code_payload.get("coverage", {})
@@ -2001,7 +2486,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
         for label_kind, items in (("error", errors), ("warning", warnings), ("note", notes)):
             for item in items:
-                print(f"  {label_kind}: {item}")
+                print(f"  {label_kind}: {_sanitize_path_display(str(item), bound=2048)}")
 
     return EXIT_PROBLEM if errors else EXIT_OK
 
@@ -2014,11 +2499,10 @@ def _cmd_install_generic(args: argparse.Namespace, *, uninstall: bool = False) -
         uninstall_generic,
     )
 
-    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
-    target = Path(args.target).expanduser()
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(getattr(args, "plugin_root", None))
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    target = Path(args.target or ".").expanduser()
     skills_root = Path(args.skills_root).expanduser() if getattr(args, "skills_root", None) else None
     try:
         if uninstall:
@@ -2060,19 +2544,58 @@ def _cmd_install(args: argparse.Namespace) -> int:
     """Install the bridge into a host platform."""
     from .install.dsh import InstallError, install_dsh, is_gui_profile
 
+    normalized_ag_args: _NormalizedAntigravityInstallArgs | None = None
+    ag_venv_state_root: Path | None = None
+    if args.platform == "antigravity":
+        scope_error = _validate_antigravity_scope_args(args, verb="install")
+        if scope_error is not None:
+            return scope_error
+        normalized_ag_args, preflight_err = _preflight_antigravity_install_args(args)
+        if preflight_err is not None or normalized_ag_args is None:
+            print(f"pact: {preflight_err or 'invalid install arguments'}", file=sys.stderr)
+            return EXIT_PROBLEM
+        if getattr(args, "venv", False):
+            ag_venv_state_root, venv_preflight_err = _preflight_antigravity_venv_state(
+                args, normalized=normalized_ag_args
+            )
+            if venv_preflight_err is not None:
+                print(f"pact: {venv_preflight_err}", file=sys.stderr)
+                return EXIT_PROBLEM
+
     if getattr(args, "venv", False):
         from .install.venv import VenvError, ensure_venv, venv_root
 
-        state = resolve_state_root(adapter=args.platform)
+        if args.platform == "antigravity" and ag_venv_state_root is not None:
+            venv_state = ag_venv_state_root
+        elif getattr(args, "state_root", None):
+            try:
+                venv_state = Path(args.state_root).expanduser()
+            except (OSError, RuntimeError, ValueError) as exc:
+                print(
+                    f"pact: --state-root cannot expand home directory: {_forge_display_text(str(exc))}",
+                    file=sys.stderr,
+                )
+                return EXIT_PROBLEM
+        else:
+            try:
+                venv_state = resolve_state_root(adapter=args.platform).path
+            except (OSError, RuntimeError, ValueError) as exc:
+                print(
+                    f"pact: cannot resolve state root: {_forge_display_text(str(exc))}",
+                    file=sys.stderr,
+                )
+                return EXIT_PROBLEM
         try:
-            venv = ensure_venv(venv_root(state_root=state.path))
-        except VenvError as exc:
-            print(f"pact: {exc}", file=sys.stderr)
+            venv = ensure_venv(venv_root(state_root=venv_state))
+        except (VenvError, OSError, RuntimeError, ValueError) as exc:
+            print(f"pact: {_forge_display_text(str(exc))}", file=sys.stderr)
             return EXIT_PROBLEM
         state_word = "created" if venv.created else "reused"
         line = f"venv {state_word}: {venv.path} ({venv.python_version or 'unknown'})"
         print(line, file=sys.stderr if args.json else sys.stdout)
 
+    if args.platform == "antigravity":
+        return _cmd_install_antigravity(args, normalized=normalized_ag_args)
     if args.platform == "generic":
         return _cmd_install_generic(args)
     if args.platform == "claude-code":
@@ -2125,6 +2648,8 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
     """Remove the bridge from a host platform."""
     from .install.dsh import InstallError, uninstall_dsh
 
+    if args.platform == "antigravity":
+        return _cmd_uninstall_antigravity(args)
     if args.platform == "generic":
         return _cmd_uninstall_generic(args)
     if args.platform == "claude-code":
@@ -2386,10 +2911,23 @@ def _cmd_event(args: argparse.Namespace) -> int:
         return EXIT_PROBLEM
     event = EventV1.from_dict(payload)
     adapter = get_adapter(args.adapter)
+    event_plugin_root: Path | None = None
+    if args.plugin_root:
+        try:
+            event_plugin_root = expand_tilde_path_strict(args.plugin_root)
+        except (ValueError, RuntimeError, OSError) as exc:
+            print(
+                f"pact: invalid --plugin-root: {_forge_display_text(str(exc), bound=240)}",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+    event_state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
     config = config_for(
         adapter_id=args.adapter,
-        plugin_root=Path(args.plugin_root) if args.plugin_root else None,
-        state_root=Path(args.state_root) if args.state_root else None,
+        plugin_root=event_plugin_root,
+        state_root=event_state_root,
         python=args.python,
         base_env=dict(os.environ),
     )
@@ -2402,10 +2940,12 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
     """Run every registration against the corpus and report."""
     from .conformance.suite import run_conformance
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
     extra_frames = ()
     recorded = getattr(args, "upstream_corpus", None)
     if recorded:
@@ -2421,7 +2961,7 @@ def _cmd_conformance(args: argparse.Namespace) -> int:
             plugin_root,
             adapter_id=args.adapter,
             python=args.python,
-            state_root=Path(args.state_root) if args.state_root else None,
+            state_root=state_root,
             extra_frames=extra_frames,
         )
     except PactHarnessError as exc:
@@ -2476,10 +3016,9 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
     from .playbook.compile import PlaybookError, compile_playbook
     from .vendor import VendorError, load_pin
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     pact_version = ""
     commit = ""
     harness = find_harness_root()
@@ -2547,11 +3086,54 @@ def _plugin_root_from(value: str | None) -> Path | None:
 
     A caller who clones upstream points at the repository, whose plugin lives in
     a directory of the same name. Accepting both means the flag matches what the
-    caller sees in their editor.
+    caller sees in their editor. Explicit tilde prefixes expand strictly via
+    ``expand_tilde_path_strict()`` (matching ``resolve_plugin_root()``).
     """
     if value:
-        return plugin_dir(Path(value))
+        return plugin_dir(expand_tilde_path_strict(value))
     return resolve_plugin_root()
+
+
+def _resolve_cli_plugin_root(
+    value: str | None,
+    *,
+    missing_message: str = (
+        "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT"
+    ),
+) -> tuple[Path | None, int | None]:
+    """Resolve a CLI plugin root, mapping explicit flag errors to EXIT_USAGE and env errors to EXIT_PROBLEM."""
+    try:
+        plugin_root = _plugin_root_from(value)
+    except (ValueError, RuntimeError, OSError) as exc:
+        if value:
+            print(
+                f"pact: invalid --plugin-root: {_forge_display_text(str(exc), bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_USAGE
+        print(
+            f"pact: invalid PACT_PLUGIN_ROOT: {_forge_display_text(str(exc), bound=240)}",
+            file=sys.stderr,
+        )
+        return None, EXIT_PROBLEM
+    if plugin_root is None:
+        print(missing_message, file=sys.stderr)
+        return None, EXIT_PROBLEM
+    return plugin_root, None
+
+
+def _resolve_cli_state_root(value: str | None) -> tuple[Path | None, int | None]:
+    """Expand an explicit CLI --state-root strictly via ``expand_tilde_path_strict()``."""
+    if not value:
+        return None, None
+    try:
+        return expand_tilde_path_strict(value), None
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(
+            f"pact: invalid --state-root: {_forge_display_text(str(exc), bound=240)}",
+            file=sys.stderr,
+        )
+        return None, EXIT_USAGE
 
 
 def _load_surface_document(reference: str) -> dict[str, Any]:
@@ -2638,10 +3220,9 @@ def _cmd_upstream(args: argparse.Namespace) -> int:
     from .upstream.verify import verify_surface
     from .vendor import VendorError, load_pin
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     pact_version = ""
     commit = ""
     tag = ""
@@ -2731,10 +3312,9 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             print(f"pact: frame is neither pact.event.v1 nor a native event: {exc}", file=sys.stderr)
             return EXIT_PROBLEM
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     from .engine import manifest_event_for, tool_name_for
 
     manifest_event = manifest_event_for(event.kind)
@@ -2765,9 +3345,12 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         )
         return EXIT_PROBLEM
     registration = candidates[0]
+    explicit_state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
     state_root = (
-        Path(args.state_root)
-        if args.state_root
+        explicit_state_root
+        if explicit_state_root is not None
         else resolve_state_root(adapter=args.adapter).path
     )
     # The shim must be transparent: a directive tells Claude Code to run
@@ -2828,8 +3411,15 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
     if not source.is_dir():
         print(f"pact: nothing to migrate: {source} does not exist")
         return EXIT_OK
-    source_resolved = source.resolve()
-    target_resolved = target.resolve()
+    try:
+        source_resolved = source.resolve()
+        target_resolved = target.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(
+            f"pact: cannot resolve migrate-state path: {_forge_display_text(str(exc), bound=1024)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEM
     # A-B2: if the pinned memory path is a compat symlink into this state root,
     # the move would leave it dangling. Record where it points (relative) and
     # re-point it atomically after the move.
@@ -2838,7 +3428,7 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
     if pinned.is_symlink():
         try:
             link_relative = pinned.resolve().relative_to(source_resolved)
-        except (OSError, ValueError):
+        except (OSError, RuntimeError, ValueError):
             link_relative = None
     if (
         target_resolved == source_resolved
@@ -2873,7 +3463,23 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_PROBLEM
-        old_link = str(pinned.resolve())
+        try:
+            old_link = str(pinned.resolve())
+        except (OSError, RuntimeError, ValueError) as exc:
+            fallback_link: str | None = None
+            if pinned.is_symlink():
+                try:
+                    fallback_link = os.readlink(pinned)
+                except OSError:
+                    fallback_link = None
+            if not fallback_link:
+                print(
+                    "pact: MIGRATE_STATE_LINK_FAILED: cannot resolve existing compat link: "
+                    f"{_forge_display_text(str(exc), bound=1024)}",
+                    file=sys.stderr,
+                )
+                return EXIT_PROBLEM
+            old_link = fallback_link
         try:
             temporary = pinned.with_name(pinned.name + ".tmp")
             try:
@@ -2896,7 +3502,7 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
                         "memory status does not resolve the moved store "
                         f"(location={status.location}, exists={status.exists})"
                     )
-        except (OSError, PactHarnessError) as exc:
+        except (OSError, RuntimeError, ValueError, PactHarnessError) as exc:
             try:
                 restore = pinned.with_name(pinned.name + ".restore.tmp")
                 try:
@@ -2907,7 +3513,10 @@ def _cmd_migrate_state(args: argparse.Namespace) -> int:
                 os.replace(restore, pinned)
             except OSError:
                 pass
-            print(f"pact: MIGRATE_STATE_LINK_FAILED: {exc}", file=sys.stderr)
+            print(
+                f"pact: MIGRATE_STATE_LINK_FAILED: {_forge_display_text(str(exc), bound=1024)}",
+                file=sys.stderr,
+            )
             return EXIT_PROBLEM
         print(f"compat link re-pointed: {pinned} -> {moved_store}")
     print(f"moved {len(entries)} entries: {source} -> {target}")
@@ -2927,13 +3536,9 @@ def _cmd_migrate_memory(args: argparse.Namespace) -> int:
     if args.apply and args.dry_run:
         print("pact: --apply and --dry-run are mutually exclusive", file=sys.stderr)
         return EXIT_USAGE
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print(
-            "pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT",
-            file=sys.stderr,
-        )
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     adapter = args.adapter or detect_adapter()
     state = resolve_state_root(adapter=adapter)
     backend = CliMemoryBackend(
@@ -3063,10 +3668,9 @@ def _cmd_install_claude_code(args: argparse.Namespace) -> int:
     from .runtime.registry import HookRegistry
 
     mode = args.mode if args.mode in ("native", "bridged") else "native"
-    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(getattr(args, "plugin_root", None))
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     if mode == "bridged":
         from .install.claude_code import ClaudeCodeInstallError, install_bridged
 
@@ -3174,10 +3778,9 @@ def _cmd_corpus(args: argparse.Namespace) -> int:
             print(f"pact: {exc}", file=sys.stderr)
             return EXIT_PROBLEM
 
-    plugin_root = _plugin_root_from(getattr(args, "plugin_root", None))
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(getattr(args, "plugin_root", None))
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     version = commit = ""
     harness = find_harness_root()
     if harness is not None:
@@ -3275,10 +3878,9 @@ def _cmd_memory_status(args: argparse.Namespace) -> int:
     """Report the memory backend's location and presence."""
     from .memory import CliMemoryBackend, MemoryBackendError
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     backend = CliMemoryBackend(
         plugin_root=plugin_root,
         python=args.python or "",
@@ -3306,14 +3908,21 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
     from .mcp.server import McpServer
     from .mcp.tools import ToolOptions
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
-        print("pact: plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT", file=sys.stderr)
-        return EXIT_PROBLEM
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(args.plugin_root)
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
+    state_root, state_rc = _resolve_cli_state_root(args.state_root)
+    if state_rc is not None:
+        return state_rc
+    adapter_id = (
+        normalize_adapter_id(args.adapter)
+        if isinstance(args.adapter, str)
+        else args.adapter
+    )
     options = ToolOptions(
-        adapter_id=args.adapter,
+        adapter_id=adapter_id,
         plugin_root=plugin_root,
-        state_root=Path(args.state_root) if args.state_root else None,
+        state_root=state_root,
         python=args.python,
     )
     return McpServer(options=options).serve()
@@ -3323,18 +3932,28 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     """Run the warm hook worker until the process is terminated."""
     from .runtime.warm import WarmTransportError, serve
 
-    plugin_root = _plugin_root_from(args.plugin_root)
-    if plugin_root is None:
+    idle_timeout = getattr(args, "idle_timeout", None)
+    if idle_timeout is not None and (
+        not math.isfinite(idle_timeout) or idle_timeout <= 0
+    ):
         print(
-            "pact: no plugin root: pass --plugin-root, set PACT_PLUGIN_ROOT, "
-            "or run from a checkout with the vendored tree",
+            f"pact: --idle-timeout must be a finite number > 0, got {idle_timeout!r}",
             file=sys.stderr,
         )
-        return EXIT_PROBLEM
+        return EXIT_USAGE
+    plugin_root, plugin_rc = _resolve_cli_plugin_root(
+        args.plugin_root,
+        missing_message=(
+            "pact: no plugin root: pass --plugin-root, set PACT_PLUGIN_ROOT, "
+            "or run from a checkout with the vendored tree"
+        ),
+    )
+    if plugin_rc is not None or plugin_root is None:
+        return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     try:
-        serve(Path(args.socket), plugin_root)
-    except WarmTransportError as exc:
-        print(f"pact: {exc}", file=sys.stderr)
+        serve(args.socket, plugin_root, idle_timeout_s=idle_timeout)
+    except (WarmTransportError, PermissionError, OSError) as exc:
+        print(f"pact: {_forge_display_text(str(exc), bound=240)}", file=sys.stderr)
         return EXIT_PROBLEM
     return EXIT_OK
 
@@ -3371,6 +3990,11 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--json", action="store_true", help="print JSON")
     doctor.add_argument("--adapter", metavar="ID", help="report this adapter")
     doctor.add_argument(
+        "--state-root",
+        metavar="DIR",
+        help="explicit PACT state root override (takes precedence over pact-config.json stateRoot)",
+    )
+    doctor.add_argument(
         "--require-tier",
         metavar="TIER",
         help="fail unless the adapter reaches this tier (T0, T1, T2, T3)",
@@ -3383,8 +4007,45 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(func=_cmd_doctor)
 
     install = subparsers.add_parser("install", help="install the bridge into a host platform")
-    install.add_argument("platform", choices=["dsh", "generic", "claude-code", "kimi-code"], help="platform to install into")
-    install.add_argument("--target", default=".", help="project directory for generic installs")
+    install.add_argument(
+        "platform",
+        choices=["antigravity", "claude-code", "dsh", "generic", "kimi-code"],
+        help="platform to install into",
+    )
+    install.add_argument(
+        "--scope",
+        choices=["global", "workspace"],
+        default="global",
+        help="Antigravity install scope: global (~/.gemini/config/plugins/pact) or workspace (.agents/plugins/pact)",
+    )
+    install.add_argument(
+        "--antigravity-home",
+        metavar="DIR",
+        help=(
+            "PACT installer destination root for Antigravity "
+            "(overrides ANTIGRAVITY_CONFIG_DIR; agy loads ~/.gemini/config/plugins/ "
+            "unless registered in plugins.json)"
+        ),
+    )
+    install.add_argument(
+        "--role",
+        choices=["lead", "unknown"],
+        default=None,
+        help=(
+            "Antigravity default actor role when hook stdin omits agent identity "
+            "(default: unknown, preserved on reinstall)"
+        ),
+    )
+    install.add_argument(
+        "--no-mcp",
+        action="store_true",
+        help="omit mcp_config.json (antigravity)",
+    )
+    install.add_argument(
+        "--target",
+        default=None,
+        help="project directory for workspace or generic installs",
+    )
     install.add_argument("--kimi-home", metavar="DIR", help="Kimi data root (default: KIMI_CODE_HOME)")
     install.add_argument("--state-root", metavar="DIR", help="PACT state root (default: PACT_HOME)")
     install.add_argument("--adapter-root", metavar="DIR", help="Kimi host plugin source tree")
@@ -3398,9 +4059,9 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument(
         "--no-skills",
         action="store_true",
-        help="write the section without linking skills (generic)",
+        help="skip linking/installing skills (antigravity, generic)",
     )
-    install.add_argument("--plugin-root", metavar="DIR", help="upstream tree to link (generic)")
+    install.add_argument("--plugin-root", metavar="DIR", help="upstream tree to link or install from")
     install.add_argument("--profile", default="pact", help="DSH profile to create or update")
     install.add_argument("--dsh-home", metavar="DIR", help="DSH configuration root")
     install.add_argument("--dsh-cli", metavar="PATH", help="dsh executable to use")
@@ -3408,8 +4069,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--mode",
         default=None,
         help=(
-            "dsh: off, shadow or enforce (default: shadow for a new profile, preserved on "
-            "reinstall); claude-code: native (default) or bridged; "
+            "antigravity/dsh: off, shadow or enforce (default: shadow for a new install, "
+            "preserved on reinstall); claude-code: native (default) or bridged; "
             "kimi-code: shadow for a new install, preserved on reinstall, or enforce"
         ),
     )
@@ -3417,14 +4078,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--enforce-gate",
         action="append",
         metavar="GATE",
-        help="gate to enforce in shadow mode (repeatable; defaults to the two command gates)",
+        help=(
+            "gate to enforce in shadow mode, or opt in an auto-shadowed gate "
+            "under --mode enforce (repeatable)"
+        ),
     )
     install.add_argument(
         "--reset",
         action="store_true",
         help=(
-            "dsh reinstall: reset mode/enforceGates to the flags/defaults instead of "
-            "preserving the block's current values"
+            "reinstall: reset mode/enforceGates/gates/role to the flags/defaults instead of "
+            "preserving existing values"
         ),
     )
     install.add_argument(
@@ -3452,8 +4116,31 @@ def build_parser() -> argparse.ArgumentParser:
     install.set_defaults(func=_cmd_install)
 
     uninstall = subparsers.add_parser("uninstall", help="remove the bridge from a host platform")
-    uninstall.add_argument("platform", choices=["dsh", "generic", "claude-code", "kimi-code"], help="platform to uninstall from")
-    uninstall.add_argument("--target", default=".", help="project directory for generic uninstalls")
+    uninstall.add_argument(
+        "platform",
+        choices=["antigravity", "claude-code", "dsh", "generic", "kimi-code"],
+        help="platform to uninstall from",
+    )
+    uninstall.add_argument(
+        "--scope",
+        choices=["global", "workspace"],
+        default="global",
+        help="Antigravity uninstall scope: global or workspace",
+    )
+    uninstall.add_argument(
+        "--antigravity-home",
+        metavar="DIR",
+        help=(
+            "PACT installer destination root for Antigravity "
+            "(overrides ANTIGRAVITY_CONFIG_DIR; agy loads ~/.gemini/config/plugins/ "
+            "unless registered in plugins.json)"
+        ),
+    )
+    uninstall.add_argument(
+        "--target",
+        default=None,
+        help="project directory for workspace or generic uninstalls",
+    )
     uninstall.add_argument("--kimi-home", metavar="DIR", help="Kimi data root (default: KIMI_CODE_HOME)")
     uninstall.add_argument("--state-root", metavar="DIR", help="PACT state root (default: PACT_HOME)")
     uninstall.add_argument("--skills-root", metavar="DIR", help="shared skills root for generic uninstalls")
@@ -3680,7 +4367,59 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--plugin-root", metavar="DIR", help="vendored PACT tree to serve (default: resolve)"
     )
+    serve.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="exit cleanly after this many idle seconds (must be finite and > 0)",
+    )
     serve.set_defaults(func=_cmd_serve)
+
+    antigravity = subparsers.add_parser("antigravity", help="Antigravity platform hook bridge")
+    antigravity_actions = antigravity.add_subparsers(dest="action", required=True)
+    antigravity_hook = antigravity_actions.add_parser(
+        "hook",
+        help="evaluate one Antigravity lifecycle hook payload from stdin",
+        allow_abbrev=False,
+    )
+    antigravity_hook.add_argument(
+        "--config",
+        action=_RecordAntigravityHookFlag,
+        metavar="FILE",
+        help="path to pact-config.json",
+    )
+    antigravity_hook.add_argument(
+        "--plugin-root",
+        action=_RecordAntigravityHookFlag,
+        metavar="DIR",
+        help="vendored PACT tree",
+    )
+    antigravity_hook.add_argument(
+        "--state-root",
+        action=_RecordAntigravityHookFlag,
+        metavar="DIR",
+        help="state root for this hook",
+    )
+    antigravity_hook.add_argument(
+        "--python",
+        action=_RecordAntigravityHookFlag,
+        metavar="PATH",
+        help="interpreter for hook children",
+    )
+    antigravity_hook.add_argument(
+        "--warm-socket",
+        action=_RecordAntigravityHookFlag,
+        metavar="PATH",
+        help="warm worker unix socket",
+    )
+    antigravity_hook.add_argument(
+        "--event",
+        action=_RecordAntigravityHookFlag,
+        metavar="EVENT",
+        help="Antigravity hook event hint for fail-closed handling (e.g. PreToolUse)",
+    )
+    antigravity_hook.set_defaults(func=_cmd_antigravity_hook, _antigravity_hook_argv=None)
 
     return parser
 
@@ -3690,6 +4429,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if _should_passthrough(arguments):
         return _launch_claude(arguments)
+    if (
+        len(arguments) >= 2
+        and arguments[0] == "antigravity"
+        and arguments[1] == "hook"
+    ):
+        hook_args = arguments[2:]
+        if not _is_antigravity_hook_help_request(hook_args):
+            # R10-B1 / R11-B1: forward verbatim to run_cli_hook() without lossy
+            # build_parser().parse_args() re-parsing so sticky blank/dangling
+            # --config, bogus flags with --help, and fail-closed PreToolUse
+            # handling share one single source of truth.
+            from .adapters.antigravity_bridge import run_cli_hook
+
+            return int(run_cli_hook(hook_args))
     parser = build_parser()
     args = parser.parse_args(arguments)
     try:

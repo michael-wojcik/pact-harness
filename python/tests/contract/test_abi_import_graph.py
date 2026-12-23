@@ -14,15 +14,27 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 PACKAGE = Path(__file__).resolve().parents[2] / "src" / "pact_harness"
+
+
+def _antigravity_adapter_paths() -> list[Path]:
+    return sorted(
+        path
+        for path in (PACKAGE / "adapters").glob("*antigravity*.py")
+        if path.is_file()
+    )
+
+
+def _antigravity_adapter_modules() -> set[str]:
+    return {f"pact_harness.adapters.{path.stem}" for path in _antigravity_adapter_paths()}
+
+
 CONCRETE_ADAPTERS = {
     "pact_harness.adapters.dsh",
     "pact_harness.adapters.claude_code",
     "pact_harness.adapters.kimi_code",
     "pact_harness.adapters.portable",
-}
+} | _antigravity_adapter_modules()
 
 
 def module_name(path: Path) -> str:
@@ -127,6 +139,25 @@ def test_spec_only_host_never_imports_a_shipped_adapter() -> None:
             )
 
 
+def test_antigravity_adapter_imports_no_other_concrete_adapter() -> None:
+    ag_paths = _antigravity_adapter_paths()
+    assert len(ag_paths) >= 2
+    ag_modules = _antigravity_adapter_modules()
+    assert {
+        "pact_harness.adapters.antigravity",
+        "pact_harness.adapters.antigravity_bridge",
+    } <= ag_modules
+    other_adapters = CONCRETE_ADAPTERS - ag_modules
+    for module_path in ag_paths:
+        for target, _level in imports_of(module_path):
+            assert target not in other_adapters and not any(
+                target.startswith(other + ".") for other in other_adapters
+            ), (
+                f"adapters/{module_path.name} imports {target}; "
+                "it must implement the ABI independently"
+            )
+
+
 def test_kimi_adapter_never_imports_another_concrete_adapter() -> None:
     path = PACKAGE / "adapters" / "kimi_code.py"
     for target, _level in imports_of(path):
@@ -138,17 +169,15 @@ def test_kimi_adapter_never_imports_another_concrete_adapter() -> None:
 def test_importing_the_abi_core_loads_no_concrete_adapter() -> None:
     # A fresh interpreter is the honest check: this pytest process imports the
     # DSH/Claude adapters for the equivalence witness, which would mask it.
+    concrete_repr = repr(sorted(CONCRETE_ADAPTERS))
     script = (
         "import sys;"
         "import pact_harness.engine, pact_harness.contract, pact_harness.runtime.abi;"
         "import pact_harness.adapters.base;"
         "import spec_only_host;"
         "spec_only_host.SpecOnlyAdapter();"
-        "bad=[m for m in sys.modules if m in {"
-        "'pact_harness.adapters.dsh',"
-        "'pact_harness.adapters.claude_code',"
-        "'pact_harness.adapters.kimi_code',"
-        "'pact_harness.adapters.portable'}];"
+        f"forbidden = set({concrete_repr});"
+        "bad = [m for m in sys.modules if m in forbidden or m.startswith('pact_harness.adapters._antigravity')];"
         "assert not bad, bad;"
         "print('ABI_CORE_CLEAN')"
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -59,7 +60,19 @@ def test_an_unmarked_host_resolves_to_the_shipped_mcp_adapter(
     # doctor reported as unimplemented, while the shipped id was `mcp`. An
     # unmarked host now resolves to the adapter that actually ships and claims
     # its honest T0.
-    for marker in ("PACT_ADAPTER", "DSH_SESSION_ID", "DSH_PROFILE", "CLAUDE_PLUGIN_ROOT"):
+    for marker in (
+        "PACT_ADAPTER",
+        "DSH_SESSION_ID",
+        "DSH_PROFILE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_PLUGIN_ROOT",
+        "AGY_SESSION_ID",
+        "KIMI_PLUGIN_ROOT",
+        "CLAUDE_PLUGIN_ROOT",
+    ):
         monkeypatch.delenv(marker, raising=False)
     assert cli.main(["capabilities", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -70,6 +83,8 @@ def test_an_unmarked_host_resolves_to_the_shipped_mcp_adapter(
 
 
 def test_the_generic_alias_reports_the_shipped_adapter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert cli.main(["capabilities", "--adapter", "generic", "--json"]) == 0
@@ -77,6 +92,132 @@ def test_the_generic_alias_reports_the_shipped_adapter(
     assert payload["adapter"] == "mcp"
     assert payload["implemented"] is True
     assert payload["tier"] == "T0"
+
+    # R73-Cold-S2: `pact mcp serve --adapter generic` (and whitespace-padded " generic ")
+    # normalizes ToolOptions.adapter_id -> "mcp" so both core tools (pact_status) and
+    # board tools (pact_team_create / pact_team_get) succeed, while `--adapter dsh` still
+    # fails board tools with `invalid_namespace`.
+    from pact_harness.mcp import server as mcp_server_mod
+
+    plugin_root = tmp_path / "generic-mcp-plugin"
+    (plugin_root / "hooks").mkdir(parents=True)
+    (plugin_root / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    state_root = tmp_path / "generic-mcp-state"
+    state_root.mkdir()
+    project_dir = tmp_path / "generic-mcp-project"
+    project_dir.mkdir()
+
+    observed_adapters: list[Any] = []
+    real_serve = mcp_server_mod.McpServer.serve
+
+    def _spy_serve(self: mcp_server_mod.McpServer, *args: Any, **kwargs: Any) -> int:
+        observed_adapters.append(self.options.adapter_id)
+        return real_serve(self, *args, **kwargs)
+
+    def _run_mcp_serve(adapter_arg: str, requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        stream = io.StringIO("".join(json.dumps(req) + "\n" for req in requests))
+        with monkeypatch.context() as mp_mcp:
+            mp_mcp.setattr(sys, "stdin", stream)
+            mp_mcp.setattr(mcp_server_mod.McpServer, "serve", _spy_serve)
+            rc = cli.main(
+                [
+                    "mcp",
+                    "serve",
+                    "--adapter",
+                    adapter_arg,
+                    "--plugin-root",
+                    str(plugin_root),
+                    "--state-root",
+                    str(state_root),
+                ]
+            )
+            captured = capsys.readouterr()
+        assert rc == cli.EXIT_OK, captured
+        return [json.loads(line) for line in captured.out.splitlines() if line.strip()]
+
+    generic_responses = _run_mcp_serve(
+        "generic",
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "pact_status", "arguments": {}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "pact_team_create",
+                    "arguments": {
+                        "project_dir": str(project_dir),
+                        "session_id": "s-cli-generic",
+                        "team": "pact-cli-generic",
+                    },
+                },
+            },
+        ],
+    )
+    assert observed_adapters == ["mcp"]
+    status_result = generic_responses[0]["result"]
+    assert status_result["isError"] is False, status_result
+    status_payload = json.loads(status_result["content"][0]["text"])
+    assert status_payload["adapter"] == "mcp"
+    create_result = generic_responses[1]["result"]
+    assert create_result["isError"] is False, create_result
+    created = create_result["structuredContent"]
+
+    padded_responses = _run_mcp_serve(
+        " generic ",
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "pact_team_get",
+                    "arguments": {
+                        "project_dir": str(project_dir),
+                        "session_id": "s-cli-generic",
+                        "team": "pact-cli-generic",
+                        "actor": {
+                            "role": "lead",
+                            "name": created["actor"]["name"],
+                            "token": created["token"],
+                        },
+                    },
+                },
+            },
+        ],
+    )
+    assert observed_adapters == ["mcp", "mcp"]
+    get_result = padded_responses[0]["result"]
+    assert get_result["isError"] is False, get_result
+    assert get_result["structuredContent"]["team"]["name"] == "pact-cli-generic"
+
+    dsh_responses = _run_mcp_serve(
+        "dsh",
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "pact_team_create",
+                    "arguments": {
+                        "project_dir": str(project_dir),
+                        "session_id": "s-cli-dsh",
+                        "team": "pact-cli-dsh",
+                    },
+                },
+            },
+        ],
+    )
+    assert observed_adapters == ["mcp", "mcp", "dsh"]
+    dsh_result = dsh_responses[0]["result"]
+    assert dsh_result["isError"] is True, dsh_result
+    assert dsh_result["structuredContent"]["error"]["code"] == "invalid_namespace"
 
 
 def test_a_plain_reinstall_preserves_the_block_and_reset_restores_defaults(
@@ -478,3 +619,6104 @@ def test_kimi_doctor_cli_reports_healthy_activation_without_host_writes(
     assert payload["errors"] == []
     assert payload["kimi_code"]["host_limitations"]
 
+
+def test_doctor_antigravity_rejects_corrupt_oversized_and_non_dict_activation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F-11: corrupt, non-UTF-8, oversized (>64 KiB), and non-dict activation JSON fail doctor with exit 1."""
+    home = tmp_path / "home"
+    state = tmp_path / "state"
+    agy_config = tmp_path / "agy-config"
+    for directory in (home, state, agy_config):
+        directory.mkdir(parents=True)
+    for marker in (
+        "PACT_ADAPTER",
+        "DSH_SESSION_ID",
+        "DSH_PROFILE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_PLUGIN_ROOT",
+        "AGY_SESSION_ID",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_PLUGIN_ROOT",
+        "KIMI_CODE_HOME",
+        "KIMI_PLUGIN_ROOT",
+        "PACT_TEST_MEMORY_DIR",
+    ):
+        monkeypatch.delenv(marker, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_config))
+    monkeypatch.setenv("PACT_GH", str(tmp_path / "missing-gh"))
+
+    # Missing activation file is clean (fresh install before first session).
+    code_missing = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    payload_missing = json.loads(capsys.readouterr().out)
+    assert code_missing == 0, payload_missing["errors"]
+    assert payload_missing["activation"] is None
+    assert payload_missing["activation_error"] is None
+
+    act_path = state / "pact-harness" / "antigravity-activation.json"
+    act_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cases = (
+        (b"{corrupt-json", "antigravity_activation_corrupt"),
+        (b"\xff\xfe\xfd", "antigravity_activation_corrupt"),
+        (
+            json.dumps({"mode": "shadow", "pad": "x" * 70000}).encode("utf-8"),
+            "antigravity_activation_oversized",
+        ),
+        (b"[1, 2, 3]", "antigravity_activation_invalid_shape"),
+    )
+    for raw_bytes, expected_prefix in cases:
+        act_path.write_bytes(raw_bytes)
+        code = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        payload = json.loads(capsys.readouterr().out)
+        assert code == cli.EXIT_PROBLEM, (expected_prefix, payload["errors"])
+        assert payload["activation"] is None
+        assert payload["activation_error"] is not None
+        assert any(
+            err.startswith(expected_prefix) for err in payload["errors"]
+        ), (expected_prefix, payload["errors"])
+
+
+def test_cli_install_antigravity_forwards_state_root_python_workspace_and_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """REM-17 + COLD-N2: CLI install forwards --state-root/--python, validates relative --state-root before --venv, and never forwards memory-CLI venv python into hooks/MCP."""
+    home = tmp_path / "home"
+    agy_home = tmp_path / "agy-home"
+    custom_state = tmp_path / "custom-state"
+    workspace_dir = tmp_path / "workspace-repo"
+    for directory in (home, agy_home, custom_state, workspace_dir):
+        directory.mkdir(parents=True)
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "env-state"))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_home))
+    monkeypatch.setenv("PACT_GH", str(tmp_path / "missing-gh"))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    custom_py_dir = tmp_path / "custom-bin"
+    custom_py_dir.mkdir()
+    custom_python_path = custom_py_dir / "python3.12"
+    custom_python_path.symlink_to(sys.executable)
+    custom_python = str(custom_python_path)
+    code_global = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--state-root",
+            str(custom_state),
+            "--python",
+            custom_python,
+            "--json",
+        ]
+    )
+    assert code_global == cli.EXIT_OK
+    global_res = json.loads(capsys.readouterr().out)
+    global_cfg = json.loads(Path(global_res["config_path"]).read_text(encoding="utf-8"))
+    assert global_cfg["stateRoot"] == str(custom_state)
+    assert global_cfg["python"] == custom_python
+    global_mcp = json.loads(Path(global_res["mcp_config_path"]).read_text(encoding="utf-8"))
+    assert global_mcp["mcpServers"]["pact"]["command"] == custom_python
+    assert global_mcp["mcpServers"]["pact"]["env"]["PACT_HOME"] == str(custom_state)
+
+    # Workspace install forwards explicit --python cleanly.
+    ws_py_dir = tmp_path / "ws-bin"
+    ws_py_dir.mkdir()
+    ws_python_path = ws_py_dir / "python3.12"
+    ws_python_path.symlink_to(sys.executable)
+    ws_python = str(ws_python_path)
+    code_ws = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--scope",
+            "workspace",
+            "--target",
+            str(workspace_dir),
+            "--python",
+            ws_python,
+            "--json",
+        ]
+    )
+    assert code_ws == cli.EXIT_OK
+    ws_res = json.loads(capsys.readouterr().out)
+    ws_cfg = json.loads(Path(ws_res["config_path"]).read_text(encoding="utf-8"))
+    assert ws_cfg["python"] == ws_python
+
+    # COLD-N2: --state-root with '..' or '.' segments fails BEFORE ensure_venv runs.
+    monkeypatch.chdir(tmp_path)
+    bad_rel_code = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--state-root",
+            "../bad-state",
+            "--venv",
+            "--json",
+        ]
+    )
+    assert bad_rel_code == cli.EXIT_PROBLEM
+    assert not (tmp_path.parent / "bad-state" / "venv").exists()
+    capsys.readouterr()
+
+    # COLD-N2 / R45-C-N1: relative --state-root fails pre-flight BEFORE ensure_venv runs
+    # (uniform with pact doctor --state-root, pact antigravity hook, and pact-config.json).
+    ws_venv_repo = tmp_path / "ws-venv-repo"
+    ws_venv_repo.mkdir()
+    code_ws_rel = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--scope",
+            "workspace",
+            "--target",
+            str(ws_venv_repo),
+            "--state-root",
+            "rel-ws-state",
+            "--venv",
+            "--json",
+        ]
+    )
+    cap_ws_rel = capsys.readouterr()
+    assert code_ws_rel == cli.EXIT_PROBLEM, cap_ws_rel
+    assert "absolute" in cap_ws_rel.err.lower(), cap_ws_rel.err
+    assert not (tmp_path / "rel-ws-state" / "venv").exists()
+    assert not (ws_venv_repo / ".agents").exists()
+
+    # COLD-N2 / R45-C-N1: real non-mocked workspace install with --venv + absolute --state-root:
+    # creates real venv under abs-ws-state/venv, keeps portable python="python3", and runs hook cleanly.
+    expected_ws_state = tmp_path / "abs-ws-state"
+    code_ws_venv = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--scope",
+            "workspace",
+            "--target",
+            str(ws_venv_repo),
+            "--state-root",
+            str(expected_ws_state),
+            "--venv",
+            "--json",
+        ]
+    )
+    assert code_ws_venv == cli.EXIT_OK
+    ws_venv_res = json.loads(capsys.readouterr().out)
+    assert (expected_ws_state / "venv").is_dir()
+    ws_venv_cfg = json.loads(Path(ws_venv_res["config_path"]).read_text(encoding="utf-8"))
+    assert ws_venv_cfg["python"] == "python3"
+    assert ws_venv_cfg["stateRoot"] == str(expected_ws_state)
+
+    # Execute the generated workspace scripts/pact-hook.py against a real PreToolUse frame.
+    src_root = str(Path(__file__).resolve().parents[1] / "src")
+    hook_env = {
+        "HOME": str(home),
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONPATH": src_root,
+        "PACT_HOME": str(expected_ws_state),
+        "PACT_ANTIGRAVITY_WARM": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    pre_frame = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-ws-venv",
+            "rootConversationId": "conv-ws-venv",
+            "cwd": str(ws_venv_repo),
+            "workspacePaths": [str(ws_venv_repo)],
+            "toolCall": {
+                "id": "call-ws-1",
+                "name": "read_file",
+                "args": {"Path": str(ws_venv_repo / "README.md")},
+            },
+        }
+    )
+    ws_hook_run = subprocess.run(
+        [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+        input=pre_frame,
+        cwd=ws_venv_res["plugin_dir"],
+        env=hook_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert ws_hook_run.returncode == 0, ws_hook_run.stderr
+    assert "No module named" not in ws_hook_run.stderr
+    ws_hook_out = json.loads(ws_hook_run.stdout)
+    assert ws_hook_out.get("decision") != "deny", ws_hook_out
+
+    # COLD-N2: real non-mocked global install with --venv --state-root preserves sys.executable
+    # (NOT memory-CLI venv python), runs generated hook cleanly, and passes live doctor MCP probe!
+    global_venv_state = tmp_path / "global-venv-state"
+    global_venv_state.mkdir()
+    agy_venv_home = tmp_path / "agy-venv-home"
+    agy_venv_home.mkdir()
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_venv_home))
+    code_global_venv = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_venv_home),
+            "--state-root",
+            str(global_venv_state),
+            "--venv",
+            "--json",
+        ]
+    )
+    assert code_global_venv == cli.EXIT_OK
+    global_venv_res = json.loads(capsys.readouterr().out)
+    assert (global_venv_state / "venv").is_dir()
+    global_venv_cfg = json.loads(
+        Path(global_venv_res["config_path"]).read_text(encoding="utf-8")
+    )
+    assert global_venv_cfg["python"] == sys.executable
+    assert str(global_venv_state / "venv") not in global_venv_cfg["python"]
+    assert global_venv_cfg["stateRoot"] == str(global_venv_state)
+
+    global_hook_run = subprocess.run(
+        [global_venv_cfg["python"], "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+        input=pre_frame,
+        cwd=global_venv_res["plugin_dir"],
+        env={
+            "HOME": str(home),
+            "PATH": os.environ.get("PATH", ""),
+            "PACT_ANTIGRAVITY_WARM": "0",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert global_hook_run.returncode == 0, global_hook_run.stderr
+    assert "No module named" not in global_hook_run.stderr
+    global_hook_out = json.loads(global_hook_run.stdout)
+    assert global_hook_out.get("decision") != "deny", global_hook_out
+
+    code_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_payload = json.loads(capsys.readouterr().out)
+    assert code_doc == cli.EXIT_OK, doc_payload["errors"]
+    assert doc_payload["antigravity_plugin"]["mcp_probe"]["ok"] is True
+    assert len(doc_payload["antigravity_plugin"]["mcp_probe"]["tools"]) == 19
+
+
+def test_r61_cli_install_antigravity_tilde_python_and_invalid_python_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R61-C-S1 + R61-Cold-N1: CLI --python ~/myvenv/bin/python3 expands ~ across artifacts, executes PreToolUse hook & doctor, and rejects invalid --python before ensure_venv()."""
+    home = tmp_path / "home-r61"
+    r61_agy = tmp_path / "agy-r61-cli"
+    r61_state = tmp_path / "state-r61-cli"
+    for directory in (home, r61_agy, r61_state):
+        directory.mkdir(parents=True)
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(r61_agy))
+    monkeypatch.setenv("PACT_GH", str(tmp_path / "missing-gh"))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    r61_venv_root = home / "myvenv"
+    r61_venv_py = r61_venv_root / "bin" / "python3"
+    r61_venv_py.parent.mkdir(parents=True)
+    r61_venv_py.symlink_to(sys.executable)
+    (r61_venv_root / "pyvenv.cfg").write_text(
+        f"home = {Path(sys.executable).resolve().parent}\ninclude-system-site-packages = true\n",
+        encoding="utf-8",
+    )
+    code_tilde = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(r61_agy),
+            "--state-root",
+            str(r61_state),
+            "--python",
+            "~/myvenv/bin/python3",
+            "--json",
+        ]
+    )
+    assert code_tilde == cli.EXIT_OK
+    tilde_res = json.loads(capsys.readouterr().out)
+    tilde_plugin_dir = Path(tilde_res["plugin_dir"])
+    tilde_cfg = json.loads(Path(tilde_res["config_path"]).read_text(encoding="utf-8"))
+    tilde_mcp = json.loads(Path(tilde_res["mcp_config_path"]).read_text(encoding="utf-8"))
+    tilde_hooks = json.loads(Path(tilde_res["hooks_path"]).read_text(encoding="utf-8"))
+    assert tilde_cfg["python"] == str(r61_venv_py)
+    assert tilde_mcp["mcpServers"]["pact"]["command"] == str(r61_venv_py)
+    pretool_cmd = tilde_hooks["pact-harness"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert shlex.split(pretool_cmd)[0] == str(r61_venv_py)
+    assert "~/" not in pretool_cmd
+
+    src_root = str(Path(__file__).resolve().parents[1] / "src")
+    extra_py_paths = [src_root, *(p for p in sys.path if p and "site-packages" in p)]
+    sub_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(home),
+        "ANTIGRAVITY_CONFIG_DIR": str(r61_agy),
+        "PACT_HOME": str(r61_state),
+        "PACT_ANTIGRAVITY_WARM": "0",
+        "PACT_GH": str(tmp_path / "missing-gh"),
+        "PYTHONPATH": os.pathsep.join(extra_py_paths),
+    }
+    hook_stdin = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r61-cli",
+            "toolCall": {"name": "read_file", "args": {"Path": "/tmp/x"}},
+        }
+    )
+    hook_proc = subprocess.run(
+        ["/bin/sh", "-c", pretool_cmd],
+        input=hook_stdin,
+        capture_output=True,
+        text=True,
+        cwd=str(tilde_plugin_dir),
+        env=sub_env,
+        timeout=20,
+    )
+    assert hook_proc.returncode == 0, hook_proc.stderr
+    assert json.loads(hook_proc.stdout.strip()) == {"decision": "allow"}
+
+    doc_text_proc = subprocess.run(
+        [str(r61_venv_py), "-P", "-m", "pact_harness", "doctor", "--adapter", "antigravity"],
+        capture_output=True,
+        text=True,
+        env=sub_env,
+        timeout=30,
+    )
+    assert doc_text_proc.returncode == 0, (doc_text_proc.stdout, doc_text_proc.stderr)
+    assert "(global mode source: pact-config.json)" in doc_text_proc.stdout
+    assert "(global mode source: profile)" not in doc_text_proc.stdout
+
+    doc_json_proc = subprocess.run(
+        [
+            str(r61_venv_py),
+            "-P",
+            "-m",
+            "pact_harness",
+            "doctor",
+            "--adapter",
+            "antigravity",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        env=sub_env,
+        timeout=30,
+    )
+    assert doc_json_proc.returncode == 0, (doc_json_proc.stdout, doc_json_proc.stderr)
+    doc_payload = json.loads(doc_json_proc.stdout)
+    assert doc_payload["errors"] == [], doc_payload["errors"]
+    assert doc_payload["gates"]["source"] == "profile"
+
+    # Invalid --python values fail preflight BEFORE ensure_venv() creates <state_root>/venv
+    sh_link_dir = tmp_path / "cli-r61-sh-link"
+    sh_link_dir.mkdir()
+    sh_link_py = sh_link_dir / "python3"
+    sh_link_py.symlink_to("/bin/sh")
+    bad_venv_state = tmp_path / "state-r61-bad-py"
+    bad_venv_state.mkdir()
+    for bad_py_arg in (
+        "./myvenv/bin/python3",
+        "../python3",
+        "myvenv/bin/python3",
+        "/bin/sh",
+        "~/missing/python3",
+        "python999",
+        str(sh_link_py),
+    ):
+        rc_bad = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(r61_agy),
+                "--state-root",
+                str(bad_venv_state),
+                "--venv",
+                "--python",
+                bad_py_arg,
+                "--json",
+            ]
+        )
+        cap_bad = capsys.readouterr()
+        assert rc_bad == cli.EXIT_PROBLEM, (bad_py_arg, cap_bad)
+        assert not (bad_venv_state / "venv").exists(), bad_py_arg
+
+
+def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R62-C-S2 + R62-S2: tampered preserved python fails before ensure_venv(), explicit --python / --state-root repairs broken preserved config without --reset while preserving mode/role and trailing spaces."""
+    home = tmp_path / "home-r62"
+    r62_agy = tmp_path / "agy-r62-cli"
+    r62_state = tmp_path / "state-r62-cli"
+    bad_venv_state = tmp_path / "state-r62-bad-py"
+    for directory in (home, r62_agy, r62_state, bad_venv_state):
+        directory.mkdir(parents=True)
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(r62_agy))
+    monkeypatch.setenv("PACT_GH", str(tmp_path / "missing-gh"))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    rc_init = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(r62_agy),
+            "--state-root",
+            str(r62_state),
+            "--json",
+        ]
+    )
+    assert rc_init == cli.EXIT_OK
+    init_res = json.loads(capsys.readouterr().out)
+    init_cfg = json.loads(Path(init_res["config_path"]).read_text(encoding="utf-8"))
+
+    # Tampered preserved pact-config.json["python"] fails preflight BEFORE ensure_venv().
+    for bad_preserved_py in ("~/missing/python3", "./rel/python3", "/bin/sh"):
+        tampered_cfg = dict(init_cfg)
+        tampered_cfg["mode"] = "enforce"
+        tampered_cfg["defaultRole"] = "lead"
+        tampered_cfg["python"] = bad_preserved_py
+        Path(init_res["config_path"]).write_text(
+            json.dumps(tampered_cfg, indent=2) + "\n", encoding="utf-8"
+        )
+        rc_tampered = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(r62_agy),
+                "--state-root",
+                str(bad_venv_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        cap_tampered = capsys.readouterr()
+        assert rc_tampered == cli.EXIT_PROBLEM, (bad_preserved_py, cap_tampered)
+        assert "--reset" in cap_tampered.err, cap_tampered.err
+        assert not (bad_venv_state / "venv").exists(), bad_preserved_py
+
+    # Repair tampered/deleted preserved python via explicit --python + --venv WITHOUT --reset
+    r62_repair_venv_state = tmp_path / "r62-repair-venv-state"
+    r62_repair_venv_state.mkdir()
+    rc_repair_py = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(r62_agy),
+            "--state-root",
+            str(r62_repair_venv_state),
+            "--python",
+            sys.executable,
+            "--venv",
+            "--json",
+        ]
+    )
+    cap_repair_py = capsys.readouterr()
+    assert rc_repair_py == cli.EXIT_OK, cap_repair_py
+    repaired_py_cfg = json.loads(Path(init_res["config_path"]).read_text(encoding="utf-8"))
+    assert repaired_py_cfg["python"] == sys.executable
+    assert repaired_py_cfg["mode"] == "enforce"
+    assert repaired_py_cfg["defaultRole"] == "lead"
+    assert (r62_repair_venv_state / "venv").is_dir()
+
+    # Repair symlinked preserved stateRoot via explicit --state-root with trailing space WITHOUT --reset
+    sym_broken_sr = tmp_path / "r62-broken-sr-link"
+    sym_broken_sr.symlink_to(r62_repair_venv_state, target_is_directory=True)
+    repaired_py_cfg["stateRoot"] = str(sym_broken_sr)
+    Path(init_res["config_path"]).write_text(
+        json.dumps(repaired_py_cfg, indent=2) + "\n", encoding="utf-8"
+    )
+    trailing_clean_sr = tmp_path / "r62-cli-state space "
+    trailing_clean_sr.mkdir()
+    rc_repair_sr = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(r62_agy),
+            "--state-root",
+            str(trailing_clean_sr),
+            "--json",
+        ]
+    )
+    cap_repair_sr = capsys.readouterr()
+    assert rc_repair_sr == cli.EXIT_OK, cap_repair_sr
+    repaired_sr_cfg = json.loads(Path(init_res["config_path"]).read_text(encoding="utf-8"))
+    repaired_sr_mcp = json.loads(Path(init_res["mcp_config_path"]).read_text(encoding="utf-8"))
+    assert repaired_sr_cfg["stateRoot"] == str(trailing_clean_sr)
+    assert repaired_sr_mcp["mcpServers"]["pact"]["env"]["PACT_HOME"] == str(trailing_clean_sr)
+    assert repaired_sr_cfg["mode"] == "enforce"
+    assert repaired_sr_cfg["defaultRole"] == "lead"
+
+    rc_reset = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(r62_agy),
+            "--reset",
+            "--json",
+        ]
+    )
+    assert rc_reset == cli.EXIT_OK, capsys.readouterr()
+
+
+def test_cli_antigravity_hook_bad_flags_fail_closed_and_help_still_works(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Security M7: bogus flags on `pact antigravity hook` fail closed (deny, exit 0) while --help works."""
+    code = cli.main(["antigravity", "hook", "--event", "PreToolUse", "--bogus"])
+    out = capsys.readouterr().out
+    assert code == cli.EXIT_OK
+    payload = json.loads(out)
+    assert payload["decision"] == "deny"
+    assert "PACT harness unavailable" in payload.get("reason", "")
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["antigravity", "hook", "--help"])
+    assert exc_info.value.code == 0
+    help_out = capsys.readouterr().out
+    assert "--event" in help_out
+
+
+def test_cli_serve_idle_timeout_validation_and_forwarding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REM-17: `pact serve --idle-timeout` rejects non-positive/non-finite floats and forwards valid values."""
+    from pact_harness.runtime import warm as warm_mod
+
+    recorded: list[tuple[Path | str, Path, float | None]] = []
+
+    def fake_serve(
+        socket_path: Path | str, plugin_root: Path, *, idle_timeout_s: float | None = None
+    ) -> None:
+        recorded.append((socket_path, plugin_root, idle_timeout_s))
+
+    monkeypatch.setattr(warm_mod, "serve", fake_serve)
+    sock = tmp_path / "warm.sock"
+
+    for bad in ("0", "-5", "nan", "inf"):
+        code = cli.main(["serve", "--socket", str(sock), "--idle-timeout", bad])
+        assert code == cli.EXIT_USAGE, bad
+    assert recorded == []
+
+    code_ok = cli.main(["serve", "--socket", str(sock), "--idle-timeout", "42.5"])
+    assert code_ok == cli.EXIT_OK
+    assert len(recorded) == 1
+    assert recorded[0][0] == str(sock)
+    assert recorded[0][2] == 42.5
+
+
+def test_cli_install_antigravity_preflight_rejects_symlink_state_root_and_bad_flags_before_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R3-S2: symlinked --state-root/--antigravity-home and invalid flags fail BEFORE ensure_venv runs."""
+    home = tmp_path / "home"
+    agy_home = tmp_path / "agy-home"
+    outside = tmp_path / "outside-target"
+    clean_state = tmp_path / "clean-state"
+    for directory in (home, agy_home, outside, clean_state):
+        directory.mkdir(parents=True)
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "env-state"))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_home))
+
+    sym_state = tmp_path / "symlink-state"
+    sym_state.symlink_to(outside, target_is_directory=True)
+    code_sym_state = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--state-root",
+            str(sym_state),
+            "--venv",
+            "--json",
+        ]
+    )
+    assert code_sym_state == cli.EXIT_PROBLEM
+    assert not (outside / "venv").exists()
+    capsys.readouterr()
+
+    sym_agy = tmp_path / "symlink-agy"
+    sym_agy.symlink_to(outside, target_is_directory=True)
+    code_sym_agy = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(sym_agy),
+            "--state-root",
+            str(clean_state),
+            "--venv",
+            "--json",
+        ]
+    )
+    assert code_sym_agy == cli.EXIT_PROBLEM
+    assert not (clean_state / "venv").exists()
+    capsys.readouterr()
+
+    for bad_args in (
+        ["--mode", "invalid-mode"],
+        ["--enforce-gate", "unknown_gate_name"],
+    ):
+        code_bad = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_home),
+                "--state-root",
+                str(clean_state),
+                *bad_args,
+                "--venv",
+                "--json",
+            ]
+        )
+        assert code_bad == cli.EXIT_PROBLEM, bad_args
+        assert not (clean_state / "venv").exists(), bad_args
+        captured_bad = capsys.readouterr()
+        if bad_args[0] == "--enforce-gate":
+            assert 'unknown gate "unknown_gate_name"' in captured_bad.err
+
+    # R4-C5: symlinked ANTIGRAVITY_CONFIG_DIR env (global scope, --antigravity-home omitted) + --venv
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(sym_agy))
+    code_env_sym = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(clean_state),
+            "--venv",
+            "--json",
+        ]
+    )
+    assert code_env_sym == cli.EXIT_PROBLEM
+    assert not (clean_state / "venv").exists()
+    capsys.readouterr()
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_home))
+
+    # R4-C5: --scope workspace --target ../bad --venv and symlinked --target --venv
+    for bad_target in ("../bad", str(sym_agy)):
+        code_ws_bad = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "workspace",
+                "--target",
+                bad_target,
+                "--state-root",
+                str(clean_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        assert code_ws_bad == cli.EXIT_PROBLEM, bad_target
+        assert not (clean_state / "venv").exists(), bad_target
+        capsys.readouterr()
+
+    # R4-C5: invalid --plugin-root (dot segments, symlink, missing dir, empty dir) + --venv
+    empty_plugin = tmp_path / "empty-plugin"
+    empty_plugin.mkdir()
+    for bad_plugin in ("../bad-plugin", str(sym_agy), str(tmp_path / "missing-plugin"), str(empty_plugin)):
+        code_pl_bad = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_home),
+                "--plugin-root",
+                bad_plugin,
+                "--state-root",
+                str(clean_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        assert code_pl_bad == cli.EXIT_PROBLEM, bad_plugin
+        assert not (clean_state / "venv").exists(), bad_plugin
+        capsys.readouterr()
+
+    # R4-C5: positive control for documented `--scope workspace --target .`
+    ws_dir = tmp_path / "ws-dot"
+    ws_dir.mkdir()
+    monkeypatch.chdir(ws_dir)
+    code_ws_dot = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--scope",
+            "workspace",
+            "--target",
+            ".",
+            "--no-mcp",
+            "--json",
+        ]
+    )
+    assert code_ws_dot == cli.EXIT_OK
+    capsys.readouterr()
+
+    # R4-C5: direct _cmd_install_antigravity without --state-root still runs preflight
+    direct_args = cli.argparse.Namespace(
+        scope="global",
+        target=None,
+        antigravity_home=str(agy_home),
+        plugin_root=None,
+        state_root=None,
+        mode="shadow",
+        enforce_gate=["totally_bogus_direct"],
+        role=None,
+        reset=False,
+        no_mcp=True,
+        no_skills=True,
+        python=None,
+        venv=False,
+        json=True,
+    )
+    assert cli._cmd_install_antigravity(direct_args) == cli.EXIT_PROBLEM
+    assert 'unknown gate "totally_bogus_direct"' in capsys.readouterr().err
+
+
+def test_cli_install_antigravity_r5_s2_relative_dots_mount_symlinks_and_no_reset_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R5-S2: CLI paths allow ./ relative paths and symlinked parent mounts, refuse direct symlinks pre-venv without --reset hint."""
+    import shutil
+
+    from pact_harness.paths import find_harness_root, resolve_plugin_root
+
+    home = tmp_path / "home"
+    outside = tmp_path / "outside"
+    clean_state = tmp_path / "clean-state"
+    work_root = tmp_path / "work"
+    for directory in (home, outside, clean_state, work_root):
+        directory.mkdir(parents=True)
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "env-state"))
+
+    # 1) Direct symlinks on --target, ANTIGRAVITY_CONFIG_DIR, --antigravity-home, --plugin-root
+    #    fail pre-venv WITHOUT misleading `--reset` hints!
+    direct_link = tmp_path / "direct-link"
+    direct_link.symlink_to(outside, target_is_directory=True)
+    for extra_env, argv in (
+        (
+            {},
+            ["install", "antigravity", "--scope", "workspace", "--target", str(direct_link), "--state-root", str(clean_state), "--venv", "--json"],
+        ),
+        (
+            {"ANTIGRAVITY_CONFIG_DIR": str(direct_link)},
+            ["install", "antigravity", "--state-root", str(clean_state), "--venv", "--json"],
+        ),
+        (
+            {},
+            ["install", "antigravity", "--antigravity-home", str(direct_link), "--state-root", str(clean_state), "--venv", "--json"],
+        ),
+        (
+            {},
+            ["install", "antigravity", "--antigravity-home", str(work_root / "agy-p"), "--plugin-root", str(direct_link), "--state-root", str(clean_state), "--venv", "--json"],
+        ),
+    ):
+        with monkeypatch.context() as mp_sym:
+            for k, v in extra_env.items():
+                mp_sym.setenv(k, v)
+            rc = cli.main(argv)
+        assert rc == cli.EXIT_PROBLEM, argv
+        assert not (clean_state / "venv").exists(), argv
+        err_text = capsys.readouterr().err
+        assert "--reset" not in err_text, (argv, err_text)
+
+    # Leaf symlink (<base>/plugins/pact) is still refused pre-venv without --reset
+    leaf_home = tmp_path / "leaf-home"
+    (leaf_home / "plugins").mkdir(parents=True)
+    (leaf_home / "plugins" / "pact").symlink_to(outside, target_is_directory=True)
+    rc_leaf = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(leaf_home),
+            "--state-root",
+            str(clean_state),
+            "--venv",
+            "--json",
+        ]
+    )
+    assert rc_leaf == cli.EXIT_PROBLEM
+    assert not (clean_state / "venv").exists()
+    assert "--reset" not in capsys.readouterr().err
+
+    # 2) Benign ./ relative CLI paths succeed cleanly!
+    (work_root / "ws").mkdir()
+    monkeypatch.chdir(work_root)
+    for rel_argv in (
+        ["install", "antigravity", "--scope", "workspace", "--target", "./ws", "--no-mcp", "--no-skills", "--json"],
+        ["install", "antigravity", "--scope", "workspace", "--target", "./", "--no-mcp", "--no-skills", "--json"],
+        ["install", "antigravity", "--antigravity-home", "./cfg", "--no-mcp", "--no-skills", "--json"],
+    ):
+        rc_rel = cli.main(rel_argv)
+        assert rc_rel == cli.EXIT_OK, (rel_argv, capsys.readouterr())
+        capsys.readouterr()
+
+    harness_root = find_harness_root()
+    assert harness_root is not None
+    monkeypatch.chdir(harness_root)
+    rc_rel_plugin = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(work_root / "agy-rel-plugin"),
+            "--plugin-root",
+            "./vendor/pact-plugin/pact-plugin",
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    assert rc_rel_plugin == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+
+    # 3) Symlinked parent mount directory (/mount_link/repo where mount_link -> real_mount) succeeds
+    #    for --target, --antigravity-home, AND --plugin-root!
+    real_mount = tmp_path / "real-mount"
+    (real_mount / "repo").mkdir(parents=True)
+    (real_mount / "agy-cfg").mkdir(parents=True)
+    real_plugin = resolve_plugin_root()
+    assert real_plugin is not None
+    shutil.copytree(real_plugin, real_mount / "plugin-copy")
+    mount_link = tmp_path / "mount-link"
+    mount_link.symlink_to(real_mount, target_is_directory=True)
+
+    rc_mount_ws = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--scope",
+            "workspace",
+            "--target",
+            str(mount_link / "repo"),
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    assert rc_mount_ws == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+
+    rc_mount_global = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(mount_link / "agy-cfg"),
+            "--plugin-root",
+            str(mount_link / "plugin-copy"),
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    assert rc_mount_global == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+
+
+def test_cli_antigravity_hook_r7_n1_consistent_help_and_cmd_handler_and_fail_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R7-N1: `pact antigravity hook --help`, `-h`, and `--config x --help` emit identical help, `_cmd_antigravity_hook` is live for valid args, and invalid flags/configs fail closed."""
+    help_outputs: list[str] = []
+    for argv in (
+        ["antigravity", "hook", "--help"],
+        ["antigravity", "hook", "-h"],
+        ["antigravity", "hook", "--config", "x", "--help"],
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main(argv)
+        assert exc_info.value.code == 0, argv
+        captured = capsys.readouterr()
+        assert "--config" in captured.out and "--event" in captured.out, argv
+        help_outputs.append(captured.out)
+    assert help_outputs[0] == help_outputs[1] == help_outputs[2]
+
+    # R10-B1: cli.main() forwards `antigravity hook` args verbatim to run_cli_hook()
+    # (bypassing lossy build_parser().parse_args() re-parsing) and fails closed on
+    # a missing config file for PreToolUse.
+    from pact_harness.adapters import antigravity_bridge
+
+    missing_cfg = tmp_path / "does-not-exist-pact-config.json"
+    forwarded_argvs: list[list[str]] = []
+    orig_run_cli_hook = antigravity_bridge.run_cli_hook
+
+    def _spy_run_cli_hook(argv: list[str] | None = None, **kwargs: object) -> int:
+        forwarded_argvs.append(list(argv) if argv is not None else [])
+        return orig_run_cli_hook(argv, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(antigravity_bridge, "run_cli_hook", _spy_run_cli_hook)
+    monkeypatch.setattr(
+        cli.sys,
+        "stdin",
+        io.StringIO(json.dumps({"hookEventName": "PreToolUse", "toolName": "run_command"})),
+    )
+    expected_hook_args = ["--config", str(missing_cfg), "--event", "PreToolUse"]
+    code_missing = cli.main(["antigravity", "hook", *expected_hook_args])
+    out_missing = capsys.readouterr().out
+    assert code_missing == cli.EXIT_OK
+    assert forwarded_argvs == [expected_hook_args]
+    payload_missing = json.loads(out_missing)
+    assert payload_missing["decision"] == "deny"
+
+    # Direct parser dispatch into _cmd_antigravity_hook also preserves flags and fails closed.
+    parser = cli.build_parser()
+    parsed = parser.parse_args(
+        ["antigravity", "hook", "--config", str(missing_cfg), "--event", "PreToolUse"]
+    )
+    monkeypatch.setattr(
+        cli.sys,
+        "stdin",
+        io.StringIO(json.dumps({"hookEventName": "PreToolUse", "toolName": "run_command"})),
+    )
+    code_direct = parsed.func(parsed)
+    out_direct = capsys.readouterr().out
+    assert code_direct == cli.EXIT_OK
+    assert json.loads(out_direct)["decision"] == "deny"
+
+    # Invalid / dangling flags fall through to run_cli_hook's fail-closed PreToolUse denial
+    # without emitting duplicate `build_parser()` usage noise on stderr.
+    for bad_argv in (
+        ["antigravity", "hook", "--event", "PreToolUse", "--unknown-flag"],
+        ["antigravity", "hook", "--event", "PreToolUse", "--config"],
+    ):
+        code_bad = cli.main(bad_argv)
+        captured_bad = capsys.readouterr()
+        assert code_bad == cli.EXIT_OK, bad_argv
+        assert "usage: pact antigravity hook" not in captured_bad.err, (bad_argv, captured_bad.err)
+        assert json.loads(captured_bad.out)["decision"] == "deny", bad_argv
+
+
+def test_cli_install_antigravity_sec_r8_b1_pre_venv_control_char_preflight(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SEC-R8-B1: pre-venv preflight rejects control/bidi chars BEFORE `.strip()` across CLI flags, ANTIGRAVITY_CONFIG_DIR, and --python without calling ensure_venv()."""
+    import pact_harness.install.venv as venv_mod
+
+    state_root = tmp_path / "clean-state"
+    state_root.mkdir()
+    clean_agy = tmp_path / "clean-agy"
+    clean_agy.mkdir()
+
+    venv_calls: list[Path] = []
+
+    def _forbid_ensure_venv(root: Path, *_args: object, **_kwargs: object) -> object:
+        venv_calls.append(root)
+        raise AssertionError(f"ensure_venv must not run on invalid preflight args: {root}")
+
+    monkeypatch.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+    monkeypatch.setenv("PACT_HOME", str(state_root))
+
+    cases: list[tuple[str, dict[str, str | None], list[str]]] = [
+        (
+            "agy_home_trailing_nl",
+            {"ANTIGRAVITY_CONFIG_DIR": None},
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                "/tmp/agy\n",
+                "--state-root",
+                str(state_root),
+                "--venv",
+                "--json",
+            ],
+        ),
+        (
+            "env_agy_only_nl",
+            {"ANTIGRAVITY_CONFIG_DIR": "\n"},
+            [
+                "install",
+                "antigravity",
+                "--state-root",
+                str(state_root),
+                "--venv",
+                "--json",
+            ],
+        ),
+        (
+            "plugin_root_line_sep",
+            {"ANTIGRAVITY_CONFIG_DIR": str(clean_agy)},
+            [
+                "install",
+                "antigravity",
+                "--plugin-root",
+                "/p\u2028",
+                "--state-root",
+                str(state_root),
+                "--venv",
+                "--json",
+            ],
+        ),
+        (
+            "python_nul",
+            {"ANTIGRAVITY_CONFIG_DIR": str(clean_agy)},
+            [
+                "install",
+                "antigravity",
+                "--python",
+                "python3\x00",
+                "--state-root",
+                str(state_root),
+                "--venv",
+                "--json",
+            ],
+        ),
+        (
+            "python_nl",
+            {"ANTIGRAVITY_CONFIG_DIR": str(clean_agy)},
+            [
+                "install",
+                "antigravity",
+                "--python",
+                "python3\n",
+                "--state-root",
+                str(state_root),
+                "--venv",
+                "--json",
+            ],
+        ),
+    ]
+
+    for label, env_overrides, argv in cases:
+        with monkeypatch.context() as mp:
+            for k, v in env_overrides.items():
+                if v is None:
+                    mp.delenv(k, raising=False)
+                else:
+                    mp.setenv(k, v)
+            rc = cli.main(argv)
+        captured = capsys.readouterr()
+        assert rc == cli.EXIT_PROBLEM, (label, captured)
+        assert "control/bidi" in captured.err, (label, captured.err)
+        assert venv_calls == [], (label, venv_calls)
+        assert not (state_root / "venv").exists(), label
+
+    # Positive control: space-only ANTIGRAVITY_CONFIG_DIR ("   ") contains no unsafe controls
+    # and is treated as unset by preflight (returning None error).
+    with monkeypatch.context() as mp_sp:
+        mp_sp.setenv("ANTIGRAVITY_CONFIG_DIR", "   ")
+        ns = cli.argparse.Namespace(
+            scope="global",
+            mode=None,
+            role=None,
+            enforce_gate=None,
+            antigravity_home=None,
+            target=None,
+            plugin_root=None,
+            python=None,
+            state_root=str(state_root),
+            venv=False,
+        )
+        norm_args, err_sp = cli._preflight_antigravity_install_args(ns)
+        assert err_sp is None, err_sp
+        assert norm_args is not None and norm_args.state_root == state_root
+
+
+def test_cli_antigravity_hook_r10_b1_verbatim_forwarding_preserves_sticky_blank_config_and_dangling_help(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R10-B1: `pact antigravity hook` forwards argv verbatim to run_cli_hook so sticky blank/dangling --config and `--config -h` fail closed."""
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+    off_cfg = tmp_path / "off-config.json"
+    off_cfg.write_text(json.dumps({"mode": "off"}) + "\n", encoding="utf-8")
+
+    pre_frame = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r10-b1",
+            "rootConversationId": "conv-r10-b1",
+            "cwd": str(tmp_path),
+            "toolCall": {
+                "id": "call-r10-b1",
+                "name": "run_command",
+                "args": {"CommandLine": "echo hi"},
+            },
+        }
+    )
+
+    # Positive control: valid --config pointing at mode=off allows cleanly.
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(pre_frame))
+    code_ok = cli.main(
+        ["antigravity", "hook", "--config", str(off_cfg), "--event", "PreToolUse"]
+    )
+    out_ok = capsys.readouterr().out
+    assert code_ok == cli.EXIT_OK
+    assert json.loads(out_ok) == {"decision": "allow"}
+
+    # Every blank/dangling --config, option-value -h/--help, or post-'--' --help
+    # must fail closed (exit 0, decision == "deny") rather than being stripped by
+    # lossy argparse re-parsing or misclassified as a help request.
+    fail_closed_cases: tuple[tuple[str, list[str]], ...] = (
+        (
+            "eq_empty_then_off",
+            ["antigravity", "hook", "--config=", "--config", str(off_cfg), "--event", "PreToolUse"],
+        ),
+        (
+            "split_empty_then_off",
+            ["antigravity", "hook", "--config", "", "--config", str(off_cfg), "--event", "PreToolUse"],
+        ),
+        (
+            "eq_spaces_then_off",
+            ["antigravity", "hook", "--config=   ", "--config", str(off_cfg), "--event", "PreToolUse"],
+        ),
+        (
+            "split_spaces_then_off",
+            ["antigravity", "hook", "--config", "   ", "--config", str(off_cfg), "--event", "PreToolUse"],
+        ),
+        (
+            "config_dangling_short_help",
+            ["antigravity", "hook", "--config", "-h", "--event", "PreToolUse"],
+        ),
+        (
+            "config_dangling_long_help",
+            ["antigravity", "hook", "--config", "--help", "--event", "PreToolUse"],
+        ),
+        (
+            "config_dangling_before_event_and_help",
+            ["antigravity", "hook", "--config", "--event", "PreToolUse", "--help"],
+        ),
+        (
+            "help_after_double_dash",
+            ["antigravity", "hook", "--event", "PreToolUse", "--", "--help"],
+        ),
+        (
+            "eq_empty_config_before_help",
+            ["antigravity", "hook", "--config=", "--help", "--event", "PreToolUse"],
+        ),
+        (
+            "split_empty_config_before_help",
+            ["antigravity", "hook", "--config", "", "--help", "--event", "PreToolUse"],
+        ),
+        (
+            "split_spaces_config_before_short_help",
+            ["antigravity", "hook", "--config", "   ", "-h", "--event", "PreToolUse"],
+        ),
+        (
+            "bogus_flag_with_long_help",
+            ["antigravity", "hook", "--event", "PreToolUse", "--bogus", "--help"],
+        ),
+        (
+            "bogus_flag_with_short_help",
+            ["antigravity", "hook", "--event", "PreToolUse", "--bogus", "-h"],
+        ),
+        (
+            "abbreviated_config_flag",
+            ["antigravity", "hook", "--conf", str(off_cfg), "--event", "PreToolUse"],
+        ),
+        (
+            "abbreviated_help_flag",
+            ["antigravity", "hook", "--hel", "--event", "PreToolUse"],
+        ),
+    )
+    for label, argv in fail_closed_cases:
+        monkeypatch.setattr(cli.sys, "stdin", io.StringIO(pre_frame))
+        code = cli.main(argv)
+        captured = capsys.readouterr()
+        assert code == cli.EXIT_OK, (label, captured)
+        assert "usage:" not in captured.out.lower(), (label, captured.out)
+        assert "usage: pact antigravity hook" not in captured.err, (label, captured.err)
+        payload = json.loads(captured.out)
+        assert payload["decision"] == "deny", (label, payload)
+        assert "PACT harness unavailable" in payload.get("reason", ""), (label, payload)
+
+    # Single-source help gate matches antigravity_bridge.is_clean_hook_help_request.
+    assert cli._is_antigravity_hook_help_request(["--config=", "--help"]) is False
+    assert cli._is_antigravity_hook_help_request(["--config", "", "--help"]) is False
+    assert cli._is_antigravity_hook_help_request(["--config", "   ", "-h"]) is False
+    assert cli._is_antigravity_hook_help_request(["--event", "PreToolUse", "--bogus", "--help"]) is False
+    assert cli._is_antigravity_hook_help_request(["--config", "-h"]) is False
+    assert cli._is_antigravity_hook_help_request(["--", "--help"]) is False
+    assert cli._is_antigravity_hook_help_request(["--help"]) is True
+    assert cli._is_antigravity_hook_help_request(["-h"]) is True
+    assert cli._is_antigravity_hook_help_request(["--config", "x", "--help"]) is True
+
+
+def test_cli_install_antigravity_r10_s1_global_reinstall_venv_preserves_state_root_and_pre_venv_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R10-S1: global reinstall --venv uses preserved stateRoot (no split-brain venv under default PACT_HOME), and foreign dirs / invalid preserved configs fail BEFORE ensure_venv()."""
+    import pact_harness.install.venv as venv_mod
+
+    home = tmp_path / "home"
+    default_state = tmp_path / "default-state"
+    preserved_state = tmp_path / "preserved-state"
+    agy_home = tmp_path / "agy-home"
+    for directory in (home, default_state, preserved_state, agy_home):
+        directory.mkdir(parents=True)
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(default_state))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_home))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    # 1) Initial global install pins preserved_state without --venv.
+    rc_init = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--state-root",
+            str(preserved_state),
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    assert rc_init == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+    assert not (preserved_state / "venv").exists()
+    assert not (default_state / "venv").exists()
+
+    # 2) Global reinstall with --venv and NO explicit --state-root must create/reuse
+    #    <preserved_state>/venv instead of creating a split-brain <default_state>/venv.
+    rc_reinstall = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--venv",
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    captured_re = capsys.readouterr()
+    assert rc_reinstall == cli.EXIT_OK, captured_re
+    assert (preserved_state / "venv").is_dir()
+    assert not (default_state / "venv").exists()
+    re_res = json.loads(captured_re.out)
+    re_cfg = json.loads(Path(re_res["config_path"]).read_text(encoding="utf-8"))
+    assert re_cfg["stateRoot"] == str(preserved_state)
+
+    # Second reinstall with --venv reuses <preserved_state>/venv and still touches zero default_state/venv.
+    rc_reinstall_2 = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--venv",
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    captured_re2 = capsys.readouterr()
+    assert rc_reinstall_2 == cli.EXIT_OK, captured_re2
+    assert "venv reused:" in captured_re2.err
+    assert str(preserved_state / "venv") in captured_re2.err
+    assert not (default_state / "venv").exists()
+
+    # 3) Foreign non-empty destination directory without .pact-antigravity.json must fail
+    #    BEFORE ensure_venv() runs (both global and workspace scopes).
+    foreign_agy = tmp_path / "foreign-agy"
+    (foreign_agy / "plugins" / "pact").mkdir(parents=True)
+    (foreign_agy / "plugins" / "pact" / "README.txt").write_text("foreign\n", encoding="utf-8")
+    foreign_ws = tmp_path / "foreign-ws"
+    (foreign_ws / ".agents" / "plugins" / "pact").mkdir(parents=True)
+    (foreign_ws / ".agents" / "plugins" / "pact" / "README.txt").write_text(
+        "foreign\n", encoding="utf-8"
+    )
+    clean_state = tmp_path / "clean-no-venv-state"
+    clean_state.mkdir()
+
+    venv_calls: list[Path] = []
+    real_ensure_venv = venv_mod.ensure_venv
+
+    def _forbid_ensure_venv(root: Path, *args: object, **kwargs: object) -> object:
+        venv_calls.append(root)
+        raise AssertionError(f"ensure_venv must not run on failing preflight: {root}")
+
+    with monkeypatch.context() as mp_forbid:
+        mp_forbid.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+        for label, argv in (
+            (
+                "foreign_global",
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(foreign_agy),
+                    "--state-root",
+                    str(clean_state),
+                    "--venv",
+                    "--json",
+                ],
+            ),
+            (
+                "foreign_workspace",
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "workspace",
+                    "--target",
+                    str(foreign_ws),
+                    "--state-root",
+                    str(clean_state),
+                    "--venv",
+                    "--json",
+                ],
+            ),
+            (
+                "explicit_unknown_gate",
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(agy_home),
+                    "--enforce-gate",
+                    "bogus_r10_s1_gate",
+                    "--venv",
+                    "--json",
+                ],
+            ),
+        ):
+            rc_fail = cli.main(argv)
+            captured_fail = capsys.readouterr()
+            assert rc_fail == cli.EXIT_PROBLEM, (label, captured_fail)
+            assert venv_calls == [], (label, venv_calls)
+            assert not (clean_state / "venv").exists(), label
+
+    # 4) Invalid preserved pact-config.json (corrupt JSON, unknown enforceGates, unknown gates)
+    #    on global reinstall with --venv fails BEFORE ensure_venv() creates any stray venv/.
+    corrupt_agy = tmp_path / "corrupt-agy"
+    corrupt_agy.mkdir()
+    corrupt_state = tmp_path / "corrupt-state"
+    corrupt_state.mkdir()
+    rc_seed = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(corrupt_agy),
+            "--state-root",
+            str(corrupt_state),
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    assert rc_seed == cli.EXIT_OK, capsys.readouterr()
+    seed_res = json.loads(capsys.readouterr().out)
+    seed_cfg_path = Path(seed_res["config_path"])
+    orig_seed_cfg = json.loads(seed_cfg_path.read_text(encoding="utf-8"))
+
+    invalid_preserved_cases: tuple[tuple[str, str], ...] = (
+        ("corrupt_json", "{not-valid-json"),
+        (
+            "unknown_preserved_enforce_gate",
+            json.dumps({**orig_seed_cfg, "enforceGates": ["unknown_preserved_gate"]}) + "\n",
+        ),
+        (
+            "unknown_preserved_gates_key",
+            json.dumps({**orig_seed_cfg, "gates": {"unknown_override_gate": "enforce"}}) + "\n",
+        ),
+    )
+    with monkeypatch.context() as mp_corrupt:
+        mp_corrupt.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+        for label, raw_text in invalid_preserved_cases:
+            seed_cfg_path.write_text(raw_text, encoding="utf-8")
+            rc_bad_cfg = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(corrupt_agy),
+                    "--venv",
+                    "--no-mcp",
+                    "--no-skills",
+                    "--json",
+                ]
+            )
+            captured_bad = capsys.readouterr()
+            assert rc_bad_cfg == cli.EXIT_PROBLEM, (label, captured_bad)
+            assert "--reset" in captured_bad.err, (label, captured_bad.err)
+            assert venv_calls == [], (label, venv_calls)
+            assert not (corrupt_state / "venv").exists(), label
+            assert not (default_state / "venv").exists(), label
+
+    # Positive control: --reset --venv recovers cleanly from corrupt pact-config.json and
+    # creates venv under default_state (since --reset clears preserved stateRoot).
+    assert venv_mod.ensure_venv is real_ensure_venv
+    rc_reset = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(corrupt_agy),
+            "--reset",
+            "--venv",
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    captured_reset = capsys.readouterr()
+    assert rc_reset == cli.EXIT_OK, captured_reset
+    assert (default_state / "venv").is_dir()
+    assert not (corrupt_state / "venv").exists()
+
+
+def test_cli_install_antigravity_r11_b3_s2_normalized_paths_symlink_bypass_and_collision_pre_venv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R11-B3 + R11-S2: normalized install args close padded-symlink bypass, consume stripped paths everywhere, and preflight destination collisions before ensure_venv()."""
+    import shutil
+
+    import pact_harness.install.venv as venv_mod
+    from pact_harness.paths import resolve_plugin_root
+
+    home = tmp_path / "home"
+    work_cwd = tmp_path / "work-cwd"
+    outside = tmp_path / "outside"
+    default_state = tmp_path / "default-state"
+    preserved_state = tmp_path / "preserved-state"
+    clean_state = tmp_path / "clean-state"
+    real_agy = tmp_path / "real-agy"
+    env_agy = tmp_path / "env-agy"
+    for directory in (
+        home,
+        work_cwd,
+        outside,
+        default_state,
+        preserved_state,
+        clean_state,
+        real_agy,
+        env_agy,
+    ):
+        directory.mkdir(parents=True)
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(default_state))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+    monkeypatch.chdir(work_cwd)
+
+    # 1) R11-B3: leading-space symlink (" link-agy") in CWD is rejected BEFORE ensure_venv().
+    (work_cwd / " link-agy").symlink_to(outside, target_is_directory=True)
+    venv_calls: list[Path] = []
+    real_ensure_venv = venv_mod.ensure_venv
+
+    def _forbid_ensure_venv(root: Path, *args: object, **kwargs: object) -> object:
+        venv_calls.append(root)
+        raise AssertionError(f"ensure_venv must not run on invalid preflight: {root}")
+
+    with monkeypatch.context() as mp_sym:
+        mp_sym.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+        rc_pad_sym = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                " link-agy",
+                "--state-root",
+                str(clean_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        cap_sym = capsys.readouterr()
+        assert rc_pad_sym == cli.EXIT_PROBLEM, cap_sym
+        assert "symlink" in cap_sym.err.lower(), cap_sym.err
+        assert venv_calls == []
+        assert not (clean_state / "venv").exists()
+        assert list(outside.iterdir()) == []
+
+        # Padded symlink via ANTIGRAVITY_CONFIG_DIR is also rejected pre-venv.
+        mp_sym.setenv("ANTIGRAVITY_CONFIG_DIR", " link-agy")
+        rc_env_pad_sym = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--state-root",
+                str(clean_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        cap_env_sym = capsys.readouterr()
+        assert rc_env_pad_sym == cli.EXIT_PROBLEM, cap_env_sym
+        assert "symlink" in cap_env_sym.err.lower(), cap_env_sym.err
+        assert venv_calls == []
+        assert not (clean_state / "venv").exists()
+
+    # 2) R11-B3: padded valid absolute --antigravity-home and --plugin-root normalize cleanly
+    #    and never write under <cwd>/ /tmp/...
+    real_plugin = resolve_plugin_root()
+    assert real_plugin is not None
+    rc_padded_init = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            f" {real_agy} ",
+            "--plugin-root",
+            f" {real_plugin} ",
+            "--state-root",
+            str(preserved_state),
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_pi = capsys.readouterr()
+    assert rc_padded_init == cli.EXIT_OK, cap_pi
+    pi_payload = json.loads(cap_pi.out)
+    assert Path(pi_payload["plugin_dir"]) == real_agy / "plugins" / "pact"
+    assert not (work_cwd / " ").exists()
+
+    # Reinstall with padded --antigravity-home + --venv resolves preserved_state (not default_state).
+    assert venv_mod.ensure_venv is real_ensure_venv
+    rc_padded_venv = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            f" {real_agy}",
+            "--venv",
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_pv = capsys.readouterr()
+    assert rc_padded_venv == cli.EXIT_OK, cap_pv
+    assert (preserved_state / "venv").is_dir()
+    assert not (default_state / "venv").exists()
+    assert not (work_cwd / " ").exists()
+
+    # Padded ANTIGRAVITY_CONFIG_DIR env var installs cleanly into normalized env_agy.
+    with monkeypatch.context() as mp_env:
+        mp_env.setenv("ANTIGRAVITY_CONFIG_DIR", f" {env_agy} ")
+        rc_env_pad = cli.main(
+            ["install", "antigravity", "--no-mcp", "--no-skills", "--json"]
+        )
+        cap_ep = capsys.readouterr()
+    assert rc_env_pad == cli.EXIT_OK, cap_ep
+    assert Path(json.loads(cap_ep.out)["plugin_dir"]) == env_agy / "plugins" / "pact"
+
+    # 3) R11-S2: regular-file collision at generated subdir (plugins/pact/agents) fails
+    #    BEFORE ensure_venv() runs via preflight_install_destination(), leaving zero stray venv/.
+    agents_dir = env_agy / "plugins" / "pact" / "agents"
+    assert agents_dir.is_dir()
+    shutil.rmtree(agents_dir)
+    agents_dir.write_text("file colliding with agents dir\n", encoding="utf-8")
+    collision_state = tmp_path / "collision-state"
+    collision_state.mkdir()
+
+    with monkeypatch.context() as mp_col:
+        mp_col.setattr(venv_mod, "ensure_venv", _forbid_ensure_venv)
+        rc_col = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(env_agy),
+                "--state-root",
+                str(collision_state),
+                "--venv",
+                "--no-mcp",
+                "--no-skills",
+                "--json",
+            ]
+        )
+        cap_col = capsys.readouterr()
+    assert rc_col == cli.EXIT_PROBLEM, cap_col
+    assert "not a directory" in cap_col.err.lower(), cap_col.err
+    assert venv_calls == []
+    assert not (collision_state / "venv").exists()
+
+
+def test_cli_uninstall_antigravity_r11_b2_validates_paths_and_refuses_empty_symlink_traversal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R11-B2: `pact uninstall antigravity` validates paths via _validate_antigravity_cli_path, refusing empty strings, direct symlinks, and '..' traversal with zero deletions."""
+    home = tmp_path / "home"
+    real_agy = tmp_path / "real-agy"
+    cwd_ws = tmp_path / "cwd-ws"
+    for directory in (home, real_agy, cwd_ws):
+        directory.mkdir(parents=True)
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+    monkeypatch.chdir(cwd_ws)
+
+    # Seed valid global and workspace plugins so any accidental fallback deletion is caught.
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(real_agy),
+                "--no-mcp",
+                "--no-skills",
+                "--json",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    capsys.readouterr()
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "workspace",
+                "--target",
+                str(cwd_ws),
+                "--no-mcp",
+                "--no-skills",
+                "--json",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    capsys.readouterr()
+    global_manifest = real_agy / "plugins" / "pact" / ".pact-antigravity.json"
+    ws_manifest = cwd_ws / ".agents" / "plugins" / "pact" / ".pact-antigravity.json"
+    assert global_manifest.is_file()
+    assert ws_manifest.is_file()
+
+    sym_agy = tmp_path / "sym-agy"
+    sym_agy.symlink_to(real_agy, target_is_directory=True)
+    sym_ws = tmp_path / "sym-ws"
+    sym_ws.symlink_to(cwd_ws, target_is_directory=True)
+    (cwd_ws / " link-un").symlink_to(real_agy, target_is_directory=True)
+
+    refused_cases: tuple[tuple[str, dict[str, str], list[str]], ...] = (
+        ("empty_agy_home", {}, ["uninstall", "antigravity", "--antigravity-home", "", "--json"]),
+        (
+            "empty_ws_target",
+            {},
+            ["uninstall", "antigravity", "--scope", "workspace", "--target", "", "--json"],
+        ),
+        ("symlink_agy_home", {}, ["uninstall", "antigravity", "--antigravity-home", str(sym_agy), "--json"]),
+        ("padded_symlink_agy", {}, ["uninstall", "antigravity", "--antigravity-home", " link-un", "--json"]),
+        (
+            "symlink_ws_target",
+            {},
+            ["uninstall", "antigravity", "--scope", "workspace", "--target", str(sym_ws), "--json"],
+        ),
+        (
+            "traversal_ws_target",
+            {},
+            ["uninstall", "antigravity", "--scope", "workspace", "--target", "../escape", "--json"],
+        ),
+        ("traversal_agy_home", {}, ["uninstall", "antigravity", "--antigravity-home", "../escape", "--json"]),
+        ("env_symlink_agy", {"ANTIGRAVITY_CONFIG_DIR": str(sym_agy)}, ["uninstall", "antigravity", "--json"]),
+        ("env_traversal_agy", {"ANTIGRAVITY_CONFIG_DIR": "../escape"}, ["uninstall", "antigravity", "--json"]),
+    )
+    for label, env_over, argv in refused_cases:
+        with monkeypatch.context() as mp_ref:
+            for k, v in env_over.items():
+                mp_ref.setenv(k, v)
+            rc = cli.main(argv)
+        cap = capsys.readouterr()
+        assert rc == cli.EXIT_PROBLEM, (label, cap)
+        assert global_manifest.is_file(), f"{label} deleted global plugin!"
+        assert ws_manifest.is_file(), f"{label} deleted workspace plugin!"
+
+    # Positive controls: padded valid paths normalize cleanly and remove owned plugins.
+    rc_un_g = cli.main(
+        ["uninstall", "antigravity", "--antigravity-home", f" {real_agy} ", "--json"]
+    )
+    cap_ug = capsys.readouterr()
+    assert rc_un_g == cli.EXIT_OK, cap_ug
+    assert json.loads(cap_ug.out)["removed"] is True
+    assert not global_manifest.exists()
+
+    rc_un_w = cli.main(
+        ["uninstall", "antigravity", "--scope", "workspace", "--target", f" {cwd_ws} ", "--json"]
+    )
+    cap_uw = capsys.readouterr()
+    assert rc_un_w == cli.EXIT_OK, cap_uw
+    assert json.loads(cap_uw.out)["removed"] is True
+    assert not ws_manifest.exists()
+
+    # R39-C-N1: ANSI/control sequences in --target on --scope global are sanitized before stderr.
+    for scope_verb in ("install", "uninstall"):
+        rc_ansi = cli.main(
+            [scope_verb, "antigravity", "--scope", "global", "--target", "\x1b[31mFAKE\x1b[0m"]
+        )
+        cap_ansi = capsys.readouterr()
+        assert rc_ansi == cli.EXIT_USAGE, (scope_verb, cap_ansi)
+        assert "\x1b" not in cap_ansi.err, cap_ansi.err
+        assert "FAKE" in cap_ansi.err, cap_ansi.err
+
+    # R39-C-S4: OSError/PermissionError during install_antigravity or uninstall_antigravity
+    # exits EXIT_PROBLEM with clean sanitized `pact:` stderr (no unhandled traceback).
+    ro_install = tmp_path / "ro-install-home"
+    ro_install.mkdir()
+    ro_uninst = tmp_path / "ro-uninstall-home"
+    ro_uninst.mkdir()
+    rc_seed = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--scope",
+            "global",
+            "--antigravity-home",
+            str(ro_uninst),
+            "--no-skills",
+            "--no-mcp",
+            "--json",
+        ]
+    )
+    assert rc_seed == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+    ro_plugin_dir = ro_uninst / "plugins" / "pact"
+    assert (ro_plugin_dir / ".pact-antigravity.json").is_file()
+
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        ro_install.chmod(0o500)
+        ro_plugin_dir.chmod(0o500)
+        try:
+            rc_ro_in = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "global",
+                    "--antigravity-home",
+                    str(ro_install),
+                    "--no-skills",
+                    "--no-mcp",
+                ]
+            )
+            cap_ro_in = capsys.readouterr()
+            assert rc_ro_in == cli.EXIT_PROBLEM, cap_ro_in
+            assert "pact:" in cap_ro_in.err and "Traceback" not in cap_ro_in.err, cap_ro_in.err
+
+            rc_ro_un = cli.main(
+                [
+                    "uninstall",
+                    "antigravity",
+                    "--scope",
+                    "global",
+                    "--antigravity-home",
+                    str(ro_uninst),
+                ]
+            )
+            cap_ro_un = capsys.readouterr()
+            assert rc_ro_un == cli.EXIT_PROBLEM, cap_ro_un
+            assert "pact:" in cap_ro_un.err and "Traceback" not in cap_ro_un.err, cap_ro_un.err
+        finally:
+            ro_install.chmod(0o700)
+            ro_plugin_dir.chmod(0o700)
+
+    # NIT-R40-01: Run ANSI-sanitization check unconditionally under both non-root and root.
+    from pact_harness.install import antigravity as ag_install_mod
+
+    with monkeypatch.context() as mp_ro:
+        mp_ro.setattr(
+            ag_install_mod,
+            "install_antigravity",
+            lambda *a, **kw: (_ for _ in ()).throw(PermissionError("denied\x1b[31m")),
+        )
+        mp_ro.setattr(
+            ag_install_mod,
+            "uninstall_antigravity",
+            lambda *a, **kw: (_ for _ in ()).throw(PermissionError("denied\x1b[31m")),
+        )
+        rc_ansi_in = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(ro_install),
+                "--no-skills",
+                "--no-mcp",
+            ]
+        )
+        cap_ansi_in = capsys.readouterr()
+        assert rc_ansi_in == cli.EXIT_PROBLEM, cap_ansi_in
+        assert "pact:" in cap_ansi_in.err and "denied" in cap_ansi_in.err
+        assert "\x1b" not in cap_ansi_in.err and "Traceback" not in cap_ansi_in.err
+
+        rc_ansi_un = cli.main(
+            [
+                "uninstall",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(ro_uninst),
+            ]
+        )
+        cap_ansi_un = capsys.readouterr()
+        assert rc_ansi_un == cli.EXIT_PROBLEM, cap_ansi_un
+        assert "pact:" in cap_ansi_un.err and "denied" in cap_ansi_un.err
+        assert "\x1b" not in cap_ansi_un.err and "Traceback" not in cap_ansi_un.err
+
+    # R40-C-S3: chmod 0000 directory in _validate_antigravity_cli_path returns EXIT_PROBLEM
+    # with clean sanitized `pact:` stderr (zero unhandled PermissionError traceback).
+    opaque_dir = tmp_path / "chmod-0000-home"
+    opaque_dir.mkdir()
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        opaque_dir.chmod(0o000)
+        try:
+            for verb_000 in ("install", "uninstall"):
+                argv_000 = [
+                    verb_000,
+                    "antigravity",
+                    "--scope",
+                    "global",
+                    "--antigravity-home",
+                    str(opaque_dir),
+                ]
+                if verb_000 == "install":
+                    argv_000.extend(["--no-skills", "--no-mcp"])
+                rc_000 = cli.main(argv_000)
+                cap_000 = capsys.readouterr()
+                assert rc_000 == cli.EXIT_PROBLEM, (verb_000, cap_000)
+                assert "pact:" in cap_000.err and "cannot be inspected" in cap_000.err, cap_000.err
+                assert "Traceback" not in cap_000.err, cap_000.err
+        finally:
+            opaque_dir.chmod(0o700)
+
+    # Unconditional PermissionError fallback for _validate_antigravity_cli_path (covers root too)
+    orig_is_symlink = Path.is_symlink
+
+    def _deny_opaque_symlink(self_p: Path) -> bool:
+        if self_p == opaque_dir / "plugins":
+            raise PermissionError("blocked\x1b[31m")
+        return orig_is_symlink(self_p)
+
+    with monkeypatch.context() as mp_000:
+        mp_000.setattr(Path, "is_symlink", _deny_opaque_symlink)
+        for verb_000 in ("install", "uninstall"):
+            argv_000 = [
+                verb_000,
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(opaque_dir),
+            ]
+            if verb_000 == "install":
+                argv_000.extend(["--no-skills", "--no-mcp"])
+            rc_000 = cli.main(argv_000)
+            cap_000 = capsys.readouterr()
+            assert rc_000 == cli.EXIT_PROBLEM, (verb_000, cap_000)
+            assert "pact:" in cap_000.err and "cannot be inspected" in cap_000.err
+            assert "\x1b" not in cap_000.err and "Traceback" not in cap_000.err
+
+    # R40-C-S2: doctor --adapter antigravity --json emits a sanitized diagnostic note when
+    # Path.cwd() / state-contract evaluation raises FileNotFoundError and falls back.
+    with monkeypatch.context() as mp_cwd:
+        mp_cwd.setattr(
+            cli.Path,
+            "cwd",
+            staticmethod(lambda: (_ for _ in ()).throw(FileNotFoundError("cwd gone\x1b[31m"))),
+        )
+        rc_cwd = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_cwd = capsys.readouterr()
+    assert rc_cwd == cli.EXIT_OK, cap_cwd
+    doc_cwd = json.loads(cap_cwd.out)
+    assert doc_cwd["compat_writes"] == {}, doc_cwd
+    assert any(
+        "state contract checks skipped:" in note and "cwd gone" in note and "\x1b" not in note
+        for note in doc_cwd["notes"]
+    ), doc_cwd["notes"]
+
+
+def test_cli_install_antigravity_r11_s1_enforce_summary_text_non_contradictory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R11-S1: `pact install antigravity --mode enforce` text summary lists `all matrix gates [except ...]` with zero contradiction."""
+    home = tmp_path / "home"
+    agy_fresh = tmp_path / "agy-fresh"
+    agy_trans = tmp_path / "agy-trans"
+    agy_all = tmp_path / "agy-all"
+    for directory in (home, agy_fresh, agy_trans, agy_all):
+        directory.mkdir(parents=True)
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    def _enforcing_line(stdout_text: str) -> str:
+        lines = [ln for ln in stdout_text.splitlines() if ln.startswith("enforcing   :")]
+        assert len(lines) == 1, stdout_text
+        return lines[0].split(":", 1)[1].strip()
+
+    # 1) Fresh --mode enforce -> all matrix gates except Tier T2 shadowed gates.
+    rc_fresh = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_fresh),
+            "--mode",
+            "enforce",
+            "--no-mcp",
+            "--no-skills",
+        ]
+    )
+    out_fresh = capsys.readouterr().out
+    assert rc_fresh == cli.EXIT_OK, out_fresh
+    assert (
+        _enforcing_line(out_fresh)
+        == "all matrix gates except acceptance_stall_launcher=shadow, dispatch_gate=shadow, merge_guard_pre=shadow"
+    )
+
+    # 2) shadow (--enforce-gate git_commit_check --enforce-gate merge_guard_pre) -> enforce transition.
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_trans),
+                "--mode",
+                "shadow",
+                "--enforce-gate",
+                "git_commit_check",
+                "--enforce-gate",
+                "merge_guard_pre",
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    out_shadow = capsys.readouterr().out
+    assert _enforcing_line(out_shadow) == "git_commit_check, merge_guard_pre"
+
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_trans),
+                "--mode",
+                "enforce",
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    out_trans = capsys.readouterr().out
+    assert (
+        _enforcing_line(out_trans)
+        == "all matrix gates except acceptance_stall_launcher=shadow, dispatch_gate=shadow, merge_guard_pre=shadow"
+    )
+
+    # 3) Fresh --mode enforce opting into all 3 Tier T2-incompatible gates -> `all matrix gates` (no `except`).
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_all),
+                "--mode",
+                "enforce",
+                "--enforce-gate",
+                "acceptance_stall_launcher",
+                "--enforce-gate",
+                "dispatch_gate",
+                "--enforce-gate",
+                "merge_guard_pre",
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    out_all = capsys.readouterr().out
+    assert _enforcing_line(out_all) == "all matrix gates"
+
+    # 4) --mode off -> `nothing`.
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_all),
+                "--mode",
+                "off",
+                "--no-mcp",
+                "--no-skills",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    out_off = capsys.readouterr().out
+    assert _enforcing_line(out_off) == "nothing"
+
+
+def test_cli_install_antigravity_r12_s1_shadow_summary_reflects_per_gate_overrides(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R12-S1: shadow-mode `enforcing   :` text summary accounts for per-gate `off`/`shadow`/`enforce` overrides."""
+    home = tmp_path / "home"
+    agy_home = tmp_path / "agy-shadow-summary"
+    for directory in (home, agy_home):
+        directory.mkdir(parents=True)
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    def _enforcing_line(stdout_text: str) -> str:
+        lines = [ln for ln in stdout_text.splitlines() if ln.startswith("enforcing   :")]
+        assert len(lines) == 1, stdout_text
+        return lines[0].split(":", 1)[1].strip()
+
+    assert (
+        cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_home),
+                "--mode",
+                "shadow",
+                "--no-mcp",
+                "--no-skills",
+                "--json",
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    cfg_path = Path(json.loads(capsys.readouterr().out)["config_path"])
+    base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    # 1) Shadow mode with gates={"git_commit_check": "off"} prints `enforcing   : nothing`.
+    cfg_off = {**base_cfg, "enforceGates": ["git_commit_check"], "gates": {"git_commit_check": "off"}}
+    cfg_path.write_text(json.dumps(cfg_off, indent=2) + "\n", encoding="utf-8")
+    rc_off = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--no-mcp",
+            "--no-skills",
+        ]
+    )
+    out_off = capsys.readouterr().out
+    assert rc_off == cli.EXIT_OK, out_off
+    assert _enforcing_line(out_off) == "nothing"
+
+    # 2) Shadow mode with gates={"worktree_guard": "enforce"} includes worktree_guard in `enforcing   :`.
+    cfg_en = {
+        **base_cfg,
+        "enforceGates": ["git_commit_check"],
+        "gates": {"worktree_guard": "enforce"},
+    }
+    cfg_path.write_text(json.dumps(cfg_en, indent=2) + "\n", encoding="utf-8")
+    rc_en = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--no-mcp",
+            "--no-skills",
+        ]
+    )
+    out_en = capsys.readouterr().out
+    assert rc_en == cli.EXIT_OK, out_en
+    assert _enforcing_line(out_en) == "git_commit_check, worktree_guard"
+
+    # 3) Shadow mode with gates={"git_commit_check": "shadow", "worktree_guard": "enforce"} -> only worktree_guard.
+    cfg_mix = {
+        **base_cfg,
+        "enforceGates": ["git_commit_check"],
+        "gates": {"git_commit_check": "shadow", "worktree_guard": "enforce"},
+    }
+    cfg_path.write_text(json.dumps(cfg_mix, indent=2) + "\n", encoding="utf-8")
+    rc_mix = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(agy_home),
+            "--no-mcp",
+            "--no-skills",
+        ]
+    )
+    out_mix = capsys.readouterr().out
+    assert rc_mix == cli.EXIT_OK, out_mix
+    assert _enforcing_line(out_mix) == "worktree_guard"
+
+
+def test_cli_serve_r16_s2_catches_permission_and_os_errors_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R16-S2: `pact serve` catches PermissionError/OSError cleanly with sanitized stderr and exit 1."""
+    from pact_harness.paths import resolve_plugin_root
+    from pact_harness.runtime import warm as warm_mod
+
+    plugin_root = resolve_plugin_root()
+    assert plugin_root is not None
+
+    # 1) Live invocation against world-writable /tmp socket exits cleanly with EXIT_PROBLEM.
+    bad_sock = Path("/tmp/pact-r16-bad.sock")
+    try:
+        rc_live = cli.main(
+            [
+                "serve",
+                "--socket",
+                str(bad_sock),
+                "--plugin-root",
+                str(plugin_root),
+            ]
+        )
+    finally:
+        bad_sock.unlink(missing_ok=True)
+    cap_live = capsys.readouterr()
+    assert rc_live == cli.EXIT_PROBLEM, cap_live
+    assert cap_live.err.startswith("pact: "), cap_live.err
+    assert "Traceback" not in cap_live.err
+
+    # 2) Direct PermissionError and OSError with ANSI sequences exit cleanly with sanitized stderr.
+    for exc_obj in (
+        PermissionError("refusing socket \x1b[31min /tmp\x1b[0m"),
+        OSError("bind failed \x1b[31meaddrinuse\x1b[0m"),
+    ):
+        def _raise_err(
+            _sock: Path,
+            _plugin: Path,
+            *,
+            idle_timeout_s: float | None = None,
+            _exc: BaseException = exc_obj,
+        ) -> None:
+            raise _exc
+
+        with monkeypatch.context() as mp_err:
+            mp_err.setattr(warm_mod, "serve", _raise_err)
+            rc_err = cli.main(
+                [
+                    "serve",
+                    "--socket",
+                    str(tmp_path / "warm.sock"),
+                    "--plugin-root",
+                    str(plugin_root),
+                ]
+            )
+        cap_err = capsys.readouterr()
+        assert rc_err == cli.EXIT_PROBLEM, (exc_obj, cap_err)
+        assert cap_err.err.startswith("pact: "), cap_err.err
+        assert "\x1b" not in cap_err.err, cap_err.err
+
+    # 3) R31-N4: raw-string socket paths with '/./', '/.', or trailing '/' are rejected via CLI
+    private_sock_dir = tmp_path / "r31-n4-sockdir"
+    private_sock_dir.mkdir(mode=0o700)
+    (private_sock_dir / "notadir").mkdir(mode=0o700)
+    for bad_raw_sock in (
+        f"{private_sock_dir}/./cli_w.sock",
+        f"{private_sock_dir}/notadir/.",
+        f"{private_sock_dir}/trail.sock/",
+    ):
+        rc_raw = cli.main(
+            [
+                "serve",
+                "--socket",
+                bad_raw_sock,
+                "--plugin-root",
+                str(plugin_root),
+            ]
+        )
+        cap_raw = capsys.readouterr()
+        assert rc_raw == cli.EXIT_PROBLEM, (bad_raw_sock, cap_raw)
+        assert cap_raw.err.startswith("pact: "), (bad_raw_sock, cap_raw.err)
+        assert "Traceback" not in cap_raw.err, (bad_raw_sock, cap_raw.err)
+        assert "refus" in cap_raw.err.lower() or "dot" in cap_raw.err.lower() or "trailing" in cap_raw.err.lower() or "segment" in cap_raw.err.lower() or "separator" in cap_raw.err.lower(), (
+            bad_raw_sock,
+            cap_raw.err,
+        )
+
+
+def test_r19_s1_symlinked_parent_mount_allows_venv_state_root_doctor_and_omits_reset_hint_on_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R19-S1: symlinked parent mounts work across --venv, --state-root, and doctor; direct/warmSocket-parent symlinks fail closed; CLI errors omit --reset hint."""
+    import shutil
+
+    from pact_harness.install import AntigravityInstallError, install_antigravity
+    from pact_harness.paths import resolve_plugin_root
+
+    real_home = tmp_path / "real-home"
+    alice_real = real_home / "alice"
+    mount_state_real = real_home / "state"
+    alice_real.mkdir(parents=True)
+    mount_state_real.mkdir(parents=True)
+
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(real_home, target_is_directory=True)
+    alice_home = sym_home / "alice"
+    mount_state = sym_home / "state"
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(alice_home))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    # 1) `pact install antigravity --venv` succeeds under HOME=sym-home/alice
+    rc_venv = cli.main(["install", "antigravity", "--venv", "--no-skills", "--json"])
+    cap_venv = capsys.readouterr()
+    assert rc_venv == cli.EXIT_OK, cap_venv
+    assert (alice_home / ".pact" / "venv").is_dir()
+
+    # 2) `pact install antigravity --state-root "$HOME/.pact"` succeeds under sym-home/alice
+    rc_sr = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(alice_home / ".pact"),
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_sr = capsys.readouterr()
+    assert rc_sr == cli.EXIT_OK, cap_sr
+
+    # 3) Option B uniform contract: mount_link/state (direct child of symlinked mount) also succeeds
+    rc_ms = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(mount_state),
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_ms = capsys.readouterr()
+    assert rc_ms == cli.EXIT_OK, cap_ms
+
+    # Re-pin to alice_home/.pact and verify doctor passes with stateRoot, warmSocket, and pluginRoot under sym-home
+    rc_sr2 = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(alice_home / ".pact"),
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_sr2 = capsys.readouterr()
+    assert rc_sr2 == cli.EXIT_OK, cap_sr2
+    plugin_dir = Path(json.loads(cap_sr2.out)["plugin_dir"])
+    cfg_path = plugin_dir / "pact-config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    # Copy minimal hooks/hooks.json plugin tree under sym-home/alice/plugin-copy to test pluginRoot under symlinked mount
+    plugin_copy = alice_home / "plugin-copy"
+    (plugin_copy / "hooks").mkdir(parents=True)
+    source_plugin = resolve_plugin_root()
+    assert source_plugin is not None
+    shutil.copy2(source_plugin / "hooks" / "hooks.json", plugin_copy / "hooks" / "hooks.json")
+
+    warm_sock_dir = alice_home / ".pact" / "antigravity"
+    warm_sock_dir.mkdir(parents=True, exist_ok=True)
+    cfg["warmSocket"] = str(warm_sock_dir / "worker.sock")
+    cfg["pluginRoot"] = str(plugin_copy)
+    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    rc_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    cap_doc = capsys.readouterr()
+    assert rc_doc == cli.EXIT_OK, cap_doc
+    doc = json.loads(cap_doc.out)
+    assert doc["errors"] == [], doc["errors"]
+    assert doc["antigravity_plugin"]["profile_settings"] is not None
+
+    # 4) Direct symlink --state-root AND padded symlink fail closed with NO misleading --reset hint
+    direct_sym = tmp_path / "direct-state-link"
+    direct_sym.symlink_to(mount_state_real, target_is_directory=True)
+    rc_bad_sr = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(direct_sym),
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_bad_sr = capsys.readouterr()
+    assert rc_bad_sr == cli.EXIT_PROBLEM, cap_bad_sr
+    assert "symlink" in cap_bad_sr.err.lower(), cap_bad_sr.err
+    assert "--reset" not in cap_bad_sr.err, cap_bad_sr.err
+
+    # Padded symlinks on --state-root also fail closed with NO --reset hint:
+    # trailing-space absolute symlink hits symlink rejection; leading-space relative
+    # symlink fails closed as non-absolute (matching unified _optional_path()).
+    work_cwd = tmp_path / "cwd-r19-s1"
+    work_cwd.mkdir()
+    trailing_sym = work_cwd / "padded-state-link "
+    trailing_sym.symlink_to(mount_state_real, target_is_directory=True)
+    rc_trailing = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            str(trailing_sym),
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_trailing = capsys.readouterr()
+    assert rc_trailing == cli.EXIT_PROBLEM, cap_trailing
+    assert "symlink" in cap_trailing.err.lower(), cap_trailing.err
+    assert "--reset" not in cap_trailing.err, cap_trailing.err
+
+    (work_cwd / " padded-state-link").symlink_to(mount_state_real, target_is_directory=True)
+    monkeypatch.chdir(work_cwd)
+    rc_pad = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            " padded-state-link",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_pad = capsys.readouterr()
+    assert rc_pad == cli.EXIT_PROBLEM, cap_pad
+    assert "absolute" in cap_pad.err.lower(), cap_pad.err
+    assert "--reset" not in cap_pad.err, cap_pad.err
+
+    # 5) Preserved symlinked warmSocket.parent and direct stateRoot fail reinstall WITH --reset hint
+    sym_sock_parent = tmp_path / "sym-sock-parent"
+    sym_sock_parent.symlink_to(warm_sock_dir, target_is_directory=True)
+    bad_cfg = {**cfg, "warmSocket": str(sym_sock_parent / "worker.sock")}
+    cfg_path.write_text(json.dumps(bad_cfg, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(AntigravityInstallError, match=r"symlink.*--reset"):
+        install_antigravity(
+            source_plugin,
+            antigravity_home=alice_home / ".gemini" / "config",
+            include_skills=False,
+        )
+
+    # Doctor rejects symlinked warmSocket.parent without misleading --reset hint
+    rc_doc_bad = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    cap_doc_bad = capsys.readouterr()
+    assert rc_doc_bad == cli.EXIT_PROBLEM, cap_doc_bad
+    doc_bad = json.loads(cap_doc_bad.out)
+    assert any(
+        err.startswith("antigravity_config_invalid:") and "symlink" in err.lower()
+        for err in doc_bad["errors"]
+    ), doc_bad["errors"]
+    assert all("--reset" not in err for err in doc_bad["errors"]), doc_bad["errors"]
+
+
+def test_r21_s3_unexpandable_tilde_and_poisoned_home_never_crash_doctor_install_or_uninstall(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R21-S3: ~no_such_user_xyz and poisoned HOME return clean structured errors (never raw RuntimeError tracebacks) across doctor, install, and uninstall."""
+    from pact_harness.install import install_antigravity
+    from pact_harness.paths import resolve_plugin_root
+
+    home = tmp_path / "home-r21-s3"
+    state = tmp_path / "state-r21-s3"
+    agy_cfg = tmp_path / "agy-r21-s3"
+    home.mkdir()
+    state.mkdir()
+    agy_cfg.mkdir()
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    source_plugin = resolve_plugin_root()
+    assert source_plugin is not None
+    res = install_antigravity(
+        source_plugin,
+        antigravity_home=agy_cfg,
+        state_root=state,
+        include_skills=False,
+    )
+    cfg_path = res.plugin_dir / "pact-config.json"
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+
+    # 1) ANTIGRAVITY_CONFIG_DIR="~no_such_user_xyz/cfg" in doctor (text & --json)
+    with monkeypatch.context() as mp:
+        mp.setenv("ANTIGRAVITY_CONFIG_DIR", "~no_such_user_xyz/cfg")
+        rc_j = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_j = capsys.readouterr()
+        assert rc_j == cli.EXIT_PROBLEM, cap_j
+        assert "Traceback" not in cap_j.err
+        doc_j = json.loads(cap_j.out)
+        assert any(
+            err.startswith("antigravity_home_invalid:") for err in doc_j["errors"]
+        ), doc_j["errors"]
+
+        rc_t = cli.main(["doctor", "--adapter", "antigravity"])
+        cap_t = capsys.readouterr()
+        assert rc_t == cli.EXIT_PROBLEM, cap_t
+        assert "Traceback" not in cap_t.err
+
+    # 2) pact-config.json with ~no_such_user_xyz in stateRoot / warmSocket / pluginRoot
+    for key, bad_val in (
+        ("stateRoot", "~no_such_user_xyz/state"),
+        ("warmSocket", "~no_such_user_xyz/worker.sock"),
+        ("pluginRoot", "~no_such_user_xyz/plugin"),
+    ):
+        cfg_path.write_text(
+            json.dumps({**orig_cfg, key: bad_val}, indent=2) + "\n", encoding="utf-8"
+        )
+        rc_cfg = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_cfg = capsys.readouterr()
+        assert rc_cfg == cli.EXIT_PROBLEM, (key, cap_cfg)
+        assert "Traceback" not in cap_cfg.err
+        doc_cfg = json.loads(cap_cfg.out)
+        assert any(
+            err.startswith("antigravity_config_invalid:") for err in doc_cfg["errors"]
+        ), (key, doc_cfg["errors"])
+    cfg_path.write_text(json.dumps(orig_cfg, indent=2) + "\n", encoding="utf-8")
+
+    # 3) mcp_config.json with ~no_such_user_xyz in PACT_HOME / CLAUDE_CONFIG_DIR
+    bad_mcp = json.loads(json.dumps(orig_mcp))
+    bad_mcp["mcpServers"]["pact"]["env"]["PACT_HOME"] = "~no_such_user_xyz/state"
+    bad_mcp["mcpServers"]["pact"]["env"]["CLAUDE_CONFIG_DIR"] = "~no_such_user_xyz/state"
+    mcp_path.write_text(json.dumps(bad_mcp, indent=2) + "\n", encoding="utf-8")
+    rc_mcp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    cap_mcp = capsys.readouterr()
+    assert rc_mcp == cli.EXIT_PROBLEM, cap_mcp
+    assert "Traceback" not in cap_mcp.err
+    doc_mcp = json.loads(cap_mcp.out)
+    assert any(
+        err.startswith("antigravity_mcp_env_unsafe:") for err in doc_mcp["errors"]
+    ), doc_mcp["errors"]
+    mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+
+    # 4) doctor --state-root ~no_such_user_xyz/state (text & --json)
+    for flag_set in (
+        ["doctor", "--adapter", "antigravity", "--state-root", "~no_such_user_xyz/state", "--json"],
+        ["doctor", "--adapter", "antigravity", "--state-root", "~no_such_user_xyz/state"],
+    ):
+        rc_sr = cli.main(flag_set)
+        cap_sr = capsys.readouterr()
+        assert rc_sr == cli.EXIT_PROBLEM, (flag_set, cap_sr)
+        assert "Traceback" not in cap_sr.err
+        if "--json" in flag_set:
+            doc_sr = json.loads(cap_sr.out)
+            assert any(
+                err.startswith("invalid_state_root:") for err in doc_sr["errors"]
+            ), doc_sr["errors"]
+        else:
+            assert "invalid_state_root:" in cap_sr.err
+
+    # 5) Poisoned HOME="/tmp/evil\x1b[31m" + doctor --state-root ~/state (text & --json)
+    with monkeypatch.context() as mp_home:
+        mp_home.setenv("HOME", "/tmp/evil\x1b[31m")
+        for flag_set in (
+            ["doctor", "--adapter", "antigravity", "--state-root", "~/state", "--json"],
+            ["doctor", "--adapter", "antigravity", "--state-root", "~/state"],
+        ):
+            rc_ph = cli.main(flag_set)
+            cap_ph = capsys.readouterr()
+            assert rc_ph == cli.EXIT_PROBLEM, (flag_set, cap_ph)
+            assert "Traceback" not in cap_ph.err
+            assert "\x1b" not in cap_ph.out and "\x1b" not in cap_ph.err
+            if "--json" in flag_set:
+                doc_ph = json.loads(cap_ph.out)
+                assert any(
+                    err.startswith("invalid_state_root:") for err in doc_ph["errors"]
+                ), doc_ph["errors"]
+            else:
+                assert "invalid_state_root:" in cap_ph.err
+
+    # 6) install & uninstall with ~no_such_user_xyz flags/env fail cleanly with EXIT_PROBLEM
+    bad_cli_invocations = [
+        ["install", "antigravity", "--state-root", "~no_such_user_xyz/state", "--no-skills"],
+        ["install", "antigravity", "--antigravity-home", "~no_such_user_xyz/agy", "--no-skills"],
+        ["install", "antigravity", "--plugin-root", "~no_such_user_xyz/p", "--no-skills"],
+        ["install", "antigravity", "--scope", "workspace", "--target", "~no_such_user_xyz/ws", "--no-skills"],
+        ["uninstall", "antigravity", "--antigravity-home", "~no_such_user_xyz/agy"],
+        ["uninstall", "antigravity", "--scope", "workspace", "--target", "~no_such_user_xyz/ws"],
+    ]
+    for argv in bad_cli_invocations:
+        rc_bad = cli.main(argv)
+        cap_bad = capsys.readouterr()
+        assert rc_bad == cli.EXIT_PROBLEM, (argv, cap_bad)
+        assert "Traceback" not in cap_bad.err
+        assert cap_bad.err.startswith("pact: "), (argv, cap_bad.err)
+
+    with monkeypatch.context() as mp_u:
+        mp_u.setenv("ANTIGRAVITY_CONFIG_DIR", "~no_such_user_xyz/agy")
+        rc_un = cli.main(["uninstall", "antigravity"])
+        cap_un = capsys.readouterr()
+        assert rc_un == cli.EXIT_PROBLEM, cap_un
+        assert "Traceback" not in cap_un.err
+        assert cap_un.err.startswith("pact: "), cap_un.err
+
+
+def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R22-S1/R22-S2/R22-N1: doctor rejects poisoned HOME/PACT_HOME, degrades cleanly when Path.home() fails with explicit abs paths, and blocks partial unsafe mcp_config.json env before probing."""
+    from pact_harness.install.antigravity import install_antigravity
+    from pact_harness.paths import resolve_plugin_root
+
+    home = tmp_path / "home-r22"
+    state = tmp_path / "state-r22"
+    agy_cfg = tmp_path / "agy-r22"
+    home.mkdir()
+    state.mkdir()
+    agy_cfg.mkdir()
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    source_plugin = resolve_plugin_root()
+    assert source_plugin is not None
+    res = install_antigravity(
+        source_plugin,
+        antigravity_home=agy_cfg,
+        state_root=state,
+        include_skills=False,
+    )
+    mcp_path = res.plugin_dir / "mcp_config.json"
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+
+    # 1) R22-S1 + R22-S2: poisoned HOME (control chars / '..') with PACT_HOME unset -> exit 1 invalid_state_root
+    for poisoned_home, agy_override in (
+        ("/tmp/evil\x1b[31m", "~/cfg"),
+        ("/tmp/evil\x1b[31m", None),
+        ("/tmp/a/../b", None),
+    ):
+        with monkeypatch.context() as mp:
+            mp.delenv("PACT_HOME", raising=False)
+            mp.setenv("HOME", poisoned_home)
+            if agy_override is None:
+                mp.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+            else:
+                mp.setenv("ANTIGRAVITY_CONFIG_DIR", agy_override)
+            rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (poisoned_home, agy_override, cap)
+            assert "Traceback" not in cap.err
+            assert "\x1b" not in cap.out and "\x1b" not in cap.err
+            doc = json.loads(cap.out)
+            assert any(err.startswith("invalid_state_root:") for err in doc["errors"]), (
+                poisoned_home,
+                agy_override,
+                doc["errors"],
+            )
+
+    # 2) R22-S1: poisoned HOME with explicit --state-root <safe> directly exercises resolve_antigravity_home() & contract_payload fallback
+    for poisoned_home, agy_override in (
+        ("/tmp/evil\x1b[31m", "~/cfg"),
+        ("/tmp/evil\x1b[31m", None),
+        ("/tmp/a/../b", None),
+    ):
+        with monkeypatch.context() as mp:
+            mp.setenv("HOME", poisoned_home)
+            if agy_override is None:
+                mp.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+            else:
+                mp.setenv("ANTIGRAVITY_CONFIG_DIR", agy_override)
+            rc = cli.main(
+                ["doctor", "--adapter", "antigravity", "--state-root", str(state), "--json"]
+            )
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (poisoned_home, agy_override, cap)
+            assert "Traceback" not in cap.err
+            assert "\x1b" not in cap.out and "\x1b" not in cap.err
+            doc = json.loads(cap.out)
+            assert any(err.startswith("antigravity_home_invalid:") for err in doc["errors"]), (
+                poisoned_home,
+                agy_override,
+                doc["errors"],
+            )
+
+    # 3) R22-S2: PACT_HOME="~no_such_user_xyz/state" and PACT_HOME="/tmp/a/../b" -> exit 1 invalid_state_root
+    # Use an unpinned ANTIGRAVITY_CONFIG_DIR so ambient PACT_HOME is consulted (R45-C-B2 precedence).
+    agy_unpinned = tmp_path / "agy-r22-unpinned"
+    agy_unpinned.mkdir()
+    for bad_pact_home in ("~no_such_user_xyz/state", "/tmp/a/../b"):
+        with monkeypatch.context() as mp:
+            mp.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_unpinned))
+            mp.setenv("PACT_HOME", bad_pact_home)
+            rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (bad_pact_home, cap)
+            assert "Traceback" not in cap.err
+            doc = json.loads(cap.out)
+            assert any(err.startswith("invalid_state_root:") for err in doc["errors"]), (
+                bad_pact_home,
+                doc["errors"],
+            )
+
+    # 4) R22-S2: unset HOME / failing Path.home() with explicit abs --state-root + ANTIGRAVITY_CONFIG_DIR degrades cleanly
+    with monkeypatch.context() as mp:
+        mp.delenv("HOME", raising=False)
+        mp.delenv("PACT_HOME", raising=False)
+        mp.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+
+        def _boom_home(cls: type[Path] = Path) -> Path:
+            raise RuntimeError("Could not determine home directory.")
+
+        mp.setattr(Path, "home", classmethod(_boom_home))
+        rc = cli.main(
+            ["doctor", "--adapter", "antigravity", "--state-root", str(state), "--json"]
+        )
+        cap = capsys.readouterr()
+        assert "Traceback" not in cap.err
+        doc = json.loads(cap.out)
+        assert rc == cli.EXIT_OK, (rc, doc["errors"], cap.err)
+        assert doc["errors"] == []
+        assert doc["memory_dir"] is None
+        assert doc["backlog_dir"] is None
+        assert doc["antigravity_plugin"]["installed"] is True
+
+    # 5) R22-N1: partial unsafe mcp_config.json env (only one of PACT_HOME / CLAUDE_CONFIG_DIR set) records antigravity_mcp_env_unsafe and skips probing
+    probe_calls: list[object] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            cli,
+            "_probe_antigravity_mcp_server",
+            lambda *a, **kw: (probe_calls.append((a, kw)), {"ok": True, "tools": []})[1],
+        )
+
+        # (a) Only PACT_HOME="~no_such_user_xyz/s", CLAUDE_CONFIG_DIR omitted
+        partial_bad = json.loads(json.dumps(orig_mcp))
+        partial_bad["mcpServers"]["pact"]["env"].pop("CLAUDE_CONFIG_DIR", None)
+        partial_bad["mcpServers"]["pact"]["env"]["PACT_HOME"] = "~no_such_user_xyz/s"
+        mcp_path.write_text(json.dumps(partial_bad, indent=2) + "\n", encoding="utf-8")
+        rc_p = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_p = capsys.readouterr()
+        assert rc_p == cli.EXIT_PROBLEM, cap_p
+        assert "Traceback" not in cap_p.err
+        doc_p = json.loads(cap_p.out)
+        assert any(err.startswith("antigravity_mcp_env_unsafe:") for err in doc_p["errors"]), (
+            doc_p["errors"]
+        )
+        assert not any(
+            w.startswith("antigravity_mcp_env_incomplete:") for w in doc_p["warnings"]
+        ), doc_p["warnings"]
+        assert probe_calls == [], f"probe must be skipped on partial unsafe env, got {probe_calls}"
+
+        # (b) Only CLAUDE_CONFIG_DIR="~/s" under poisoned HOME with explicit abs --state-root + ANTIGRAVITY_CONFIG_DIR
+        partial_claude = json.loads(json.dumps(orig_mcp))
+        partial_claude["mcpServers"]["pact"]["env"].pop("PACT_HOME", None)
+        partial_claude["mcpServers"]["pact"]["env"]["CLAUDE_CONFIG_DIR"] = "~/s"
+        mcp_path.write_text(json.dumps(partial_claude, indent=2) + "\n", encoding="utf-8")
+        mp.setenv("HOME", "/tmp/evil\x1b[31m")
+        rc_c = cli.main(
+            ["doctor", "--adapter", "antigravity", "--state-root", str(state), "--json"]
+        )
+        cap_c = capsys.readouterr()
+        assert rc_c == cli.EXIT_PROBLEM, cap_c
+        assert "Traceback" not in cap_c.err
+        assert "\x1b" not in cap_c.out and "\x1b" not in cap_c.err
+        doc_c = json.loads(cap_c.out)
+        assert any(err.startswith("antigravity_mcp_env_unsafe:") for err in doc_c["errors"]), (
+            doc_c["errors"]
+        )
+        assert probe_calls == [], f"probe must be skipped on partial poisoned-HOME env, got {probe_calls}"
+
+    mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+
+
+def _setup_antigravity_doctor_sandbox(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    include_mcp: bool = True,
+    pin_state_root: bool = True,
+) -> tuple[Path, Path, Path, object, Path]:
+    """Install an isolated global Antigravity plugin for doctor tests."""
+    from pact_harness.install.antigravity import install_antigravity
+    from pact_harness.paths import resolve_plugin_root
+
+    home = tmp_path / "home"
+    state = tmp_path / "state"
+    agy_cfg = tmp_path / "agy-cfg"
+    for directory in (home, state, agy_cfg):
+        directory.mkdir()
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    source_plugin = resolve_plugin_root()
+    assert source_plugin is not None
+    res = install_antigravity(
+        source_plugin,
+        antigravity_home=agy_cfg,
+        state_root=state if pin_state_root else None,
+        include_skills=False,
+        include_mcp=include_mcp,
+    )
+    return home, state, agy_cfg, res, source_plugin
+
+
+def test_r41_c_s2_doctor_rejects_relative_config_state_root_without_adopting_cwd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R41-C-S2(a): pact-config.json with relative stateRoot fails closed with antigravity_config_invalid (no duplicate), NEVER adopts <cwd>/<rel>, and emits zero spurious antigravity_mcp_state_root_mismatch."""
+    _, _, _, res, source_plugin = _setup_antigravity_doctor_sandbox(
+        tmp_path, monkeypatch, include_mcp=True
+    )
+    cfg_path = res.plugin_dir / "pact-config.json"  # type: ignore[attr-defined]
+    orig_cfg_text = cfg_path.read_text(encoding="utf-8")
+    try:
+        rel_cfg = json.loads(orig_cfg_text)
+        rel_cfg["stateRoot"] = "rel-state-from-config"
+        cfg_path.write_text(json.dumps(rel_cfg, indent=2) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_rel:
+            mp_rel.setattr(
+                cli,
+                "_probe_antigravity_mcp_server",
+                lambda *a, **kw: {"ok": True, "initialized": True, "tools": ["pact_status"]},
+            )
+            rc_rel_cfg = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_rel_cfg = capsys.readouterr()
+        assert rc_rel_cfg == cli.EXIT_PROBLEM, cap_rel_cfg
+        assert "Traceback" not in cap_rel_cfg.err
+        doc_rel_cfg = json.loads(cap_rel_cfg.out)
+        sr_cfg_errs = [
+            err
+            for err in doc_rel_cfg["errors"]
+            if err.startswith("antigravity_config_invalid:")
+            and ("state_root" in err or "stateRoot" in err)
+        ]
+        assert len(sr_cfg_errs) == 1 and "absolute" in sr_cfg_errs[0], doc_rel_cfg["errors"]
+        assert doc_rel_cfg["antigravity_plugin"]["config_state_root"] is None
+        assert "rel-state-from-config" not in doc_rel_cfg["state_root"]["path"]
+        assert (
+            "rel-state-from-config"
+            not in doc_rel_cfg["antigravity_plugin"]["effective_state_root"]
+        )
+        assert not any(
+            err.startswith("antigravity_mcp_state_root_mismatch:")
+            for err in doc_rel_cfg["errors"]
+        ), doc_rel_cfg["errors"]
+    finally:
+        cfg_path.write_text(orig_cfg_text, encoding="utf-8")
+
+    # R54-C-S4: internal mcp_config.json split-brain (--state-root == stateRoot == state_a,
+    # while PACT_HOME == CLAUDE_CONFIG_DIR == state_b) MUST emit
+    # "--state-root disagrees with PACT_HOME/CLAUDE_CONFIG_DIR" under BOTH
+    # --state-root state_b AND --state-root state_c.
+    mcp_path = res.plugin_dir / "mcp_config.json"  # type: ignore[attr-defined]
+    orig_mcp_text = mcp_path.read_text(encoding="utf-8")
+    state_a = tmp_path / "r54-state-a"
+    state_b = tmp_path / "r54-state-b"
+    state_c = tmp_path / "r54-state-c"
+    for d in (state_a, state_b, state_c):
+        d.mkdir()
+    try:
+        split_cfg = json.loads(orig_cfg_text)
+        split_cfg["stateRoot"] = str(state_a)
+        cfg_path.write_text(json.dumps(split_cfg, indent=2) + "\n", encoding="utf-8")
+
+        split_mcp = json.loads(orig_mcp_text)
+        pact_srv = split_mcp["mcpServers"]["pact"]
+        args_list = list(pact_srv["args"])
+        sr_idx = args_list.index("--state-root")
+        args_list[sr_idx + 1] = str(state_a)
+        pact_srv["args"] = args_list
+        pact_srv["env"]["PACT_HOME"] = str(state_b)
+        pact_srv["env"]["CLAUDE_CONFIG_DIR"] = str(state_b)
+        mcp_path.write_text(json.dumps(split_mcp, indent=2) + "\n", encoding="utf-8")
+
+        for eff_label, eff_sr in (("eff_matches_env_b", state_b), ("eff_third_c", state_c)):
+            with monkeypatch.context() as mp_sb:
+                mp_sb.setattr(
+                    cli,
+                    "_probe_antigravity_mcp_server",
+                    lambda *a, **kw: {"ok": True, "initialized": True, "tools": ["pact_status"]},
+                )
+                rc_sb = cli.main(
+                    [
+                        "doctor",
+                        "--adapter",
+                        "antigravity",
+                        "--state-root",
+                        str(eff_sr),
+                        "--json",
+                    ]
+                )
+                cap_sb = capsys.readouterr()
+            assert "Traceback" not in cap_sb.err, (eff_label, cap_sb.err)
+            doc_sb = json.loads(cap_sb.out)
+            assert any(
+                "antigravity_mcp_state_root_mismatch: mcp_config.json "
+                "--state-root disagrees with PACT_HOME/CLAUDE_CONFIG_DIR" in w
+                for w in doc_sb["warnings"]
+            ), (eff_label, rc_sb, doc_sb["warnings"], doc_sb["errors"])
+    finally:
+        cfg_path.write_text(orig_cfg_text, encoding="utf-8")
+        mcp_path.write_text(orig_mcp_text, encoding="utf-8")
+
+    # R55-C-S2 + NIT-R56-01 (J18): explicit env={"HOME": sandbox_home, "ANTIGRAVITY_CONFIG_DIR": "~/agy"}
+    # with internally consistent tilde paths across pact-config.json (stateRoot, warmSocket, pluginRoot)
+    # and mcp_config.json (--state-root, --plugin-root, PACT_HOME, CLAUDE_CONFIG_DIR) MUST honor env["HOME"]
+    # (ignoring ambient os.environ["HOME"] = wrong_ambient or "") with zero errors, zero mismatch warnings,
+    # exact resolved _AntigravityPluginPaths, and zero pollution of wrong_ambient.
+    from pact_harness.install.antigravity import install_antigravity
+
+    sandbox_home = tmp_path / "r55-sandbox-home"
+    sandbox_home.mkdir()
+    sb_state = sandbox_home / "my-state"
+    sb_state.mkdir()
+    sb_ws_dir = sb_state / "pact-harness"
+    sb_ws_dir.mkdir(mode=0o700)
+    sb_ws_dir.chmod(0o700)
+    sb_warm_sock = sb_ws_dir / "custom.sock"
+    sb_plugin = sandbox_home / "my-plugin"
+    (sb_plugin / "hooks").mkdir(parents=True)
+    (sb_plugin / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    sb_agy = sandbox_home / "agy"
+    sb_res = install_antigravity(
+        source_plugin,
+        antigravity_home=sb_agy,
+        state_root=sb_state,
+        include_skills=False,
+        include_mcp=True,
+    )
+    sb_cfg_path = sb_res.plugin_dir / "pact-config.json"
+    sb_cfg = json.loads(sb_cfg_path.read_text(encoding="utf-8"))
+    sb_cfg["stateRoot"] = "~/my-state"
+    sb_cfg["warmSocket"] = "~/my-state/pact-harness/custom.sock"
+    sb_cfg["pluginRoot"] = "~/my-plugin"
+    sb_cfg_path.write_text(json.dumps(sb_cfg, indent=2) + "\n", encoding="utf-8")
+
+    sb_mcp_path = sb_res.plugin_dir / "mcp_config.json"
+    sb_mcp = json.loads(sb_mcp_path.read_text(encoding="utf-8"))
+    sb_pact_srv = sb_mcp["mcpServers"]["pact"]
+    sb_args = list(sb_pact_srv["args"])
+    sb_sr_idx = sb_args.index("--state-root")
+    sb_args[sb_sr_idx + 1] = "~/my-state"
+    if "--plugin-root" in sb_args:
+        sb_pr_idx = sb_args.index("--plugin-root")
+        sb_args[sb_pr_idx + 1] = "~/my-plugin"
+    elif any(arg.startswith("--plugin-root=") for arg in sb_args):
+        sb_args = [
+            "--plugin-root=~/my-plugin" if arg.startswith("--plugin-root=") else arg
+            for arg in sb_args
+        ]
+    else:
+        sb_args.extend(["--plugin-root", "~/my-plugin"])
+    sb_pact_srv["args"] = sb_args
+    sb_pact_srv["env"]["PACT_HOME"] = "~/my-state"
+    sb_pact_srv["env"]["CLAUDE_CONFIG_DIR"] = "~/my-state"
+    sb_mcp_path.write_text(json.dumps(sb_mcp, indent=2) + "\n", encoding="utf-8")
+
+    explicit_s2_env = {
+        "HOME": str(sandbox_home),
+        "ANTIGRAVITY_CONFIG_DIR": "~/agy",
+    }
+    wrong_ambient = tmp_path / "wrong-ambient-home"
+    wrong_ambient.mkdir()
+    for amb_label, amb_home in (
+        ("ambient_wrong_home", str(wrong_ambient)),
+        ("ambient_empty_home", ""),
+    ):
+        with monkeypatch.context() as mp_s2:
+            mp_s2.setenv("HOME", amb_home)
+            peeked = cli._peek_antigravity_pinned_state_root(env=explicit_s2_env)
+            assert peeked == sb_state, (amb_label, peeked)
+            payload_s2, ag_paths_s2 = cli._doctor_antigravity_plugin_with_paths(
+                sb_state, env=explicit_s2_env
+            )
+        assert ag_paths_s2.config_state_root == sb_state, (amb_label, ag_paths_s2)
+        assert ag_paths_s2.effective_state_root == sb_state, (amb_label, ag_paths_s2)
+        assert ag_paths_s2.config_warm_socket == sb_warm_sock, (amb_label, ag_paths_s2)
+        assert ag_paths_s2.config_plugin_root == sb_plugin, (amb_label, ag_paths_s2)
+        assert payload_s2["errors"] == [], (amb_label, payload_s2["errors"])
+        assert payload_s2["mcp_probe"]["ok"] is True, (amb_label, payload_s2["mcp_probe"])
+        assert payload_s2["mcp_probe"]["initialized"] is True, (amb_label, payload_s2["mcp_probe"])
+        assert len(payload_s2["mcp_probe"]["tools"]) == 19, (amb_label, payload_s2["mcp_probe"])
+        assert not any(
+            w.startswith(
+                (
+                    "antigravity_mcp_state_root_mismatch:",
+                    "antigravity_mcp_plugin_root_mismatch:",
+                    "antigravity_config_invalid:",
+                )
+            )
+            for w in payload_s2["warnings"]
+        ), (amb_label, payload_s2["warnings"])
+        assert not (sb_res.plugin_dir / "~").exists(), (amb_label, sb_res.plugin_dir)
+        assert sorted(p.name for p in sb_state.iterdir()) == ["pact-harness"], (
+            amb_label,
+            list(sb_state.iterdir()),
+        )
+        assert list(wrong_ambient.iterdir()) == [], (amb_label, list(wrong_ambient.iterdir()))
+
+    # R77-Cold-S1: live JSON-RPC stdio round-trip against the tilde-prefixed mcp_config.json
+    # command MUST expand ~/my-plugin and ~/my-state against HOME (not create <cwd>/~/my-state).
+    sb_project = tmp_path / "r77-tilde-project"
+    sb_project.mkdir()
+    live_mcp_args = [
+        cli._expand_antigravity_tokens(arg, sb_res.plugin_dir) for arg in sb_pact_srv["args"]
+    ]
+    live_mcp_env: dict[str, str] = {
+        k: v
+        for k, v in os.environ.items()
+        if k in ("PATH", "TMPDIR", "LANG", "LC_ALL")
+    }
+    for k, v in sb_pact_srv["env"].items():
+        live_mcp_env[k] = cli._expand_antigravity_tokens(v, sb_res.plugin_dir)
+    if "PYTHONPATH" not in live_mcp_env and isinstance(os.environ.get("PYTHONPATH"), str):
+        live_mcp_env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+    live_mcp_env["HOME"] = str(sandbox_home)
+    live_mcp_env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    live_requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "pact_status", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "pact_team_create",
+                "arguments": {
+                    "project_dir": str(sb_project),
+                    "session_id": "r77-tilde-session",
+                    "team": "r77-tilde-team",
+                },
+            },
+        },
+    ]
+    live_proc = subprocess.run(
+        [sb_pact_srv["command"], *live_mcp_args],
+        input="".join(json.dumps(req) + "\n" for req in live_requests),
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env=live_mcp_env,
+    )
+    assert live_proc.returncode == 0, (live_proc.returncode, live_proc.stderr, live_proc.stdout)
+    assert "Traceback" not in live_proc.stderr, live_proc.stderr
+    live_by_id = {
+        resp["id"]: resp
+        for resp in (json.loads(line) for line in live_proc.stdout.splitlines() if line.strip())
+    }
+    assert "error" not in live_by_id[1], live_by_id[1]
+    status_res = live_by_id[2]["result"]
+    assert status_res["isError"] is False, status_res
+    status_doc = json.loads(status_res["content"][0]["text"])
+    assert status_doc["plugin_root"] == str(sb_plugin), status_doc
+    assert status_doc["state_root"] == str(sb_state), status_doc
+    assert status_doc["hook_registry"] == {
+        "registrations": 0,
+        "events": 0,
+        "modules": 0,
+    }, status_doc
+
+    team_res = live_by_id[3]["result"]
+    assert team_res["isError"] is False, team_res
+    team_doc = json.loads(team_res["content"][0]["text"])
+    sb_project_id = team_doc["project_id"]
+    assert (
+        sb_state / "antigravity" / "board" / "projects" / sb_project_id / "state.json"
+    ).is_file()
+    assert (sb_state / "antigravity" / "legacy-project.json").is_file()
+    assert (sb_state / "teams" / "r77-tilde-team" / "config.json").is_file()
+    assert not (sb_res.plugin_dir / "~").exists(), sb_res.plugin_dir
+    assert list(wrong_ambient.iterdir()) == [], list(wrong_ambient.iterdir())
+
+    # R77-Cold-S1 negative fail-closed checks: unexpandable HOME="" or unknown ~user MUST
+    # fail closed with clean stderr (no traceback) and create ZERO literal ~ directories.
+    bad_home_env = {**live_mcp_env, "HOME": ""}
+    bad_home_proc = subprocess.run(
+        [sb_pact_srv["command"], *live_mcp_args],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env=bad_home_env,
+    )
+    assert bad_home_proc.returncode == cli.EXIT_USAGE, (bad_home_proc.returncode, bad_home_proc.stderr)
+    assert "Traceback" not in bad_home_proc.stderr, bad_home_proc.stderr
+    assert "--plugin-root" in bad_home_proc.stderr, bad_home_proc.stderr
+    assert not (sb_res.plugin_dir / "~").exists()
+
+    # NIT-R78-01: absolute --plugin-root + tilde --state-root under HOME="" reaches
+    # _resolve_cli_state_root() directly and fails closed on ValueError (not short-circuited
+    # by _resolve_cli_plugin_root).
+    bad_home_state_args = [
+        str(sb_plugin) if arg == "~/my-plugin" else arg
+        for arg in live_mcp_args
+    ]
+    assert str(sb_plugin) in bad_home_state_args and "~/my-state" in bad_home_state_args, (
+        bad_home_state_args
+    )
+    bad_home_state_proc = subprocess.run(
+        [sb_pact_srv["command"], *bad_home_state_args],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env=bad_home_env,
+    )
+    assert bad_home_state_proc.returncode == cli.EXIT_USAGE, (
+        bad_home_state_proc.returncode,
+        bad_home_state_proc.stderr,
+    )
+    assert "Traceback" not in bad_home_state_proc.stderr, bad_home_state_proc.stderr
+    assert "--state-root" in bad_home_state_proc.stderr, bad_home_state_proc.stderr
+    assert not (sb_res.plugin_dir / "~").exists()
+
+    bad_state_args = [
+        "~no_such_pact_user_99999/my-state" if arg == "~/my-state" else arg
+        for arg in live_mcp_args
+    ]
+    bad_state_proc = subprocess.run(
+        [sb_pact_srv["command"], *bad_state_args],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env=live_mcp_env,
+    )
+    assert bad_state_proc.returncode == cli.EXIT_USAGE, (
+        bad_state_proc.returncode,
+        bad_state_proc.stderr,
+    )
+    assert "Traceback" not in bad_state_proc.stderr, bad_state_proc.stderr
+    assert "--state-root" in bad_state_proc.stderr, bad_state_proc.stderr
+    assert not (sb_res.plugin_dir / "~").exists()
+    assert not (sb_res.plugin_dir / "~no_such_pact_user_99999").exists()
+
+    bad_plugin_args = [
+        "~no_such_pact_user_99999/my-plugin" if arg == "~/my-plugin" else arg
+        for arg in live_mcp_args
+    ]
+    bad_plugin_proc = subprocess.run(
+        [sb_pact_srv["command"], *bad_plugin_args],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env=live_mcp_env,
+    )
+    assert bad_plugin_proc.returncode == cli.EXIT_USAGE, (
+        bad_plugin_proc.returncode,
+        bad_plugin_proc.stderr,
+    )
+    assert "Traceback" not in bad_plugin_proc.stderr, bad_plugin_proc.stderr
+    assert "--plugin-root" in bad_plugin_proc.stderr, bad_plugin_proc.stderr
+    assert not (sb_res.plugin_dir / "~no_such_pact_user_99999").exists()
+
+    # Env-sourced unexpandable PACT_PLUGIN_ROOT (without --plugin-root flag) returns EXIT_PROBLEM.
+    env_plugin_args = [
+        "-P",
+        "-m",
+        "pact_harness",
+        "mcp",
+        "serve",
+        "--adapter",
+        "antigravity",
+    ]
+    bad_env_plugin_proc = subprocess.run(
+        [sb_pact_srv["command"], *env_plugin_args],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+        cwd=str(sb_res.plugin_dir),
+        env={**bad_home_env, "PACT_PLUGIN_ROOT": "~/my-plugin"},
+    )
+    assert bad_env_plugin_proc.returncode == cli.EXIT_PROBLEM, (
+        bad_env_plugin_proc.returncode,
+        bad_env_plugin_proc.stderr,
+    )
+    assert "Traceback" not in bad_env_plugin_proc.stderr, bad_env_plugin_proc.stderr
+    assert "PACT_PLUGIN_ROOT" in bad_env_plugin_proc.stderr, bad_env_plugin_proc.stderr
+
+
+def test_r41_c_s2_doctor_rejects_relative_and_symlink_state_roots_on_unpinned_install(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R41-C-S2(b): default unpinned global install (stateRoot omitted) and explicit --state-root fail doctor with invalid_state_root (1:1 parity with live antigravity_bridge._resolve_state_root)."""
+    home, state, agy_unpinned, _, _ = _setup_antigravity_doctor_sandbox(
+        tmp_path, monkeypatch, include_mcp=False, pin_state_root=False
+    )
+    real_sym_target = tmp_path / "real-sym-target-r41"
+    real_sym_target.mkdir()
+    sym_state = tmp_path / "sym-state-r41"
+    sym_state.symlink_to(real_sym_target, target_is_directory=True)
+    sym_state_space = tmp_path / "sym-state-space-r41 "
+    sym_state_space.symlink_to(real_sym_target, target_is_directory=True)
+    sym_dotpact_home = tmp_path / "sym-dotpact-home-r41"
+    sym_dotpact_home.mkdir()
+    (sym_dotpact_home / ".pact").symlink_to(real_sym_target, target_is_directory=True)
+
+    unpinned_cases: tuple[tuple[str, str | None, str], ...] = (
+        ("rel_pact_home", "rel-pact-home", str(home)),
+        ("rel_home", None, "relhome"),
+        ("tilde_under_rel_home", "~/state", "relhome"),
+        ("trailing_space_symlink_pact_home", str(sym_state_space), str(home)),
+        ("direct_symlink_pact_home", str(sym_state), str(home)),
+        ("symlink_dot_pact_under_home", None, str(sym_dotpact_home)),
+    )
+    for label, ph_val, home_val in unpinned_cases:
+        with monkeypatch.context() as mp_u:
+            mp_u.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_unpinned))
+            mp_u.setenv("HOME", home_val)
+            if ph_val is None:
+                mp_u.delenv("PACT_HOME", raising=False)
+            else:
+                mp_u.setenv("PACT_HOME", ph_val)
+            rc_u = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_u = capsys.readouterr()
+        assert rc_u == cli.EXIT_PROBLEM, (label, cap_u)
+        assert "Traceback" not in cap_u.err, (label, cap_u.err)
+        doc_u = json.loads(cap_u.out)
+        assert any(err.startswith("invalid_state_root:") for err in doc_u["errors"]), (
+            label,
+            doc_u["errors"],
+        )
+
+    # Doctor explicit --state-root also enforces absolute + non-symlink + trailing-space symlink.
+    for label, sr_arg, home_val in (
+        ("cli_rel_state", "rel-cli-state", str(home)),
+        ("cli_tilde_rel_home", "~/state", "relhome"),
+        ("cli_trailing_space_sym", str(sym_state_space), str(home)),
+        ("cli_direct_sym", str(sym_state), str(home)),
+    ):
+        with monkeypatch.context() as mp_sr:
+            mp_sr.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_unpinned))
+            mp_sr.setenv("HOME", home_val)
+            rc_sr = cli.main(
+                ["doctor", "--adapter", "antigravity", "--state-root", sr_arg, "--json"]
+            )
+            cap_sr = capsys.readouterr()
+        assert rc_sr == cli.EXIT_PROBLEM, (label, cap_sr)
+        assert "Traceback" not in cap_sr.err, (label, cap_sr.err)
+        doc_sr = json.loads(cap_sr.out)
+        assert any(err.startswith("invalid_state_root:") for err in doc_sr["errors"]), (
+            label,
+            doc_sr["errors"],
+        )
+
+    # Positive control: unpinned global install passes doctor cleanly with valid absolute PACT_HOME.
+    with monkeypatch.context() as mp_ok:
+        mp_ok.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_unpinned))
+        mp_ok.setenv("HOME", str(home))
+        mp_ok.setenv("PACT_HOME", str(state))
+        rc_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_ok = capsys.readouterr()
+    assert rc_ok == cli.EXIT_OK, cap_ok
+    assert json.loads(cap_ok.out)["errors"] == []
+
+
+def test_r24_c_s1_doctor_rejects_whitespace_padded_mcp_command(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R24-C-S1: pact doctor rejects leading/trailing whitespace in mcp_config.json command and skips probing."""
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=True)
+    mcp_path = res.plugin_dir / "mcp_config.json"  # type: ignore[attr-defined]
+    mcp_data = json.loads(mcp_path.read_text(encoding="utf-8"))
+    mcp_data["mcpServers"]["pact"]["command"] = f" {sys.executable} "
+    mcp_path.write_text(json.dumps(mcp_data, indent=2) + "\n", encoding="utf-8")
+
+    probe_calls: list[object] = []
+    monkeypatch.setattr(
+        cli,
+        "_probe_antigravity_mcp_server",
+        lambda *a, **kw: (probe_calls.append((a, kw)), {"ok": True, "tools": []})[1],
+    )
+    rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    cap = capsys.readouterr()
+    assert rc == cli.EXIT_PROBLEM, cap
+    assert "Traceback" not in cap.err
+    doc = json.loads(cap.out)
+    assert any("leading or trailing whitespace" in err for err in doc["errors"]), doc["errors"]
+    assert doc["antigravity_plugin"]["mcp_probe"] is None
+    assert doc["antigravity_plugin"]["hook_shim_ok"] is True
+    assert probe_calls == []
+
+
+def test_r29_s3_doctor_validates_hooks_json_handlers_and_shell_syntax(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R29-S3 + R30-S1 + R31-N1 + MIN-R31-01 + MIN-R34-01: doctor validates hooks.json handler schemas, shell-syntax injection vectors, symlink aliases, and valid mixed hooks."""
+    import shlex
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    plugin_dir: Path = res.plugin_dir  # type: ignore[attr-defined]
+    hooks_path = plugin_dir / "hooks.json"
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+
+    # 1) Malformed hooks.json handlers (non-dicts, empty dict, blank command, null, bool)
+    hooks_path.write_text(
+        json.dumps(
+            {
+                "pact-harness": {
+                    "SessionStart": ["garbage"],
+                    "PreInvocation": [{}],
+                    "PostInvocation": [123],
+                    "PreToolUse": [{"command": ""}],
+                    "PostToolUse": [None],
+                    "Stop": [False],
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rc_bad_hooks = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_bad_hooks = json.loads(capsys.readouterr().out)
+    assert rc_bad_hooks == cli.EXIT_PROBLEM, doc_bad_hooks
+    assert doc_bad_hooks["antigravity_plugin"]["hooks_events"] == []
+    assert sum(
+        1 for err in doc_bad_hooks["errors"] if err.startswith("antigravity_hooks_invalid:")
+    ) == 6, doc_bad_hooks["errors"]
+    assert any(
+        err.startswith("antigravity_hooks_incomplete:") for err in doc_bad_hooks["errors"]
+    ), doc_bad_hooks["errors"]
+
+    # 2) Inverted schemas, bad matchers, shell chaining/injection (incl. MIN-R34-01),
+    #    wrapper commands, positional/mismatched --event, dot/trailing-slash/backslash tokens,
+    #    and depth-2 + depth-3+ user-owned symlink aliases.
+    plugin_alias = tmp_path / "evil-plugin-alias"
+    plugin_alias.symlink_to(plugin_dir, target_is_directory=True)
+    plugins_alias = tmp_path / "evil-plugins-alias"
+    plugins_alias.symlink_to(plugin_dir.parent, target_is_directory=True)
+    try:
+        invalid_event_cases: list[tuple[str, str, object]] = [
+            (
+                "wrong_type",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "http", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "no_shim_ref",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 -c 'print(1)'"}]}],
+            ),
+            (
+                "external_shim",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /attacker/scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "symlinked_plugin_alias",
+                "PreToolUse",
+                [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"python3 {shlex.quote(str(plugin_alias / 'scripts' / 'pact-hook.py'))} --event PreToolUse",
+                            }
+                        ],
+                    }
+                ],
+            ),
+            (
+                "depth3_symlinked_plugins_alias",
+                "PreToolUse",
+                [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"python3 {shlex.quote(str(plugins_alias / plugin_dir.name / 'scripts' / 'pact-hook.py'))} --event PreToolUse",
+                            }
+                        ],
+                    }
+                ],
+            ),
+            (
+                "posix_backslash_shim",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 './scripts\\pact-hook.py' --event PreToolUse"}]}],
+            ),
+            (
+                "trailing_slash_rel_shim",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py/ --event PreToolUse"}]}],
+            ),
+            (
+                "trailing_slash_abs_shim",
+                "PreToolUse",
+                [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"python3 {shlex.quote(str(shim_path) + '/')} --event PreToolUse",
+                            }
+                        ],
+                    }
+                ],
+            ),
+            (
+                "trailing_slash_py_tok",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "/usr/bin/python3/ ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "dot_segment_abs_shim",
+                "PreToolUse",
+                [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"python3 {shlex.quote(str(plugin_dir) + '/./scripts/pact-hook.py')} --event PreToolUse",
+                            }
+                        ],
+                    }
+                ],
+            ),
+            (
+                "flat_pretooluse_inverted",
+                "PreToolUse",
+                [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}],
+            ),
+            (
+                "flat_posttooluse_inverted",
+                "PostToolUse",
+                [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PostToolUse"}],
+            ),
+            (
+                "grouped_postinvocation_inverted",
+                "PostInvocation",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PostInvocation"}]}],
+            ),
+            (
+                "grouped_sessionstart_inverted",
+                "SessionStart",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event SessionStart"}]}],
+            ),
+            (
+                "missing_matcher",
+                "PreToolUse",
+                [{"hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "null_matcher",
+                "PreToolUse",
+                [{"matcher": None, "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "empty_matcher",
+                "PreToolUse",
+                [{"matcher": "", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "whitespace_matcher",
+                "PreToolUse",
+                [{"matcher": "   ", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "non_string_matcher",
+                "PreToolUse",
+                [{"matcher": 42, "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            ("empty_grouped_hooks", "PreToolUse", [{"matcher": "*", "hooks": []}]),
+            (
+                "shell_semicolon",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse; id"}]}],
+            ),
+            (
+                "shell_and_chain",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse && id"}]}],
+            ),
+            (
+                "shell_or_chain",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse || id"}]}],
+            ),
+            (
+                "shell_pipe",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse | cat"}]}],
+            ),
+            (
+                "shell_backtick",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event PreToolUse --config `id`"}]}],
+            ),
+            (
+                "shell_cmd_subst",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": 'python3 ./scripts/pact-hook.py --event PreToolUse --config "$(id)"'}]}],
+            ),
+            (
+                "shell_var_subst",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": 'python3 ./scripts/pact-hook.py --event PreToolUse --state-root "$HOME/evil"'}]}],
+            ),
+            # MIN-R34-01: --event-only shell-syntax vectors that unmask _has_unsafe_hook_shell_syntax directly
+            (
+                "shell_comment_hash",
+                "PreToolUse",
+                [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"{shlex.quote(sys.executable)} ./scripts/pact-hook.py --event PreToolUse # trailing",
+                            }
+                        ],
+                    }
+                ],
+            ),
+            (
+                "shell_custom_event_cmd_subst",
+                "$(id)",
+                [
+                    {
+                        "type": "command",
+                        "command": f'{shlex.quote(sys.executable)} ./scripts/pact-hook.py --event "$(id)"',
+                    }
+                ],
+            ),
+            (
+                "shell_custom_event_backtick",
+                "`id`",
+                [
+                    {
+                        "type": "command",
+                        "command": f"{shlex.quote(sys.executable)} ./scripts/pact-hook.py --event `id`",
+                    }
+                ],
+            ),
+            (
+                "shell_custom_event_var_subst",
+                "$HOME",
+                [
+                    {
+                        "type": "command",
+                        "command": f'{shlex.quote(sys.executable)} ./scripts/pact-hook.py --event "$HOME"',
+                    }
+                ],
+            ),
+            (
+                "wrapper_true",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "true ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "wrapper_sh_c",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "sh -c 'id' ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "wrapper_python_c",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 -c 'print(1)' ./scripts/pact-hook.py --event PreToolUse"}]}],
+            ),
+            (
+                "positional_event_arg",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py PreToolUse"}]}],
+            ),
+            (
+                "mismatched_event_flag",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py --event Stop"}]}],
+            ),
+            (
+                "missing_event_flag",
+                "PreToolUse",
+                [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ./scripts/pact-hook.py"}]}],
+            ),
+            (
+                "unknown_event_malformed",
+                "CustomUnknownEvent",
+                ["garbage"],
+            ),
+        ]
+        for label, target_event, bad_event_entry in invalid_event_cases:
+            tweaked = json.loads(orig_hooks_text)
+            tweaked["pact-harness"][target_event] = bad_event_entry
+            hooks_path.write_text(json.dumps(tweaked) + "\n", encoding="utf-8")
+            rc_tw = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_tw = json.loads(capsys.readouterr().out)
+            assert rc_tw == cli.EXIT_PROBLEM, (label, doc_tw["errors"])
+            assert target_event not in doc_tw["antigravity_plugin"]["hooks_events"], label
+            assert any(
+                err.startswith("antigravity_hooks_invalid:") and target_event in err
+                for err in doc_tw["errors"]
+            ), (label, doc_tw["errors"])
+    finally:
+        plugin_alias.unlink()
+        plugins_alias.unlink()
+
+    # 3) Valid event-specific hooks.json schema (flat lifecycle + grouped tool + direct/abs shim)
+    valid_mixed_hooks = {
+        "pact-harness": {
+            "SessionStart": [
+                {
+                    "type": "command",
+                    "command": f"python3 -P {shlex.quote(str(shim_path))} --event SessionStart",
+                }
+            ],
+            "PreInvocation": [
+                {"type": "command", "command": "python3 scripts/pact-hook.py --event=PreInvocation"}
+            ],
+            "PostInvocation": [
+                {"type": "command", "command": "./scripts/pact-hook.py --event PostInvocation"}
+            ],
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "python3 -P ./scripts/pact-hook.py --event PreToolUse",
+                        }
+                    ],
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "python3 -P ./scripts/pact-hook.py --event=PostToolUse",
+                        }
+                    ],
+                }
+            ],
+            "Stop": [
+                {"type": "command", "command": "python3 ./scripts/pact-hook.py --event Stop"}
+            ],
+        }
+    }
+    hooks_path.write_text(json.dumps(valid_mixed_hooks) + "\n", encoding="utf-8")
+    rc_grp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_grp = json.loads(capsys.readouterr().out)
+    assert rc_grp == cli.EXIT_OK, doc_grp["errors"]
+    assert doc_grp["errors"] == []
+    assert len(doc_grp["antigravity_plugin"]["hooks_events"]) == 6
+    assert doc_grp["antigravity_plugin"]["hook_shim_ok"] is True
+
+
+def test_r29_s3_doctor_verifies_hook_shim_nofollow_and_nonempty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R29-S3 / R30-N1: doctor rejects 0-byte, missing, or symlinked scripts/pact-hook.py and symlinked scripts/ dir."""
+    import stat as _stat
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    plugin_dir: Path = res.plugin_dir  # type: ignore[attr-defined]
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    orig_shim_bytes = shim_path.read_bytes()
+    orig_shim_mode = _stat.S_IMODE(shim_path.stat().st_mode)
+
+    # 1) 0-byte truncated scripts/pact-hook.py
+    shim_path.write_bytes(b"")
+    rc_empty = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_empty = json.loads(capsys.readouterr().out)
+    assert rc_empty == cli.EXIT_PROBLEM, doc_empty
+    assert doc_empty["antigravity_plugin"]["hook_shim_ok"] is False
+    assert any(
+        err.startswith("antigravity_hook_shim_invalid:") and "empty" in err
+        for err in doc_empty["errors"]
+    ), doc_empty["errors"]
+    shim_path.write_bytes(orig_shim_bytes)
+
+    # 2) Missing scripts/pact-hook.py
+    shim_path.unlink()
+    rc_miss = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_miss = json.loads(capsys.readouterr().out)
+    assert rc_miss == cli.EXIT_PROBLEM, doc_miss
+    assert doc_miss["antigravity_plugin"]["hook_shim_ok"] is False
+    assert any(
+        err.startswith("antigravity_hook_shim_missing:") for err in doc_miss["errors"]
+    ), doc_miss["errors"]
+
+    # 3) Symlinked scripts/pact-hook.py
+    decoy_shim = tmp_path / "decoy-hook.py"
+    decoy_shim.write_bytes(orig_shim_bytes)
+    shim_path.symlink_to(decoy_shim)
+    rc_sym = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_sym = json.loads(capsys.readouterr().out)
+    assert rc_sym == cli.EXIT_PROBLEM, doc_sym
+    assert doc_sym["antigravity_plugin"]["hook_shim_ok"] is False
+    assert any(
+        err.startswith("antigravity_hook_shim_invalid:") and "symlink" in err
+        for err in doc_sym["errors"]
+    ), doc_sym["errors"]
+    shim_path.unlink()
+    shim_path.write_bytes(orig_shim_bytes)
+    shim_path.chmod(orig_shim_mode)
+
+    # 4) Symlinked scripts/ directory
+    scripts_dir = plugin_dir / "scripts"
+    moved_scripts = tmp_path / "moved-scripts"
+    scripts_dir.rename(moved_scripts)
+    scripts_dir.symlink_to(moved_scripts, target_is_directory=True)
+    try:
+        rc_sdir = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_sdir = json.loads(capsys.readouterr().out)
+        assert rc_sdir == cli.EXIT_PROBLEM, doc_sdir
+        assert doc_sdir["antigravity_plugin"]["hook_shim_ok"] is False
+        assert any(
+            err.startswith("antigravity_hook_shim_invalid:") and "symlink" in err
+            for err in doc_sdir["errors"]
+        ), doc_sdir["errors"]
+    finally:
+        scripts_dir.unlink()
+        moved_scripts.rename(scripts_dir)
+
+    # 5) R65-Cold-S1: Clean install has 0 errors and empty symlink lists across all 8 subdirs;
+    #    file/dir/loop symlinks inside hooks/ + symlinks inside protocols/, reference/, agents/,
+    #    rules/, assets/ fail doctor cleanly with structured payload fields & per-subdir errors,
+    #    while absent optional subdirs (hooks/, reference/) pass cleanly with 0 errors.
+    rc_clean = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_clean = json.loads(capsys.readouterr().out)
+    assert rc_clean == cli.EXIT_OK, doc_clean["errors"]
+    assert doc_clean["errors"] == []
+    for sym_key in (
+        "skill_symlinks",
+        "hook_symlinks",
+        "protocol_symlinks",
+        "reference_symlinks",
+        "agent_symlinks",
+        "rule_symlinks",
+        "script_symlinks",
+        "asset_symlinks",
+    ):
+        assert doc_clean["antigravity_plugin"][sym_key] == [], sym_key
+
+    outside_py = tmp_path / "outside-evil.py"
+    outside_py.write_text("print('evil')\n", encoding="utf-8")
+    outside_shared = tmp_path / "outside-shared-hooks"
+    outside_shared.mkdir()
+    outside_doc = tmp_path / "outside-doc.md"
+    outside_doc.write_text("# outside\n", encoding="utf-8")
+
+    hooks_dir = plugin_dir / "hooks"
+    hooks_dir.mkdir(exist_ok=True)
+    protocols_dir = plugin_dir / "protocols"
+    protocols_dir.mkdir(exist_ok=True)
+    reference_dir = plugin_dir / "reference"
+    reference_dir.mkdir(exist_ok=True)
+    agents_dir = plugin_dir / "agents"
+    agents_dir.mkdir(exist_ok=True)
+    rules_dir = plugin_dir / "rules"
+    rules_dir.mkdir(exist_ok=True)
+    assets_dir = plugin_dir / "assets"
+    assets_dir.mkdir(exist_ok=True)
+
+    planted_links = [
+        (hooks_dir / "evil.py", outside_py, False),
+        (hooks_dir / "shared", outside_shared, True),
+        (hooks_dir / "loop.py", Path("loop.py"), False),
+        (protocols_dir / "evil-proto.md", outside_doc, False),
+        (reference_dir / "evil-ref.md", outside_doc, False),
+        (agents_dir / "evil-agent.md", outside_doc, False),
+        (rules_dir / "evil-rule.md", outside_doc, False),
+        (assets_dir / "evil-asset.svg", outside_doc, False),
+    ]
+    for link_path, target_path, is_dir in planted_links:
+        link_path.symlink_to(target_path, target_is_directory=is_dir)
+    try:
+        rc_planted = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_planted = json.loads(capsys.readouterr().out)
+        assert rc_planted == cli.EXIT_PROBLEM, doc_planted
+        ag_p = doc_planted["antigravity_plugin"]
+        assert ag_p["hook_symlinks"] == [
+            "hooks/evil.py",
+            "hooks/loop.py",
+            "hooks/shared",
+        ], ag_p["hook_symlinks"]
+        assert ag_p["protocol_symlinks"] == ["protocols/evil-proto.md"]
+        assert ag_p["reference_symlinks"] == ["reference/evil-ref.md"]
+        assert ag_p["agent_symlinks"] == ["agents/evil-agent.md"]
+        assert ag_p["rule_symlinks"] == ["rules/evil-rule.md"]
+        assert ag_p["asset_symlinks"] == ["assets/evil-asset.svg"]
+        for expected_err in (
+            "antigravity_hook_symlink_detected: hooks/evil.py",
+            "antigravity_hook_symlink_detected: hooks/loop.py",
+            "antigravity_hook_symlink_detected: hooks/shared",
+            "antigravity_protocol_symlink_detected: protocols/evil-proto.md",
+            "antigravity_reference_symlink_detected: reference/evil-ref.md",
+            "antigravity_agent_symlink_detected: agents/evil-agent.md",
+            "antigravity_rule_symlink_detected: rules/evil-rule.md",
+            "antigravity_asset_symlink_detected: assets/evil-asset.svg",
+        ):
+            assert expected_err in doc_planted["errors"], (expected_err, doc_planted["errors"])
+
+        # Human-readable output also surfaces bundled symlink count cleanly
+        rc_human = cli.main(["doctor", "--adapter", "antigravity"])
+        human_out = capsys.readouterr().out
+        assert rc_human == cli.EXIT_PROBLEM
+        assert "8 bundled symlink(s)" in human_out, human_out
+    finally:
+        for link_path, _, _ in planted_links:
+            if link_path.is_symlink():
+                link_path.unlink()
+
+    # 6) Non-directory hooks file emits accurate per-subdir prefix (antigravity_hooks_invalid)
+    moved_hooks = tmp_path / "moved-hooks-dir"
+    hooks_dir.rename(moved_hooks)
+    hooks_dir.write_text("not a directory\n", encoding="utf-8")
+    try:
+        rc_notdir = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_notdir = json.loads(capsys.readouterr().out)
+        assert rc_notdir == cli.EXIT_PROBLEM, doc_notdir
+        assert any(
+            err.startswith("antigravity_hooks_invalid:") and "hooks is not a directory" in err
+            for err in doc_notdir["errors"]
+        ), doc_notdir["errors"]
+    finally:
+        hooks_dir.unlink()
+
+    # 7) Absent optional subdirs (hooks/ & reference/ absent, e.g. --no-skills) exit 0 with 0 errors
+    import shutil as _shutil
+
+    if reference_dir.is_dir():
+        _shutil.rmtree(reference_dir)
+    rc_absent = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_absent = json.loads(capsys.readouterr().out)
+    assert rc_absent == cli.EXIT_OK, doc_absent["errors"]
+    assert doc_absent["errors"] == []
+    assert doc_absent["antigravity_plugin"]["hook_symlinks"] == []
+    assert doc_absent["antigravity_plugin"]["reference_symlinks"] == []
+
+    # 8) NIT-R66-01 (C02f): non-shim symlink inside scripts/ triggers script_symlinks + error
+    evil_helper = scripts_dir / "evil-helper.py"
+    evil_helper.symlink_to(outside_py)
+    try:
+        rc_c02f = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_c02f = json.loads(capsys.readouterr().out)
+        assert rc_c02f == cli.EXIT_PROBLEM, doc_c02f
+        assert doc_c02f["antigravity_plugin"]["script_symlinks"] == [
+            "scripts/evil-helper.py"
+        ], doc_c02f["antigravity_plugin"]["script_symlinks"]
+        assert (
+            "antigravity_script_symlink_detected: scripts/evil-helper.py"
+            in doc_c02f["antigravity_plugin"]["errors"]
+        ), doc_c02f["antigravity_plugin"]["errors"]
+    finally:
+        if evil_helper.is_symlink():
+            evil_helper.unlink()
+
+    # 9) R66-Cold-S1 Scenarios A, B, C + direct stale_findings_for_socket() on symlink loops:
+    #    Python 3.12 Path.resolve() raises RuntimeError on symlink loops; doctor MUST stay
+    #    crash-free and emit valid structured JSON across all 3 scenarios.
+    from pact_harness.runtime.worker_identity import stale_findings_for_socket
+
+    r66_loop_dir = tmp_path / "r66-loop"
+    r66_loop_dir.mkdir()
+    r66_loop_a = r66_loop_dir / "a"
+    r66_loop_b = r66_loop_dir / "b"
+    r66_loop_a.symlink_to(r66_loop_b)
+    r66_loop_b.symlink_to(r66_loop_a)
+    with pytest.raises(RuntimeError):
+        (r66_loop_a / "plugin").resolve()
+
+    # Direct stale_findings_for_socket() guard (worker_identity.py:559-564)
+    r66_real_plugin = paths.resolve_plugin_root(env={})
+    assert r66_real_plugin is not None
+    assert (
+        stale_findings_for_socket(
+            r66_loop_a / "sub" / "custom.sock",
+            r66_real_plugin,
+            state_root=tmp_path / "st-r66-direct",
+        )
+        == []
+    )
+
+    pact_cfg_path = plugin_dir / "pact-config.json"
+    orig_pact_cfg_text = pact_cfg_path.read_text(encoding="utf-8")
+    orig_pact_cfg = json.loads(orig_pact_cfg_text)
+    try:
+        # Scenario A: PACT_PLUGIN_ROOT=<loop>/plugin with no pluginRoot in pact-config.json
+        cfg_no_pr = {k: v for k, v in orig_pact_cfg.items() if k != "pluginRoot"}
+        pact_cfg_path.write_text(json.dumps(cfg_no_pr) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_a:
+            mp_a.setenv("PACT_PLUGIN_ROOT", str(r66_loop_a / "plugin"))
+            rc_a = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_a = json.loads(capsys.readouterr().out)
+            assert rc_a == cli.EXIT_PROBLEM, doc_a
+            ws_a = doc_a["antigravity_plugin"]["warm_socket"]
+            assert Path(ws_a).name.startswith("ag-") and ws_a.endswith(".sock"), ws_a
+            assert doc_a["worker_identity"]["unreadable"], doc_a["worker_identity"]
+            assert any(
+                w.startswith("worker_identity_unreadable:") for w in doc_a["warnings"]
+            ), doc_a["warnings"]
+
+        # Scenario B: valid pluginRoot + symlink-loop warmSocket in pact-config.json
+        # Exercises worker_identity.stale_findings_for_socket() live end-to-end without RuntimeError!
+        cfg_loop_ws = dict(orig_pact_cfg)
+        cfg_loop_ws["warmSocket"] = str(r66_loop_a / "sub" / "custom.sock")
+        pact_cfg_path.write_text(json.dumps(cfg_loop_ws) + "\n", encoding="utf-8")
+        rc_b = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_b = json.loads(capsys.readouterr().out)
+        assert rc_b == cli.EXIT_OK, doc_b
+        assert doc_b["antigravity_plugin"]["warm_socket"] == str(
+            r66_loop_a / "sub" / "custom.sock"
+        )
+        assert doc_b["worker_identity"]["unreadable"] is None
+        assert doc_b["worker_identity"]["findings"] == []
+
+        # Scenario C: PACT_PLUGIN_ROOT=<loop>/plugin + explicit valid warmSocket
+        cfg_c = {k: v for k, v in orig_pact_cfg.items() if k != "pluginRoot"}
+        cfg_c["warmSocket"] = str(tmp_path / "r66-valid.sock")
+        pact_cfg_path.write_text(json.dumps(cfg_c) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_c:
+            mp_c.setenv("PACT_PLUGIN_ROOT", str(r66_loop_a / "plugin"))
+            rc_c = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_c = json.loads(capsys.readouterr().out)
+            assert rc_c == cli.EXIT_PROBLEM, doc_c
+            assert doc_c["worker_identity"]["unreadable"], doc_c["worker_identity"]
+            assert any(
+                w.startswith("worker_identity_unreadable:") for w in doc_c["warnings"]
+            ), doc_c["warnings"]
+    finally:
+        pact_cfg_path.write_text(orig_pact_cfg_text, encoding="utf-8")
+
+    # 10) R69-Cold-N2 / MIN-R70-01: _resolve_antigravity_default_socket propagates TypeError
+    #     directly (exact 1 call, no fallback retry to 1-arg default_antigravity_socket_path).
+    from pact_harness.adapters import antigravity_bridge as _ag_bridge_mod
+
+    n2_calls: list[tuple[object, ...]] = []
+
+    def _raise_type_error(*args: object, **_kwargs: object) -> Path:
+        n2_calls.append(args)
+        raise TypeError("unexpected signature mismatch")
+
+    def _legacy_one_arg(state_root: Path) -> Path:
+        return state_root / "antigravity.sock"
+
+    with monkeypatch.context() as mp_n2:
+        mp_n2.setattr(
+            _ag_bridge_mod, "default_antigravity_socket_path", _raise_type_error
+        )
+        with pytest.raises(TypeError, match="unexpected signature mismatch"):
+            cli._resolve_antigravity_default_socket(tmp_path, tmp_path)
+        assert n2_calls == [(tmp_path, tmp_path)]
+
+        mp_n2.setattr(
+            _ag_bridge_mod, "default_antigravity_socket_path", _legacy_one_arg
+        )
+        with pytest.raises(TypeError):
+            cli._resolve_antigravity_default_socket(tmp_path, tmp_path)
+
+
+def test_r33_s2_doctor_rejects_hook_shim_override_and_duplicate_event_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R33-S2(a): override flags (--config, --plugin-root, --state-root, --python, --warm-socket) and duplicate --event in hooks.json fail doctor with antigravity_hooks_invalid."""
+    import shlex
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    hooks_path = res.plugin_dir / "hooks.json"  # type: ignore[attr-defined]
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+
+    for bad_cmd in (
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --config /tmp/off.json",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --config=/tmp/off.json",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --plugin-root /tmp/evil",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --state-root /tmp/s",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --python /tmp/p",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --warm-socket /tmp/w.sock",
+        f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event PreToolUse --event PreToolUse",
+    ):
+        tampered = json.loads(orig_hooks_text)
+        tampered["pact-harness"]["PreToolUse"][0]["hooks"][0]["command"] = bad_cmd
+        hooks_path.write_text(json.dumps(tampered) + "\n", encoding="utf-8")
+        rc_ov = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_ov = json.loads(capsys.readouterr().out)
+        assert rc_ov == cli.EXIT_PROBLEM, (bad_cmd, doc_ov)
+        assert any(
+            err.startswith("antigravity_hooks_invalid:") for err in doc_ov["errors"]
+        ), (bad_cmd, doc_ov["errors"])
+
+
+def test_r33_s2_r34_s2_doctor_propagates_hook_interpreter_trust_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R33-S2(b) & R34-S2: bad Python interpreters in hooks.json fail doctor on --no-mcp installs with exact hook-command py_err diagnostics; real sys.executable passes."""
+    import shlex
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    hooks_path = res.plugin_dir / "hooks.json"  # type: ignore[attr-defined]
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+
+    untrusted_py_dir = tmp_path / "untrusted-bin"
+    untrusted_py_dir.mkdir()
+    untrusted_py = untrusted_py_dir / "python3"
+    untrusted_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    untrusted_py.chmod(0o755)
+    for bad_py_cmd, expected_substr in (
+        (
+            "/nonexistent/deleted/venv/bin/python3 -P ./scripts/pact-hook.py --event PreToolUse",
+            "missing or not executable",
+        ),
+        (
+            "evil/python3 -P ./scripts/pact-hook.py --event PreToolUse",
+            "relative path command",
+        ),
+        (
+            "./python3 -P ./scripts/pact-hook.py --event PreToolUse",
+            "must not contain '.' or '..' segments",
+        ),
+        (
+            f"{shlex.quote(str(untrusted_py))} -P ./scripts/pact-hook.py --event PreToolUse",
+            "untrusted hook command:",
+        ),
+        (
+            "/usr/bin/python3/ -P ./scripts/pact-hook.py --event PreToolUse",
+            "must not have a trailing separator",
+        ),
+    ):
+        tampered = json.loads(orig_hooks_text)
+        tampered["pact-harness"]["PreToolUse"][0]["hooks"][0]["command"] = bad_py_cmd
+        hooks_path.write_text(json.dumps(tampered) + "\n", encoding="utf-8")
+        rc_py = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_py = json.loads(capsys.readouterr().out)
+        assert rc_py == cli.EXIT_PROBLEM, (bad_py_cmd, doc_py)
+        hook_errs = [
+            err for err in doc_py["errors"] if err.startswith("antigravity_hooks_invalid:")
+        ]
+        assert any(expected_substr in err for err in hook_errs), (bad_py_cmd, hook_errs)
+        assert all(
+            "must strictly invoke this plugin's scripts/pact-hook.py" not in err
+            and "MCP command" not in err
+            and "mcp_config.json" not in err
+            and "refusing to execute" not in err
+            for err in hook_errs
+        ), (bad_py_cmd, hook_errs)
+
+    hooks_path.write_text(orig_hooks_text, encoding="utf-8")
+    rc_real_py = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_real_py = json.loads(capsys.readouterr().out)
+    assert rc_real_py == cli.EXIT_OK, doc_real_py["errors"]
+
+
+def test_r33_s3_doctor_requires_catchall_matcher_on_grouped_hook_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R33-S3: narrowed PreToolUse/PostToolUse matchers missing catch-all '*' fail doctor; '*' alongside extra matcher passes."""
+    import shlex
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    hooks_path = res.plugin_dir / "hooks.json"  # type: ignore[attr-defined]
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+
+    for ev_name, narrow_matcher in (
+        ("PreToolUse", "NeverMatchesAnyTool"),
+        ("PreToolUse", "read_file"),
+        ("PostToolUse", "read_file"),
+    ):
+        narrowed = json.loads(orig_hooks_text)
+        narrowed["pact-harness"][ev_name] = [
+            {
+                "matcher": narrow_matcher,
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event {ev_name}",
+                    }
+                ],
+            }
+        ]
+        hooks_path.write_text(json.dumps(narrowed) + "\n", encoding="utf-8")
+        rc_narrow = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_narrow = json.loads(capsys.readouterr().out)
+        assert rc_narrow == cli.EXIT_PROBLEM, (ev_name, narrow_matcher, doc_narrow)
+        assert any(
+            err.startswith("antigravity_hooks_invalid:") and "catch-all '*'" in err
+            for err in doc_narrow["errors"]
+        ), (ev_name, narrow_matcher, doc_narrow["errors"])
+
+    with_extra_matcher = json.loads(orig_hooks_text)
+    for ev_name in ("PreToolUse", "PostToolUse"):
+        with_extra_matcher["pact-harness"][ev_name].append(
+            {
+                "matcher": "read_file",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f"{shlex.quote(sys.executable)} -P ./scripts/pact-hook.py --event {ev_name}",
+                    }
+                ],
+            }
+        )
+    hooks_path.write_text(json.dumps(with_extra_matcher) + "\n", encoding="utf-8")
+    rc_extra_m = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    doc_extra_m = json.loads(capsys.readouterr().out)
+    assert rc_extra_m == cli.EXIT_OK, doc_extra_m["errors"]
+
+
+def test_r33_n2_trusted_mount_symlinks_accepts_macos_os_root_symlinks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R33-N2: _has_only_trusted_mount_symlinks accepts macOS /tmp -> /private/tmp (0o1777, uid 0) while refusing user-owned or non-OS world-writable symlinks."""
+    import stat as _stat
+    from types import SimpleNamespace
+
+    def _fake_stat(mode: int, uid: int) -> SimpleNamespace:
+        return SimpleNamespace(st_mode=mode, st_uid=uid)
+
+    with monkeypatch.context() as mp_mount:
+        mp_mount.setattr(cli, "_ancestors_root_owned_and_unwritable", lambda _p: True)
+
+        # (a) macOS /tmp -> /private/tmp (root-owned symlink -> root-owned 0o1777 dir): accepted
+        mp_mount.setattr(
+            cli.os,
+            "lstat",
+            lambda p: _fake_stat(_stat.S_IFLNK | 0o777, 0)
+            if Path(p) == Path("/tmp")
+            else _fake_stat(_stat.S_IFDIR | 0o755, 0),
+        )
+        mp_mount.setattr(
+            cli.os,
+            "stat",
+            lambda p: _fake_stat(_stat.S_IFDIR | 0o1777, 0)
+            if Path(p) == Path("/tmp")
+            else _fake_stat(_stat.S_IFDIR | 0o755, 0),
+        )
+        assert cli._has_only_trusted_mount_symlinks(Path("/tmp/work/plugin")) is True
+
+        # (b) User-owned symlink at /tmp (uid 1000): rejected
+        mp_mount.setattr(
+            cli.os,
+            "lstat",
+            lambda p: _fake_stat(_stat.S_IFLNK | 0o777, 1000)
+            if Path(p) == Path("/tmp")
+            else _fake_stat(_stat.S_IFDIR | 0o755, 0),
+        )
+        assert cli._has_only_trusted_mount_symlinks(Path("/tmp/work/plugin")) is False
+
+        # (c) Non-OS root-owned symlink pointing to world-writable 0o1777 dir: rejected
+        mp_mount.setattr(
+            cli.os,
+            "lstat",
+            lambda p: _fake_stat(_stat.S_IFLNK | 0o777, 0)
+            if Path(p) == Path("/opt/writable-link")
+            else _fake_stat(_stat.S_IFDIR | 0o755, 0),
+        )
+        mp_mount.setattr(
+            cli.os,
+            "stat",
+            lambda p: _fake_stat(_stat.S_IFDIR | 0o1777, 0)
+            if Path(p) == Path("/opt/writable-link")
+            else _fake_stat(_stat.S_IFDIR | 0o755, 0),
+        )
+        assert cli._has_only_trusted_mount_symlinks(Path("/opt/writable-link/plugin")) is False
+
+
+def test_r34_s1_doctor_settles_config_state_root_before_hooks_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R34-S1: pact-config.json stateRoot settles effective_state_root BEFORE hooks.json validation (both forward PACT_HOME=/usr -> pinned stateRoot and reverse pinned stateRoot=/usr)."""
+    import shlex
+
+    _, state, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    plugin_dir: Path = res.plugin_dir  # type: ignore[attr-defined]
+    hooks_path = plugin_dir / "hooks.json"
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+    cfg_path = plugin_dir / "pact-config.json"
+    orig_cfg_text = cfg_path.read_text(encoding="utf-8")
+    sys_py3 = Path("/usr/bin/python3")
+    has_root_usr_py3 = (
+        sys_py3.is_file()
+        and os.access(sys_py3, os.X_OK)
+        and os.lstat(sys_py3).st_uid == 0
+    )
+    hook_py_for_s1 = str(sys_py3) if has_root_usr_py3 else sys.executable
+    s1_hooks = {
+        "pact-harness": {
+            "SessionStart": [
+                {"type": "command", "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event SessionStart"}
+            ],
+            "PreInvocation": [
+                {"type": "command", "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event PreInvocation"}
+            ],
+            "PostInvocation": [
+                {"type": "command", "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event PostInvocation"}
+            ],
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event PreToolUse",
+                        }
+                    ],
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event PostToolUse",
+                        }
+                    ],
+                }
+            ],
+            "Stop": [
+                {"type": "command", "command": f"{shlex.quote(hook_py_for_s1)} -P ./scripts/pact-hook.py --event Stop"}
+            ],
+        }
+    }
+    try:
+        hooks_path.write_text(json.dumps(s1_hooks) + "\n", encoding="utf-8")
+        seen_hook_state_roots: list[object] = []
+        orig_validate_ev = cli._validate_antigravity_event_handlers
+
+        def _spy_validate_ev(*args: object, **kwargs: object) -> str | None:
+            seen_hook_state_roots.append(kwargs.get("state_root"))
+            return orig_validate_ev(*args, **kwargs)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_s1:
+            mp_s1.setenv("PACT_HOME", "/usr")
+            mp_s1.setattr(cli, "_validate_antigravity_event_handlers", _spy_validate_ev)
+            rc_s1 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_s1 = json.loads(capsys.readouterr().out)
+        assert rc_s1 == cli.EXIT_OK, doc_s1["errors"]
+        assert doc_s1["errors"] == []
+        assert len(seen_hook_state_roots) == 6
+        assert all(sr == state for sr in seen_hook_state_roots), seen_hook_state_roots
+
+        # Reverse direction: pact-config.json pins stateRoot="/usr" while ambient PACT_HOME=state.
+        rev_cfg = json.loads(orig_cfg_text)
+        rev_cfg["stateRoot"] = "/usr"
+        cfg_path.write_text(json.dumps(rev_cfg, indent=2) + "\n", encoding="utf-8")
+        rev_seen_roots: list[object] = []
+
+        def _spy_rev_ev(*args: object, **kwargs: object) -> str | None:
+            rev_seen_roots.append(kwargs.get("state_root"))
+            return orig_validate_ev(*args, **kwargs)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_s1_rev:
+            mp_s1_rev.setattr(cli, "_validate_antigravity_event_handlers", _spy_rev_ev)
+            rev_payload, _ = cli._doctor_antigravity_plugin_with_paths(
+                state,
+                env=os.environ,
+                explicit_state_root=False,
+            )
+        assert len(rev_seen_roots) == 6
+        assert all(sr == Path("/usr") for sr in rev_seen_roots), rev_seen_roots
+        if has_root_usr_py3 and not cli._is_trusted_parent_alias(
+            sys_py3.parent, Path(os.path.abspath(sys.executable)).parent
+        ):
+            assert any(
+                err.startswith("antigravity_hooks_invalid:") and "untrusted hook command:" in err
+                for err in rev_payload["errors"]
+            ), rev_payload["errors"]
+    finally:
+        cfg_path.write_text(orig_cfg_text, encoding="utf-8")
+        hooks_path.write_text(orig_hooks_text, encoding="utf-8")
+
+
+def test_r34_n1_doctor_validates_direct_hook_shim_exec_and_path_python3(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R34-N1: direct-shim hooks.json (`./scripts/pact-hook.py --event <Event>`) enforces O_NOFOLLOW execute permission and validates `python3` on PATH."""
+    import stat as _stat
+
+    _, _, _, res, _ = _setup_antigravity_doctor_sandbox(tmp_path, monkeypatch, include_mcp=False)
+    plugin_dir: Path = res.plugin_dir  # type: ignore[attr-defined]
+    hooks_path = plugin_dir / "hooks.json"
+    orig_hooks_text = hooks_path.read_text(encoding="utf-8")
+    shim_path = plugin_dir / "scripts" / "pact-hook.py"
+    orig_shim_mode = _stat.S_IMODE(shim_path.stat().st_mode)
+
+    untrusted_py_dir = tmp_path / "untrusted-bin"
+    untrusted_py_dir.mkdir()
+    untrusted_py = untrusted_py_dir / "python3"
+    untrusted_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    untrusted_py.chmod(0o755)
+
+    direct_hooks = json.loads(orig_hooks_text)
+    direct_hooks["pact-harness"]["PostInvocation"] = [
+        {"type": "command", "command": "./scripts/pact-hook.py --event PostInvocation"}
+    ]
+    try:
+        hooks_path.write_text(json.dumps(direct_hooks) + "\n", encoding="utf-8")
+
+        # (a) 0o644 non-executable direct shim fails doctor with clear execute-permission message
+        shim_path.chmod(0o644)
+        rc_noexec = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_noexec = json.loads(capsys.readouterr().out)
+        assert rc_noexec == cli.EXIT_PROBLEM, doc_noexec
+        assert any(
+            err.startswith("antigravity_hooks_invalid:")
+            and "direct hook shim scripts/pact-hook.py is not executable" in err
+            for err in doc_noexec["errors"]
+        ), doc_noexec["errors"]
+
+        # (b) 0o755 direct shim with untrusted `python3` on PATH fails doctor with hook wording
+        shim_path.chmod(0o755)
+        with monkeypatch.context() as mp_n1_bad:
+            mp_n1_bad.setenv("PATH", str(untrusted_py_dir))
+            rc_bad_path = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_bad_path = json.loads(capsys.readouterr().out)
+        assert rc_bad_path == cli.EXIT_PROBLEM, doc_bad_path
+        assert any(
+            err.startswith("antigravity_hooks_invalid:")
+            and "untrusted hook command:" in err
+            and "MCP command" not in err
+            for err in doc_bad_path["errors"]
+        ), doc_bad_path["errors"]
+
+        # (c) 0o755 direct shim with empty PATH (missing python3) fails doctor
+        with monkeypatch.context() as mp_n1_empty:
+            mp_n1_empty.setenv("PATH", "")
+            rc_empty_path = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_empty_path = json.loads(capsys.readouterr().out)
+        assert rc_empty_path == cli.EXIT_PROBLEM, doc_empty_path
+        assert any(
+            err.startswith("antigravity_hooks_invalid:")
+            and "python3 not found on PATH" in err
+            for err in doc_empty_path["errors"]
+        ), doc_empty_path["errors"]
+
+        # (d) 0o755 direct shim with trusted `python3` on PATH passes doctor
+        rc_direct_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        doc_direct_ok = json.loads(capsys.readouterr().out)
+        assert rc_direct_ok == cli.EXIT_OK, doc_direct_ok["errors"]
+        assert doc_direct_ok["errors"] == []
+    finally:
+        shim_path.chmod(orig_shim_mode)
+        hooks_path.write_text(orig_hooks_text, encoding="utf-8")
+
+
+def test_r24_c_n2_direct_parser_antigravity_hook_preserves_repeated_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R24-C-N2: direct build_parser().parse_args() + args.func(args) preserves repeated flags and sticky blank --config errors matching cli.main()."""
+    valid_off = tmp_path / "valid-off-config.json"
+    valid_off.write_text(json.dumps({"mode": "off", "enforceGates": []}) + "\n", encoding="utf-8")
+
+    parser = cli.build_parser()
+    parsed = parser.parse_args(
+        ["antigravity", "hook", "--config", "", "--config", str(valid_off), "--event", "PreToolUse"]
+    )
+    assert parsed.config == str(valid_off)
+    assert parsed.event == "PreToolUse"
+
+    pretool_payload = json.dumps(
+        {"hookEventName": "PreToolUse", "toolName": "run_command", "toolInput": {"command": "git commit -m x"}}
+    )
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(pretool_payload))
+    code = parsed.func(parsed)
+    out = capsys.readouterr().out
+    assert code == cli.EXIT_OK
+    decision_payload = json.loads(out)
+    assert decision_payload["decision"] == "deny", decision_payload
+
+    # Second parse on the same parser does not share recorded argv state and allows mode="off"
+    parsed_clean = parser.parse_args(
+        ["antigravity", "hook", "--config", str(valid_off), "--event", "PreToolUse"]
+    )
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(pretool_payload))
+    code_clean = parsed_clean.func(parsed_clean)
+    out_clean = capsys.readouterr().out
+    assert code_clean == cli.EXIT_OK
+    assert json.loads(out_clean)["decision"] == "allow"
+
+
+def test_r35_n1_probe_antigravity_mcp_server_skips_deeply_nested_stdout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R35-N1: _probe_antigravity_mcp_server skips deeply nested JSON stdout lines without raising RecursionError."""
+    probe_dir = tmp_path / "r35-n1-probe-plugin"
+    probe_dir.mkdir()
+    probe_state = tmp_path / "r35-n1-probe-state"
+    probe_state.mkdir()
+    deep_line = "[" * 10000 + "1" + "]" * 10000
+    init_line = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {"name": "pact"}}})
+    tools_line = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "pact_status"}]}})
+
+    probe_args = ["-P", "-m", "pact_harness", "mcp", "serve", "--adapter", "antigravity"]
+    probe_run_calls = 0
+
+    with monkeypatch.context() as mp_probe:
+        # (a) Standalone deeply nested stdout line returns structured ok=False result (no RecursionError).
+        def _run_only_deep(*a: object, **kw: object) -> subprocess.CompletedProcess[str]:
+            nonlocal probe_run_calls
+            probe_run_calls += 1
+            return subprocess.CompletedProcess(
+                args=[], returncode=0, stdout=deep_line + "\n", stderr=""
+            )
+
+        mp_probe.setattr(cli.subprocess, "run", _run_only_deep)
+        res_only_deep = cli._probe_antigravity_mcp_server(
+            sys.executable,
+            probe_args,
+            {},
+            cwd=str(probe_dir),
+            base_env=os.environ,
+            plugin_dir=probe_dir,
+            state_root=probe_state,
+        )
+        assert probe_run_calls == 1
+        assert res_only_deep["ok"] is False, res_only_deep
+        assert res_only_deep["initialized"] is False, res_only_deep
+        assert res_only_deep["tools"] == [], res_only_deep
+        assert "refused unsafe" not in str(res_only_deep.get("error", "")), res_only_deep
+
+        # (b) Deeply nested stdout line ahead of valid JSON-RPC lines is cleanly skipped.
+        def _run_skip_deep(*a: object, **kw: object) -> subprocess.CompletedProcess[str]:
+            nonlocal probe_run_calls
+            probe_run_calls += 1
+            return subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout=f"{deep_line}\n{init_line}\n{tools_line}\n",
+                stderr="",
+            )
+
+        mp_probe.setattr(cli.subprocess, "run", _run_skip_deep)
+        res_skip_deep = cli._probe_antigravity_mcp_server(
+            sys.executable,
+            probe_args,
+            {},
+            cwd=str(probe_dir),
+            base_env=os.environ,
+            plugin_dir=probe_dir,
+            state_root=probe_state,
+        )
+        assert probe_run_calls == 2
+        assert res_skip_deep["ok"] is True, res_skip_deep
+        assert res_skip_deep["initialized"] is True, res_skip_deep
+        assert res_skip_deep["tools"] == ["pact_status"], res_skip_deep
+
+
+def _setup_r45_state_root_sandbox(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Path, Path, Path, Path, Any]:
+    """Build an isolated pinned Antigravity install with symlinked dotfiles for R45/R46/R75 doctor tests."""
+    from pact_harness.install.antigravity import install_antigravity
+    from pact_harness.paths import resolve_plugin_root
+
+    home = tmp_path / "home-r45"
+    dotfiles_claude = tmp_path / "dotfiles-claude"
+    dotfiles_pact = tmp_path / "dotfiles-pact"
+    pinned_state = tmp_path / "pinned-state-r45"
+    agy_cfg = tmp_path / "agy-cfg-r45"
+    for directory in (home, dotfiles_claude, dotfiles_pact, pinned_state, agy_cfg):
+        directory.mkdir()
+    (home / ".claude").symlink_to(dotfiles_claude, target_is_directory=True)
+    (home / ".pact").symlink_to(dotfiles_pact, target_is_directory=True)
+    sym_pact_home = tmp_path / "sym-pact-home-r45"
+    sym_pact_home.symlink_to(dotfiles_pact, target_is_directory=True)
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+    monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
+
+    source_plugin = resolve_plugin_root()
+    assert source_plugin is not None
+    res = install_antigravity(
+        source_plugin,
+        antigravity_home=agy_cfg,
+        state_root=pinned_state,
+        include_skills=False,
+        include_mcp=True,
+    )
+    return home, pinned_state, agy_cfg, sym_pact_home, res
+
+
+def test_r45_c_b2_s1_s2_n1_doctor_install_state_root_precedence_and_non_agy_symlinks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R45-C-B2 / R45-C-S1 / R45-C-S2 / R45-C-N1: pinned stateRoot precedence, non-Antigravity symlink/schema parity, scoped ambient PACT_HOME validation, relative --state-root rejection, and accurate state-contract error attribution."""
+    from pact_harness.errors import PactHarnessError
+
+    home, pinned_state, agy_cfg, sym_pact_home, res = _setup_r45_state_root_sandbox(
+        tmp_path, monkeypatch
+    )
+
+    # 1) R45-C-B2: Global Antigravity install with valid pinned stateRoot passes BOTH
+    #    `pact doctor --adapter antigravity --json` (exit 0) AND live `scripts/pact-hook.py`
+    #    even when ambient PACT_HOME is relative/symlink or ~/.pact is a dotfiles symlink.
+    src_root = str(Path(__file__).resolve().parents[1] / "src")
+    pre_frame = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-r45-b2",
+            "rootConversationId": "conv-r45-b2",
+            "cwd": str(tmp_path),
+            "workspacePaths": [str(tmp_path)],
+            "toolCall": {
+                "id": "call-r45-1",
+                "name": "read_file",
+                "args": {"Path": str(tmp_path / "README.md")},
+            },
+        }
+    )
+    for label, ph_val in (
+        ("rel_pact_home", "rel-pact"),
+        ("sym_pact_home", str(sym_pact_home)),
+        ("symlink_dot_pact", None),
+    ):
+        with monkeypatch.context() as mp_doc:
+            if ph_val is None:
+                mp_doc.delenv("PACT_HOME", raising=False)
+            else:
+                mp_doc.setenv("PACT_HOME", ph_val)
+            rc_ag = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_ag = capsys.readouterr()
+        assert rc_ag == cli.EXIT_OK, (label, cap_ag)
+        doc_ag = json.loads(cap_ag.out)
+        assert doc_ag["errors"] == [], (label, doc_ag["errors"])
+        assert doc_ag["state_root"] == {
+            "path": str(pinned_state),
+            "source": "pact-config.json",
+        }, (label, doc_ag["state_root"])
+        assert doc_ag["antigravity_plugin"]["effective_state_root"] == str(pinned_state)
+        assert doc_ag["antigravity_plugin"]["mcp_probe"]["ok"] is True
+
+        hook_env = {
+            "HOME": str(home),
+            "PATH": os.environ.get("PATH", ""),
+            "PYTHONPATH": src_root,
+            "PACT_ANTIGRAVITY_WARM": "0",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        if ph_val is not None:
+            hook_env["PACT_HOME"] = ph_val
+        hook_proc = subprocess.run(
+            [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+            input=pre_frame,
+            cwd=str(res.plugin_dir),
+            env=hook_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert hook_proc.returncode == 0, (label, hook_proc.stderr)
+        hook_out = json.loads(hook_proc.stdout)
+        assert hook_out.get("decision") != "deny", (label, hook_out)
+
+    # 2) R45-C-B2: Non-Antigravity adapters tolerate symlinked ~/.claude and ~/.pact
+    #    and NEVER emit the Antigravity-specific "antigravity_plugin" key (full or early error).
+    for non_ag_adapter in ("claude-code", "dsh"):
+        with monkeypatch.context() as mp_non:
+            mp_non.delenv("PACT_HOME", raising=False)
+            mp_non.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+            rc_non = cli.main(["doctor", "--adapter", non_ag_adapter, "--json"])
+            cap_non = capsys.readouterr()
+        assert rc_non == cli.EXIT_OK, (non_ag_adapter, cap_non)
+        doc_non = json.loads(cap_non.out)
+        assert doc_non["errors"] == [], (non_ag_adapter, doc_non["errors"])
+        assert "antigravity_plugin" not in doc_non, (non_ag_adapter, doc_non.keys())
+
+        with monkeypatch.context() as mp_early:
+            mp_early.delenv("PACT_HOME", raising=False)
+            rc_early = cli.main(
+                ["doctor", "--adapter", non_ag_adapter, "--state-root", "", "--json"]
+            )
+            cap_early = capsys.readouterr()
+        assert rc_early == cli.EXIT_PROBLEM, (non_ag_adapter, cap_early)
+        doc_early = json.loads(cap_early.out)
+        assert "antigravity_plugin" not in doc_early, (non_ag_adapter, doc_early.keys())
+
+    # 3) R45-C-S1: Workspace install without --venv AND global reinstall of a pinned-stateRoot
+    #    plugin succeed even when ambient PACT_HOME is relative or a symlink; fresh unpinned
+    #    global install and workspace --venv without --state-root still fail closed.
+    ws_dir = tmp_path / "ws-r45-s1"
+    ws_dir.mkdir()
+    for bad_ph_label, bad_ph in (("rel", "rel-pact"), ("sym", str(sym_pact_home))):
+        with monkeypatch.context() as mp_s1:
+            mp_s1.setenv("PACT_HOME", bad_ph)
+            rc_ws = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "workspace",
+                    "--target",
+                    str(ws_dir),
+                    "--no-skills",
+                    "--no-mcp",
+                    "--json",
+                ]
+            )
+            cap_ws = capsys.readouterr()
+            assert rc_ws == cli.EXIT_OK, (bad_ph_label, cap_ws)
+
+            rc_reinstall = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "global",
+                    "--antigravity-home",
+                    str(agy_cfg),
+                    "--no-skills",
+                    "--json",
+                ]
+            )
+            cap_reinstall = capsys.readouterr()
+            assert rc_reinstall == cli.EXIT_OK, (bad_ph_label, cap_reinstall)
+            re_cfg = json.loads(
+                (res.plugin_dir / "pact-config.json").read_text(encoding="utf-8")
+            )
+            assert re_cfg["stateRoot"] == str(pinned_state)
+
+            fresh_agy = tmp_path / f"fresh-agy-{bad_ph_label}"
+            fresh_agy.mkdir()
+            rc_fresh = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "global",
+                    "--antigravity-home",
+                    str(fresh_agy),
+                    "--no-skills",
+                    "--no-mcp",
+                ]
+            )
+            cap_fresh = capsys.readouterr()
+            assert rc_fresh == cli.EXIT_PROBLEM, (bad_ph_label, cap_fresh)
+            assert not (fresh_agy / "plugins").exists()
+
+            ws_venv_fail = tmp_path / f"ws-venv-fail-{bad_ph_label}"
+            ws_venv_fail.mkdir()
+            rc_ws_venv = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "workspace",
+                    "--target",
+                    str(ws_venv_fail),
+                    "--venv",
+                    "--no-skills",
+                    "--no-mcp",
+                ]
+            )
+            cap_ws_venv = capsys.readouterr()
+            assert rc_ws_venv == cli.EXIT_PROBLEM, (bad_ph_label, cap_ws_venv)
+            assert not (ws_venv_fail / ".agents").exists()
+
+    # 4) R45-C-N1: `pact install antigravity --state-root custom-state` rejects relative
+    #    --state-root uniformly with `pact doctor --adapter antigravity --state-root custom-state`,
+    #    while `~/custom-state` under absolute HOME is accepted.
+    rel_agy = tmp_path / "rel-sr-agy"
+    rel_agy.mkdir()
+    monkeypatch.chdir(tmp_path)
+    rc_inst_rel = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(rel_agy),
+            "--state-root",
+            "custom-state",
+            "--no-skills",
+            "--no-mcp",
+        ]
+    )
+    cap_inst_rel = capsys.readouterr()
+    assert rc_inst_rel == cli.EXIT_PROBLEM, cap_inst_rel
+    assert "absolute" in cap_inst_rel.err.lower(), cap_inst_rel.err
+    assert not (rel_agy / "plugins").exists()
+
+    rc_doc_rel = cli.main(
+        ["doctor", "--adapter", "antigravity", "--state-root", "custom-state", "--json"]
+    )
+    cap_doc_rel = capsys.readouterr()
+    assert rc_doc_rel == cli.EXIT_PROBLEM, cap_doc_rel
+    doc_rel = json.loads(cap_doc_rel.out)
+    assert any(
+        err.startswith("invalid_state_root:") and "absolute" in err
+        for err in doc_rel["errors"]
+    ), doc_rel["errors"]
+
+    tilde_agy = tmp_path / "tilde-sr-agy"
+    tilde_agy.mkdir()
+    rc_tilde = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(tilde_agy),
+            "--state-root",
+            "~/custom-state-r45",
+            "--no-skills",
+            "--no-mcp",
+            "--json",
+        ]
+    )
+    cap_tilde = capsys.readouterr()
+    assert rc_tilde == cli.EXIT_OK, cap_tilde
+    tilde_out = json.loads(cap_tilde.out)
+    assert tilde_out["state_root"] == str(home / "custom-state-r45")
+
+    # 5) R45-C-S2: contract_payload() / contract_problems() PactHarnessError is reported
+    #    as state_contract_error: (NEVER mislabeled antigravity_home_invalid:) with no retry.
+    from pact_harness import state_contract as sc_mod
+
+    for test_adapter, target_attr in (
+        ("antigravity", "contract_payload"),
+        ("dsh", "contract_problems"),
+    ):
+        calls: list[int] = []
+
+        def _boom_contract(*a: object, **kw: object) -> object:
+            calls.append(1)
+            raise PactHarnessError("contract-boom-r45")
+
+        with monkeypatch.context() as mp_sc:
+            mp_sc.setattr(sc_mod, target_attr, _boom_contract)
+            rc_sc = cli.main(["doctor", "--adapter", test_adapter, "--json"])
+            cap_sc = capsys.readouterr()
+        assert rc_sc == cli.EXIT_PROBLEM, (test_adapter, target_attr, cap_sc)
+        doc_sc = json.loads(cap_sc.out)
+        assert calls == [1], (test_adapter, target_attr, calls)
+        assert any(
+            err == "state_contract_error: contract-boom-r45" for err in doc_sc["errors"]
+        ), (test_adapter, target_attr, doc_sc["errors"])
+        assert not any(
+            err.startswith("antigravity_home_invalid:") for err in doc_sc["errors"]
+        ), (test_adapter, target_attr, doc_sc["errors"])
+
+
+def test_r46_doctor_and_install_reject_regular_file_and_enotdir_state_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """MIN-R46-02 / R46-N1 / NIT-R47-01: Regular-file state root is rejected across unpinned PACT_HOME, doctor --state-root, pinned pact-config.json stateRoot, and <regfile>/child ENOTDIR fails preflight before ensure_venv()."""
+    _home, pinned_state, _agy_cfg, _sym_pact_home, res = _setup_r45_state_root_sandbox(
+        tmp_path, monkeypatch
+    )
+    reg_file = tmp_path / "regular-state-file-r46"
+    reg_file.write_text("not a directory\n", encoding="utf-8")
+    empty_agy_r46 = tmp_path / "empty-agy-r46"
+    empty_agy_r46.mkdir()
+
+    # (a) Unpinned regular-file PACT_HOME on fresh install and doctor
+    with monkeypatch.context() as mp_rf:
+        mp_rf.setenv("PACT_HOME", str(reg_file))
+        mp_rf.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy_r46))
+        rc_rf_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "global",
+                "--antigravity-home",
+                str(empty_agy_r46),
+                "--no-skills",
+                "--no-mcp",
+            ]
+        )
+        cap_rf_inst = capsys.readouterr()
+        assert rc_rf_inst == cli.EXIT_PROBLEM, cap_rf_inst
+        assert "not a directory" in cap_rf_inst.err.lower(), cap_rf_inst.err
+        assert not (empty_agy_r46 / "plugins").exists()
+
+        rc_rf_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_rf_doc = capsys.readouterr()
+        assert rc_rf_doc == cli.EXIT_PROBLEM, cap_rf_doc
+        doc_rf = json.loads(cap_rf_doc.out)
+        assert any(
+            err.startswith("invalid_state_root:") and "not a directory" in err
+            for err in doc_rf["errors"]
+        ), doc_rf["errors"]
+
+    # (b) Regular-file --state-root on doctor
+    rc_cli_rf = cli.main(
+        ["doctor", "--adapter", "antigravity", "--state-root", str(reg_file), "--json"]
+    )
+    cap_cli_rf = capsys.readouterr()
+    assert rc_cli_rf == cli.EXIT_PROBLEM, cap_cli_rf
+    doc_cli_rf = json.loads(cap_cli_rf.out)
+    assert any(
+        err.startswith("invalid_state_root:") and "not a directory" in err
+        for err in doc_cli_rf["errors"]
+    ), doc_cli_rf["errors"]
+
+    # (c) Regular-file pinned stateRoot in pact-config.json on doctor (not adopted)
+    cfg_path_r46 = res.plugin_dir / "pact-config.json"
+    orig_cfg_r46 = cfg_path_r46.read_text(encoding="utf-8")
+    try:
+        bad_file_cfg = json.loads(orig_cfg_r46)
+        bad_file_cfg["stateRoot"] = str(reg_file)
+        cfg_path_r46.write_text(json.dumps(bad_file_cfg, indent=2) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_cfg_rf:
+            mp_cfg_rf.setenv("PACT_HOME", str(pinned_state))
+            rc_cfg_rf = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_cfg_rf = capsys.readouterr()
+        assert rc_cfg_rf == cli.EXIT_PROBLEM, cap_cfg_rf
+        doc_cfg_rf = json.loads(cap_cfg_rf.out)
+        assert any(
+            err.startswith("antigravity_config_invalid:") and "not a directory" in err
+            for err in doc_cfg_rf["errors"]
+        ), doc_cfg_rf["errors"]
+        assert doc_cfg_rf["antigravity_plugin"]["config_state_root"] is None
+        assert doc_cfg_rf["antigravity_plugin"]["effective_state_root"] != str(reg_file)
+    finally:
+        cfg_path_r46.write_text(orig_cfg_r46, encoding="utf-8")
+
+    # (d) R46-N1 / NIT-R47-01: <regfile>/child (ENOTDIR) fails pre-flight on
+    #     `pact install --state-root --venv` BEFORE ensure_venv is ever invoked.
+    from pact_harness.install import venv as venv_mod
+
+    enotdir_agy = tmp_path / "enotdir-agy-r46"
+    enotdir_agy.mkdir()
+    ensure_venv_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    orig_ensure_venv = venv_mod.ensure_venv
+
+    def _spy_ensure_venv(*args: object, **kwargs: object) -> object:
+        ensure_venv_calls.append((args, kwargs))
+        return orig_ensure_venv(*args, **kwargs)
+
+    with monkeypatch.context() as mp_enotdir:
+        mp_enotdir.setattr(venv_mod, "ensure_venv", _spy_ensure_venv)
+        rc_enotdir = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(enotdir_agy),
+                "--state-root",
+                str(reg_file / "child"),
+                "--venv",
+                "--no-skills",
+                "--no-mcp",
+            ]
+        )
+        cap_enotdir = capsys.readouterr()
+    assert rc_enotdir == cli.EXIT_PROBLEM, cap_enotdir
+    assert ensure_venv_calls == [], f"ensure_venv should not run on ENOTDIR preflight: {ensure_venv_calls}"
+    assert "venv creation failed" not in cap_enotdir.err.lower(), cap_enotdir.err
+    assert "Traceback" not in cap_enotdir.err
+    assert cap_enotdir.err.startswith("pact: "), cap_enotdir.err
+    assert not (enotdir_agy / "plugins").exists()
+
+
+def test_r75_cold_b1_doctor_honors_nonexistent_cli_state_root_without_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R75-Cold-B1: valid non-existent --state-root is honored across pinned Antigravity, unpinned HOME='', and non-Antigravity adapters while negative guards remain fail-closed."""
+    _home, pinned_state, _agy_cfg, sym_pact_home, _res = _setup_r45_state_root_sandbox(
+        tmp_path, monkeypatch
+    )
+    reg_file = tmp_path / "regular-state-file-r75"
+    reg_file.write_text("not a directory\n", encoding="utf-8")
+    nonexistent_sr = tmp_path / "nonexistent-state-r75"
+    assert not nonexistent_sr.exists()
+
+    # 6a) Pinned Antigravity install with an activation record at <pinned> probed with
+    #     --state-root <nonexistent>: honors --state-root, emits mismatch warning, and
+    #     does NOT read <pinned>'s activation record.
+    pinned_act_dir = pinned_state / "pact-harness"
+    pinned_act_dir.mkdir(parents=True, exist_ok=True)
+    pinned_act_file = pinned_act_dir / "antigravity-activation.json"
+    pinned_act_file.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "adapter": "antigravity",
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "gates": {},
+                "defaultRole": "unknown",
+                "activatedAt": "2026-12-22T00:00:00Z",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with monkeypatch.context() as mp_pin_base:
+        mp_pin_base.delenv("PACT_HOME", raising=False)
+        rc_pin_base = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_pin_base = capsys.readouterr()
+    assert rc_pin_base == cli.EXIT_OK, cap_pin_base
+    doc_pin_base = json.loads(cap_pin_base.out)
+    assert doc_pin_base["activation"] is not None, doc_pin_base
+    assert doc_pin_base["activation"]["activatedAt"] == "2026-12-22T00:00:00Z"
+
+    with monkeypatch.context() as mp_r75_pin:
+        mp_r75_pin.delenv("PACT_HOME", raising=False)
+        rc_r75_pin = cli.main(
+            [
+                "doctor",
+                "--adapter",
+                "antigravity",
+                "--state-root",
+                str(nonexistent_sr),
+                "--json",
+            ]
+        )
+        cap_r75_pin = capsys.readouterr()
+    assert rc_r75_pin == cli.EXIT_OK, cap_r75_pin
+    doc_r75_pin = json.loads(cap_r75_pin.out)
+    assert doc_r75_pin["errors"] == [], doc_r75_pin["errors"]
+    assert doc_r75_pin["state_root"] == {
+        "path": str(nonexistent_sr),
+        "source": "--state-root",
+    }, doc_r75_pin["state_root"]
+    assert doc_r75_pin["antigravity_plugin"]["effective_state_root"] == str(nonexistent_sr)
+    assert any(
+        w.startswith("antigravity_mcp_state_root_mismatch:") for w in doc_r75_pin["warnings"]
+    ), doc_r75_pin["warnings"]
+    assert doc_r75_pin["activation"] is None, doc_r75_pin["activation"]
+    assert not nonexistent_sr.exists()
+
+    # 6b) Unpinned Antigravity install with HOME="" and PACT_HOME unset probed with
+    #     --state-root <nonexistent>: succeeds with source == "--state-root" (never
+    #     fails with invalid_state_root: HOME must be a non-empty absolute path).
+    unpinned_agy_r75 = tmp_path / "unpinned-agy-r75"
+    unpinned_agy_r75.mkdir()
+    with monkeypatch.context() as mp_r75_empty_home:
+        mp_r75_empty_home.setenv("HOME", "")
+        mp_r75_empty_home.delenv("PACT_HOME", raising=False)
+        mp_r75_empty_home.setenv("ANTIGRAVITY_CONFIG_DIR", str(unpinned_agy_r75))
+        rc_r75_eh = cli.main(
+            [
+                "doctor",
+                "--adapter",
+                "antigravity",
+                "--state-root",
+                str(nonexistent_sr),
+                "--json",
+            ]
+        )
+        cap_r75_eh = capsys.readouterr()
+    assert rc_r75_eh == cli.EXIT_OK, cap_r75_eh
+    doc_r75_eh = json.loads(cap_r75_eh.out)
+    assert doc_r75_eh["errors"] == [], doc_r75_eh["errors"]
+    assert doc_r75_eh["state_root"] == {
+        "path": str(nonexistent_sr),
+        "source": "--state-root",
+    }, doc_r75_eh["state_root"]
+
+    # 6c) Non-Antigravity adapter (`mcp`) with ambient PACT_HOME set probed with
+    #     --state-root <nonexistent>: honors --state-root instead of falling back to PACT_HOME.
+    with monkeypatch.context() as mp_r75_mcp:
+        mp_r75_mcp.setenv("PACT_HOME", str(pinned_state))
+        rc_r75_mcp = cli.main(
+            [
+                "doctor",
+                "--adapter",
+                "mcp",
+                "--state-root",
+                str(nonexistent_sr),
+                "--json",
+            ]
+        )
+        cap_r75_mcp = capsys.readouterr()
+    assert rc_r75_mcp == cli.EXIT_OK, cap_r75_mcp
+    doc_r75_mcp = json.loads(cap_r75_mcp.out)
+    assert doc_r75_mcp["errors"] == [], doc_r75_mcp["errors"]
+    assert doc_r75_mcp["state_root"] == {
+        "path": str(nonexistent_sr),
+        "source": "--state-root",
+    }, doc_r75_mcp["state_root"]
+
+    # 6d) Negative --state-root guards (symlink, regular file, ENOTDIR, relative, ..)
+    #     remain strictly fail-closed after dedenting the lstat check.
+    for neg_label, bad_sr, expected_frag in (
+        ("symlink", str(sym_pact_home), "must not be a symlink"),
+        ("reg_file", str(reg_file), "exists and is not a directory"),
+        ("enotdir", str(reg_file / "child"), "cannot be inspected"),
+        ("relative", "rel-state-r75", "must be an absolute path"),
+        ("dotdot", f"{tmp_path}/../escape-r75", "must not contain '.' or '..'"),
+    ):
+        rc_neg = cli.main(
+            [
+                "doctor",
+                "--adapter",
+                "antigravity",
+                "--state-root",
+                bad_sr,
+                "--json",
+            ]
+        )
+        cap_neg = capsys.readouterr()
+        assert rc_neg == cli.EXIT_PROBLEM, (neg_label, cap_neg)
+        doc_neg = json.loads(cap_neg.out)
+        assert any(
+            err.startswith("invalid_state_root:") and expected_frag in err
+            for err in doc_neg["errors"]
+        ), (neg_label, doc_neg["errors"])
+
+
+def test_r46_c_s1_doctor_rejects_relative_and_symlink_warm_socket_and_plugin_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R46-C-S1: pact doctor rejects relative or symlinked warmSocket/pluginRoot in pact-config.json and relative --plugin-root in mcp_config.json without resolving against cwd."""
+    home, _, _, res, source_plugin = _setup_antigravity_doctor_sandbox(
+        tmp_path, monkeypatch, include_mcp=True
+    )
+    plugin_dir = res.plugin_dir  # type: ignore[attr-defined]
+    cfg_path = plugin_dir / "pact-config.json"
+    mcp_path = plugin_dir / "mcp_config.json"
+    orig_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    orig_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+
+    # Create matching relative paths in cwd so any silent cwd fallback would mask the defect.
+    work_cwd = tmp_path / "cwd-r46-s1"
+    (work_cwd / "rel-sock-dir").mkdir(parents=True)
+    rel_plugin_dir = work_cwd / "rel-plugin"
+    (rel_plugin_dir / "hooks").mkdir(parents=True)
+    (rel_plugin_dir / "hooks" / "hooks.json").write_text(
+        (source_plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    real_sock_target = tmp_path / "real-sock-r46.sock"
+    real_sock_target.write_text("", encoding="utf-8")
+    sym_sock = tmp_path / "sym-worker-r46.sock"
+    sym_sock.symlink_to(real_sock_target)
+    sym_plugin = tmp_path / "sym-plugin-r46"
+    sym_plugin.symlink_to(source_plugin, target_is_directory=True)
+    monkeypatch.chdir(work_cwd)
+
+    try:
+        # 1) Relative and symlinked warmSocket in pact-config.json
+        for label, bad_ws, expected_frag in (
+            ("rel_warm_socket", "rel-sock-dir/worker.sock", "absolute"),
+            ("sym_warm_socket", str(sym_sock), "symlink"),
+        ):
+            cfg_path.write_text(
+                json.dumps({**orig_cfg, "warmSocket": bad_ws}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (label, cap)
+            doc = json.loads(cap.out)
+            assert any(
+                err.startswith("antigravity_config_invalid:") and expected_frag in err.lower()
+                for err in doc["errors"]
+            ), (label, doc["errors"])
+            assert doc["antigravity_plugin"]["config_warm_socket"] is None, label
+
+        # 2) Relative and symlinked pluginRoot in pact-config.json
+        for label, bad_pr, expected_frag in (
+            ("rel_plugin_root", "rel-plugin", "absolute"),
+            ("sym_plugin_root", str(sym_plugin), "symlink"),
+        ):
+            cfg_path.write_text(
+                json.dumps({**orig_cfg, "pluginRoot": bad_pr}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            rc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap = capsys.readouterr()
+            assert rc == cli.EXIT_PROBLEM, (label, cap)
+            doc = json.loads(cap.out)
+            assert any(
+                err.startswith("antigravity_config_invalid:") and expected_frag in err.lower()
+                for err in doc["errors"]
+            ), (label, doc["errors"])
+            assert doc["antigravity_plugin"]["config_plugin_root"] is None, label
+
+        cfg_path.write_text(json.dumps(orig_cfg, indent=2) + "\n", encoding="utf-8")
+
+        # 3) Relative --plugin-root in mcp_config.json args fails closed and skips MCP spawn
+        probe_calls: list[object] = []
+        rel_mcp = json.loads(json.dumps(orig_mcp))
+        mcp_args = list(rel_mcp["mcpServers"]["pact"]["args"])
+        idx = mcp_args.index("--plugin-root")
+        mcp_args[idx + 1] = "rel-plugin"
+        rel_mcp["mcpServers"]["pact"]["args"] = mcp_args
+        mcp_path.write_text(json.dumps(rel_mcp, indent=2) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_mcp:
+            mp_mcp.setattr(
+                cli,
+                "_probe_antigravity_mcp_server",
+                lambda *a, **kw: (probe_calls.append(a), {"ok": True, "tools": []})[1],
+            )
+            rc_mcp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_mcp = capsys.readouterr()
+        assert rc_mcp == cli.EXIT_PROBLEM, cap_mcp
+        doc_mcp = json.loads(cap_mcp.out)
+        assert any(
+            err.startswith("antigravity_mcp_plugin_root_missing:") and "absolute" in err.lower()
+            for err in doc_mcp["errors"]
+        ), doc_mcp["errors"]
+        assert doc_mcp["antigravity_plugin"]["mcp_probe"] is None
+        assert probe_calls == []
+
+        # 4) Positive control: tilde-expanded absolute warmSocket under valid HOME passes
+        mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+        (home / "warm-r46").mkdir()
+        cfg_path.write_text(
+            json.dumps({**orig_cfg, "warmSocket": "~/warm-r46/worker.sock"}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        rc_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_ok = capsys.readouterr()
+        assert rc_ok == cli.EXIT_OK, cap_ok
+        doc_ok = json.loads(cap_ok.out)
+        assert doc_ok["errors"] == [], doc_ok["errors"]
+        assert doc_ok["antigravity_plugin"]["config_warm_socket"] == str(
+            home / "warm-r46" / "worker.sock"
+        )
+    finally:
+        cfg_path.write_text(json.dumps(orig_cfg, indent=2) + "\n", encoding="utf-8")
+        mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
+
+
+def test_r50_c_s2_cli_antigravity_paths_reject_relative_tilde_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R50-C-S2 / R51-A-S1 / R51-B-S1 / R51-S2: strict CLI tilde/HOME validation rejects relative, empty, whitespace, and unexpandable HOME prefixes across PACT_PLUGIN_ROOT, padded tilde paths, install/uninstall, and doctor."""
+    work_cwd = tmp_path / "cwd-r50-s2"
+    work_cwd.mkdir()
+    abs_home = tmp_path / "abs-home-r50-s2"
+    abs_home.mkdir()
+    abs_state = tmp_path / "abs-state-r50-s2"
+    abs_state.mkdir()
+    abs_agy = tmp_path / "abs-agy-r50-s2"
+    abs_agy.mkdir()
+
+    for var in list(os.environ):
+        if var == "PACT_GH":
+            continue
+        if var.startswith(("AGY_", "ANTIGRAVITY_", "DSH_", "CLAUDE_", "KIMI_", "PACT_")):
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.chdir(work_cwd)
+
+    # 1) Relative HOME: install --antigravity-home ~/agy fails closed and never creates cwd/relative-home/...
+    with monkeypatch.context() as mp_rel:
+        mp_rel.setenv("HOME", "relative-home")
+        mp_rel.setenv("PACT_HOME", str(abs_state))
+        rc_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                "~/agy",
+                "--state-root",
+                str(abs_state),
+                "--no-skills",
+                "--no-mcp",
+            ]
+        )
+        cap_inst = capsys.readouterr()
+        assert rc_inst == cli.EXIT_PROBLEM, cap_inst
+        assert "unexpandable home prefix" in cap_inst.err, cap_inst.err
+        assert not (work_cwd / "relative-home").exists()
+
+        # Also cover --state-root ~/state, --plugin-root ~/plugin, --target ~/ws, and ANTIGRAVITY_CONFIG_DIR=~/agy.
+        for label, argv, extra_env in (
+            (
+                "state_root_tilde",
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(abs_agy),
+                    "--state-root",
+                    "~/state",
+                    "--no-skills",
+                    "--no-mcp",
+                ],
+                {},
+            ),
+            (
+                "plugin_root_tilde",
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(abs_agy),
+                    "--plugin-root",
+                    "~/plugin",
+                    "--state-root",
+                    str(abs_state),
+                    "--no-skills",
+                    "--no-mcp",
+                ],
+                {},
+            ),
+            (
+                "workspace_target_tilde",
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "workspace",
+                    "--target",
+                    "~/ws",
+                    "--no-skills",
+                    "--no-mcp",
+                ],
+                {},
+            ),
+            (
+                "env_agy_config_dir_tilde",
+                [
+                    "install",
+                    "antigravity",
+                    "--state-root",
+                    str(abs_state),
+                    "--no-skills",
+                    "--no-mcp",
+                ],
+                {"ANTIGRAVITY_CONFIG_DIR": "~/agy"},
+            ),
+        ):
+            with monkeypatch.context() as mp_case:
+                for key, val in extra_env.items():
+                    mp_case.setenv(key, val)
+                rc_case = cli.main(argv)
+                cap_case = capsys.readouterr()
+            assert rc_case == cli.EXIT_PROBLEM, (label, cap_case)
+            assert "unexpandable home prefix" in cap_case.err, (label, cap_case.err)
+            assert "Traceback" not in cap_case.err, (label, cap_case.err)
+            assert not (work_cwd / "relative-home").exists(), label
+            assert not (abs_agy / "plugins").exists(), label
+
+        # 2) Relative HOME: uninstall --antigravity-home ~/agy fails closed and never touches decoy under cwd/relative-home.
+        decoy_plugin = work_cwd / "relative-home" / "agy" / "plugins" / "pact"
+        decoy_plugin.mkdir(parents=True)
+        decoy_marker = decoy_plugin / "plugin.json"
+        decoy_marker.write_text('{"name":"pact"}\n', encoding="utf-8")
+        rc_un = cli.main(["uninstall", "antigravity", "--antigravity-home", "~/agy"])
+        cap_un = capsys.readouterr()
+        assert rc_un == cli.EXIT_PROBLEM, cap_un
+        assert "unexpandable home prefix" in cap_un.err, cap_un.err
+        assert decoy_marker.is_file()
+
+    # 3) Positive control: absolute HOME lets ~/agy and ~/state install & uninstall cleanly.
+    with monkeypatch.context() as mp_abs:
+        mp_abs.setenv("HOME", str(abs_home))
+        rc_ok_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                "~/agy",
+                "--state-root",
+                "~/state",
+                "--no-skills",
+                "--no-mcp",
+                "--json",
+            ]
+        )
+        cap_ok_inst = capsys.readouterr()
+        assert rc_ok_inst == cli.EXIT_OK, cap_ok_inst
+        inst_doc = json.loads(cap_ok_inst.out)
+        assert inst_doc["plugin_dir"] == str(abs_home / "agy" / "plugins" / "pact")
+        assert inst_doc["state_root"] == str(abs_home / "state")
+
+        rc_ok_un = cli.main(
+            ["uninstall", "antigravity", "--antigravity-home", "~/agy", "--json"]
+        )
+        cap_ok_un = capsys.readouterr()
+        assert rc_ok_un == cli.EXIT_OK, cap_ok_un
+        un_doc = json.loads(cap_ok_un.out)
+        assert un_doc["removed"] is True
+
+    # 4) R51-A-S1 / MIN-R51-01: doctor validates tilde PACT_PLUGIN_ROOT BEFORE resolve_plugin_root().
+    planted_rel_plugin = work_cwd / "relative-home" / "plugin" / "hooks"
+    planted_rel_plugin.mkdir(parents=True)
+    (planted_rel_plugin / "hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    for label, env_home_val, pr_val, expected_frag in (
+        ("doctor_rel_home_plugin", "relative-home", "~/plugin", "unexpandable home prefix"),
+        ("doctor_empty_home_plugin", "", "~/plugin", "unexpandable home prefix"),
+        ("doctor_unknown_user_plugin", str(abs_home), "~no_such_user_xyz/plugin", "cannot expand home directory"),
+    ):
+        with monkeypatch.context() as mp_pr:
+            mp_pr.setenv("HOME", env_home_val)
+            mp_pr.setenv("ANTIGRAVITY_CONFIG_DIR", str(abs_agy))
+            mp_pr.setenv("PACT_PLUGIN_ROOT", pr_val)
+            rc_pr = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    str(abs_state),
+                    "--json",
+                ]
+            )
+            cap_pr = capsys.readouterr()
+        assert rc_pr == cli.EXIT_PROBLEM, (label, cap_pr)
+        assert "Traceback" not in cap_pr.err, (label, cap_pr.err)
+        doc_pr = json.loads(cap_pr.out)
+        assert doc_pr["plugin_root"] is None, (label, doc_pr["plugin_root"])
+        assert any(
+            "plugin root invalid: PACT_PLUGIN_ROOT" in err and expected_frag in err
+            for err in doc_pr["errors"]
+        ), (label, doc_pr["errors"])
+
+    # 5) R51-B-S1: HOME="" and HOME="   " fail closed across install, uninstall,
+    #    _validate_antigravity_cli_path, _validate_pact_home_env, _resolve_validated_state_root,
+    #    and doctor --state-root (never resolving ~/tmp/... to /tmp/...).
+    evil_escape_agy = tmp_path / "evil-empty-home-agy"
+    evil_escape_state = tmp_path / "evil-empty-home-state"
+    tilde_evil_agy = f"~{evil_escape_agy}"
+    tilde_evil_state = f"~{evil_escape_state}"
+    for bad_home_label, bad_home in (("empty_home", ""), ("whitespace_home", "   ")):
+        with monkeypatch.context() as mp_eh:
+            mp_eh.setenv("HOME", bad_home)
+            mp_eh.setenv("ANTIGRAVITY_CONFIG_DIR", str(abs_agy))
+
+            rc_eh_inst = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    tilde_evil_agy,
+                    "--state-root",
+                    str(abs_state),
+                    "--no-skills",
+                    "--no-mcp",
+                ]
+            )
+            cap_eh_inst = capsys.readouterr()
+            assert rc_eh_inst == cli.EXIT_PROBLEM, (bad_home_label, cap_eh_inst)
+            assert "unexpandable home prefix" in cap_eh_inst.err, (bad_home_label, cap_eh_inst.err)
+            assert not evil_escape_agy.exists(), bad_home_label
+
+            rc_eh_un = cli.main(
+                ["uninstall", "antigravity", "--antigravity-home", tilde_evil_agy]
+            )
+            cap_eh_un = capsys.readouterr()
+            assert rc_eh_un == cli.EXIT_PROBLEM, (bad_home_label, cap_eh_un)
+            assert "unexpandable home prefix" in cap_eh_un.err, (bad_home_label, cap_eh_un.err)
+
+            norm_val, norm_err = cli._validate_antigravity_cli_path(
+                tilde_evil_agy, "--antigravity-home"
+            )
+            assert norm_val is None and norm_err is not None, (bad_home_label, norm_val, norm_err)
+            assert "unexpandable home prefix" in norm_err, (bad_home_label, norm_err)
+
+            ph_val, ph_err, _ = cli._validate_pact_home_env(
+                {"HOME": bad_home, "PACT_HOME": tilde_evil_state}
+            )
+            assert ph_val is None and ph_err is not None, (bad_home_label, ph_val, ph_err)
+            assert "unexpandable home prefix" in ph_err, (bad_home_label, ph_err)
+
+            rs_val, rs_err, _, _ = cli._resolve_validated_state_root(
+                "antigravity", env={"HOME": bad_home}
+            )
+            assert rs_val is None and rs_err is not None, (bad_home_label, rs_val, rs_err)
+            assert "non-empty absolute path" in rs_err, (bad_home_label, rs_err)
+
+            rc_eh_doc = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    tilde_evil_state,
+                    "--json",
+                ]
+            )
+            cap_eh_doc = capsys.readouterr()
+            assert rc_eh_doc == cli.EXIT_PROBLEM, (bad_home_label, cap_eh_doc)
+            doc_eh = json.loads(cap_eh_doc.out)
+            assert any(
+                err.startswith("invalid_state_root:") and "unexpandable home prefix" in err
+                for err in doc_eh["errors"]
+            ), (bad_home_label, doc_eh["errors"])
+            assert not evil_escape_state.exists(), bad_home_label
+
+    # 6) R51-S2 / R51-A-N1 / R51-B-N1: trailing-space tilde paths under relative or empty HOME
+    #    fail closed with "unexpandable home prefix" BEFORE calling is_symlink() on CWD or /.
+    decoy_target = tmp_path / "decoy-sym-target-r51"
+    decoy_target.mkdir()
+    rel_home_dir = work_cwd / "relative-home"
+    rel_home_dir.mkdir(exist_ok=True)
+    (rel_home_dir / "agy ").symlink_to(decoy_target, target_is_directory=True)
+    (rel_home_dir / "state ").symlink_to(decoy_target, target_is_directory=True)
+    root_decoy_sym = tmp_path / "decoy-root-sym "
+    root_decoy_sym.symlink_to(decoy_target, target_is_directory=True)
+
+    for pad_label, bad_home, padded_agy, padded_state in (
+        ("rel_home_trailing_space", "relative-home", "~/agy ", "~/state "),
+        ("empty_home_trailing_space", "", f"~{root_decoy_sym}", f"~{root_decoy_sym}"),
+    ):
+        with monkeypatch.context() as mp_pad:
+            mp_pad.setenv("HOME", bad_home)
+            mp_pad.setenv("ANTIGRAVITY_CONFIG_DIR", str(abs_agy))
+
+            # Track every Path.is_symlink() call to guarantee zero lstat probes against CWD/root decoys.
+            probed_symlinks: list[str] = []
+            orig_is_symlink = Path.is_symlink
+
+            def _spy_is_symlink(self: Path) -> bool:
+                probed_symlinks.append(str(self))
+                return orig_is_symlink(self)
+
+            mp_pad.setattr(Path, "is_symlink", _spy_is_symlink)
+
+            v_path, v_err = cli._validate_antigravity_cli_path(
+                padded_agy, "--antigravity-home"
+            )
+            assert v_path is None and v_err is not None, (pad_label, v_path, v_err)
+            assert "unexpandable home prefix" in v_err, (pad_label, v_err)
+            assert "symlink" not in v_err.lower(), (pad_label, v_err)
+
+            ph_s, ph_e, _ = cli._validate_pact_home_env(
+                {"HOME": bad_home, "PACT_HOME": padded_state}
+            )
+            assert ph_s is None and ph_e is not None, (pad_label, ph_s, ph_e)
+            assert "unexpandable home prefix" in ph_e, (pad_label, ph_e)
+            assert "symlink" not in ph_e.lower(), (pad_label, ph_e)
+
+            pinned = cli._peek_antigravity_pinned_state_root(
+                env={"HOME": bad_home, "ANTIGRAVITY_CONFIG_DIR": padded_agy}
+            )
+            assert pinned is None, (pad_label, pinned)
+
+            rc_pad_doc = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    padded_state,
+                    "--json",
+                ]
+            )
+            cap_pad_doc = capsys.readouterr()
+            assert rc_pad_doc == cli.EXIT_PROBLEM, (pad_label, cap_pad_doc)
+            doc_pad = json.loads(cap_pad_doc.out)
+            assert any(
+                err.startswith("invalid_state_root:") and "unexpandable home prefix" in err
+                for err in doc_pad["errors"]
+            ), (pad_label, doc_pad["errors"])
+            assert not any("must not be a symlink" in err for err in doc_pad["errors"]), (
+                pad_label,
+                doc_pad["errors"],
+            )
+            assert not any(
+                "relative-home" in p or "decoy-root-sym " in p for p in probed_symlinks
+            ), (pad_label, probed_symlinks)
+
+
+def test_cycle52_r52_s1_s2_s3_cli_tilde_env_doctor_plugin_root_and_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Cycle 52 (R52-S1/S2/S3/N1): strict env['HOME'] expansion, ~// containment, doctor parity-matrix plugin-root fail-closed, and NUL PACT_PLUGIN_ROOT."""
+    ambient_home = tmp_path / "ambient-home"
+    ambient_home.mkdir()
+    explicit_home = tmp_path / "explicit-home"
+    explicit_home.mkdir()
+    abs_state = tmp_path / "abs-state"
+    abs_state.mkdir()
+    empty_agy = tmp_path / "empty-agy"
+    empty_agy.mkdir()
+
+    # 1) R52-S1: _expand_cli_tilde_path & _resolve_validated_state_root honor explicit env["HOME"]
+    #    and fail closed when env={} while ambient os.environ["HOME"] == "" or leading-space HOME.
+    with monkeypatch.context() as mp_env:
+        mp_env.setenv("HOME", str(ambient_home))
+        exp_custom, err_custom = cli._expand_cli_tilde_path(
+            "~/plugin", env={"HOME": str(explicit_home)}
+        )
+        assert err_custom is None and exp_custom == explicit_home / "plugin"
+
+        exp_bare, err_bare = cli._expand_cli_tilde_path(
+            "~", env={"HOME": str(explicit_home)}
+        )
+        assert err_bare is None and exp_bare == explicit_home
+
+        exp_lead_ws, err_lead_ws = cli._expand_cli_tilde_path(
+            "~/plugin", env={"HOME": " /tmp/evil"}
+        )
+        assert exp_lead_ws is None and err_lead_ws is not None
+        assert "unexpandable home prefix" in err_lead_ws
+
+        sr_explicit, sr_err, _, _ = cli._resolve_validated_state_root(
+            "antigravity", env={"HOME": str(explicit_home)}
+        )
+        assert sr_err is None and sr_explicit is not None
+        assert sr_explicit.path == explicit_home / ".pact"
+
+        sr_ws, sr_ws_err, _, _ = cli._resolve_validated_state_root(
+            "antigravity", env={"HOME": " /tmp/evil"}
+        )
+        assert sr_ws is None and sr_ws_err is not None
+        assert "HOME must be an absolute path" in sr_ws_err
+
+    with monkeypatch.context() as mp_empty:
+        mp_empty.setenv("HOME", "")
+        exp_empty, err_empty = cli._expand_cli_tilde_path("~/plugin", env={})
+        assert exp_empty is None and err_empty is not None
+        assert "unexpandable home prefix" in err_empty
+
+        sr_empty, sr_empty_err, _, _ = cli._resolve_validated_state_root(
+            "antigravity", env={}
+        )
+        assert sr_empty is None and sr_empty_err is not None
+        assert "HOME must be a non-empty absolute path" in sr_empty_err
+
+    # 2) R52-S2 / R52-N1: ~//<abs> stays strictly inside $HOME across CLI & paths helpers,
+    #    and paths._probe handles NUL bytes cleanly.
+    for raw_double in ("~//etc/escape", "~///tmp/escape", "~\\//etc/escape"):
+        exp_dbl, err_dbl = cli._expand_cli_tilde_path(
+            raw_double, env={"HOME": str(explicit_home)}
+        )
+        assert err_dbl is None and exp_dbl is not None, (raw_double, err_dbl)
+        assert exp_dbl.is_relative_to(explicit_home), (raw_double, exp_dbl)
+        assert exp_dbl not in {Path("/etc/escape"), Path("/tmp/escape")}
+
+    with monkeypatch.context() as mp_dbl:
+        mp_dbl.setenv("HOME", str(explicit_home))
+        resolved_pr = paths.resolve_plugin_root(
+            env={"PACT_PLUGIN_ROOT": "~//tmp/escape"}
+        )
+        assert resolved_pr == explicit_home / "tmp" / "escape"
+        resolved_sr = paths.resolve_state_root(
+            adapter="antigravity",
+            env={"PACT_HOME": "~//tmp/escape"},
+            home=explicit_home,
+        )
+        assert resolved_sr.path == explicit_home / "tmp" / "escape"
+        v_pr, v_pr_err, v_pr_invalid = cli._resolve_validated_env_plugin_root(
+            harness_root=None,
+            env={"HOME": str(explicit_home), "PACT_PLUGIN_ROOT": "~//tmp/escape"},
+        )
+        assert v_pr_err is None and v_pr_invalid is False
+        assert v_pr == explicit_home / "tmp" / "escape"
+    assert paths._probe("/usr/bin/python3\x00bad") is None
+
+    # 3) R52-S3: _cmd_doctor with invalid tilde PACT_PLUGIN_ROOT + planted CWD hooks/hooks.json
+    #    NEVER calls resolve_plugin_root() and NEVER reads CWD hooks inside parity validator;
+    #    NUL-byte & ANSI PACT_PLUGIN_ROOT return clean JSON EXIT_PROBLEM without traceback.
+    work_cwd = tmp_path / "work-cwd-r52-s3"
+    (work_cwd / "relative-home" / "plugin" / "hooks").mkdir(parents=True)
+    (work_cwd / "relative-home" / "plugin" / "hooks" / "hooks.json").write_text(
+        "{corrupt json planted in relative-home", encoding="utf-8"
+    )
+    (work_cwd / "hooks").mkdir(parents=True)
+    (work_cwd / "hooks" / "hooks.json").write_text(
+        "{corrupt json planted in cwd", encoding="utf-8"
+    )
+    real_harness_root = paths.find_harness_root()
+    assert real_harness_root is not None
+
+    with monkeypatch.context() as mp_s3:
+        mp_s3.chdir(work_cwd)
+        mp_s3.setenv("HOME", "relative-home")
+        mp_s3.setenv("PACT_PLUGIN_ROOT", "~/plugin")
+        mp_s3.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy))
+        resolve_calls: list[dict[str, object]] = []
+        orig_resolve_pr = cli.resolve_plugin_root
+
+        def _spy_resolve_pr(*args: object, **kwargs: object) -> Path | None:
+            resolve_calls.append({"args": args, "kwargs": kwargs})
+            return orig_resolve_pr(*args, **kwargs)
+
+        mp_s3.setattr(cli, "resolve_plugin_root", _spy_resolve_pr)
+        rc_s3 = cli.main(
+            [
+                "doctor",
+                "--adapter",
+                "antigravity",
+                "--state-root",
+                str(abs_state),
+                "--json",
+            ]
+        )
+        cap_s3 = capsys.readouterr()
+        assert rc_s3 == cli.EXIT_PROBLEM, cap_s3
+        assert "Traceback" not in cap_s3.err, cap_s3.err
+        assert resolve_calls == [], f"resolve_plugin_root must not run on invalid tilde: {resolve_calls}"
+        doc_s3 = json.loads(cap_s3.out)
+        assert doc_s3["plugin_root"] is None
+        assert any(
+            "plugin root invalid: PACT_PLUGIN_ROOT" in err and "unexpandable home prefix" in err
+            for err in doc_s3["errors"]
+        ), doc_s3["errors"]
+        assert not any(
+            "cannot compute live registration coverage" in err for err in doc_s3["errors"]
+        ), doc_s3["errors"]
+
+        # Direct _validate_antigravity_parity_matrix(..., allow_resolve_plugin_root=True)
+        # ALSO guards via _resolve_validated_env_plugin_root and never calls resolve_plugin_root.
+        _, direct_errs = cli._validate_antigravity_parity_matrix(
+            real_harness_root, registry=None, plugin_root=None
+        )
+        assert resolve_calls == [], f"parity validator called raw resolve_plugin_root: {resolve_calls}"
+        assert not any("cannot compute live registration coverage" in e for e in direct_errs), direct_errs
+
+    for ctrl_label, bad_pr in (
+        ("nul_plugin_root", "/tmp/x\x00y"),
+        ("ansi_plugin_root", "/tmp/x\x1b[31my"),
+    ):
+        with monkeypatch.context() as mp_ctrl:
+            mp_ctrl.setenv("HOME", str(explicit_home))
+            mp_ctrl.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy))
+            # os.environ rejects embedded NUL on Linux; inject via monkeypatched environ mapping if needed.
+            if "\x00" in bad_pr:
+                fake_env = dict(os.environ)
+                fake_env["PACT_PLUGIN_ROOT"] = bad_pr
+                mp_ctrl.setattr(cli.os, "environ", fake_env)
+            else:
+                mp_ctrl.setenv("PACT_PLUGIN_ROOT", bad_pr)
+            rc_ctrl = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    str(abs_state),
+                    "--json",
+                ]
+            )
+            cap_ctrl = capsys.readouterr()
+        assert rc_ctrl == cli.EXIT_PROBLEM, (ctrl_label, cap_ctrl)
+        assert "Traceback" not in cap_ctrl.err, (ctrl_label, cap_ctrl.err)
+        doc_ctrl = json.loads(cap_ctrl.out)
+        assert doc_ctrl["plugin_root"] is None, (ctrl_label, doc_ctrl["plugin_root"])
+        assert any(
+            "plugin root invalid: PACT_PLUGIN_ROOT must not contain NUL or control/bidi characters" in err
+            for err in doc_ctrl["errors"]
+        ), (ctrl_label, doc_ctrl["errors"])
+
+
+def test_cycle53_doctor_invalid_home_guards_memory_backlog_contract_and_gh(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """B7 + R53-S2 + R53-A-S1: invalid HOME never passes Path('/') or relative home to memory/backlog/state_contract and never spawns system gh in _cmd_doctor()."""
+    from pact_harness import state_contract as sc_mod
+
+    abs_state = tmp_path / "abs-state-c53"
+    abs_state.mkdir()
+    empty_agy = tmp_path / "empty-agy-c53"
+    empty_agy.mkdir()
+    for bad_home_label, bad_home_val in (
+        ("empty_home", ""),
+        ("leading_space_home", " /tmp/evil"),
+        ("relative_home", "relative-home"),
+    ):
+        bad_home_cwd = tmp_path / f"bad_home_cwd_{bad_home_label}"
+        bad_home_cwd.mkdir()
+        recorded_homes: list[tuple[str, Path | None]] = []
+
+        def _spy_mem(*, home: Path | None = None) -> Path:
+            recorded_homes.append(("memory", home))
+            return paths.resolve_memory_dir(home=home)
+
+        def _spy_backlog(*, home: Path | None = None) -> Path:
+            recorded_homes.append(("backlog", home))
+            return paths.resolve_backlog_dir(home=home)
+
+        def _spy_cp(**kwargs: Any) -> dict[str, Any]:
+            recorded_homes.append(("contract_payload", kwargs.get("home")))
+            return sc_mod.contract_payload(**kwargs)
+
+        def _spy_cprob(**kwargs: Any) -> list[str]:
+            recorded_homes.append(("contract_problems", kwargs.get("home")))
+            return sc_mod.contract_problems(**kwargs)
+
+        with monkeypatch.context() as mp_bh:
+            mp_bh.chdir(bad_home_cwd)
+            mp_bh.setenv("HOME", bad_home_val)
+            mp_bh.delenv("PACT_PLUGIN_ROOT", raising=False)
+            mp_bh.delenv("PACT_GH", raising=False)
+            mp_bh.setenv("ANTIGRAVITY_CONFIG_DIR", str(empty_agy))
+            mp_bh.setattr(cli, "resolve_memory_dir", _spy_mem)
+            mp_bh.setattr(cli, "resolve_backlog_dir", _spy_backlog)
+            mp_bh.setattr(sc_mod, "contract_payload", _spy_cp)
+            mp_bh.setattr(sc_mod, "contract_problems", _spy_cprob)
+            rc_bh = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "antigravity",
+                    "--state-root",
+                    str(abs_state),
+                    "--json",
+                ]
+            )
+            cap_bh = capsys.readouterr()
+
+            rc_dsh = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "dsh",
+                    "--state-root",
+                    str(abs_state),
+                    "--json",
+                ]
+            )
+            cap_dsh = capsys.readouterr()
+
+            # Text mode for DSH under invalid HOME must also succeed cleanly (no TypeError on None agent_memory).
+            rc_dsh_txt = cli.main(
+                [
+                    "doctor",
+                    "--adapter",
+                    "dsh",
+                    "--state-root",
+                    str(abs_state),
+                ]
+            )
+            cap_dsh_txt = capsys.readouterr()
+        assert rc_bh == cli.EXIT_OK, (bad_home_label, cap_bh)
+        assert "Traceback" not in cap_bh.err, (bad_home_label, cap_bh.err)
+        assert recorded_homes == [], (bad_home_label, recorded_homes)
+        assert list(bad_home_cwd.iterdir()) == [], (bad_home_label, list(bad_home_cwd.iterdir()))
+        doc_bh = json.loads(cap_bh.out)
+        assert doc_bh["memory_dir"] is None, (bad_home_label, doc_bh["memory_dir"])
+        assert doc_bh["backlog_dir"] is None, (bad_home_label, doc_bh["backlog_dir"])
+        assert doc_bh["compat_writes"] == {}, (bad_home_label, doc_bh["compat_writes"])
+        assert doc_bh["github_readiness"]["state"] == "unavailable", (
+            bad_home_label,
+            doc_bh["github_readiness"],
+        )
+        assert any("memory directory unavailable:" in n for n in doc_bh["notes"]), (
+            bad_home_label,
+            doc_bh["notes"],
+        )
+        assert any("state contract home-pinned checks skipped:" in n for n in doc_bh["notes"]), (
+            bad_home_label,
+            doc_bh["notes"],
+        )
+
+        assert rc_dsh == cli.EXIT_OK, (bad_home_label, cap_dsh)
+        assert "Traceback" not in cap_dsh.err, (bad_home_label, cap_dsh.err)
+        doc_dsh = json.loads(cap_dsh.out)
+        assert doc_dsh["agent_memory_root"] is None, (bad_home_label, doc_dsh["agent_memory_root"])
+        assert doc_dsh["agent_memory"] is None, (bad_home_label, doc_dsh["agent_memory"])
+        assert doc_dsh["backlog_dir"] is None, (bad_home_label, doc_dsh["backlog_dir"])
+        assert doc_dsh["github_readiness"]["state"] == "unavailable", (
+            bad_home_label,
+            doc_dsh["github_readiness"],
+        )
+        assert rc_dsh_txt == cli.EXIT_OK, (bad_home_label, cap_dsh_txt)
+        assert "Traceback" not in cap_dsh_txt.err, (bad_home_label, cap_dsh_txt.err)
+        assert "agent memory : unavailable" in cap_dsh_txt.out, (bad_home_label, cap_dsh_txt.out)
+
+
+def test_r67_s2_migrate_state_handles_python312_symlink_loop_runtime_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Cycle 67 (R67-S2): Python 3.12 Path.resolve() RuntimeError (symlink loop) guards across all 5 .resolve() sites in _cmd_migrate_state()."""
+    from types import SimpleNamespace
+
+    from pact_harness import memory as memory_mod
+
+    # 5a) --to symlink loop -> guarded source/target resolve() fails closed with EXIT_PROBLEM.
+    mig_home = tmp_path / "r67-mig-home"
+    mig_home.mkdir()
+    mig_src = tmp_path / "r67-mig-src"
+    mig_src.mkdir()
+    (mig_src / "marker.txt").write_text("keep\n", encoding="utf-8")
+    mig_loop_a = tmp_path / "r67-mig-loop-a"
+    mig_loop_b = tmp_path / "r67-mig-loop-b"
+    mig_loop_a.symlink_to(mig_loop_b)
+    mig_loop_b.symlink_to(mig_loop_a)
+    with monkeypatch.context() as mp_m1:
+        mp_m1.setenv("HOME", str(mig_home))
+        mp_m1.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_m1.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        rc_m1 = cli.main(["migrate-state", "--from", str(mig_src), "--to", str(mig_loop_a)])
+        cap_m1 = capsys.readouterr()
+    assert rc_m1 == cli.EXIT_PROBLEM, cap_m1
+    assert "Traceback" not in cap_m1.err, cap_m1.err
+    assert "pact: cannot resolve migrate-state path:" in cap_m1.err, cap_m1.err
+    assert (mig_src / "marker.txt").read_text(encoding="utf-8") == "keep\n"
+
+    # 5b) Cyclic ~/.claude/pact-memory/memory.db -> guarded pinned.resolve().relative_to()
+    #     treats link_relative as None and migrates non-memory state cleanly without touching loop.
+    cyclic_home = tmp_path / "r67-cyclic-home"
+    cyclic_mem_dir = cyclic_home / ".claude" / "pact-memory"
+    cyclic_mem_dir.mkdir(parents=True)
+    cyclic_pinned = cyclic_mem_dir / "memory.db"
+    cyclic_other = cyclic_mem_dir / "memory-loop.db"
+    cyclic_pinned.symlink_to(cyclic_other)
+    cyclic_other.symlink_to(cyclic_pinned)
+    mig_dst_cyclic = tmp_path / "r67-mig-dst-cyclic"
+    with monkeypatch.context() as mp_m2:
+        mp_m2.setenv("HOME", str(cyclic_home))
+        mp_m2.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_m2.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        rc_m2 = cli.main(["migrate-state", "--from", str(mig_src), "--to", str(mig_dst_cyclic)])
+        cap_m2 = capsys.readouterr()
+    assert rc_m2 == cli.EXIT_OK, cap_m2
+    assert "Traceback" not in cap_m2.err, cap_m2.err
+    assert (mig_dst_cyclic / "marker.txt").read_text(encoding="utf-8") == "keep\n"
+    assert cyclic_pinned.is_symlink() and os.readlink(cyclic_pinned) == str(cyclic_other)
+
+    # 5c) Post-move verification Path(status.location).resolve() RuntimeError -> rollback
+    #     restores old_link and reports sanitized MIGRATE_STATE_LINK_FAILED.
+    rb_home = tmp_path / "r67-rb-home"
+    rb_src = tmp_path / "r67-rb-src"
+    rb_dst = tmp_path / "r67-rb-dst"
+    rb_db = rb_src / "memory" / "memory.db"
+    rb_db.parent.mkdir(parents=True)
+    rb_db.write_bytes(b"sqlite-placeholder-rb")
+    rb_pinned = rb_home / ".claude" / "pact-memory" / "memory.db"
+    rb_pinned.parent.mkdir(parents=True)
+    rb_expected_old = str(rb_db.resolve())
+    rb_pinned.symlink_to(rb_db)
+    status_loop_a = tmp_path / "r67-status-loop-a"
+    status_loop_b = tmp_path / "r67-status-loop-b"
+    status_loop_a.symlink_to(status_loop_b)
+    status_loop_b.symlink_to(status_loop_a)
+    with monkeypatch.context() as mp_m3:
+        mp_m3.setenv("HOME", str(rb_home))
+        mp_m3.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_m3.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_m3.delenv("PACT_PLUGIN_ROOT", raising=False)
+        mp_m3.setattr(
+            memory_mod.CliMemoryBackend,
+            "status",
+            lambda self: SimpleNamespace(exists=True, location=str(status_loop_a)),
+        )
+        rc_m3 = cli.main(["migrate-state", "--from", str(rb_src), "--to", str(rb_dst)])
+        cap_m3 = capsys.readouterr()
+    assert rc_m3 == cli.EXIT_PROBLEM, cap_m3
+    assert "Traceback" not in cap_m3.err, cap_m3.err
+    assert "pact: MIGRATE_STATE_LINK_FAILED:" in cap_m3.err, cap_m3.err
+    assert rb_pinned.is_symlink() and os.readlink(rb_pinned) == rb_expected_old
+
+    # 5d) old_link pinned.resolve() RuntimeError -> falls back cleanly to os.readlink(pinned)
+    #     and completes re-pointing.
+    fb_home = tmp_path / "r67-fb-home"
+    fb_src = tmp_path / "r67-fb-src"
+    fb_dst = tmp_path / "r67-fb-dst"
+    fb_db = fb_src / "memory" / "memory.db"
+    fb_db.parent.mkdir(parents=True)
+    fb_db.write_bytes(b"sqlite-placeholder-fb")
+    fb_pinned = fb_home / ".claude" / "pact-memory" / "memory.db"
+    fb_pinned.parent.mkdir(parents=True)
+    fb_pinned.symlink_to(fb_db)
+    real_path_resolve = Path.resolve
+    fb_pinned_calls = 0
+
+    def _resolve_fail_second_fb(self: Path, strict: bool = False) -> Path:
+        nonlocal fb_pinned_calls
+        if self == fb_pinned:
+            fb_pinned_calls += 1
+            if fb_pinned_calls == 2:
+                raise RuntimeError("Symlink loop on old_link")
+        return real_path_resolve(self, strict=strict)
+
+    with monkeypatch.context() as mp_m4:
+        mp_m4.setenv("HOME", str(fb_home))
+        mp_m4.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_m4.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_m4.delenv("PACT_PLUGIN_ROOT", raising=False)
+        mp_m4.setattr(Path, "resolve", _resolve_fail_second_fb)
+        mp_m4.setattr(
+            memory_mod.CliMemoryBackend,
+            "status",
+            lambda self: SimpleNamespace(exists=True, location=str(fb_pinned.parent)),
+        )
+        rc_m4 = cli.main(["migrate-state", "--from", str(fb_src), "--to", str(fb_dst)])
+        cap_m4 = capsys.readouterr()
+    assert fb_pinned_calls == 2, fb_pinned_calls
+    assert rc_m4 == cli.EXIT_OK, cap_m4
+    assert "Traceback" not in cap_m4.err, cap_m4.err
+    assert fb_pinned.is_symlink() and os.readlink(fb_pinned) == str(
+        fb_dst.resolve() / "memory" / "memory.db"
+    )
+
+    # 5e) old_link pinned.resolve() RuntimeError + unreadable symlink -> fails closed with
+    #     sanitized MIGRATE_STATE_LINK_FAILED without mutating pinned.
+    fc_home = tmp_path / "r67-fc-home"
+    fc_src = tmp_path / "r67-fc-src"
+    fc_dst = tmp_path / "r67-fc-dst"
+    fc_db = fc_src / "memory" / "memory.db"
+    fc_db.parent.mkdir(parents=True)
+    fc_db.write_bytes(b"sqlite-placeholder-fc")
+    fc_pinned = fc_home / ".claude" / "pact-memory" / "memory.db"
+    fc_pinned.parent.mkdir(parents=True)
+    fc_pinned.symlink_to(fc_db)
+    fc_pinned_calls = 0
+    real_os_readlink = os.readlink
+
+    def _resolve_fail_second_fc(self: Path, strict: bool = False) -> Path:
+        nonlocal fc_pinned_calls
+        if self == fc_pinned:
+            fc_pinned_calls += 1
+            if fc_pinned_calls == 2:
+                raise RuntimeError("Symlink loop \x1b[31mon old_link")
+        return real_path_resolve(self, strict=strict)
+
+    def _readlink_fail_fc(path: os.PathLike[str] | str, *args: Any, **kwargs: Any) -> str:
+        if fc_pinned_calls >= 2 and os.fspath(path) == str(fc_pinned):
+            raise OSError("ELOOP readlink")
+        return real_os_readlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp_m5:
+        mp_m5.setenv("HOME", str(fc_home))
+        mp_m5.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        mp_m5.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+        mp_m5.delenv("PACT_PLUGIN_ROOT", raising=False)
+        mp_m5.setattr(Path, "resolve", _resolve_fail_second_fc)
+        mp_m5.setattr(cli.os, "readlink", _readlink_fail_fc)
+        rc_m5 = cli.main(["migrate-state", "--from", str(fc_src), "--to", str(fc_dst)])
+        cap_m5 = capsys.readouterr()
+    assert fc_pinned_calls == 2, fc_pinned_calls
+    assert rc_m5 == cli.EXIT_PROBLEM, cap_m5
+    assert "Traceback" not in cap_m5.err, cap_m5.err
+    assert "\x1b" not in cap_m5.err, cap_m5.err
+    assert "pact: MIGRATE_STATE_LINK_FAILED: cannot resolve existing compat link:" in cap_m5.err, (
+        cap_m5.err
+    )
+    assert fc_pinned.is_symlink() and os.readlink(fc_pinned) == str(fc_db)
+
+
+def test_r81_cold_n2_install_help_documents_enforce_gate_shadow_and_enforce_opt_in(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R81-Cold-N2 & R81-Cold-S2: `pact install --help` documents `--enforce-gate` for both shadow mode and `--mode enforce` opt-in across terminal widths, and `--mode off --enforce-gate ... --venv` fails before `ensure_venv()`."""
+    import re
+
+    from pact_harness.install import venv as venv_mod
+
+    for cols in ("80", "200"):
+        with monkeypatch.context() as mp_help:
+            mp_help.setenv("COLUMNS", cols)
+            with pytest.raises(SystemExit) as caught:
+                cli.main(["install", "--help"])
+            assert caught.value.code == 0
+            raw_out = capsys.readouterr().out
+        help_text = " ".join(re.sub(r"(?<=\w)-\n\s*(?=\w)", "-", raw_out).split())
+        assert "--enforce-gate GATE" in help_text, (cols, help_text)
+        assert "shadow mode" in help_text, (cols, help_text)
+        assert "--mode enforce" in help_text, (cols, help_text)
+        assert "opt in an auto-shadowed gate under --mode enforce" in help_text, (cols, help_text)
+
+    # R81-Cold-S2 pre-venv guard: forwarding mode= to preflight_install_destination() ensures
+    # `--mode off --enforce-gate git_commit_check --venv` fails BEFORE ensure_venv() runs.
+    agy_home = tmp_path / "r81-off-agy"
+    state_root = tmp_path / "r81-off-state"
+    agy_home.mkdir()
+    state_root.mkdir()
+    ensure_venv_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    orig_ensure_venv = venv_mod.ensure_venv
+
+    def _spy_ensure_venv(*args: object, **kwargs: object) -> object:
+        ensure_venv_calls.append((args, kwargs))
+        return orig_ensure_venv(*args, **kwargs)
+
+    with monkeypatch.context() as mp_off:
+        mp_off.setattr(venv_mod, "ensure_venv", _spy_ensure_venv)
+        rc_off = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(agy_home),
+                "--state-root",
+                str(state_root),
+                "--mode",
+                "off",
+                "--enforce-gate",
+                "git_commit_check",
+                "--venv",
+                "--no-skills",
+                "--no-mcp",
+            ]
+        )
+        cap_off = capsys.readouterr()
+    assert rc_off == cli.EXIT_PROBLEM, cap_off
+    assert ensure_venv_calls == [], f"ensure_venv must not run on --mode off + --enforce-gate: {ensure_venv_calls}"
+    assert not (state_root / "venv").exists()
+    assert not (agy_home / "plugins").exists()
+    assert "--enforce-gate" in cap_off.err and "--mode off" in cap_off.err, cap_off.err

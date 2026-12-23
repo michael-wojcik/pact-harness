@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -39,7 +40,7 @@ def package_env() -> dict[str, str]:
 @pytest.fixture(scope="module")
 def worker():
     root = plugin_root()
-    directory = Path(tempfile.mkdtemp())
+    directory = Path(tempfile.mkdtemp(dir="/tmp", prefix="pw-mod-"))
     handle = warm.spawn_worker(
         python=sys.executable,
         plugin_root=root,
@@ -50,6 +51,7 @@ def worker():
         yield handle
     finally:
         handle.stop()
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def edit_frame(tmp_path: Path) -> bytes:
@@ -184,6 +186,160 @@ def test_worker_evaluates_an_event(worker, tmp_path: Path) -> None:
     assert envelope["meta"]["event"] == "tool.pre"
     assert envelope["directives"]
 
+    # R59-S1: nonexistent cwd in run_forked / ForkTransport / WarmTransport.run /
+    # WarmTransport.evaluate reports launch_error and fails closed with deny,
+    # matching cold launch_hook() 1:1.
+    from pact_harness.adapters.registry import get_adapter
+    from pact_harness.contract.events import EventV1
+    from pact_harness.engine import EngineConfig, evaluate as engine_evaluate
+
+    ok_script = tmp_path / "r59_s1_ok.py"
+    ok_script.write_text("print('ok')\n", encoding="utf-8")
+    missing_cwd = tmp_path / "does-not-exist-r59-s1"
+
+    res_ok = warm.run_forked(ok_script, b"", env={}, cwd=str(tmp_path))
+    assert res_ok["exit"] == 0 and res_ok["timed_out"] is False
+    assert res_ok["launch_error"] is None
+    assert res_ok["stdout"].strip() == b"ok"
+
+    res_bad = warm.run_forked(ok_script, b"", env={}, cwd=str(missing_cwd))
+    assert res_bad["exit"] is None and res_bad["timed_out"] is False
+    assert res_bad["stdout"] == b"" and res_bad["stderr"] == b""
+    assert isinstance(res_bad["launch_error"], str) and missing_cwd.name in res_bad["launch_error"]
+
+    fork_bad = warm.ForkTransport().run(
+        ok_script, b"", env={}, python=sys.executable, cwd=str(missing_cwd)
+    )
+    assert fork_bad.exit is None and fork_bad.timed_out is False
+    assert fork_bad.launch_error is not None and missing_cwd.name in fork_bad.launch_error
+
+    root = plugin_root()
+    pre_hook_script = next(
+        reg.script
+        for reg in HookRegistry.from_plugin_root(root).registrations
+        if reg.event == "PreToolUse"
+    )
+    run_tmp_warm = tmp_path / "r59-run-warm"
+    run_tmp_cold = tmp_path / "r59-run-cold"
+    run_tmp_warm.mkdir()
+    run_tmp_cold.mkdir()
+    warm_run_bad = worker.transport.run(
+        pre_hook_script,
+        b"{}",
+        env=hook_env(run_tmp_warm),
+        python=sys.executable,
+        cwd=str(missing_cwd),
+    )
+    cold_run_bad = launch_hook(
+        pre_hook_script,
+        b"{}",
+        env=hook_env(run_tmp_cold),
+        python=sys.executable,
+        cwd=str(missing_cwd),
+    )
+    assert warm_run_bad.exit is None and cold_run_bad.exit is None
+    assert warm_run_bad.timed_out is False and cold_run_bad.timed_out is False
+    assert warm_run_bad.launch_error and missing_cwd.name in warm_run_bad.launch_error
+    assert cold_run_bad.launch_error and missing_cwd.name in cold_run_bad.launch_error
+
+    bad_event = dsh_event(tmp_path)
+    bad_event["session"]["cwd"] = str(missing_cwd)
+    bad_event["session"]["project_dir"] = str(missing_cwd)
+    warm_eval_bad = worker.transport.evaluate(
+        bad_event, state_root=str(tmp_path / "state-r59-warm")
+    )
+    assert warm_eval_bad["status"] == "ok", warm_eval_bad
+    warm_dirs = warm_eval_bad["envelope"]["directives"]
+    assert any(
+        d["kind"] == "deny"
+        and "guard unavailable: hook launch failed:" in str(d.get("reason", ""))
+        and d.get("info", {}).get("stage") == "launch"
+        for d in warm_dirs
+    ), warm_dirs
+
+    cold_cfg = EngineConfig(
+        adapter_id="dsh",
+        plugin_root=root,
+        state_root=tmp_path / "state-r59-cold",
+        python=sys.executable,
+    )
+    cold_env_out = engine_evaluate(
+        EventV1.from_dict(bad_event), cold_cfg, adapter=get_adapter("dsh")
+    ).to_dict()
+    assert any(
+        d["kind"] == "deny"
+        and "guard unavailable: hook launch failed:" in str(d.get("reason", ""))
+        and d.get("info", {}).get("stage") == "launch"
+        for d in cold_env_out["directives"]
+    ), cold_env_out["directives"]
+
+    # R73-Cold-S1: NUL-containing cwd must produce structured launch_error (never
+    # unhandled ValueError) across cold launch_hook()/ColdTransport, run_forked()/
+    # ForkTransport, WarmTransport, and engine.evaluate() with 1:1 directive parity.
+    from pact_harness.runtime.transport import ColdTransport
+
+    nul_cwd = "/ws/bad\x00cwd"
+    cold_nul = launch_hook(ok_script, b"", env={}, python=sys.executable, cwd=nul_cwd)
+    cold_tx_nul = ColdTransport().run(
+        ok_script, b"", env={}, python=sys.executable, cwd=nul_cwd
+    )
+    fork_raw_nul = warm.run_forked(ok_script, b"", env={}, cwd=nul_cwd)
+    fork_tx_nul = warm.ForkTransport().run(
+        ok_script, b"", env={}, python=sys.executable, cwd=nul_cwd
+    )
+    for res_obj in (cold_nul, cold_tx_nul, fork_tx_nul):
+        assert res_obj.exit is None and res_obj.timed_out is False
+        assert res_obj.stdout == b"" and res_obj.stderr == b""
+        assert res_obj.launch_error is not None and "null" in res_obj.launch_error.lower(), res_obj
+    assert fork_raw_nul["exit"] is None and fork_raw_nul["timed_out"] is False
+    assert fork_raw_nul["stdout"] == b"" and fork_raw_nul["stderr"] == b""
+    assert (
+        isinstance(fork_raw_nul["launch_error"], str)
+        and "null" in fork_raw_nul["launch_error"].lower()
+    ), fork_raw_nul
+
+    nul_event = dsh_event(tmp_path)
+    nul_event["session"]["cwd"] = nul_cwd
+    nul_event["session"]["project_dir"] = str(tmp_path)
+    cold_nul_env = engine_evaluate(
+        EventV1.from_dict(nul_event),
+        EngineConfig(
+            adapter_id="dsh",
+            plugin_root=root,
+            state_root=tmp_path / "state-r73-cold",
+            python=sys.executable,
+            transport=ColdTransport(),
+        ),
+        adapter=get_adapter("dsh"),
+    ).to_dict()
+    fork_nul_env = engine_evaluate(
+        EventV1.from_dict(nul_event),
+        EngineConfig(
+            adapter_id="dsh",
+            plugin_root=root,
+            state_root=tmp_path / "state-r73-fork",
+            python=sys.executable,
+            transport=warm.ForkTransport(),
+        ),
+        adapter=get_adapter("dsh"),
+    ).to_dict()
+    cold_nul_sig = [
+        (d["kind"], d.get("rule"), d.get("info", {}).get("stage"), "null" in str(d.get("reason", "")).lower())
+        for d in cold_nul_env["directives"]
+    ]
+    fork_nul_sig = [
+        (d["kind"], d.get("rule"), d.get("info", {}).get("stage"), "null" in str(d.get("reason", "")).lower())
+        for d in fork_nul_env["directives"]
+    ]
+    assert cold_nul_sig == fork_nul_sig
+    assert any(
+        d["kind"] == "deny"
+        and "guard unavailable: hook launch failed:" in str(d.get("reason", ""))
+        and "null" in str(d.get("reason", "")).lower()
+        and d.get("info", {}).get("stage") == "launch"
+        for d in cold_nul_env["directives"]
+    ), cold_nul_env["directives"]
+
 
 def test_worker_reports_an_invalid_event(worker, tmp_path: Path) -> None:
     response = worker.transport.evaluate(
@@ -212,12 +368,16 @@ def test_a_request_after_a_tree_change_is_refused(tmp_path: Path) -> None:
     assert response["started_digest"] != response["current_digest"]
 
 
-def test_the_python_transport_reports_a_stale_worker(tmp_path: Path) -> None:
+def test_the_python_transport_reports_a_stale_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import json
     import socket
     import tempfile
     import threading
+    import time
 
+    from pact_harness.runtime import warm
     from pact_harness.runtime.warm import WarmTransport
 
     # A unix socket path has a tight length cap; pytest's tmp_path is too long.
@@ -225,34 +385,133 @@ def test_the_python_transport_reports_a_stale_worker(tmp_path: Path) -> None:
     socket_path = short_root / "worker.sock"
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(socket_path))
-    server.listen(2)
+    server.listen(6)
+    captured_requests: list[dict[str, object]] = []
 
     def serve() -> None:
-        for _ in range(2):
-            connection, _ = server.accept()
-            connection.recv(65536)
-            payload = {
-                "type": "evaluate",
-                "status": "stale-tree",
-                "started_digest": "a" * 64,
-                "current_digest": "b" * 64,
-            }
-            connection.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-            connection.close()
-        server.close()
+        try:
+            for idx in range(6):
+                connection, _ = server.accept()
+                raw = connection.recv(65536).split(b"\n", 1)[0]
+                captured_requests.append(json.loads(raw.decode("utf-8")))
+                if idx < 2:
+                    payload: dict[str, object] = {
+                        "type": "evaluate",
+                        "status": "stale-tree",
+                        "started_digest": "a" * 64,
+                        "current_digest": "b" * 64,
+                    }
+                else:
+                    payload = {"type": "evaluate", "status": "ok", "envelope": {"v": 1}}
+                connection.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+                connection.close()
+        finally:
+            server.close()
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
-    transport = WarmTransport(socket_path)
-    result = transport.run(tmp_path / "hook.py", b"", env={}, python="python3")
-    assert result.launch_error is not None
-    assert "outlived its plugin tree" in result.launch_error
-    evaluation = transport.evaluate({"kind": "tool.pre"}, timeout_s=1)
-    thread.join(timeout=5)
-    assert evaluation["status"] == "error"
-    assert "outlived its plugin tree" in evaluation["error"]
-    socket_path.unlink(missing_ok=True)
-    short_root.rmdir()
+    try:
+        transport = WarmTransport(socket_path)
+        result = transport.run(tmp_path / "hook.py", b"", env={}, python="python3")
+        assert result.launch_error is not None
+        assert "outlived its plugin tree" in result.launch_error
+        evaluation = transport.evaluate({"kind": "tool.pre"}, timeout_s=1)
+        assert evaluation["status"] == "error"
+        assert "outlived its plugin tree" in evaluation["error"]
+
+        # R38-S1 / R39-S1 / R40-N1: WarmTransport.evaluate() forwards timeout_s on the wire when set,
+        # omits it when None, and clamps oversized finite values (including huge arbitrary-precision ints)
+        # to DEFAULT_EVALUATE_TIMEOUT_S without OverflowError.
+        ev_with_timeout = transport.evaluate({"kind": "tool.pre"}, timeout_s=20.0)
+        assert ev_with_timeout["status"] == "ok"
+        ev_without_timeout = transport.evaluate({"kind": "tool.pre"}, timeout_s=None)
+        assert ev_without_timeout["status"] == "ok"
+        ev_clamped = transport.evaluate({"kind": "tool.pre"}, timeout_s=1e9)
+        assert ev_clamped["status"] == "ok"
+        ev_huge_int = transport.evaluate({"kind": "tool.pre"}, timeout_s=10**400)
+        assert ev_huge_int["status"] == "ok"
+        thread.join(timeout=5)
+        assert len(captured_requests) == 6
+        assert captured_requests[1]["timeout_s"] == 1.0
+        assert captured_requests[2]["timeout_s"] == 20.0
+        assert "timeout_s" not in captured_requests[3]
+        assert captured_requests[4]["timeout_s"] == warm.DEFAULT_EVALUATE_TIMEOUT_S
+        assert captured_requests[5]["timeout_s"] == warm.DEFAULT_EVALUATE_TIMEOUT_S
+
+        # R39-S1 / R40-N1 client-side: non-positive (including -10**400), non-finite, bool, and
+        # non-numeric timeout_s fail immediately without opening a socket or raising OverflowError.
+        dead_transport = WarmTransport(short_root / "never-opened.sock")
+        for bad_client_timeout in (
+            0,
+            0.0,
+            -1.0,
+            -(10**400),
+            float("inf"),
+            float("nan"),
+            True,
+            "abc",
+        ):
+            bad_res = dead_transport.evaluate({"kind": "tool.pre"}, timeout_s=bad_client_timeout)  # type: ignore[arg-type]
+            assert bad_res == {
+                "type": "evaluate",
+                "status": "error",
+                "error": "timeout_s must be a positive finite number",
+            }, (bad_client_timeout, bad_res)
+
+        # R39-S1 / R40-N1 server-side: _evaluate() rejects invalid timeout_s cleanly (no exception/fork)
+        # and clamps oversized finite values (including 10**400) to DEFAULT_EVALUATE_TIMEOUT_S (120.0).
+        for bad_server_timeout in (
+            0,
+            0.0,
+            -1.0,
+            -(10**400),
+            float("inf"),
+            float("nan"),
+            "inf",
+            True,
+            "abc",
+            {},
+        ):
+            srv_bad = warm._evaluate({"type": "evaluate", "timeout_s": bad_server_timeout}, tmp_path)
+            assert srv_bad == {
+                "type": "evaluate",
+                "status": "error",
+                "error": "timeout_s must be a positive finite number",
+            }, (bad_server_timeout, srv_bad)
+
+        seen_fork_timeouts: list[float] = []
+        with monkeypatch.context() as mp_clamp:
+            mp_clamp.setattr(
+                warm,
+                "_fork_call",
+                lambda _fn, t: (seen_fork_timeouts.append(t), {"type": "evaluate", "status": "ok"})[1],
+            )
+            clamped_srv = warm._evaluate({"type": "evaluate", "timeout_s": 1e9}, tmp_path)
+            clamped_huge_srv = warm._evaluate({"type": "evaluate", "timeout_s": 10**400}, tmp_path)
+        assert clamped_srv["status"] == "ok"
+        assert clamped_huge_srv["status"] == "ok"
+        assert seen_fork_timeouts == [
+            warm.DEFAULT_EVALUATE_TIMEOUT_S,
+            warm.DEFAULT_EVALUATE_TIMEOUT_S,
+        ]
+
+        # R38-S1 worker enforcement: _evaluate() enforces transmitted timeout_s via _fork_call
+        # instead of falling back to DEFAULT_EVALUATE_TIMEOUT_S (120.0).
+        def _slow_eval(_req: object, _plugin_root: Path) -> dict[str, object]:
+            time.sleep(5.0)
+            return {"type": "evaluate", "status": "ok"}
+
+        monkeypatch.setattr(warm, "_evaluate_now", _slow_eval)
+        t0 = time.monotonic()
+        timed_out = warm._evaluate({"type": "evaluate", "timeout_s": 0.15}, tmp_path)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 3.0, elapsed
+        assert timed_out["status"] == "error", timed_out
+        assert "exceeded 0.15s" in str(timed_out.get("error", "")), timed_out
+    finally:
+        thread.join(timeout=5)
+        socket_path.unlink(missing_ok=True)
+        short_root.rmdir()
 
 
 def test_a_tree_move_during_import_refuses_to_serve(
@@ -295,3 +554,1588 @@ def test_a_pin_change_alone_is_refused(tmp_path: Path) -> None:
     assert response["status"] == "stale-tree"
     assert response["current_pin"] != started["pin"]
     assert response["current_digest"] == started["digest"]
+
+
+def test_r25_c_s4_refuses_group_world_writable_pact_harness_and_tightens_legacy_755(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R25-C-S4 / R26-S2 / R27-S2 / R27-S4: warm.serve refuses 0o022 and 0o7000 dirs, strips setgid on create, tightens legacy 0o755, and isolates sys.path/sys.modules."""
+    import json
+    import socket
+    import stat
+    import tempfile
+    import threading
+    import time
+
+    from pact_harness.runtime import warm
+
+    def _serve_and_ping(sock_path: Path, tree_root: Path) -> None:
+        thread_errors: list[BaseException] = []
+
+        def _run_serve() -> None:
+            try:
+                warm.serve(sock_path, tree_root, idle_timeout_s=0.4)
+            except BaseException as exc:  # noqa: BLE001 -- surface any worker failure to test
+                thread_errors.append(exc)
+
+        t = threading.Thread(target=_run_serve, daemon=True)
+        t.start()
+        ping_reply: dict[str, object] | None = None
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if thread_errors or not t.is_alive():
+                break
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(1.0)
+                    client.connect(str(sock_path))
+                    client.sendall(b'{"type":"ping"}\n')
+                    raw = client.recv(4096)
+                if raw:
+                    ping_reply = json.loads(raw.decode("utf-8").splitlines()[0])
+                    break
+            except OSError:
+                time.sleep(0.02)
+
+        t.join(timeout=10.0)
+        assert not t.is_alive()
+        assert thread_errors == []
+        assert ping_reply is not None and ping_reply.get("status") == "ok"
+
+    # R27-S4 (MIN-R27-01): Isolate sys.path and sys.modules["shared*"] around in-process
+    # warm_import on synthetic temp plugin trees so subsequent test modules stay clean.
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    saved_shared = {
+        key: mod
+        for key, mod in sys.modules.items()
+        if key == "shared" or key.startswith("shared.")
+    }
+    try:
+        with tempfile.TemporaryDirectory(prefix="warm-c25-", dir="/tmp") as short_raw:
+            short_root = Path(short_raw)
+            root = short_root / "tree"
+            hooks = root / "hooks"
+            (hooks / "shared").mkdir(parents=True)
+            (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+            (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+            (hooks / "shared" / "version.py").write_text('MARKER = "A"\n', encoding="utf-8")
+
+            import_calls = 0
+            orig_warm_import = warm.warm_import
+
+            def _counting_import(hooks_dir: Path) -> int:
+                nonlocal import_calls
+                import_calls += 1
+                return orig_warm_import(hooks_dir)
+
+            monkeypatch.setattr(warm, "warm_import", _counting_import)
+
+            for bad_mode in (0o775, 0o777):
+                ph = short_root / f"st-{oct(bad_mode)}" / "pact-harness"
+                ph.mkdir(parents=True, mode=0o700)
+                os.chmod(ph, bad_mode)
+                try:
+                    with pytest.raises(PermissionError, match="group/world-writable"):
+                        warm.serve(ph / "w.sock", root, idle_timeout_s=0.2)
+                    assert stat.S_IMODE(ph.stat().st_mode) == bad_mode
+                    assert import_calls == 0
+                finally:
+                    os.chmod(ph, 0o700)
+
+            # R27-S2: Pre-existing 0o2700 (setgid) and 0o1700 (sticky) pact-harness dirs
+            # are refused BEFORE warm_import and without mutating their mode.
+            for sp_mode, sp_match in ((0o2700, "special mode bits"), (0o1700, "sticky")):
+                ph_sp = short_root / f"st-{oct(sp_mode)}" / "pact-harness"
+                ph_sp.mkdir(parents=True, mode=0o700)
+                os.chmod(ph_sp, sp_mode)
+                try:
+                    assert stat.S_IMODE(ph_sp.stat().st_mode) == sp_mode
+                    with pytest.raises(PermissionError, match=sp_match):
+                        warm.serve(ph_sp / "w.sock", root, idle_timeout_s=0.2)
+                    assert stat.S_IMODE(ph_sp.stat().st_mode) == sp_mode
+                    assert import_calls == 0
+                finally:
+                    os.chmod(ph_sp, 0o700)
+
+            # Positive control 1: legacy user-owned 0o755 pact-harness dir tightens cleanly to 0o700,
+            # binds the socket, serves a live ping probe, and exits cleanly with zero thread errors.
+            ph_755 = short_root / "st-755" / "pact-harness"
+            ph_755.mkdir(parents=True, mode=0o700)
+            os.chmod(ph_755, 0o755)
+            _serve_and_ping(ph_755 / "ok.sock", root)
+            assert stat.S_IMODE(ph_755.stat().st_mode) == 0o700
+            assert import_calls == 1
+
+            # Positive control 2 (R27-S2): creating pact-harness/ fresh under a setgid (0o2700)
+            # PACT_HOME strips the inherited setgid bit to exact 0o700.
+            sgid_home = short_root / "sgid-home"
+            sgid_home.mkdir(mode=0o700)
+            os.chmod(sgid_home, 0o2700)
+            try:
+                assert stat.S_IMODE(sgid_home.stat().st_mode) == 0o2700
+                sgid_ph = sgid_home / "pact-harness"
+                _serve_and_ping(sgid_ph / "ok.sock", root)
+                assert stat.S_IMODE(sgid_ph.stat().st_mode) == 0o700
+                assert import_calls == 2
+            finally:
+                os.chmod(sgid_home, 0o700)
+
+            # R28-S2: Legacy 0o755 dedicated pact-harness/ with stale user-owned 0o600 socket
+            # tightens cleanly to 0o700 and serves; 0o666 socket, 0o775 dir, and custom 0o755 dir stay refused.
+            leg_ph = short_root / "st-leg-755" / "pact-harness"
+            leg_ph.mkdir(parents=True, mode=0o700)
+            leg_sock = leg_ph / "stale.sock"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s_leg:
+                s_leg.bind(str(leg_sock))
+            os.chmod(leg_sock, 0o600)
+            os.chmod(leg_ph, 0o755)
+            try:
+                _serve_and_ping(leg_sock, root)
+                assert stat.S_IMODE(leg_ph.stat().st_mode) == 0o700
+                assert import_calls == 3
+            finally:
+                os.chmod(leg_ph, 0o700)
+
+            for neg_name, neg_dir_name, neg_dir_mode, neg_sock_mode in (
+                ("wide-sock-666", "pact-harness", 0o755, 0o666),
+                ("dir-775-sock-600", "pact-harness", 0o775, 0o600),
+                ("custom-dir-755", "custom-sock-dir", 0o755, 0o600),
+            ):
+                neg_dir = short_root / neg_name / neg_dir_name
+                neg_dir.mkdir(parents=True, mode=0o700)
+                neg_sock = neg_dir / "s.sock"
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s_neg:
+                    s_neg.bind(str(neg_sock))
+                os.chmod(neg_sock, neg_sock_mode)
+                os.chmod(neg_dir, neg_dir_mode)
+                try:
+                    with pytest.raises(PermissionError, match="overly permissive"):
+                        warm.serve(neg_sock, root, idle_timeout_s=0.2)
+                    assert stat.S_IMODE(neg_dir.stat().st_mode) == neg_dir_mode
+                    assert neg_sock.exists()
+                    assert import_calls == 3
+                finally:
+                    os.chmod(neg_dir, 0o700)
+
+            # R28-B2: spawn_worker validates parent BEFORE creating dirs (rejects .. without creating dirs,
+            # and strips inherited setgid on fresh pact-harness/ under 0o2700 parent before spawning serve).
+            dotdot_sock = short_root / "sub-dd" / ".." / "dotdot-created" / "worker.sock"
+            with pytest.raises(PermissionError, match="dot segment"):
+                warm.spawn_worker(
+                    python=sys.executable,
+                    plugin_root=root,
+                    socket_path=dotdot_sock,
+                    base_env=package_env(),
+                )
+            assert not (short_root / "sub-dd").exists()
+            assert not (short_root / "dotdot-created").exists()
+
+            sgid_spawn_home = short_root / "sgid-spawn"
+            sgid_spawn_home.mkdir(mode=0o700)
+            os.chmod(sgid_spawn_home, 0o2700)
+            spawn_sock = sgid_spawn_home / "pact-harness" / "worker.sock"
+            spawned_handle = None
+            try:
+                assert stat.S_IMODE(sgid_spawn_home.stat().st_mode) == 0o2700
+                spawned_handle = warm.spawn_worker(
+                    python=sys.executable,
+                    plugin_root=root,
+                    socket_path=spawn_sock,
+                    base_env=package_env(),
+                )
+                assert stat.S_IMODE(spawn_sock.parent.stat().st_mode) == 0o700
+                assert spawned_handle.process.poll() is None
+            finally:
+                if spawned_handle is not None:
+                    spawned_handle.stop()
+                os.chmod(sgid_spawn_home, 0o700)
+
+            # R30-N3: raw string dot segments (/./, /.), trailing slash, empty, and NUL
+            # are rejected BEFORE Path() strips them across _validate_or_prepare_socket_parent,
+            # serve(), and spawn_worker() without creating any directories.
+            r30_dot_base = short_root / "r30-dot"
+            for bad_raw_sock in (
+                f"{r30_dot_base}/./warm.sock",
+                f"{r30_dot_base}/real/.",
+                f"{r30_dot_base}/",
+                f"{r30_dot_base}/w\x00.sock",
+                "",
+            ):
+                with pytest.raises(PermissionError, match="relative dot segment"):
+                    warm._validate_or_prepare_socket_parent(
+                        bad_raw_sock, create_and_unlink=False
+                    )
+                with pytest.raises(PermissionError, match="relative dot segment"):
+                    warm.serve(bad_raw_sock, root, idle_timeout_s=0.2)
+                with pytest.raises(PermissionError, match="relative dot segment"):
+                    warm.spawn_worker(
+                        python=sys.executable,
+                        plugin_root=root,
+                        socket_path=bad_raw_sock,
+                        base_env=package_env(),
+                    )
+            assert not r30_dot_base.exists()
+    finally:
+        for key in list(sys.modules):
+            if key == "shared" or key.startswith("shared."):
+                sys.modules.pop(key, None)
+        sys.modules.update(saved_shared)
+
+
+def test_r43_c_s1_stalled_client_does_not_wedge_warm_worker_or_delay_idle_exit() -> None:
+    """R43-C-S1 / MIN-R44-02: Silent, slowloris, and stalled-reader clients hit monotonic I/O deadlines so queued pings succeed and idle exit fires cleanly."""
+    import json
+    import socket
+    import subprocess
+    import threading
+    import time
+
+    from pact_harness.runtime.worker_identity import identity_record_path
+
+    assert warm.DEFAULT_CLIENT_IO_TIMEOUT_S > 0
+
+    with tempfile.TemporaryDirectory(prefix="warm-r43-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = short_root / "tree"
+        hooks = tree_root / "hooks"
+        (hooks / "shared").mkdir(parents=True)
+        (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+        (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+        big_hook = hooks / "big_reply.py"
+        big_hook.write_text(
+            "import sys\nsys.stdout.write('A' * (1024 * 1024))\n",
+            encoding="utf-8",
+        )
+
+        def _spawn_idle_worker(sock_path: Path) -> subprocess.Popen[bytes]:
+            sock_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "pact_harness",
+                    "serve",
+                    "--socket",
+                    str(sock_path),
+                    "--plugin-root",
+                    str(tree_root),
+                    "--idle-timeout",
+                    "0.3",
+                ],
+                env=package_env(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            id_path = identity_record_path(sock_path)
+            ready_deadline = time.monotonic() + 5.0
+            try:
+                while time.monotonic() < ready_deadline:
+                    if proc.poll() is not None:
+                        err = (
+                            proc.stderr.read().decode("utf-8", errors="replace")
+                            if proc.stderr
+                            else ""
+                        )
+                        raise AssertionError(
+                            f"warm worker exited prematurely ({proc.returncode}): {err}"
+                        )
+                    if sock_path.exists() and id_path.exists():
+                        return proc
+                    time.sleep(0.01)
+                raise AssertionError(f"warm worker did not become ready at {sock_path}")
+            except BaseException:
+                _cleanup_worker(proc)
+                raise
+
+        def _cleanup_worker(proc: subprocess.Popen[bytes]) -> None:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+            if proc.stderr is not None:
+                proc.stderr.close()
+
+        # Scenarios 1 & 2: silent stalled client and slowloris 1-byte trickle client
+        # with queued Client 2 ping + clean idle exit.
+        for mode in ("silent", "slowloris"):
+            sock_path = short_root / f"ph-{mode}" / "pact-harness" / "worker.sock"
+            id_path = identity_record_path(sock_path)
+            proc = _spawn_idle_worker(sock_path)
+            stalled: socket.socket | None = None
+            stop_trickle = threading.Event()
+            trickle_dropped = threading.Event()
+            trickle_thread: threading.Thread | None = None
+            try:
+                stalled = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                stalled.settimeout(1.0)
+                stalled.connect(str(sock_path))
+                if mode == "slowloris":
+                    stalled.sendall(b"{")
+
+                    def _trickle(sock: socket.socket) -> None:
+                        # Trickle faster than client_timeout_s (~0.15s) for up to 2.0s;
+                        # only a true monotonic deadline cuts this off promptly.
+                        for _ in range(50):
+                            if stop_trickle.wait(0.04):
+                                return
+                            try:
+                                sock.sendall(b" ")
+                            except OSError:
+                                trickle_dropped.set()
+                                return
+
+                    trickle_thread = threading.Thread(target=_trickle, args=(stalled,), daemon=True)
+                    trickle_thread.start()
+
+                # Let the worker accept Client 1 first so Client 2 genuinely queues behind it.
+                time.sleep(0.03)
+
+                t_ping = time.monotonic()
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client2:
+                    client2.settimeout(2.0)
+                    client2.connect(str(sock_path))
+                    client2.sendall(b'{"type":"ping"}\n')
+                    raw = b""
+                    while b"\n" not in raw:
+                        chunk = client2.recv(4096)
+                        if not chunk:
+                            break
+                        raw += chunk
+                ping_elapsed = time.monotonic() - t_ping
+                assert raw, f"{mode}: Client 2 received empty response"
+                reply = json.loads(raw.split(b"\n", 1)[0].decode("utf-8"))
+                assert reply.get("status") == "ok", (mode, reply)
+                assert ping_elapsed < 1.0, (mode, ping_elapsed)
+
+                # Worker must exit cleanly on idle even while Client 1's local fd stays open.
+                t_idle = time.monotonic()
+                rc = proc.wait(timeout=2.0)
+                idle_elapsed = time.monotonic() - t_idle
+                assert rc == 0, (mode, rc)
+                assert idle_elapsed < 1.5, (mode, idle_elapsed)
+                if mode == "slowloris":
+                    assert trickle_dropped.wait(timeout=1.0), "slowloris stream was not severed by worker"
+                assert not sock_path.exists(), (mode, sock_path)
+                assert not id_path.exists(), (mode, id_path)
+            finally:
+                stop_trickle.set()
+                if trickle_thread is not None:
+                    trickle_thread.join(timeout=2.0)
+                if stalled is not None:
+                    stalled.close()
+                _cleanup_worker(proc)
+
+        # Scenario 3: lone silent stalled client (no Client 2) still permits clean idle exit.
+        solo_sock = short_root / "ph-solo" / "pact-harness" / "worker.sock"
+        solo_id = identity_record_path(solo_sock)
+        solo_proc = _spawn_idle_worker(solo_sock)
+        solo_stalled: socket.socket | None = None
+        try:
+            solo_stalled = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            solo_stalled.settimeout(1.0)
+            solo_stalled.connect(str(solo_sock))
+            t_solo = time.monotonic()
+            rc_solo = solo_proc.wait(timeout=2.0)
+            solo_elapsed = time.monotonic() - t_solo
+            assert rc_solo == 0, rc_solo
+            assert solo_elapsed < 1.5, solo_elapsed
+            assert not solo_sock.exists()
+            assert not solo_id.exists()
+        finally:
+            if solo_stalled is not None:
+                solo_stalled.close()
+            _cleanup_worker(solo_proc)
+
+        # Scenario 4 (MIN-R44-02): stalled response reader — Client 1 requests a
+        # ~1.33 MiB base64-encoded script reply (>> Linux AF_UNIX SO_SNDBUF ~212 KiB)
+        # and never calls recv(). The worker's write_deadline must sever the blocked
+        # write promptly so Client 2's ping succeeds and idle shutdown still fires.
+        wr_sock = short_root / "ph-write-stall" / "pact-harness" / "worker.sock"
+        wr_id = identity_record_path(wr_sock)
+        wr_proc = _spawn_idle_worker(wr_sock)
+        stalled_reader: socket.socket | None = None
+        try:
+            stalled_reader = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            stalled_reader.settimeout(1.0)
+            stalled_reader.connect(str(wr_sock))
+            req_bytes = (
+                json.dumps(
+                    {
+                        "type": "script",
+                        "script": str(big_hook),
+                        "stdin": "",
+                        "env": {},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+            stalled_reader.sendall(req_bytes)
+
+            # Give the worker a beat to accept Client 1, fork big_reply.py, and
+            # enter the blocked send() loop before Client 2 queues behind it.
+            time.sleep(0.05)
+
+            t_wr_ping = time.monotonic()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client2:
+                client2.settimeout(2.0)
+                client2.connect(str(wr_sock))
+                client2.sendall(b'{"type":"ping"}\n')
+                wr_raw = b""
+                while b"\n" not in wr_raw:
+                    chunk = client2.recv(4096)
+                    if not chunk:
+                        break
+                    wr_raw += chunk
+            wr_ping_elapsed = time.monotonic() - t_wr_ping
+            assert wr_raw, "stalled-reader: Client 2 received empty response"
+            wr_reply = json.loads(wr_raw.split(b"\n", 1)[0].decode("utf-8"))
+            assert wr_reply.get("status") == "ok", wr_reply
+            assert wr_ping_elapsed < 1.5, wr_ping_elapsed
+
+            # Worker must exit cleanly on idle even while Client 1 stays open.
+            t_wr_idle = time.monotonic()
+            rc_wr = wr_proc.wait(timeout=2.0)
+            wr_idle_elapsed = time.monotonic() - t_wr_idle
+            assert rc_wr == 0, rc_wr
+            assert wr_idle_elapsed < 1.5, wr_idle_elapsed
+            assert not wr_sock.exists()
+            assert not wr_id.exists()
+
+            # Non-vacuity proof: drain Client 1 AFTER worker exit and verify the
+            # worker wrote a partial prefix into the kernel buffer and severed
+            # mid-frame at write_deadline rather than writing the entire >1 MiB frame.
+            partial_chunks: list[bytes] = []
+            while True:
+                chunk = stalled_reader.recv(65536)
+                if not chunk:
+                    break
+                partial_chunks.append(chunk)
+            partial = b"".join(partial_chunks)
+            assert 0 < len(partial) < 1024 * 1024, len(partial)
+            assert b"\n" not in partial
+        finally:
+            if stalled_reader is not None:
+                stalled_reader.close()
+            _cleanup_worker(wr_proc)
+
+
+def test_r47_c_s2_git_discovery_across_filesystem_forwarded_per_request(
+    tmp_path: Path,
+) -> None:
+    """R47-C-S2: GIT_DISCOVERY_ACROSS_FILESYSTEM is allowlisted, forwarded per-request through the warm worker, and cleared when omitted."""
+    import json
+
+    assert "GIT_DISCOVERY_ACROSS_FILESYSTEM" in warm.WARM_PER_REQUEST_ENV_KEYS
+    assert "GIT_CEILING_DIRECTORIES" in warm.WARM_PER_REQUEST_ENV_KEYS
+
+    with tempfile.TemporaryDirectory(prefix="warm-r47-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = short_root / "tree"
+        hooks = tree_root / "hooks"
+        (hooks / "shared").mkdir(parents=True)
+        (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+        probe_script = hooks / "env_probe.py"
+        probe_script.write_text(
+            "import json, os, sys\n"
+            "payload = {\n"
+            '    "git_discovery": os.environ.get("GIT_DISCOVERY_ACROSS_FILESYSTEM"),\n'
+            '    "git_ceiling": os.environ.get("GIT_CEILING_DIRECTORIES"),\n'
+            '    "unlisted": os.environ.get("UNLISTED_PROBE"),\n'
+            "}\n"
+            'sys.stdout.write(json.dumps({"systemMessage": json.dumps(payload)}))\n',
+            encoding="utf-8",
+        )
+        (hooks / "hooks.json").write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "Edit",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/env_probe.py"',
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Seed a stale value in the worker's own base_env to prove per-request clearing too.
+        worker_env = package_env()
+        worker_env["GIT_DISCOVERY_ACROSS_FILESYSTEM"] = "stale-worker"
+        handle = warm.spawn_worker(
+            python=sys.executable,
+            plugin_root=tree_root,
+            socket_path=short_root / "worker.sock",
+            base_env=worker_env,
+        )
+        try:
+            state_dir = tmp_path / "state"
+            state_dir.mkdir()
+
+            def _extract_probe(resp: dict) -> dict:
+                assert resp["status"] == "ok", resp
+                for directive in resp["envelope"]["directives"]:
+                    text = directive.get("text")
+                    if isinstance(text, str) and '"git_discovery"' in text:
+                        return json.loads(text)
+                raise AssertionError(f"probe directive missing from envelope: {resp!r}")
+
+            # 1) Explicit per-request override forwards GIT_DISCOVERY_ACROSS_FILESYSTEM & GIT_CEILING_DIRECTORIES
+            #    while stripping non-allowlisted UNLISTED_PROBE.
+            resp_set = handle.transport.evaluate(
+                dsh_event(tmp_path),
+                state_root=str(state_dir),
+                env_overrides={
+                    "GIT_DISCOVERY_ACROSS_FILESYSTEM": "1",
+                    "GIT_CEILING_DIRECTORIES": str(tmp_path),
+                    "UNLISTED_PROBE": "must-not-forward",
+                },
+            )
+            seen_set = _extract_probe(resp_set)
+            assert seen_set == {
+                "git_discovery": "1",
+                "git_ceiling": str(tmp_path),
+                "unlisted": None,
+            }, seen_set
+
+            # 2) Omitting GIT_DISCOVERY_ACROSS_FILESYSTEM in env_overrides clears the worker's stale value.
+            resp_cleared = handle.transport.evaluate(
+                dsh_event(tmp_path),
+                state_root=str(state_dir),
+                env_overrides={},
+            )
+            seen_cleared = _extract_probe(resp_cleared)
+            assert seen_cleared == {
+                "git_discovery": None,
+                "git_ceiling": None,
+                "unlisted": None,
+            }, seen_cleared
+        finally:
+            handle.stop()
+
+
+
+_ABI_STALE_TREE_KEYS = {
+    "type",
+    "status",
+    "error",
+    "started_digest",
+    "current_digest",
+    "pin",
+    "current_pin",
+    "reason",
+}
+
+
+def _make_minimal_warm_tree(root: Path) -> Path:
+    tree_root = root / "tree"
+    hooks = tree_root / "hooks"
+    (hooks / "shared").mkdir(parents=True)
+    (hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    (hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+    return tree_root
+
+
+def _read_jsonl_frame(sock_obj: object) -> dict[str, object]:
+    import json
+
+    sock_obj.settimeout(5.0)  # type: ignore[attr-defined]
+    buf = b""
+    while b"\n" not in buf:
+        chunk = sock_obj.recv(65536)  # type: ignore[attr-defined]
+        if not chunk:
+            break
+        buf += chunk
+    assert buf, "expected JSONL frame before EOF"
+    return json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+
+
+def test_r49_c_n1_serve_cleans_up_socket_fd_and_inode_on_post_bind_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R49-C-N1: warm.serve() rejects invalid idle_timeout_s pre-bind and cleans up socket fd + dead socket file if chmod/listen/bind fails."""
+    import gc
+    import socket
+
+    with tempfile.TemporaryDirectory(prefix="warm-r49-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = _make_minimal_warm_tree(short_root)
+        monkeypatch.setattr(warm, "warm_import", lambda _hooks_dir: 0)
+
+        # 1) Invalid idle_timeout_s values fail pre-bind with zero socket file or fd leak.
+        bad_sock = short_root / "ph-bad-timeout" / "pact-harness" / "worker.sock"
+        for bad_timeout in (-1.0, 0.0, float("nan"), float("inf"), 10**400):
+            with pytest.raises(ValueError, match="idle_timeout_s"):
+                warm.serve(bad_sock, tree_root, idle_timeout_s=bad_timeout)
+            assert not bad_sock.exists(), bad_timeout
+        gc.collect()
+
+        # 2) Injected OSError in os.chmod after server.bind() closes fd and unlinks socket.
+        chmod_sock = short_root / "ph-chmod" / "pact-harness" / "worker.sock"
+        orig_chmod = os.chmod
+
+        def _failing_chmod(path: os.PathLike[str] | str, mode: int, *args: object, **kwargs: object) -> None:
+            if Path(path) == chmod_sock:
+                raise OSError("injected chmod failure")
+            orig_chmod(path, mode, *args, **kwargs)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_chmod:
+            mp_chmod.setattr(warm.os, "chmod", _failing_chmod)
+            with pytest.raises(OSError, match="injected chmod failure"):
+                warm.serve(chmod_sock, tree_root, idle_timeout_s=0.3)
+        assert not chmod_sock.exists()
+        gc.collect()
+
+        # 3) Injected OSError in server.listen after server.bind() + os.chmod() closes fd and unlinks socket.
+        listen_sock = short_root / "ph-listen" / "pact-harness" / "worker.sock"
+        real_socket_cls = socket.socket
+
+        class _FailingListenSocket(real_socket_cls):
+            def listen(self, *args: object, **kwargs: object) -> None:
+                raise OSError("injected listen failure")
+
+        with monkeypatch.context() as mp_listen:
+            mp_listen.setattr(warm.socket, "socket", _FailingListenSocket)
+            with pytest.raises(OSError, match="injected listen failure"):
+                warm.serve(listen_sock, tree_root, idle_timeout_s=0.3)
+        assert not listen_sock.exists()
+        gc.collect()
+
+        # 4) Injected OSError in server.bind closes socket fd cleanly without ResourceWarning.
+        bind_sock = short_root / "ph-bind" / "pact-harness" / "worker.sock"
+
+        class _FailingBindSocket(real_socket_cls):
+            def bind(self, *args: object, **kwargs: object) -> None:
+                raise OSError("injected bind failure")
+
+        with monkeypatch.context() as mp_bind:
+            mp_bind.setattr(warm.socket, "socket", _FailingBindSocket)
+            with pytest.raises(OSError, match="injected bind failure"):
+                warm.serve(bind_sock, tree_root, idle_timeout_s=0.3)
+        assert not bind_sock.exists()
+        gc.collect()
+
+
+
+def test_r54_r55_default_state_root_and_is_cwd_or_home_strict_home(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R54-C-S3 & R55-C-N1: strict HOME/tilde expansion in _default_state_root and _is_cwd_or_home."""
+    with tempfile.TemporaryDirectory(prefix="warm-r54-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+
+        # 5) R54-C-S3: _default_state_root() uses Cluster B SSOT strict HOME / tilde expansion.
+        explicit_abs = short_root / "explicit-pact-home"
+        valid_home = short_root / "valid-home"
+        valid_home.mkdir()
+        with monkeypatch.context() as mp_sr:
+            mp_sr.setenv("HOME", "")
+            mp_sr.setenv("PACT_HOME", str(explicit_abs))
+            assert warm._default_state_root() == explicit_abs
+
+            mp_sr.setenv("HOME", str(valid_home))
+            mp_sr.setenv("PACT_HOME", "~//tmp/escape")
+            assert warm._default_state_root() == valid_home / "tmp" / "escape"
+
+            mp_sr.setenv("PACT_HOME", "~nonexistent_user_xyz/pact")
+            with pytest.raises(warm.WarmTransportError):
+                warm._default_state_root()
+
+            mp_sr.delenv("PACT_HOME", raising=False)
+            for bad_home in ("", "   ", " /tmp/evil", "relative-home"):
+                mp_sr.setenv("HOME", bad_home)
+                with pytest.raises(warm.WarmTransportError):
+                    warm._default_state_root()
+
+            mp_sr.setenv("HOME", str(valid_home))
+            assert warm._default_state_root() == valid_home / ".pact"
+
+        # 6) R55-C-N1: _is_cwd_or_home() uses resolve_safe_home() so relative HOME="<subdir>"
+        #    does NOT misclassify cwd / subdir as $HOME and permits 0o755 -> 0o700 tightening.
+        rel_cwd = short_root / "rel-home-cwd"
+        rel_sub = rel_cwd / "pact-harness"
+        rel_sub.mkdir(parents=True)
+        rel_sub.chmod(0o755)
+        with monkeypatch.context() as mp_rel_home:
+            mp_rel_home.chdir(rel_cwd)
+            mp_rel_home.setenv("HOME", "pact-harness")
+            assert warm._is_cwd_or_home(rel_sub) is False
+            assert warm._is_cwd_or_home(Path("/")) is True
+            warm._validate_or_prepare_socket_parent(
+                rel_sub / "worker.sock", create_and_unlink=True
+            )
+            assert (rel_sub.stat().st_mode & 0o777) == 0o700
+
+
+
+def test_r56_graceful_shutdown_backlog_drain_stale_tree_and_idle_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R56-C-B1: stale-tree and idle-timeout exits unlink socket first and drain queued backlog cleanly."""
+    import json
+    import socket
+    import threading
+    import time
+
+    from pact_harness.runtime.worker_identity import identity_record_path
+
+    with tempfile.TemporaryDirectory(prefix="warm-r56a-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = _make_minimal_warm_tree(short_root)
+        monkeypatch.setattr(warm, "warm_import", lambda _hooks_dir: 0)
+        real_socket_cls = socket.socket
+        abi_stale_tree_keys = _ABI_STALE_TREE_KEYS
+
+        # 7a) stale-tree: unlinks socket_path BEFORE draining backlog and replies
+        #     with status=="stale-tree" to every queued connection.
+        stale_tree = short_root / "r56-stale-tree"
+        stale_hooks = stale_tree / "hooks"
+        (stale_hooks / "shared").mkdir(parents=True)
+        (stale_hooks / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+        (stale_hooks / "shared" / "__init__.py").write_text("", encoding="utf-8")
+        marker_file = stale_hooks / "shared" / "marker.py"
+        marker_file.write_text("MARKER = 1\n", encoding="utf-8")
+        stale_sock = short_root / "r56-stale" / "pact-harness" / "worker.sock"
+
+        entered_hold = threading.Event()
+        release_hold = threading.Event()
+        drain_saw_unlinked: list[bool] = []
+        drain_counts: list[int] = []
+        real_handle = warm._handle
+        real_drain = warm._drain_backlog
+
+        def _holding_handle(req: dict[str, object], p_root: Path, started_id: object = None) -> dict[str, object]:
+            if req.get("hold") is True:
+                entered_hold.set()
+                release_hold.wait(timeout=5.0)
+            return real_handle(req, p_root, started_id)  # type: ignore[arg-type]
+
+        def _spy_drain(srv: socket.socket, **kwargs: object) -> int:
+            drain_saw_unlinked.append(not os.path.lexists(str(stale_sock)))
+            count = real_drain(srv, **kwargs)  # type: ignore[arg-type]
+            drain_counts.append(count)
+            return count
+
+        def _read_jsonl_frame(sock_obj: socket.socket) -> dict[str, object]:
+            sock_obj.settimeout(5.0)
+            buf = b""
+            while b"\n" not in buf:
+                chunk = sock_obj.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+            assert buf, "expected JSONL frame before EOF"
+            return json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+
+        with monkeypatch.context() as mp_stale:
+            mp_stale.setattr(warm, "_handle", _holding_handle)
+            mp_stale.setattr(warm, "_drain_backlog", _spy_drain)
+            serve_exc: list[BaseException] = []
+
+            def _run_stale_serve() -> None:
+                try:
+                    warm.serve(stale_sock, stale_tree, idle_timeout_s=5.0)
+                except BaseException as exc:  # noqa: BLE001
+                    serve_exc.append(exc)
+
+            stale_thread = threading.Thread(target=_run_stale_serve, daemon=True)
+            stale_thread.start()
+            hold_reply_box: list[dict[str, object]] = []
+            queued_socks: list[socket.socket] = []
+            try:
+                ready_deadline = time.monotonic() + 5.0
+                while time.monotonic() < ready_deadline:
+                    if stale_sock.exists() and identity_record_path(stale_sock).exists():
+                        break
+                    time.sleep(0.01)
+                assert stale_sock.exists(), serve_exc
+
+                def _send_hold_ping() -> None:
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as hc:
+                        hc.settimeout(5.0)
+                        hc.connect(str(stale_sock))
+                        hc.sendall(b'{"type":"ping","hold":true}\n')
+                        hold_reply_box.append(_read_jsonl_frame(hc))
+
+                hold_thread = threading.Thread(target=_send_hold_ping, daemon=True)
+                hold_thread.start()
+                assert entered_hold.wait(timeout=5.0), "worker did not enter held _handle"
+
+                # Mutate plugin tree while worker is mid-request, then enqueue 3 backlog callers.
+                marker_file.write_text("MARKER = 2\n", encoding="utf-8")
+                queued_payloads = [
+                    b'{"type":"evaluate","event":{}}\n',
+                    b'{"type":"ping"}\n',
+                    b'{"script":"/tmp/nonexistent.py"}\n',
+                ]
+                for q_payload in queued_payloads:
+                    qs = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    qs.settimeout(5.0)
+                    qs.connect(str(stale_sock))
+                    qs.sendall(q_payload)
+                    queued_socks.append(qs)
+
+                release_hold.set()
+                hold_thread.join(timeout=5.0)
+                assert len(hold_reply_box) == 1
+                assert hold_reply_box[0]["status"] == "stale-tree"
+
+                q_replies = [_read_jsonl_frame(qs) for qs in queued_socks]
+                abi_stale_tree_keys = {
+                    "type",
+                    "status",
+                    "error",
+                    "started_digest",
+                    "current_digest",
+                    "pin",
+                    "current_pin",
+                    "reason",
+                }
+                for q_rep in q_replies:
+                    assert set(q_rep.keys()) <= abi_stale_tree_keys, q_rep
+                assert q_replies[0]["status"] == "stale-tree", q_replies[0]
+                assert q_replies[0]["type"] == "evaluate", q_replies[0]
+                assert q_replies[1]["status"] == "stale-tree", q_replies[1]
+                assert q_replies[1]["type"] == "ping", q_replies[1]
+                assert q_replies[2]["status"] == "stale-tree", q_replies[2]
+            finally:
+                release_hold.set()
+                for qs in queued_socks:
+                    try:
+                        qs.close()
+                    except OSError:
+                        pass
+                stale_thread.join(timeout=5.0)
+
+        assert not serve_exc, serve_exc
+        assert drain_saw_unlinked == [True], drain_saw_unlinked
+        assert drain_counts == [3], drain_counts
+        assert not os.path.lexists(str(stale_sock))
+        assert not os.path.lexists(str(identity_record_path(stale_sock)))
+
+        # 7b) idle-timeout: real serve() unlinks socket and drains queued backlog with
+        #     ABI-compatible status=="stale-tree" + exiting reason (R57-C-B1).
+        idle_sock = short_root / "r56-idle" / "pact-harness" / "worker.sock"
+        idle_queued: list[socket.socket] = []
+        idle_accept_calls = {"n": 0}
+        idle_drain_saw_unlinked: list[bool] = []
+
+        class _IdleRaceServerSocket(real_socket_cls):
+            def accept(self) -> tuple[socket.socket, object]:
+                idle_accept_calls["n"] += 1
+                if idle_accept_calls["n"] == 1:
+                    # Enqueue two real clients onto the listen backlog right as
+                    # idle-timeout fires, deterministically reproducing the race.
+                    for payload in (b'{"type":"evaluate","event":{}}\n', b'{"type":"ping"}\n'):
+                        qc = real_socket_cls(socket.AF_UNIX, socket.SOCK_STREAM)
+                        qc.settimeout(5.0)
+                        qc.connect(str(idle_sock))
+                        qc.sendall(payload)
+                        idle_queued.append(qc)
+                    raise TimeoutError("simulated idle-timeout right after client connect")
+                return super().accept()
+
+        def _spy_idle_drain(srv: socket.socket, **kwargs: object) -> int:
+            idle_drain_saw_unlinked.append(not os.path.lexists(str(idle_sock)))
+            return real_drain(srv, **kwargs)  # type: ignore[arg-type]
+
+        try:
+            with monkeypatch.context() as mp_idle:
+                mp_idle.setattr(warm.socket, "socket", _IdleRaceServerSocket)
+                mp_idle.setattr(warm, "_drain_backlog", _spy_idle_drain)
+                warm.serve(idle_sock, tree_root, idle_timeout_s=0.5)
+            assert idle_drain_saw_unlinked == [True], idle_drain_saw_unlinked
+            assert len(idle_queued) == 2
+            idle_r0 = _read_jsonl_frame(idle_queued[0])
+            idle_r1 = _read_jsonl_frame(idle_queued[1])
+            assert set(idle_r0.keys()) <= abi_stale_tree_keys, idle_r0
+            assert set(idle_r1.keys()) <= abi_stale_tree_keys, idle_r1
+            assert idle_r0["status"] == "stale-tree", idle_r0
+            assert idle_r0["type"] == "evaluate", idle_r0
+            assert str(idle_r0.get("reason", "")).startswith(
+                "warm worker exiting (idle-timeout) before dispatch"
+            ), idle_r0
+            assert idle_r1["status"] == "stale-tree", idle_r1
+            assert idle_r1["type"] == "ping", idle_r1
+            assert str(idle_r1.get("reason", "")).startswith(
+                "warm worker exiting (idle-timeout) before dispatch"
+            ), idle_r1
+            assert not os.path.lexists(str(idle_sock))
+            assert not os.path.lexists(str(identity_record_path(idle_sock)))
+        finally:
+            for qc in idle_queued:
+                try:
+                    qc.close()
+                except OSError:
+                    pass
+
+
+
+def test_r56_sigterm_subprocess_drains_backlog_with_stale_tree_status() -> None:
+    """R56-C-B1: real warm worker subprocess handles SIGTERM by draining queued backlog with status==stale-tree."""
+    import socket
+    import subprocess
+    import time
+
+    from pact_harness.runtime.worker_identity import identity_record_path
+
+    with tempfile.TemporaryDirectory(prefix="warm-r56c-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = _make_minimal_warm_tree(short_root)
+        abi_stale_tree_keys = _ABI_STALE_TREE_KEYS
+
+        # 7c) Real subprocess SIGTERM: drains queued backlog with ABI-compatible status=="stale-tree".
+        sigterm_sock = short_root / "r56-sigterm" / "pact-harness" / "worker.sock"
+        sub_env = dict(os.environ)
+        sub_env["PYTHONUNBUFFERED"] = "1"
+        pkg_src = str(Path(warm.__file__).resolve().parents[2])
+        existing_py = sub_env.get("PYTHONPATH", "")
+        sub_env["PYTHONPATH"] = pkg_src + (os.pathsep + existing_py if existing_py else "")
+        sigterm_proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "pact_harness",
+                "serve",
+                "--socket",
+                str(sigterm_sock),
+                "--plugin-root",
+                str(tree_root),
+                "--idle-timeout",
+                "30",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            env=sub_env,
+        )
+        sig_holder: socket.socket | None = None
+        sig_q1: socket.socket | None = None
+        sig_q2: socket.socket | None = None
+        try:
+            ready_deadline = time.monotonic() + 10.0
+            ping_ok = False
+            while time.monotonic() < ready_deadline:
+                if sigterm_proc.poll() is not None:
+                    break
+                if sigterm_sock.exists() and identity_record_path(sigterm_sock).exists():
+                    try:
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                            probe.settimeout(1.0)
+                            probe.connect(str(sigterm_sock))
+                            probe.sendall(b'{"type":"ping"}\n')
+                            probe_rep = _read_jsonl_frame(probe)
+                            if probe_rep.get("status") == "ok":
+                                ping_ok = True
+                                break
+                    except OSError:
+                        pass
+                time.sleep(0.025)
+            assert ping_ok, f"sigterm worker failed to start: rc={sigterm_proc.poll()}"
+
+            # Hold worker inside holder's recv() with an incomplete line so q1/q2 stay
+            # strictly queued in the kernel listen backlog when SIGTERM arrives.
+            sig_holder = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sig_holder.settimeout(5.0)
+            sig_holder.connect(str(sigterm_sock))
+            sig_holder.sendall(b'{"type":"evaluate"')
+            time.sleep(0.08)
+
+            sig_q1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sig_q1.settimeout(5.0)
+            sig_q1.connect(str(sigterm_sock))
+            sig_q1.sendall(b'{"type":"evaluate","event":{}}\n')
+
+            sig_q2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sig_q2.settimeout(5.0)
+            sig_q2.connect(str(sigterm_sock))
+            sig_q2.sendall(b'{"type":"ping"}\n')
+
+            sigterm_proc.terminate()
+            sig_rh = _read_jsonl_frame(sig_holder)
+            sig_r1 = _read_jsonl_frame(sig_q1)
+            sig_r2 = _read_jsonl_frame(sig_q2)
+            assert set(sig_rh.keys()) <= abi_stale_tree_keys, sig_rh
+            assert sig_rh["status"] == "stale-tree", sig_rh
+            assert sig_rh["type"] == "evaluate", sig_rh
+            assert (
+                sig_rh.get("reason")
+                == "warm worker exiting (sigterm) before dispatch"
+            ), sig_rh
+            assert set(sig_r1.keys()) <= abi_stale_tree_keys, sig_r1
+            assert set(sig_r2.keys()) <= abi_stale_tree_keys, sig_r2
+            assert sig_r1["status"] == "stale-tree", sig_r1
+            assert sig_r1["type"] == "evaluate", sig_r1
+            assert str(sig_r1.get("reason", "")).startswith(
+                "warm worker exiting (sigterm) before dispatch"
+            ), sig_r1
+            assert sig_r2["status"] == "stale-tree", sig_r2
+            assert sig_r2["type"] == "ping", sig_r2
+            assert str(sig_r2.get("reason", "")).startswith(
+                "warm worker exiting (sigterm) before dispatch"
+            ), sig_r2
+
+            rc = sigterm_proc.wait(timeout=5.0)
+            assert rc == 0, rc
+            assert not os.path.lexists(str(sigterm_sock))
+            assert not os.path.lexists(str(identity_record_path(sigterm_sock)))
+        finally:
+            for sock_item in (sig_holder, sig_q1, sig_q2):
+                if sock_item is not None:
+                    try:
+                        sock_item.close()
+                    except OSError:
+                        pass
+            if sigterm_proc.poll() is None:
+                sigterm_proc.terminate()
+                try:
+                    sigterm_proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    sigterm_proc.kill()
+                    sigterm_proc.wait(timeout=5.0)
+            if sigterm_proc.stderr is not None:
+                sigterm_proc.stderr.close()
+
+
+
+def test_r56_r57_roundtrip_recovery_and_deep_json_recursion_guards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R56-C-B1 & R57-S1: WarmTransport._roundtrip recovery, deep JSON RecursionError guards, and unframed ECONNRESET."""
+    import errno
+    import json
+    import socket
+
+    from pact_harness.runtime.warm import WarmTransport
+
+    with tempfile.TemporaryDirectory(prefix="warm-r57-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = _make_minimal_warm_tree(short_root)
+        abi_stale_tree_keys = _ABI_STALE_TREE_KEYS
+
+        # 7d) WarmTransport._roundtrip() recovers ONLY buffered ABI status=="stale-tree" on
+        #     BrokenPipeError/ConnectionResetError, NEVER retries unframed/non-stale-tree resets,
+        #     evaluate() emits pre_dispatch=True, and run() distinguishes exiting vs stale-tree.
+        for exc_cls, frame_bytes, expected_err in (
+            (
+                BrokenPipeError,
+                b'{"type":"evaluate","status":"stale-tree","reason":"warm worker exiting (sigterm) before dispatch"}\n',
+                "warm worker exiting before dispatch; start a new worker",
+            ),
+            (
+                ConnectionResetError,
+                b'{"type":"evaluate","status":"stale-tree","reason":"tree digest or pin changed"}\n',
+                "warm worker outlived its plugin tree; start a new worker",
+            ),
+        ):
+            class _BufferedExitClientSocket:
+                def __init__(self, *_a: object, **_kw: object) -> None:
+                    self._sent = False
+
+                def __enter__(self) -> "_BufferedExitClientSocket":
+                    return self
+
+                def __exit__(self, *_a: object) -> None:
+                    return None
+
+                def settimeout(self, _t: float) -> None:
+                    return None
+
+                def connect(self, _addr: str) -> None:
+                    return None
+
+                def sendall(self, _data: bytes) -> None:
+                    raise exc_cls("simulated early shutdown during sendall")
+
+                def recv(self, _n: int) -> bytes:
+                    if not self._sent:
+                        self._sent = True
+                        return frame_bytes
+                    return b""
+
+            with monkeypatch.context() as mp_rec:
+                mp_rec.setattr(warm.socket, "socket", _BufferedExitClientSocket)
+                tr = WarmTransport(short_root / "fake-buffered.sock")
+                eval_rep = tr.evaluate({"kind": "tool.pre"})
+                assert eval_rep["status"] == "error", eval_rep
+                assert eval_rep.get("pre_dispatch") is True, eval_rep
+                assert eval_rep.get("error") == expected_err, eval_rep
+
+                run_rep = tr.run(tree_root / "hooks" / "x.py", b"{}", env={}, python=sys.executable)
+                assert run_rep.exit is None
+                assert run_rep.launch_error == expected_err, run_rep
+
+        # Non-ABI status (e.g. legacy "worker-exiting") or deeply nested JSON (R57-S1)
+        # MUST NOT be recovered as pre_dispatch on BrokenPipeError.
+        # CPython 3.12's C _json scanner has a higher C recursion limit than sys.getrecursionlimit(),
+        # so use depth 12000 (24 KB << MAX_FRAME_BYTES) and assert non-vacuously that json.loads raises RecursionError.
+        deep_nested_bytes = (("[" * 12000) + ("]" * 12000) + "\n").encode("utf-8")
+        with pytest.raises(RecursionError):
+            json.loads(deep_nested_bytes)
+        for non_abi_frame in (
+            b'{"type":"evaluate","status":"worker-exiting","reason":"warm worker exiting (sigterm) before dispatch"}\n',
+            deep_nested_bytes,
+        ):
+            class _NonAbiClientSocket:
+                def __init__(self, *_a: object, **_kw: object) -> None:
+                    self._sent = False
+
+                def __enter__(self) -> "_NonAbiClientSocket":
+                    return self
+
+                def __exit__(self, *_a: object) -> None:
+                    return None
+
+                def settimeout(self, _t: float) -> None:
+                    return None
+
+                def connect(self, _addr: str) -> None:
+                    return None
+
+                def sendall(self, _data: bytes) -> None:
+                    raise BrokenPipeError("simulated non-ABI reset during sendall")
+
+                def recv(self, _n: int) -> bytes:
+                    if not self._sent:
+                        self._sent = True
+                        return non_abi_frame
+                    return b""
+
+            with monkeypatch.context() as mp_non_abi:
+                mp_non_abi.setattr(warm.socket, "socket", _NonAbiClientSocket)
+                tr_na = WarmTransport(short_root / "fake-non-abi.sock")
+                with pytest.raises(BrokenPipeError):
+                    tr_na._roundtrip({"type": "evaluate"}, timeout_s=1.0)
+                na_eval = tr_na.evaluate({"kind": "tool.pre"})
+                assert na_eval["status"] == "error", na_eval
+                assert na_eval.get("pre_dispatch") is None, na_eval
+
+        # R57-S1: normal recv() returning deeply nested JSON triggers RecursionError
+        # caught cleanly by WarmTransport.evaluate() and WarmTransport.run().
+        class _DeepNestedResponseSocket:
+            def __init__(self, *_a: object, **_kw: object) -> None:
+                self._sent = False
+
+            def __enter__(self) -> "_DeepNestedResponseSocket":
+                return self
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+            def settimeout(self, _t: float) -> None:
+                return None
+
+            def connect(self, _addr: str) -> None:
+                return None
+
+            def sendall(self, _data: bytes) -> None:
+                return None
+
+            def recv(self, _n: int) -> bytes:
+                if not self._sent:
+                    self._sent = True
+                    return deep_nested_bytes
+                return b""
+
+        with monkeypatch.context() as mp_deep:
+            mp_deep.setattr(warm.socket, "socket", _DeepNestedResponseSocket)
+            tr_deep = WarmTransport(short_root / "fake-deep.sock")
+            deep_eval = tr_deep.evaluate({"kind": "tool.pre"})
+            assert deep_eval["status"] == "error", deep_eval
+            assert deep_eval.get("pre_dispatch") is None, deep_eval
+            assert "warm worker unreachable:" in str(deep_eval.get("error", "")), deep_eval
+            deep_run = tr_deep.run(tree_root / "hooks" / "x.py", b"{}", env={}, python=sys.executable)
+            assert deep_run.exit is None
+            assert "warm worker unreachable:" in str(deep_run.launch_error or ""), deep_run
+
+        # 7e) R57-S1: deeply nested JSON frame in _drain_backlog() MUST NOT raise
+        #     RecursionError or starve subsequent queued clients.
+        r57_sock = short_root / "r57-deep-drain.sock"
+        r57_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        r57_c1: socket.socket | None = None
+        r57_c2: socket.socket | None = None
+        try:
+            r57_srv.bind(str(r57_sock))
+            r57_srv.listen(4)
+            r57_c1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            r57_c1.settimeout(5.0)
+            r57_c1.connect(str(r57_sock))
+            r57_c1.sendall(deep_nested_bytes)
+
+            r57_c2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            r57_c2.settimeout(5.0)
+            r57_c2.connect(str(r57_sock))
+            r57_c2.sendall(b'{"type":"evaluate","event":{}}\n')
+
+            r57_sock.unlink()
+            drained_n = warm._drain_backlog(r57_srv, exit_reason="sigterm")
+            assert drained_n == 2, drained_n
+            r57_rep1 = _read_jsonl_frame(r57_c1)
+            r57_rep2 = _read_jsonl_frame(r57_c2)
+            assert r57_rep1["status"] == "stale-tree", r57_rep1
+            assert set(r57_rep1.keys()) <= abi_stale_tree_keys, r57_rep1
+            assert r57_rep2["status"] == "stale-tree", r57_rep2
+            assert r57_rep2["type"] == "evaluate", r57_rep2
+            assert set(r57_rep2.keys()) <= abi_stale_tree_keys, r57_rep2
+        finally:
+            for item in (r57_c1, r57_c2):
+                if item is not None:
+                    try:
+                        item.close()
+                    except OSError:
+                        pass
+            r57_srv.close()
+            r57_sock.unlink(missing_ok=True)
+
+        # Unframed ConnectionResetError (no buffered pre-dispatch frame) MUST NOT set pre_dispatch.
+        class _UnframedResetClientSocket:
+            def __init__(self, *_a: object, **_kw: object) -> None:
+                pass
+
+            def __enter__(self) -> "_UnframedResetClientSocket":
+                return self
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+            def settimeout(self, _t: float) -> None:
+                return None
+
+            def connect(self, _addr: str) -> None:
+                return None
+
+            def sendall(self, _data: bytes) -> None:
+                raise ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+
+            def recv(self, _n: int) -> bytes:
+                raise ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+
+        with monkeypatch.context() as mp_rst:
+            mp_rst.setattr(warm.socket, "socket", _UnframedResetClientSocket)
+            tr_rst = WarmTransport(short_root / "fake-reset.sock")
+            with pytest.raises(ConnectionResetError):
+                tr_rst._roundtrip({"type": "evaluate"}, timeout_s=1.0)
+            rst_eval = tr_rst.evaluate({"kind": "tool.pre"})
+            assert rst_eval["status"] == "error", rst_eval
+            assert rst_eval.get("pre_dispatch") is None, rst_eval
+            assert "warm worker unreachable:" in str(rst_eval.get("error", "")), rst_eval
+
+
+
+def test_r58_r59_r67_sigterm_pre_handle_ping_malformed_json_and_cyclic_tree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R58-C-S1, NIT-R59-01 (M18/M19), R67-Cold-S2, and R67-S1: pre-handle SIGTERM, ping echo, malformed JSON recovery, and cyclic plugin_root."""
+    import gc
+    import socket
+    import threading
+    import time
+
+    from pact_harness.runtime.warm import WarmTransport
+    from pact_harness.runtime.worker_identity import identity_record_path
+
+    with tempfile.TemporaryDirectory(prefix="warm-r67-", dir="/tmp") as short_raw:
+        short_root = Path(short_raw)
+        tree_root = _make_minimal_warm_tree(short_root)
+        monkeypatch.setattr(warm, "warm_import", lambda _hooks_dir: 0)
+        real_handle = warm._handle
+
+        # 7f) R58-C-S1: live WarmTransport.evaluate() pre-_handle() SIGTERM receives
+        #     ABI stale-tree + pre_dispatch=True (NOT bare EOF JSONDecodeError), while
+        #     post-dispatch _handle() SIGTERM stays strictly fail-closed (pre_dispatch=None).
+        pre_sig_sock = short_root / "r58-pre-sigterm" / "pact-harness" / "worker.sock"
+        real_json_loads = warm.json.loads
+        pre_tripped = {"n": 0}
+        pre_handle_calls = {"n": 0}
+        pre_exc: list[BaseException] = []
+
+        def _sigterm_once_in_loads(raw_doc: object, *a: object, **kw: object) -> object:
+            if (
+                pre_tripped["n"] == 0
+                and isinstance(raw_doc, (bytes, bytearray, str))
+                and (
+                    b"r58-pre-sigterm" in raw_doc
+                    if isinstance(raw_doc, (bytes, bytearray))
+                    else "r58-pre-sigterm" in raw_doc
+                )
+            ):
+                pre_tripped["n"] += 1
+                raise SystemExit(0)
+            return real_json_loads(raw_doc, *a, **kw)  # type: ignore[arg-type]
+
+        def _spy_pre_handle(*a: object, **kw: object) -> dict[str, object]:
+            pre_handle_calls["n"] += 1
+            return real_handle(*a, **kw)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_pre:
+            mp_pre.setattr(warm.json, "loads", _sigterm_once_in_loads)
+            mp_pre.setattr(warm, "_handle", _spy_pre_handle)
+
+            def _run_pre_serve() -> None:
+                try:
+                    warm.serve(pre_sig_sock, tree_root, idle_timeout_s=5.0)
+                except SystemExit:
+                    pass
+                except BaseException as exc:  # noqa: BLE001
+                    pre_exc.append(exc)
+
+            pre_thread = threading.Thread(target=_run_pre_serve, daemon=True)
+            pre_thread.start()
+            try:
+                dl = time.monotonic() + 5.0
+                while time.monotonic() < dl:
+                    if pre_sig_sock.exists() and identity_record_path(pre_sig_sock).exists():
+                        break
+                    time.sleep(0.01)
+                assert pre_sig_sock.exists(), pre_exc
+                pre_res = WarmTransport(pre_sig_sock).evaluate(
+                    {"kind": "tool.pre", "marker": "r58-pre-sigterm"}
+                )
+            finally:
+                pre_thread.join(timeout=5.0)
+        assert not pre_exc, pre_exc
+        assert pre_tripped["n"] == 1
+        assert pre_handle_calls["n"] == 0
+        assert pre_res["status"] == "error", pre_res
+        assert pre_res.get("pre_dispatch") is True, pre_res
+        assert (
+            pre_res.get("error")
+            == "warm worker exiting before dispatch; start a new worker"
+        ), pre_res
+
+        post_sig_sock = short_root / "r58-post-sigterm" / "pact-harness" / "worker.sock"
+        post_handle_entered = {"n": 0}
+        post_exc: list[BaseException] = []
+
+        def _sigterm_inside_handle(*_a: object, **_kw: object) -> dict[str, object]:
+            post_handle_entered["n"] += 1
+            raise SystemExit(0)
+
+        with monkeypatch.context() as mp_post:
+            mp_post.setattr(warm, "_handle", _sigterm_inside_handle)
+
+            def _run_post_serve() -> None:
+                try:
+                    warm.serve(post_sig_sock, tree_root, idle_timeout_s=5.0)
+                except SystemExit:
+                    pass
+                except BaseException as exc:  # noqa: BLE001
+                    post_exc.append(exc)
+
+            post_thread = threading.Thread(target=_run_post_serve, daemon=True)
+            post_thread.start()
+            try:
+                dl = time.monotonic() + 5.0
+                while time.monotonic() < dl:
+                    if post_sig_sock.exists() and identity_record_path(post_sig_sock).exists():
+                        break
+                    time.sleep(0.01)
+                assert post_sig_sock.exists(), post_exc
+                post_res = WarmTransport(post_sig_sock).evaluate({"kind": "tool.pre"})
+            finally:
+                post_thread.join(timeout=5.0)
+        assert not post_exc, post_exc
+        assert post_handle_entered["n"] == 1
+        assert post_res["status"] == "error", post_res
+        assert post_res.get("pre_dispatch") is None, post_res
+        assert "warm worker unreachable:" in str(post_res.get("error", "")), post_res
+
+        # 7g) NIT-R59-01 (M18): pre-dispatch SIGTERM on a "ping" frame echoes
+        #     type == "ping" and status == "stale-tree" (warm.py:746-756).
+        m18_sock = short_root / "r59-m18-ping" / "pact-harness" / "worker.sock"
+        m18_tripped = {"n": 0}
+        m18_handle_calls = {"n": 0}
+        m18_exc: list[BaseException] = []
+
+        def _sigterm_once_ping(raw_doc: object, *a: object, **kw: object) -> object:
+            if (
+                m18_tripped["n"] == 0
+                and isinstance(raw_doc, (bytes, bytearray, str))
+                and (
+                    b"r59-m18-ping" in raw_doc
+                    if isinstance(raw_doc, (bytes, bytearray))
+                    else "r59-m18-ping" in raw_doc
+                )
+            ):
+                m18_tripped["n"] += 1
+                raise SystemExit(0)
+            return real_json_loads(raw_doc, *a, **kw)  # type: ignore[arg-type]
+
+        def _spy_m18_handle(*a: object, **kw: object) -> dict[str, object]:
+            m18_handle_calls["n"] += 1
+            return real_handle(*a, **kw)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_m18:
+            mp_m18.setattr(warm.json, "loads", _sigterm_once_ping)
+            mp_m18.setattr(warm, "_handle", _spy_m18_handle)
+
+            def _run_m18_serve() -> None:
+                try:
+                    warm.serve(m18_sock, tree_root, idle_timeout_s=5.0)
+                except SystemExit:
+                    pass
+                except BaseException as exc:  # noqa: BLE001
+                    m18_exc.append(exc)
+
+            m18_thread = threading.Thread(target=_run_m18_serve, daemon=True)
+            m18_thread.start()
+            m18_client = None
+            try:
+                dl = time.monotonic() + 5.0
+                while time.monotonic() < dl:
+                    if m18_sock.exists() and identity_record_path(m18_sock).exists():
+                        break
+                    time.sleep(0.01)
+                assert m18_sock.exists(), m18_exc
+                m18_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                m18_client.settimeout(5.0)
+                m18_client.connect(str(m18_sock))
+                m18_client.sendall(b'{"type": "ping", "marker": "r59-m18-ping"}\n')
+                m18_reply = _read_jsonl_frame(m18_client)
+            finally:
+                if m18_client is not None:
+                    m18_client.close()
+                m18_thread.join(timeout=5.0)
+        assert not m18_exc, m18_exc
+        assert m18_tripped["n"] == 1
+        assert m18_handle_calls["n"] == 0
+        assert m18_reply["type"] == "ping", m18_reply
+        assert m18_reply["status"] == "stale-tree", m18_reply
+        assert "warm worker exiting" in str(m18_reply.get("reason", "")), m18_reply
+
+        # 7h) NIT-R59-01 (M19): malformed JSON frame sent to serve() returns a JSON
+        #     reply containing launch_error (JSONDecodeError) AND keeps the worker alive
+        #     for a subsequent valid "ping" (warm.py:1038-1046).
+        m19_sock = short_root / "r59-m19-badjson" / "pact-harness" / "worker.sock"
+        m19_exc: list[BaseException] = []
+
+        def _run_m19_serve() -> None:
+            try:
+                warm.serve(m19_sock, tree_root, idle_timeout_s=0.4)
+            except BaseException as exc:  # noqa: BLE001
+                m19_exc.append(exc)
+
+        m19_thread = threading.Thread(target=_run_m19_serve, daemon=True)
+        m19_thread.start()
+        m19_client = None
+        try:
+            dl = time.monotonic() + 5.0
+            while time.monotonic() < dl:
+                if m19_sock.exists() and identity_record_path(m19_sock).exists():
+                    break
+                time.sleep(0.01)
+            assert m19_sock.exists(), m19_exc
+            m19_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            m19_client.settimeout(5.0)
+            m19_client.connect(str(m19_sock))
+            m19_client.sendall(b"{not-valid-json\n")
+            m19_reply = _read_jsonl_frame(m19_client)
+            m19_client.close()
+            m19_client = None
+            m19_pong = WarmTransport(m19_sock)._roundtrip({"type": "ping"}, timeout_s=5.0)
+        finally:
+            if m19_client is not None:
+                m19_client.close()
+            m19_thread.join(timeout=5.0)
+        assert not m19_exc, m19_exc
+        assert m19_reply["exit"] is None, m19_reply
+        assert m19_reply["timed_out"] is False, m19_reply
+        assert "JSONDecodeError" in str(m19_reply.get("launch_error", "")), m19_reply
+        assert m19_pong["status"] == "ok", m19_pong
+
+        # 7i) R67-Cold-S2: SystemExit(0) delivered right after server.accept() (on the very
+        #     first time.monotonic() call computing read_deadline inside `with connection:`)
+        #     STILL emits the pre-dispatch stale-tree JSON reply instead of closing with 0 bytes.
+        s2_sock = short_root / "r67-s2-earlyterm" / "pact-harness" / "worker.sock"
+        real_monotonic = warm.time.monotonic
+        s2_worker_tid: list[int] = []
+        s2_ready = threading.Event()
+        s2_tripped = {"n": 0}
+        s2_exc: list[BaseException] = []
+
+        def _sigterm_right_after_accept() -> float:
+            if (
+                s2_tripped["n"] == 0
+                and s2_ready.is_set()
+                and s2_worker_tid
+                and threading.get_ident() == s2_worker_tid[0]
+            ):
+                s2_tripped["n"] += 1
+                raise SystemExit(0)
+            return real_monotonic()
+
+        with monkeypatch.context() as mp_s2:
+            mp_s2.setattr(warm.time, "monotonic", _sigterm_right_after_accept)
+
+            def _run_s2_serve() -> None:
+                s2_worker_tid.append(threading.get_ident())
+                try:
+                    warm.serve(s2_sock, tree_root, idle_timeout_s=5.0)
+                except SystemExit:
+                    pass
+                except BaseException as exc:  # noqa: BLE001
+                    s2_exc.append(exc)
+
+            s2_thread = threading.Thread(target=_run_s2_serve, daemon=True)
+            s2_thread.start()
+            s2_client = None
+            try:
+                dl = real_monotonic() + 5.0
+                while real_monotonic() < dl:
+                    if s2_sock.exists() and identity_record_path(s2_sock).exists():
+                        break
+                    time.sleep(0.01)
+                assert s2_sock.exists(), s2_exc
+                s2_ready.set()
+                s2_client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s2_client.settimeout(5.0)
+                s2_client.connect(str(s2_sock))
+                s2_client.sendall(b'{"type": "ping"}\n')
+                s2_reply = _read_jsonl_frame(s2_client)
+            finally:
+                if s2_client is not None:
+                    s2_client.close()
+                s2_thread.join(timeout=5.0)
+        assert not s2_exc, s2_exc
+        assert s2_tripped["n"] == 1
+        assert s2_reply["status"] == "stale-tree", s2_reply
+        assert "warm worker exiting (sigterm) before dispatch" in str(
+            s2_reply.get("reason", "")
+        ), s2_reply
+
+        # 7j) R67-S1: _handle() with cyclic plugin_root returns stale-tree (triggering worker
+        #     retirement) when started is provided, and ping with started=None never raises.
+        r67_loop_dir = short_root / "r67-loop"
+        r67_loop_dir.mkdir()
+        r67_la = r67_loop_dir / "a"
+        r67_lb = r67_loop_dir / "b"
+        r67_la.symlink_to(r67_lb)
+        r67_lb.symlink_to(r67_la)
+        cyclic_root = r67_la / "plugin"
+        with pytest.raises(RuntimeError):
+            cyclic_root.resolve()
+        stale_cyc = warm._handle(
+            {"type": "ping"},
+            cyclic_root,
+            started={"digest": "0" * 64, "pin": {}, "plugin_root": str(tree_root)},
+        )
+        assert stale_cyc["status"] == "stale-tree", stale_cyc
+        assert stale_cyc["current_digest"] == "unreadable", stale_cyc
+        assert stale_cyc["current_pin"] == {}, stale_cyc
+        ping_cyc = warm._handle({"type": "ping"}, cyclic_root, started=None)
+        assert ping_cyc["type"] == "ping" and ping_cyc["status"] == "ok", ping_cyc
+        assert ping_cyc["digest"] == "unreadable", ping_cyc
+        assert ping_cyc["pin"] == {}, ping_cyc
+        assert ping_cyc["plugin_root"] == str(cyclic_root), ping_cyc
+        gc.collect()

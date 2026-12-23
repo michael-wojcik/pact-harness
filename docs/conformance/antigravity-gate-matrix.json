@@ -1,0 +1,482 @@
+{
+  "schemaVersion": 1,
+  "promotionPolicy": {
+    "id": "P1-P6",
+    "enforceRequires": "proven",
+    "rules": [
+      {
+        "id": "P1",
+        "name": "emitter witness",
+        "requires": "the EventV1 kind is declared in AntigravityAdapter EMITTED_EVENTS and emitted by the real Antigravity hook bridge"
+      },
+      {
+        "id": "P2",
+        "name": "input parity",
+        "requires": "every vendored reads key is produced by Antigravity argument normalization or the synthesized ABI §4 frame without fabricating unexposed outputs or identity"
+      },
+      {
+        "id": "P3",
+        "name": "verdict parity",
+        "requires": "the same operation through direct Claude and Antigravity frames yields the same vendored directive set in a committed real-hook witness"
+      },
+      {
+        "id": "P4",
+        "name": "control rendering",
+        "requires": "the Antigravity bridge renders the directive into strict protojson (PreToolUse deny/ask, Stop continue, PreInvocation terminate, or injectSteps/user_markdown)"
+      },
+      {
+        "id": "P5",
+        "name": "fail direction",
+        "requires": "startup import, config, argparse, stdin, and worker failures emit explicit PreToolUse deny at exit 0 in enforce mode; host-level non-zero/timeout fail-open remains documented"
+      },
+      {
+        "id": "P6",
+        "name": "doctor visibility",
+        "requires": "mode, parity, witness, plugin health, warm worker state, and declared-unsupported limits remain visible to conformance review and pact doctor --adapter antigravity"
+      }
+    ]
+  },
+  "rows": [
+    {
+      "gate": "git_commit_check",
+      "kind": "hook",
+      "hook": "git_commit_check",
+      "module": "hooks/git_commit_check.py",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "control": "deny",
+      "reads": [
+        "command"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "PreToolUse"
+      },
+      "mode": "enforce",
+      "parity": "proven",
+      "witness": [
+        "python/tests/test_antigravity_conformance.py (direct Claude/Antigravity real vendored staged-secret verdict parity plus native PreToolUse deny)",
+        "python/tests/test_install_antigravity.py (pure-stdlib fail-closed scripts/pact-hook.py shim denies PreToolUse on startup/import/config failure)",
+        "python/tests/test_antigravity_adapter.py (fail-closed PreToolUse deny on argparse, stdin, and evaluation failures)"
+      ],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": true,
+        "blockedBy": []
+      }
+    },
+    {
+      "gate": "merge_guard_pre",
+      "kind": "hook",
+      "hook": "merge_guard_pre",
+      "module": "hooks/merge_guard_pre.py",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "control": "deny",
+      "reads": [
+        "command"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "PreToolUse"
+      },
+      "mode": "shadow",
+      "parity": "blocked",
+      "witness": [
+        "python/tests/test_antigravity_adapter.py (Probe C run_command PostToolUse.result stdout extraction for Layer-1 Bash retirement and generic deny/shadow rendering)"
+      ],
+      "sideEffects": [
+        "consumes merge-token uses through per-use markers; exact operation/target/command/TTL semantics remain upstream"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2/Probe E3: interactive TTY ask_question reply output format is unverified, so merge_guard_post cannot reliably mint approval tokens",
+          "ABI §4 dict-vs-str error boundary in merge_guard_post._retire_after_failed_call",
+          "auto-pinned to shadow under --mode enforce unless explicitly opted in"
+        ]
+      }
+    },
+    {
+      "gate": "bootstrap_gate",
+      "kind": "hook",
+      "hook": "bootstrap_gate",
+      "module": "hooks/bootstrap_gate.py",
+      "event": "PreToolUse",
+      "matcher": null,
+      "control": "deny",
+      "reads": [
+        "name",
+        "subagent_type"
+      ],
+      "emitter": [
+        {
+          "kind": "tool.pre",
+          "dshHook": "PreToolUse"
+        },
+        {
+          "kind": "agent.spawn.pre",
+          "dshHook": "PreToolUse"
+        }
+      ],
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [
+        "python/tests/test_antigravity_adapter.py (Claim-on-Bootstrap /pact-bootstrap and /pact:pact-bootstrap lead promotion plus generic deny/shadow rendering)"
+      ],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P3: no direct Claude/Antigravity bootstrap verdict parity witness",
+          "false-positive risk on non-PACT conversations; promote last"
+        ]
+      }
+    },
+    {
+      "gate": "wait_filler_gate",
+      "kind": "hook",
+      "hook": "wait_filler_gate",
+      "module": "hooks/wait_filler_gate.py",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "control": "deny",
+      "reads": [
+        "command"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "PreToolUse"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [
+        "python/tests/test_antigravity_adapter.py (generic Bash PreToolUse deny/shadow rendering only)"
+      ],
+      "sideEffects": [
+        "per-session pact-filler-state bookkeeping"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P3: no direct Claude/Antigravity filler verdict parity witness",
+          "intentional-wait task state lives in the MCP PACT board rather than a native task board"
+        ]
+      }
+    },
+    {
+      "gate": "dispatch_gate",
+      "kind": "hook",
+      "hook": "dispatch_gate",
+      "module": "hooks/dispatch_gate.py",
+      "event": "PreToolUse",
+      "matcher": "Agent",
+      "control": "deny",
+      "reads": [
+        "subagent_type",
+        "name",
+        "prompt",
+        "team_name"
+      ],
+      "emitter": {
+        "kind": "agent.spawn.pre",
+        "dshHook": "PreToolUse"
+      },
+      "mode": "shadow",
+      "parity": "blocked",
+      "witness": [
+        "python/tests/test_antigravity_adapter.py (invoke_subagent and swarm(add) agent.spawn.pre normalization and deterministic rootConversationId teammate identity)"
+      ],
+      "sideEffects": [
+        "session journal decision and roster intent records on admitted named spawn"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "no native Antigravity task board (TaskCreate/TaskUpdate); MCP PACT board owns durable team/task projection",
+          "P3: no direct Claude/Antigravity dispatch verdict parity witness",
+          "auto-pinned to shadow under --mode enforce unless explicitly opted in"
+        ]
+      }
+    },
+    {
+      "gate": "worktree_guard",
+      "kind": "hook",
+      "hook": "worktree_guard",
+      "module": "hooks/worktree_guard.py",
+      "event": "PreToolUse",
+      "matcher": "Edit|Write",
+      "control": "deny",
+      "reads": [
+        "file_path"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "PreToolUse"
+      },
+      "mode": "shadow",
+      "parity": "blocked",
+      "witness": [
+        "python/tests/test_antigravity_adapter.py (edit_file/write_file path normalization and bridge ancestor-symlink containment, not upstream sibling-prefix parity)"
+      ],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "upstream sibling-prefix and resolution-failure holes are disarmed claims",
+          "P3 direct verdict parity witness absent and upstream worktree_guard sibling-prefix boundary edge cases remain unverified",
+          "Bash/out-of-tree mutation is outside this gate"
+        ]
+      }
+    },
+    {
+      "gate": "pin_staleness_gate",
+      "kind": "hook",
+      "hook": "pin_staleness_gate",
+      "module": "hooks/pin_staleness_gate.py",
+      "event": "PreToolUse",
+      "matcher": "Edit|Write",
+      "control": "deny",
+      "reads": [
+        "file_path",
+        "content",
+        "old_string",
+        "new_string",
+        "replace_all"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "PreToolUse"
+      },
+      "mode": "shadow",
+      "parity": "blocked",
+      "witness": [
+        "docs/conformance/antigravity-parity-matrix.json (explicit inert-upstream disposition)"
+      ],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "upstream writer ordering makes the gate inert",
+          "no positive stale-pin denial may be claimed until an upstream fix and witness"
+        ]
+      }
+    },
+    {
+      "gate": "pin_caps_gate",
+      "kind": "hook",
+      "hook": "pin_caps_gate",
+      "module": "hooks/pin_caps_gate.py",
+      "event": "PreToolUse",
+      "matcher": "Edit|Write",
+      "control": "deny",
+      "reads": [
+        "file_path",
+        "content",
+        "old_string",
+        "new_string",
+        "replace_all"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "PreToolUse"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [
+        "python/tests/test_antigravity_adapter.py (CLAUDE.md multi-hunk edit, Append=True simulation, and F-27 symlink fail-closed refusal at input layer)"
+      ],
+      "sideEffects": [
+        "failure_log entry on exception; upstream gate can fail open"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P3: no direct Claude/Antigravity cap and failure-injection verdict witness",
+          "archive-before-delete is command/telemetry rather than this gate"
+        ]
+      }
+    },
+    {
+      "gate": "task_claim_gate",
+      "kind": "hook",
+      "hook": "task_claim_gate",
+      "module": "hooks/task_claim_gate.py",
+      "event": "PreToolUse",
+      "matcher": "Edit|Write|Bash",
+      "control": "none",
+      "reads": [],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "PreToolUse"
+      },
+      "mode": "shadow",
+      "parity": "absent",
+      "witness": [
+        "python/tests/test_antigravity_adapter.py (Edit/Write/Bash frame synthesis only)"
+      ],
+      "sideEffects": [
+        "may write task claim bookkeeping when legacy task files exist"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "control none is not promotable",
+          "MCP PACT board owns deterministic claim semantics"
+        ]
+      }
+    },
+    {
+      "gate": "handoff_ordering_gate",
+      "kind": "hook",
+      "hook": "handoff_ordering_gate",
+      "module": "hooks/handoff_ordering_gate.py",
+      "event": "PreToolUse",
+      "matcher": "TaskUpdate",
+      "control": "deny",
+      "reads": [
+        "status",
+        "metadata",
+        "taskId",
+        "owner"
+      ],
+      "emitter": {
+        "kind": "tool.pre",
+        "dshHook": "PreToolUse"
+      },
+      "mode": "shadow",
+      "parity": "blocked",
+      "witness": [
+        "python/tests/test_antigravity_board.py (MCP pact_task_update enforces teachback/HANDOFF ordering, schema, and lead acceptance directly)"
+      ],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "no native Antigravity TaskUpdate tool (declared in UNSUPPORTED_TOOLS); MCP pact_task_update is not spoofed as TaskUpdate",
+          "MCP PACT board transaction owns ordering/schema/acceptance predicates directly"
+        ]
+      }
+    },
+    {
+      "gate": "stop_background_gate",
+      "kind": "hook",
+      "hook": "stop_background_gate",
+      "module": "hooks/stop_background_gate.py",
+      "event": "Stop",
+      "matcher": null,
+      "control": "block",
+      "reads": [
+        "background_tasks",
+        "session_crons",
+        "stop_hook_active"
+      ],
+      "emitter": {
+        "kind": "turn.stop",
+        "dshHook": "Stop"
+      },
+      "mode": "shadow",
+      "parity": "blocked",
+      "witness": [
+        "python/tests/test_antigravity_adapter.py (Stop continuationActive and terminationReason gating without fabricating background_tasks from fullyIdle)"
+      ],
+      "sideEffects": [],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P2: agy 1.6.1 Stop provides boolean fullyIdle rather than structured background_tasks[]/session_crons[]",
+          "P3: no direct Claude/Antigravity background-job Stop verdict witness"
+        ]
+      }
+    },
+    {
+      "gate": "validate_handoff",
+      "kind": "hook",
+      "hook": "validate_handoff",
+      "module": "hooks/validate_handoff.py",
+      "event": "SubagentStop",
+      "matcher": null,
+      "control": "block",
+      "reads": [
+        "last_assistant_message",
+        "transcript",
+        "agent_type",
+        "stop_hook_active",
+        "background_tasks",
+        "session_crons"
+      ],
+      "emitter": {
+        "kind": "agent.stop",
+        "dshHook": "unsupported"
+      },
+      "mode": "shadow",
+      "parity": "blocked",
+      "witness": [
+        "python/tests/test_antigravity_board.py (MCP pact_task_update validates 6-field HANDOFF metadata and writes canonical agent_handoff journal events)"
+      ],
+      "sideEffects": [
+        "session journal validation event on Claude Code; disabled on Antigravity"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "P1: SubagentStop is declared unsupported on Antigravity (UNSUPPORTED_EVENTS)",
+          "validate_handoff.py excludes teammates using send_message from prose checks; MCP PACT board owns HANDOFF durability"
+        ]
+      }
+    },
+    {
+      "gate": "acceptance_stall_launcher",
+      "kind": "hook",
+      "hook": "acceptance_stall_launcher",
+      "module": "hooks/acceptance_stall_launcher.py",
+      "event": "PreToolUse",
+      "matcher": "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$",
+      "control": "deny",
+      "reads": [
+        "command",
+        "task_id",
+        "taskId",
+        "status",
+        "metadata",
+        "shell_id",
+        "message",
+        "to",
+        "summary",
+        "owner",
+        "subject",
+        "description",
+        "activeForm",
+        "addBlocks",
+        "addBlockedBy",
+        "run_in_background"
+      ],
+      "emitter": [
+        {
+          "kind": "tool.pre",
+          "dshHook": "PreToolUse"
+        },
+        {
+          "kind": "agent.spawn.pre",
+          "dshHook": "PreToolUse"
+        }
+      ],
+      "mode": "shadow",
+      "parity": "blocked",
+      "witness": [
+        "python/tests/test_event_coverage.py (partial-support coverage accounting for TaskCreate/TaskUpdate and unemittable upstream tools)"
+      ],
+      "sideEffects": [
+        "counts non-resolution lead calls in pact-filler-state and may stop the turn"
+      ],
+      "promotion": {
+        "eligible": false,
+        "blockedBy": [
+          "missing native task board and scheduler/notification channels (do not masquerade as Claude canonical tools)",
+          "P2/P3 direct verdict parity absent",
+          "auto-pinned to shadow under --mode enforce unless explicitly opted in"
+        ]
+      }
+    }
+  ]
+}

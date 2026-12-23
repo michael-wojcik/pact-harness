@@ -14,10 +14,12 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .paths import (
+    _expanded as _expand_tilde,
     is_temp_root,
     resolve_backlog_dir,
     resolve_compat_root,
     resolve_memory_dir,
+    resolve_safe_home,
 )
 
 CONTRACT_ARTIFACT = "docs/state-contract.md"
@@ -81,7 +83,7 @@ CONTRACT: tuple[ContractRow, ...] = (
         resolved_under="`PACT_HOME/teams/{team}/` (+ `inboxes/<name>.json`)",
         owner=PACT_HOME,
         mechanism="redirect + Claude-shaped roster mirror",
-        evidence="`docs/platforms/dsh.md` roster section; bootstrap-marker regression",
+        evidence="`docs/platforms/dsh.md` roster section; `adapters/antigravity_bridge.py` (`ensure_team`, `record_team_member`); bootstrap-marker regression",
     ),
     ContractRow(
         path="tasks",
@@ -223,6 +225,34 @@ CONTRACT: tuple[ContractRow, ...] = (
         mechanism="`DSH_HOME` env; the profile's adapter link resolves into the checkout (asset link)",
         evidence="`install/dsh.py:123-128,338`",
     ),
+    ContractRow(
+        path="antigravity bridge state",
+        resolved_under="`PACT_HOME/pact-harness/` (`antigravity-activation.json`, `antigravity-pending-<session>.jsonl`, `antigravity-shadow.jsonl`, `antigravity-shadow.jsonl.1`, `antigravity-roles.json`, `ag-<hash>.sock` / `antigravity.sock`, `*.identity.json`, `.antigravity-pending.lock`, `.antigravity-roles.json.lock`, `.antigravity-shadow.jsonl.lock`, `.antigravity-worker.start.lock`, `.legacy-projection.lock`, transient `.*.tmp` / `*.tmp` / `.antigravity-pending-<session>.jsonl.drain.*`)",
+        owner=PACT_HOME,
+        mechanism="written by the Antigravity bridge (0600, symlinks refused); pending queue drained atomically on PreInvocation and PostInvocation; warm-worker socket/identity/start-lock and shared legacy-projection lock live here",
+        evidence="`adapters/antigravity_bridge.py`; `mcp/board_legacy.py`; `cli.py` doctor reads `antigravity-activation.json` and worker identity",
+    ),
+    ContractRow(
+        path="Antigravity plugin (host config)",
+        resolved_under="`$ANTIGRAVITY_CONFIG_DIR/plugins/pact` (default `~/.gemini/config/plugins/pact`; workspace `<project>/.agents/plugins/pact`)",
+        owner=HOST,
+        mechanism="`ANTIGRAVITY_CONFIG_DIR` PACT installer destination override (not read natively by `agy`, or `--antigravity-home` / `--scope workspace`); all skills copied as real files (zero external symlinks)",
+        evidence="`install/antigravity.py` (`resolve_antigravity_home`, `resolve_plugin_target`)",
+    ),
+    ContractRow(
+        path="Antigravity PACT board",
+        resolved_under="`PACT_HOME/antigravity/board/projects/<project-hash>/` (`state.json`, `state.lock`, transient `.state.*.tmp`) + `PACT_HOME/antigravity/` (`legacy-project.json`, `legacy.lock`)",
+        owner=PACT_HOME,
+        mechanism="domain-separated SHA-256 of the canonical project dir (`namespace='antigravity'`); strict 0700 dirs, 0600 files, O_NOFOLLOW/O_NONBLOCK, project-scoped flock, shared `.legacy-projection.lock`",
+        evidence="`test_antigravity_board.py` lifecycle, isolation, bridge-adoption, symlink, FIFO, and mode witnesses",
+    ),
+    ContractRow(
+        path="Antigravity canonical HANDOFF journal",
+        resolved_under="`PACT_HOME/antigravity/board/projects/<project-hash>/sessions/<safe-sid>-<12hex-sha256(sid)>/session-journal.jsonl`",
+        owner=PACT_HOME,
+        mechanism="state-lock-serialized canonical JSONL append through dir_fd/O_NOFOLLOW (`namespace='antigravity'`); event_id dedup recovers pending_journal after crashes",
+        evidence="`test_antigravity_board.py` canonical HANDOFF journal and harvest revision witnesses",
+    ),
 )
 
 #: Every VENDOR-HARDCODED row must name the compat class that covers it.
@@ -253,6 +283,7 @@ AUDITOR_ALLOWED_TOP: tuple[str, ...] = (
     "dsh",
     "pact-harness",
     "kimi-code",
+    "antigravity",
 )
 
 #: The home compat classes the auditor allows under claude-compat/home/.claude.
@@ -305,7 +336,7 @@ def _kind(path: Path) -> tuple[bool, str, str | None]:
     if path.is_symlink():
         try:
             return True, "symlink", str(path.resolve())
-        except OSError:
+        except (OSError, RuntimeError):
             return True, "symlink", None
     if path.is_file():
         return True, "file", None
@@ -328,7 +359,7 @@ def resolved_compat_writes(
     CLAUDE_PROJECT_DIR (or the cwd).
     """
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else Path(home)
+    resolved_home = resolve_safe_home(env=environ, home=home)
     base = Path.cwd() if cwd is None else Path(cwd)
     project = _project_dir(environ, base, resolved_home)
     test_memory_text = (environ.get("PACT_TEST_MEMORY_DIR") or "").strip()
@@ -355,12 +386,7 @@ def resolved_compat_writes(
 
 def _expand(value: str, home: Path) -> Path:
     """Expand ~ against the caller-supplied home, not the process environment."""
-    text = value.strip()
-    if text == "~":
-        return home
-    if text.startswith("~/"):
-        return home / text[2:]
-    return Path(text)
+    return _expand_tilde(value, home)
 
 
 def _project_dir(environ: Mapping[str, str], cwd: Path, home: Path) -> Path:
@@ -380,15 +406,21 @@ def resolve_row(
 
     Raises KeyError for an unknown row: the parity test resolves every row, so a
     row without a resolver is a contract the code cannot back.
+
+    Note: ``Antigravity plugin (host config)`` resolves the global host plugin
+    directory (``$ANTIGRAVITY_CONFIG_DIR/plugins/pact``); workspace-scoped
+    installs live under ``<project>/.agents/plugins/pact`` via
+    ``resolve_plugin_target(scope="workspace", target=...)``.
     """
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else Path(home)
+    resolved_home = resolve_safe_home(env=environ, home=home)
     base = Path.cwd() if cwd is None else Path(cwd)
     state = Path(state_root)
-    # C7: one resolver for the HOST row, not a second copy of its rules.
+    # C7: one resolver per HOST row, not a second copy of its rules.
+    from .install.antigravity import PLUGIN_NAME as ANTIGRAVITY_PLUGIN_NAME
+    from .install.antigravity import resolve_antigravity_home
     from .install.dsh import resolve_dsh_home
 
-    dsh_home = resolve_dsh_home(env=environ, home=resolved_home)
     resolvers = {
         "sessions": lambda: (state / "pact-sessions",),
         "journal + session context": lambda: (state / "pact-sessions",),
@@ -418,7 +450,21 @@ def resolve_row(
             state / "kimi-code" / "board" / "projects",
         ),
         "xdg config root": lambda: (state / "config",),
-        "DSH profile (host config)": lambda: (dsh_home / "profiles",),
+        "DSH profile (host config)": lambda: (
+            resolve_dsh_home(env=environ, home=resolved_home) / "profiles",
+        ),
+        "antigravity bridge state": lambda: (state / "pact-harness",),
+        "Antigravity plugin (host config)": lambda: (
+            resolve_antigravity_home(env=environ, home=resolved_home)
+            / "plugins"
+            / ANTIGRAVITY_PLUGIN_NAME,
+        ),
+        "Antigravity PACT board": lambda: (
+            state / "antigravity" / "board" / "projects",
+        ),
+        "Antigravity canonical HANDOFF journal": lambda: (
+            state / "antigravity" / "board" / "projects",
+        ),
     }
     resolver = resolvers.get(row_id)
     if resolver is None:
@@ -452,9 +498,17 @@ def _inside(path: Path, root: Path) -> bool:
     try:
         resolved = Path(path).resolve()
         anchor = Path(root).resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return False
     return resolved == anchor or anchor in resolved.parents
+
+
+def _safe_resolve_str(path: Path) -> str:
+    """Resolve ``path`` for diagnostic formatting without crashing on symlink loops."""
+    try:
+        return str(path.resolve())
+    except (OSError, RuntimeError):
+        return str(path)
 
 
 def contract_problems(
@@ -475,7 +529,7 @@ def contract_problems(
        root: the D2 test-only override is being used as a production channel.
     """
     environ = os.environ if env is None else env
-    resolved_home = Path.home() if home is None else Path(home)
+    resolved_home = resolve_safe_home(env=environ, home=home)
     state = Path(state_root)
     problems: list[str] = []
     memory_dir = state / "memory"
@@ -496,29 +550,34 @@ def contract_problems(
     if canonical.is_file() and not canonical.is_symlink() and not _inside(canonical, state):
         problems.append(
             "memory_canonical_outside_pact_home: the canonical store resolves "
-            f"outside PACT_HOME ({canonical.resolve()} is not under {state.resolve()})"
+            f"outside PACT_HOME ({_safe_resolve_str(canonical)} is not under {_safe_resolve_str(state)})"
         )
     if pinned.is_symlink():
         try:
             pinned_target = pinned.resolve()
-        except OSError:
+        except (OSError, RuntimeError):
             pinned_target = None
         if pinned_target is not None and not _inside(pinned_target, state):
             problems.append(
                 "memory_compat_target_outside_pact_home: the pinned compat symlink "
                 f"resolves outside PACT_HOME ({pinned_target} is not under "
-                f"{state.resolve()})"
+                f"{_safe_resolve_str(state)})"
             )
-        elif not pinned.exists():
+        elif pinned_target is None or not pinned.exists():
             problems.append(
                 "memory_compat_target_missing: the pinned compat symlink is "
                 f"dangling ({pinned} -> {pinned_target}); the canonical store is gone"
             )
-        elif canonical.is_file() and pinned_target != canonical.resolve():
-            problems.append(
-                "memory_compat_symlink_missing: the canonical store exists at "
-                f"{canonical} but {pinned} does not resolve to it"
-            )
+        elif canonical.is_file():
+            try:
+                resolved_canonical = canonical.resolve()
+            except (OSError, RuntimeError):
+                resolved_canonical = None
+            if resolved_canonical is None or pinned_target != resolved_canonical:
+                problems.append(
+                    "memory_compat_symlink_missing: the canonical store exists at "
+                    f"{canonical} but {pinned} does not resolve to it"
+                )
     elif canonical.is_file():
         problems.append(
             "memory_compat_symlink_missing: the canonical store exists at "

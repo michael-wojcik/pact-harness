@@ -12,7 +12,17 @@
  * enforcement is the one failure the harness exists to prevent.
  */
 
-import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fchmodSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,7 +38,11 @@ import {
   recordForgeReadinessWhenReady,
   resolveStateRoot,
 } from './lib/forge_readiness.js';
-import { HarnessWorker } from './lib/worker.js';
+import {
+  HarnessWorker,
+  ensurePrivateHarnessDir,
+  validateStateRoot,
+} from './lib/worker.js';
 
 export const name = 'pact-dsh';
 
@@ -683,9 +697,13 @@ export function registerSkills(ctx, settings, logger) {
 
 /** Write a startup record so a boot can be proven without a model. */
 export function recordActivation(settings, extra = {}) {
-  const root = settings.stateRoot ?? path.join(os.homedir(), '.pact');
-  const directory = path.join(String(root), 'pact-harness');
-  mkdirSync(directory, { recursive: true });
+  const hasExplicitStateRoot =
+    settings?.stateRoot !== undefined && settings?.stateRoot !== null;
+  const root = hasExplicitStateRoot
+    ? validateStateRoot(settings.stateRoot)
+    : path.join(os.homedir(), '.pact');
+  const directory = path.join(root, 'pact-harness');
+  ensurePrivateHarnessDir(directory, { label: 'pact-harness' });
   const record = {
     schemaVersion: 1,
     activatedAt: new Date().toISOString(),
@@ -694,7 +712,45 @@ export function recordActivation(settings, extra = {}) {
     enforceGates: [...settings.enforceGates],
     ...extra,
   };
-  writeFileSync(path.join(directory, 'dsh-activation.json'), JSON.stringify(record, null, 2));
+  const activationPath = path.join(directory, 'dsh-activation.json');
+  try {
+    if (lstatSync(activationPath).isSymbolicLink()) {
+      throw new Error(`refusing symlinked activation record path: ${activationPath}`);
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  const tmpPath = path.join(
+    directory,
+    `.dsh-activation.${process.pid}.${randomUUID()}.tmp`,
+  );
+  const tmpFlags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_EXCL |
+    (fsConstants.O_NOFOLLOW || 0);
+  let createdTemp = false;
+  try {
+    const tmpFd = openSync(tmpPath, tmpFlags, 0o600);
+    createdTemp = true;
+    try {
+      writeFileSync(tmpFd, JSON.stringify(record, null, 2));
+      fchmodSync(tmpFd, 0o600);
+    } finally {
+      closeSync(tmpFd);
+    }
+    renameSync(tmpPath, activationPath);
+    createdTemp = false;
+  } catch (error) {
+    if (createdTemp) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // nothing to clean
+      }
+    }
+    throw error;
+  }
   return record;
 }
 

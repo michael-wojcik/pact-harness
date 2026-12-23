@@ -17,12 +17,14 @@ import { buildForgeReadinessRecord } from '../lib/forge_readiness.js';
 import { normalizeConfig } from '../index.js';
 import {
   MESSAGE_BOUND,
+  isCwdOrHome,
   parseRemoteUrl,
   probeAndRecordForgeReadiness,
   recordForgeReadinessWhenReady,
   repositoryFromCwd,
   resolveStateRoot,
   sanitizeMessage,
+  writeForgeReadinessRecord,
 } from '../lib/forge_readiness.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
@@ -400,8 +402,8 @@ test('the bridge and Python resolve one state root from the same environment', (
     { label: 'empty PACT_HOME is absent', env: { PACT_HOME: '' } },
     { label: 'PACT_HOME set', env: { PACT_HOME: custom } },
     { label: 'tilde expands against home', env: { PACT_HOME: '~/state' } },
-    // pathlib: home / '/x' is '/x'; Node's path.join would keep the home
-    // prefix, so the bridge resolver rebases the same way.
+    // Both pact_harness.paths._expanded and the bridge resolver strip leading
+    // separators after `~/` so `~//x` stays strictly contained inside home.
     { label: 'tilde with an absolute tail', env: { PACT_HOME: '~//x' } },
   ];
   const python = process.env.PACT_DSH_PYTHON || 'python3';
@@ -531,4 +533,74 @@ test('W6: the record is written for the doctor and read by nothing else', () => 
   const bounded = sanitizeMessage('x'.repeat(400));
   assert.ok(bounded.length <= MESSAGE_BOUND);
   assert.ok(bounded.endsWith(' [truncated]'));
+});
+
+test('R57-C-S1: forge_readiness isCwdOrHome / writeForgeReadinessRecord ignores invalid relative or whitespace HOME, preserves valid absolute HOME, and refuses filesystem root', () => {
+  const root = scratch('forge-r57-s1-');
+  const previousHome = process.env.HOME;
+  const previousCwd = process.cwd();
+  try {
+    // 1) Relative HOME="pact-harness" with cwd == <root> must NOT block tightening legacy 0o755 <root>/pact-harness/.
+    const relRoot = path.join(root, 'rel-root');
+    const relDir = path.join(relRoot, 'pact-harness');
+    fs.mkdirSync(relDir, { recursive: true });
+    fs.chmodSync(relDir, 0o755);
+    process.chdir(relRoot);
+    process.env.HOME = 'pact-harness';
+    assert.equal(isCwdOrHome(relDir), false);
+    const relTarget = writeForgeReadinessRecord(relRoot, { schemaVersion: 1, ok: true });
+    assert.equal(fs.statSync(relDir).mode & 0o7777, 0o700);
+    assert.equal(fs.statSync(relTarget).mode & 0o7777, 0o600);
+
+    // 2) Leading-whitespace, non-existent trailing-space, empty, and whitespace-only HOME values
+    //    must NOT match or block tightening legacy 0o755 <root>/pact-harness/.
+    for (const [tag, makeHome] of [
+      ['leading-ws', (dir) => ` ${dir}`],
+      ['trailing-ws-nonexistent', (dir) => `${dir} `],
+      ['empty', () => ''],
+      ['blank', () => '   '],
+    ]) {
+      const wsRoot = path.join(root, tag);
+      const wsDir = path.join(wsRoot, 'pact-harness');
+      fs.mkdirSync(wsDir, { recursive: true });
+      fs.chmodSync(wsDir, 0o755);
+      process.env.HOME = makeHome(wsDir);
+      assert.equal(isCwdOrHome(wsDir), false, `${tag} HOME must not match`);
+      writeForgeReadinessRecord(wsRoot, { schemaVersion: 1, ok: true });
+      assert.equal(fs.statSync(wsDir).mode & 0o7777, 0o700, `${tag} dir must tighten to 0o700`);
+    }
+
+    // 2b) R58-C-N1: a literal existing trailing-space POSIX home directory matches
+    //     (1:1 parity with Python paths.resolve_safe_home / is_cwd_or_home), while
+    //     leading whitespace on the same directory still fails path.isAbsolute.
+    const trailingHome = path.join(root, 'home ');
+    fs.mkdirSync(trailingHome, { recursive: true });
+    process.env.HOME = trailingHome;
+    assert.equal(isCwdOrHome(trailingHome), true);
+    process.env.HOME = ` ${trailingHome}`;
+    assert.equal(isCwdOrHome(trailingHome), false);
+
+    // 3) Valid absolute HOME="<root>/pact-harness" STILL refuses to tighten (0o755 preserved).
+    const validRoot = path.join(root, 'valid-home');
+    const validDir = path.join(validRoot, 'pact-harness');
+    fs.mkdirSync(validDir, { recursive: true });
+    fs.chmodSync(validDir, 0o755);
+    process.env.HOME = validDir;
+    assert.equal(isCwdOrHome(validDir), true);
+    assert.throws(
+      () => writeForgeReadinessRecord(validRoot, { schemaVersion: 1, ok: true }),
+      /refusing overly permissive pact-harness directory mode 0o755/,
+    );
+    assert.equal(fs.statSync(validDir).mode & 0o7777, 0o755);
+    assert.equal(fs.existsSync(path.join(validDir, 'forge-readiness.json')), false);
+
+    // 4) Filesystem root '/' is refused cleanly.
+    assert.equal(isCwdOrHome('/'), true);
+    assert.throws(() => writeForgeReadinessRecord('/', { schemaVersion: 1, ok: true }));
+  } finally {
+    process.chdir(previousCwd);
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

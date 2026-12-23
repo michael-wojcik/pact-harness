@@ -74,7 +74,9 @@ def launch_hook(
             duration_ms=elapsed,
             timed_out=True,
         )
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        # Match warm.run_forked() parity: subprocess.run raises ValueError on
+        # embedded NUL bytes in cwd/argv/env, which must surface as launch_error.
         elapsed = int((time.monotonic() - started) * 1000)
         return HookResult(
             hook=script.stem,
@@ -83,7 +85,7 @@ def launch_hook(
             stdout=b"",
             stderr=b"",
             duration_ms=elapsed,
-            launch_error=str(exc),
+            launch_error=str(exc).strip() or "hook launch failed",
         )
     elapsed = int((time.monotonic() - started) * 1000)
     return HookResult(

@@ -15,6 +15,7 @@ matching is whole-string (see runtime.matchers).
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -108,7 +109,16 @@ def _parse_group(raw_group: Any, index: int) -> HookGroup:
                 raise RegistryError(
                     f"hooks.json: group {index} command {command_index} timeout is not a number"
                 )
-            timeout_s = float(raw_timeout)
+            try:
+                timeout_s = float(raw_timeout)
+            except OverflowError as exc:
+                raise RegistryError(
+                    f"hooks.json: group {index} command {command_index} timeout overflows float"
+                ) from exc
+            if not math.isfinite(timeout_s):
+                raise RegistryError(
+                    f"hooks.json: group {index} command {command_index} timeout must be finite"
+                )
         commands.append(
             HookCommand(
                 command=command,
@@ -183,7 +193,7 @@ class HookRegistry:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError as exc:
             raise RegistryError(f"hook registry missing: {path}") from exc
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise RegistryError(f"hook registry unreadable: {path}: {exc}") from exc
         if not isinstance(raw, dict) or not isinstance(raw.get("hooks"), dict):
             raise RegistryError(f"hook registry has no hooks object: {path}")
@@ -213,7 +223,16 @@ class HookRegistry:
                     relative = tail.split('"')[0].strip()
                     if not relative:
                         raise RegistryError(f"hook command names no script: {command.command!r}")
-                    script = (plugin_root / relative).resolve()
+                    if "\x00" in relative:
+                        raise RegistryError(
+                            f"hook command script path contains NUL byte: {command.command!r}"
+                        )
+                    try:
+                        script = (plugin_root / relative).resolve()
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        raise RegistryError(
+                            f"hook command script path cannot be resolved: {command.command!r}: {exc}"
+                        ) from exc
                     registrations.append(
                         HookRegistration(
                             event=event,

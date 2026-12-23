@@ -26,7 +26,8 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..errors import PactHarnessError
-from ..runtime.matchers import MatcherSyntaxError, parse_matcher
+from ..runtime.manifest import MANIFEST_BY_KIND
+from ..runtime.matchers import MatcherSyntaxError, matcher_tokens, parse_matcher
 from ..runtime.registry import HookRegistry
 
 #: Where the SSOT lives, relative to a harness checkout.
@@ -641,6 +642,8 @@ def evaluate_matrix(
     activation: Mapping[str, Any] | None = None,
     env: Mapping[str, str] | None = None,
     adapter_id: str = "dsh",
+    unsupported_events: Iterable[str] | None = None,
+    unsupported_tools: Iterable[str] | None = None,
 ) -> GateReport:
     """Check the matrix's claims against the registry, the bridge and the runtime.
 
@@ -652,6 +655,16 @@ def evaluate_matrix(
     warnings: list[str] = []
     index = _registration_index(registry) if registry is not None else None
     kinds = set(emitted_kinds or ())
+    unsupported_set = frozenset(
+        str(event)
+        for event in (unsupported_events or ())
+        if isinstance(event, str) and event.strip()
+    )
+    unsupported_tools_set = frozenset(
+        str(tool).strip()
+        for tool in (unsupported_tools or ())
+        if isinstance(tool, str) and tool.strip()
+    )
     activation_modes = _flatten_modes(activation)
     profile_table = _profile_table(profile)
     profile_enforce = _profile_enforce_gates(profile)
@@ -713,14 +726,46 @@ def evaluate_matrix(
             failures.append(f"gate_promoted_without_parity: {row.gate}")
         if not row.promotion.eligible and not row.promotion.blocked_by:
             failures.append(f"gate_ineligible_without_blocker: {row.gate}")
+        row_unsupported = (
+            row.kind == "hook"
+            and bool(unsupported_set)
+            and bool(row.events)
+            and all(event in unsupported_set for event in row.events)
+        )
+        if row_unsupported and (
+            row.mode == "enforce" or row.parity != "blocked" or row.promotion.eligible
+        ):
+            failures.append(f"gate_unsupported_event_claimed: {row.gate}")
+        row_unsupported_tool = False
+        if row.kind == "hook" and row.matcher and unsupported_tools_set:
+            try:
+                row_tokens = matcher_tokens(row.matcher)
+            except MatcherSyntaxError:
+                row_tokens = ()
+            if row_tokens and all(token in unsupported_tools_set for token in row_tokens):
+                row_unsupported_tool = True
+        if row_unsupported_tool and (
+            row.mode == "enforce" or row.parity != "blocked" or row.promotion.eligible
+        ):
+            failures.append(f"gate_unsupported_tool_claimed: {row.gate}")
+        exempt_unsupported_emitter = row_unsupported and row.parity == "blocked"
         if kinds:
             for emitter in row.emitters:
+                if (
+                    exempt_unsupported_emitter
+                    and MANIFEST_BY_KIND.get(emitter.kind) in unsupported_set
+                ):
+                    continue
                 if emitter.kind not in kinds:
-                    bridge = (
-                        "adapters/dsh/lib/events.js"
-                        if adapter_id == "dsh"
-                        else f"the {adapter_id} host bridge and captured fixtures"
-                    )
+                    if adapter_id == "dsh":
+                        bridge = "adapters/dsh/lib/events.js"
+                    elif adapter_id == "antigravity":
+                        bridge = (
+                            "python/src/pact_harness/adapters/antigravity.py "
+                            "(EMITTED_EVENTS/UNSUPPORTED_EVENTS)"
+                        )
+                    else:
+                        bridge = f"the {adapter_id} host bridge and captured fixtures"
                     failures.append(
                         f"gate_emitter_unwitnessed: {row.gate} kind {emitter.kind} "
                         f"is not declared in {bridge}"
@@ -730,6 +775,11 @@ def evaluate_matrix(
         # look wired in the matrix and never fire.
         if emitted_hooks is not None:
             for emitter in row.emitters:
+                if (
+                    exempt_unsupported_emitter
+                    and MANIFEST_BY_KIND.get(emitter.kind) in unsupported_set
+                ):
+                    continue
                 expected_hook = emitted_hooks.get(emitter.kind)
                 if expected_hook is not None and expected_hook != emitter.dsh_hook:
                     failures.append(
@@ -760,14 +810,17 @@ def evaluate_matrix(
 
     # Drift is bidirectional: an entry only one side names is drift too,
     # otherwise an edit that ADDS or REMOVES a gate reads as agreement.
-    for gate_id in sorted(set(profile_table) | set(activation_table)):
-        patch_value = profile_table.get(gate_id, "absent")
-        activation_value = activation_table.get(gate_id, "absent")
-        if patch_value != activation_value:
-            warnings.append(
-                f"gate_mode_drift: {gate_id} "
-                f"patch={patch_value} activation={activation_value}"
-            )
+    # Only compare when both a profile and an activation record exist: a fresh
+    # install with activation=None has no recorded runtime truth to drift from.
+    if isinstance(profile, Mapping) and isinstance(activation, Mapping):
+        for gate_id in sorted(set(profile_table) | set(activation_table)):
+            patch_value = profile_table.get(gate_id, "absent")
+            activation_value = activation_table.get(gate_id, "absent")
+            if patch_value != activation_value:
+                warnings.append(
+                    f"gate_mode_drift: {gate_id} "
+                    f"patch={patch_value} activation={activation_value}"
+                )
     if isinstance(profile, Mapping) and "__global__" in activation_modes:
         patch_mode = profile.get("mode")
         recorded_mode = activation_modes["__global__"]

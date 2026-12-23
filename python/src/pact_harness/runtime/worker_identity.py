@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -91,9 +92,17 @@ def _entries(root: Path) -> tuple[tuple[str, Path], ...]:
     return files
 
 
+def _resolve_plugin_root(plugin_root: Path) -> Path:
+    """Resolve ``plugin_root``, converting OS/loop/NUL errors into ``TreeUnstableError``."""
+    try:
+        return Path(plugin_root).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise TreeUnstableError(f"cannot resolve plugin root {plugin_root}: {exc}") from exc
+
+
 def tree_stamp(plugin_root: Path) -> tuple[tuple[str, int, int], ...]:
     """The cheap identity check: every hooks file's path, size and mtime."""
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     stamp: list[tuple[str, int, int]] = []
     for relative, path in _entries(root):
         try:
@@ -107,7 +116,7 @@ def tree_stamp(plugin_root: Path) -> tuple[tuple[str, int, int], ...]:
 
 def digest_of(plugin_root: Path) -> str:
     """Hash the tree's content. Callers use tree_digest, not this per call."""
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     hasher = hashlib.sha256()
     for relative, path in _entries(root):
         try:
@@ -134,7 +143,7 @@ def tree_digest(plugin_root: Path) -> str:
     of stat calls in the steady state. The mtime_ns granularity is the honest
     limit: a content change that preserves both size and mtime_ns is not seen.
     """
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     stamp = tree_stamp(root)
     cached = _DIGEST_CACHE.get(root)
     if cached is not None and cached[0] == stamp:
@@ -152,14 +161,14 @@ def clear_cache() -> None:
 
 def pin_identity(plugin_root: Path) -> dict[str, str]:
     """The pin that describes this tree, when a harness checkout is above it."""
-    root = plugin_root.resolve()
+    root = _resolve_plugin_root(plugin_root)
     for candidate in (root, *root.parents):
         pin_path = candidate / PIN_RELATIVE
         if not pin_path.is_file():
             continue
         try:
             data = json.loads(pin_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if not isinstance(data, dict):
             continue
@@ -182,10 +191,11 @@ def pin_label(pin: Mapping[str, str]) -> str:
 
 def identity_payload(plugin_root: Path) -> dict[str, Any]:
     """The worker's identity: tree digest plus the pin describing it."""
+    root = _resolve_plugin_root(plugin_root)
     return {
-        "digest": tree_digest(plugin_root),
-        "pin": pin_identity(plugin_root),
-        "plugin_root": str(plugin_root.resolve()),
+        "digest": tree_digest(root),
+        "pin": pin_identity(root),
+        "plugin_root": str(root),
     }
 
 
@@ -271,19 +281,77 @@ def write_identity_record(
         }
     )
     path = identity_record_path(socket_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # A SIGKILLed worker cannot remove its own record; reap dead siblings now.
     _prune_dead_identity_records(socket_path)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    if hasattr(os, "O_CLOEXEC"):
+        flags |= os.O_CLOEXEC
+    fd = -1
+    created = False
+    try:
+        fd = os.open(str(temporary), flags, 0o600)
+        created = True
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        os.replace(temporary, path)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if created:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+        raise
     return path
 
 
-def remove_identity_record(socket_path: Path) -> None:
-    """Remove the record when the worker exits; absence is not an error."""
+def remove_identity_record(
+    socket_path: Path, *, expected_pid: int | None = None
+) -> None:
+    """Remove the record when the worker exits; absence is not an error.
+
+    When ``expected_pid`` is supplied, unlinks the identity file ONLY when its
+    recorded ``pid`` matches ``expected_pid`` and the inode has not changed, so
+    an older or orphaned worker never removes a replacement worker's record.
+    """
+    path = identity_record_path(socket_path)
+    if expected_pid is not None:
+        try:
+            opened = read_regular_file(path, max_bytes=WORKER_RECORD_MAX_BYTES)
+        except (RecordReadError, OSError):
+            return
+        if opened is None:
+            return
+        raw, info = opened
+        try:
+            record = json.loads(raw.decode("utf-8"))
+        except (RecursionError, ValueError, OSError):
+            return
+        if not isinstance(record, dict):
+            return
+        recorded_pid = record.get("pid")
+        if (
+            not isinstance(recorded_pid, int)
+            or isinstance(recorded_pid, bool)
+            or recorded_pid != expected_pid
+        ):
+            return
+        try:
+            fresh = os.lstat(str(path))
+        except OSError:
+            return
+        if (fresh.st_dev, fresh.st_ino) != (info.st_dev, info.st_ino):
+            return
     try:
-        identity_record_path(socket_path).unlink()
+        path.unlink()
     except FileNotFoundError:
         pass
 
@@ -411,6 +479,55 @@ def _short_digest(value: Any) -> str:
     return value[:12] if isinstance(value, str) and value else "unreadable"
 
 
+def _stale_finding_for_record(
+    record: Mapping[str, Any],
+    current: Mapping[str, Any],
+    *,
+    fallback_socket: str = "unknown socket",
+) -> str | None:
+    """Inspect one identity record against ``current``; return a finding or None.
+
+    Enforces ``_pid_owns_record`` (which checks ``MAX_PID`` to prevent
+    ``OverflowError``, liveness, and non-truncating command-line socket
+    ownership to filter reused PIDs).
+    """
+    ownership_record = record
+    raw_socket = record.get("socket")
+    if (
+        (not isinstance(raw_socket, str) or not raw_socket)
+        and fallback_socket
+        and fallback_socket != "unknown socket"
+    ):
+        ownership_record = dict(record)
+        ownership_record["socket"] = fallback_socket
+    if not _pid_owns_record(ownership_record):
+        return None
+    pid = record.get("pid")
+    started_digest = record.get("digest")
+    started_pin = record.get("pin") if isinstance(record.get("pin"), dict) else {}
+    recorded_root = record.get("plugin_root")
+    current_digest = current["digest"]
+    current_pin = current["pin"]
+    current_root = current["plugin_root"]
+    reasons: list[str] = []
+    if started_digest != current_digest:
+        reasons.append(
+            f"digest {_short_digest(started_digest)} -> {_short_digest(current_digest)}"
+        )
+    if started_pin != current_pin:
+        reasons.append(
+            f"pin {pin_label(started_pin)} -> {pin_label(current_pin)}"
+        )
+    if isinstance(recorded_root, str) and recorded_root != current_root:
+        reasons.append(f"plugin root {recorded_root} -> {current_root}")
+    if not reasons:
+        return None
+    if started_digest == current_digest:
+        reasons.insert(0, "digest matches")
+    socket_label = raw_socket if isinstance(raw_socket, str) and raw_socket else fallback_socket
+    return f"stale_worker: pid {pid} ({socket_label}): " + "; ".join(reasons)
+
+
 def stale_worker_findings(state_root: Path, plugin_root: Path) -> list[str]:
     """Report live workers whose identity differs from this tree.
 
@@ -421,37 +538,57 @@ def stale_worker_findings(state_root: Path, plugin_root: Path) -> list[str]:
     TreeUnstableError for the doctor to report.
     """
     current = identity_payload(plugin_root)
-    current_digest = current["digest"]
-    current_pin = current["pin"]
-    current_root = current["plugin_root"]
     findings: list[str] = []
     for record in worker_records(state_root):
-        if not _pid_owns_record(record):
-            continue
-        pid = record.get("pid")
-        started_digest = record.get("digest")
-        started_pin = record.get("pin") if isinstance(record.get("pin"), dict) else {}
-        recorded_root = record.get("plugin_root")
-        reasons: list[str] = []
-        if started_digest != current_digest:
-            reasons.append(
-                f"digest {_short_digest(started_digest)} -> {_short_digest(current_digest)}"
-            )
-        if started_pin != current_pin:
-            reasons.append(
-                f"pin {pin_label(started_pin)} -> {pin_label(current_pin)}"
-            )
-        if isinstance(recorded_root, str) and recorded_root != current_root:
-            reasons.append(f"plugin root {recorded_root} -> {current_root}")
-        if not reasons:
-            continue
-        if started_digest == current_digest:
-            reasons.insert(0, "digest matches")
-        findings.append(
-            "stale_worker: pid "
-            f"{pid} ({record.get('socket', 'unknown socket')}): " + "; ".join(reasons)
-        )
+        finding = _stale_finding_for_record(record, current)
+        if finding is not None:
+            findings.append(finding)
     return findings
+
+
+def stale_findings_for_socket(
+    socket_path: Path,
+    plugin_root: Path,
+    *,
+    state_root: Path | None = None,
+) -> list[str]:
+    """Report a stale live worker for one explicit socket path (e.g. custom ``warmSocket``).
+
+    Skips ``*.sock`` sockets inside ``<state_root>/<WORKER_DIR>`` when
+    ``state_root`` is supplied (already covered by :func:`stale_worker_findings`),
+    while still inspecting non-``.sock`` custom sockets under that directory
+    (R17-N1). Enforces the exact same bounded symlink-safe file read,
+    ``MAX_PID`` guard, and PID-reuse command-line ownership check as
+    :func:`stale_worker_findings`.
+    """
+    rec_path = identity_record_path(socket_path)
+    if state_root is not None:
+        try:
+            if (
+                rec_path.parent.resolve() == (Path(state_root) / WORKER_DIR).resolve()
+                and rec_path.name.endswith(".sock.identity.json")
+            ):
+                return []
+        except (OSError, RuntimeError):
+            pass
+    try:
+        opened = read_regular_file(rec_path, max_bytes=WORKER_RECORD_MAX_BYTES)
+    except (RecordReadError, OSError):
+        return []
+    if opened is None:
+        return []
+    raw, _ = opened
+    try:
+        record = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return []
+    if not isinstance(record, dict):
+        return []
+    current = identity_payload(plugin_root)
+    finding = _stale_finding_for_record(
+        record, current, fallback_socket=str(socket_path)
+    )
+    return [finding] if finding is not None else []
 
 
 def worker_identity_limit() -> str:
@@ -483,6 +620,7 @@ __all__ = [
     "pin_identity",
     "pin_label",
     "remove_identity_record",
+    "stale_findings_for_socket",
     "stale_worker_findings",
     "tree_digest",
     "tree_stamp",

@@ -28,7 +28,13 @@ import * as events from '../lib/events.js';
 import * as tasks from '../lib/tasks.js';
 import * as team from '../lib/team.js';
 import { sessionsRootFor } from '../lib/reconcile.js';
-import { HarnessWorker } from '../lib/worker.js';
+import { writeForgeReadinessRecord } from '../lib/forge_readiness.js';
+import {
+  HarnessWorker,
+  ensurePrivateHarnessDir,
+  isCwdOrHome,
+  socketPathFor,
+} from '../lib/worker.js';
 
 export function fakeCtx(services = {}) {
   const listeners = new Map();
@@ -2061,6 +2067,518 @@ test('the activation record carries gates, tools, services and vendor modes', ()
   }
 });
 
+test('recordActivation and writeForgeReadinessRecord create pact-harness at 0o700 under umask 0002', () => {
+  const activationRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-umask-act-'));
+  const forgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-umask-forge-'));
+  const previousUmask = process.umask(0o002);
+  try {
+    recordActivation(normalizeConfig({ stateRoot: activationRoot }));
+    const actDir = path.join(activationRoot, 'pact-harness');
+    const actFile = path.join(actDir, 'dsh-activation.json');
+    assert.equal(fs.statSync(actDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(actFile).mode & 0o777, 0o600);
+
+    writeForgeReadinessRecord(forgeRoot, { schemaVersion: 1, ok: true });
+    const forgeDir = path.join(forgeRoot, 'pact-harness');
+    const forgeFile = path.join(forgeDir, 'forge-readiness.json');
+    assert.equal(fs.statSync(forgeDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(forgeFile).mode & 0o777, 0o600);
+  } finally {
+    process.umask(previousUmask);
+    fs.rmSync(activationRoot, { recursive: true, force: true });
+    fs.rmSync(forgeRoot, { recursive: true, force: true });
+  }
+});
+
+test('recordActivation tightens pre-existing 0o755 dir and 0o644 file atomically with no temp residue', () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-tighten-'));
+  try {
+    const actDir = path.join(stateRoot, 'pact-harness');
+    const actFile = path.join(actDir, 'dsh-activation.json');
+    fs.mkdirSync(actDir, { recursive: true });
+    fs.chmodSync(actDir, 0o755);
+    fs.writeFileSync(actFile, '{"stale":true}\n');
+    fs.chmodSync(actFile, 0o644);
+    assert.equal(fs.statSync(actDir).mode & 0o777, 0o755);
+    assert.equal(fs.statSync(actFile).mode & 0o777, 0o644);
+
+    recordActivation(normalizeConfig({ stateRoot }), {
+      gates: { git_commit_check: 'enforce' },
+    });
+
+    assert.equal(fs.statSync(actDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(actFile).mode & 0o777, 0o600);
+    const onDisk = JSON.parse(fs.readFileSync(actFile, 'utf8'));
+    assert.equal(onDisk.schemaVersion, 1);
+    assert.deepEqual(onDisk.gates, { git_commit_check: 'enforce' });
+    assert.deepEqual(fs.readdirSync(actDir), ['dsh-activation.json']);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('writeForgeReadinessRecord tightens pre-existing 0o755 pact-harness dir to 0o700', () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-forge-tighten-'));
+  try {
+    const harnessDir = path.join(stateRoot, 'pact-harness');
+    fs.mkdirSync(harnessDir, { recursive: true });
+    fs.chmodSync(harnessDir, 0o755);
+    assert.equal(fs.statSync(harnessDir).mode & 0o777, 0o755);
+
+    const written = writeForgeReadinessRecord(stateRoot, { schemaVersion: 1, ok: true });
+    assert.equal(fs.statSync(harnessDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(written).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(fs.readFileSync(written, 'utf8')), { schemaVersion: 1, ok: true });
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('HarnessWorker start tightens pre-existing 0o755 pact-harness dir to 0o700', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-worker-tighten-'));
+  const harnessDir = path.join(stateRoot, 'pact-harness');
+  const worker = new HarnessWorker({
+    stateRoot,
+    python: process.execPath,
+    startTimeoutMs: 500,
+  });
+  try {
+    fs.mkdirSync(harnessDir, { recursive: true });
+    fs.chmodSync(harnessDir, 0o755);
+    assert.equal(fs.statSync(harnessDir).mode & 0o777, 0o755);
+
+    await assert.rejects(() => worker.start());
+    assert.equal(fs.statSync(harnessDir).mode & 0o777, 0o700);
+  } finally {
+    worker.stop();
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('R13-N4/R24-C-N4: recordActivation, writeForgeReadinessRecord, and HarnessWorker refuse a symlinked pact-harness dir without writing or chmodding its target', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-symlink-chmod-'));
+  const targetDir = path.join(scratch, 'outside-target');
+  const stateRoot = path.join(scratch, 'state-root');
+  const harnessLink = path.join(stateRoot, 'pact-harness');
+  const worker = new HarnessWorker({
+    stateRoot,
+    python: process.execPath,
+    startTimeoutMs: 500,
+  });
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.chmodSync(targetDir, 0o755);
+    fs.mkdirSync(stateRoot, { recursive: true });
+    fs.symlinkSync(targetDir, harnessLink, 'dir');
+    assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
+
+    assert.throws(
+      () => recordActivation(normalizeConfig({ stateRoot }), { pid: process.pid }),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
+    assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
+    assert.deepEqual(fs.readdirSync(targetDir), []);
+
+    assert.throws(
+      () => writeForgeReadinessRecord(stateRoot, { schemaVersion: 1, ok: true }),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
+    assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
+    assert.deepEqual(fs.readdirSync(targetDir), []);
+
+    await assert.rejects(
+      () => worker.start(),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
+    assert.equal(fs.statSync(targetDir).mode & 0o777, 0o755);
+    assert.deepEqual(fs.readdirSync(targetDir), []);
+  } finally {
+    worker.stop();
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('R24-C-N4: pact-harness refuses dangling symlinks, non-directories, and symlinked activation/forge record targets while preserving 0700/0600 on real dirs', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-r24-c-n4-'));
+  try {
+    // 1) Dangling symlink at <stateRoot>/pact-harness is refused cleanly.
+    const danglingRoot = path.join(scratch, 'dangling-root');
+    fs.mkdirSync(danglingRoot, { recursive: true });
+    fs.symlinkSync(path.join(scratch, 'missing-target'), path.join(danglingRoot, 'pact-harness'), 'dir');
+    assert.throws(
+      () => recordActivation(normalizeConfig({ stateRoot: danglingRoot })),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
+    assert.throws(
+      () => writeForgeReadinessRecord(danglingRoot, { schemaVersion: 1, ok: true }),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
+    assert.equal(fs.existsSync(path.join(scratch, 'missing-target')), false);
+
+    // 2) Regular file at <stateRoot>/pact-harness is refused cleanly.
+    const fileRoot = path.join(scratch, 'file-root');
+    fs.mkdirSync(fileRoot, { recursive: true });
+    fs.writeFileSync(path.join(fileRoot, 'pact-harness'), 'not a dir\n');
+    assert.throws(
+      () => recordActivation(normalizeConfig({ stateRoot: fileRoot })),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
+
+    // 3) Symlinked destination record file inside a real pact-harness/ dir is refused without touching target.
+    const recLinkRoot = path.join(scratch, 'reclink-root');
+    const recDir = path.join(recLinkRoot, 'pact-harness');
+    const victim = path.join(scratch, 'victim.json');
+    fs.mkdirSync(recDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(victim, '{"victim":true}\n');
+    fs.symlinkSync(victim, path.join(recDir, 'dsh-activation.json'));
+    fs.symlinkSync(victim, path.join(recDir, 'forge-readiness.json'));
+    assert.throws(
+      () => recordActivation(normalizeConfig({ stateRoot: recLinkRoot })),
+      /refusing symlinked activation record path/,
+    );
+    assert.throws(
+      () => writeForgeReadinessRecord(recLinkRoot, { schemaVersion: 1, ok: true }),
+      /refusing symlinked forge readiness record path/,
+    );
+    assert.equal(fs.readFileSync(victim, 'utf8'), '{"victim":true}\n');
+
+    // 4) Legitimate 0o755 directory is tightened atomically via fchmodSync to 0o700 with 0o600 record,
+    //    and rapid back-to-back writeForgeReadinessRecord() calls never collide on O_CREAT|O_EXCL temp names.
+    const realRoot = path.join(scratch, 'real-root');
+    const realDir = path.join(realRoot, 'pact-harness');
+    fs.mkdirSync(realDir, { recursive: true });
+    fs.chmodSync(realDir, 0o755);
+    recordActivation(normalizeConfig({ stateRoot: realRoot }), { pid: process.pid });
+    assert.equal(fs.statSync(realDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(realDir, 'dsh-activation.json')).mode & 0o777, 0o600);
+
+    const firstForge = writeForgeReadinessRecord(realRoot, { schemaVersion: 1, seq: 1 });
+    const secondForge = writeForgeReadinessRecord(realRoot, { schemaVersion: 1, seq: 2 });
+    assert.equal(firstForge, secondForge);
+    assert.equal(fs.statSync(secondForge).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(fs.readFileSync(secondForge, 'utf8')), { schemaVersion: 1, seq: 2 });
+    assert.deepEqual(fs.readdirSync(realDir).sort(), ['dsh-activation.json', 'forge-readiness.json']);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('R25-C-S3/R26-B1/R26-B2/R26-S1: ensurePrivateHarnessDir refuses writable/special-bit/non-dedicated/HOME/CWD/sticky dirs before spawn without destructive fchmod', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-r26-neg-'));
+  const workers = [];
+  const noSpawnPython = '/nonexistent-pact-python-must-not-spawn';
+  const previousHome = process.env.HOME;
+  const previousCwd = process.cwd();
+  try {
+    // 1) Pre-existing 0o775 and 0o777 pact-harness dirs are refused across all 3 entrypoints.
+    for (const badMode of [0o775, 0o777]) {
+      const root = path.join(scratch, `bad-write-${badMode.toString(8)}`);
+      const harnessDir = path.join(root, 'pact-harness');
+      fs.mkdirSync(harnessDir, { recursive: true });
+      fs.chmodSync(harnessDir, badMode);
+      assert.equal(fs.statSync(harnessDir).mode & 0o7777, badMode);
+
+      assert.throws(
+        () => recordActivation(normalizeConfig({ stateRoot: root }), { pid: process.pid }),
+        /refusing group- or world-writable pact-harness directory/,
+      );
+      assert.throws(
+        () => writeForgeReadinessRecord(root, { schemaVersion: 1, ok: true }),
+        /refusing group- or world-writable pact-harness directory/,
+      );
+      const badWorker = new HarnessWorker({
+        stateRoot: root,
+        python: noSpawnPython,
+        startTimeoutMs: 500,
+      });
+      workers.push(badWorker);
+      await assert.rejects(
+        () => badWorker.start(),
+        /refusing group- or world-writable pact-harness directory/,
+      );
+      assert.equal(fs.statSync(harnessDir).mode & 0o7777, badMode);
+      assert.deepEqual(fs.readdirSync(harnessDir), []);
+    }
+
+    // 2) R26-S1: Pre-existing special mode bits (0o1700 sticky, 0o1777 sticky+writable, 0o2700 setgid)
+    //    on pact-harness dirs are refused across all 3 entrypoints with mode unchanged.
+    for (const specialMode of [0o1700, 0o1777, 0o2700]) {
+      const root = path.join(scratch, `bad-special-${specialMode.toString(8)}`);
+      const harnessDir = path.join(root, 'pact-harness');
+      fs.mkdirSync(harnessDir, { recursive: true });
+      fs.chmodSync(harnessDir, specialMode);
+      const appliedMode = fs.statSync(harnessDir).mode & 0o7777;
+      assert.equal(appliedMode, specialMode);
+
+      assert.throws(
+        () => recordActivation(normalizeConfig({ stateRoot: root }), { pid: process.pid }),
+        /refusing pact-harness directory with special mode bits/,
+      );
+      assert.throws(
+        () => writeForgeReadinessRecord(root, { schemaVersion: 1, ok: true }),
+        /refusing pact-harness directory with special mode bits/,
+      );
+      const specialWorker = new HarnessWorker({
+        stateRoot: root,
+        python: noSpawnPython,
+        startTimeoutMs: 500,
+      });
+      workers.push(specialWorker);
+      await assert.rejects(
+        () => specialWorker.start(),
+        /refusing pact-harness directory with special mode bits/,
+      );
+      assert.equal(fs.statSync(harnessDir).mode & 0o7777, appliedMode);
+      assert.deepEqual(fs.readdirSync(harnessDir), []);
+    }
+
+    // 3) Symlinked and regular-file custom non-pact-harness socketDirs are refused before spawn.
+    const symlinkTarget = path.join(scratch, 'custom-target');
+    const symlinkSockDir = path.join(scratch, 'custom-link');
+    fs.mkdirSync(symlinkTarget, { recursive: true });
+    fs.chmodSync(symlinkTarget, 0o755);
+    fs.symlinkSync(symlinkTarget, symlinkSockDir, 'dir');
+    const symlinkWorker = new HarnessWorker({
+      stateRoot: path.join(scratch, 'sr-link'),
+      socketPath: path.join(symlinkSockDir, 'custom.sock'),
+      python: noSpawnPython,
+      startTimeoutMs: 500,
+    });
+    workers.push(symlinkWorker);
+    await assert.rejects(
+      () => symlinkWorker.start(),
+      /refusing symlinked or non-directory socket path/,
+    );
+    assert.equal(fs.statSync(symlinkTarget).mode & 0o777, 0o755);
+
+    const fileSockDir = path.join(scratch, 'custom-file');
+    fs.writeFileSync(fileSockDir, 'not a dir\n');
+    const fileWorker = new HarnessWorker({
+      stateRoot: path.join(scratch, 'sr-file'),
+      socketPath: path.join(fileSockDir, 'custom.sock'),
+      python: noSpawnPython,
+      startTimeoutMs: 500,
+    });
+    workers.push(fileWorker);
+    await assert.rejects(
+      () => fileWorker.start(),
+      /refusing symlinked or non-directory socket path/,
+    );
+
+    // 4) Invalid socketPath with literal ".." / "." segments, "."/".." basename, or trailing slash is refused before spawn,
+    //    and R27-S1 embedded "/." and trailing "/" on symlinks are refused without touching symlink targets.
+    for (const badSocket of [
+      `${scratch}/../escape.sock`,
+      `${symlinkSockDir}/./custom.sock`,
+      `${scratch}/.`,
+      `${scratch}/..`,
+      `${scratch}/trailing-dir/`,
+    ]) {
+      const badSockWorker = new HarnessWorker({
+        stateRoot: path.join(scratch, 'sr-bad-sock'),
+        socketPath: badSocket,
+        python: noSpawnPython,
+        startTimeoutMs: 500,
+      });
+      workers.push(badSockWorker);
+      await assert.rejects(() => badSockWorker.start(), /refusing invalid warm socket path/);
+    }
+    assert.equal(fs.statSync(symlinkTarget).mode & 0o777, 0o755);
+
+    const pactLinkTarget = path.join(scratch, 'pact-link-target');
+    const pactLinkParent = path.join(scratch, 'pact-link-parent');
+    const symlinkPactHarness = path.join(pactLinkParent, 'pact-harness');
+    fs.mkdirSync(pactLinkTarget, { recursive: true });
+    fs.chmodSync(pactLinkTarget, 0o755);
+    fs.mkdirSync(pactLinkParent, { recursive: true });
+    fs.symlinkSync(pactLinkTarget, symlinkPactHarness, 'dir');
+    assert.throws(
+      () => ensurePrivateHarnessDir(`${symlinkPactHarness}/`),
+      /refusing symlinked or non-directory pact-harness path/,
+    );
+    assert.equal(fs.statSync(pactLinkTarget).mode & 0o777, 0o755);
+    for (const dotBypass of [`${symlinkPactHarness}/.`, `${symlinkPactHarness}/./`, '/.', './']) {
+      assert.throws(
+        () => ensurePrivateHarnessDir(dotBypass),
+        /refusing relative dot segment/,
+      );
+    }
+    assert.equal(fs.statSync(pactLinkTarget).mode & 0o777, 0o755);
+
+    // 5) R26-B1: Pre-existing 0o775/0o777 and 0o755 custom non-pact-harness socketDirs are
+    //    refused before spawn WITHOUT destructive fchmodSync.
+    for (const [mode, expected] of [
+      [0o775, /refusing group- or world-writable socket directory/],
+      [0o777, /refusing group- or world-writable socket directory/],
+      [0o755, /refusing overly permissive socket directory mode 0o755/],
+    ]) {
+      const customDir = path.join(scratch, `custom-${mode.toString(8)}`);
+      fs.mkdirSync(customDir, { recursive: true });
+      fs.chmodSync(customDir, mode);
+      const customWorker = new HarnessWorker({
+        stateRoot: path.join(scratch, `sr-custom-${mode.toString(8)}`),
+        socketPath: path.join(customDir, 'custom.sock'),
+        python: noSpawnPython,
+        startTimeoutMs: 500,
+      });
+      workers.push(customWorker);
+      await assert.rejects(() => customWorker.start(), expected);
+      assert.equal(fs.statSync(customDir).mode & 0o7777, mode);
+    }
+
+    // 6) R26-B1: Simulated $HOME (0o755) and CWD (even when named pact-harness at 0o755)
+    //    are refused before spawn WITHOUT mutating their permissions.
+    const fakeHome = path.join(scratch, 'fake-home');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.chmodSync(fakeHome, 0o755);
+    process.env.HOME = fakeHome;
+    const homeWorker = new HarnessWorker({
+      stateRoot: path.join(scratch, 'sr-home'),
+      socketPath: path.join(fakeHome, 'home.sock'),
+      python: noSpawnPython,
+      startTimeoutMs: 500,
+    });
+    workers.push(homeWorker);
+    await assert.rejects(
+      () => homeWorker.start(),
+      /refusing overly permissive socket directory mode 0o755/,
+    );
+    assert.equal(fs.statSync(fakeHome).mode & 0o7777, 0o755);
+
+    const cwdRoot = path.join(scratch, 'cwd-root');
+    const cwdPactDir = path.join(cwdRoot, 'pact-harness');
+    fs.mkdirSync(cwdPactDir, { recursive: true });
+    fs.chmodSync(cwdPactDir, 0o755);
+    process.chdir(cwdPactDir);
+    const cwdWorker = new HarnessWorker({
+      stateRoot: cwdRoot,
+      python: noSpawnPython,
+      startTimeoutMs: 500,
+    });
+    workers.push(cwdWorker);
+    await assert.rejects(
+      () => cwdWorker.start(),
+      /refusing overly permissive pact-harness directory mode 0o755/,
+    );
+    assert.throws(
+      () => recordActivation(normalizeConfig({ stateRoot: cwdRoot }), { pid: process.pid }),
+      /refusing overly permissive pact-harness directory mode 0o755/,
+    );
+    assert.throws(
+      () => writeForgeReadinessRecord(cwdRoot, { schemaVersion: 1, ok: true }),
+      /refusing overly permissive pact-harness directory mode 0o755/,
+    );
+    assert.equal(fs.statSync(cwdPactDir).mode & 0o7777, 0o755);
+
+    // 7) R26-B2: Foreign-owned sticky /tmp (uid 0) AND self-owned 0o1777 sticky custom dir
+    //    are both refused before spawn (100% aligned with warm.py:505-512).
+    if (fs.existsSync('/tmp') && !fs.lstatSync('/tmp').isSymbolicLink()) {
+      const tmpWorker = new HarnessWorker({
+        stateRoot: path.join(scratch, 'sr-tmp'),
+        socketPath: path.join('/tmp', `pact-dsh-tmp-${process.pid}.sock`),
+        python: noSpawnPython,
+        startTimeoutMs: 500,
+      });
+      workers.push(tmpWorker);
+      await assert.rejects(
+        () => tmpWorker.start(),
+        /refusing socket directory (not owned by current user|with special mode bits)/,
+      );
+    }
+
+    const stickyCustom = path.join(scratch, 'sticky-custom');
+    fs.mkdirSync(stickyCustom, { recursive: true });
+    fs.chmodSync(stickyCustom, 0o1777);
+    assert.equal(fs.statSync(stickyCustom).mode & 0o7777, 0o1777);
+    const stickyWorker = new HarnessWorker({
+      stateRoot: path.join(scratch, 'sr-sticky'),
+      socketPath: path.join(stickyCustom, 'sticky.sock'),
+      python: noSpawnPython,
+      startTimeoutMs: 500,
+    });
+    workers.push(stickyWorker);
+    await assert.rejects(
+      () => stickyWorker.start(),
+      /refusing socket directory with special mode bits 0o1777/,
+    );
+    assert.equal(fs.statSync(stickyCustom).mode & 0o7777, 0o1777);
+  } finally {
+    process.chdir(previousCwd);
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    for (const worker of workers) worker.stop();
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test(
+  'R26-B1/R26-B2/R26-S1: real pact_harness serve starts and stops cleanly for 0o700 custom, newly created custom, and legacy 0o755 pact-harness dirs',
+  { skip: !engineAvailable() },
+  async () => {
+    const scratch = fs.mkdtempSync(path.join('/tmp', 'pact-r26-live-'));
+    const workers = [];
+    try {
+      // (a) Pre-existing 0o700 custom socketDir starts real pact_harness serve cleanly.
+      const existing700Dir = path.join(scratch, 'c700');
+      fs.mkdirSync(existing700Dir, { mode: 0o700 });
+      fs.chmodSync(existing700Dir, 0o700);
+      const sockA = path.join(existing700Dir, 'a.sock');
+      const workerA = new HarnessWorker({
+        python: TEST_PYTHON,
+        pluginRoot,
+        stateRoot: path.join(scratch, 'sra'),
+        socketPath: sockA,
+        env: workerEnv(pythonRoot),
+        timeoutMs: 30000,
+      });
+      workers.push(workerA);
+      await workerA.start();
+      assert.equal(fs.lstatSync(sockA).isSocket(), true);
+      assert.equal(fs.statSync(existing700Dir).mode & 0o7777, 0o700);
+      workerA.stop();
+
+      // (b) Newly created custom socketDir is created at 0o700 and starts real pact_harness serve cleanly.
+      const freshCustomDir = path.join(scratch, 'cnew');
+      const sockB = path.join(freshCustomDir, 'b.sock');
+      const workerB = new HarnessWorker({
+        python: TEST_PYTHON,
+        pluginRoot,
+        stateRoot: path.join(scratch, 'srb'),
+        socketPath: sockB,
+        env: workerEnv(pythonRoot),
+        timeoutMs: 30000,
+      });
+      workers.push(workerB);
+      await workerB.start();
+      assert.equal(fs.lstatSync(sockB).isSocket(), true);
+      assert.equal(fs.statSync(freshCustomDir).mode & 0o7777, 0o700);
+      workerB.stop();
+
+      // (c) Legacy 0o755 dedicated pact-harness dir is tightened to 0o700 and starts real pact_harness serve cleanly.
+      const srLegacy = path.join(scratch, 'srl');
+      const legacyHarnessDir = path.join(srLegacy, 'pact-harness');
+      fs.mkdirSync(legacyHarnessDir, { recursive: true });
+      fs.chmodSync(legacyHarnessDir, 0o755);
+      assert.equal(fs.statSync(legacyHarnessDir).mode & 0o7777, 0o755);
+      const workerC = new HarnessWorker({
+        python: TEST_PYTHON,
+        pluginRoot,
+        stateRoot: srLegacy,
+        env: workerEnv(pythonRoot),
+        timeoutMs: 30000,
+      });
+      workers.push(workerC);
+      await workerC.start();
+      assert.equal(fs.statSync(legacyHarnessDir).mode & 0o7777, 0o700);
+      assert.equal(fs.lstatSync(workerC.socketPath).isSocket(), true);
+      workerC.stop();
+    } finally {
+      for (const worker of workers) worker.stop();
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+);
+
 test('wire captures the live tool list on agent/created and refreshes the record', async () => {
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-toolcapture-'));
   try {
@@ -2392,4 +2910,344 @@ test('a completion write reaches the post frame with its status alias (G-39)', a
   assert.equal(post.tool.canonical, 'TaskUpdate');
   assert.equal(post.tool.input.status, 'completed', 'the completion status alias must reach the post frame');
   assert.equal(post.tool.input.taskId, 'task-9');
+});
+
+test('R38-S3: recordActivation, writeForgeReadinessRecord, socketPathFor, and HarnessWorker reject raw stateRoot traversal, dot segments, empty, non-string, and NUL before path.join', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-r38-s3-'));
+  const escaped = path.join(scratch, 'escaped');
+  const inner = path.join(scratch, 'inner');
+  const customSockDir = path.join(scratch, 'custom-sock');
+  const noSpawnPython = path.join(scratch, 'no-such-python-r38');
+  try {
+    const badStateRoots = [
+      `${inner}/../escaped`,
+      `${inner}/./sub`,
+      `${inner}/.`,
+      `${inner}/..`,
+      '..',
+      '.',
+      '',
+      '   ',
+      ` ${inner}`,
+      `${inner}\0evil`,
+      123,
+      {},
+    ];
+    for (const badRoot of badStateRoots) {
+      assert.throws(
+        () => recordActivation({ mode: 'shadow', enforceGates: [], stateRoot: badRoot }),
+        /refusing invalid stateRoot/,
+        `recordActivation must refuse ${JSON.stringify(badRoot)}`,
+      );
+      assert.throws(
+        () => writeForgeReadinessRecord(badRoot, { schemaVersion: 1, ok: true }),
+        /refusing invalid stateRoot/,
+        `writeForgeReadinessRecord must refuse ${JSON.stringify(badRoot)}`,
+      );
+      assert.throws(
+        () => socketPathFor(badRoot, process.pid),
+        /refusing invalid stateRoot/,
+        `socketPathFor must refuse ${JSON.stringify(badRoot)}`,
+      );
+      await assert.rejects(
+        async () =>
+          new HarnessWorker({
+            stateRoot: badRoot,
+            python: noSpawnPython,
+            startTimeoutMs: 500,
+          }).start(),
+        /refusing invalid stateRoot/,
+        `HarnessWorker(stateRoot) must refuse ${JSON.stringify(badRoot)}`,
+      );
+      const customWorker = new HarnessWorker({
+        stateRoot: badRoot,
+        socketPath: path.join(customSockDir, 'w.sock'),
+        python: noSpawnPython,
+        startTimeoutMs: 500,
+      });
+      await assert.rejects(
+        () => customWorker.start(),
+        /refusing invalid stateRoot/,
+        `HarnessWorker(stateRoot + socketPath).start() must refuse ${JSON.stringify(badRoot)}`,
+      );
+    }
+
+    // Zero directories or files were created on disk across all rejected inputs.
+    assert.deepEqual(fs.readdirSync(scratch), []);
+    assert.equal(fs.existsSync(escaped), false);
+    assert.equal(fs.existsSync(inner), false);
+    assert.equal(fs.existsSync(customSockDir), false);
+
+    // Positive controls: undefined/null fallback on socketPathFor still uses os.tmpdir(),
+    // and clean stateRoot works on recordActivation + writeForgeReadinessRecord + socketPathFor.
+    assert.ok(socketPathFor(undefined, 999).startsWith(os.tmpdir()));
+    assert.ok(socketPathFor(null, 999).startsWith(os.tmpdir()));
+    const cleanRoot = path.join(scratch, 'clean-state');
+    assert.ok(socketPathFor(cleanRoot, 999).startsWith(path.join(cleanRoot, 'pact-harness')));
+    recordActivation({ mode: 'shadow', enforceGates: [], stateRoot: cleanRoot });
+    writeForgeReadinessRecord(cleanRoot, { schemaVersion: 1, ok: true });
+    assert.equal(fs.existsSync(path.join(cleanRoot, 'pact-harness', 'dsh-activation.json')), true);
+    assert.equal(fs.existsSync(path.join(cleanRoot, 'pact-harness', 'forge-readiness.json')), true);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('R57-C-S1: worker isCwdOrHome / ensurePrivateHarnessDir ignores invalid relative or whitespace HOME, preserves valid absolute HOME, and refuses filesystem root', () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-r57-s1-'));
+  const previousHome = process.env.HOME;
+  const previousCwd = process.cwd();
+  try {
+    // 1) Relative HOME="pact-harness" with cwd == <root> must NOT block tightening legacy 0o755 <root>/pact-harness/.
+    const relRoot = path.join(scratch, 'rel-root');
+    const relDir = path.join(relRoot, 'pact-harness');
+    fs.mkdirSync(relDir, { recursive: true });
+    fs.chmodSync(relDir, 0o755);
+    process.chdir(relRoot);
+    process.env.HOME = 'pact-harness';
+    assert.equal(isCwdOrHome(relDir), false);
+    ensurePrivateHarnessDir(relDir);
+    assert.equal(fs.statSync(relDir).mode & 0o7777, 0o700);
+
+    // 2) Leading-whitespace, non-existent trailing-space, empty, and whitespace-only HOME values
+    //    must NOT match or block tightening legacy 0o755 <root>/pact-harness/.
+    for (const [tag, makeHome] of [
+      ['leading-ws', (dir) => ` ${dir}`],
+      ['trailing-ws-nonexistent', (dir) => `${dir} `],
+      ['empty', () => ''],
+      ['blank', () => '   '],
+    ]) {
+      const wsRoot = path.join(scratch, tag);
+      const wsDir = path.join(wsRoot, 'pact-harness');
+      fs.mkdirSync(wsDir, { recursive: true });
+      fs.chmodSync(wsDir, 0o755);
+      process.env.HOME = makeHome(wsDir);
+      assert.equal(isCwdOrHome(wsDir), false, `${tag} HOME must not match`);
+      ensurePrivateHarnessDir(wsDir);
+      assert.equal(fs.statSync(wsDir).mode & 0o7777, 0o700, `${tag} dir must tighten to 0o700`);
+    }
+
+    // 2b) R58-C-N1: a literal existing trailing-space POSIX home directory matches
+    //     (1:1 parity with Python paths.resolve_safe_home / is_cwd_or_home), while
+    //     leading whitespace on the same directory still fails path.isAbsolute.
+    const trailingHome = path.join(scratch, 'home ');
+    fs.mkdirSync(trailingHome, { recursive: true });
+    process.env.HOME = trailingHome;
+    assert.equal(isCwdOrHome(trailingHome), true);
+    process.env.HOME = ` ${trailingHome}`;
+    assert.equal(isCwdOrHome(trailingHome), false);
+
+    // 3) Valid absolute HOME="<root>/pact-harness" STILL refuses to tighten (0o755 preserved).
+    const validRoot = path.join(scratch, 'valid-home');
+    const validDir = path.join(validRoot, 'pact-harness');
+    fs.mkdirSync(validDir, { recursive: true });
+    fs.chmodSync(validDir, 0o755);
+    process.env.HOME = validDir;
+    assert.equal(isCwdOrHome(validDir), true);
+    assert.throws(
+      () => ensurePrivateHarnessDir(validDir),
+      /refusing overly permissive pact-harness directory mode 0o755/,
+    );
+    assert.equal(fs.statSync(validDir).mode & 0o7777, 0o755);
+
+    // 4) Filesystem root '/' is refused cleanly by both isCwdOrHome and ensurePrivateHarnessDir.
+    assert.equal(isCwdOrHome('/'), true);
+    assert.throws(() => ensurePrivateHarnessDir('/'), /refusing (socket|pact-harness) directory/);
+  } finally {
+    process.chdir(previousCwd);
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('R57-C-B1: HarnessWorker handles SIGTERM-drained stale-tree responses cleanly in #start and #evaluateOnce', async () => {
+  const scratch = fs.mkdtempSync(path.join('/tmp', 'pact-dsh-r57-b1-'));
+  const fakeWorkerBin = path.join(scratch, 'fake-worker.cjs');
+  const workers = [];
+  const sampleEvent = {
+    v: 1,
+    id: 'evt_r57_b1',
+    kind: 'tool.pre',
+    at: new Date().toISOString(),
+    adapter: 'dsh',
+    session: { id: 'sess-r57-b1', cwd: scratch, project_dir: scratch },
+    actor: { role: 'lead', name: 'lead', type: 'pact-orchestrator' },
+    tool: { canonical: 'Bash', native: 'bash', input: { command: 'echo ok' } },
+  };
+  fs.writeFileSync(
+    fakeWorkerBin,
+    [
+      `#!${process.execPath}`,
+      "'use strict';",
+      "const fs = require('node:fs');",
+      "const net = require('node:net');",
+      "const sockIdx = process.argv.indexOf('--socket');",
+      'const socketPath = sockIdx >= 0 ? process.argv[sockIdx + 1] : "";',
+      'const countFile = process.env.FAKE_COUNT_FILE;',
+      'const mode = process.env.FAKE_MODE;',
+      'const evalSignal = process.env.FAKE_EVAL_SIGNAL;',
+      'let gen = 1;',
+      'try {',
+      "  gen = Number(fs.readFileSync(countFile, 'utf8').trim()) + 1;",
+      '} catch {}',
+      'fs.writeFileSync(countFile, String(gen));',
+      'try { fs.unlinkSync(socketPath); } catch {}',
+      'let pendingEvalSocket = null;',
+      'const server = net.createServer((socket) => {',
+      "  let buf = '';",
+      "  socket.setEncoding('utf8');",
+      "  socket.on('data', (chunk) => {",
+      '    buf += chunk;',
+      "    const nl = buf.indexOf('\\n');",
+      '    if (nl === -1) return;',
+      '    const req = JSON.parse(buf.slice(0, nl));',
+      "    buf = buf.slice(nl + 1);",
+      "    if (req.type === 'ping') {",
+      "      if ((mode === 'ping-stale-direct' || mode === 'ping-stale-respawn') && gen === 1) {",
+      '        socket.end(JSON.stringify({',
+      "          type: 'ping',",
+      "          status: 'stale-tree',",
+      "          reason: 'warm worker exiting (sigterm) before dispatch',",
+      "        }) + '\\n');",
+      '        server.close(() => process.exit(0));',
+      '        return;',
+      '      }',
+      "      socket.end(JSON.stringify({ type: 'ping', status: 'ok', gen }) + '\\n');",
+      '      return;',
+      '    }',
+      "    if (req.type === 'evaluate') {",
+      "      if (mode === 'eval-stale-respawn' && gen === 1) {",
+      '        socket.end(JSON.stringify({',
+      "          type: 'evaluate',",
+      "          status: 'stale-tree',",
+      "          reason: 'warm worker exiting (sigterm) before dispatch',",
+      "        }) + '\\n');",
+      '        server.close(() => process.exit(0));',
+      '        return;',
+      '      }',
+      "      if (mode === 'eval-stale-stopped' && gen === 1) {",
+      '        pendingEvalSocket = socket;',
+      "        if (evalSignal) fs.writeFileSync(evalSignal, 'ready');",
+      '        return;',
+      '      }',
+      '      socket.end(JSON.stringify({',
+      "        type: 'evaluate',",
+      "        status: 'ok',",
+      '        envelope: { v: 1, directives: [], meta: { gen } },',
+      "      }) + '\\n');",
+      '    }',
+      '  });',
+      '});',
+      "process.on('SIGTERM', () => {",
+      '  if (pendingEvalSocket) {',
+      '    const sock = pendingEvalSocket;',
+      '    pendingEvalSocket = null;',
+      '    sock.end(JSON.stringify({',
+      "      type: 'evaluate',",
+      "      status: 'stale-tree',",
+      "      reason: 'warm worker exiting (sigterm) before dispatch',",
+      "    }) + '\\n', () => server.close(() => process.exit(0)));",
+      '    return;',
+      '  }',
+      '  server.close(() => process.exit(0));',
+      '});',
+      'server.listen(socketPath);',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  try {
+    // 1) #start: direct start() rejects a SIGTERM-drained ping stale-tree reply (never accepts exiting worker).
+    const directState = path.join(scratch, 'state-ping-direct');
+    const directWorker = new HarnessWorker({
+      python: fakeWorkerBin,
+      stateRoot: directState,
+      startTimeoutMs: 5000,
+      timeoutMs: 5000,
+      env: {
+        ...process.env,
+        FAKE_MODE: 'ping-stale-direct',
+        FAKE_COUNT_FILE: path.join(scratch, 'count-ping-direct'),
+      },
+    });
+    workers.push(directWorker);
+    await assert.rejects(
+      () => directWorker.start(),
+      (err) => err?.staleTree === true,
+      '#start must reject SIGTERM-drained ping stale-tree with a staleTree error',
+    );
+    assert.equal(directWorker.generation, 1);
+
+    // 2) #start via evaluate(): respawns generation 2 cleanly on SIGTERM-drained ping stale-tree.
+    const pingRespawnState = path.join(scratch, 'state-ping-respawn');
+    const pingWorker = new HarnessWorker({
+      python: fakeWorkerBin,
+      stateRoot: pingRespawnState,
+      startTimeoutMs: 5000,
+      timeoutMs: 5000,
+      env: {
+        ...process.env,
+        FAKE_MODE: 'ping-stale-respawn',
+        FAKE_COUNT_FILE: path.join(scratch, 'count-ping-respawn'),
+      },
+    });
+    workers.push(pingWorker);
+    const pingEnv = await pingWorker.evaluate(sampleEvent);
+    assert.deepEqual(pingEnv, { v: 1, directives: [], meta: { gen: 2 } });
+    assert.equal(pingWorker.generation, 2);
+    assert.equal(pingWorker.respawns, 1);
+
+    // 3) #evaluateOnce: respawns generation 2 cleanly on SIGTERM-drained evaluate stale-tree (no 'no envelope' throw).
+    const evalRespawnState = path.join(scratch, 'state-eval-respawn');
+    const evalWorker = new HarnessWorker({
+      python: fakeWorkerBin,
+      stateRoot: evalRespawnState,
+      startTimeoutMs: 5000,
+      timeoutMs: 5000,
+      env: {
+        ...process.env,
+        FAKE_MODE: 'eval-stale-respawn',
+        FAKE_COUNT_FILE: path.join(scratch, 'count-eval-respawn'),
+      },
+    });
+    workers.push(evalWorker);
+    const evalEnv = await evalWorker.evaluate(sampleEvent);
+    assert.deepEqual(evalEnv, { v: 1, directives: [], meta: { gen: 2 } });
+    assert.equal(evalWorker.generation, 2);
+    assert.equal(evalWorker.respawns, 1);
+
+    // 4) Stopped worker receiving SIGTERM-drained evaluate stale-tree refuses to retry or respawn.
+    const stoppedState = path.join(scratch, 'state-eval-stopped');
+    const evalSignal = path.join(scratch, 'eval-in-flight');
+    const stoppedWorker = new HarnessWorker({
+      python: fakeWorkerBin,
+      stateRoot: stoppedState,
+      startTimeoutMs: 5000,
+      timeoutMs: 5000,
+      env: {
+        ...process.env,
+        FAKE_MODE: 'eval-stale-stopped',
+        FAKE_COUNT_FILE: path.join(scratch, 'count-eval-stopped'),
+        FAKE_EVAL_SIGNAL: evalSignal,
+      },
+    });
+    workers.push(stoppedWorker);
+    const pendingEval = stoppedWorker.evaluate(sampleEvent);
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(evalSignal) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(fs.existsSync(evalSignal), true, 'gen-1 worker must receive evaluate before stop()');
+    stoppedWorker.stop();
+    await assert.rejects(
+      () => pendingEval,
+      /worker was stopped during evaluation; not retrying/,
+    );
+    assert.equal(stoppedWorker.generation, 1);
+    assert.equal(stoppedWorker.respawns, 0);
+  } finally {
+    for (const worker of workers) worker.stop();
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 });

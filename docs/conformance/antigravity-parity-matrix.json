@@ -1,0 +1,228 @@
+{
+  "schemaVersion": 1,
+  "adapter": "antigravity",
+  "tier": "T2",
+  "upstream": {
+    "version": "4.9.5",
+    "commit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "events": 13,
+    "registrations": 35,
+    "registeredModules": 29,
+    "asyncRegistrations": 4,
+    "agents": 13,
+    "commands": 14,
+    "compiledCommands": 13,
+    "skills": 21,
+    "packagedSkills": 34,
+    "protocols": 22
+  },
+  "host": {
+    "cliVersion": "1.6.1",
+    "wiredHooks": [
+      "SessionStart",
+      "PreInvocation",
+      "PostInvocation",
+      "PreToolUse",
+      "PostToolUse",
+      "Stop"
+    ],
+    "liveNativeTools": 19,
+    "warmSocket": "PACT_HOME/pact-harness/ag-<sha256(resolved_plugin_root)[:12]>.sock",
+    "boardRoot": "PACT_HOME/antigravity/board/projects/<project-hash>/",
+    "pluginValidation": "agy plugin validate --strict (0 errors, 0 warnings, 34 copied skills, 0 symlinks)"
+  },
+  "policies": {
+    "native": {
+      "disposition": "run",
+      "mitigation": "Normalize the Antigravity hooks.json payload into EventV1, preserve raw evidence, and execute matching unmodified vendored hooks via lazy warm worker or cold engine.",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py",
+        "python/tests/test_antigravity_conformance.py"
+      ]
+    },
+    "synchronous-async": {
+      "disposition": "adapt",
+      "mitigation": "Antigravity hooks.json runs command handlers synchronously. Upstream async observers run inside the bounded hook handler and queue visible directives for PostInvocation/PreInvocation.",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py",
+        "python/tests/test_install_antigravity.py"
+      ]
+    },
+    "gate-certified": {
+      "disposition": "enforce-only-with-witness",
+      "mitigation": "Shadow by default; only git_commit_check is promoted to enforce with proven Claude/Antigravity real-hook verdict parity and pure-stdlib fail-closed PreToolUse shim protection. Tier T2-incompatible gates (acceptance_stall_launcher, dispatch_gate, merge_guard_pre) auto-pin to shadow under --mode enforce.",
+      "witnesses": [
+        "python/tests/test_antigravity_conformance.py",
+        "python/tests/test_antigravity_adapter.py",
+        "python/tests/test_install_antigravity.py"
+      ]
+    },
+    "observation-only": {
+      "disposition": "adapt",
+      "mitigation": "Run PostToolUse/PostToolUseFailure observers using verified Probe C run_command stdout/exit-code extraction and Probe D2 invoke_subagent child-UUID extraction; queue visible notices to antigravity-pending-<session>.jsonl and drain on PostInvocation/PreInvocation.",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py"
+      ]
+    },
+    "board-replacement": {
+      "disposition": "replace-with-mcp-board",
+      "mitigation": "Antigravity has no native TaskCreate/TaskUpdate board or SubagentStop/TaskCompleted hooks. The generalized MCP PACT Board (namespace='antigravity' under PACT_HOME/antigravity/board/) enforces teachback, 6-field HANDOFF, lead acceptance, canonical session-journal.jsonl emission, and safe adoption of bridge-mirrored teams, with post-stdout-flush hook message drain/ack.",
+      "witnesses": [
+        "python/tests/test_antigravity_board.py",
+        "python/tests/test_state_contract.py"
+      ]
+    },
+    "disabled-unsupported-event": {
+      "disposition": "disable",
+      "mitigation": "Honestly declared unsupported in UNSUPPORTED_EVENTS, antigravity-claim-matrix.json, docs/platforms/antigravity.md, and docs/platforms/unsupported.md; never fabricated from unrelated host signals.",
+      "witnesses": [
+        "python/tests/test_event_coverage.py",
+        "python/tests/test_docs_unsupported.py",
+        "python/tests/test_antigravity_conformance.py"
+      ]
+    },
+    "inert-upstream": {
+      "disposition": "shadow-disabled-claim",
+      "mitigation": "Upstream writer ordering makes pin_staleness_gate inert; keep registered in shadow and never claim positive stale-pin denial until fixed upstream.",
+      "witnesses": [
+        "docs/conformance/antigravity-gate-matrix.json",
+        "python/tests/test_antigravity_conformance.py"
+      ]
+    },
+    "advisory-upstream": {
+      "disposition": "shadow",
+      "mitigation": "Run the upstream observer with identical ABI §4 frame semantics; keep control=none non-promotable while the MCP PACT Board owns deterministic task claims.",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py",
+        "docs/conformance/antigravity-gate-matrix.json"
+      ]
+    },
+    "stop-bounded": {
+      "disposition": "adapt",
+      "mitigation": "Do not fabricate background_tasks[] from boolean Stop.fullyIdle. Gate Stop decision='continue' strictly on non-continuation NO_TOOL_CALL turns and emit decision='allow' on all allow paths.",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py"
+      ]
+    },
+    "identity-hybrid": {
+      "disposition": "adapt",
+      "mitigation": "SubagentStart is declared unsupported; deterministic conversationId != rootConversationId classifies child subagents immediately, while parent PostToolUse(invoke_subagent) upgrades child UUIDs to exact TypeName/agentName lazily on subsequent child hooks.",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py",
+        "python/tests/test_event_coverage.py"
+      ]
+    }
+  },
+  "events": [
+    {"event": "UserPromptSubmit", "registrations": 4, "route": "PreInvocation (invocationNum == 0 or omitted)", "supported": true, "policy": "native"},
+    {"event": "SessionStart", "registrations": 2, "route": "SessionStart (quiet for unknown role; active after /pact-bootstrap)", "supported": true, "policy": "native"},
+    {"event": "PreCompact", "registrations": 1, "route": "declared unsupported (manual /pact-refresh or /pact-pause)", "supported": false, "policy": "disabled-unsupported-event"},
+    {"event": "PostCompact", "registrations": 1, "route": "declared unsupported", "supported": false, "policy": "disabled-unsupported-event"},
+    {"event": "PreToolUse", "registrations": 11, "route": "PreToolUse (invoke_subagent/swarm(add) -> agent.spawn.pre; TaskUpdate declared unsupported)", "supported": true, "policy": "gate-certified"},
+    {"event": "SubagentStop", "registrations": 1, "route": "declared unsupported (MCP pact_task_update owns HANDOFF validation/journaling)", "supported": false, "policy": "board-replacement"},
+    {"event": "Stop", "registrations": 1, "route": "Stop (continuationActive + terminationReason gated; no fullyIdle fabrication)", "supported": true, "policy": "stop-bounded"},
+    {"event": "SubagentStart", "registrations": 2, "route": "declared unsupported (rootConversationId + PostToolUse child-UUID map)", "supported": false, "policy": "identity-hybrid"},
+    {"event": "SessionEnd", "registrations": 1, "route": "declared unsupported (manual /pact-wrap-up or /pact-pause)", "supported": false, "policy": "disabled-unsupported-event"},
+    {"event": "TaskCompleted", "registrations": 1, "route": "declared unsupported (MCP board_journal emits canonical agent_handoff)", "supported": false, "policy": "board-replacement"},
+    {"event": "TeammateIdle", "registrations": 1, "route": "declared unsupported (send_message + PostInvocation/PreInvocation board drain)", "supported": false, "policy": "disabled-unsupported-event"},
+    {"event": "PostToolUse", "registrations": 7, "route": "PostToolUse (Probe C run_command stdout; TaskCreate|TaskUpdate declared unsupported)", "supported": true, "policy": "observation-only"},
+    {"event": "PostToolUseFailure", "registrations": 2, "route": "PostToolUse (explicit error or Probe C non-zero run_command exit code)", "supported": true, "policy": "observation-only"}
+  ],
+  "registrations": [
+    {"event": "UserPromptSubmit", "hook": "bootstrap_marker_writer", "matcher": null, "async": false, "status": "reachable", "policy": "native"},
+    {"event": "UserPromptSubmit", "hook": "bootstrap_prompt_gate", "matcher": null, "async": false, "status": "reachable", "policy": "native"},
+    {"event": "UserPromptSubmit", "hook": "missed_wake_scan", "matcher": null, "async": false, "status": "reachable", "policy": "board-replacement"},
+    {"event": "UserPromptSubmit", "hook": "pin_marker_writer", "matcher": null, "async": true, "status": "reachable", "policy": "synchronous-async"},
+    {"event": "SessionStart", "hook": "session_init", "matcher": null, "async": false, "status": "reachable", "policy": "native"},
+    {"event": "SessionStart", "hook": "missed_wake_scan", "matcher": null, "async": false, "status": "reachable", "policy": "board-replacement"},
+    {"event": "PreCompact", "hook": "precompact_state_reminder", "matcher": null, "async": false, "status": "declared-unsupported", "policy": "disabled-unsupported-event"},
+    {"event": "PostCompact", "hook": "postcompact_archive", "matcher": null, "async": false, "status": "declared-unsupported", "policy": "disabled-unsupported-event"},
+    {"event": "PreToolUse", "hook": "acceptance_stall_launcher", "matcher": "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$", "async": false, "status": "reachable", "policy": "gate-certified"},
+    {"event": "PreToolUse", "hook": "bootstrap_gate", "matcher": null, "async": false, "status": "reachable", "policy": "gate-certified"},
+    {"event": "PreToolUse", "hook": "git_commit_check", "matcher": "Bash", "async": false, "status": "reachable", "policy": "gate-certified"},
+    {"event": "PreToolUse", "hook": "merge_guard_pre", "matcher": "Bash", "async": false, "status": "reachable", "policy": "gate-certified"},
+    {"event": "PreToolUse", "hook": "wait_filler_gate", "matcher": "Bash", "async": false, "status": "reachable", "policy": "gate-certified"},
+    {"event": "PreToolUse", "hook": "dispatch_gate", "matcher": "Agent", "async": false, "status": "reachable", "policy": "gate-certified"},
+    {"event": "PreToolUse", "hook": "worktree_guard", "matcher": "Edit|Write", "async": false, "status": "reachable", "policy": "gate-certified"},
+    {"event": "PreToolUse", "hook": "pin_staleness_gate", "matcher": "Edit|Write", "async": false, "status": "reachable", "policy": "inert-upstream"},
+    {"event": "PreToolUse", "hook": "pin_caps_gate", "matcher": "Edit|Write", "async": false, "status": "reachable", "policy": "gate-certified"},
+    {"event": "PreToolUse", "hook": "handoff_ordering_gate", "matcher": "TaskUpdate", "async": false, "status": "declared-unsupported", "policy": "board-replacement"},
+    {"event": "PreToolUse", "hook": "task_claim_gate", "matcher": "Edit|Write|Bash", "async": false, "status": "reachable", "policy": "advisory-upstream"},
+    {"event": "SubagentStop", "hook": "validate_handoff", "matcher": null, "async": false, "status": "declared-unsupported", "policy": "board-replacement"},
+    {"event": "Stop", "hook": "stop_background_gate", "matcher": null, "async": false, "status": "reachable", "policy": "stop-bounded"},
+    {"event": "SubagentStart", "hook": "peer_inject", "matcher": null, "async": false, "status": "declared-unsupported", "policy": "identity-hybrid"},
+    {"event": "SubagentStart", "hook": "roster_writer", "matcher": null, "async": false, "status": "declared-unsupported", "policy": "identity-hybrid"},
+    {"event": "SessionEnd", "hook": "session_end", "matcher": null, "async": true, "status": "declared-unsupported", "policy": "disabled-unsupported-event"},
+    {"event": "TaskCompleted", "hook": "agent_handoff_emitter", "matcher": null, "async": false, "status": "declared-unsupported", "policy": "board-replacement"},
+    {"event": "TeammateIdle", "hook": "teammate_idle", "matcher": null, "async": false, "status": "declared-unsupported", "policy": "disabled-unsupported-event"},
+    {"event": "PostToolUse", "hook": "track_files", "matcher": "Edit|Write|Bash", "async": false, "status": "reachable", "policy": "observation-only"},
+    {"event": "PostToolUse", "hook": "file_tracker", "matcher": "Edit|Write", "async": true, "status": "reachable", "policy": "synchronous-async"},
+    {"event": "PostToolUse", "hook": "merge_guard_post", "matcher": "AskUserQuestion|Bash", "async": false, "status": "reachable", "policy": "observation-only"},
+    {"event": "PostToolUse", "hook": "task_lifecycle_gate", "matcher": "TaskCreate|TaskUpdate", "async": false, "status": "declared-unsupported", "policy": "board-replacement"},
+    {"event": "PostToolUse", "hook": "bootstrap_marker_writer", "matcher": "Agent", "async": false, "status": "reachable", "policy": "native"},
+    {"event": "PostToolUse", "hook": "roster_writer", "matcher": "Agent", "async": false, "status": "reachable", "policy": "identity-hybrid"},
+    {"event": "PostToolUse", "hook": "pin_marker_writer", "matcher": "Skill", "async": true, "status": "reachable", "policy": "synchronous-async", "notes": "Live agy 1.6.1 triggers pin/prune via PreInvocation slash-command rewrite (/pact-pin-memory, /pact:pact-pin-memory, /pact-prune-memory, /pact:pact-prune-memory); PostToolUse:Skill fires only via legacy lookup_skill/lookup_skills aliases"},
+    {"event": "PostToolUseFailure", "hook": "track_files", "matcher": "Bash", "async": false, "status": "reachable", "policy": "observation-only"},
+    {"event": "PostToolUseFailure", "hook": "merge_guard_post", "matcher": "Bash", "async": false, "status": "reachable", "policy": "observation-only"}
+  ],
+  "modules": [
+    {"module": "acceptance_stall_launcher", "applicability": "run", "behavior": "launch indirect acceptance stall gate; shadow/blocked and auto-pinned on Antigravity", "policy": "gate-certified"},
+    {"module": "agent_handoff_emitter", "applicability": "disable", "behavior": "TaskCompleted is unsupported on Antigravity; MCP PACT board (board_journal.py) emits canonical agent_handoff journal events on pact_task_update", "policy": "board-replacement"},
+    {"module": "bootstrap_gate", "applicability": "run", "behavior": "refuse writes/dispatch before bootstrap marker; stays shadow by default", "policy": "gate-certified"},
+    {"module": "bootstrap_marker_writer", "applicability": "run", "behavior": "write content-bound bootstrap marker after secretary spawn/completion", "policy": "native"},
+    {"module": "bootstrap_prompt_gate", "applicability": "run", "behavior": "inject bootstrap ritual on PreInvocation(invocationNum==0) until marker exists", "policy": "native"},
+    {"module": "dispatch_gate", "applicability": "run", "behavior": "validate named team/task/teachback dispatch; shadow/blocked and auto-pinned without native task board", "policy": "gate-certified"},
+    {"module": "file_tracker", "applicability": "run", "behavior": "track Edit/Write files for cross-agent conflict detection synchronously in PostToolUse", "policy": "synchronous-async"},
+    {"module": "git_commit_check", "applicability": "run", "behavior": "enforced by default; scans staged secrets/credentials with proven Claude/Antigravity verdict parity and fail-closed shim", "policy": "gate-certified"},
+    {"module": "handoff_ordering_gate", "applicability": "run", "behavior": "PreToolUse:TaskUpdate matcher declared unsupported (UNSUPPORTED_TOOLS); MCP PACT board pact_task_update enforces teachback/HANDOFF ordering directly", "policy": "board-replacement"},
+    {"module": "merge_guard_post", "applicability": "run", "behavior": "Probe C unlocks run_command stdout for Layer-1 Bash retirement; ask_question output remains unexposed (Probe E3)", "policy": "observation-only"},
+    {"module": "merge_guard_pre", "applicability": "run", "behavior": "shadow/blocked and auto-pinned under --mode enforce pending interactive TTY ask_question output witness", "policy": "gate-certified"},
+    {"module": "missed_wake_scan", "applicability": "run", "behavior": "runs on SessionStart and PreInvocation(0); MCP board legacy projection surfaces durable tasks/waits when bound", "policy": "board-replacement"},
+    {"module": "peer_inject", "applicability": "disable", "behavior": "SubagentStart is unsupported; dispatch prompt Your peers: line and rootConversationId identity supply peer context", "policy": "identity-hybrid"},
+    {"module": "pin_caps_gate", "applicability": "run", "behavior": "CLAUDE.md multi-hunk edit, Append=True simulation, and F-27 symlink refusal at input layer; stays shadow pending P3 witness", "policy": "gate-certified"},
+    {"module": "pin_marker_writer", "applicability": "run", "behavior": "records pin/prune markers via live PreInvocation slash-command rewrite (/pact-pin-memory, /pact:pact-pin-memory, /pact-prune-memory, /pact:pact-prune-memory) and via legacy lookup_skill/lookup_skills PostToolUse:Skill compatibility aliases", "policy": "synchronous-async"},
+    {"module": "pin_staleness_gate", "applicability": "run", "behavior": "registered stale-pin gate whose upstream writer ordering makes it inert", "policy": "inert-upstream"},
+    {"module": "postcompact_archive", "applicability": "disable", "behavior": "PostCompact is declared unsupported on Antigravity", "policy": "disabled-unsupported-event"},
+    {"module": "precompact_state_reminder", "applicability": "disable", "behavior": "PreCompact is declared unsupported on Antigravity; use /pact-refresh or /pact-pause", "policy": "disabled-unsupported-event"},
+    {"module": "roster_writer", "applicability": "disable", "behavior": "SubagentStart registration is disabled; PostToolUse(Agent) registration still runs at runtime alongside parent child-UUID role upgrades", "policy": "identity-hybrid"},
+    {"module": "session_end", "applicability": "disable", "behavior": "SessionEnd is declared unsupported on Antigravity; use /pact-wrap-up or /pact-pause", "policy": "disabled-unsupported-event"},
+    {"module": "session_init", "applicability": "run", "behavior": "initializes state, substitutions, memory, and recovery context for lead/teammate sessions (quiet on unknown role)", "policy": "native"},
+    {"module": "stop_background_gate", "applicability": "run", "behavior": "runs on Stop without fabricating background_tasks from boolean fullyIdle; stays shadow/blocked", "policy": "stop-bounded"},
+    {"module": "task_claim_gate", "applicability": "run", "behavior": "advisory upstream hook (control=none); MCP PACT board owns deterministic claim semantics", "policy": "advisory-upstream"},
+    {"module": "task_lifecycle_gate", "applicability": "run", "behavior": "PostToolUse:TaskCreate|TaskUpdate matcher declared unsupported (UNSUPPORTED_TOOLS); MCP PACT board enforces task lifecycle invariants directly", "policy": "board-replacement"},
+    {"module": "teammate_idle", "applicability": "disable", "behavior": "TeammateIdle is declared unsupported; use native send_message and PostInvocation/PreInvocation MCP board drain", "policy": "disabled-unsupported-event"},
+    {"module": "track_files", "applicability": "run", "behavior": "tracks Edit/Write/Bash mutations and Probe C non-zero Bash failures in PostToolUse/PostToolUseFailure", "policy": "observation-only"},
+    {"module": "validate_handoff", "applicability": "disable", "behavior": "SubagentStop is declared unsupported; MCP PACT board pact_task_update validates 6-field HANDOFF metadata durably and journals agent_handoff", "policy": "board-replacement"},
+    {"module": "wait_filler_gate", "applicability": "run", "behavior": "runs on PreToolUse:Bash in shadow pending P3 direct verdict witness", "policy": "gate-certified"},
+    {"module": "worktree_guard", "applicability": "run", "behavior": "runs on PreToolUse:Edit|Write in shadow; upstream sibling-prefix/resolution holes remain blocked", "policy": "gate-certified"}
+  ],
+  "unregisteredModules": [
+    {"module": "acceptance_stall_gate", "disposition": "invoked by acceptance_stall_launcher; no independent registration"},
+    {"module": "pact_wait", "disposition": "lead-launched watcher CLI; prefix with CLAUDE_CONFIG_DIR=\"${PACT_HOME:-$HOME/.pact}\" when invoked via run_command"},
+    {"module": "pin_caps", "disposition": "helper module for pin caps/prune surfaces; no independent registration"},
+    {"module": "staleness", "disposition": "helper module for pin freshness; no independent registration"}
+  ],
+  "mcpBoardReplacements": [
+    {
+      "vendoredHook": "handoff_ordering_gate",
+      "replacement": "pact_task_update (MCP PACT Board, namespace='antigravity')",
+      "witness": "python/tests/test_antigravity_board.py"
+    },
+    {
+      "vendoredHook": "task_lifecycle_gate",
+      "replacement": "pact_task_create / pact_task_update (MCP PACT Board, namespace='antigravity')",
+      "witness": "python/tests/test_antigravity_board.py"
+    },
+    {
+      "vendoredHook": "agent_handoff_emitter",
+      "replacement": "python/src/pact_harness/mcp/board_journal.py canonical agent_handoff emission on pact_task_update",
+      "witness": "python/tests/test_antigravity_board.py"
+    },
+    {
+      "vendoredHook": "validate_handoff",
+      "replacement": "pact_task_update 6-field HANDOFF schema validation + canonical journal + post-stdout board message drain/ack",
+      "witness": "python/tests/test_antigravity_board.py"
+    }
+  ],
+  "openActionableGaps": []
+}
