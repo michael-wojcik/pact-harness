@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { HarnessWorker } from '../lib/worker.js';
 import * as events from '../lib/events.js';
 import * as handoff from '../lib/handoff.js';
+import { readLockRecord, waitForStableLocks } from './v499_wait_lock_helper.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..', '..');
@@ -190,34 +191,31 @@ async function armWatcher(fx) {
 
   const fillerRoot = path.join(fx.stateRoot, 'pact-filler-state');
   fx.fillerRoot = fillerRoot;
-  const expectedName = new RegExp(
-    '^wait-' + LEAD_UUID.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-[0-9a-f]{64}\\.lock$',
-  );
-  const giveUp = Date.now() + 20000;
-  let lockName = null;
-  while (Date.now() < giveUp) {
-    if (exited) {
-      throw new Error('pact_wait exited before holding a lock: ' + JSON.stringify(exited) +
-        ' stderr=' + fx.watcherStderr);
-    }
-    if (fs.existsSync(fillerRoot)) {
-      const match = fs.readdirSync(fillerRoot).find((name) => expectedName.test(name));
-      if (match) {
-        lockName = match;
-        break;
-      }
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
+  // pact_wait creates each lock file before writing its holder JSON, and takes
+  // its path-keyed and inode-keyed locks back to back. Act only on a snapshot
+  // whose matching lock set and parseable records held still across a quiet
+  // window, never on the first filename appearance.
+  const snapshot = await waitForStableLocks({
+    fillerRoot,
+    sessionId: LEAD_UUID,
+    pid: watcher.pid,
+    exited: () => exited,
+  });
+  if (snapshot.exited) {
+    throw new Error('pact_wait exited before holding a lock: ' + JSON.stringify(snapshot.exited) +
+      ' stderr=' + fx.watcherStderr);
   }
-  assert.ok(lockName, 'expected a wait-<lead-session>-<64hex>.lock under pact-filler-state; saw ' +
+  assert.ok(snapshot.lockNames.length > 0, 'expected a wait-<lead-session>-<64hex>.lock under pact-filler-state; saw ' +
     (fs.existsSync(fillerRoot) ? JSON.stringify(fs.readdirSync(fillerRoot)) : 'no directory') +
     ' stderr=' + fx.watcherStderr);
-  const record = JSON.parse(fs.readFileSync(path.join(fillerRoot, lockName), 'utf8'));
+  const { lockNames, records } = snapshot;
+  const lockName = lockNames[0];
+  const record = records[0];
   assert.equal(record.session, LEAD_UUID);
   assert.equal(record.pid, watcher.pid);
   assert.equal(typeof record.until, 'number');
   assert.ok(record.until > Date.now() / 1000, 'the watch deadline is still ahead');
-  return { watcher, lockName, record, fillerRoot };
+  return { watcher, lockName, lockNames, records, record, fillerRoot };
 }
 
 function fillerEvent(fx, { name = 'lead', callId }) {
@@ -343,7 +341,7 @@ test('a live pact_wait lock turns a lead inert filler into END-W deny plus exact
   assert.ok(stillHeld.length >= 1, 'the watcher lock is still on disk; saw ' + JSON.stringify(fs.readdirSync(fx.fillerRoot)));
   assert.ok(stillHeld.includes(lockName), 'the lock observed before the filler call is still held');
   for (const name of stillHeld) {
-    const stillRecord = JSON.parse(fs.readFileSync(path.join(fx.fillerRoot, name), 'utf8'));
+    const stillRecord = await readLockRecord(fx.fillerRoot, name);
     assert.equal(stillRecord.pid, record.pid);
     assert.equal(stillRecord.session, LEAD_UUID);
     assert.equal(stillRecord.until, record.until);

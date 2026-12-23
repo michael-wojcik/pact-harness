@@ -24,6 +24,7 @@ import {
   wire,
 } from '../index.js';
 import * as events from '../lib/events.js';
+import { waitForStableLocks } from './v499_wait_lock_helper.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..', '..');
@@ -356,6 +357,96 @@ test('teammate creation does not seed the lead id; the first lead tool call publ
   assert.equal(pre.session.id, process.env.CLAUDE_CODE_SESSION_ID);
 });
 
+test('a team/task append as the first lead-bearing event publishes the canonical lead id before any lead tool or child runs', async (t) => {
+  preserveProcessEnv(t, ['CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID']);
+  const rig = wireRig(t);
+
+  // No lead agent/created reached this listener (resumed/reloaded bridge). A
+  // teammate creating is not lead identity and must not seed the variable.
+  await rig.ctx.emit('agent/created', { agent: childAgent(rig.projectDir), source: 'startup' });
+  assert.equal(process.env.CLAUDE_CODE_SESSION_ID, undefined, 'teammate creation does not seed the lead session id');
+
+  // The host's team/task append lands in the lead session, so its raw
+  // session-<uuid> teamId is the second reliable lead capture. This is the
+  // first lead-bearing event the bridge sees.
+  const task = {
+    id: 'task-77',
+    revision: 2,
+    subject: 'in-flight task mirrored from a team/task append',
+    description: 'task mirror witness for the AR-02 lead identity capture',
+    status: 'in_progress',
+    ownerName: 'architect',
+    blockedBy: [],
+    writeScopes: [],
+  };
+  await rig.ctx.emit(
+    'session/event',
+    { id: RAW_LEAD_ID, header: { cwd: rig.projectDir } },
+    { type: 'team/task', data: { version: 2, teamId: RAW_LEAD_ID, task } },
+  );
+
+  // The canonical (prefix-stripped) uuid is exported at the team/task append.
+  assert.equal(process.env.CLAUDE_CODE_SESSION_ID, LEAD_UUID, 'team/task capture publishes the canonical lead id');
+  assert.equal(process.env.CLAUDE_CODE_SESSION_ID.startsWith('session-'), false, 'the raw spelling is never exported');
+  assert.equal(process.env.CLAUDE_PID, undefined, 'CLAUDE_PID is not exported');
+  const exportLine = 'pact-dsh: exported CLAUDE_CODE_SESSION_ID=' + LEAD_UUID;
+  assert.equal(
+    rig.ctx.infos.filter((line) => line === exportLine).length,
+    1,
+    'the team/task capture logs its export once: ' + JSON.stringify(rig.ctx.infos),
+  );
+
+  // A child process spawned the way an agent bash child is (inheriting the
+  // host process environment) observes the canonical lead id.
+  const observed = spawnSync(
+    process.execPath,
+    ['-e', 'process.stdout.write(String(process.env.CLAUDE_CODE_SESSION_ID ?? ""))'],
+    { env: process.env, encoding: 'utf8' },
+  );
+  assert.equal(observed.status, 0, String(observed.stderr));
+  assert.equal(observed.stdout, LEAD_UUID, 'the child sees the canonical lead id');
+
+  // The task mirror proves the team/task branch really ran to completion; an
+  // in-flight revision is mirrored without dispatching a completion.
+  const mirror = path.join(
+    rig.root, 'state', 'tasks', events.teamNameForSession(RAW_LEAD_ID), task.id + '.json',
+  );
+  const mirrored = JSON.parse(fs.readFileSync(mirror, 'utf8'));
+  assert.equal(mirrored.id, task.id);
+  assert.equal(mirrored.status, 'in_progress');
+  assert.equal(mirrored.owner, 'architect');
+  assert.equal(
+    rig.calls.filter((event) => event.kind === 'task.completed').length,
+    0,
+    'an in-flight task revision dispatches no completion',
+  );
+
+  // The lead's first tool pre-execute then evaluates with the same canonical
+  // session id the environment already carries; it neither overwrites nor
+  // re-exports the identity the team/task branch published.
+  const exec = {
+    callId: 'call-lead-after-team-task',
+    name: 'Bash',
+    arguments: { command: 'echo ok' },
+    agent: { session: { id: RAW_LEAD_ID, header: { cwd: rig.projectDir } }, name: 'lead' },
+  };
+  await rig.ctx.emit('tools/pre-execute', exec, async () => ({ kind: 'allow-from-next' }));
+  const pre = rig.calls.find((event) => event.kind === 'tool.pre');
+  assert.ok(pre, 'the lead tool.pre frame was evaluated');
+  assert.equal(pre.session.id, LEAD_UUID);
+  assert.equal(pre.session.id, process.env.CLAUDE_CODE_SESSION_ID, 'tool frames and the exported env agree');
+  assert.equal(
+    rig.ctx.infos.filter((line) => line === exportLine).length,
+    1,
+    'the lead tool call does not overwrite or re-export the already-published identity',
+  );
+  assert.deepEqual(
+    rig.ctx.warnings.filter((line) => /CLAUDE_CODE_SESSION_ID|session\/event listener failed|could not mirror task/.test(line)),
+    [],
+    'the capture and mirror complete without mismatch warnings: ' + JSON.stringify(rig.ctx.warnings),
+  );
+});
+
 test('an operator-provided CLAUDE_CODE_SESSION_ID survives the lead lifecycle with a warning', async (t) => {
   preserveProcessEnv(t, ['CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID']);
   process.env.CLAUDE_CODE_SESSION_ID = 'operator-provided-session';
@@ -424,28 +515,28 @@ test('a real pact_wait armed from the exported env creates the lock live_session
     });
 
     const fillerRoot = path.join(stateRoot, 'pact-filler-state');
-    const expectedName = new RegExp('^wait-' + LEAD_UUID.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-[0-9a-f]{64}\\.lock$');
-    const giveUp = Date.now() + 20000;
-    let lockName = null;
-    while (Date.now() < giveUp) {
-      if (exited) throw new Error('pact_wait exited before holding a lock: ' + JSON.stringify(exited) + ' stderr=' + stderr);
-      if (fs.existsSync(fillerRoot)) {
-        const match = fs.readdirSync(fillerRoot).find((name) => expectedName.test(name));
-        if (match) {
-          lockName = match;
-          break;
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    // pact_wait creates each lock file before writing its holder JSON, and it
+    // takes its path-keyed and inode-keyed locks back to back. Read only a
+    // snapshot whose matching lock set and parseable records held still across
+    // a quiet window, never the first filename appearance.
+    const snapshot = await waitForStableLocks({
+      fillerRoot,
+      sessionId: LEAD_UUID,
+      pid: watcher.pid,
+      exited: () => exited,
+    });
+    if (snapshot.exited) {
+      throw new Error('pact_wait exited before holding a lock: ' + JSON.stringify(snapshot.exited) + ' stderr=' + stderr);
     }
-    assert.ok(lockName, 'expected a wait-<lead-session>-<64hex>.lock under pact-filler-state; saw ' +
+    assert.ok(snapshot.lockNames.length > 0, 'expected a wait-<lead-session>-<64hex>.lock under pact-filler-state; saw ' +
       (fs.existsSync(fillerRoot) ? JSON.stringify(fs.readdirSync(fillerRoot)) : 'no directory') +
       ' stderr=' + stderr);
+    const lockName = snapshot.lockNames[0];
     assert.equal(lockName.startsWith('wait-' + LEAD_UUID + '-'), true);
     assert.equal(lockName.startsWith('wait-' + RAW_LEAD_ID + '-'), false, 'the raw session-<uuid> spelling is never the lock prefix');
 
     // 3) The holder record names the canonical session and a future deadline.
-    const record = JSON.parse(fs.readFileSync(path.join(fillerRoot, lockName), 'utf8'));
+    const record = snapshot.records[0];
     assert.equal(record.session, LEAD_UUID);
     assert.equal(typeof record.until, 'number');
     assert.ok(record.until > Date.now() / 1000, 'the watch deadline is still ahead');
