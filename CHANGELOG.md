@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.12.1: isolate PyPI publisher sidecars from release verification
+
+### Release lane
+
+- Stage the downloaded wheel and sdist in a fresh disposable `pypi-upload/` directory for PyPI publication, so the publisher's local attestation sidecars cannot land in the pristine `dist/` downloaded for verification. The post-publish `preflight-pypi --require-present` step continues to scan `dist/` with the existing strict filename allowlist and exact SHA-256 reconciliation; publisher side effects are isolated, not ignored.
+
 ## v0.12.0: automatic release on every merge to main
 
 ### Release lane
