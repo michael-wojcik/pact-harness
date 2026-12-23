@@ -122,7 +122,7 @@ def _assert_safe_regular_state_file(
         raise UnsafeStatePathError(f"refusing symlinked {label}: {path}")
     if not stat.S_ISREG(st.st_mode):
         raise UnsafeStatePathError(f"refusing non-regular {label}: {path}")
-    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+    if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
         raise UnsafeStatePathError(f"refusing {label} owned by uid {st.st_uid}: {path}")
     file_mode = stat.S_IMODE(st.st_mode)
     _assert_no_special_mode_bits(file_mode, label, path)
@@ -150,7 +150,7 @@ def _validate_existing_anchored_dir(
 ) -> None:
     """Validate (and when permitted on create=True, tighten) an existing anchored state dir (R28-B1 / R29-B1)."""
     cur_mode = stat.S_IMODE(cur_st.st_mode)
-    if hasattr(os, "getuid") and cur_st.st_uid != os.getuid():
+    if hasattr(os, "geteuid") and cur_st.st_uid != os.geteuid():
         raise UnsafeStatePathError(
             f"refusing state directory owned by uid {cur_st.st_uid}: {cur_path}"
         )
@@ -211,7 +211,10 @@ def _open_safe_dir_fd(
     if anchor is not None:
         _assert_no_dot_segments(anchor, label="state root")
 
-    if target.is_symlink() and not (anchor is None and target in _OS_ROOT_SYMLINKS):
+    os_root_symlinks = _resolve_override(
+        "_OS_ROOT_SYMLINKS", _OS_ROOT_SYMLINKS, _ORIG_OS_ROOT_SYMLINKS
+    )
+    if target.is_symlink() and not (anchor is None and target in os_root_symlinks):
         raise UnsafeStatePathError(f"refusing symlinked state directory: {target}")
 
     dir_flags = _dir_open_flags()

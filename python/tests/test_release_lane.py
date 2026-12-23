@@ -1579,6 +1579,23 @@ def test_http_get_classifies_real_truncated_body_as_transient() -> None:
     assert isinstance(caught.value, lane.ReleaseError)
     assert [request["path"] for request in requests] == ["/truncated"]
 
+    # R86-TST-S1(a): immediate EOF before status line raises RemoteDisconnected,
+    # which must be re-raised as TransientRegistryError (not swallowed into TypeError).
+    with _http_server(_raw_http_response(b"")) as (base, eof_requests):
+        with pytest.raises(lane.TransientRegistryError, match="request failed") as eof_caught:
+            lane.http_get(base + "/eof-before-status", timeout=2.0)
+    assert isinstance(eof_caught.value.__cause__, http.client.RemoteDisconnected)
+    assert [request["path"] for request in eof_requests] == ["/eof-before-status"]
+
+    # R86-TST-S1(b): malformed status line containing literal "conflicting Content-Length"
+    # raises BadStatusLine with response.headers/status == None and must stay TransientRegistryError.
+    with _http_server(_raw_http_response(b"NOTHTTP conflicting Content-Length\r\n\r\n")) as (base, bad_requests):
+        with pytest.raises(lane.TransientRegistryError, match="request failed") as bad_caught:
+            lane.http_get(base + "/bad-status-cl", timeout=2.0)
+    assert isinstance(bad_caught.value.__cause__, http.client.BadStatusLine)
+    assert "conflicting Content-Length" in str(bad_caught.value.__cause__)
+    assert [request["path"] for request in bad_requests] == ["/bad-status-cl"]
+
 
 def test_retry_policy_defaults_cover_ten_minute_propagation_window() -> None:
     policy = lane.RetryPolicy()

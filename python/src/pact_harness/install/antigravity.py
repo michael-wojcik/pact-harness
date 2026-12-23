@@ -25,12 +25,14 @@ global plugins from ``~/.gemini/config/plugins/`` unless registered in
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 import shutil
+import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Collection, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from ..adapters.antigravity_bridge import (
     DEFAULT_ENFORCE_GATES,
@@ -480,6 +482,53 @@ def _detect_checkout_src() -> Path | None:
     return None
 
 
+def _source_dir_has_files(
+    source_dir: Path,
+    *,
+    containment_root: Path,
+    file_filter: Callable[[str], bool] | None = None,
+    reject_source_symlinks: bool = False,
+) -> bool:
+    """Return True when ``source_dir`` has at least one copyable regular file matching ``file_filter``."""
+    if not (source_dir.is_symlink() or source_dir.is_dir()):
+        return False
+    if reject_source_symlinks and source_dir.is_symlink():
+        return False
+    resolved_src = _resolve_contained_asset(source_dir, containment_root)
+    if not resolved_src.is_dir():
+        return False
+    root_st = os.stat(resolved_src)
+    visited: set[tuple[int, int]] = {(root_st.st_dev, root_st.st_ino)}
+
+    def _scan(cur_dir: Path, rel_prefix: str) -> bool:
+        for child in sorted(cur_dir.iterdir(), key=lambda entry: entry.name):
+            if _is_ignored_vendored_entry(child.name):
+                continue
+            child_rel = f"{rel_prefix}/{child.name}" if rel_prefix else child.name
+            child_lstat = os.lstat(child)
+            if stat.S_ISLNK(child_lstat.st_mode):
+                if reject_source_symlinks:
+                    continue
+                target = _resolve_contained_asset(child, containment_root)
+                target_st = os.stat(target)
+            else:
+                target = child
+                target_st = child_lstat
+            if stat.S_ISDIR(target_st.st_mode):
+                dir_key = (target_st.st_dev, target_st.st_ino)
+                if dir_key in visited:
+                    continue
+                visited.add(dir_key)
+                if _scan(target, child_rel):
+                    return True
+            elif stat.S_ISREG(target_st.st_mode):
+                if file_filter is None or file_filter(child_rel):
+                    return True
+        return False
+
+    return _scan(resolved_src, "")
+
+
 def _predict_wrapped_skills(
     destination: Path,
     *,
@@ -492,6 +541,8 @@ def _predict_wrapped_skills(
     previous_source_roots: Sequence[Path],
     scope: str,
     command_stem_map: Mapping[str, str],
+    always_predict: bool = False,
+    split_targets_out: dict[str, tuple[str, set[str], set[str]]] | None = None,
 ) -> dict[str, tuple[str, bool]]:
     """Pure read-only in-memory prediction of every owned skill that will wrap in Step 8 or Step 8c.
 
@@ -500,7 +551,7 @@ def _predict_wrapped_skills(
     Step 8c fixed-point ``#anchor`` retargeting (R78-Cold-S1).
     """
     skills_dir = destination / "skills"
-    if not skills_dir.is_dir():
+    if not skills_dir.is_dir() and not always_predict:
         return {}
     portable_ws = scope == "workspace"
 
@@ -540,7 +591,7 @@ def _predict_wrapped_skills(
                 has_existing_real_owned_dir = True
             owned_commands_to_install.append((cmd_name, command))
 
-    if not has_existing_real_owned_dir:
+    if not has_existing_real_owned_dir and not always_predict:
         return {}
 
     split_targets: dict[str, tuple[str, set[str], set[str]]] = {}
@@ -763,6 +814,8 @@ def _predict_wrapped_skills(
             if not newly_wrapped:
                 break
 
+    if split_targets_out is not None:
+        split_targets_out.update(split_targets)
     return predicted_wraps
 
 
@@ -1959,6 +2012,136 @@ def install_antigravity(
         _validate_safe_entry_name(prev_cmd, "command skill")
         for prev_cmd in previous_command_skills
     }
+
+    # COLD-R86-S2: Pre-render and validate MAX_RULE_BYTES for rules/AGENTS.md BEFORE
+    # creating or mutating any directory/file on disk (protecting reinstalls where
+    # fresh_install=False cannot roll back Steps 1-8a). Keep Step 8b/8c checks as
+    # defense-in-depth.
+    preflight_agents = [
+        _validate_safe_entry_name(persona.name, "agent")
+        for persona in playbook.personas
+    ]
+    preflight_copied_vendored: list[str] = []
+    preflight_generated_commands: list[str] = []
+    preflight_skipped_count = 0
+    if include_skills:
+        for skill_name, _resolved_skill_dir in source_vendored_skills:
+            dest_entry = skills_dir / skill_name
+            is_tracked_copied = skill_name in previous_copied_vendored
+            is_legacy_wrapped = _is_owned_wrapped_vendored_dir(
+                dest_entry,
+                skill_name,
+                previous_wrapped_vendored,
+                previous_source_roots,
+            )
+            if dest_entry.is_symlink():
+                if _is_owned_skill_link(dest_entry, previous_source_roots):
+                    preflight_copied_vendored.append(skill_name)
+                else:
+                    preflight_skipped_count += 1
+            elif dest_entry.exists():
+                if not dest_entry.is_dir() or (
+                    not is_tracked_copied and not is_legacy_wrapped
+                ):
+                    preflight_skipped_count += 1
+                else:
+                    preflight_copied_vendored.append(skill_name)
+            else:
+                preflight_copied_vendored.append(skill_name)
+        for command in playbook.commands:
+            cmd_name = _validate_safe_entry_name(command.name, "command skill")
+            cmd_dir = skills_dir / cmd_name
+            is_owned_cmd = cmd_name in previous_command_set
+            if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
+                preflight_skipped_count += 1
+            else:
+                preflight_generated_commands.append(cmd_name)
+
+    preflight_has_protocols = _source_dir_has_files(
+        source_protocols_dir, containment_root=resolved_plugin_root
+    )
+    preflight_has_references = _source_dir_has_files(
+        source_reference_dir, containment_root=resolved_plugin_root
+    )
+    preflight_has_hooks = include_skills and _source_dir_has_files(
+        source_hooks_dir,
+        containment_root=resolved_plugin_root,
+        file_filter=_is_python_rel_path,
+        reject_source_symlinks=True,
+    )
+    preflight_rules_text = _render_rules_md(
+        mode=effective_mode,
+        enforce_gates=effective_enforce_gates,
+        gates=effective_gates,
+        default_role=effective_default_role,
+        include_mcp=include_mcp,
+        coverage_counts=coverage_counts,
+        agent_count=len(preflight_agents),
+        specialist_count=sum(
+            1 for agent_name in preflight_agents if agent_name != "pact-orchestrator"
+        ),
+        command_count=len(preflight_generated_commands),
+        vendored_skill_count=len(preflight_copied_vendored),
+        workflow_commands=preflight_generated_commands,
+        scope=scope,
+        skipped_skill_count=preflight_skipped_count,
+        include_skills=include_skills,
+        has_bundled_hooks=preflight_has_hooks,
+        has_bundled_references=preflight_has_references,
+        has_bundled_protocols=preflight_has_protocols,
+    )
+    preflight_rules_bytes = len(preflight_rules_text.encode("utf-8"))
+    if preflight_rules_bytes > MAX_RULE_BYTES:
+        raise AntigravityInstallError(
+            f"generated rules/AGENTS.md is {preflight_rules_bytes} UTF-8 bytes, exceeding "
+            f"MAX_RULE_BYTES ({MAX_RULE_BYTES})"
+        )
+    if include_skills and "SKILL.md#" in preflight_rules_text:
+        preflight_split_targets: dict[str, tuple[str, set[str], set[str]]] = {}
+        _predict_wrapped_skills(
+            destination,
+            resolved_plugin_root=resolved_plugin_root,
+            playbook=playbook,
+            skill_entries=source_vendored_skills,
+            previous_command_set=previous_command_set,
+            previous_copied_vendored=previous_copied_vendored,
+            previous_wrapped_vendored=previous_wrapped_vendored,
+            previous_source_roots=previous_source_roots,
+            scope=scope,
+            command_stem_map=command_stem_map,
+            always_predict=True,
+            split_targets_out=preflight_split_targets,
+        )
+        if preflight_split_targets:
+            def _virtual_rules_retarget(path_part: str, fragment: str) -> str:
+                if not path_part or path_part.startswith("/"):
+                    return path_part
+                norm = posixpath.normpath(posixpath.join("rules", path_part))
+                parts = norm.split("/")
+                if len(parts) != 3 or parts[0] != "skills" or parts[2] != "SKILL.md":
+                    return path_part
+                target_skill = parts[1]
+                entry = preflight_split_targets.get(target_skill)
+                if entry is None:
+                    return path_part
+                target_full_rel, stub_anchors, full_anchors = entry
+                frag_key = fragment.lower()
+                if frag_key in stub_anchors or frag_key not in full_anchors:
+                    return path_part
+                return posixpath.relpath(
+                    f"skills/{target_skill}/{target_full_rel}",
+                    start="rules",
+                )
+
+            retargeted_preflight_rules = _rewrite_markdown_links_with_fragments(
+                preflight_rules_text, _virtual_rules_retarget
+            )
+            retargeted_preflight_bytes = len(retargeted_preflight_rules.encode("utf-8"))
+            if retargeted_preflight_bytes > MAX_RULE_BYTES:
+                raise AntigravityInstallError(
+                    f"retargeted rules/AGENTS.md is {retargeted_preflight_bytes} UTF-8 bytes, "
+                    f"exceeding MAX_RULE_BYTES ({MAX_RULE_BYTES})"
+                )
 
     detected_checkout_src = _detect_checkout_src()
     if scope == "workspace":

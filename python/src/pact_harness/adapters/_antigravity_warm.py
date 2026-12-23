@@ -192,7 +192,7 @@ def _canonical_warm_socket_for_fd(
     """Resolve ``socket_path`` through its validated ``parent_fd`` with TOCTOU inode pinning.
 
     Must be called AFTER ``_safe_dir_fd`` has opened ``parent_fd`` with ``O_NOFOLLOW``
-    and verified ``S_ISDIR``, ``st_uid == getuid()``, exact ``0o700`` mode, and zero
+    and verified ``S_ISDIR``, ``st_uid == geteuid()``, exact ``0o700`` mode, and zero
     symlinks at/below ``state_root`` or at ``socket_path.parent`` itself. Resolves
     ``canonical_parent = Path(os.path.realpath(str(socket_path.parent), strict=True))``,
     verifies ``os.lstat(canonical_parent)`` is a real non-symlink directory matching
@@ -243,7 +243,7 @@ def _canonical_existing_warm_socket(
             raise UnsafeStatePathError(
                 f"refusing non-directory warm socket parent: {socket_path.parent}"
             )
-        if hasattr(os, "getuid") and parent_st.st_uid != os.getuid():
+        if hasattr(os, "geteuid") and parent_st.st_uid != os.geteuid():
             raise UnsafeStatePathError(
                 f"refusing warm socket parent owned by uid {parent_st.st_uid}: {socket_path.parent}"
             )
@@ -421,7 +421,7 @@ def _is_missing_or_legacy_private_socket(dir_fd: int, socket_name: str) -> bool:
         return True
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISSOCK(st.st_mode):
         return False
-    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+    if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
         return False
     return (stat.S_IMODE(st.st_mode) & 0o7077) == 0
 
@@ -467,7 +467,7 @@ def _validate_warm_socket(
             raise UnsafeStatePathError(
                 f"refusing non-directory warm socket parent: {socket_path.parent}"
             )
-        if hasattr(os, "getuid") and parent_st.st_uid != os.getuid():
+        if hasattr(os, "geteuid") and parent_st.st_uid != os.geteuid():
             raise UnsafeStatePathError(
                 f"refusing warm socket parent owned by uid {parent_st.st_uid}: {socket_path.parent}"
             )
@@ -500,7 +500,7 @@ def _validate_warm_socket(
             raise UnsafeStatePathError(
                 f"refusing non-socket warm_socket path: {socket_path}"
             )
-        if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
             raise UnsafeStatePathError(
                 f"refusing warm socket owned by uid {st.st_uid}: {socket_path}"
             )
@@ -988,7 +988,7 @@ def _ensure_warm_worker(
                 raise UnsafeStatePathError(
                     f"refusing non-directory warm socket parent: {state_dir}"
                 )
-            if hasattr(os, "getuid") and pre_st.st_uid != os.getuid():
+            if hasattr(os, "geteuid") and pre_st.st_uid != os.geteuid():
                 raise UnsafeStatePathError(
                     f"refusing warm socket parent owned by uid {pre_st.st_uid}: {state_dir}"
                 )
@@ -1051,7 +1051,7 @@ def _ensure_warm_worker(
             raise UnsafeStatePathError(
                 f"refusing non-directory warm socket parent: {socket_path.parent}"
             )
-        if hasattr(os, "getuid") and parent_st.st_uid != os.getuid():
+        if hasattr(os, "geteuid") and parent_st.st_uid != os.geteuid():
             raise UnsafeStatePathError(
                 f"refusing warm socket parent owned by uid {parent_st.st_uid}: {socket_path.parent}"
             )

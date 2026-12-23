@@ -9402,6 +9402,16 @@ def test_rem08_safe_dir_walk_traversal_enotdir_and_tmp_non_fchmod(
         assert (child_st.st_dev, child_st.st_ino) in fchmod_inodes
         assert stat.S_IMODE(child_st.st_mode) == 0o700
 
+        # COLD-R86-N1: _open_safe_dir_fd honors monkeypatched antigravity_bridge._OS_ROOT_SYMLINKS
+        # when directory == fake_os_link directly (anchor=None), while refusing unlisted_link.
+        with bridge_mod._safe_dir_fd(fake_os_link, anchor=None, create=False) as direct_fd:
+            assert direct_fd is not None
+            direct_st = os.fstat(direct_fd)
+            assert (direct_st.st_dev, direct_st.st_ino) == (target_st.st_dev, target_st.st_ino)
+        with pytest.raises(UnsafeStatePathError, match="refusing symlinked state directory"):
+            with bridge_mod._safe_dir_fd(unlisted_link, anchor=None, create=False):
+                pass
+
         with pytest.raises(UnsafeStatePathError):
             _ensure_safe_dir(unlisted_link / "blocked-child", anchor=None)
 
@@ -13608,7 +13618,7 @@ def test_cycle15_track1_regressions(
         class _ForeignStat:
             def __init__(self, real_st: os.stat_result) -> None:
                 self._real = real_st
-                self.st_uid = os.getuid() + 1
+                self.st_uid = os.geteuid() + 1
 
             def __getattr__(self, item: str) -> Any:
                 return getattr(self._real, item)
@@ -14175,7 +14185,7 @@ def test_cycle16_track1_regressions(
         class _ForeignUidStat:
             def __init__(self, real_st: os.stat_result) -> None:
                 self._real = real_st
-                self.st_uid = os.getuid() + 1
+                self.st_uid = os.geteuid() + 1
 
             def __getattr__(self, item: str) -> Any:
                 return getattr(self._real, item)
@@ -14193,7 +14203,7 @@ def test_cycle16_track1_regressions(
         assert foreign_sock.exists()
 
         # /var/run is accepted as a root-owned OS platform symlink ancestor (never rejected as symlinked component)
-        if Path("/var/run").is_symlink() and os.getuid() != 0:
+        if Path("/var/run").is_symlink() and os.geteuid() != 0:
             with pytest.raises(PrivateDirError) as exc_info:
                 warm_serve(
                     Path("/var/run/pact-r16-nonexistent-subdir/ag.sock"),
@@ -14952,7 +14962,7 @@ def test_cycle18_track1_regressions(
             class _ForeignUidS1:
                 def __init__(self, real_st: os.stat_result) -> None:
                     self._real = real_st
-                    self.st_uid = os.getuid() + 1
+                    self.st_uid = os.geteuid() + 1
 
                 def __getattr__(self, item: str) -> Any:
                     return getattr(self._real, item)
@@ -17358,13 +17368,13 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
             finally:
                 os.chmod(sub_dir, 0o700)
 
-    # R29-B1(b): create=False enforces UID ownership on existing anchored state dirs
+    # R29-B1(b): create=False enforces effective-UID (geteuid) ownership on existing anchored state dirs
     st_uid = r29_root / "st-uid"
     ph_uid = st_uid / "pact-harness"
     ph_uid.mkdir(parents=True, mode=0o700)
-    real_uid = os.getuid()
+    real_euid = os.geteuid()
     with monkeypatch.context() as mp_uid:
-        mp_uid.setattr(os, "getuid", lambda: real_uid + 99999)
+        mp_uid.setattr(os, "geteuid", lambda: real_euid + 99999)
         with pytest.raises(UnsafeStatePathError, match="owned by uid"):
             with bridge_mod._safe_dir_fd(ph_uid, anchor=st_uid, create=False):
                 pass
@@ -17438,9 +17448,45 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
         os.chmod(r_ok, 0o644)
         assert bridge_mod._lookup_pinned_role(st_leg_files, "s-leg-ok")[0] == "lead"
         with monkeypatch.context() as mp_fuid:
-            mp_fuid.setattr(os, "getuid", lambda: real_uid + 99999)
+            mp_fuid.setattr(os, "geteuid", lambda: real_euid + 99999)
             with pytest.raises(UnsafeStatePathError, match="owned by uid"):
                 bridge_mod._load_roles_state_locked(r_ok)
+
+        # COLD-R86-S3: Under euid != uid, both _antigravity_state and _antigravity_warm
+        # accept euid-owned dirs/files/sockets (ignoring real uid) and reject non-euid ownership.
+        import tempfile
+        from pact_harness.adapters._antigravity_warm import (
+            _canonical_existing_warm_socket,
+            _validate_warm_socket,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="ag-euid-") as euid_tmp:
+            euid_sock_dir = Path(euid_tmp) / "p"
+            euid_sock_dir.mkdir(mode=0o700)
+            os.chmod(euid_sock_dir, 0o700)
+            euid_sock = euid_sock_dir / "w.sock"
+            e_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                e_sock.bind(str(euid_sock))
+                os.chmod(euid_sock, 0o600)
+            finally:
+                e_sock.close()
+
+            with monkeypatch.context() as mp_diff_uid:
+                mp_diff_uid.setattr(os, "getuid", lambda: real_euid + 54321)
+                with bridge_mod._safe_dir_fd(ph_uid, anchor=st_uid, create=False) as ok_fd:
+                    assert ok_fd is not None
+                assert bridge_mod._load_roles_state_locked(r_ok)["sessions"]["s-leg-ok"]["role"] == "lead"
+                assert _validate_warm_socket(euid_sock) is True
+                canon_ok, reason_ok = _canonical_existing_warm_socket(euid_sock)
+                assert canon_ok is not None and reason_ok is None
+
+            with monkeypatch.context() as mp_bad_euid:
+                mp_bad_euid.setattr(os, "geteuid", lambda: real_euid + 99999)
+                with pytest.raises(UnsafeStatePathError, match="owned by uid"):
+                    _validate_warm_socket(euid_sock)
+                with pytest.raises(UnsafeStatePathError, match="owned by uid"):
+                    _canonical_existing_warm_socket(euid_sock)
     finally:
         os.chmod(ph_leg_files, 0o700)
 

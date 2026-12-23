@@ -685,6 +685,7 @@ def test_antigravity_safe_adoption_of_bridge_mirrored_team_config_and_rollback(
 
 def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirror(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = tmp_path / "project-refuse"
     project.mkdir()
@@ -817,6 +818,133 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     )
     assert bridge_cfg.read_bytes() == bridge_before
     assert not (state_kimi_refuse / "kimi-code" / "legacy-project.json").exists()
+
+    # (H) COLD-R86-S1: refusing a foreign legacy_root containing a pre-existing 0o755
+    # pact-harness/ must perform ZERO mutations (preserve 0o755, create no lock files/dirs),
+    # and a concurrent race where _bind_marker() raises after lock creation must roll back
+    # ONLY newly created lock artifacts without touching pre-existing dirs/modes/lock files.
+    from pact_harness.mcp.board_legacy import LegacyTransaction
+
+    own_state = tmp_path / "state-own-r86"
+    foreign_root = tmp_path / "foreign-legacy-r86"
+    foreign_team_cfg = _write_bridge_team(
+        foreign_root, "foreign-team", mirrored_by=None, extra_entries=False
+    )
+    foreign_team_before = foreign_team_cfg.read_bytes()
+    foreign_shared = foreign_root / "pact-harness"
+    foreign_shared.mkdir(parents=True)
+    foreign_shared.chmod(0o755)
+    assert stat.S_IMODE(foreign_shared.stat().st_mode) == 0o755
+    _error(
+        call_board_tool(
+            "pact_team_create",
+            {
+                "project_dir": str(project),
+                "session_id": "s1",
+                "team": "pact-ag",
+                "legacy_root": str(foreign_root),
+            },
+            ToolOptions(adapter_id="antigravity", state_root=own_state),
+        ),
+        "legacy_root_unowned",
+    )
+    assert stat.S_IMODE(foreign_shared.stat().st_mode) == 0o755
+    assert not (foreign_shared / ".legacy-projection.lock").exists()
+    assert not (foreign_root / "antigravity").exists()
+    assert not (foreign_root / "antigravity" / "legacy.lock").exists()
+    assert foreign_team_cfg.read_bytes() == foreign_team_before
+
+    # (H2a) Concurrent race: all 4 lock artifacts newly created before _bind_marker() fails -> all rolled back.
+    race_state_a = tmp_path / "state-race-a"
+    race_root_a = tmp_path / "legacy-race-a"
+    race_root_a.mkdir()
+    real_bind_marker = LegacyTransaction._bind_marker
+
+    def _race_foreign_before_bind(tx: LegacyTransaction) -> None:
+        _write_bridge_team(
+            race_root_a, "raced-foreign", mirrored_by=None, extra_entries=False
+        )
+        real_bind_marker(tx)
+
+    with monkeypatch.context() as mp_race_a:
+        mp_race_a.setattr(LegacyTransaction, "_bind_marker", _race_foreign_before_bind)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s1",
+                    "team": "pact-ag",
+                    "legacy_root": str(race_root_a),
+                },
+                ToolOptions(adapter_id="antigravity", state_root=race_state_a),
+            ),
+            "legacy_root_unowned",
+        )
+    assert not (race_root_a / "pact-harness").exists()
+    assert not (race_root_a / "pact-harness" / ".legacy-projection.lock").exists()
+    assert not (race_root_a / "antigravity").exists()
+    assert not (race_root_a / "antigravity" / "legacy.lock").exists()
+
+    # (H2b) Concurrent race with pre-existing 0o755 pact-harness/ -> mode preserved at 0o755,
+    # newly created lock file and namespace dir rolled back.
+    race_state_b = tmp_path / "state-race-b"
+    race_root_b = tmp_path / "legacy-race-b"
+    race_shared_b = race_root_b / "pact-harness"
+    race_shared_b.mkdir(parents=True)
+    race_shared_b.chmod(0o755)
+
+    def _race_raise_unowned(_tx: LegacyTransaction) -> None:
+        raise BoardError("legacy_root_unowned", "simulated concurrent foreign root")
+
+    with monkeypatch.context() as mp_race_b:
+        mp_race_b.setattr(LegacyTransaction, "_bind_marker", _race_raise_unowned)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s1",
+                    "team": "pact-ag",
+                    "legacy_root": str(race_root_b),
+                },
+                ToolOptions(adapter_id="antigravity", state_root=race_state_b),
+            ),
+            "legacy_root_unowned",
+        )
+    assert race_shared_b.is_dir()
+    assert stat.S_IMODE(race_shared_b.stat().st_mode) == 0o755
+    assert not (race_shared_b / ".legacy-projection.lock").exists()
+    assert not (race_root_b / "antigravity").exists()
+
+    # (H2c) Pre-existing .legacy-projection.lock is preserved on _bind_marker() failure while
+    # newly created antigravity/ + legacy.lock are rolled back.
+    race_state_c = tmp_path / "state-race-c"
+    race_root_c = tmp_path / "legacy-race-c"
+    race_shared_c = race_root_c / "pact-harness"
+    race_shared_c.mkdir(parents=True)
+    race_shared_c.chmod(0o700)
+    pre_lock = race_shared_c / ".legacy-projection.lock"
+    pre_lock.write_bytes(b"")
+    pre_lock.chmod(0o600)
+    pre_lock_ino = pre_lock.stat().st_ino
+    with monkeypatch.context() as mp_race_c:
+        mp_race_c.setattr(LegacyTransaction, "_bind_marker", _race_raise_unowned)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s1",
+                    "team": "pact-ag",
+                    "legacy_root": str(race_root_c),
+                },
+                ToolOptions(adapter_id="antigravity", state_root=race_state_c),
+            ),
+            "legacy_root_unowned",
+        )
+    assert pre_lock.is_file() and pre_lock.stat().st_ino == pre_lock_ino
+    assert not (race_root_c / "antigravity").exists()
 
 
 def test_bridge_adoption_hardening_rejects_cross_project_missing_cwd_and_foreign_artifacts(

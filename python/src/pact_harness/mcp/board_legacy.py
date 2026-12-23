@@ -257,6 +257,11 @@ class LegacyTransaction:
         self.snapshots: dict[str, bytes | None] = {}
         self.written: set[str] = set()
         self.created_directories: set[str] = set()
+        self._created_shared_lock = False
+        self._created_ns_lock = False
+        self._shared_dir_needs_tighten = False
+        self._had_legacy_root = "legacy_root" in state["project"]
+        self._previous_legacy_root: Any = state["project"].get("legacy_root")
         self._preserved_bridge_members: dict[str, list[dict[str, Any]]] = {}
         self._projected_team_configs: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
 
@@ -265,13 +270,18 @@ class LegacyTransaction:
             self.root = self._select_root()
             try:
                 self.root_fd = os.open(str(self.root_open_path), _dir_flags())
+            except OSError as exc:
+                raise BoardError("unsafe_state", "legacy root and lock must be real non-symlink paths") from exc
+            # COLD-R86-S1: Read-only pre-check BEFORE creating or fchmod'ing any
+            # lock directories/files inside legacy_root so refused foreign roots
+            # suffer zero on-disk mutations.
+            self._preflight_ownership_readonly()
+            try:
                 # Acquire cross-adapter/bridge shared lock BEFORE namespace lock.
                 self.shared_control_fd = self._open_shared_lock_directory()
-                self.shared_lock_fd = os.open(
+                self.shared_lock_fd, self._created_shared_lock = self._open_lock_file(
+                    self.shared_control_fd,
                     SHARED_LOCK_FILE,
-                    _file_flags(os.O_RDWR | os.O_CREAT),
-                    FILE_MODE,
-                    dir_fd=self.shared_control_fd,
                 )
             except OSError as exc:
                 raise BoardError("unsafe_state", "legacy root and lock must be real non-symlink paths") from exc
@@ -284,11 +294,9 @@ class LegacyTransaction:
             fcntl.flock(self.shared_lock_fd, fcntl.LOCK_EX)
             try:
                 self.control_fd = self._open_directory((self.namespace,), create=True)
-                self.lock_fd = os.open(
+                self.lock_fd, self._created_ns_lock = self._open_lock_file(
+                    self.control_fd,
                     "legacy.lock",
-                    _file_flags(os.O_RDWR | os.O_CREAT),
-                    FILE_MODE,
-                    dir_fd=self.control_fd,
                 )
             except OSError as exc:
                 raise BoardError("unsafe_state", "legacy root and lock must be real non-symlink paths") from exc
@@ -296,9 +304,12 @@ class LegacyTransaction:
             fcntl.flock(self.lock_fd, fcntl.LOCK_EX)
             self.marker = self._read_marker()
             self._bind_marker()
+            # Tighten a pre-existing owner-owned 0755 pact-harness/ only AFTER
+            # ownership is confirmed under both locks.
+            self._tighten_shared_lock_directory()
             return self
         except BaseException:
-            self._close()
+            self._rollback_enter()
             raise
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
@@ -313,18 +324,144 @@ class LegacyTransaction:
         self.retained = True
 
     def _close(self) -> None:
-        for descriptor in (
+        fds = (
             self.lock_fd,
             self.control_fd,
             self.shared_lock_fd,
             self.shared_control_fd,
             self.root_fd,
-        ):
-            if descriptor >= 0:
-                os.close(descriptor)
+        )
         self.lock_fd = self.control_fd = -1
         self.shared_lock_fd = self.shared_control_fd = -1
         self.root_fd = -1
+        for descriptor in fds:
+            if descriptor >= 0:
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
+
+    def _rollback_enter(self) -> None:
+        """Roll back ONLY lock files and empty lock dirs created by this __enter__ call."""
+        try:
+            if self._created_ns_lock and self.control_fd >= 0:
+                try:
+                    os.unlink("legacy.lock", dir_fd=self.control_fd)
+                except OSError:
+                    pass
+            if self.lock_fd >= 0:
+                try:
+                    os.close(self.lock_fd)
+                except OSError:
+                    pass
+                self.lock_fd = -1
+            if self.control_fd >= 0:
+                try:
+                    os.close(self.control_fd)
+                except OSError:
+                    pass
+                self.control_fd = -1
+            if self.namespace in self.created_directories and self.root_fd >= 0:
+                try:
+                    os.rmdir(self.namespace, dir_fd=self.root_fd)
+                except OSError:
+                    pass
+                self.created_directories.discard(self.namespace)
+            if self._created_shared_lock and self.shared_control_fd >= 0:
+                try:
+                    os.unlink(SHARED_LOCK_FILE, dir_fd=self.shared_control_fd)
+                except OSError:
+                    pass
+            if self.shared_lock_fd >= 0:
+                try:
+                    os.close(self.shared_lock_fd)
+                except OSError:
+                    pass
+                self.shared_lock_fd = -1
+            if self.shared_control_fd >= 0:
+                try:
+                    os.close(self.shared_control_fd)
+                except OSError:
+                    pass
+                self.shared_control_fd = -1
+            if SHARED_LOCK_DIR in self.created_directories and self.root_fd >= 0:
+                try:
+                    os.rmdir(SHARED_LOCK_DIR, dir_fd=self.root_fd)
+                except OSError:
+                    pass
+                self.created_directories.discard(SHARED_LOCK_DIR)
+            if self._had_legacy_root:
+                self.state["project"]["legacy_root"] = self._previous_legacy_root
+            elif "legacy_root" in self.state["project"]:
+                self.state["project"].pop("legacy_root", None)
+        finally:
+            self._created_ns_lock = False
+            self._created_shared_lock = False
+            self._shared_dir_needs_tighten = False
+            self._close()
+
+    def _open_lock_file(self, dir_fd: int, name: str) -> tuple[int, bool]:
+        """Open a lock file via dir_fd and report whether this call newly created it."""
+        for _ in range(4):
+            try:
+                descriptor = os.open(
+                    name,
+                    _file_flags(os.O_RDWR | os.O_CREAT | os.O_EXCL),
+                    FILE_MODE,
+                    dir_fd=dir_fd,
+                )
+                return descriptor, True
+            except FileExistsError:
+                try:
+                    descriptor = os.open(
+                        name,
+                        _file_flags(os.O_RDWR),
+                        dir_fd=dir_fd,
+                    )
+                    return descriptor, False
+                except FileNotFoundError:
+                    continue
+        descriptor = os.open(
+            name,
+            _file_flags(os.O_RDWR | os.O_CREAT),
+            FILE_MODE,
+            dir_fd=dir_fd,
+        )
+        return descriptor, False
+
+    def _expected_marker(self) -> dict[str, Any]:
+        project = self.state["project"]
+        assert self.root is not None
+        return {
+            "v": BINDING_VERSION,
+            "project_id": project["id"],
+            "canonical_path": project["canonical_path"],
+            "legacy_root": str(self.root),
+        }
+
+    def _preflight_ownership_readonly(self) -> None:
+        """Verify legacy_root ownership read-only before creating or tightening lock artifacts."""
+        self._assert_no_peer_namespace_binding()
+        try:
+            control_fd = self._open_directory((self.namespace,), create=False)
+        except FileNotFoundError:
+            self._assert_unowned_root()
+            return
+        try:
+            raw = self._read_bytes(control_fd, "legacy-project.json")
+        finally:
+            os.close(control_fd)
+        if raw is None:
+            self._assert_unowned_root()
+            return
+        try:
+            marker = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+            raise BoardError("malformed_state", "legacy project binding is invalid JSON") from exc
+        if not isinstance(marker, dict):
+            raise BoardError("malformed_state", "legacy project binding must be an object")
+        if marker != self._expected_marker():
+            raise BoardError("legacy_project_conflict", CONFLICT_MESSAGE)
 
     def _select_root(self) -> Path:
         stored = self.state["project"].get("legacy_root")
@@ -421,19 +558,8 @@ class LegacyTransaction:
                             "unsafe_state",
                             f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
                         )
-                    try:
-                        os.fchmod(descriptor, DIR_MODE)
-                        info = os.fstat(descriptor)
-                    except OSError as exc:
-                        raise BoardError(
-                            "unsafe_state",
-                            f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
-                        ) from exc
-                    if stat.S_IMODE(info.st_mode) != DIR_MODE:
-                        raise BoardError(
-                            "unsafe_state",
-                            f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
-                        )
+                    # Defer fchmod until _bind_marker() confirms ownership under lock.
+                    self._shared_dir_needs_tighten = True
             elif mode != DIR_MODE:
                 try:
                     os.fchmod(descriptor, DIR_MODE)
@@ -452,6 +578,25 @@ class LegacyTransaction:
         except BaseException:
             os.close(descriptor)
             raise
+
+    def _tighten_shared_lock_directory(self) -> None:
+        """Tighten a pre-existing owner-owned 0755 SHARED_LOCK_DIR after ownership is verified."""
+        if not self._shared_dir_needs_tighten or self.shared_control_fd < 0:
+            return
+        try:
+            os.fchmod(self.shared_control_fd, DIR_MODE)
+            info = os.fstat(self.shared_control_fd)
+        except OSError as exc:
+            raise BoardError(
+                "unsafe_state",
+                f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
+            ) from exc
+        if stat.S_IMODE(info.st_mode) != DIR_MODE:
+            raise BoardError(
+                "unsafe_state",
+                f"legacy directory must be a real 0700 directory: {SHARED_LOCK_DIR}",
+            )
+        self._shared_dir_needs_tighten = False
 
     def _open_directory(self, parts: tuple[str, ...], *, create: bool) -> int:
         descriptor = os.dup(self.root_fd)
@@ -580,15 +725,8 @@ class LegacyTransaction:
             raise BoardError("legacy_project_conflict", CONFLICT_MESSAGE)
 
     def _bind_marker(self) -> None:
-        project = self.state["project"]
-        assert self.root is not None
         self._assert_no_peer_namespace_binding()
-        expected = {
-            "v": BINDING_VERSION,
-            "project_id": project["id"],
-            "canonical_path": project["canonical_path"],
-            "legacy_root": str(self.root),
-        }
+        expected = self._expected_marker()
         if self.marker is None:
             self._assert_unowned_root()
             self.marker = expected

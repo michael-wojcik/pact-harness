@@ -539,6 +539,11 @@ def _render_rules_md(
             "   claim the lead role for this conversation, initialize the session, spawn\n"
             "   `pact-secretary`, and surface any paused work.\n"
         )
+        split_ref_clause = (
+            "(and `references/full.md`, or `references/full-skill.md` when a vendored "
+            "skill already ships `references/full.md`, when split for Antigravity's "
+            "24,000-byte skill limit).\n"
+        )
         if total_skill_count == 0:
             skills_step = (
                 "4. All matching skill directories were pre-existing user-owned skills "
@@ -552,8 +557,7 @@ def _render_rules_md(
                 f"any of the {total_skill_count} bundled {skill_word} "
                 f"({vendored_skill_count} copied vendored + {command_count} compiled "
                 f"{command_word}) by calling `read_file` on `skills/<name>/SKILL.md` "
-                "(and `references/full.md` when split for Antigravity's 24,000-byte "
-                "skill limit).\n"
+                f"{split_ref_clause}"
             )
         elif "pact-bootstrap" in workflow_commands:
             skills_step = (
@@ -561,16 +565,14 @@ def _render_rules_md(
                 f"workflow command; load any of the {total_skill_count} bundled "
                 f"{skill_word} ({vendored_skill_count} copied vendored + {command_count} "
                 f"compiled {command_word}) by calling `read_file` on "
-                "`skills/<name>/SKILL.md` (and `references/full.md` when split for "
-                "Antigravity's 24,000-byte skill limit).\n"
+                f"`skills/<name>/SKILL.md` {split_ref_clause}"
             )
         elif command_count == 0:
             skills_step = (
                 "4. No compiled PACT workflow commands were installed; load any of the "
                 f"{total_skill_count} bundled {skill_word} ({vendored_skill_count} copied "
                 "vendored + 0 compiled commands) by calling `read_file` on "
-                "`skills/<name>/SKILL.md` (and `references/full.md` when split for "
-                "Antigravity's 24,000-byte skill limit).\n"
+                f"`skills/<name>/SKILL.md` {split_ref_clause}"
             )
         else:
             skills_step = (
@@ -578,8 +580,7 @@ def _render_rules_md(
                 f"any of the {total_skill_count} bundled {skill_word} "
                 f"({vendored_skill_count} copied vendored + {command_count} compiled "
                 f"{command_word}) by calling `read_file` on `skills/<name>/SKILL.md` "
-                "(and `references/full.md` when split for Antigravity's 24,000-byte "
-                "skill limit).\n"
+                f"{split_ref_clause}"
             )
     else:
         bootstrap_step = (
@@ -670,7 +671,9 @@ def _render_rules_md(
         "  triggers.\n"
     )
     skill_tool_map_row = (
-        "| `Skill` | `/<skill>` slash command or `read_file` on `skills/<skill>/SKILL.md` (`references/full.md` when split) |\n"
+        "| `Skill` | `/<skill>` slash command or `read_file` on `skills/<skill>/SKILL.md` "
+        "(`references/full.md`, or `references/full-skill.md` when a vendored skill already "
+        "ships `references/full.md`, when split) |\n"
         if skills_enabled
         else (
             "| `Skill` | omitted for this install (`--no-skills`); read bundled `protocols/` directly or re-run without `--no-skills` |\n"

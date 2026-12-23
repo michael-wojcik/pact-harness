@@ -3475,6 +3475,30 @@ def test_f09_f18_f19_f28_f31_playbook_notes_dynamic_rules_mcp_isolation_and_logo
     assert "6 specialist subagents" in synthetic_rules
     assert "`/pact-alpha`, `/pact-beta`" in synthetic_rules
     assert len(synthetic_rules.encode("utf-8")) <= MAX_RULE_BYTES
+    # COLD-R86-N2: rules/AGENTS.md notes references/full-skill.md fallback when a vendored
+    # skill already ships references/full.md, across both Step 4 and Tool Vocabulary Map.
+    expected_split_guidance = (
+        "`references/full.md`, or `references/full-skill.md` when a vendored skill "
+        "already ships `references/full.md`"
+    )
+    assert synthetic_rules.count(expected_split_guidance) == 2
+    for alt_cmds, alt_count in (
+        (("pact-bootstrap",), 1),
+        ((), 0),
+        ((), 1),
+    ):
+        alt_rules = _render_rules_md(
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            default_role="unknown",
+            include_mcp=True,
+            coverage_counts=(21, 8, 29, 25, 10, 35),
+            command_count=alt_count,
+            vendored_skill_count=3,
+            workflow_commands=alt_cmds,
+        )
+        assert alt_rules.count(expected_split_guidance) == 2
+        assert len(alt_rules.encode("utf-8")) <= MAX_RULE_BYTES
 
     # F-09: resolve_antigravity_home docstring explicitly marks ANTIGRAVITY_CONFIG_DIR as installer override
     doc = " ".join((resolve_antigravity_home.__doc__ or "").split())
@@ -12005,6 +12029,74 @@ def test_r44_c_b2_s1_anchor_retargeting_respects_ownership_permissions_and_nul_l
                     include_skills=True,
                     include_mcp=False,
                 )
+
+        # COLD-R86-S2: Reinstall whose generated (or post-retarget) rules/AGENTS.md exceeds
+        # MAX_RULE_BYTES fails in preflight BEFORE mutating pact-config.json, manifest, or skills/,
+        # leaving the prior shadow install completely intact and cleanly uninstallable.
+        cold86_home = tmp_path / "agy-cold86-s2"
+        base_res = install_antigravity(
+            synth_plugin,
+            scope="global",
+            antigravity_home=cold86_home,
+            mode="shadow",
+            include_skills=True,
+            include_mcp=False,
+        )
+        base_pdir = base_res.plugin_dir
+        snap_cfg = (base_pdir / CONFIG_NAME).read_bytes()
+        snap_manifest = (base_pdir / MANIFEST_NAME).read_bytes()
+        snap_rules = (base_pdir / "rules" / "AGENTS.md").read_bytes()
+        snap_skills = sorted(p.name for p in (base_pdir / "skills").iterdir())
+        assert json.loads(snap_cfg.decode("utf-8"))["mode"] == "shadow"
+
+        bloated_plugin = tmp_path / "bloated-plugin-cold86-s2"
+        shutil.copytree(synth_plugin, bloated_plugin, symlinks=True)
+        for idx in range(600):
+            (bloated_plugin / "commands" / f"extra-overflow-cmd-{idx:04d}.md").write_text(
+                f"---\ndescription: Extra command {idx}\n---\n# Extra {idx}\n\nBody.\n",
+                encoding="utf-8",
+            )
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r"generated rules/AGENTS\.md.*exceeding MAX_RULE_BYTES",
+        ):
+            install_antigravity(
+                bloated_plugin,
+                scope="global",
+                antigravity_home=cold86_home,
+                mode="enforce",
+                include_skills=True,
+                include_mcp=False,
+            )
+        assert (base_pdir / CONFIG_NAME).read_bytes() == snap_cfg
+        assert json.loads((base_pdir / CONFIG_NAME).read_text(encoding="utf-8"))["mode"] == "shadow"
+        assert (base_pdir / MANIFEST_NAME).read_bytes() == snap_manifest
+        assert (base_pdir / "rules" / "AGENTS.md").read_bytes() == snap_rules
+        assert sorted(p.name for p in (base_pdir / "skills").iterdir()) == snap_skills
+
+        # Borderline post-retarget overflow on reinstall also fails in preflight without mutation.
+        with monkeypatch.context() as mp_re:
+            mp_re.setattr(agy_mod, "_render_rules_md", _render_rules_borderline_max)
+            with pytest.raises(
+                AntigravityInstallError,
+                match=r"retargeted rules/AGENTS\.md.*exceeding MAX_RULE_BYTES",
+            ):
+                install_antigravity(
+                    synth_plugin,
+                    scope="global",
+                    antigravity_home=cold86_home,
+                    mode="enforce",
+                    include_skills=True,
+                    include_mcp=False,
+                )
+        assert (base_pdir / CONFIG_NAME).read_bytes() == snap_cfg
+        assert (base_pdir / MANIFEST_NAME).read_bytes() == snap_manifest
+        assert (base_pdir / "rules" / "AGENTS.md").read_bytes() == snap_rules
+        assert sorted(p.name for p in (base_pdir / "skills").iterdir()) == snap_skills
+
+        uninstalled_cold86 = uninstall_antigravity(scope="global", antigravity_home=cold86_home)
+        assert uninstalled_cold86.removed is True
+        assert not base_pdir.exists()
     finally:
         for path, _, _ in protected_files:
             if path.exists():
