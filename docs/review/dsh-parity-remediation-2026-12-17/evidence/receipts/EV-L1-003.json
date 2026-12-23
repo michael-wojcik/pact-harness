@@ -13,11 +13,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-23T10:42:27Z",
-  "endedAtUtc": "2026-12-23T10:42:28Z",
+  "startedAtUtc": "2026-12-23T12:05:34Z",
+  "endedAtUtc": "2026-12-23T12:05:34Z",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
-    "head": "8ae220f4a3f669dd4ac28525344f09c622465565",
+    "head": "f72a58898b6908eefdf7f7346b34060e946cab91",
     "vendorCommit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
     "pactVersion": "4.9.9",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -46,11 +46,11 @@
       "pact": "v4.9.9 (c56c722b56cd)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 185,
-    "sourceTreeSha256": "22f60e0b0a49e3631ffd5733d8aadb6ac8a4df1d76df779523f5cd5be3d4a57a",
-    "sourceTreeFileCount": 669,
+    "sourceTreeStatusEntryCount": 181,
+    "sourceTreeSha256": "a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b",
+    "sourceTreeFileCount": 670,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 670,
+      "trackedAndUntrackedNonIgnoredPaths": 671,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/project",
+    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -110,8 +110,8 @@
         "dsh",
         "--json"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/project",
-      "durationMs": 92,
+      "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/project",
+      "durationMs": 82,
       "exitCode": 0
     }
   ],
@@ -122,40 +122,40 @@
   "observed": {
     "paths": {
       "adapter": "dsh",
-      "backlog_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/home/.claude/pact-backlog",
-      "compat_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/pact-home/claude-compat",
+      "backlog_dir": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/home/.claude/pact-backlog",
+      "compat_root": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/pact-home/claude-compat",
       "compat_writes": {
         "agent-memory": {
           "exists": false,
           "id": "agent-memory",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/home/.claude/agent-memory"
+          "path": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/home/.claude/agent-memory"
         },
         "backlog": {
           "exists": false,
           "id": "backlog",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/home/.claude/pact-backlog"
+          "path": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/home/.claude/pact-backlog"
         },
         "memory-db": {
           "exists": false,
           "id": "memory-db",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/home/.claude/pact-memory/memory.db"
+          "path": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/home/.claude/pact-memory/memory.db"
         },
         "project-memory": {
           "exists": false,
           "id": "project-memory",
           "kind": "missing",
-          "path": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/project/.claude/CLAUDE.md"
+          "path": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/project/.claude/CLAUDE.md"
         }
       },
       "contract_artifact": "docs/state-contract.md",
       "harness_root": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
-      "memory_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/home/.claude/pact-memory",
+      "memory_dir": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/home/.claude/pact-memory",
       "plugin_root": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin",
       "plugin_source": "env",
-      "project_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/project",
+      "project_dir": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/project",
       "state_contract": [
         {
           "evidence": "`adapters/dsh/index.js:665-683`; `tools/memory-lane.sh` 23/23 (G-38); `docs/platforms/dsh.md:142-146`",
@@ -319,11 +319,11 @@
           "resolved_under": "`$DSH_HOME/profiles/{profile}`"
         }
       ],
-      "state_root": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/pact-home",
+      "state_root": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/pact-home",
       "state_root_source": "PACT_HOME"
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-uocm8aou/project",
+      "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-cb9ac6z_/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -361,8 +361,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L1-003/runner-stdout.txt",
-      "bytes": 21168,
-      "sha256": "65e4767165cc556729a259db39287507f176cfd37fe6da6bc516dfc32f1a38f6"
+      "bytes": 20890,
+      "sha256": "60927154d287407361442038324787fcc57d5b6c85b898b2ff163850f441664d"
     }
   ],
   "controls": {

@@ -79,11 +79,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-23T10:42:40Z",
-  "endedAtUtc": "2026-12-23T10:42:40Z",
+  "startedAtUtc": "2026-12-23T12:05:42Z",
+  "endedAtUtc": "2026-12-23T12:05:42Z",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
-    "head": "8ae220f4a3f669dd4ac28525344f09c622465565",
+    "head": "f72a58898b6908eefdf7f7346b34060e946cab91",
     "vendorCommit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
     "pactVersion": "4.9.9",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -112,11 +112,11 @@
       "pact": "v4.9.9 (c56c722b56cd)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 185,
-    "sourceTreeSha256": "22f60e0b0a49e3631ffd5733d8aadb6ac8a4df1d76df779523f5cd5be3d4a57a",
-    "sourceTreeFileCount": 669,
+    "sourceTreeStatusEntryCount": 181,
+    "sourceTreeSha256": "a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b",
+    "sourceTreeFileCount": 670,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 670,
+      "trackedAndUntrackedNonIgnoredPaths": 671,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -127,7 +127,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6043tct2/project",
+    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-1si4dldm/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -178,11 +178,11 @@
         "--plugin-root",
         "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin",
         "--out",
-        "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6043tct2/playbook-dsh",
+        "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-1si4dldm/playbook-dsh",
         "--json"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6043tct2/project",
-      "durationMs": 186,
+      "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-1si4dldm/project",
+      "durationMs": 92,
       "exitCode": 0
     }
   ],
@@ -202,12 +202,12 @@
       "notes": [
         "excluded commands/telegram-setup.md: not applicable off Claude Code"
       ],
-      "out": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6043tct2/playbook-dsh/playbook.json",
+      "out": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-1si4dldm/playbook-dsh/playbook.json",
       "platform": "dsh",
       "warnings": []
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-6043tct2/project",
+      "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-1si4dldm/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -243,8 +243,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L9-013/runner-stdout.txt",
-      "bytes": 2237,
-      "sha256": "0f4e719732adef4d30b88940f84cb904025a0dd18a326113a078a77c84753748"
+      "bytes": 2152,
+      "sha256": "e6556fbc545127af44bdedb566d9b0d01b671086dea12cead83f70b88a4ad696"
     }
   ],
   "controls": {

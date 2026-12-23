@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "dsh-parity-external-evidence-provenance",
-  "generatedAtUtc": "2026-12-23T10:42:45Z",
+  "generatedAtUtc": "2026-12-23T12:05:46Z",
   "frozenEvidenceMode": "real_read_only_worktree",
   "frozenEvidenceRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16/docs/review/dsh-behavioral-parity-2026-12-16",
   "frozenAnalysisRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16",

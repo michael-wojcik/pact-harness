@@ -13,10 +13,10 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-23T10:42:51Z",
-  "endedAtUtc": "2026-12-23T10:42:56Z",
+  "startedAtUtc": "2026-12-23T12:05:56Z",
+  "endedAtUtc": "2026-12-23T12:05:59Z",
   "baseline": {
-    "head": "8ae220f4a3f669dd4ac28525344f09c622465565",
+    "head": "f72a58898b6908eefdf7f7346b34060e946cab91",
     "vendorCommit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
     "pactVersion": "4.9.9",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -26,20 +26,95 @@
   "environment": {
     "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
     "envWhitelist": [
+      "AUTOJUMP_ERROR_PATH",
+      "AUTOJUMP_SOURCED",
+      "AWS_PROFILE",
+      "BILLION_CONTEXT_NATIVE",
+      "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING",
+      "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
       "CLAUDE_CONFIG_DIR",
+      "COMMAND_MODE",
+      "DEVBOX_PROFILE",
+      "DEVBOX_REGION",
+      "DEVELOPMENT_TEAM",
+      "DIRENV_DIFF",
+      "DIRENV_DIR",
+      "DIRENV_FILE",
+      "DIRENV_WATCHES",
       "DSH_HOME",
+      "DSH_INSTALL_DIR",
+      "DSH_NODE_EXECUTABLE",
+      "DSH_PROFILE",
+      "DSH_PROFILE_DIR",
+      "DSH_SESSION_ID",
+      "DSH_SHELL",
+      "DSH_WEB_URL",
+      "ELECTRON_RUN_AS_NODE",
+      "E_REL",
+      "FZF_BASE",
+      "FZF_DEFAULT_COMMAND",
+      "GIT_PAGER",
+      "GPG_TTY",
       "HOME",
+      "HOMEBREW_CELLAR",
+      "HOMEBREW_PREFIX",
+      "HOMEBREW_REPOSITORY",
+      "HOMEBREW_REQUIRE_TAP_TRUST",
+      "INFOPATH",
+      "KIMI_CODE_EXPERIMENTAL_FLAG",
+      "KIMI_DISABLE_TELEMETRY",
+      "KIMI_MODEL_ADAPTIVE_THINKING",
+      "KIMI_MODEL_CAPABILITIES",
+      "KIMI_MODEL_DEFAULT_THINKING",
+      "KIMI_MODEL_MAX_OUTPUT_SIZE",
+      "KIMI_MODEL_THINKING_EFFORT",
+      "KIMI_MODEL_THINKING_KEEP",
+      "KIMI_MODEL_THINKING_MODE",
       "LANG",
+      "LC_ALL",
+      "LESS",
+      "LOGNAME",
+      "LSCOLORS",
+      "LS_COLORS",
+      "LaunchInstanceID",
+      "MANPATH",
+      "MallocNanoZone",
+      "NO_COLOR",
+      "N_PREFIX",
+      "OLDPWD",
+      "OSLogRateLimit",
+      "PACT_AUTONOMOUS_SCOPE_DETECTION",
+      "PACT_DISPATCH_VARIETY_MODE",
+      "PACT_FROZEN_AUDIT_ROOT",
       "PACT_HOME",
       "PACT_PLUGIN_ROOT",
+      "PACT_PR_GREEDY_FIX",
+      "PAGER",
       "PATH",
+      "PWD",
+      "PYENV_ROOT",
+      "PYENV_SHELL",
+      "PYENV_VIRTUALENV_INIT",
       "PYTHONDONTWRITEBYTECODE",
       "PYTHONPATH",
+      "RBENV_SHELL",
+      "SECURITYSESSIONID",
+      "SHELL",
+      "SHLVL",
+      "SSH_AUTH_SOCK",
+      "TERM",
+      "TERMINFO",
       "TMPDIR",
+      "TREE_COLORS",
+      "USER",
       "XDG_CACHE_HOME",
       "XDG_CONFIG_HOME",
       "XDG_DATA_HOME",
       "XDG_STATE_HOME",
+      "XPC_FLAGS",
+      "XPC_SERVICE_NAME",
+      "_",
+      "__CFBundleIdentifier",
       "__CF_USER_TEXT_ENCODING"
     ],
     "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
@@ -205,7 +280,7 @@
       ],
       "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
       "exitCode": 0,
-      "durationMs": 5148.8
+      "durationMs": 3305.7
     }
   ],
   "expected": {
@@ -351,20 +426,95 @@
     "environment": {
       "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
       "envKeys": [
+        "AUTOJUMP_ERROR_PATH",
+        "AUTOJUMP_SOURCED",
+        "AWS_PROFILE",
+        "BILLION_CONTEXT_NATIVE",
+        "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING",
+        "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
         "CLAUDE_CONFIG_DIR",
+        "COMMAND_MODE",
+        "DEVBOX_PROFILE",
+        "DEVBOX_REGION",
+        "DEVELOPMENT_TEAM",
+        "DIRENV_DIFF",
+        "DIRENV_DIR",
+        "DIRENV_FILE",
+        "DIRENV_WATCHES",
         "DSH_HOME",
+        "DSH_INSTALL_DIR",
+        "DSH_NODE_EXECUTABLE",
+        "DSH_PROFILE",
+        "DSH_PROFILE_DIR",
+        "DSH_SESSION_ID",
+        "DSH_SHELL",
+        "DSH_WEB_URL",
+        "ELECTRON_RUN_AS_NODE",
+        "E_REL",
+        "FZF_BASE",
+        "FZF_DEFAULT_COMMAND",
+        "GIT_PAGER",
+        "GPG_TTY",
         "HOME",
+        "HOMEBREW_CELLAR",
+        "HOMEBREW_PREFIX",
+        "HOMEBREW_REPOSITORY",
+        "HOMEBREW_REQUIRE_TAP_TRUST",
+        "INFOPATH",
+        "KIMI_CODE_EXPERIMENTAL_FLAG",
+        "KIMI_DISABLE_TELEMETRY",
+        "KIMI_MODEL_ADAPTIVE_THINKING",
+        "KIMI_MODEL_CAPABILITIES",
+        "KIMI_MODEL_DEFAULT_THINKING",
+        "KIMI_MODEL_MAX_OUTPUT_SIZE",
+        "KIMI_MODEL_THINKING_EFFORT",
+        "KIMI_MODEL_THINKING_KEEP",
+        "KIMI_MODEL_THINKING_MODE",
         "LANG",
+        "LC_ALL",
+        "LESS",
+        "LOGNAME",
+        "LSCOLORS",
+        "LS_COLORS",
+        "LaunchInstanceID",
+        "MANPATH",
+        "MallocNanoZone",
+        "NO_COLOR",
+        "N_PREFIX",
+        "OLDPWD",
+        "OSLogRateLimit",
+        "PACT_AUTONOMOUS_SCOPE_DETECTION",
+        "PACT_DISPATCH_VARIETY_MODE",
+        "PACT_FROZEN_AUDIT_ROOT",
         "PACT_HOME",
         "PACT_PLUGIN_ROOT",
+        "PACT_PR_GREEDY_FIX",
+        "PAGER",
         "PATH",
+        "PWD",
+        "PYENV_ROOT",
+        "PYENV_SHELL",
+        "PYENV_VIRTUALENV_INIT",
         "PYTHONDONTWRITEBYTECODE",
         "PYTHONPATH",
+        "RBENV_SHELL",
+        "SECURITYSESSIONID",
+        "SHELL",
+        "SHLVL",
+        "SSH_AUTH_SOCK",
+        "TERM",
+        "TERMINFO",
         "TMPDIR",
+        "TREE_COLORS",
+        "USER",
         "XDG_CACHE_HOME",
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
+        "XPC_FLAGS",
+        "XPC_SERVICE_NAME",
+        "_",
+        "__CFBundleIdentifier",
         "__CF_USER_TEXT_ENCODING"
       ]
     },
@@ -547,7 +697,7 @@
       }
     },
     "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
-    "timestamp": "2026-12-23T10:42:52.436Z",
+    "timestamp": "2026-12-23T12:05:56.808Z",
     "observation": {
       "boundary": "installed-host optional-jobs static contract + real adapter wire and real pinned-hook worker controls with controlled installed-shaped jobs fixtures; not a live host ctx.jobs observation or live LLM turn steering; each control explicitly awaits worker.start() before performance.now() timing of the single emit, with cold worker startup reported separately as workerStartupMs",
       "controlKind": "controlled installed-shaped JobView fixtures injected as plain ctx.get(\"jobs\") services through the real adapter wire and real Python HarnessWorker with pinned hooks",
@@ -624,9 +774,9 @@
           "name": "absent",
           "controlKind": "controlled-installed-shaped-job-fixture-through-real-adapter-and-real-pinned-worker",
           "callerSeen": [],
-          "elapsedMs": 20.857,
+          "elapsedMs": 12.561,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 211.748,
+          "workerStartupMs": 106.586,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-service-unavailable\"}"
@@ -660,7 +810,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 4
+              "elapsed_ms": 2
             }
           },
           "envelopeDirectiveKinds": [
@@ -679,9 +829,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 24.315,
+          "elapsedMs": 15.6,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 212.797,
+          "workerStartupMs": 106.745,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":15}"
@@ -895,7 +1045,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 8
+              "elapsed_ms": 4
             }
           },
           "envelopeDirectiveKinds": [
@@ -921,9 +1071,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 20.22,
+          "elapsedMs": 11.821,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 211.992,
+          "workerStartupMs": 106.51,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":1}"
@@ -967,7 +1117,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 6
+              "elapsed_ms": 3
             }
           },
           "envelopeDirectiveKinds": [
@@ -986,9 +1136,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 24.189,
+          "elapsedMs": 12.032,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 212.805,
+          "workerStartupMs": 106.994,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: CRON_COVERAGE_UNSUPPORTED {\"code\":\"CRON_COVERAGE_UNSUPPORTED\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled\",\"activeJobs\":1}"
@@ -1032,7 +1182,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 4
+              "elapsed_ms": 2
             }
           },
           "envelopeDirectiveKinds": [
@@ -1051,9 +1201,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 26.024,
+          "elapsedMs": 11.54,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 261.428,
+          "workerStartupMs": 106.516,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-threw: jobs offline\"}"
@@ -1087,7 +1237,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 5
+              "elapsed_ms": 2
             }
           },
           "envelopeDirectiveKinds": [
@@ -1106,9 +1256,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 23.126,
+          "elapsedMs": 11.96,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 264.604,
+          "workerStartupMs": 106.246,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-invalid-shape\"}"
@@ -1142,7 +1292,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 5
+              "elapsed_ms": 2
             }
           },
           "envelopeDirectiveKinds": [
@@ -1161,9 +1311,9 @@
           "callerSeen": [
             "bbbbbbbb-0000-4000-8000-000000000202"
           ],
-          "elapsedMs": 1027.139,
+          "elapsedMs": 1036.364,
           "workerReadyBeforeMeasure": true,
-          "workerStartupMs": 264.426,
+          "workerStartupMs": 105.932,
           "rawServiceFixturesUnchanged": true,
           "warnings": [
             "pact-dsh: JOBS_SERVICE_UNAVAILABLE {\"code\":\"JOBS_SERVICE_UNAVAILABLE\",\"boundary\":\"agent/turn-stopping\",\"reason\":\"jobs-list-timeout\"}"
@@ -1197,7 +1347,7 @@
               "event": "turn.stop",
               "adapter": "dsh",
               "tier": "T0",
-              "elapsed_ms": 3
+              "elapsed_ms": 8
             }
           },
           "envelopeDirectiveKinds": [
@@ -1386,8 +1536,8 @@
   "rawArtifacts": [
     {
       "path": "boundaries/host-contract-report.json",
-      "bytes": 308178,
-      "sha256": "ca8de3d56fe68124879102ce039eec53e6962e321c8a2ffeaef4f47be3c7a381"
+      "bytes": 308174,
+      "sha256": "b1d00fddc606220ff771d89dd01e5fc2e173a8e2cf13e4b8a029a48f1249ab05"
     }
   ],
   "controls": {

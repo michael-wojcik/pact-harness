@@ -13,11 +13,11 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-23T10:42:43.674Z",
-  "endedAtUtc": "2026-12-23T10:42:43.803Z",
+  "startedAtUtc": "2026-12-23T12:05:44.997Z",
+  "endedAtUtc": "2026-12-23T12:05:45.109Z",
   "baseline": {
     "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
-    "head": "8ae220f4a3f669dd4ac28525344f09c622465565",
+    "head": "f72a58898b6908eefdf7f7346b34060e946cab91",
     "vendorCommit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
     "pactVersion": "4.9.9",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
@@ -46,11 +46,11 @@
       "pact": "v4.9.9 (c56c722b56cd)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 185,
-    "sourceTreeSha256": "22f60e0b0a49e3631ffd5733d8aadb6ac8a4df1d76df779523f5cd5be3d4a57a",
-    "sourceTreeFileCount": 669,
+    "sourceTreeStatusEntryCount": 181,
+    "sourceTreeSha256": "a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b",
+    "sourceTreeFileCount": 670,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 670,
+      "trackedAndUntrackedNonIgnoredPaths": 671,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (13 forwarded keys)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project",
+    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project",
     "verifiedPluginRoot": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
@@ -163,12 +163,12 @@
     {
       "argv": [
         "/Users/mj/n/bin/node",
-        "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/.parity-evidence-l8-stage-2s1dqnu1/a/b/c/l8-work/scripts/record.mjs",
+        "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/.parity-evidence-l8-stage-f_rkpz3y/a/b/c/l8-work/scripts/record.mjs",
         "RCPT-L8-017"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project",
+      "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project",
       "exitCode": 0,
-      "durationMs": 313
+      "durationMs": 253
     }
   ],
   "expected": {
@@ -221,7 +221,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project"
+                    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project"
                   }
                 }
               }
@@ -236,7 +236,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project"
+                    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project"
                   }
                 }
               }
@@ -250,7 +250,7 @@
       "stopped": [
         {
           "name": "architect",
-          "at": 1798022563706,
+          "at": 1798027545021,
           "reason": "stop_agent"
         }
       ],
@@ -285,7 +285,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project"
+                    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project"
                   }
                 }
               }
@@ -300,7 +300,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project"
+                    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project"
                   }
                 }
               }
@@ -311,7 +311,7 @@
       "stopped": [
         {
           "name": "architect",
-          "at": 1798022563706,
+          "at": 1798027545021,
           "reason": "stop_agent"
         }
       ]
@@ -345,7 +345,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project"
+                    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project"
                   }
                 }
               }
@@ -360,7 +360,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project"
+                    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project"
                   }
                 }
               }
@@ -371,7 +371,7 @@
       "stopped": [
         {
           "name": "architect",
-          "at": 1798022563706,
+          "at": 1798027545021,
           "reason": "stop_agent"
         }
       ]
@@ -404,7 +404,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project"
+                    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project"
                   }
                 }
               }
@@ -419,7 +419,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project"
+                    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project"
                   }
                 }
               }
@@ -433,7 +433,7 @@
       "stopped": [
         {
           "name": "architect",
-          "at": 1798022563714,
+          "at": 1798027545026,
           "reason": "stop_agent"
         }
       ]
@@ -461,7 +461,7 @@
       "stopped": [
         {
           "name": "reviewer",
-          "at": 1798022563736,
+          "at": 1798027545045,
           "reason": "stop_agent"
         }
       ]
@@ -511,7 +511,7 @@
                 "session": {
                   "id": "session-a1b2c3d4",
                   "header": {
-                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project"
+                    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project"
                   }
                 }
               }
@@ -551,7 +551,7 @@
       "message": "stop_agent: an agent name is required"
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-58gn5mh0/project",
+      "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-l8-iy5i46tc/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -591,7 +591,7 @@
     {
       "path": "raw/EV-L8-017/state-diff.txt",
       "bytes": 2223,
-      "sha256": "150870be1db8e5f141a0a4b686c1cb02726ec76e16ce8917e3f196935be859df"
+      "sha256": "e4a4a514340037333e6eb02cbe67cd7a76b5c318ae3e3d4dea0649530d5bd342"
     },
     {
       "path": "raw/EV-L8-017/stderr.txt",
@@ -600,8 +600,8 @@
     },
     {
       "path": "raw/EV-L8-017/stdout.txt",
-      "bytes": 8069,
-      "sha256": "d6d31906c59d29356954f8f7708aa8b38c5924491af8719afc82a8f068ffc42f"
+      "bytes": 7943,
+      "sha256": "ab2cf87a0df0df88e36f930bdf40cfac56e903473bb70e6cd29eae61d820f831"
     },
     {
       "path": "raw/EV-L8-017/recorder-stdout.txt",
