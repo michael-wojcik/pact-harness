@@ -21,12 +21,13 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tools.parity_evidence import archive, cli, dispositions, frozen_fixture, receipts, verify_closure
+from tools.parity_evidence import archive, boundaries, cli, dispositions, frozen_fixture, receipts, verify_closure
 
 
 def _read_json(path: Path):
@@ -1670,6 +1671,44 @@ def test_verify_closure_negative_frozen_pinned_and_raw_mutation_detected(closure
     assert pinned_result["pass"] is False and pinned_result["frozen_mismatches"] >= 1
     assert any(m["kind"] == "pinned_frozen_artifact" and m["path"] == md_rel for m in pinned_result["frozenMismatches"])
     assert any(x["path"] == md_rel and x["ok"] is False for x in pinned_result["frozenChecked"]["pinnedArtifacts"])
+
+def test_baseline_pact_version_derives_from_canonical_pin():
+    from pact_harness.vendor import load_pin
+    pin = load_pin(ROOT)
+    baseline = receipts._baseline(ROOT)
+    assert baseline["pactVersion"] == pin.pact_version == "4.9.9"
+
+
+def test_baseline_pact_version_tracks_pin_not_hardcoded(monkeypatch):
+    import pact_harness.vendor as vendor
+    seen = []
+
+    def fake_load_pin(harness_root):
+        seen.append(Path(harness_root))
+        return SimpleNamespace(pact_version="9.9.9-test")
+
+    monkeypatch.setattr(vendor, "load_pin", fake_load_pin)
+    monkeypatch.setattr(receipts, "host_identity", lambda: {"version": "stub"})
+    baseline = receipts._baseline(ROOT, fingerprint={"sha256": "0" * 64, "fileCount": 0, "scope": {}})
+    assert baseline["pactVersion"] == "9.9.9-test"
+    assert seen == [ROOT]
+
+
+def test_boundary_receipt_oracle_version_derives_from_baseline():
+    common = boundaries._receipt_common(
+        ROOT, ROOT, {"pactVersion": "9.9.9-test"}, "2026-01-01T00:00:00Z", "2026-01-01T00:00:01Z",
+        script={}, commands=[], state_diff={}, raw_artifacts=[], sanitization={},
+    )
+    assert common["oracle"]["pinnedHooks"] == "content-hashed vendored PACT 9.9.9-test hooks"
+    assert "4.9.5" not in "\n".join(common["oracle"].values())
+
+
+def test_fresh_evidence_tooling_emits_no_stale_v495_pin_label():
+    for rel in ("tools/parity_evidence/receipts.py", "tools/parity_evidence/boundaries.py",
+                "tools/parity_evidence/host_contract_probe.mjs"):
+        source = (ROOT / rel).read_text(encoding="utf-8")
+        assert "4.9.5" not in source, f"stale hardcoded pin label in fresh tooling: {rel}"
+
 
 def test_fingerprint_excludes_only_generated_closure_outputs_and_tracks_real_edits(tmp_path):
     repo = tmp_path / "fingerprint-fixture-repo"
