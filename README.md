@@ -212,6 +212,8 @@ identity: a merge approval is one-use and its retirement happens in
 `merge_guard_post` after the guarded tool result. Its actual default runtime mode is
 enforced and the adapter lifecycle behavior is proven by landed tests. The
 installed DSH executable was externally re-baselined from `rc.3` to `rc.4`.
+**Post-Round-38 archival scope reconciliation (2026-12-23).** The Round-38 records above are retained as dated history for the exact maintenance-candidate source they measured. The automatic release-on-merge change adds release-lane files outside that frozen baseline, so the current tree has a different source fingerprint. The archived Round-38 receipts, audit, dispositions, provenance, closure and claim-corrections sidecar bind only their recorded frozen source. They do not establish current proof, eligibility, parity, promotion or release status for this later tree, and no new final official evidence round, fresh fingerprint, reviewer approval, complete-suite pass or GitHub CI result is claimed here. This release-lane change is witnessed by its own focused tests and registry readings; it does not reopen or rewrite the archived parity findings.
+
 Round-38 is the maintenance-candidate truth and truth-test reconciliation for the test-only fixture portability repair to the native /tmp spelling in the project-memory ownership-guard canonical-lock test. It records the accepted candidate change to adapters/dsh/test/project_memory_guard.test.js together with the measured Python collection census. Earlier accepted product and tooling behavior, including the Round-37 Linux Python 3.12 probe-fork portability repair, the merged Round-31 delivery and Kimi Code legacy-failure boundary, the archive contracts and all carried shadow, blocked, documentation-only and static-governance limits, remains landed. Production adapter and guard code, installed-host ASAR, pinned vendor hooks and the runtime contract are unchanged; the correction neither removes canonicalization nor weakens alias contention assertions. No new runtime arm, predicate, gate verdict, parity verdict, promotion or closure is created, and no final Round-38 fingerprint, official evidence, reviewer approval or actual Round-38 GitHub CI outcome is claimed here. This is a bounded test-fixture portability repair for the native /tmp spelling, not an assertion of full portability, universal containment or generic absolute parity.
 
 **Historical Round-37 record, superseded by the Round-38 maintenance-candidate record above and retained for provenance only.** At the earlier Round-37 maintenance-candidate freeze the record read verbatim: Round-37 is the maintenance-candidate truth and truth-test reconciliation for the Linux Python 3.12 probe-fork portability repair to the original-driver G58 scenario. It records the accepted candidate changes to tools/parity_evidence/probe_fork.py and its focused coverage in python/tests/test_parity_boundaries.py, together with the measured Python collection census. Earlier accepted product and tooling behavior, including the merged Round-31 delivery and Kimi Code legacy-failure boundary, the archive contracts and all carried shadow, blocked, documentation-only and static-governance limits, remains landed. Frozen input bytes and recorded hashes are unchanged, the corrected retry driver is unchanged, and the original probe logic is not rewritten. No installed-host ASAR or pinned vendor hook is changed, no new runtime arm, predicate, gate verdict, parity verdict, promotion or closure is created, and no final Round-37 fingerprint, official evidence, reviewer approval or actual Round-37 GitHub CI outcome is claimed here. This is a bounded runtime portability repair for one frozen probe prerequisite, not an assertion of full portability, universal containment or generic absolute parity.
@@ -428,23 +430,27 @@ Milestones M0–M6 are implemented: contract, adapters, warm transport, DSH
 bridge, playbook compiler, MCP adapter, the upstream compatibility pipeline, and
 the release surface.
 
-The last verified released harness version is **v0.11.1** (PR #60 → `edc9e2b`;
-tag `v0.11.1`; GitHub release published 2026-12-13 with wheel and sdist);
-v0.11.1 is verified on **PyPI**. Its npm publish job succeeded, but registry
-propagation was pending at close-out — v0.11.1 npm availability is not claimed
-verified here. The **v0.12.0** release candidate is version-prepared in the
-three manifests and in [CHANGELOG.md](CHANGELOG.md), but it has not been
-tagged, released, or published at the time of writing. **PACT v4.9.5** (pin
-`edfea499`) is absorbed as the pinned plugin, but it is **not released and not
-verified as a release**; v0.11.1's release evidence (and its upstream
-verification against the pinned tree) must never be read as PACT v4.9.5
-release parity or as evidence that v4.9.5 was released. See
+The repository's dated release snapshot records **v0.11.1** as the last verified
+release at the 2026-12-13 close-out (PR #60 → `edc9e2b`; tag `v0.11.1`; GitHub
+release published 2026-12-13 with wheel and sdist). At that close-out, v0.11.1
+was verified on **PyPI**. Its npm publish job succeeded, but registry
+propagation was pending at close-out — v0.11.1 npm availability was not claimed
+verified then. This is maintained static documentation, not a live release-status
+feed: consult GitHub Releases, PyPI and npm for the current latest version and
+availability, because release publication does not rewrite these dated notes.
+The manifests and [CHANGELOG.md](CHANGELOG.md) in this tree prepare **v0.12.0**
+as the first automatic release candidate; when this release-lane snapshot was
+recorded on 2026-12-23, it had not yet been tagged, released or published.
+**PACT v4.9.5** (pin `edfea499`) remains the pinned, absorbed plugin: the
+absorption is not itself a PACT release and is not verified as a release, and
+v0.11.1's release evidence (or its upstream verification against the pinned
+tree) must never be read as PACT v4.9.5 release parity. See
 [CHANGELOG.md](CHANGELOG.md) and
 [docs/architecture/absorb-upstream-v4.9.5.md](docs/architecture/absorb-upstream-v4.9.5.md).
 
 Four lanes guard it: contract (push, PR and branch dispatch: tests, pin
-invariant, early release-version check on pull requests and branch dispatches,
-and upstream's own suite), release (every push to `main` and every `v*` tag:
+invariant, early release-version and CHANGELOG-notes check on pull requests and
+branch dispatches, and upstream's own suite), release (every push to `main`:
 verify, build, create or verify the tag and GitHub release, then publish to
 PyPI and npm over OIDC when enabled), model-nightly (a real model-backed DSH
 session), and upstream (daily: upstream main still fits, plus the release loop
@@ -798,40 +804,69 @@ command, and `doctor` warns when the tree in use has uncommitted changes.
 
 Merging a pull request into the protected `main` branch is the normal release
 trigger and the publish authority; the lane changes no branch-protection or
-review requirements. The `release` workflow runs on every push to `main` and on
-every `v*` tag push. A tag pushed with `GITHUB_TOKEN` does not trigger another
-workflow, so a merge-triggered run verifies, tags, creates the GitHub release
-and publishes in the same run.
+review requirements. Only a push to `main` triggers the `release` workflow. A
+`v*` tag push triggers nothing and selects no code, so an unmerged tag can never
+run the write and OIDC permissions reserved for merged `main`. A tag pushed with
+`GITHUB_TOKEN` does not trigger another workflow, so the trusted main run
+verifies, tags, creates the GitHub release and publishes in the same run.
 
-Only a merged commit whose three manifests (`python/pyproject.toml`,
-`adapters/dsh/package.json` and `python/src/pact_harness/__init__.py`) all equal
-one strict stable `X.Y.Z` version that is strictly greater than every existing
-stable `vN.N.N` tag creates a release. That run:
+Every push to `main` runs the release lane. It creates a release only when the
+three manifests (`python/pyproject.toml`, `adapters/dsh/package.json` and
+`python/src/pact_harness/__init__.py`) all equal one strict stable `X.Y.Z`
+version that is strictly greater than every existing stable `vN.N.N` tag, or
+when there are no stable release tags yet. That run:
 
 - requires a nonempty `## vX.Y.Z` section in `CHANGELOG.md` for the release
   notes, runs both test suites, the vendor-pin check and `python -m build`, then
   revalidates the checkout and tag state against the remote after the build;
-- checks that PyPI and npm do not already hold conflicting artifacts for the
-  version, creates and pushes a non-force annotated `vX.Y.Z` tag at the merged
-  commit, and confirms the final tag decision before publishing;
+- preflights both registries before tagging. PyPI reads the upload-purged PEP 691
+  JSON simple index (`application/vnd.pypi.simple.v1+json`) and compares every
+  served filename and SHA-256 for the target version with the built wheel and
+  sdist; npm compares the registry's `dist.integrity` SHA-512 with the locally
+  packed tarball. An absent version is publish-ready, an exact complete version
+  is verified and skipped, and a partial, extra, malformed or digest-mismatched
+  version fails closed;
+- creates and pushes a non-force annotated `vX.Y.Z` tag at the merged commit
+  and confirms the final tag decision against the remote before publishing;
 - creates or verifies the GitHub release with the nonempty `## vX.Y.Z` section
-  from `CHANGELOG.md` as its notes, and attaches the exact built artifacts
-  (only byte-identical existing assets are skipped);
-- publishes to PyPI and/or npm when the version is absent from that registry and
-  the matching repository variable (`PYPI_PUBLISH` / `NPM_PUBLISH`) is `true`;
-  after publishing, the lane verifies the served artifacts.
+  from `CHANGELOG.md` as its notes, and attaches the exact built artifacts; only
+  byte-identical existing assets are skipped;
+- in separate publish jobs, publishes to PyPI and/or npm only when the version
+  is absent from that registry and the matching repository variable
+  (`PYPI_PUBLISH` / `NPM_PUBLISH`) is `true`; after publishing, the lane verifies
+  the served artifacts with `--require-present`.
 
-A `v*` tag push runs the same lane in recovery mode: the tag must equal `v` plus
-the manifest version, be the highest stable release tag, and peel to that
-commit. Re-running the workflow for the commit already tagged with the highest
-stable tag is also recovery; it reuses the tag without moving it. Stale or
-duplicate candidates fail closed — including a lower version even when an old
-tag shares the commit, or an existing tag at a different commit. A partial
-failure is recovered manually by re-running the failed jobs or the whole
-workflow on the same commit: existing byte-identical state is skipped, and
-mismatched release assets, registry contents or tags fail closed. The lane
-never force-moves or deletes a tag, never overwrites release assets, and never
-republishes a mismatched registry version.
+Registry checks retry only bounded transient conditions: HTTP 408, 425, 429,
+5xx and transport failures; an absent version is retried only for post-publish
+verification. Permanent errors such as partial or mismatched contents, malformed
+metadata, wrong integrity or authorization failures fail immediately. The
+preflight commands default to `--max-attempts 32`, `--wait-timeout 600` seconds,
+`--initial-delay 5` seconds and `--max-delay 60` seconds: delays double as 5,
+10, 20, 40, then cap at 60 seconds, with the final delay clipped to the deadline.
+The pre-tag preflight runs without `--require-present`, so absence means publish;
+post-publish readback uses `--require-present` and retries absence or transients
+within those bounds. Each publish job first checks the remote tags with
+`check-publish-order`: it refuses to publish a version older than the highest
+stable tag or when the target tag does not resolve to the workflow's event
+commit. This check is fail-closed but not atomic with the registry write, so a
+concurrent newer release can still race an older job's publish; that residual is
+disclosed rather than claimed impossible.
+
+Recovery is manual and stays on the original trusted `main` run. Re-running its
+failed jobs or the whole workflow reuses an existing candidate tag at the event
+commit without moving it, even when a higher stable tag now exists, so GitHub
+release assets can be repaired. The registry jobs still refuse to publish an
+older version while a higher stable tag exists. If the candidate tag already
+exists at another commit, is a lower stale version with no existing tag, or
+conflicts in any other way, the run fails closed; there is no tag-push recovery.
+If an original run failed before creating any tag and a newer stable release has
+merged since, that stale commit is not automatically recovered — ship a forward
+fix with a new version. Existing byte-identical release assets, registry state
+and tags are skipped, and mismatches fail closed. Tags are never force-moved or
+deleted, release assets and mismatched registry versions are never overwritten
+or republished. A rerun's workflow-artifact upload uses `overwrite: true` only
+to carry that run's fresh dist build; it is not a release asset or registry
+overwrite. The lane stores no registry token.
 
 Every pull request, including docs-only and automated upstream-bump PRs, must
 carry the next version: all three manifests must agree on one strict stable

@@ -1,25 +1,31 @@
 name: release
 
-# A merge is a release. This lane runs for every push to main (and for v* tag
-# pushes), and only the merged commit whose manifests all equal a strict stable
-# version ahead of every published stable tag may become a release. The single
-# exception is recovery of the highest stable tag when it already points at this
-# exact commit. A lower or conflicting version fails closed.
+# A merge is a release. This lane runs for every push to main and nothing else.
+# Tag pushes are deliberately absent: a tag can reference an unmerged commit, so
+# a tag-triggered run could execute write/OIDC workflow code from an unmerged
+# branch. Only the merged commit whose manifests all equal a strict stable
+# version may become a release. It must be ahead of every published stable tag,
+# or its own vX.Y.Z tag must already peel to this exact commit. A stale first run
+# with no existing candidate tag, or a tag pointing at another commit, fails.
 #
 # Both registries use trusted publishing (OIDC): no long-lived registry tokens are
 # stored. npm's trusted publisher must name the 'npm' environment and allow direct
 # publishing; PyPI's pending publisher names 'pypi'.
 #
 # This workflow publishes the tag it creates in the same run: a tag pushed by
-# GITHUB_TOKEN does not trigger another workflow run. To recover after a partial
-# failure, re-run the failed jobs (or the whole run) for the same commit; tag,
-# release and registry steps accept only already-existing byte-identical state.
+# GITHUB_TOKEN does not trigger another workflow run. Recovery means rerunning
+# failed jobs (or the whole run) of this trusted main workflow for the original
+# commit. Tag, release and registry steps accept only already-existing exact
+# state. An existing candidate tag at that commit may repair GitHub release
+# assets even after a newer stable tag exists; registry jobs refuse to publish
+# an older version. The publish-order check is not atomic with the registry
+# write, so a concurrent newer release can still race an old job. A version
+# whose first run failed before any tag existed is not automatically recovered
+# after a newer release; ship a forward fix/new version. Tags never move.
 
 on:
   push:
     branches: [main]
-    tags:
-      - "v*"
 
 permissions:
   contents: read
@@ -61,18 +67,11 @@ jobs:
 
       - name: Decide the release from manifests and remote tags
         id: decide
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           git ls-remote --tags origin > "$RUNNER_TEMP/tags.remote"
           EVENT_SHA="$(git rev-parse --verify 'HEAD^{commit}')"
-          if [ "$REF_TYPE" = "tag" ]; then
-            python tools/release_lane.py decide --root . --mode tag --event-tag "$REF_NAME" --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.remote" --output "$RUNNER_TEMP/release-decision.json" --github-output "$GITHUB_OUTPUT"
-          else
-            python tools/release_lane.py decide --root . --mode main --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.remote" --output "$RUNNER_TEMP/release-decision.json" --github-output "$GITHUB_OUTPUT"
-          fi
+          python tools/release_lane.py decide --root . --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.remote" --output "$RUNNER_TEMP/release-decision.json" --github-output "$GITHUB_OUTPUT"
 
       - name: Extract and validate the CHANGELOG release notes
         env:
@@ -109,17 +108,11 @@ jobs:
       - name: Revalidate checkout and tag state after the build
         env:
           EVENT_SHA: ${{ steps.decide.outputs.event_sha }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           python tools/release_lane.py verify-head --root . --event-sha "$EVENT_SHA"
           git ls-remote --tags origin > "$RUNNER_TEMP/tags.recheck"
-          if [ "$REF_TYPE" = "tag" ]; then
-            python tools/release_lane.py decide --root . --mode tag --event-tag "$REF_NAME" --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.recheck" --output "$RUNNER_TEMP/release-decision.recheck.json"
-          else
-            python tools/release_lane.py decide --root . --mode main --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.recheck" --output "$RUNNER_TEMP/release-decision.recheck.json"
-          fi
+          python tools/release_lane.py decide --root . --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.recheck" --output "$RUNNER_TEMP/release-decision.recheck.json"
           python tools/release_lane.py compare-decisions "$RUNNER_TEMP/release-decision.json" "$RUNNER_TEMP/release-decision.recheck.json"
 
       - name: Check PyPI availability before tagging
@@ -149,16 +142,10 @@ jobs:
           EVENT_SHA: ${{ steps.decide.outputs.event_sha }}
           VERSION: ${{ steps.decide.outputs.version }}
           TAG: ${{ steps.decide.outputs.tag }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           git ls-remote --tags origin > "$RUNNER_TEMP/tags.final"
-          if [ "$REF_TYPE" = "tag" ]; then
-            python tools/release_lane.py decide --root . --mode tag --event-tag "$REF_NAME" --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.final" --output "$RUNNER_TEMP/release-decision.final.json"
-          else
-            python tools/release_lane.py decide --root . --mode main --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.final" --output "$RUNNER_TEMP/release-decision.final.json"
-          fi
+          python tools/release_lane.py decide --root . --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.final" --output "$RUNNER_TEMP/release-decision.final.json"
           python tools/release_lane.py verify-decision --file "$RUNNER_TEMP/release-decision.final.json" --expect-decision recovery --expect-version "$VERSION" --expect-tag "$TAG" --expect-event-sha "$EVENT_SHA"
 
       - name: Plan the GitHub release assets
@@ -202,6 +189,7 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
+          overwrite: true
 
   publish-pypi:
     name: publish-pypi
@@ -223,6 +211,16 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Refuse an old PyPI publish after a newer stable release
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          EVENT_SHA: ${{ needs.release.outputs.event_sha }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py verify-head --root . --event-sha "$EVENT_SHA"
+          git ls-remote --tags origin > "$RUNNER_TEMP/publish-tags.remote"
+          python tools/release_lane.py check-publish-order --root . --version "$VERSION" --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/publish-tags.remote"
 
       - name: Download the distribution
         uses: actions/download-artifact@v4
@@ -249,7 +247,7 @@ jobs:
           VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
-          python tools/release_lane.py preflight-pypi --version "$VERSION" --dist dist --require-present --attempts 6 --delay 5
+          python tools/release_lane.py preflight-pypi --version "$VERSION" --dist dist --require-present
 
   publish-npm:
     name: publish-npm
@@ -278,6 +276,16 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Refuse an old npm publish after a newer stable release
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          EVENT_SHA: ${{ needs.release.outputs.event_sha }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py verify-head --root . --event-sha "$EVENT_SHA"
+          git ls-remote --tags origin > "$RUNNER_TEMP/publish-tags.remote"
+          python tools/release_lane.py check-publish-order --root . --version "$VERSION" --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/publish-tags.remote"
+
       - name: Check whether npm already has this exact version
         id: npm-preflight
         env:
@@ -298,4 +306,4 @@ jobs:
           VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
-          python tools/release_lane.py preflight-npm --version "$VERSION" --package-dir adapters/dsh --require-present --attempts 6 --delay 5
+          python tools/release_lane.py preflight-npm --version "$VERSION" --package-dir adapters/dsh --require-present

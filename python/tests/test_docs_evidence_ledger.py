@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1852  # re-measured after the Round-38 test-only native /tmp alias-lock fixture portability truth-test edits on the integrated PR #64 worktree (including this new bounded truth guard; the declared skip inventory is unchanged): fresh `pytest --collect-only -q python/tests -p no:cacheprovider` reported 1852 tests collected
+P8_COLLECTED = 2229  # re-measured on the automatic-release-on-merge candidate worktree after the release lane and its tests landed alongside the durable docs/truth-test reconciliation (including the dynamic candidate changelog test; the declared skip inventory is unchanged): fresh `pytest --collect-only -q python/tests -p no:cacheprovider` reported 2229 tests collected
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is

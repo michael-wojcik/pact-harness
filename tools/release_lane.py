@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Fail-closed release control plane for pact-harness (stdlib only).
 
-The release lane runs automatically for pushes to `main` and for `v*` tag
-pushes.  This module owns the decisions that must be testable without a live
-GitHub, PyPI or npm account:
+The release lane runs automatically only for pushes to `main`.  This module
+owns the decisions that must be testable without a live GitHub, PyPI or npm
+account:
 
 * manifest versions must agree and be a strict stable semver;
-* the merged/tagged commit must be a valid next release or an exact same-commit
-  recovery of the highest stable tag;
+* the merged commit must be a valid next release, or an exact same-commit
+  recovery of an already-existing `vX.Y.Z` tag (even when a newer stable tag
+  exists, so release assets can be repaired; registry publishing is guarded
+  separately because an old package must never move a dist-tag backwards);
 * a PR/branch must carry a version strictly ahead of every published stable tag;
 * CHANGELOG sections are validated and extracted without a fallback;
 * registry and GitHub release state are compared byte-for-byte before any
@@ -25,6 +27,7 @@ import ast
 import base64
 import binascii
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -35,6 +38,7 @@ import tempfile
 import time
 import tomllib
 import urllib.error as urlerror
+import urllib.parse as urlparse
 import urllib.request as urlrequest
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -56,10 +60,64 @@ NPM_REGISTRY = "https://registry.npmjs.org"
 PYPI_API_BASE = "https://pypi.org"
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_USER_AGENT = "pact-harness-release-lane"
+RETRY_TIMEOUT_SECONDS = 600.0
+RETRY_INITIAL_DELAY_SECONDS = 5.0
+RETRY_MAX_DELAY_SECONDS = 60.0
+RETRY_MAX_ATTEMPTS = 32
+PYPI_SIMPLE_MEDIA_TYPE = "application/vnd.pypi.simple.v1+json"
 
 
 class ReleaseError(RuntimeError):
     """A release invariant did not hold; the lane must fail closed."""
+
+
+class TransientRegistryError(ReleaseError):
+    """A transport, timeout or retryable HTTP failure while reading a registry."""
+
+
+def _is_transient_status(status: int) -> bool:
+    return status in (408, 425, 429) or 500 <= status <= 599
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """A bounded wait for registry propagation after a publish.
+
+    The defaults allow ten minutes: 5, 10, 20, 40, then capped 60 second
+    intervals (the last interval is clipped to the remaining deadline).  Both
+    the deadline and the attempt cap are hard bounds.
+    """
+
+    timeout: float = RETRY_TIMEOUT_SECONDS
+    initial_delay: float = RETRY_INITIAL_DELAY_SECONDS
+    max_delay: float = RETRY_MAX_DELAY_SECONDS
+    max_attempts: int = RETRY_MAX_ATTEMPTS
+
+    def __post_init__(self) -> None:
+        for name in ("timeout", "initial_delay", "max_delay"):
+            value = getattr(self, name)
+            if (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ReleaseError(f"{name} must be a finite positive number")
+        if (
+            not isinstance(self.max_attempts, int)
+            or isinstance(self.max_attempts, bool)
+            or self.max_attempts < 1
+        ):
+            raise ReleaseError("max_attempts must be a positive integer")
+
+    @classmethod
+    def from_args(cls, args: argparse.Namespace) -> "RetryPolicy":
+        return cls(
+            timeout=args.wait_timeout,
+            initial_delay=args.initial_delay,
+            max_delay=args.max_delay,
+            max_attempts=args.max_attempts,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -313,13 +371,9 @@ def decide_release(
     root: Path,
     tags_text: str,
     *,
-    mode: str,
     event_sha: str,
-    event_tag: str | None = None,
 ) -> Decision:
-    """Decide create/recovery for a main-branch push or a tag push."""
-    if mode not in ("main", "tag"):
-        raise ReleaseError(f"unsupported release mode: {mode!r}")
+    """Decide create/recovery for a merged push to main (never a tag event)."""
     event_sha = validate_sha(event_sha)
     candidate = resolve_manifest_version(root)
     candidate_parts = parse_stable_semver(candidate)
@@ -329,83 +383,52 @@ def decide_release(
     target_tag = "v" + candidate
     target = state.stable.get(candidate)
 
-    if mode == "main":
-        if max_version is None or candidate_parts > parse_stable_semver(max_version):
-            if target is not None:
-                # Unreachable if max_version is computed correctly, but keep an
-                # explicit invariant in case the tag state changes shape.
-                raise ReleaseError(f"inconsistent tag state for target {target_tag}")
-            return Decision(
-                mode="main",
-                decision="create",
-                action="create-tag",
-                version=candidate,
-                tag=target_tag,
-                event_sha=event_sha,
-                max_tag=max_tag,
-                tag_commit=None,
-                reason=(
-                    f"manifest version {candidate} is ahead of every stable release tag"
-                    if max_tag is None
-                    else f"manifest version {candidate} is ahead of {max_tag}"
-                ),
+    if target is not None:
+        commit = target.commit_sha
+        if commit != event_sha:
+            raise ReleaseError(
+                f"tag {target_tag} resolves to {commit}, not the event commit {event_sha}"
             )
-        if candidate == max_version:
-            if target is None:
-                raise ReleaseError(f"highest stable tag {max_tag} is missing from the tag map")
-            commit = target.commit_sha
-            if commit != event_sha:
-                raise ReleaseError(
-                    f"tag {target_tag} resolves to {commit}, not the event commit {event_sha}"
-                )
-            return Decision(
-                mode="main",
-                decision="recovery",
-                action="reuse-tag",
-                version=candidate,
-                tag=target_tag,
-                event_sha=event_sha,
-                max_tag=max_tag,
-                tag_commit=commit,
-                reason="highest stable tag already points at the event commit; recover without moving it",
+        if max_version is not None and candidate_parts < parse_stable_semver(max_version):
+            reason = (
+                f"existing stable tag {target_tag} already points at the event commit; "
+                f"newer stable tag {max_tag} exists, so only release asset recovery is allowed "
+                "and registry publishing remains guarded separately"
             )
-        raise ReleaseError(
-            f"stale version {candidate}: highest stable release tag is {max_tag}; "
-            "a lower version is never republished even when an old tag shares the commit"
+        else:
+            reason = "highest stable tag already points at the event commit; recover without moving it"
+        return Decision(
+            mode="main",
+            decision="recovery",
+            action="reuse-tag",
+            version=candidate,
+            tag=target_tag,
+            event_sha=event_sha,
+            max_tag=max_tag,
+            tag_commit=commit,
+            reason=reason,
         )
 
-    # Tag push mode: the event tag itself must match manifests and be the
-    # highest stable tag, peeled to the event commit.
-    if event_tag is None:
-        raise ReleaseError("tag mode requires --event-tag")
-    validate_tag(event_tag)
-    if event_tag != target_tag:
-        raise ReleaseError(
-            f"event tag {event_tag} does not match manifest version {candidate} ({target_tag})"
+    if max_version is None or candidate_parts > parse_stable_semver(max_version):
+        return Decision(
+            mode="main",
+            decision="create",
+            action="create-tag",
+            version=candidate,
+            tag=target_tag,
+            event_sha=event_sha,
+            max_tag=max_tag,
+            tag_commit=None,
+            reason=(
+                f"manifest version {candidate} is ahead of every stable release tag"
+                if max_tag is None
+                else f"manifest version {candidate} is ahead of {max_tag}"
+            ),
         )
-    if max_version is None or candidate != max_version:
-        if max_version is not None and candidate_parts < parse_stable_semver(max_version):
-            raise ReleaseError(
-                f"event tag {event_tag} is stale: highest stable release tag is {max_tag}"
-            )
-        raise ReleaseError(f"event tag {event_tag} is not the highest fetched stable release tag")
-    if target is None:
-        raise ReleaseError(f"event tag {event_tag} is missing from the fetched tag listing")
-    commit = target.commit_sha
-    if commit != event_sha:
-        raise ReleaseError(
-            f"event tag {event_tag} peels to {commit}, not the event commit {event_sha}"
-        )
-    return Decision(
-        mode="tag",
-        decision="recovery",
-        action="reuse-tag",
-        version=candidate,
-        tag=target_tag,
-        event_sha=event_sha,
-        max_tag=max_tag,
-        tag_commit=commit,
-        reason="event tag matches manifests and peels to the event commit",
+    raise ReleaseError(
+        f"stale version {candidate}: highest stable release tag is {max_tag} and no "
+        f"existing {target_tag} tag points at the event commit; a lower version is never "
+        "first released or republished"
     )
 
 
@@ -423,6 +446,57 @@ def check_pr(root: Path, tags_text: str) -> PrReadiness:
     # release lane still extracts and validates the same notes at publish time.
     changelog_notes_from_root(root, candidate)
     return PrReadiness(ready=True, version=candidate, max_tag=max_tag)
+
+
+@dataclass(frozen=True)
+class PublishOrder:
+    version: str
+    tag: str
+    max_tag: str
+    event_sha: str
+
+    def to_dict(self) -> dict[str, str]:
+        return asdict(self)
+
+
+def check_publish_order(
+    root: Path,
+    tags_text: str,
+    *,
+    version: str,
+    event_sha: str,
+) -> PublishOrder:
+    """Refuse registry publishing from an old workflow run after a newer release.
+
+    The remote check is not atomic with the registry publish that follows it.
+    It prevents an already-observable newer stable tag from letting an old
+    job move npm's default ``latest`` dist-tag backwards; it is not a lock.
+    """
+    parse_stable_semver(version)
+    event_sha = validate_sha(event_sha)
+    manifest_version = resolve_manifest_version(root)
+    if manifest_version != version:
+        raise ReleaseError(
+            f"publish job version {version} does not match checked-out manifest version {manifest_version}"
+        )
+    state = _tag_state_from_text(tags_text)
+    tag = "v" + version
+    target = state.stable.get(version)
+    if target is None:
+        raise ReleaseError(f"refusing to publish {version}: remote tag {tag} does not exist")
+    max_version = state.max_version()
+    max_tag = state.max_tag()
+    if max_version is None or max_tag is None:
+        raise ReleaseError(f"remote tag state has no highest stable tag for {tag}")
+    if parse_stable_semver(version) < parse_stable_semver(max_version):
+        raise ReleaseError(
+            f"refusing to publish {tag} from an older workflow run: higher stable tag {max_tag} already exists"
+        )
+    if target.commit_sha != event_sha:
+        raise ReleaseError(
+            f"refusing to publish {tag}: tag resolves to {target.commit_sha}, not the workflow commit {event_sha}"
+        )
+    return PublishOrder(version=version, tag=tag, max_tag=max_tag, event_sha=event_sha)
 
 
 def decision_outputs(decision: Decision) -> dict[str, str]:
@@ -533,7 +607,7 @@ def _load_decision(path: str | Path) -> dict[str, Any]:
     for key in required:
         if key not in data:
             raise ReleaseError(f"release decision at {path} is missing {key!r}")
-    if data["mode"] not in ("main", "tag"):
+    if data["mode"] != "main":
         raise ReleaseError("release decision has an invalid mode")
     if data["decision"] not in ("create", "recovery"):
         raise ReleaseError("release decision has an invalid decision")
@@ -609,8 +683,8 @@ def http_get(url: str, headers: Mapping[str, str] | None = None, *, timeout: flo
             return HttpResponse(int(response.status), response.read())
     except urlerror.HTTPError as exc:
         return HttpResponse(int(exc.code), b"")
-    except (urlerror.URLError, TimeoutError, OSError) as exc:
-        raise ReleaseError(f"registry/API request failed for {url}: {exc}") from exc
+    except (urlerror.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+        raise TransientRegistryError(f"registry/API request failed for {url}: {exc}") from exc
 
 
 def sha256_file(path: Path) -> str:
@@ -687,6 +761,47 @@ def _artifact_diff(registry: str, version: str, expected: Mapping[str, str], rem
         parts.append("digest-mismatch=" + ",".join(mismatched))
     return f"{registry} {version} does not match the built artifacts ({'; '.join(parts)})"
 
+def _normalize_pypi_project(project: object) -> str:
+    if (
+        not isinstance(project, str)
+        or not project
+        or any(char in project for char in "/\r\n")
+        or re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", project) is None
+    ):
+        raise ReleaseError("invalid PyPI project name")
+    return re.sub(r"[-_.]+", "-", project).lower()
+
+
+def _normalized_pypi_distribution(project: str) -> str:
+    return re.sub(r"[-_.]+", "_", project).lower()
+
+
+def _parse_pypi_filename(filename: object) -> tuple[str, str]:
+    """Return the distribution and version encoded in a wheel/sdist filename."""
+    if not isinstance(filename, str) or ARTIFACT_NAME_RE.fullmatch(filename) is None:
+        raise ReleaseError(f"invalid PyPI distribution filename: {filename!r}")
+    if filename.endswith(".whl"):
+        parts = filename[:-4].split("-")
+        if len(parts) == 6:
+            if re.fullmatch(r"[0-9][0-9A-Za-z_.]*", parts[2]) is None:
+                raise ReleaseError(f"invalid wheel build tag in PyPI filename: {filename!r}")
+            tags = parts[3:]
+        elif len(parts) == 5:
+            tags = parts[2:]
+        else:
+            raise ReleaseError(f"invalid wheel filename on PyPI: {filename!r}")
+        if not parts[0] or not parts[1] or any(
+            re.fullmatch(r"[A-Za-z0-9_.]+", tag) is None for tag in tags
+        ):
+            raise ReleaseError(f"invalid wheel filename on PyPI: {filename!r}")
+        return parts[0], parts[1]
+    if filename.endswith(".tar.gz"):
+        parts = filename[: -len(".tar.gz")].split("-")
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            raise ReleaseError(f"invalid sdist filename on PyPI: {filename!r}")
+        return parts[0], parts[1]
+    raise ReleaseError(f"unsupported PyPI distribution filename: {filename!r}")
+
 
 def plan_pypi(
     version: str,
@@ -696,12 +811,18 @@ def plan_pypi(
     api_base: str = PYPI_API_BASE,
     http_get_fn: Callable[[str, Mapping[str, str] | None], HttpResponse] | None = None,
 ) -> RegistryPlan:
-    """Compare PyPI's published files with canonical dist artifacts."""
+    """Compare a version's files on the upload-purged PEP 691 simple index.
+
+    PyPI's per-version JSON API can cache a pre-upload 404, so it is never used
+    here.  The project simple index lists historical files too: only filenames
+    whose parsed distribution and version identify this project at exactly the
+    requested version are compared with the built artifacts.
+    """
     parse_stable_semver(version)
     if not artifacts:
         raise ReleaseError("no distribution artifacts supplied for the PyPI preflight")
-    if not isinstance(project, str) or not project or "/" in project or any(ch in project for ch in "\r\n"):
-        raise ReleaseError("invalid PyPI project name")
+    normalized_project = _normalize_pypi_project(project)
+    normalized_distribution = _normalized_pypi_distribution(normalized_project)
     expected: dict[str, str] = {}
     for name, artifact in artifacts.items():
         if not isinstance(artifact, Artifact):
@@ -712,10 +833,15 @@ def plan_pypi(
             raise ReleaseError(f"unexpected distribution artifact for PyPI: {name!r}")
         if not isinstance(artifact.sha256, str) or HEX_SHA256_RE.fullmatch(artifact.sha256) is None:
             raise ReleaseError(f"artifact {name!r} has an invalid sha256 digest")
+        file_distribution, file_version = _parse_pypi_filename(name)
+        if file_distribution != normalized_distribution or file_version != version:
+            raise ReleaseError(
+                f"artifact {name!r} is not a {normalized_distribution} distribution for version {version}"
+            )
         expected[name] = artifact.sha256
     getter = http_get_fn or http_get
-    url = f"{api_base.rstrip('/')}/pypi/{project}/{version}/json"
-    response = getter(url, {"Accept": "application/json"})
+    url = f"{api_base.rstrip('/')}/simple/{normalized_project}/"
+    response = getter(url, {"Accept": PYPI_SIMPLE_MEDIA_TYPE})
     if not isinstance(response, HttpResponse):
         raise ReleaseError("PyPI HTTP getter returned an invalid response")
     if response.status == 404:
@@ -724,36 +850,63 @@ def plan_pypi(
             version=version,
             state="absent",
             action="publish",
-            reason="version is not present on PyPI",
+            reason="the project simple index is absent from PyPI",
             url=url,
         )
     if response.status != 200:
-        raise ReleaseError(f"PyPI lookup for {project} {version} returned HTTP {response.status}")
-    data = _decode_json(response.body, "PyPI response")
+        message = f"PyPI simple index lookup for {normalized_project} returned HTTP {response.status}"
+        if _is_transient_status(response.status):
+            raise TransientRegistryError(message)
+        raise ReleaseError(message)
+    data = _decode_json(response.body, "PyPI simple index response")
     if not isinstance(data, dict):
-        raise ReleaseError("PyPI response is not a JSON object")
-    info = data.get("info")
-    if not isinstance(info, dict) or info.get("version") != version:
-        raise ReleaseError(f"PyPI response version does not match requested {version}")
-    urls = data.get("urls")
-    if not isinstance(urls, list) or not urls:
-        raise ReleaseError(f"PyPI version {version} has no published files")
+        raise ReleaseError("PyPI simple index response is not a JSON object")
+    meta = data.get("meta")
+    if not isinstance(meta, dict) or not isinstance(meta.get("api-version"), str) or not meta["api-version"]:
+        raise ReleaseError("PyPI simple index response has no meta.api-version")
+    try:
+        listed_project = _normalize_pypi_project(data.get("name"))
+    except ReleaseError as exc:
+        raise ReleaseError("PyPI simple index response has an invalid project name") from exc
+    if listed_project != normalized_project:
+        raise ReleaseError(
+            f"PyPI simple index names project {listed_project!r}, expected {normalized_project!r}"
+        )
+    files = data.get("files")
+    if not isinstance(files, list):
+        raise ReleaseError("PyPI simple index response files is not a list")
+    seen: set[str] = set()
     remote: dict[str, str] = {}
-    for entry in urls:
+    for entry in files:
         if not isinstance(entry, dict):
-            raise ReleaseError("PyPI response contains a non-object file entry")
+            raise ReleaseError("PyPI simple index contains a non-object file entry")
         filename = entry.get("filename")
-        if not isinstance(filename, str) or ARTIFACT_NAME_RE.fullmatch(filename) is None:
-            raise ReleaseError(f"PyPI response has an invalid filename: {filename!r}")
-        if filename in remote:
-            raise ReleaseError(f"PyPI response lists {filename} more than once")
-        digests = entry.get("digests")
-        if not isinstance(digests, dict):
-            raise ReleaseError(f"PyPI response has no digests for {filename}")
-        digest = digests.get("sha256")
+        file_distribution, file_version = _parse_pypi_filename(filename)
+        if file_distribution != normalized_distribution:
+            raise ReleaseError(
+                f"PyPI simple index for {normalized_project} lists unexpected distribution {file_distribution!r}"
+            )
+        if filename in seen:
+            raise ReleaseError(f"PyPI simple index lists {filename} more than once")
+        seen.add(filename)
+        if file_version != version:
+            continue
+        hashes = entry.get("hashes")
+        if not isinstance(hashes, dict):
+            raise ReleaseError(f"PyPI simple index has no hashes for target file {filename}")
+        digest = hashes.get("sha256")
         if not isinstance(digest, str) or HEX_SHA256_RE.fullmatch(digest) is None:
-            raise ReleaseError(f"PyPI response has an invalid sha256 for {filename}")
+            raise ReleaseError(f"PyPI simple index has an invalid sha256 for target file {filename}")
         remote[filename] = digest
+    if not remote:
+        return RegistryPlan(
+            registry="pypi",
+            version=version,
+            state="absent",
+            action="publish",
+            reason=f"no files for version {version} are listed on the PyPI simple index",
+            url=url,
+        )
     if remote != expected:
         raise ReleaseError(_artifact_diff("PyPI", version, expected, remote))
     return RegistryPlan(
@@ -761,9 +914,10 @@ def plan_pypi(
         version=version,
         state="verified",
         action="skip",
-        reason="every expected PyPI file exists with the exact built SHA-256",
+        reason="every expected PyPI file exists on the simple index with the exact built SHA-256",
         url=url,
     )
+
 
 
 @dataclass(frozen=True)
@@ -891,7 +1045,10 @@ def plan_npm(
             url=url,
         )
     if response.status != 200:
-        raise ReleaseError(f"npm registry lookup for {package}@{version} returned HTTP {response.status}")
+        message = f"npm registry lookup for {package}@{version} returned HTTP {response.status}"
+        if _is_transient_status(response.status):
+            raise TransientRegistryError(message)
+        raise ReleaseError(message)
     data = _decode_json(response.body, "npm registry response")
     if not isinstance(data, dict):
         raise ReleaseError("npm registry response is not a JSON object")
@@ -1216,9 +1373,7 @@ def _cmd_decide(args: argparse.Namespace) -> None:
     decision = decide_release(
         Path(args.root),
         _read_tags_file(args.tags_file),
-        mode=args.mode,
         event_sha=args.event_sha,
-        event_tag=args.event_tag,
     )
     rendered = decision.to_dict()
     if args.output:
@@ -1243,6 +1398,16 @@ def _cmd_check_pr(args: argparse.Namespace) -> None:
             },
         )
     print(json.dumps(rendered, indent=2))
+
+
+def _cmd_check_publish_order(args: argparse.Namespace) -> None:
+    order = check_publish_order(
+        Path(args.root),
+        _read_tags_file(args.tags_file),
+        version=args.version,
+        event_sha=args.event_sha,
+    )
+    print(json.dumps(order.to_dict(), indent=2))
 
 
 def _cmd_verify_head(args: argparse.Namespace) -> None:
@@ -1281,36 +1446,102 @@ def _cmd_verify_decision(args: argparse.Namespace) -> None:
     print(json.dumps({"verified": True, **data}, indent=2))
 
 
-def _validated_attempts(attempts: int, delay: float) -> tuple[int, float]:
-    if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 1:
-        raise ReleaseError("attempts must be a positive integer")
-    if not isinstance(delay, (int, float)) or isinstance(delay, bool) or not math.isfinite(delay) or delay < 0:
-        raise ReleaseError("delay must be a finite non-negative number")
-    return attempts, float(delay)
+def _log_progress(message: str) -> None:
+    print(f"release_lane: {message}", file=sys.stderr, flush=True)
+
+
+def run_registry_preflight(
+    registry: str,
+    target: str,
+    check: Callable[[], RegistryPlan],
+    *,
+    require_present: bool,
+    policy: RetryPolicy | None = None,
+    clock: Callable[[], float] | None = None,
+    sleeper: Callable[[float], None] | None = None,
+    logger: Callable[[str], None] | None = None,
+) -> RegistryPlan:
+    """Run one registry check, retrying only propagation waits and transients.
+
+    An absent answer is retried only when require_present is true (the
+    post-publish verification).  Permanent mismatches and malformed answers
+    are ReleaseError, not TransientRegistryError, and escape immediately.
+    """
+    policy = RetryPolicy() if policy is None else policy
+    if not isinstance(policy, RetryPolicy):
+        raise ReleaseError("policy must be a RetryPolicy")
+    clock_fn = time.monotonic if clock is None else clock
+    sleep_fn = time.sleep if sleeper is None else sleeper
+    log = _log_progress if logger is None else logger
+    started = clock_fn()
+    next_backoff = min(policy.initial_delay, policy.max_delay)
+    last_error: TransientRegistryError | None = None
+    last_plan: RegistryPlan | None = None
+    attempt = 0
+    for attempt in range(1, policy.max_attempts + 1):
+        last_error = None
+        last_plan = None
+        try:
+            plan = check()
+        except TransientRegistryError as exc:
+            last_error = exc
+        else:
+            if not isinstance(plan, RegistryPlan):
+                raise ReleaseError("registry check returned an invalid plan")
+            if plan.state not in ("absent", "verified"):
+                raise ReleaseError(f"registry check returned an invalid state: {plan.state!r}")
+            last_plan = plan
+            if plan.state == "verified":
+                return plan
+            if not require_present:
+                return plan
+        elapsed = max(0.0, clock_fn() - started)
+        if attempt >= policy.max_attempts:
+            break
+        remaining = policy.timeout - elapsed
+        if remaining <= 0:
+            break
+        delay = min(next_backoff, remaining)
+        detail = f"last error: {last_error}" if last_error is not None else "state=absent"
+        log(
+            f"{registry} {target}: attempt {attempt}/{policy.max_attempts} not verified "
+            f"at {elapsed:.1f}s elapsed ({detail}); retrying in {delay:.1f}s"
+        )
+        sleep_fn(delay)
+        next_backoff = min(policy.max_delay, next_backoff * 2)
+    elapsed = max(0.0, clock_fn() - started)
+    if last_error is not None:
+        message = (
+            f"{registry} {target} not verified after {attempt} attempt(s) and "
+            f"{elapsed:.1f}s elapsed: {last_error}"
+        )
+        log(message)
+        raise TransientRegistryError(message) from last_error
+    state = last_plan.state if last_plan is not None else "unknown"
+    message = (
+        f"{registry} {target} is not present and verified after {attempt} attempt(s) and "
+        f"{elapsed:.1f}s elapsed (last state={state})"
+    )
+    log(message)
+    raise ReleaseError(message)
 
 
 def _cmd_preflight_pypi(args: argparse.Namespace) -> None:
     parse_stable_semver(args.version)
-    attempts, delay = _validated_attempts(args.attempts, args.delay)
+    policy = RetryPolicy.from_args(args)
     artifacts = local_artifacts(Path(args.dist))
-    plan: RegistryPlan | None = None
-    for attempt in range(attempts):
-        plan = plan_pypi(
+    plan = run_registry_preflight(
+        "PyPI",
+        f"{args.project} {args.version}",
+        lambda: plan_pypi(
             args.version,
             artifacts,
             project=args.project,
             api_base=args.api_base,
-        )
-        if not args.require_present or plan.state == "verified":
-            break
-        if attempt + 1 < attempts:
-            time.sleep(delay)
-    if plan is None:
-        raise ReleaseError("PyPI preflight produced no plan")
-    if args.require_present and plan.state != "verified":
-        raise ReleaseError(
-            f"PyPI {args.project} {args.version} is not present and verified after {attempts} attempt(s)"
-        )
+        ),
+        require_present=args.require_present,
+        policy=policy,
+    )
     if args.github_output:
         write_github_output(args.github_output, {"state": plan.state, "action": plan.action})
     print(json.dumps(plan.to_dict(), indent=2))
@@ -1318,30 +1549,25 @@ def _cmd_preflight_pypi(args: argparse.Namespace) -> None:
 
 def _cmd_preflight_npm(args: argparse.Namespace) -> None:
     parse_stable_semver(args.version)
-    attempts, delay = _validated_attempts(args.attempts, args.delay)
+    policy = RetryPolicy.from_args(args)
     packed = pack_npm(Path(args.package_dir))
-    plan: RegistryPlan | None = None
-    for attempt in range(attempts):
-        plan = plan_npm(
+    plan = run_registry_preflight(
+        "npm",
+        f"{args.package}@{args.version}",
+        lambda: plan_npm(
             args.version,
             Path(args.package_dir),
             package=args.package,
             registry=args.registry,
             packed=packed,
-        )
-        if not args.require_present or plan.state == "verified":
-            break
-        if attempt + 1 < attempts:
-            time.sleep(delay)
-    if plan is None:
-        raise ReleaseError("npm preflight produced no plan")
-    if args.require_present and plan.state != "verified":
-        raise ReleaseError(
-            f"npm {args.package}@{args.version} is not present and verified after {attempts} attempt(s)"
-        )
+        ),
+        require_present=args.require_present,
+        policy=policy,
+    )
     if args.github_output:
         write_github_output(args.github_output, {"state": plan.state, "action": plan.action})
     print(json.dumps(plan.to_dict(), indent=2))
+
 
 
 def _cmd_release_plan(args: argparse.Namespace) -> None:
@@ -1375,6 +1601,33 @@ def _cmd_release_plan(args: argparse.Namespace) -> None:
     print(json.dumps(plan.to_dict(), indent=2))
 
 
+def _add_retry_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--wait-timeout",
+        type=float,
+        default=RETRY_TIMEOUT_SECONDS,
+        help="total seconds to wait for registry propagation (default: 600)",
+    )
+    parser.add_argument(
+        "--initial-delay",
+        type=float,
+        default=RETRY_INITIAL_DELAY_SECONDS,
+        help="first exponential backoff interval in seconds (default: 5)",
+    )
+    parser.add_argument(
+        "--max-delay",
+        type=float,
+        default=RETRY_MAX_DELAY_SECONDS,
+        help="cap on each backoff interval in seconds (default: 60)",
+    )
+    parser.add_argument(
+        "--max-attempts",
+        type=int,
+        default=RETRY_MAX_ATTEMPTS,
+        help="hard cap on registry checks (default: 32)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="release_lane.py",
@@ -1382,11 +1635,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    decide = subparsers.add_parser("decide", help="decide create/recovery for main or tag push")
+    decide = subparsers.add_parser("decide", help="decide create/recovery for a push to main")
     decide.add_argument("--root", default=".")
-    decide.add_argument("--mode", choices=("main", "tag"), required=True)
     decide.add_argument("--event-sha", required=True)
-    decide.add_argument("--event-tag")
     decide.add_argument("--tags-file", required=True)
     decide.add_argument("--github-output")
     decide.add_argument("--output")
@@ -1398,6 +1649,16 @@ def build_parser() -> argparse.ArgumentParser:
     check_pr_parser.add_argument("--github-output")
     check_pr_parser.add_argument("--output")
     check_pr_parser.set_defaults(handler=_cmd_check_pr)
+
+    publish_order = subparsers.add_parser(
+        "check-publish-order",
+        help="refuse an old publish job after a higher stable tag exists",
+    )
+    publish_order.add_argument("--root", default=".")
+    publish_order.add_argument("--version", required=True)
+    publish_order.add_argument("--event-sha", required=True)
+    publish_order.add_argument("--tags-file", required=True)
+    publish_order.set_defaults(handler=_cmd_check_publish_order)
 
     verify_head_parser = subparsers.add_parser("verify-head", help="require HEAD to be the decision commit")
     verify_head_parser.add_argument("--root", default=".")
@@ -1436,8 +1697,7 @@ def build_parser() -> argparse.ArgumentParser:
     pypi.add_argument("--project", default=PYPI_PROJECT)
     pypi.add_argument("--api-base", default=PYPI_API_BASE)
     pypi.add_argument("--require-present", action="store_true")
-    pypi.add_argument("--attempts", type=int, default=1)
-    pypi.add_argument("--delay", type=float, default=0.0)
+    _add_retry_options(pypi)
     pypi.add_argument("--github-output")
     pypi.set_defaults(handler=_cmd_preflight_pypi)
 
@@ -1447,8 +1707,7 @@ def build_parser() -> argparse.ArgumentParser:
     npm.add_argument("--package", default=NPM_PACKAGE)
     npm.add_argument("--registry", default=NPM_REGISTRY)
     npm.add_argument("--require-present", action="store_true")
-    npm.add_argument("--attempts", type=int, default=1)
-    npm.add_argument("--delay", type=float, default=0.0)
+    _add_retry_options(npm)
     npm.add_argument("--github-output")
     npm.set_defaults(handler=_cmd_preflight_npm)
 

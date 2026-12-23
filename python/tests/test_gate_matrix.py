@@ -832,6 +832,30 @@ def _final_fingerprint(root: Path) -> dict:
     return source_tree_fingerprint(root)
 
 
+def _baseline_tuple(baseline: dict) -> tuple[str, int]:
+    return baseline["sourceTreeSha256"], baseline["sourceTreeFileCount"]
+
+
+def _assert_recorded_baseline_binding(
+    live: dict,
+    recorded: tuple[str, int],
+    *,
+    recorded_count: int,
+) -> str:
+    """Classify a recorded official baseline as exact live or archived historical.
+
+    No hash or HEAD literal is hardcoded. A live tree equal to the recorded
+    tuple may validate exact freshness; any later tree must differ from the
+    archive, whose immutable recorded facts remain historical provenance only.
+    """
+    assert len(live["sha256"]) == 64 and live["fileCount"] > 0
+    assert len(recorded[0]) == 64 and recorded[1] == recorded_count > 0
+    if (live["sha256"], live["fileCount"]) == recorded:
+        return "live"
+    assert (live["sha256"], live["fileCount"]) != recorded
+    return "archived_historical"
+
+
 def _assert_receipt_identity(receipt: dict, receipt_id: str, lane: str, rows: list[str]) -> dict:
     assert receipt["schemaVersion"] == 2
     assert receipt["receiptId"] == receipt_id
@@ -979,15 +1003,20 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
         assert phrase in negative, phrase
     assert "truncation" not in negative
 
-    # Dynamic binding: actual emitted receipt and manifest must equal the live
-    # canonical source fingerprint. In-memory negatives prove stale/zero/forged
-    # tuples cannot equal it; no old or future hash/HEAD literal is hardcoded.
+    # Dynamic binding: the immutable recorded receipt and manifest identify the
+    # audited R38 archive. They bind only the exact live canonical fingerprint;
+    # once the live tree differs, the recorded baseline is historical and never
+    # current proof. No old or future hash/HEAD literal is hardcoded.
     current = _final_fingerprint(root)
     manifest = json.loads((root / f"{REM}/manifest.json").read_text(encoding="utf-8"))
-    for baseline in (receipt["baseline"], manifest["baseline"]):
-        assert baseline["sourceTreeSha256"] == current["sha256"]
-        assert baseline["sourceTreeFileCount"] == current["fileCount"]
+    recorded = _baseline_tuple(receipt["baseline"])
+    assert _baseline_tuple(manifest["baseline"]) == recorded
+    binding_state = _assert_recorded_baseline_binding(current, recorded, recorded_count=660)
     assert receipt["baseline"]["head"] == manifest["baseline"]["head"]
+    if binding_state == "live":
+        assert (current["sha256"], current["fileCount"]) == recorded
+    else:
+        assert (current["sha256"], current["fileCount"]) != recorded
     for entry in manifest["separateEvidenceRoots"][0]["inventory"]["entries"]:
         if entry["path"] == "runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json":
             raw = (root / receipt_rel).read_bytes()
@@ -995,20 +1024,21 @@ def test_d2_merge_guard_rows_match_the_fresh_final_runtime_receipt() -> None:
             break
     else:
         raise AssertionError("final manifest runtime inventory omits F01 receipt")
-    current_sha = current["sha256"]
-    predecessor_sha = ("0" if current_sha[0] != "0" else "1") + current_sha[1:]
+    recorded_sha = recorded[0]
+    predecessor_sha = ("0" if recorded_sha[0] != "0" else "1") + recorded_sha[1:]
     for altered_sha, altered_count in (
-        ("0" * 64, current["fileCount"]),
-        (current_sha, max(0, current["fileCount"] - 1)),
-        (predecessor_sha, current["fileCount"]),
-        ("f" * 64, current["fileCount"]),
+        ("0" * 64, recorded[1]),
+        (recorded_sha, max(0, recorded[1] - 1)),
+        (predecessor_sha, recorded[1]),
+        ("f" * 64, recorded[1]),
     ):
         stale = json.loads(json.dumps(receipt))
         stale["baseline"]["sourceTreeSha256"] = altered_sha
         stale["baseline"]["sourceTreeFileCount"] = altered_count
-        assert (stale["baseline"]["sourceTreeSha256"], stale["baseline"]["sourceTreeFileCount"]) != (current["sha256"], current["fileCount"])
+        assert _baseline_tuple(stale["baseline"]) != recorded
+        assert _baseline_tuple(stale["baseline"]) != (current["sha256"], current["fileCount"])
     assert receipt["baseline"]["sourceTreeSha256"] != predecessor_sha
-    assert predecessor_sha != current_sha
+    assert predecessor_sha != recorded_sha
 
 
 def test_d2_enforcement_docs_state_the_retirement_lifecycle_truthfully() -> None:
@@ -1115,14 +1145,20 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
     for phrase in ("host", "graceful"):
         assert phrase in json.dumps(boundary, ensure_ascii=False).lower(), phrase
 
-    # Dynamic binding to live canonical source, manifest and recorded bytes.
+    # Dynamic binding to the recorded official archive, manifest and bytes.
+    # The immutable baseline is exact current only if the measured tree equals
+    # it; on a later tree it is historical archive provenance, not live proof.
     current = _final_fingerprint(root)
     manifest = json.loads((root / f"{REM}/manifest.json").read_text(encoding="utf-8"))
     assert current["sha256"] and len(current["sha256"]) == 64
-    for baseline in (receipt["baseline"], manifest["baseline"]):
-        assert baseline["sourceTreeSha256"] == current["sha256"]
-        assert baseline["sourceTreeFileCount"] == current["fileCount"]
+    recorded = _baseline_tuple(manifest["baseline"])
+    assert _baseline_tuple(receipt["baseline"]) == recorded
+    binding_state = _assert_recorded_baseline_binding(current, recorded, recorded_count=660)
     assert receipt["baseline"]["head"] == manifest["baseline"]["head"]
+    if binding_state == "live":
+        assert (current["sha256"], current["fileCount"]) == recorded
+    else:
+        assert (current["sha256"], current["fileCount"]) != recorded
     raw_runtime = (root / runtime_rel).read_bytes()
     runtime_entry = next(
         entry for entry in manifest["separateEvidenceRoots"][0]["inventory"]["entries"]
@@ -1133,19 +1169,20 @@ def test_d7_acceptance_stall_launcher_matches_fresh_runtime_and_ext_f05_receipts
     direct_inventory_ids = {entry.get("receiptId") for entry in manifest["receiptInventory"]["entries"]}
     assert "EV-RUNTIME-D7-CALLS" not in direct_inventory_ids
     assert "EV-RUNTIME-F01-ARMS" not in direct_inventory_ids
-    current_sha = current["sha256"]
-    predecessor_sha = ("0" if current_sha[0] != "0" else "1") + current_sha[1:]
+    recorded_sha = recorded[0]
+    predecessor_sha = ("0" if recorded_sha[0] != "0" else "1") + recorded_sha[1:]
     for altered_sha, altered_count in (
-        ("0" * 64, current["fileCount"]),
-        (current_sha, max(0, current["fileCount"] - 1)),
-        (predecessor_sha, current["fileCount"]),
-        ("f" * 64, current["fileCount"]),
+        ("0" * 64, recorded[1]),
+        (recorded_sha, max(0, recorded[1] - 1)),
+        (predecessor_sha, recorded[1]),
+        ("f" * 64, recorded[1]),
     ):
         stale = json.loads(json.dumps(receipt))
         stale["baseline"]["sourceTreeSha256"] = altered_sha
         stale["baseline"]["sourceTreeFileCount"] = altered_count
-        assert (stale["baseline"]["sourceTreeSha256"], stale["baseline"]["sourceTreeFileCount"]) != (current["sha256"], current["fileCount"])
-    assert predecessor_sha != current_sha and receipt["baseline"]["sourceTreeSha256"] != predecessor_sha
+        assert _baseline_tuple(stale["baseline"]) != recorded
+        assert _baseline_tuple(stale["baseline"]) != (current["sha256"], current["fileCount"])
+    assert predecessor_sha != recorded_sha and receipt["baseline"]["sourceTreeSha256"] != predecessor_sha
 
     page = (root / "docs/platforms/dsh.md").read_text(encoding="utf-8")
     block = gates.extract_docs_block(page)
@@ -1239,12 +1276,17 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
     for phrase in ("no Claude-Code SubagentStop hook-control channel", "observe-only", "documentation"):
         assert phrase in flat, phrase
 
-    # Additive boundary receipts omit per-receipt source hashes by design; bind
-    # them through final manifest baseline and recorded bytes against live source.
+    # Additive boundary receipts omit per-receipt source hashes by design. They
+    # bind through the official manifest baseline and recorded bytes. R38 is a
+    # historical archive on a changed tree, never evidence of current freshness.
     current = _final_fingerprint(root)
     manifest = json.loads((root / f"{REM}/manifest.json").read_text(encoding="utf-8"))
-    assert manifest["baseline"]["sourceTreeSha256"] == current["sha256"]
-    assert manifest["baseline"]["sourceTreeFileCount"] == current["fileCount"]
+    recorded = _baseline_tuple(manifest["baseline"])
+    binding_state = _assert_recorded_baseline_binding(current, recorded, recorded_count=660)
+    if binding_state == "live":
+        assert (current["sha256"], current["fileCount"]) == recorded
+    else:
+        assert (current["sha256"], current["fileCount"]) != recorded
     entry = manifest["additiveReceipts"]["EV-BOUND-D08"]
     raw = (root / receipt_rel).read_bytes()
     assert entry["receiptId"] == "EV-BOUND-D08" and entry["lane"] == "BOUNDARIES"
@@ -1254,19 +1296,20 @@ def test_d8_validate_handoff_matches_the_fresh_boundary_receipt_and_product_scop
     inventory = {e["receiptId"]: e for e in manifest["receiptInventory"]["entries"]}
     assert inventory["EV-BOUND-D08"]["sha256"] == entry["sha256"]
     assert inventory["EV-BOUND-D08"]["bytes"] == entry["bytes"]
-    current_sha = current["sha256"]
-    predecessor_sha = ("0" if current_sha[0] != "0" else "1") + current_sha[1:]
+    recorded_sha = recorded[0]
+    predecessor_sha = ("0" if recorded_sha[0] != "0" else "1") + recorded_sha[1:]
     for altered_sha, altered_count in (
-        ("0" * 64, current["fileCount"]),
-        (current_sha, max(0, current["fileCount"] - 1)),
-        (predecessor_sha, current["fileCount"]),
-        ("f" * 64, current["fileCount"]),
+        ("0" * 64, recorded[1]),
+        (recorded_sha, max(0, recorded[1] - 1)),
+        (predecessor_sha, recorded[1]),
+        ("f" * 64, recorded[1]),
     ):
         mutated = json.loads(json.dumps(manifest))
         mutated["baseline"]["sourceTreeSha256"] = altered_sha
         mutated["baseline"]["sourceTreeFileCount"] = altered_count
-        assert (mutated["baseline"]["sourceTreeSha256"], mutated["baseline"]["sourceTreeFileCount"]) != (current["sha256"], current["fileCount"])
-    assert predecessor_sha != current_sha and manifest["baseline"]["sourceTreeSha256"] != predecessor_sha
+        assert _baseline_tuple(mutated["baseline"]) != recorded
+        assert _baseline_tuple(mutated["baseline"]) != (current["sha256"], current["fileCount"])
+    assert predecessor_sha != recorded_sha and manifest["baseline"]["sourceTreeSha256"] != predecessor_sha
 
     page = (root / "docs/platforms/dsh.md").read_text(encoding="utf-8")
     flat_page = re.sub(r"\s+", " ", page)

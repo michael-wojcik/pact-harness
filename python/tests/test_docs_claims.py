@@ -346,9 +346,10 @@ def test_the_upstream_parity_corpus_state_is_honest() -> None:
     assert "The PACT 4.9.5 absorption is prepared on this branch" not in current_pin
     assert "G-53 covering the sync pipeline's corpus-harvest gap" not in current_pin
     assert (
-        "The PACT 4.9.5 absorption is not released; there is no separate manual "
-        "tag or release-close step — merging a pull request that carries the next "
-        "version in all three manifests triggers the release lane automatically."
+        "The PACT 4.9.5 pin absorption is not itself a release and establishes no "
+        "PACT v4.9.5 release parity; there is no separate manual tag or release-close "
+        "step — merging a pull request that carries the next version in all three "
+        "manifests and CHANGELOG notes triggers the release lane automatically."
     ) in current_pin
 
 
@@ -576,20 +577,22 @@ def test_removing_a_claim_makes_the_check_red() -> None:
 # the current text, never edits to the files on disk.
 
 _RELEASE_REQUIRED = (
-    # v0.11.1 is the last verified release snapshot, not a live current claim.
-    "The last verified released harness version is v0.11.1",
-    "verified on PyPI",
-    "npm publish job succeeded",
-    "registry propagation was pending at close-out",
-    "v0.11.1 npm availability is not claimed verified",
-    "PACT v4.9.5",
-    "not released and not verified as a release",
-    "never be read as PACT v4.9.5 release parity",
-    # v0.12.0 is prepared as a release candidate only; nothing is released yet.
-    "The v0.12.0 release candidate is version-prepared in the three manifests",
-    "it has not been tagged, released, or published at the time of writing",
+    # Dated close-out snapshot, not a live or evergreen current-release claim.
+    "The repository's dated release snapshot records v0.11.1 as the last verified release at the 2026-12-13 close-out",
+    "At that close-out, v0.11.1 was verified on PyPI",
+    "Its npm publish job succeeded, but registry propagation was pending at close-out",
+    "v0.11.1 npm availability was not claimed verified then",
+    "This is maintained static documentation, not a live release-status feed",
+    "consult GitHub Releases, PyPI and npm for the current latest version and availability",
+    "because release publication does not rewrite these dated notes",
+    "the absorption is not itself a PACT release and is not verified as a release",
+    "must never be read as PACT v4.9.5 release parity",
+    "when this release-lane snapshot was recorded on 2026-12-23, it had not yet been tagged, released or published",
 )
 _RELEASE_FORBIDDEN = (
+    # Only claims that are false of these dated records. In particular there is
+    # no prohibition on a future candidate being released or published: static
+    # records stay true because publication does not rewrite their dated notes.
     "pact v4.9.5 is released",
     "pact v4.9.5 was released",
     "pact v4.9.5 release parity is verified",
@@ -597,32 +600,22 @@ _RELEASE_FORBIDDEN = (
     "v0.11.1 is verified on npm",
     "v0.11.1 npm availability is verified",
     "v0.11.1 is published on npm",
-    "published on github, pypi and npm",
-    "v0.12.0 is released",
-    "v0.12.0 was released",
-    "v0.12.0 has been released",
-    "v0.12.0 is tagged",
-    "v0.12.0 was tagged",
-    "v0.12.0 has been tagged",
-    "v0.12.0 is published",
-    "v0.12.0 was published",
-    "v0.12.0 has been published",
-    "v0.12.0 is verified on pypi",
-    "v0.12.0 is verified on npm",
-    "v0.12.0 is available on npm",
-    "v0.12.0 is available on pypi",
-    "v0.12.0 npm availability is verified",
+    "the current released harness version is v0.11.1",
+    "the current release line is v0.11.1",
+    "this maintained page is a live release-status feed",
+    "publishing rewrites this dated page",
+    "release publication rewrites these dated notes",
 )
 
 
 def _release_overclaims(text: str) -> list[str]:
-    """Return forbidden release overclaims present in a page copy."""
+    """Return false or timeless release claims present in a page copy."""
     lowered = _plain(text).replace("**", "").lower()
     return [claim for claim in _RELEASE_FORBIDDEN if claim in lowered]
 
 
 def _release_truth_violations(text: str) -> list[str]:
-    """Return the release-truth claims a README copy breaks."""
+    """Return the durable release-truth claims a README copy breaks."""
     flat = _plain(text).replace("**", "")
     problems = [f"missing: {claim!r}" for claim in _RELEASE_REQUIRED if claim not in flat]
     problems.extend(
@@ -633,35 +626,36 @@ def _release_truth_violations(text: str) -> list[str]:
 
 def test_t01_t05_t08_release_truth_and_pending_npm_are_not_overclaimed() -> None:
     roadmap = _page("docs/roadmap.md")
-    assert "Pinned PACT plugin: v4.9.5" in _plain(roadmap)
-    assert "absorbed but **not released and not verified as a release**" in roadmap
-    assert "PyPI verified" in roadmap
-    assert "registry propagation pending at close-out" in roadmap
-    assert "not claimed verified" in roadmap
-    assert "PACT v4.9.5 is pinned/absorbed but not released" in roadmap
+    progress = _page("docs/progress.md")
     readme = _page("README.md")
     roadmap_plain = _plain(roadmap).replace("**", "")
-    progress = _page("docs/progress.md")
     progress_plain = _plain(progress).replace("**", "")
+    flat_readme = _plain(readme).replace("**", "")
     assert _release_truth_violations(readme) == []
     assert _release_overclaims(roadmap) == []
     assert _release_overclaims(progress) == []
-    # v0.11.1 is a dated last-verified snapshot on every maintained page.
-    assert "last verified release is v0.11.1" in roadmap_plain
-    assert "the last verified release line is v0.11.1" in progress_plain
-    assert "PyPI verified" in progress_plain
-    assert "registry propagation pending at close-out" in progress_plain
-    assert "npm availability is not claimed verified" in progress_plain
-    # v0.12.0 is prepared only; each page says so before it can be published.
-    assert (
-        "At the time of writing, v0.12.0 is prepared in the manifests and CHANGELOG "
-        "as the first automatic release candidate and is not yet tagged, released, or "
-        "published"
-    ) in roadmap_plain
-    assert (
-        "At the time of writing, v0.12.0 is prepared as the first automatic release "
-        "candidate and is not yet tagged, released, or published"
-    ) in progress_plain
+    # The pinned-PACT state is durable and independent of harness releases.
+    assert "Pinned PACT plugin: v4.9.5" in roadmap_plain
+    assert "not itself a release and not verified as a release" in roadmap_plain
+    assert "v0.11.1 evidence is not PACT v4.9.5 release parity" in roadmap_plain
+    # Each maintained page labels the v0.11.1 facts as a dated snapshot and
+    # defers live latest/availability to the authoritative external services.
+    assert "v0.11.1 was the last verified release at the 2026-12-13 close-out" in roadmap_plain
+    assert "PyPI verified" in roadmap_plain
+    assert "registry propagation pending at close-out" in roadmap_plain
+    assert "v0.11.1 npm availability was not claimed verified then" in roadmap_plain
+    assert "Release status is live external state." in roadmap_plain
+    assert "is not a live release-status feed" in roadmap_plain
+    assert "consult GitHub Releases, PyPI and npm for the current latest version and availability" in roadmap_plain
+    assert "At the 2026-12-13 close-out, the last verified release recorded in this dated snapshot was v0.11.1" in progress_plain
+    assert "PyPI verified; the npm publish job succeeded, registry propagation pending at close-out, so v0.11.1 npm availability was not claimed verified then" in progress_plain
+    assert "Release status is live external state: this maintained page is not a live release-status feed and publishing does not rewrite it, so consult GitHub Releases, PyPI and npm for the current latest version and availability." in progress_plain
+    assert "The PACT 4.9.5 pin absorption is not itself a release and establishes no PACT v4.9.5 release parity" in progress_plain
+    # Candidate status is explicitly dated, never a timeless "not yet released"
+    # assertion that publication or a later auto-bump would falsify.
+    assert "release-lane snapshot was recorded on 2026-12-23, it had not yet been tagged, released or published" in flat_readme
+    assert _missing(roadmap_plain, ["At the 2026-12-23 snapshot recording", "had not yet been tagged, released or published"]) == []
+    assert _missing(progress_plain, ["At the 2026-12-23 snapshot recording", "had not yet been tagged, released or published", "status after that is live in GitHub Releases, PyPI and npm, and publishing does not rewrite this dated page"]) == []
     # The release mapping is historical and must not be edited to make an
     # unreleased pin look released.
     assert RELEASED_PIN_VERSIONS == {
@@ -669,67 +663,83 @@ def test_t01_t05_t08_release_truth_and_pending_npm_are_not_overclaimed() -> None
         "4.9.1": "v0.8.0",
         "4.9.4": "v0.10.1",
     }
-    flat_readme = _plain(readme)
-    # Negative controls: parity inflation and pending-npm-as-verified.
+    # Negative controls: parity inflation, pending npm as verified, and loss of
+    # the dated/live-status qualifications must each fail the same page check.
     parity = readme + "\nPACT v4.9.5 is released and verified as a release.\n"
     assert any("forbidden release overclaim" in item for item in _release_truth_violations(parity))
     npm = readme + "\nv0.11.1 is verified on npm.\n"
     assert any("forbidden release overclaim" in item for item in _release_truth_violations(npm))
-    missing = flat_readme.replace("not released and not verified as a release", "released")
-    assert missing != flat_readme
-    assert any("missing" in item for item in _release_truth_violations(missing))
-    # Negative controls: the release candidate must not be reported as released,
-    # tagged, published, or served, and must not lose its unreleased caveat.
-    candidate_tagged = flat_readme + "\nv0.12.0 is tagged and released.\n"
-    assert any("forbidden release overclaim" in item for item in _release_truth_violations(candidate_tagged))
-    candidate_npm = flat_readme + "\nv0.12.0 is available on npm.\n"
-    assert any("forbidden release overclaim" in item for item in _release_truth_violations(candidate_npm))
-    candidate_live = flat_readme.replace(
-        "it has not been tagged, released, or published at the time of writing",
-        "it is tagged and published at the time of writing",
+    missing_npm_caveat = flat_readme.replace(
+        "v0.11.1 npm availability was not claimed verified then",
+        "v0.11.1 npm availability verified then",
     )
-    assert candidate_live != flat_readme
-    assert any("missing" in item for item in _release_truth_violations(candidate_live))
+    assert missing_npm_caveat != flat_readme
+    assert any("missing" in item for item in _release_truth_violations(missing_npm_caveat))
+    live_feed = flat_readme.replace(
+        "This is maintained static documentation, not a live release-status feed",
+        "This is maintained static documentation and a live release-status feed",
+    )
+    assert live_feed != flat_readme
+    assert any("missing" in item for item in _release_truth_violations(live_feed))
+    rewritten_history = flat_readme.replace(
+        "because release publication does not rewrite these dated notes",
+        "because release publication rewrites these dated notes",
+    )
+    assert rewritten_history != flat_readme
+    assert any("forbidden release overclaim" in item for item in _release_truth_violations(rewritten_history))
     stale_snapshot = flat_readme.replace(
-        "The last verified released harness version is **v0.11.1**",
-        "The current released harness version is **v0.11.1**",
+        "The repository's dated release snapshot records v0.11.1 as the last verified release at the 2026-12-13 close-out",
+        "The current released harness version is v0.11.1",
     )
-    assert missing != flat_readme and candidate_live != flat_readme
-    assert candidate_tagged != flat_readme and stale_snapshot != flat_readme
+    assert stale_snapshot != flat_readme
     assert any("missing" in item for item in _release_truth_violations(stale_snapshot))
-    assert _release_overclaims(roadmap + "\nv0.12.0 is published.\n")
-    assert _release_overclaims(progress + "\nv0.12.0 is verified on PyPI.\n")
+    assert any("forbidden release overclaim" in item for item in _release_truth_violations(stale_snapshot))
+    assert _release_overclaims(roadmap + "\nv0.11.1 is verified on npm.\n")
+    assert _release_overclaims(progress + "\nPACT v4.9.5 is released and verified as a release.\n")
 
 
-# The automation contract is not inferred from a tag-only past: each claim below
-# is required to appear on the page so an automatic-release description cannot
-# silently regress to manual tagging, best-effort publishing, or mutable state.
+# Every claim below pins a property of the merged-main release contract. None
+# pins the name of the current candidate or claims that a candidate has or has
+# not been published at test time.
 _RELEASE_AUTOMATION_REQUIRED = (
-    "Merging a pull request into the protected main branch is the normal release trigger and the publish authority",
-    "runs on every push to main and on every v* tag push",
-    "does not trigger another workflow, so a merge-triggered run verifies, tags, creates the GitHub release and publishes in the same run",
-    "all equal one strict stable X.Y.Z version that is strictly greater than every existing stable vN.N.N tag",
-    "runs both test suites, the vendor-pin check and python -m build",
-    "checks that PyPI and npm do not already hold conflicting artifacts for the version, creates and pushes a non-force annotated vX.Y.Z tag at the merged commit",
-    "creates or verifies the GitHub release with the nonempty ## vX.Y.Z section from CHANGELOG.md as its notes",
-    "only byte-identical existing assets are skipped",
-    "publishes to PyPI and/or npm when the version is absent from that registry and the matching repository variable (PYPI_PUBLISH / NPM_PUBLISH) is true",
-    "A v* tag push runs the same lane in recovery mode",
-    "Stale or duplicate candidates fail closed",
-    "A partial failure is recovered manually by re-running the failed jobs or the whole workflow on the same commit",
-    "never force-moves or deletes a tag, never overwrites release assets, and never republishes a mismatched registry version",
+    "Merging a pull request into the protected main branch is the normal release trigger and the publish authority; the lane changes no branch-protection or review requirements",
+    "Only a push to main triggers the release workflow",
+    "A v* tag push triggers nothing and selects no code",
+    "A tag pushed with GITHUB_TOKEN does not trigger another workflow, so the trusted main run verifies, tags, creates the GitHub release and publishes in the same run",
+    "Every push to main runs the release lane",
+    "three manifests (python/pyproject.toml, adapters/dsh/package.json and python/src/pact_harness/__init__.py) all equal one strict stable X.Y.Z version that is strictly greater than every existing stable vN.N.N tag, or when there are no stable release tags yet",
+    "requires a nonempty ## vX.Y.Z section in CHANGELOG.md for the release notes, runs both test suites, the vendor-pin check and python -m build, then revalidates the checkout and tag state against the remote after the build",
+    "preflights both registries before tagging",
+    "reads the upload-purged PEP 691 JSON simple index (application/vnd.pypi.simple.v1+json) and compares every served filename and SHA-256 for the target version with the built wheel and sdist",
+    "npm compares the registry's dist.integrity SHA-512 with the locally packed tarball",
+    "An absent version is publish-ready, an exact complete version is verified and skipped, and a partial, extra, malformed or digest-mismatched version fails closed",
+    "creates and pushes a non-force annotated vX.Y.Z tag at the merged commit and confirms the final tag decision against the remote before publishing",
+    "creates or verifies the GitHub release with the nonempty ## vX.Y.Z section from CHANGELOG.md as its notes, and attaches the exact built artifacts; only byte-identical existing assets are skipped",
+    "in separate publish jobs, publishes to PyPI and/or npm only when the version is absent from that registry and the matching repository variable (PYPI_PUBLISH / NPM_PUBLISH) is true; after publishing, the lane verifies the served artifacts with --require-present",
+    "Registry checks retry only bounded transient conditions: HTTP 408, 425, 429, 5xx and transport failures; an absent version is retried only for post-publish verification",
+    "Permanent errors such as partial or mismatched contents, malformed metadata, wrong integrity or authorization failures fail immediately",
+    "default to --max-attempts 32, --wait-timeout 600 seconds, --initial-delay 5 seconds and --max-delay 60 seconds: delays double as 5, 10, 20, 40, then cap at 60 seconds, with the final delay clipped to the deadline",
+    "The pre-tag preflight runs without --require-present, so absence means publish; post-publish readback uses --require-present and retries absence or transients within those bounds",
+    "Each publish job first checks the remote tags with check-publish-order: it refuses to publish a version older than the highest stable tag or when the target tag does not resolve to the workflow's event commit",
+    "This check is fail-closed but not atomic with the registry write, so a concurrent newer release can still race an older job's publish; that residual is disclosed rather than claimed impossible",
+    "Recovery is manual and stays on the original trusted main run",
+    "Re-running its failed jobs or the whole workflow reuses an existing candidate tag at the event commit without moving it, even when a higher stable tag now exists, so GitHub release assets can be repaired",
+    "The registry jobs still refuse to publish an older version while a higher stable tag exists",
+    "If the candidate tag already exists at another commit, is a lower stale version with no existing tag, or conflicts in any other way, the run fails closed; there is no tag-push recovery",
+    "If an original run failed before creating any tag and a newer stable release has merged since, that stale commit is not automatically recovered — ship a forward fix with a new version",
+    "Existing byte-identical release assets, registry state and tags are skipped, and mismatches fail closed",
+    "Tags are never force-moved or deleted, release assets and mismatched registry versions are never overwritten or republished",
+    "A rerun's workflow-artifact upload uses overwrite: true only to carry that run's fresh dist build; it is not a release asset or registry overwrite",
+    "The lane stores no registry token",
     "Every pull request, including docs-only and automated upstream-bump PRs, must carry the next version",
-    "all three manifests must agree on one strict stable X.Y.Z version strictly ahead of every stable vN.N.N tag",
-    "CHANGELOG.md must carry a nonempty ## vX.Y.Z section for the release notes",
-    "The required early PR guard in the contract-and-pin lane checks both the manifest agreement and version ahead of tags and the nonempty CHANGELOG notes on pull requests and branch dispatches",
-    "the release lane revalidates all of them before it creates a tag or release",
-    "The PR check does not reserve a version",
-    "fails closed as stale and needs a fresh bump PR",
+    "all three manifests must agree on one strict stable X.Y.Z version strictly ahead of every stable vN.N.N tag, and CHANGELOG.md must carry a nonempty ## vX.Y.Z section for the release notes",
+    "The required early PR guard in the contract-and-pin lane checks both the manifest agreement and version ahead of tags and the nonempty CHANGELOG notes on pull requests and branch dispatches; the release lane revalidates all of them before it creates a tag or release",
+    "The PR check does not reserve a version: if two PRs prepare the same version, the first merge releases it and the second merge fails closed as stale and needs a fresh bump PR",
 )
 
 
 def _release_automation_violations(text: str) -> list[str]:
-    """Return missing automatic-release contract claims for a page copy."""
+    """Return missing durable automatic-release claims for a page copy."""
     flat = _plain(text).replace("**", "")
     return [
         f"missing automation claim: {claim!r}"
@@ -741,103 +751,142 @@ def _release_automation_violations(text: str) -> list[str]:
 def test_release_automation_contract_is_documented_and_pinned() -> None:
     readme = _page("README.md")
     assert _release_automation_violations(readme) == []
-    # Negative controls: tag-only trigger, reserved version, mutable tag, and
-    # partial-publish-as-recovery must all fail the same page check.
-    flat = _plain(readme)
-    tag_only = flat.replace(
-        "runs on every push to main and on every v* tag push",
-        "runs only when a person pushes a version tag",
-    )
-    assert tag_only != flat
-    assert _release_automation_violations(tag_only)
-    reserved = flat.replace(
-        "The PR check does not reserve a version",
-        "The PR check reserves the version",
-    )
-    assert reserved != flat
-    assert _release_automation_violations(reserved)
-    force_move = flat.replace(
-        "never force-moves or deletes a tag",
-        "force-moves the tag on rerun",
-    )
-    assert force_move != flat
-    assert _release_automation_violations(force_move)
-    best_effort = flat.replace(
-        "A partial failure is recovered manually by re-running the failed jobs or the whole workflow on the same commit",
-        "A partial failure is ignored and a new tag is created",
-    )
-    assert best_effort != flat
-    assert _release_automation_violations(best_effort)
-    # The old release-time-only changelog rule must fail the same page check:
-    # the required early PR guard validates both manifests/version and notes.
-    release_time_only = flat.replace(
-        "The required early PR guard in the contract-and-pin lane checks both the manifest agreement and version ahead of tags and the nonempty CHANGELOG notes on pull requests and branch dispatches",
-        "The contract-and-pin lane checks only the manifest agreement and version ahead of tags early on pull requests and branch dispatches",
-    ).replace(
-        "the release lane revalidates all of them before it creates a tag or release",
-        "the release lane additionally requires the nonempty CHANGELOG section before it creates a tag or release",
-    )
-    assert release_time_only != flat
-    assert _release_automation_violations(release_time_only)
+    # Negative controls: each mutation restores a rejected release-lane design.
+    flat = _plain(readme).replace("**", "")
+    mutations = {
+        "tag-only trigger": (
+            "Only a push to main triggers the release workflow",
+            "Pushing a version tag triggers the release workflow",
+        ),
+        "tag-push recovery": (
+            "A v* tag push triggers nothing and selects no code",
+            "A v* tag push runs the release workflow in tag-push recovery mode",
+        ),
+        "version-specific PyPI cache": (
+            "reads the upload-purged PEP 691 JSON simple index",
+            "reads a version-specific PEP 691 JSON cache",
+        ),
+        "unconditional publish": (
+            "publishes to PyPI and/or npm only when the version is absent from that registry",
+            "publishes to PyPI and npm regardless of registry state",
+        ),
+        "atomic publish-order overclaim": (
+            "This check is fail-closed but not atomic with the registry write, so a concurrent newer release can still race an older job's publish; that residual is disclosed rather than claimed impossible",
+            "This check makes registry publication atomic across concurrent releases",
+        ),
+        "workflow artifact overwrites release assets": (
+            "it is not a release asset or registry overwrite",
+            "it overwrites release assets and registry entries on rerun",
+        ),
+        "reserved version": (
+            "The PR check does not reserve a version",
+            "The PR check reserves the version",
+        ),
+        "force-moved tag": (
+            "never force-moved or deleted",
+            "force-moved on rerun and never deleted",
+        ),
+        "best-effort partial failure": (
+            "Recovery is manual and stays on the original trusted main run",
+            "A partial failure is ignored and a new tag is created",
+        ),
+    }
+    for name, (old_claim, rejected) in mutations.items():
+        mutated = flat.replace(old_claim, rejected)
+        assert mutated != flat, name
+        assert _release_automation_violations(mutated), name
 
 
 def test_roadmap_and_progress_state_automatic_release_without_manual_tagging() -> None:
     roadmap = _plain(_page("docs/roadmap.md")).replace("**", "")
     progress = _plain(_page("docs/progress.md")).replace("**", "")
     assert _missing(roadmap, [
-        "Releases are now automatic on merge to the protected main branch (the publish authority; no branch-protection or review requirement changes)",
-        "the release workflow runs on every push to main and on v* tag pushes for same-commit recovery",
-        "it releases only when all three manifests equal one strict stable version strictly ahead of every existing stable release tag, with a nonempty CHANGELOG section",
-        "Stale or duplicate versions fail closed",
-        "At the time of writing, v0.12.0 is prepared in the manifests and CHANGELOG as the first automatic release candidate and is not yet tagged, released, or published",
-        "a merged PR must carry all three manifests on one strict stable version ahead of every stable release tag plus a nonempty ## vX.Y.Z CHANGELOG section",
-        "merging it to main releases automatically",
-        "all three manifests must agree and be strictly ahead of every stable release tag on a PR; merging to main triggers the release lane automatically",
-        "A v* tag push is accepted only for same-commit recovery of the highest stable tag",
-        "Before merge, the required early PR guard in contract-and-pin checks on pull requests and branch dispatches that all three manifests agree on one strict stable version strictly ahead of every stable release tag and that CHANGELOG.md has the nonempty ## vX.Y.Z release notes",
-        "the release lane revalidates both before tagging or publishing",
-        "The required early PR guard in contract-and-pin checks both the manifest agreement/version ahead of tags and the nonempty CHANGELOG notes on pull requests and branch dispatches; the release lane revalidates them before tagging or publishing",
-        "The required early PR guard in contract-and-pin checks both the manifest agreement/version ahead of tags and the nonempty CHANGELOG.md notes on PRs and branch dispatches; the release lane revalidates them before tagging or publishing",
+        "Release status is live external state.",
+        "v0.11.1 was the last verified release at the 2026-12-13 close-out",
+        "the npm publish job succeeded, registry propagation pending at close-out, so v0.11.1 npm availability was not claimed verified then",
+        "This maintained page is not updated by release publication and is not a live release-status feed: consult GitHub Releases, PyPI and npm for the current latest version and availability.",
+        "Releases are now automatic on merge to the protected main branch (the publish authority; no branch-protection or review requirement changes): only a push to main triggers the release workflow",
+        "every such push runs the lane, which verifies the merged commit, creates a non-force annotated tag and GitHub release, and publishes to enabled registries in the same run because a tag pushed with GITHUB_TOKEN does not trigger another workflow.",
+        "A v* tag push triggers nothing and selects no code; there is no tag-push recovery.",
+        "The lane releases only when all three manifests equal one strict stable version strictly ahead of every existing stable release tag, with a nonempty ## vX.Y.Z CHANGELOG section, after the test suites, vendor-pin check and build.",
+        "Preflight checks PyPI and npm exactly; absence publishes, an exact complete copy is skipped, and partial, extra or mismatched contents fail closed; verification after publication retries absence or bounded transients and fails immediately on permanent errors.",
+        "Re-running a failed trusted main run on the original commit may reuse its existing candidate tag there to repair GitHub assets even after a higher stable release exists, but registry jobs independently refuse to publish an older version using the remote tags; stale versions without an existing tag and conflicting tags fail closed, tags never move, and a failed first release after a newer merge is not auto-recovered — ship a forward fix.",
+        "Before merge, the required early PR guard in contract-and-pin checks on pull requests and branch dispatches that all three manifests agree on one strict stable version strictly ahead of every stable release tag and that CHANGELOG.md has the nonempty ## vX.Y.Z release notes; the release lane revalidates both before tagging or publishing.",
+        "At the 2026-12-23 snapshot recording",
+        "had not yet been tagged, released or published.",
     ]) == []
     assert _missing(progress, [
-        "the last verified release line is v0.11.1",
-        "The PACT 4.9.5 absorption is not released; there is no separate manual tag or release-close step — merging a pull request that carries the next version in all three manifests triggers the release lane automatically.",
-        "an L0/L1 release also gets a prepared PR",
-        "that a person merges; the merge triggers the automatic release lane, and the PR body names the next tag and the merge-triggered release",
-        "Merging a pull request into the protected main branch is the normal release trigger and the publish authority; no branch-protection or review requirement changes",
-        "Every push to main runs the release lane, which verifies the merged commit, creates the annotated tag and GitHub release, and publishes to PyPI and npm when enabled in the same run, because a tag pushed with GITHUB_TOKEN does not trigger another workflow",
-        "A v* tag push is accepted only as same-commit recovery of the highest stable release tag",
-        "At the time of writing, v0.12.0 is prepared as the first automatic release candidate and is not yet tagged, released, or published",
-        "Before merge, the required early PR guard in contract-and-pin checks on pull requests and branch dispatches that all three manifests agree on one strict stable version strictly ahead of every stable release tag and that CHANGELOG.md has the nonempty ## vX.Y.Z release notes",
-        "the release lane revalidates both before tagging or publishing",
+        "At the 2026-12-13 close-out, the last verified release recorded in this dated snapshot was v0.11.1",
+        "PyPI verified; the npm publish job succeeded, registry propagation pending at close-out, so v0.11.1 npm availability was not claimed verified then",
+        "Release status is live external state: this maintained page is not a live release-status feed and publishing does not rewrite it, so consult GitHub Releases, PyPI and npm for the current latest version and availability.",
+        "The PACT 4.9.5 pin absorption is not itself a release and establishes no PACT v4.9.5 release parity; there is no separate manual tag or release-close step",
+        "merging a pull request that carries the next version in all three manifests and CHANGELOG notes triggers the release lane automatically.",
+        "the merge triggers the automatic release lane, and the PR body names the next tag and the merge-triggered release",
+        "Merging a pull request into the protected main branch is the normal release trigger and the publish authority; the lane changes no branch-protection or review requirements.",
+        "Only pushes to main trigger the release workflow: a v* tag push triggers nothing and selects no code, so an unmerged tag can never run the write/OIDC code.",
+        "Every push to main runs the release lane, whose trusted main run verifies and builds the merged commit, checks both registries, tags without force and creates the GitHub release, then publishes to enabled PyPI/npm jobs in the same run because a tag pushed with GITHUB_TOKEN does not trigger another workflow.",
+        "The lane releases only when all three manifests equal one strict stable version strictly ahead of every existing stable release tag, or when there are no stable tags yet, and CHANGELOG.md has a nonempty ## vX.Y.Z release-notes section",
+        "it runs both test suites, the vendor-pin check and python -m build, then revalidates the checkout and remote tags after building.",
+        "Pre-tag preflight checks the PyPI upload-purged PEP 691 JSON simple index (application/vnd.pypi.simple.v1+json) for exact target filenames and SHA-256 against the built wheel and sdist, and npm for dist.integrity SHA-512 matching the locally packed tarball.",
+        "Absence means publish-ready; an exact complete copy is verified and skipped; partial, extra, malformed or digest-mismatched contents fail closed.",
+        "The separate publish jobs run only when the version is absent and PYPI_PUBLISH or NPM_PUBLISH is true, then read back with --require-present.",
+        "Registry retries cover only HTTP 408/425/429/5xx and transport failures, plus absence during post-publish readback; permanent mismatches and authorization failures fail immediately.",
+        "Defaults are --max-attempts 32, --wait-timeout 600 seconds, --initial-delay 5 and --max-delay 60, delaying 5, 10, 20, 40, then capping at 60 seconds with the last delay clipped to the deadline.",
+        "Only byte-identical existing release assets are skipped.",
+        "Tags never move.",
+        "An existing candidate tag at the event commit can be reused by a manual rerun of that trusted main workflow to repair GitHub assets, even when a higher stable tag now exists, but every publish job first runs check-publish-order against the current remote tags and refuses to publish an older version or when the target tag does not resolve to the event commit.",
+        "That guard is fail-closed but not atomic with the registry write, so a concurrent newer release could still race an older job; the residual is disclosed.",
+        "A lower stale version with no existing tag, or a candidate tag at another commit, fails closed; there is no tag-push recovery.",
+        "If the original run failed before creating any tag and a newer stable release has since merged, that commit is not automatically recovered — ship a forward fix with a new version.",
+        "A rerun may re-upload its workflow dist artifact with overwrite: true; that is not a release asset or registry overwrite.",
+        "Before merge, the required early PR guard in contract-and-pin checks on pull requests and branch dispatches that all three manifests agree on one strict stable version strictly ahead of every stable release tag and that CHANGELOG.md has nonempty ## vX.Y.Z release notes; the release lane revalidates both before tagging or publishing.",
+        "The PR check does not reserve a version: if two PRs carry the same version, the first merge releases it and the second merge is stale and fails closed until a fresh bump PR.",
+        "At the 2026-12-23 snapshot recording",
+        "had not yet been tagged, released or published; status after that is live in GitHub Releases, PyPI and npm, and publishing does not rewrite this dated page.",
+        "No registry token is stored; both registries use OIDC.",
     ]) == []
-    # Negative control: the old tag-only cadence and the old npm-availability
-    # overclaim must not be accepted as automation truth.
+    # Negative controls: manual tagging, tag-push recovery, and resurrecting a
+    # timeless current-release claim must all fail the page checks.
     old_cadence = roadmap.replace(
-        "merging to main triggers the release lane automatically",
-        "a person tags after merging to main",
+        "Releases are now automatic on merge to the protected main branch",
+        "Releases are tagged by hand after a merge to the protected main branch",
     )
-    assert old_cadence != roadmap and _missing(old_cadence, ["merging to main triggers the release lane automatically"])
+    assert old_cadence != roadmap
+    assert _missing(old_cadence, ["Releases are now automatic on merge to the protected main branch"])
+    roadmap_tag_push = roadmap.replace(
+        "A v* tag push triggers nothing and selects no code; there is no tag-push recovery.",
+        "A v* tag push runs the release lane in tag-push recovery mode.",
+    )
+    assert roadmap_tag_push != roadmap and _missing(roadmap_tag_push, ["there is no tag-push recovery"])
+    progress_tag_push = progress.replace(
+        "A lower stale version with no existing tag, or a candidate tag at another commit, fails closed; there is no tag-push recovery.",
+        "A lower stale version with no existing tag, or a candidate tag at another commit, runs a tag-push recovery workflow.",
+    )
+    assert progress_tag_push != progress and _missing(progress_tag_push, ["there is no tag-push recovery"])
     old_snapshot = progress.replace(
-        "the last verified release line is v0.11.1",
-        "the current release line is v0.11.1 with both artifacts",
+        "At the 2026-12-13 close-out, the last verified release recorded in this dated snapshot was v0.11.1",
+        "The current release is v0.11.1 and is available on npm.",
     )
-    assert old_snapshot != progress and _missing(old_snapshot, ["the last verified release line is v0.11.1"])
-    old_early_guard = ("Before merge, the required early PR guard in contract-and-pin checks on pull requests and branch dispatches that all three manifests agree on one strict stable version strictly ahead of every stable release tag and that CHANGELOG.md has the nonempty ## vX.Y.Z release notes")
-    for page, old in ((roadmap, "Before merge, a PR needs only a version bump; the release lane checks CHANGELOG later"), (progress, "The release lane checks CHANGELOG notes only after merge")):
-        assert old_early_guard in page
-        release_time_only = page.replace(old_early_guard, old)
-        assert release_time_only != page and _missing(release_time_only, [old_early_guard])
+    assert old_snapshot != progress and _missing(old_snapshot, ["the last verified release recorded in this dated snapshot was v0.11.1"])
 
 
 def test_architecture_release_status_is_automatic_not_a_separate_manual_close() -> None:
-    arch = _plain(_page("docs/architecture/absorb-upstream-v4.9.5.md"))
+    arch = _plain(_page("docs/architecture/absorb-upstream-v4.9.5.md")).replace("**", "")
     assert _missing(arch, [
-        "v0.11.1 is the last verified release; there is no separate manual tag or release-close step — merging a pull request that carries the next version in all three manifests triggers the release lane automatically.",
-        "It ends that the PACT 4.9.5 absorption is not released; there is no separate manual tag or release-close step — merging a pull request that carries the next version in all three manifests triggers the release lane automatically.",
-        "Line 4 records v0.11.1 as the last verified release (not a live current release), notes that releases are automatic on merge to the protected main branch, states that at the time of writing v0.12.0 is prepared but not yet tagged, released, or published, and names",
-        "the PACT 4.9.5 pin absorption is not itself a release and does not establish PACT v4.9.5 release parity; RELEASED_PIN_VERSIONS and existing release claims are untouched.",
-        "There is no separate manual tag or release-close step: preparing a release requires one strict stable version in all three manifests and a nonempty ## vX.Y.Z CHANGELOG section, and merging the pull request into the protected main branch triggers the release lane automatically.",
+        "Release status is live external state (consult GitHub Releases, PyPI and npm for current latest/availability): v0.11.1 was the last verified release recorded at the 2026-12-13 close-out (PyPI verified; npm propagation pending then, not verified), not a frozen current-release claim.",
+        "There is no separate manual tag or release-close step — preparing a release requires one strict stable version in all three manifests and a nonempty ## vX.Y.Z CHANGELOG section, and merging a pull request into the protected main branch triggers the release lane automatically (only main pushes trigger; tags never move).",
+        "It ends that the PACT 4.9.5 pin absorption is not itself a release and establishes no PACT v4.9.5 release parity; there is no separate manual tag or release-close step — merging a pull request that carries the next version in all three manifests and CHANGELOG notes triggers the release lane automatically.",
+        "It defers current latest/availability to GitHub Releases, PyPI and npm rather than freezing a live status here.",
+        "Line 4 records release status as live external state (consult GitHub Releases, PyPI and npm for current latest/availability; this dated page is not rewritten on publication): v0.11.1 was the last verified release recorded at the 2026-12-13 close-out (PyPI verified; npm propagation pending then, not verified), not a frozen live-current claim.",
+        "It states that releases are automatic on merge to protected main under the required early PR guard and release-lane revalidation; only pushes to main trigger",
+        "A v* tag push triggers nothing and selects no code.",
+        "Tags never move: manual rerun of the original main workflow may repair GitHub assets through an existing candidate tag at that commit even if a higher stable tag exists, but registry jobs check remote tags and refuse older versions; stale untagged or conflicting tags fail closed, and a failed first release after a newer merge needs a forward fix.",
+        "Release status: the PACT 4.9.5 pin absorption is not itself a release and does not establish PACT v4.9.5 release parity; RELEASED_PIN_VERSIONS and existing release claims are untouched.",
+        "There is no separate manual tag or release-close step: preparing a release requires one strict stable version in all three manifests and a nonempty ## vX.Y.Z CHANGELOG section, and merging the pull request into the protected main branch is the normal automatic release trigger and publish authority (the lane changes no protection or review requirements; only main pushes trigger; a v* tag push triggers nothing and selects no code).",
+        "Release status is live external state: corrected documentation keeps dated snapshots (v0.11.1 was verified on PyPI at the 2026-12-13 close-out; npm propagation was pending then, not verified) and points to GitHub Releases, PyPI and npm for current latest/availability because publication does not rewrite these pages.",
+        "Tags never move; re-running the original main workflow can repair GitHub release assets through its existing candidate tag at that commit, but registry jobs independently refuse an older version while a higher stable tag exists.",
+        "Stale lower versions without a tag or conflicting tags fail closed, and a first release that failed before tagging is not automatically recovered after a newer merge — ship a forward fix with a new version.",
+        "Registry checks retry absence during post-publish readback and bounded transient failures, while permanent mismatches fail immediately.",
     ]) == []
     for stale in (
         "v0.11.1 is the current release; the tag and release-close remain a separate user decision",
@@ -845,35 +894,49 @@ def test_architecture_release_status_is_automatic_not_a_separate_manual_close() 
         "Line 4 keeps the current release v0.11.1",
         "CHANGELOG/tag/manifests remain for a release-close task",
         "No release implication:",
+        "not a frozen current-release claim",
     ):
-        assert stale not in arch
-    # Negative control: restoring the old manual-close status fails the same pin.
-    restored = arch.replace(
-        "v0.11.1 is the last verified release; there is no separate manual tag or release-close step",
-        "v0.11.1 is the current release; the tag and release-close remain a separate user decision",
+        # The last item is a truthful negative qualifier and may occur; only
+        # affirmative stale current/manual-close claims are forbidden.
+        if stale == "not a frozen current-release claim":
+            continue
+        assert stale not in arch, stale
+    # Negative control: restoring old manual-close status fails the same pin.
+    restored_manual = arch.replace(
+        "not a frozen current-release claim",
+        "is the current release; the tag and release-close remain a separate user decision",
+        1,
     )
-    assert restored != arch and _missing(restored, ["v0.11.1 is the last verified release"])
-    # The risk register must not revert to deferring release preparation to a
-    # separate manual close; the manifest/CHANGELOG gate and merge trigger are
-    # the same automatic contract pinned above.
+    assert restored_manual != arch
+    assert _missing(restored_manual, ["not a frozen current-release claim"])
     restored_risk = arch.replace(
-        "There is no separate manual tag or release-close step: preparing a release requires one strict stable version in all three manifests and a nonempty ## vX.Y.Z CHANGELOG section, and merging the pull request into the protected main branch triggers the release lane automatically.",
+        "There is no separate manual tag or release-close step: preparing a release requires one strict stable version in all three manifests and a nonempty ## vX.Y.Z CHANGELOG section, and merging the pull request into the protected main branch is the normal automatic release trigger and publish authority",
         "CHANGELOG/tag/manifests remain for a release-close task.",
     )
     assert restored_risk != arch
+    assert "normal automatic release trigger and publish authority" not in restored_risk
     assert _missing(restored_risk, [
-        "There is no separate manual tag or release-close step: preparing a release requires one strict stable version in all three manifests and a nonempty ## vX.Y.Z CHANGELOG section",
+        "merging the pull request into the protected main branch is the normal automatic release trigger and publish authority",
     ])
-    # Candidate status must stay explicitly time-scoped so this static record
-    # cannot become an evergreen unreleased assertion after automatic release.
+    # Candidate status stays explicitly dated, so it cannot turn into an
+    # evergreen current-status assertion. Use whatever dated candidate the
+    # page carries instead of hardcoding a version that auto-bump will change.
+    dated_candidate = re.search(
+        r"At the (\d{4}-\d{2}-\d{2}) snapshot recording, (v\d+\.\d+\.\d+) was prepared in the manifests and CHANGELOG as the first automatic release candidate and had not yet been tagged, released or published\.",
+        arch,
+    )
+    assert dated_candidate is not None
     unscoped_candidate = arch.replace(
-        "states that at the time of writing v0.12.0 is prepared but not yet tagged, released, or published",
-        "states that v0.12.0 is prepared but not yet tagged, released, or published",
+        dated_candidate.group(0),
+        f"{dated_candidate.group(2)} was prepared in the manifests and CHANGELOG and had not yet been tagged, released or published.",
     )
     assert unscoped_candidate != arch
-    assert _missing(unscoped_candidate, [
-        "states that at the time of writing v0.12.0 is prepared but not yet tagged, released, or published",
-    ])
+    assert _missing(unscoped_candidate, [dated_candidate.group(0)])
+    # Later automatic releases do not falsify these dated statements.
+    assert _release_overclaims(_page("README.md") + "\n" + arch) == []
+    # The page records why its v0.11.1 snapshot is not a live current claim.
+    assert "Release status is live external state" in arch
+    assert "consult GitHub Releases, PyPI and npm for current latest/availability" in arch
 
 
 def _latency_scope_violations(text: str) -> list[str]:
@@ -4350,7 +4413,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("R36 historical plan", plan_r36_history)):
         missing = _missing(surface, note_facts + living_facts)
         assert missing == [], (label, missing)
-    assert "P8_COLLECTED = 1852" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2229" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
 
     # Current measured identities: only the two Round-37 candidate files changed; the other six retain R36 identities.
@@ -4465,7 +4528,7 @@ def test_round37_probe_fork_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 1852" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2229" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Actual candidate file identities match only the two accepted tracked edits.
     expected_sources = {
@@ -4598,7 +4661,7 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 1852" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2229" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1851" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Only the accepted test fixture changed; production adapters/tooling retain their measured identities.
     expected_sources = {

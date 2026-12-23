@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -24,7 +25,12 @@ if str(TOOLS) not in sys.path:
 
 import release_lane as lane
 
-VERSION = "0.12.0"
+VERSION = lane.resolve_manifest_version(ROOT)
+_MAJOR, _MINOR, _PATCH = (int(part) for part in VERSION.split("."))
+# Synthetic tags used only by tests; they move with the repository manifests so
+# a routine auto-bump patch (which updates manifests and CHANGELOG together)
+# does not invalidate the focused release-lane suite.
+NEXT_VERSION = f"{_MAJOR}.{_MINOR}.{_PATCH + 1}"
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 SHA_C = "c" * 40
@@ -71,13 +77,9 @@ def _decide(
     root: Path,
     tags: str,
     *,
-    mode: str = "main",
     event_sha: str = SHA_A,
-    event_tag: str | None = None,
 ) -> lane.Decision:
-    return lane.decide_release(
-        root, tags, mode=mode, event_sha=event_sha, event_tag=event_tag
-    )
+    return lane.decide_release(root, tags, event_sha=event_sha)
 
 
 def _artifact(tmp_path: Path, name: str, data: bytes) -> lane.Artifact:
@@ -112,14 +114,14 @@ def _json_response(payload: Any, status: int = 200) -> lane.HttpResponse:
 # ---------------------------------------------------------------------------
 
 
-def test_repository_manifests_agree_on_0_12_0() -> None:
+def test_repository_manifests_agree_on_the_resolved_version() -> None:
     assert lane.read_manifest_versions(ROOT) == {
-        "harness": "0.12.0",
-        "adapter": "0.12.0",
-        "package": "0.12.0",
+        "harness": VERSION,
+        "adapter": VERSION,
+        "package": VERSION,
     }
-    assert lane.resolve_manifest_version(ROOT) == "0.12.0"
-    assert lane.read_package_version(ROOT / "python/src/pact_harness/__init__.py") == "0.12.0"
+    assert lane.resolve_manifest_version(ROOT) == VERSION
+    assert lane.read_package_version(ROOT / "python/src/pact_harness/__init__.py") == VERSION
 
 
 def test_resolve_manifest_version_accepts_equal_tree(tmp_path: Path) -> None:
@@ -426,8 +428,8 @@ def test_classify_tags_fails_closed_on_malformed_version_like_refs(name: str) ->
 @pytest.mark.parametrize(
     "candidate,tag_names,max_tag",
     [
-        ("0.12.0", [], None),
-        ("0.12.0", ["v0.9.9", "v0.10.0", "v0.11.1"], "v0.11.1"),
+        (VERSION, [], None),
+        (VERSION, ["v0.9.9", "v0.10.0", "v0.11.1"], "v0.11.1"),
         ("0.10.0", ["v0.9.0", "v0.2.0"], "v0.9.0"),
         ("2.0.0", ["v0.99.99"], "v0.99.99"),
         ("1.0.0", ["v0.12.0"], "v0.12.0"),
@@ -466,48 +468,98 @@ def test_decide_main_recovers_highest_tag_pointing_at_event_commit(
 ) -> None:
     _write_manifests(tmp_path)
     if annotated:
-        current = _tag_lines("v0.12.0", object_sha=TAG_OBJECT, peeled=SHA_A)
+        current = _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A)
     else:
-        current = _tag_lines("v0.12.0", object_sha=SHA_A)
+        current = _tag_lines(f"v{VERSION}", object_sha=SHA_A)
     tags = _tag_lines("v0.11.1", object_sha=SHA_C) + current
     decision = _decide(tmp_path, tags)
     assert decision.mode == "main"
     assert decision.decision == "recovery"
     assert decision.action == "reuse-tag"
-    assert decision.version == "0.12.0"
-    assert decision.tag == "v0.12.0"
+    assert decision.version == VERSION
+    assert decision.tag == f"v{VERSION}"
     assert decision.event_sha == SHA_A
-    assert decision.max_tag == "v0.12.0"
+    assert decision.max_tag == f"v{VERSION}"
     assert decision.tag_commit == SHA_A
+
+
+@pytest.mark.parametrize("annotated", [True, False])
+@pytest.mark.parametrize("higher_stable_tag_exists", [False, True])
+def test_decide_main_recovers_existing_candidate_at_event_commit(
+    tmp_path: Path, annotated: bool, higher_stable_tag_exists: bool
+) -> None:
+    """A rerun may reuse only the candidate tag that already resolves to this event commit.
+
+    A later higher stable tag may exist: the first run could have failed while
+    publishing GitHub assets before the next PR released. That rerun is recovery
+    of existing immutable tags and assets only; registry publish jobs have their
+    own publish-order guard. It must never move, recreate, or create the tag.
+    """
+    _write_manifests(tmp_path)
+    target = (
+        _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A)
+        if annotated
+        else _tag_lines(f"v{VERSION}", object_sha=SHA_A)
+    )
+    tags = _tag_lines("v0.11.1", object_sha=SHA_C) + target
+    if higher_stable_tag_exists:
+        tags += _tag_lines(f"v{NEXT_VERSION}", object_sha=SHA_C)
+    decision = _decide(tmp_path, tags)
+    assert decision.mode == "main"
+    assert decision.decision == "recovery"
+    assert decision.action == "reuse-tag"
+    assert decision.version == VERSION
+    assert decision.tag == f"v{VERSION}"
+    assert decision.event_sha == SHA_A
+    assert decision.tag_commit == SHA_A
+    assert decision.max_tag == (f"v{NEXT_VERSION}" if higher_stable_tag_exists else f"v{VERSION}")
+    if higher_stable_tag_exists:
+        assert "release asset recovery" in decision.reason
+        assert "registry publishing remains guarded separately" in decision.reason
+    else:
+        assert decision.reason == "highest stable tag already points at the event commit; recover without moving it"
 
 
 @pytest.mark.parametrize(
     "tag_text",
     [
-        _tag_lines("v0.12.0", object_sha=TAG_OBJECT, peeled=SHA_B),
-        _tag_lines("v0.12.0", object_sha=SHA_B),
+        _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_B),
+        _tag_lines(f"v{VERSION}", object_sha=SHA_B),
     ],
 )
-def test_decide_main_rejects_highest_tag_at_another_commit(
-    tmp_path: Path, tag_text: str
+@pytest.mark.parametrize("higher_stable_tag_exists", [False, True])
+def test_decide_main_rejects_candidate_tag_at_another_commit(
+    tmp_path: Path, tag_text: str, higher_stable_tag_exists: bool
 ) -> None:
     _write_manifests(tmp_path)
+    tags = tag_text
+    if higher_stable_tag_exists:
+        tags += _tag_lines(f"v{NEXT_VERSION}", object_sha=SHA_C)
     with pytest.raises(lane.ReleaseError, match="not the event commit"):
-        _decide(tmp_path, tag_text)
+        _decide(tmp_path, tags)
 
 
-def test_decide_main_rejects_stale_candidate_even_when_lower_tag_is_at_event_commit(
+def test_decide_main_still_rejects_first_release_below_a_higher_stable_tag(
     tmp_path: Path,
 ) -> None:
+    """A lower version is never first-released, even when an older tag sits at HEAD.
+
+    Only the manifest's own existing candidate tag can authorize recovery. A
+    different, lower tag pointing at the event commit is irrelevant.
+    """
     _write_manifests(tmp_path)
-    newer = _tag_lines("v0.13.0", object_sha=SHA_C)
-    target_old = _tag_lines("v0.12.0", object_sha=TAG_OBJECT, peeled=SHA_A)
+    higher = _tag_lines(f"v{NEXT_VERSION}", object_sha=SHA_C)
     older_event = _tag_lines("v0.11.1", object_sha=TAG_OBJECT_2, peeled=SHA_A)
-    with pytest.raises(lane.ReleaseError, match="stale version"):
-        _decide(tmp_path, newer + target_old + older_event)
+    with pytest.raises(lane.ReleaseError, match="no existing v" + VERSION + " tag"):
+        _decide(tmp_path, higher + older_event)
     _write_manifests(tmp_path, pyproject="0.11.1", adapter="0.11.1", package="0.11.1")
+    # Without its own tag at the event commit, an older manifest is stale even
+    # though an even older tag happens to point at the same commit.
     with pytest.raises(lane.ReleaseError, match="stale version"):
-        _decide(tmp_path, newer + target_old + older_event)
+        _decide(tmp_path, higher)
+    # With its own tag at the event commit, asset recovery is authorized. The
+    # registry publish jobs separately refuse to move an older version forward.
+    assert _decide(tmp_path, higher + older_event).decision == "recovery"
 
 
 def test_decide_main_rejects_malformed_version_tag(tmp_path: Path) -> None:
@@ -517,65 +569,31 @@ def test_decide_main_rejects_malformed_version_tag(tmp_path: Path) -> None:
         _decide(tmp_path, tags)
 
 
-def test_decide_rejects_invalid_mode_event_sha_and_manifest_mismatch(tmp_path: Path) -> None:
+def test_decide_rejects_invalid_event_sha_and_manifest_mismatch(tmp_path: Path) -> None:
     _write_manifests(tmp_path)
-    with pytest.raises(lane.ReleaseError, match="unsupported release mode"):
-        _decide(tmp_path, "", mode="branch")
     for bad_sha in [SHA_A.upper(), "a" * 39, "HEAD", "", None]:
         with pytest.raises(lane.ReleaseError):
             _decide(tmp_path, "", event_sha=bad_sha)  # type: ignore[arg-type]
-    _write_manifests(tmp_path, adapter="0.12.1")
+    _write_manifests(tmp_path, adapter=NEXT_VERSION)
     with pytest.raises(lane.ReleaseError, match="manifest versions disagree"):
         _decide(tmp_path, "")
 
 
-def test_decide_tag_mode_recovers_manifest_matching_highest_tag_at_event_commit(
+def test_decide_rejects_malformed_tag_listing_even_when_candidate_can_be_recovered(
     tmp_path: Path,
 ) -> None:
     _write_manifests(tmp_path)
-    tags = (
-        _tag_lines("v0.11.1", object_sha=SHA_C)
-        + _tag_lines("v0.12.0", object_sha=TAG_OBJECT, peeled=SHA_A)
-    )
-    decision = _decide(tmp_path, tags, mode="tag", event_tag="v0.12.0")
-    assert decision.mode == "tag"
-    assert decision.decision == "recovery"
-    assert decision.action == "reuse-tag"
-    assert decision.version == "0.12.0"
-    assert decision.tag == "v0.12.0"
-    assert decision.event_sha == SHA_A
-    assert decision.max_tag == "v0.12.0"
-    assert decision.tag_commit == SHA_A
-
-
-@pytest.mark.parametrize(
-    "tags,event_tag,message",
-    [
-        ("", "v0.12.0", "not the highest fetched stable release tag"),
-        (_tag_lines("v0.11.1", object_sha=SHA_A), "v0.12.0", "not the highest fetched stable release tag"),
-        (_tag_lines("v0.12.0", object_sha=SHA_A), "v0.11.1", "does not match manifest version"),
-        (_tag_lines("v0.13.0", object_sha=SHA_C) + _tag_lines("v0.12.0", object_sha=SHA_A), "v0.12.0", "stale"),
-        (_tag_lines("v0.12.0", object_sha=TAG_OBJECT, peeled=SHA_B), "v0.12.0", "peels to"),
-        (_tag_lines("v0.12.0", object_sha=SHA_B), "v0.12.0", "peels to"),
-        (_tag_lines("v0.12.0", object_sha=SHA_A), "v0.12.0-rc.1", "not a strict stable release tag"),
-        (_tag_lines("v0.12.0", object_sha=SHA_A), "0.12.0", "not a strict stable release tag"),
-        (_tag_lines("v0.12.0", object_sha=SHA_A), "v0.012.0", "not a strict stable release tag"),
-        (_tag_lines("v0.12.0", object_sha=SHA_A), None, "requires --event-tag"),
-    ],
-)
-def test_decide_tag_mode_rejects_non_recovery_cases(
-    tmp_path: Path, tags: str, event_tag: str | None, message: str
-) -> None:
-    _write_manifests(tmp_path)
-    with pytest.raises(lane.ReleaseError, match=message):
-        _decide(tmp_path, tags, mode="tag", event_tag=event_tag)
-
-
-def test_decide_tag_mode_rejects_malformed_tag_listing(tmp_path: Path) -> None:
-    _write_manifests(tmp_path)
-    tags = _tag_lines("v0.12.0", object_sha=SHA_A) + _tag_lines("v0.13.0-rc.1", object_sha=SHA_B)
+    tags = _tag_lines(f"v{VERSION}", object_sha=SHA_A) + _tag_lines("v0.13.0-rc.1", object_sha=SHA_B)
     with pytest.raises(lane.ReleaseError, match="malformed version-like"):
-        _decide(tmp_path, tags, mode="tag", event_tag="v0.12.0")
+        _decide(tmp_path, tags)
+
+
+def test_release_lane_has_no_tag_trigger_mode() -> None:
+    parser = lane.build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["decide", "--root", ".", "--event-sha", SHA_A, "--tags-file", "x", "--mode", "tag"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["decide", "--root", ".", "--event-tag", f"v{VERSION}", "--event-sha", SHA_A, "--tags-file", "x"])
 
 
 def test_check_pr_requires_strictly_greater_version(tmp_path: Path) -> None:
@@ -732,7 +750,7 @@ def test_real_changelog_has_neutral_v0_12_0_notes() -> None:
     assert "Release lane" in notes
     assert "merging a pull request" in notes.lower()
     assert "triggers the release workflow" in notes.lower()
-    assert "published" not in notes.lower()
+    assert re.search(r"\bpublished\b", notes.lower()) is None
 
 
 def test_write_github_output_appends_valid_single_line_values(tmp_path: Path) -> None:
@@ -779,7 +797,6 @@ def test_cli_decide_failure_writes_no_github_output(tmp_path: Path, capsys: pyte
     rc = lane.main([
         "decide",
         "--root", str(root),
-        "--mode", "main",
         "--event-sha", SHA_A,
         "--tags-file", str(tags),
         "--github-output", str(out),
@@ -801,7 +818,7 @@ def _create_decision(root: Path) -> lane.Decision:
 
 
 def _recovery_decision(root: Path) -> lane.Decision:
-    return _decide(root, _tag_lines("v0.12.0", object_sha=TAG_OBJECT, peeled=SHA_A))
+    return _decide(root, _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A))
 
 
 def _write_json(path: Path, payload: Any) -> Path:
@@ -832,13 +849,14 @@ def test_compare_decisions_rejects_a_changed_decision(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "changes",
     [
+        {"mode": "tag"},
         {"mode": "branch"},
         {"decision": "publish"},
         {"action": "publish"},
         {"decision": "recovery", "action": "create-tag", "tag_commit": SHA_A},
         {"version": "0.13.0"},
-        {"tag": "v0.12.1"},
-        {"tag": "0.12.0"},
+        {"tag": f"v{NEXT_VERSION}"},
+        {"tag": f"{VERSION}"},
         {"event_sha": SHA_A.upper()},
         {"max_tag": "0.11.1"},
         {"max_tag": "v1.2"},
@@ -879,13 +897,13 @@ def test_verify_decision_cli_checks_expected_fields(tmp_path: Path, capsys: pyte
         "--file", str(path),
         "--expect-decision", "recovery",
         "--expect-version", VERSION,
-        "--expect-tag", "v0.12.0",
+        "--expect-tag", f"v{VERSION}",
         "--expect-event-sha", SHA_A,
     ]
     assert lane.main(args) == 0
     assert json.loads(capsys.readouterr().out)["verified"] is True
     bad = list(args)
-    bad[bad.index("--expect-version") + 1] = "0.13.0"
+    bad[bad.index("--expect-version") + 1] = NEXT_VERSION
     assert lane.main(bad) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -901,8 +919,8 @@ def _make_dist(tmp_path: Path) -> tuple[Path, dict[str, bytes]]:
     dist = tmp_path / "dist"
     dist.mkdir()
     files = {
-        "pact_harness-0.12.0-py3-none-any.whl": b"wheel-bytes",
-        "pact_harness-0.12.0.tar.gz": b"sdist-bytes",
+        f"pact_harness-{VERSION}-py3-none-any.whl": b"wheel-bytes",
+        f"pact_harness-{VERSION}.tar.gz": b"sdist-bytes",
     }
     for name, data in files.items():
         (dist / name).write_bytes(data)
@@ -910,18 +928,43 @@ def _make_dist(tmp_path: Path) -> tuple[Path, dict[str, bytes]]:
 
 
 def _pypi_artifacts(tmp_path: Path) -> dict[str, lane.Artifact]:
-    wheel = _artifact(tmp_path, "pact_harness-0.12.0-py3-none-any.whl", b"wheel-bytes")
-    sdist = _artifact(tmp_path, "pact_harness-0.12.0.tar.gz", b"sdist-bytes")
+    wheel = _artifact(tmp_path, f"pact_harness-{VERSION}-py3-none-any.whl", b"wheel-bytes")
+    sdist = _artifact(tmp_path, f"pact_harness-{VERSION}.tar.gz", b"sdist-bytes")
     return {wheel.name: wheel, sdist.name: sdist}
 
 
-def _pypi_payload(version: str, artifacts: dict[str, lane.Artifact]) -> dict[str, Any]:
+def _pypi_payload(
+    version: str,
+    artifacts: dict[str, lane.Artifact],
+    *,
+    project: str = lane.PYPI_PROJECT,
+    historical: bool = True,
+) -> dict[str, Any]:
+    """A PEP 691 JSON project-detail response with both historical and target files."""
+    files = [
+        {"filename": artifact.name, "hashes": {"sha256": artifact.sha256}}
+        for artifact in artifacts.values()
+    ]
+    if historical:
+        files = [
+            {
+                "filename": "pact_harness-0.11.1-py3-none-any.whl",
+                "hashes": {"sha256": "e" * 64},
+            },
+            {
+                "filename": "pact_harness-0.11.1.tar.gz",
+                "hashes": {"sha256": "f" * 64},
+            },
+            {
+                "filename": "pact_harness-0.9.0-py3-none-any.whl",
+                "hashes": {"sha256": "d" * 64},
+            },
+        ] + files
     return {
-        "info": {"version": version},
-        "urls": [
-            {"filename": artifact.name, "digests": {"sha256": artifact.sha256}}
-            for artifact in artifacts.values()
-        ],
+        "meta": {"api-version": "1.1"},
+        "name": project,
+        "versions": ["0.9.0", "0.11.1", version],
+        "files": files,
     }
 
 
@@ -961,115 +1004,144 @@ def test_local_artifacts_fails_on_missing_empty_or_unexpected_entries(tmp_path: 
         lane.local_artifacts(unsafe)
 
 
-def test_plan_pypi_404_is_absent_and_requests_the_version_json() -> None:
+def test_plan_pypi_404_is_absent_and_queries_upload_purged_simple_index(tmp_path: Path) -> None:
+    artifacts = _pypi_artifacts(tmp_path)
     getter = _Getter(lane.HttpResponse(404, b""))
-    # Artifacts are constructed without touching the network or the workspace.
-    artifacts = {
-        "pact_harness-0.12.0-py3-none-any.whl": lane.Artifact(
-            "pact_harness-0.12.0-py3-none-any.whl", 5, "a" * 64, Path("wheel.whl")
-        ),
-        "pact_harness-0.12.0.tar.gz": lane.Artifact(
-            "pact_harness-0.12.0.tar.gz", 5, "b" * 64, Path("sdist.tar.gz")
-        ),
-    }
     plan = lane.plan_pypi(VERSION, artifacts, http_get_fn=getter)
     assert plan.registry == "pypi"
     assert plan.version == VERSION
     assert plan.state == "absent"
     assert plan.action == "publish"
-    assert plan.url == "https://pypi.org/pypi/pact-harness/0.12.0/json"
+    assert plan.url == "https://pypi.org/simple/pact-harness/"
     assert plan.reason
-    assert getter.calls == [("https://pypi.org/pypi/pact-harness/0.12.0/json", {"Accept": "application/json"})]
+    assert getter.calls == [
+        ("https://pypi.org/simple/pact-harness/", {"Accept": "application/vnd.pypi.simple.v1+json"})
+    ]
+    assert getter.calls[0][1]["Accept"] == lane.PYPI_SIMPLE_MEDIA_TYPE
     assert plan.to_dict()["state"] == "absent"
 
 
 def test_plan_pypi_custom_base_and_project_are_normalized(tmp_path: Path) -> None:
-    artifacts = _pypi_artifacts(tmp_path)
-    getter = _Getter(lane.HttpResponse(404, b""))
+    wheel = _artifact(tmp_path, f"other_project_name-{VERSION}-py3-none-any.whl", b"wheel")
+    sdist = _artifact(tmp_path, f"other_project_name-{VERSION}.tar.gz", b"sdist")
+    artifacts = {wheel.name: wheel, sdist.name: sdist}
+    payload = _pypi_payload(VERSION, artifacts, project="Other-Project.Name", historical=False)
+    getter = _Getter(_json_response(payload))
     plan = lane.plan_pypi(
-        VERSION, artifacts, project="other-project", api_base="https://packages.example.test/api/", http_get_fn=getter
+        VERSION,
+        artifacts,
+        project="Other_Project.Name",
+        api_base="https://packages.example.test/api/",
+        http_get_fn=getter,
     )
-    assert plan.url == "https://packages.example.test/api/pypi/other-project/0.12.0/json"
-    assert getter.calls[0][0] == plan.url
+    expected_url = "https://packages.example.test/api/simple/other-project-name/"
+    assert plan.url == expected_url
+    assert plan.state == "verified"
+    assert getter.calls == [(expected_url, {"Accept": lane.PYPI_SIMPLE_MEDIA_TYPE})]
 
 
 def test_plan_pypi_verifies_exact_remote_file_set_and_sha256(tmp_path: Path) -> None:
     artifacts = _pypi_artifacts(tmp_path)
     payload = _pypi_payload(VERSION, artifacts)
-    payload["releases"] = {"ignored": True}
+    # The simple index also lists historical releases. Neither those files nor
+    # optional metadata lists may substitute for comparing this version's files.
+    payload["versions"] = ["0.9.0", "0.11.1"]
     getter = _Getter(_json_response(payload))
     plan = lane.plan_pypi(VERSION, artifacts, http_get_fn=getter)
     assert plan.state == "verified"
     assert plan.action == "skip"
     assert plan.registry == "pypi"
     assert plan.version == VERSION
+    assert plan.url == "https://pypi.org/simple/pact-harness/"
     assert plan.url == getter.calls[0][0]
+    assert "SHA-256" in plan.reason
+
+
+def test_plan_pypi_absent_when_only_historical_or_other_version_files_exist(tmp_path: Path) -> None:
+    artifacts = _pypi_artifacts(tmp_path)
+    next_wheel = _artifact(tmp_path, f"pact_harness-{NEXT_VERSION}-py3-none-any.whl", b"next wheel")
+    next_sdist = _artifact(tmp_path, f"pact_harness-{NEXT_VERSION}.tar.gz", b"next sdist")
+    other_version_only = _pypi_payload(NEXT_VERSION, {next_wheel.name: next_wheel, next_sdist.name: next_sdist}, historical=False)
+    for payload in (
+        _pypi_payload(VERSION, {}),
+        other_version_only,
+    ):
+        plan = lane.plan_pypi(VERSION, artifacts, http_get_fn=_Getter(_json_response(payload)))
+        assert (plan.state, plan.action) == ("absent", "publish")
+        assert "no files for version" in plan.reason
+    assert [entry["filename"] for entry in other_version_only["files"]] == [next_wheel.name, next_sdist.name]
 
 
 def test_plan_pypi_fails_closed_on_any_partial_mismatch_or_malformed_entry(tmp_path: Path) -> None:
     artifacts = _pypi_artifacts(tmp_path)
     good = _pypi_payload(VERSION, artifacts)
+    target_start = len(good["files"]) - len(artifacts)
 
     def clone() -> dict[str, Any]:
         return json.loads(json.dumps(good))
 
-    cases: list[Any] = []
-    wrong_version = clone()
-    wrong_version["info"]["version"] = "0.12.1"
-    cases.append(wrong_version)
-    no_info = clone()
-    del no_info["info"]
-    cases.append(no_info)
-    cases.append({"info": {"version": VERSION}})
-    cases.append({"info": {"version": VERSION}, "urls": []})
-    cases.append({"info": {"version": VERSION}, "urls": "not-a-list"})
-    missing_one = clone()
-    missing_one["urls"] = missing_one["urls"][:1]
-    cases.append(missing_one)
-    extra = clone()
-    extra["urls"].append({"filename": "surprise.whl", "digests": {"sha256": "c" * 64}})
-    cases.append(extra)
-    mismatched = clone()
-    mismatched["urls"][0]["digests"]["sha256"] = "0" * 64
-    cases.append(mismatched)
-    uppercase = clone()
-    uppercase["urls"][0]["digests"]["sha256"] = "A" * 64
-    cases.append(uppercase)
-    short = clone()
-    short["urls"][0]["digests"]["sha256"] = "abc"
-    cases.append(short)
-    no_digest = clone()
-    del no_digest["urls"][0]["digests"]
-    cases.append(no_digest)
-    digest_not_dict = clone()
-    digest_not_dict["urls"][0]["digests"] = "abc"
-    cases.append(digest_not_dict)
-    duplicated = clone()
-    duplicated["urls"].append(dict(duplicated["urls"][0]))
-    cases.append(duplicated)
-    unsafe = clone()
-    unsafe["urls"][0]["filename"] = "../escape.whl"
-    cases.append(unsafe)
-    non_object = clone()
-    non_object["urls"].append("string-entry")
-    cases.append(non_object)
+    cases: list[dict[str, Any]] = []
+    for mutation in (
+        lambda p: p.pop("meta"),
+        lambda p: p.update(meta="v1"),
+        lambda p: p["meta"].update({"api-version": ""}),
+        lambda p: p["meta"].pop("api-version"),
+        lambda p: p.pop("name"),
+        lambda p: p.update(name="other-project"),
+        lambda p: p.pop("files"),
+        lambda p: p.update(files="not-a-list"),
+        lambda p: p["files"].append("string-entry"),
+        lambda p: p["files"].append({"hashes": {"sha256": "a" * 64}}),
+        lambda p: p["files"][target_start].update(filename="../escape.whl"),
+        lambda p: p["files"][target_start].update(filename=f"surprise-{VERSION}-py3-none-any.whl"),
+        lambda p: p["files"][target_start].update(filename="README.txt"),
+        lambda p: p["files"].append(dict(p["files"][target_start])),
+        lambda p: p["files"].pop(target_start),
+        lambda p: p["files"].append({"filename": f"pact_harness-{VERSION}-py2.py3-none-any.whl", "hashes": {"sha256": "c" * 64}}),
+        lambda p: p["files"][target_start]["hashes"].update(sha256="0" * 64),
+        lambda p: p["files"][target_start]["hashes"].update(sha256="A" * 64),
+        lambda p: p["files"][target_start]["hashes"].update(sha256="abc"),
+        lambda p: p["files"][target_start]["hashes"].pop("sha256"),
+        lambda p: p["files"][target_start].pop("hashes"),
+        lambda p: p["files"][target_start].update(hashes="abc"),
+    ):
+        payload = clone()
+        mutation(payload)
+        cases.append(payload)
     for index, payload in enumerate(cases):
         getter = _Getter(_json_response(payload))
-        with pytest.raises(lane.ReleaseError), pytest.MonkeyPatch.context() as mp:
-            mp.setattr(lane, "http_get", getter)
+        with pytest.raises(lane.ReleaseError) as caught:
             lane.plan_pypi(VERSION, artifacts, http_get_fn=getter)
-            raise AssertionError("case " + str(index) + " did not fail")
+        assert not isinstance(caught.value, lane.TransientRegistryError), f"case {index}: {caught.value}"
     getter = _Getter(_json_response(["not", "an", "object"]))
     with pytest.raises(lane.ReleaseError, match="not a JSON object"):
         lane.plan_pypi(VERSION, artifacts, http_get_fn=getter)
 
 
-@pytest.mark.parametrize("status", [201, 302, 403, 429, 500, 503])
-def test_plan_pypi_non_200_non_404_status_fails_closed(tmp_path: Path, status: int) -> None:
+def test_plan_pypi_partial_and_extra_target_files_are_rejected_as_artifact_diffs(tmp_path: Path) -> None:
+    artifacts = _pypi_artifacts(tmp_path)
+    good = _pypi_payload(VERSION, artifacts, historical=False)
+    partial = json.loads(json.dumps(good))
+    partial["files"].pop(0)
+    with pytest.raises(lane.ReleaseError, match="missing="):
+        lane.plan_pypi(VERSION, artifacts, http_get_fn=_Getter(_json_response(partial)))
+    extra = json.loads(json.dumps(good))
+    extra["files"].append({"filename": f"pact_harness-{VERSION}-py2.py3-none-any.whl", "hashes": {"sha256": "c" * 64}})
+    with pytest.raises(lane.ReleaseError, match="unexpected="):
+        lane.plan_pypi(VERSION, artifacts, http_get_fn=_Getter(_json_response(extra)))
+
+
+@pytest.mark.parametrize(
+    "status,transient",
+    [(201, False), (302, False), (403, False), (408, True), (425, True), (429, True), (500, True), (503, True)],
+)
+def test_plan_pypi_non_200_non_404_status_classification(tmp_path: Path, status: int, transient: bool) -> None:
     artifacts = _pypi_artifacts(tmp_path)
     getter = _Getter(lane.HttpResponse(status, b"{}"))
-    with pytest.raises(lane.ReleaseError, match="HTTP " + str(status)):
+    expected = lane.TransientRegistryError if transient else lane.ReleaseError
+    with pytest.raises(expected, match="HTTP " + str(status)) as caught:
         lane.plan_pypi(VERSION, artifacts, http_get_fn=getter)
+    assert isinstance(caught.value, lane.TransientRegistryError) is transient
 
 
 def test_plan_pypi_rejects_invalid_json_and_non_bytes_body(tmp_path: Path) -> None:
@@ -1096,21 +1168,21 @@ def test_plan_pypi_rejects_invalid_artifacts_version_and_project(tmp_path: Path)
     with pytest.raises(lane.ReleaseError, match="invalid sha256"):
         lane.plan_pypi(VERSION, {wheel.name: bad_digest}, http_get_fn=_Getter(lane.HttpResponse(404, b"")))
     with pytest.raises(lane.ReleaseError):
-        lane.plan_pypi("v0.12.0", artifacts, http_get_fn=_Getter(lane.HttpResponse(404, b"")))
+        lane.plan_pypi("v" + VERSION, artifacts, http_get_fn=_Getter(lane.HttpResponse(404, b"")))
     for project in ["", "bad/name", "bad\nname", None]:
         getter = _Getter(lane.HttpResponse(404, b""))
         with pytest.raises(lane.ReleaseError, match="invalid PyPI project"):
             lane.plan_pypi(VERSION, artifacts, project=project, http_get_fn=getter)  # type: ignore[arg-type]
         assert getter.calls == []
 
-
 # ---------------------------------------------------------------------------
 # npm planning, packing and integrity
 # ---------------------------------------------------------------------------
 
 NPM_DATA = b"fake npm tarball bytes"
+NPM_FILENAME = f"pact-harness-dsh-{VERSION}.tgz"
 NPM_PACK = lane.NpmPack(
-    filename="pact-harness-dsh-0.12.0.tgz",
+    filename=NPM_FILENAME,
     integrity=lane.sri_sha512(NPM_DATA),
     size=len(NPM_DATA),
 )
@@ -1171,9 +1243,10 @@ def test_plan_npm_404_is_absent_and_queries_scoped_package_endpoint(npm_dir: Pat
     assert plan.version == VERSION
     assert plan.state == "absent"
     assert plan.action == "publish"
-    assert plan.url == "https://registry.npmjs.org/@pact-harness%2Fdsh/0.12.0"
+    expected_url = f"https://registry.npmjs.org/@pact-harness%2Fdsh/{VERSION}"
+    assert plan.url == expected_url
     assert plan.reason
-    assert getter.calls == [("https://registry.npmjs.org/@pact-harness%2Fdsh/0.12.0", {"Accept": "application/json"})]
+    assert getter.calls == [(expected_url, {"Accept": "application/json"})]
 
 
 def test_plan_npm_404_honors_custom_registry_base(npm_dir: Path) -> None:
@@ -1181,7 +1254,7 @@ def test_plan_npm_404_honors_custom_registry_base(npm_dir: Path) -> None:
     plan = lane.plan_npm(
         VERSION, npm_dir, registry="https://registry.example.test/npm/", http_get_fn=getter, packed=NPM_PACK
     )
-    assert plan.url == "https://registry.example.test/npm/@pact-harness%2Fdsh/0.12.0"
+    assert plan.url == f"https://registry.example.test/npm/@pact-harness%2Fdsh/{VERSION}"
 
 
 def test_plan_npm_verifies_version_manifest_or_packument_by_integrity(npm_dir: Path) -> None:
@@ -1262,11 +1335,16 @@ def test_plan_npm_fails_closed_on_malformed_or_ambiguous_payload(npm_dir: Path) 
         lane.plan_npm(VERSION, npm_dir, http_get_fn=_Getter(None), packed=NPM_PACK)
 
 
-@pytest.mark.parametrize("status", [201, 302, 401, 403, 500])
-def test_plan_npm_non_200_non_404_status_fails_closed(npm_dir: Path, status: int) -> None:
+@pytest.mark.parametrize(
+    "status,transient",
+    [(201, False), (302, False), (401, False), (403, False), (408, True), (425, True), (429, True), (500, True), (503, True)],
+)
+def test_plan_npm_non_200_non_404_status_classification(npm_dir: Path, status: int, transient: bool) -> None:
     getter = _Getter(lane.HttpResponse(status, b"{}"))
-    with pytest.raises(lane.ReleaseError, match="HTTP " + str(status)):
+    expected = lane.TransientRegistryError if transient else lane.ReleaseError
+    with pytest.raises(expected, match="HTTP " + str(status)) as caught:
         lane.plan_npm(VERSION, npm_dir, http_get_fn=getter, packed=NPM_PACK)
+    assert isinstance(caught.value, lane.TransientRegistryError) is transient
 
 
 def test_plan_npm_rejects_manifest_name_version_or_record_mismatch(
@@ -1277,12 +1355,12 @@ def test_plan_npm_rejects_manifest_name_version_or_record_mismatch(
     (npm_dir / "package.json").write_text(json.dumps({"name": "@other/pkg", "version": VERSION}), encoding="utf-8")
     with pytest.raises(lane.ReleaseError, match="does not match"):
         lane.plan_npm(VERSION, npm_dir, http_get_fn=getter, packed=NPM_PACK)
-    (npm_dir / "package.json").write_text(json.dumps({"name": lane.NPM_PACKAGE, "version": "0.12.1"}), encoding="utf-8")
+    (npm_dir / "package.json").write_text(json.dumps({"name": lane.NPM_PACKAGE, "version": NEXT_VERSION}), encoding="utf-8")
     with pytest.raises(lane.ReleaseError, match="does not match"):
         lane.plan_npm(VERSION, npm_dir, http_get_fn=getter, packed=NPM_PACK)
     (npm_dir / "package.json").write_text(json.dumps(original), encoding="utf-8")
     with pytest.raises(lane.ReleaseError):
-        lane.plan_npm("v0.12.0", npm_dir, http_get_fn=getter, packed=NPM_PACK)
+        lane.plan_npm("v" + VERSION, npm_dir, http_get_fn=getter, packed=NPM_PACK)
     with pytest.raises(lane.ReleaseError, match="invalid npm package name"):
         lane.plan_npm(VERSION, npm_dir, package="Bad Name", http_get_fn=getter, packed=NPM_PACK)
     with pytest.raises(lane.ReleaseError, match="invalid pack record"):
@@ -1298,7 +1376,7 @@ def test_plan_npm_rejects_manifest_name_version_or_record_mismatch(
 
 def _pack_runner(
     data: bytes = NPM_DATA,
-    filename: str = "pact-harness-dsh-0.12.0.tgz",
+    filename: str = NPM_FILENAME,
     *,
     write: bool = True,
     reported: Any = "auto",
@@ -1436,39 +1514,231 @@ def test_http_get_returns_http_error_status_without_raising(
     assert lane.http_get("https://example.test/path") == lane.HttpResponse(code, b"")
 
 
-@pytest.mark.parametrize("error", [urllib.error.URLError("dns down"), TimeoutError("timed out"), OSError("socket lost")])
-def test_http_get_wraps_network_errors_as_fail_closed_release_errors(
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.URLError("dns down"),
+        TimeoutError("timed out"),
+        OSError("socket lost"),
+        http.client.HTTPException("incomplete response"),
+    ],
+)
+def test_http_get_classifies_transport_errors_as_transient_registry_errors(
     monkeypatch: pytest.MonkeyPatch, error: BaseException
 ) -> None:
     def fake_urlopen(request: Any, timeout: float) -> Any:
         raise error
 
     monkeypatch.setattr(lane.urlrequest, "urlopen", fake_urlopen)
-    with pytest.raises(lane.ReleaseError, match="request failed"):
+    with pytest.raises(lane.TransientRegistryError, match="request failed") as caught:
         lane.http_get("https://example.test/path")
+    assert isinstance(caught.value, lane.ReleaseError)
 
 
-def test_validated_attempts_accepts_valid_and_rejects_bad_values() -> None:
-    assert lane._validated_attempts(3, 0.25) == (3, 0.25)
-    assert lane._validated_attempts(1, 2) == (1, 2.0)
-    for attempts, delay in [(0, 0), (-1, 0), (True, 0), (1.5, 0), (1, -1), (1, float("nan")), (1, float("inf")), (1, True)]:
-        with pytest.raises(lane.ReleaseError):
-            lane._validated_attempts(attempts, delay)
+def test_retry_policy_defaults_cover_ten_minute_propagation_window() -> None:
+    policy = lane.RetryPolicy()
+    assert policy == lane.RetryPolicy(timeout=600.0, initial_delay=5.0, max_delay=60.0, max_attempts=32)
+    assert policy.timeout == lane.RETRY_TIMEOUT_SECONDS == 600.0
+    assert policy.initial_delay == lane.RETRY_INITIAL_DELAY_SECONDS == 5.0
+    assert policy.max_delay == lane.RETRY_MAX_DELAY_SECONDS == 60.0
+    assert policy.max_attempts == lane.RETRY_MAX_ATTEMPTS == 32
+    parsed = lane.build_parser().parse_args(["preflight-pypi", "--version", VERSION, "--dist", "dist", "--require-present"])
+    assert lane.RetryPolicy.from_args(parsed) == policy
+    assert parsed.wait_timeout == "600.0" or parsed.wait_timeout == 600.0
+    parsed = lane.build_parser().parse_args([
+        "preflight-npm", "--version", VERSION, "--package-dir", "adapters/dsh",
+        "--wait-timeout", "42.5", "--initial-delay", "0.25", "--max-delay", "3.5", "--max-attempts", "7",
+    ])
+    assert lane.RetryPolicy.from_args(parsed) == lane.RetryPolicy(timeout=42.5, initial_delay=0.25, max_delay=3.5, max_attempts=7)
+    for flag in ("--attempts", "--delay"):
+        with pytest.raises(SystemExit):
+            lane.build_parser().parse_args(["preflight-pypi", "--version", VERSION, "--dist", "dist", flag, "2"])
+
+
+@pytest.mark.parametrize("field", ["timeout", "initial_delay", "max_delay"])
+@pytest.mark.parametrize("bad", [0, -1, -0.5, True, False, float("nan"), float("inf"), float("-inf"), "5", None])
+def test_retry_policy_rejects_non_positive_or_non_finite_intervals(field: str, bad: Any) -> None:
+    with pytest.raises(lane.ReleaseError, match=field):
+        lane.RetryPolicy(**{field: bad})
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, False, 1.5, "3", None])
+def test_retry_policy_rejects_non_integer_or_non_positive_attempt_cap(bad: Any) -> None:
+    with pytest.raises(lane.ReleaseError, match="max_attempts"):
+        lane.RetryPolicy(max_attempts=bad)
+
+
+def _absent_plan() -> lane.RegistryPlan:
+    return lane.RegistryPlan("npm", VERSION, "absent", "publish", "not published yet", "https://registry.example.test/pkg")
+
+
+def _verified_plan(registry: str = "npm") -> lane.RegistryPlan:
+    return lane.RegistryPlan(registry, VERSION, "verified", "skip", "exact artifact verified", "https://registry.example.test/pkg")
+
+
+class _VirtualClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, delay: float) -> None:
+        assert delay > 0
+        self.sleeps.append(delay)
+        self.now += delay
+
+
+def test_registry_wait_uses_bounded_exponential_backoff_over_ten_minutes_by_default() -> None:
+    virtual = _VirtualClock()
+    logs: list[str] = []
+    calls = 0
+
+    def always_absent() -> lane.RegistryPlan:
+        nonlocal calls
+        calls += 1
+        return _absent_plan()
+
+    with pytest.raises(lane.ReleaseError, match=r"not present and verified after 14 attempt\(s\) and 600\.0s elapsed \(last state=absent\)") as caught:
+        lane.run_registry_preflight(
+            "npm", lane.NPM_PACKAGE, always_absent, require_present=True,
+            clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append,
+        )
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    expected_sleeps = [5.0, 10.0, 20.0, 40.0] + [60.0] * 8 + [45.0]
+    assert virtual.sleeps == expected_sleeps
+    assert sum(virtual.sleeps) == 600.0 == virtual.now
+    assert calls == 14
+    assert max(virtual.sleeps) == 60.0
+    assert len(logs) == 14  # one line per retry plus the terminal failure
+    assert logs[0].startswith("npm @pact-harness/dsh: attempt 1/32 not verified at 0.0s elapsed (state=absent); retrying in 5.0s")
+    assert "attempt 4/32 not verified at 35.0s elapsed (state=absent); retrying in 40.0s" in logs[3]
+    assert "attempt 13/32 not verified at 555.0s elapsed (state=absent); retrying in 45.0s" in logs[12]
+    assert logs[-1].startswith("npm @pact-harness/dsh is not present and verified after 14 attempt(s) and 600.0s elapsed")
+
+
+def test_registry_wait_attempt_cap_and_short_backoff_are_honored() -> None:
+    virtual = _VirtualClock()
+    logs: list[str] = []
+    calls = 0
+
+    def absent() -> lane.RegistryPlan:
+        nonlocal calls
+        calls += 1
+        return _absent_plan()
+
+    with pytest.raises(lane.ReleaseError, match=r"after 3 attempt\(s\) and 0\.5s elapsed"):
+        lane.run_registry_preflight(
+            "npm", "target", absent, require_present=True,
+            policy=lane.RetryPolicy(timeout=600.0, initial_delay=0.2, max_delay=0.3, max_attempts=3),
+            clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append,
+        )
+    assert calls == 3
+    assert virtual.sleeps == [0.2, 0.3]
+    assert virtual.now == pytest.approx(0.5)
+    assert all("attempt" in line for line in logs)
+
+
+def test_registry_wait_verified_or_absent_preflight_returns_without_sleeping() -> None:
+    virtual = _VirtualClock()
+    logs: list[str] = []
+
+    def verified() -> lane.RegistryPlan:
+        return _verified_plan()
+
+    plan = lane.run_registry_preflight("npm", "target", verified, require_present=True, clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append)
+    assert plan.state == "verified" and plan.action == "skip"
+    assert virtual.sleeps == [] and logs == []
+
+    calls = 0
+
+    def absent() -> lane.RegistryPlan:
+        nonlocal calls
+        calls += 1
+        return _absent_plan()
+
+    plan = lane.run_registry_preflight("npm", "target", absent, require_present=False, clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append)
+    assert plan.state == "absent" and plan.action == "publish"
+    assert calls == 1 and virtual.sleeps == [] and logs == []
+
+
+def test_registry_wait_retries_transient_failures_with_elapsed_logging_until_verified() -> None:
+    virtual = _VirtualClock()
+    logs: list[str] = []
+
+    def flaky() -> lane.RegistryPlan:
+        if not logs and virtual.now == 0.0:
+            raise lane.TransientRegistryError("registry returned HTTP 503")
+        if virtual.now == 5.0:
+            raise lane.TransientRegistryError("request timed out")
+        return _verified_plan("PyPI")
+
+    plan = lane.run_registry_preflight("PyPI", "pact-harness", flaky, require_present=True, clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append)
+    assert plan.state == "verified" and plan.action == "skip"
+    assert virtual.sleeps == [5.0, 10.0]
+    assert virtual.now == 15.0
+    assert len(logs) == 2
+    assert logs[0].startswith("PyPI pact-harness: attempt 1/32 not verified at 0.0s elapsed (last error: registry returned HTTP 503); retrying in 5.0s")
+    assert logs[1].startswith("PyPI pact-harness: attempt 2/32 not verified at 5.0s elapsed (last error: request timed out); retrying in 10.0s")
+
+
+def test_registry_wait_transient_exhaustion_is_bounded_by_deadline_and_keeps_cause() -> None:
+    virtual = _VirtualClock()
+    logs: list[str] = []
+    calls = 0
+
+    def unavailable() -> lane.RegistryPlan:
+        nonlocal calls
+        calls += 1
+        raise lane.TransientRegistryError(f"timeout #{calls}")
+
+    with pytest.raises(lane.TransientRegistryError, match=r"not verified after 3 attempt\(s\) and 10\.0s elapsed: timeout #3") as caught:
+        lane.run_registry_preflight(
+            "PyPI", "pact-harness", unavailable, require_present=True,
+            policy=lane.RetryPolicy(timeout=10.0, initial_delay=6.0, max_delay=6.0, max_attempts=10),
+            clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append,
+        )
+    assert isinstance(caught.value.__cause__, lane.TransientRegistryError)
+    assert str(caught.value.__cause__) == "timeout #3"
+    assert calls == 3
+    assert virtual.sleeps == [6.0, 4.0]  # second wait is clipped to the remaining deadline
+    assert virtual.now == 10.0
+    assert logs[0].startswith("PyPI pact-harness: attempt 1/10 not verified at 0.0s elapsed (last error: timeout #1); retrying in 6.0s")
+    assert logs[1].startswith("PyPI pact-harness: attempt 2/10 not verified at 6.0s elapsed (last error: timeout #2); retrying in 4.0s")
+    assert logs[-1].startswith("PyPI pact-harness not verified after 3 attempt(s) and 10.0s elapsed: timeout #3")
+
+
+def test_registry_wait_does_not_retry_permanent_mismatch() -> None:
+    virtual = _VirtualClock()
+    logs: list[str] = []
+    calls = 0
+
+    def corrupt() -> lane.RegistryPlan:
+        nonlocal calls
+        calls += 1
+        raise lane.ReleaseError("registry artifact digest does not match the packed tarball")
+
+    with pytest.raises(lane.ReleaseError, match="does not match the packed tarball") as caught:
+        lane.run_registry_preflight("npm", "target", corrupt, require_present=True, clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append)
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert calls == 1 and virtual.sleeps == [] and logs == []
+
+
+def test_registry_wait_rejects_invalid_policy_and_invalid_check_results() -> None:
+    virtual = _VirtualClock()
+    with pytest.raises(lane.ReleaseError, match="policy must be a RetryPolicy"):
+        lane.run_registry_preflight("npm", "target", _verified_plan, require_present=True, policy={}, clock=virtual.clock, sleeper=virtual.sleep, logger=lambda _: None)  # type: ignore[arg-type]
+    for bad in [None, {}, lane.RegistryPlan("npm", VERSION, "partial", "publish", "bad", "url")]:
+        with pytest.raises(lane.ReleaseError, match="invalid"):
+            lane.run_registry_preflight("npm", "target", lambda bad=bad: bad, require_present=True, clock=virtual.clock, sleeper=virtual.sleep, logger=lambda _: None)  # type: ignore[return-value]
 
 
 def test_cli_preflight_pypi_retries_absent_then_verifies_without_real_sleep(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    dist, files = _make_dist(tmp_path)
-    wheel = "pact_harness-0.12.0-py3-none-any.whl"
-    sdist = "pact_harness-0.12.0.tar.gz"
-    payload = {
-        "info": {"version": VERSION},
-        "urls": [
-            {"filename": name, "digests": {"sha256": hashlib.sha256(files[name]).hexdigest()}}
-            for name in [wheel, sdist]
-        ],
-    }
+    dist, _ = _make_dist(tmp_path)
+    payload = _pypi_payload(VERSION, lane.local_artifacts(dist))
     responses = [lane.HttpResponse(404, b""), _json_response(payload)]
     calls: list[str] = []
 
@@ -1485,15 +1755,20 @@ def test_cli_preflight_pypi_retries_absent_then_verifies_without_real_sleep(
         "--version", VERSION,
         "--dist", str(dist),
         "--require-present",
-        "--attempts", "3",
-        "--delay", "0.25",
+        "--wait-timeout", "600",
+        "--max-attempts", "3",
+        "--initial-delay", "0.25",
+        "--max-delay", "0.5",
         "--github-output", str(out),
     ])
     assert rc == 0
     assert len(calls) == 2
+    assert calls[0].endswith("/simple/pact-harness/")
     assert sleeps == [0.25]
+    captured = capsys.readouterr()
     assert out.read_text(encoding="utf-8") == "state=verified\naction=skip\n"
-    assert json.loads(capsys.readouterr().out)["state"] == "verified"
+    assert json.loads(captured.out)["state"] == "verified"
+    assert "attempt 1/3 not verified at" in captured.err and "retrying in 0.2s" in captured.err
 
 
 def test_cli_preflight_pypi_absent_without_require_present_publishes_once(
@@ -1509,10 +1784,12 @@ def test_cli_preflight_pypi_absent_without_require_present_publishes_once(
     monkeypatch.setattr(lane, "http_get", fake_http)
     out = tmp_path / "github-output"
     rc = lane.main([
-        "preflight-pypi", "--version", VERSION, "--dist", str(dist), "--attempts", "4", "--delay", "9", "--github-output", str(out)
+        "preflight-pypi", "--version", VERSION, "--dist", str(dist),
+        "--wait-timeout", "60", "--max-attempts", "4", "--initial-delay", "9", "--max-delay", "9", "--github-output", str(out),
     ])
     assert rc == 0
     assert len(calls) == 1
+    assert calls[0].endswith("/simple/pact-harness/")
     assert out.read_text(encoding="utf-8") == "state=absent\naction=publish\n"
     capsys.readouterr()
 
@@ -1533,7 +1810,7 @@ def test_cli_preflight_pypi_require_present_exhaustion_fails_and_writes_no_outpu
     out = tmp_path / "github-output"
     rc = lane.main([
         "preflight-pypi", "--version", VERSION, "--dist", str(dist), "--require-present",
-        "--attempts", "2", "--delay", "0.1", "--github-output", str(out),
+        "--wait-timeout", "60", "--max-attempts", "2", "--initial-delay", "0.1", "--max-delay", "0.2", "--github-output", str(out),
     ])
     assert rc == 2
     assert len(calls) == 2
@@ -1541,10 +1818,12 @@ def test_cli_preflight_pypi_require_present_exhaustion_fails_and_writes_no_outpu
     assert not out.exists()
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "not present and verified after 2 attempt(s)" in captured.err
+    assert "not present and verified after 2 attempt(s) and" in captured.err
+    assert "(last state=absent)" in captured.err
+    assert "retrying in 0.1s" in captured.err
 
 
-def test_cli_preflight_pypi_http_error_fails_closed_without_retry_or_tag_signal(
+def test_cli_preflight_pypi_permanent_http_error_fails_closed_without_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     dist, _ = _make_dist(tmp_path)
@@ -1552,19 +1831,79 @@ def test_cli_preflight_pypi_http_error_fails_closed_without_retry_or_tag_signal(
 
     def fake_http(url: str, headers: Any = None, **kwargs: Any) -> lane.HttpResponse:
         calls.append(1)
-        return lane.HttpResponse(500, b"")
+        return lane.HttpResponse(403, b"")
 
     monkeypatch.setattr(lane, "http_get", fake_http)
     monkeypatch.setattr(lane.time, "sleep", lambda delay: (_ for _ in ()).throw(AssertionError("must not sleep")))
     out = tmp_path / "github-output"
     rc = lane.main([
         "preflight-pypi", "--version", VERSION, "--dist", str(dist),
-        "--attempts", "3", "--github-output", str(out),
+        "--max-attempts", "3", "--initial-delay", "0.01", "--github-output", str(out),
     ])
     assert rc == 2
     assert len(calls) == 1
     assert not out.exists()
-    assert "HTTP 500" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "HTTP 403" in captured.err and "retrying" not in captured.err
+
+
+def test_cli_preflight_pypi_retries_transient_http_failure_then_verifies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist, _ = _make_dist(tmp_path)
+    payload = _pypi_payload(VERSION, lane.local_artifacts(dist))
+    arrivals = [lane.HttpResponse(503, b"warming up"), _json_response(payload)]
+    calls: list[str] = []
+    sleeps: list[float] = []
+
+    def fake_http(url: str, headers: Any = None, **kwargs: Any) -> lane.HttpResponse:
+        calls.append(url)
+        return arrivals.pop(0)
+
+    monkeypatch.setattr(lane, "http_get", fake_http)
+    monkeypatch.setattr(lane.time, "sleep", lambda delay: sleeps.append(delay))
+    out = tmp_path / "github-output"
+    rc = lane.main([
+        "preflight-pypi", "--version", VERSION, "--dist", str(dist), "--require-present",
+        "--wait-timeout", "5", "--max-attempts", "3", "--initial-delay", "0.01", "--max-delay", "0.02", "--github-output", str(out),
+    ])
+    assert rc == 0
+    assert len(calls) == 2
+    assert sleeps == [0.01]
+    captured = capsys.readouterr()
+    assert out.read_text(encoding="utf-8") == "state=verified\naction=skip\n"
+    assert json.loads(captured.out)["state"] == "verified"
+    assert "last error: PyPI simple index lookup for pact-harness returned HTTP 503" in captured.err
+    assert "attempt 1/3" in captured.err
+
+
+def test_cli_preflight_pypi_partial_publish_fails_without_retrying_other_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist, files = _make_dist(tmp_path)
+    artifacts = lane.local_artifacts(dist)
+    wheel_name = next(name for name in files if name.endswith(".whl"))
+    payload = _pypi_payload(VERSION, {wheel_name: artifacts[wheel_name]}, historical=True)
+    calls: list[int] = []
+
+    def fake_http(url: str, headers: Any = None, **kwargs: Any) -> lane.HttpResponse:
+        calls.append(1)
+        return _json_response(payload)
+
+    monkeypatch.setattr(lane, "http_get", fake_http)
+    monkeypatch.setattr(lane.time, "sleep", lambda delay: (_ for _ in ()).throw(AssertionError("must not sleep")))
+    out = tmp_path / "github-output"
+    rc = lane.main([
+        "preflight-pypi", "--version", VERSION, "--dist", str(dist), "--require-present",
+        "--max-attempts", "4", "--initial-delay", "0.01", "--github-output", str(out),
+    ])
+    assert rc == 2
+    assert len(calls) == 1
+    assert not out.exists()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "missing=" in captured.err and "retrying" not in captured.err
 
 
 def test_cli_preflight_npm_retries_absent_and_packs_once(
@@ -1595,14 +1934,18 @@ def test_cli_preflight_npm_retries_absent_and_packs_once(
     out = tmp_path / "github-output"
     rc = lane.main([
         "preflight-npm", "--version", VERSION, "--package-dir", str(package_dir),
-        "--require-present", "--attempts", "3", "--delay", "0.5", "--github-output", str(out),
+        "--require-present", "--wait-timeout", "60", "--max-attempts", "3",
+        "--initial-delay", "0.5", "--max-delay", "1", "--github-output", str(out),
     ])
     assert rc == 0
     assert pack_calls == [package_dir]
     assert len(calls) == 2
     assert sleeps == [0.5]
     assert out.read_text(encoding="utf-8") == "state=verified\naction=skip\n"
-    assert json.loads(capsys.readouterr().out)["state"] == "verified"
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["state"] == "verified"
+    assert "npm @pact-harness/dsh@" + VERSION + ": attempt 1/3 not verified at" in captured.err
+    assert "retrying in 0.5s" in captured.err
 
 
 def test_cli_preflight_npm_exhaustion_fails_and_writes_no_output(
@@ -1624,15 +1967,82 @@ def test_cli_preflight_npm_exhaustion_fails_and_writes_no_output(
     out = tmp_path / "github-output"
     rc = lane.main([
         "preflight-npm", "--version", VERSION, "--package-dir", str(package_dir),
-        "--require-present", "--attempts", "3", "--delay", "0.2", "--github-output", str(out),
+        "--require-present", "--wait-timeout", "60", "--max-attempts", "3",
+        "--initial-delay", "0.2", "--max-delay", "0.3", "--github-output", str(out),
     ])
     assert rc == 2
     assert len(calls) == 3
-    assert sleeps == [0.2, 0.2]
+    assert sleeps == [0.2, 0.3]
     assert not out.exists()
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "not present and verified after 3 attempt(s)" in captured.err
+    assert "not present and verified after 3 attempt(s) and" in captured.err
+    assert "(last state=absent)" in captured.err
+    assert "retrying in 0.2s" in captured.err and "retrying in 0.3s" in captured.err
+
+
+def test_cli_preflight_npm_present_integrity_mismatch_fails_immediately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    package_dir = tmp_path / "pkg"
+    package_dir.mkdir()
+    (package_dir / "package.json").write_text(json.dumps({"name": lane.NPM_PACKAGE, "version": VERSION}), encoding="utf-8")
+    calls = 0
+
+    def fake_http(url: str, headers: Any = None, **kwargs: Any) -> lane.HttpResponse:
+        nonlocal calls
+        calls += 1
+        return _json_response({"version": VERSION, "dist": {"integrity": "sha512-" + base64.b64encode(b"x" * 64).decode()}})
+
+    monkeypatch.setattr(lane, "http_get", fake_http)
+    monkeypatch.setattr(lane, "pack_npm", lambda path: NPM_PACK)
+    monkeypatch.setattr(lane.time, "sleep", lambda delay: (_ for _ in ()).throw(AssertionError("must not sleep")))
+    out = tmp_path / "github-output"
+    rc = lane.main([
+        "preflight-npm", "--version", VERSION, "--package-dir", str(package_dir), "--require-present",
+        "--max-attempts", "5", "--initial-delay", "0.01", "--github-output", str(out),
+    ])
+    assert rc == 2
+    assert calls == 1
+    assert not out.exists()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "integrity" in captured.err and "retrying" not in captured.err
+
+
+def test_cli_preflight_npm_retries_transient_transport_exhaustion_and_logs_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    package_dir = tmp_path / "pkg"
+    package_dir.mkdir()
+    (package_dir / "package.json").write_text(json.dumps({"name": lane.NPM_PACKAGE, "version": VERSION}), encoding="utf-8")
+    virtual = _VirtualClock()
+    calls = 0
+
+    def fake_http(url: str, headers: Any = None, **kwargs: Any) -> lane.HttpResponse:
+        nonlocal calls
+        calls += 1
+        raise lane.TransientRegistryError(f"request failed: timeout #{calls}")
+
+    monkeypatch.setattr(lane, "http_get", fake_http)
+    monkeypatch.setattr(lane, "pack_npm", lambda path: NPM_PACK)
+    monkeypatch.setattr(lane.time, "monotonic", virtual.clock)
+    monkeypatch.setattr(lane.time, "sleep", virtual.sleep)
+    out = tmp_path / "github-output"
+    rc = lane.main([
+        "preflight-npm", "--version", VERSION, "--package-dir", str(package_dir), "--require-present",
+        "--wait-timeout", "9", "--max-attempts", "10", "--initial-delay", "6", "--max-delay", "6", "--github-output", str(out),
+    ])
+    assert rc == 2
+    assert calls == 3
+    assert virtual.sleeps == [6.0, 3.0]
+    assert virtual.now == 9.0
+    assert not out.exists()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "attempt 1/10 not verified at 0.0s elapsed (last error: request failed: timeout #1); retrying in 6.0s" in captured.err
+    assert "attempt 2/10 not verified at 6.0s elapsed (last error: request failed: timeout #2); retrying in 3.0s" in captured.err
+    assert "not verified after 3 attempt(s) and 9.0s elapsed: request failed: timeout #3" in captured.err
 
 
 # ---------------------------------------------------------------------------
@@ -1903,7 +2313,7 @@ def test_ensure_tag_creates_annotated_tag_then_reuses_exact_remote_target(tmp_pa
     head = lane.head_commit(repo)
     listing = lane.remote_tag_listing(repo)
     assert lane.parse_tag_listing(listing) == []
-    decision = lane.decide_release(repo, listing, mode="main", event_sha=head)
+    decision = lane.decide_release(repo, listing, event_sha=head)
     assert (decision.decision, decision.action, decision.tag, decision.tag_commit) == (
         "create", "create-tag", "v0.12.0", None,
     )
@@ -1924,14 +2334,10 @@ def test_ensure_tag_creates_annotated_tag_then_reuses_exact_remote_target(tmp_pa
     again = lane.ensure_tag(repo, "v0.12.0", head)
     assert (again.action, again.created, again.pushed, again.commit) == ("existing", False, False, head)
     assert _git(repo, "rev-parse", "refs/tags/v0.12.0").stdout.strip() == tag_object
-    decision = lane.decide_release(repo, lane.remote_tag_listing(repo), mode="main", event_sha=head)
+    decision = lane.decide_release(repo, lane.remote_tag_listing(repo), event_sha=head)
     assert (decision.decision, decision.action, decision.tag_commit, decision.max_tag) == (
         "recovery", "reuse-tag", head, "v0.12.0",
     )
-    tag_decision = lane.decide_release(
-        repo, lane.remote_tag_listing(repo), mode="tag", event_sha=head, event_tag="v0.12.0"
-    )
-    assert (tag_decision.decision, tag_decision.action, tag_decision.tag_commit) == ("recovery", "reuse-tag", head)
 
 
 def test_ensure_tag_refuses_wrong_event_sha_and_invalid_or_existing_tags(tmp_path):
@@ -2015,8 +2421,9 @@ def _github_outputs(path):
     outputs = {}
     for line in text.splitlines():
         key, separator, value = line.partition("=")
-        assert separator == "=" and key not in outputs, text
+        assert separator == "=" and key and key not in outputs, line
         outputs[key] = value
+    assert text.endswith("\n") and text.count("\n") == len(outputs), text
     return outputs
 
 
@@ -2024,63 +2431,88 @@ def test_cli_decide_main_create_recovery_and_failure_leave_no_partial_outputs(tm
     root = tmp_path / "repo"
     root.mkdir()
     _write_manifests(root)
+    lower = _tag_lines("v0.11.1", object_sha=TAG_OBJECT, peeled=SHA_A)
+    higher = _tag_lines(f"v{NEXT_VERSION}", object_sha=SHA_C)
     tags = tmp_path / "tags.remote"
-    tags.write_text(_tag_lines("v0.11.1", object_sha=TAG_OBJECT, peeled=SHA_A), encoding="utf-8")
+    tags.write_text(lower, encoding="utf-8")
     decision_file = tmp_path / "decision.json"
     github_output = tmp_path / "github-output.txt"
     result = _run_lane_cli(
-        tmp_path, "decide", "--root", root, "--mode", "main", "--event-sha", SHA_B,
+        tmp_path, "decide", "--root", root, "--event-sha", SHA_B,
         "--tags-file", tags, "--output", decision_file, "--github-output", github_output,
     )
     assert result.returncode == 0, result.stderr
     decision = json.loads(decision_file.read_text(encoding="utf-8"))
     assert decision == {
-        "mode": "main", "decision": "create", "action": "create-tag", "version": "0.12.0",
-        "tag": "v0.12.0", "event_sha": SHA_B, "max_tag": "v0.11.1", "tag_commit": None,
+        "mode": "main", "decision": "create", "action": "create-tag", "version": VERSION,
+        "tag": f"v{VERSION}", "event_sha": SHA_B, "max_tag": "v0.11.1", "tag_commit": None,
         "reason": decision["reason"],
     }
     assert _github_outputs(github_output) == {
-        "decision": "create", "action": "create-tag", "version": "0.12.0",
-        "tag": "v0.12.0", "event_sha": SHA_B, "max_tag": "v0.11.1",
+        "decision": "create", "action": "create-tag", "version": VERSION,
+        "tag": f"v{VERSION}", "event_sha": SHA_B, "max_tag": "v0.11.1",
     }
+    # A pushed tag never selects an alternate workflow mode: only a main event
+    # can create or recover. Existing candidate tags authorize asset recovery
+    # even when a later stable tag already exists, but never registry publish.
     tags.write_text(
-        _tag_lines("v0.11.1", object_sha=TAG_OBJECT, peeled=SHA_A)
-        + _tag_lines("v0.12.0", object_sha=TAG_OBJECT_2, peeled=SHA_B),
+        lower
+        + _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT_2, peeled=SHA_B)
+        + higher,
         encoding="utf-8",
     )
     recovery_file = tmp_path / "decision-recovery.json"
     recovery_output = tmp_path / "github-output-recovery.txt"
     result = _run_lane_cli(
-        tmp_path, "decide", "--root", root, "--mode", "tag", "--event-tag", "v0.12.0",
-        "--event-sha", SHA_B, "--tags-file", tags, "--output", recovery_file,
-        "--github-output", recovery_output,
+        tmp_path, "decide", "--root", root, "--event-sha", SHA_B,
+        "--tags-file", tags, "--output", recovery_file, "--github-output", recovery_output,
     )
     assert result.returncode == 0, result.stderr
     recovery = json.loads(recovery_file.read_text(encoding="utf-8"))
-    assert (recovery["decision"], recovery["action"], recovery["tag_commit"], recovery["max_tag"]) == (
-        "recovery", "reuse-tag", SHA_B, "v0.12.0",
-    )
-    assert _github_outputs(recovery_output)["decision"] == "recovery"
-    # Event tag that does not match the manifest version or points elsewhere fails closed.
-    stale = tmp_path / "tags.stale"
-    stale.write_text(_tag_lines("v0.13.0", object_sha=TAG_OBJECT, peeled=SHA_A), encoding="utf-8")
-    for case, extra in (
-        ("main", []),
-        ("tag", ["--event-tag", "v0.11.1"]),
-        ("tag", ["--event-tag", "v0.12.0"]),
-    ):
-        out = tmp_path / ("fail-" + str(len(list(tmp_path.glob("fail-*.json")))) + ".json")
-        gh = tmp_path / ("fail-gh-" + str(len(list(tmp_path.glob("fail-gh-*.txt")))) + ".txt")
-        tags_for_case = tags if case == "tag" and extra == ["--event-tag", "v0.12.0"] else stale
+    assert recovery == {
+        "mode": "main", "decision": "recovery", "action": "reuse-tag", "version": VERSION,
+        "tag": f"v{VERSION}", "event_sha": SHA_B, "max_tag": f"v{NEXT_VERSION}", "tag_commit": SHA_B,
+        "reason": recovery["reason"],
+    }
+    assert "release asset recovery" in recovery["reason"]
+    assert _github_outputs(recovery_output) == {
+        "decision": "recovery", "action": "reuse-tag", "version": VERSION,
+        "tag": f"v{VERSION}", "event_sha": SHA_B, "max_tag": f"v{NEXT_VERSION}",
+    }
+    failures = [
+        ("stale-without-candidate", SHA_A, lower + higher, "stale version"),
+        ("wrong-commit-lightweight", SHA_B, lower + _tag_lines(f"v{VERSION}", object_sha=SHA_A) + higher, "not the event commit"),
+        ("wrong-commit-annotated", SHA_B, lower + _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT_2, peeled=SHA_A) + higher, "not the event commit"),
+    ]
+    for label, event_sha, listing, expected_error in failures:
+        case_tags = tmp_path / f"tags-{label}.remote"
+        case_tags.write_text(listing, encoding="utf-8")
+        out = tmp_path / f"{label}.json"
+        gh = tmp_path / f"{label}.outputs"
         result = _run_lane_cli(
-            tmp_path, "decide", "--root", root, "--mode", case, "--event-sha", SHA_A,
-            "--tags-file", tags_for_case, "--output", out, "--github-output", gh, *extra,
+            tmp_path, "decide", "--root", root, "--event-sha", event_sha,
+            "--tags-file", case_tags, "--output", out, "--github-output", gh,
         )
-        assert result.returncode == 2, result.stdout
-        assert result.stderr.startswith("release_lane: error: ")
-        assert not out.exists()
-        assert not gh.exists()
-    assert not Path(str(tmp_path / "fail-gh-0.txt")).exists()
+        assert result.returncode == 2, (label, result.stdout)
+        assert result.stderr.startswith("release_lane: error: "), (label, result.stderr)
+        assert expected_error in result.stderr, (label, result.stderr)
+        assert not out.exists() and not gh.exists(), label
+    for label, extra in (
+        ("mode-tag", ["--mode", "tag"]),
+        ("event-tag", ["--event-tag", f"v{VERSION}"]),
+    ):
+        out = tmp_path / f"{label}.json"
+        gh = tmp_path / f"{label}.outputs"
+        result = _run_lane_cli(
+            tmp_path, "decide", "--root", root, "--event-sha", SHA_B,
+            "--tags-file", tags, "--output", out, "--github-output", gh, *extra,
+        )
+        assert result.returncode == 2
+        assert result.stderr.startswith("usage: release_lane.py")
+        assert "release_lane.py: error: unrecognized arguments:" in result.stderr
+        assert " ".join(extra) in result.stderr
+        assert not out.exists() and not gh.exists(), label
+    assert not (tmp_path / "fail-gh-0.txt").exists()
 
 
 def test_cli_notes_extracts_one_version_and_fails_without_writing(tmp_path):
@@ -2434,7 +2866,13 @@ def _named_steps(job):
 def test_release_workflow_triggers_every_main_merge_and_remains_serial():
     workflow = _load_workflow("release.yml")
     assert workflow["name"] == "release"
-    assert workflow["on"] == {"push": {"branches": ["main"], "tags": ["v*"]}}
+    # Only merged main commits trigger this write/OIDC lane. A v* tag push can
+    # name an unmerged commit, so it must not be a trigger or select a mode.
+    assert workflow["on"] == {"push": {"branches": ["main"]}}
+    assert "tags" not in workflow["on"]["push"]
+    raw = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    for non_trigger in ("tags: [", "tags:\n", "--mode", "--event-tag", "REF_TYPE", "REF_NAME", "github.ref_type", "github.ref_name"):
+        assert non_trigger not in raw, non_trigger
     assert workflow["permissions"] == {"contents": "read"}
     assert workflow["concurrency"] == {"group": "release-lane", "cancel-in-progress": False, "queue": "max"}
     assert set(workflow["jobs"]) == {"release", "publish-pypi", "publish-npm"}
@@ -2456,12 +2894,14 @@ def test_release_job_verifies_builds_and_binds_outputs_before_tagging():
     assert by_name["Use Node 24"]["with"] == {"node-version": "24"}
     decide = by_name["Decide the release from manifests and remote tags"]
     assert decide["id"] == "decide"
-    assert decide["env"] == {"REF_TYPE": "${{ github.ref_type }}", "REF_NAME": "${{ github.ref_name }}"}
+    assert "env" not in decide
     assert "git ls-remote --tags origin > \"$RUNNER_TEMP/tags.remote\"" in decide["run"]
     assert "EVENT_SHA=\"$(git rev-parse --verify 'HEAD^{commit}')\"" in decide["run"]
-    assert "--mode tag --event-tag \"$REF_NAME\" --event-sha \"$EVENT_SHA\"" in decide["run"]
-    assert "--mode main --event-sha \"$EVENT_SHA\"" in decide["run"]
-    assert "--output \"$RUNNER_TEMP/release-decision.json\" --github-output \"$GITHUB_OUTPUT\"" in decide["run"]
+    assert (
+        "python tools/release_lane.py decide --root . --event-sha \"$EVENT_SHA\" "
+        "--tags-file \"$RUNNER_TEMP/tags.remote\" --output \"$RUNNER_TEMP/release-decision.json\" "
+        "--github-output \"$GITHUB_OUTPUT\""
+    ) in decide["run"]
     assert "GITHUB_SHA" not in decide["run"]
     notes = by_name["Extract and validate the CHANGELOG release notes"]
     assert notes["env"] == {"VERSION": "${{ steps.decide.outputs.version }}"}
@@ -2478,18 +2918,15 @@ def test_release_job_runs_checks_and_registry_preflights_before_creating_a_tag()
     assert "tools/check-vendor-pin.sh" in by_name["Vendor pin invariant"]["run"]
     assert "python -m build python --outdir dist" in by_name["Build the distribution"]["run"]
     recheck = by_name["Revalidate checkout and tag state after the build"]
-    assert recheck["env"] == {
-        "EVENT_SHA": "${{ steps.decide.outputs.event_sha }}",
-        "REF_TYPE": "${{ github.ref_type }}",
-        "REF_NAME": "${{ github.ref_name }}",
-    }
+    assert recheck["env"] == {"EVENT_SHA": "${{ steps.decide.outputs.event_sha }}"}
     for fragment in (
         "verify-head --root . --event-sha \"$EVENT_SHA\"",
         "git ls-remote --tags origin > \"$RUNNER_TEMP/tags.recheck\"",
-        "--output \"$RUNNER_TEMP/release-decision.recheck.json\"",
+        "decide --root . --event-sha \"$EVENT_SHA\" --tags-file \"$RUNNER_TEMP/tags.recheck\" --output \"$RUNNER_TEMP/release-decision.recheck.json\"",
         "compare-decisions \"$RUNNER_TEMP/release-decision.json\" \"$RUNNER_TEMP/release-decision.recheck.json\"",
     ):
-        assert fragment in recheck["run"]
+        assert fragment in recheck["run"], fragment
+    assert "--mode" not in recheck["run"] and "--event-tag" not in recheck["run"]
     pypi = by_name["Check PyPI availability before tagging"]
     assert pypi["env"] == {"VERSION": "${{ steps.decide.outputs.version }}"}
     assert "preflight-pypi --root . --version \"$VERSION\" --dist dist" in pypi["run"]
@@ -2507,10 +2944,10 @@ def test_release_job_runs_checks_and_registry_preflights_before_creating_a_tag()
         "EVENT_SHA": "${{ steps.decide.outputs.event_sha }}",
         "VERSION": "${{ steps.decide.outputs.version }}",
         "TAG": "${{ steps.decide.outputs.tag }}",
-        "REF_TYPE": "${{ github.ref_type }}",
-        "REF_NAME": "${{ github.ref_name }}",
     }
     assert "git ls-remote --tags origin > \"$RUNNER_TEMP/tags.final\"" in final["run"]
+    assert "decide --root . --event-sha \"$EVENT_SHA\" --tags-file \"$RUNNER_TEMP/tags.final\" --output \"$RUNNER_TEMP/release-decision.final.json\"" in final["run"]
+    assert "--mode" not in final["run"] and "--event-tag" not in final["run"]
     assert "verify-decision --file \"$RUNNER_TEMP/release-decision.final.json\" --expect-decision recovery --expect-version \"$VERSION\" --expect-tag \"$TAG\" --expect-event-sha \"$EVENT_SHA\"" in final["run"]
     ordered = [
         "Contract tests", "Bridge tests", "Vendor pin invariant", "Build the distribution",
@@ -2555,7 +2992,9 @@ def test_release_job_publishes_only_missing_github_assets_without_clobbering():
     assert "release-plan --tag \"$TAG\" --dist dist --repository \"$GITHUB_REPOSITORY\" --out-dir \"$RUNNER_TEMP/release-plan-final\" --require-complete" in final["run"]
     artifact = by_name["Keep the distribution for the publish jobs"]
     assert artifact["uses"] == "actions/upload-artifact@v4"
-    assert artifact["with"] == {"name": "dist", "path": "dist/", "if-no-files-found": "error"}
+    # A rerun of an already-published commit replaces its own artifact instead
+    # of failing on upload-artifact's immutable default when re-emitting dist.
+    assert artifact["with"] == {"name": "dist", "path": "dist/", "if-no-files-found": "error", "overwrite": True}
     raw = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     for forbidden in ("--clobber", "--target", "--force", "secrets.", "stub notes"):
         assert forbidden not in raw, forbidden
@@ -2586,10 +3025,24 @@ def test_release_workflow_publishes_pypi_with_oidc_and_exact_artifact_reconcilia
         "uses": "pypa/gh-action-pypi-publish@release/v1",
         "with": {"packages-dir": "dist/"},
     }
+    guard = by_name["Refuse an old PyPI publish after a newer stable release"]
+    assert guard["env"] == {
+        "VERSION": "${{ needs.release.outputs.version }}",
+        "EVENT_SHA": "${{ needs.release.outputs.event_sha }}",
+    }
+    for fragment in (
+        "verify-head --root . --event-sha \"$EVENT_SHA\"",
+        "git ls-remote --tags origin > \"$RUNNER_TEMP/publish-tags.remote\"",
+        "check-publish-order --root . --version \"$VERSION\" --event-sha \"$EVENT_SHA\" --tags-file \"$RUNNER_TEMP/publish-tags.remote\"",
+    ):
+        assert fragment in guard["run"], fragment
     verify = by_name["Verify PyPI now serves the built artifacts"]
     assert verify["env"] == {"VERSION": "${{ needs.release.outputs.version }}"}
-    assert "preflight-pypi --version \"$VERSION\" --dist dist --require-present --attempts 6 --delay 5" in verify["run"]
-    assert names.index(preflight["name"]) < names.index(publish["name"]) < names.index(verify["name"])
+    # Post-publish readback uses the bounded 10-minute exponential defaults.
+    assert verify["run"].endswith("preflight-pypi --version \"$VERSION\" --dist dist --require-present\n")
+    for obsolete in ("--attempts", "--delay", "--wait-timeout", "--initial-delay", "--max-delay", "--max-attempts"):
+        assert obsolete not in verify["run"]
+    assert names.index(guard["name"]) < names.index(preflight["name"]) < names.index(publish["name"]) < names.index(verify["name"])
     assert "password" not in json.dumps(job) and "secrets." not in json.dumps(job)
 
 
@@ -2615,10 +3068,25 @@ def test_release_workflow_publishes_npm_with_trusted_provenance_and_integrity_re
     assert publish["if"] == "steps.npm-preflight.outputs.state == 'absent'"
     assert "cd adapters/dsh" in publish["run"]
     assert "npm publish --access public --provenance" in publish["run"]
+    guard = by_name["Refuse an old npm publish after a newer stable release"]
+    assert guard["env"] == {
+        "VERSION": "${{ needs.release.outputs.version }}",
+        "EVENT_SHA": "${{ needs.release.outputs.event_sha }}",
+    }
+    for fragment in (
+        "verify-head --root . --event-sha \"$EVENT_SHA\"",
+        "git ls-remote --tags origin > \"$RUNNER_TEMP/publish-tags.remote\"",
+        "check-publish-order --root . --version \"$VERSION\" --event-sha \"$EVENT_SHA\" --tags-file \"$RUNNER_TEMP/publish-tags.remote\"",
+    ):
+        assert fragment in guard["run"], fragment
     verify = by_name["Verify npm now serves the packed tarball integrity"]
     assert verify["env"] == {"VERSION": "${{ needs.release.outputs.version }}"}
-    assert "preflight-npm --version \"$VERSION\" --package-dir adapters/dsh --require-present --attempts 6 --delay 5" in verify["run"]
-    assert names.index(preflight["name"]) < names.index(publish["name"]) < names.index(verify["name"])
+    # Post-publish readback retries the same exact tarball integrity for up to
+    # ten minutes by default; no short fixed attempt window may be configured.
+    assert verify["run"].endswith("preflight-npm --version \"$VERSION\" --package-dir adapters/dsh --require-present\n")
+    for obsolete in ("--attempts", "--delay", "--wait-timeout", "--initial-delay", "--max-delay", "--max-attempts"):
+        assert obsolete not in verify["run"]
+    assert names.index(guard["name"]) < names.index(preflight["name"]) < names.index(publish["name"]) < names.index(verify["name"])
     dumped = json.dumps(job)
     for forbidden in ("NODE_AUTH_TOKEN", "NPM_TOKEN", "_authToken", "password", "secrets."):
         assert forbidden not in dumped, forbidden
@@ -2652,3 +3120,147 @@ def test_contract_workflow_keeps_pull_request_release_guard_early_and_complete()
     assert "github.event_name == 'push'" not in guard["if"]
     assert names.index(guard["name"]) < names.index("Install upstream's pinned environment")
     assert names.index(guard["name"]) < names.index("Contract tests")
+
+
+# ---------------------------------------------------------------------------
+# Registry publish-order guard and native npm install allowlist regressions
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("annotated", [True, False])
+def test_publish_order_accepts_only_current_highest_tag_at_workflow_commit(tmp_path, annotated):
+    _write_manifests(tmp_path)
+    current = (
+        _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A)
+        if annotated
+        else _tag_lines(f"v{VERSION}", object_sha=SHA_A)
+    )
+    tags = _tag_lines("v0.11.1", object_sha=SHA_C) + current
+    order = lane.check_publish_order(tmp_path, tags, version=VERSION, event_sha=SHA_A)
+    assert order.to_dict() == {
+        "version": VERSION,
+        "tag": f"v{VERSION}",
+        "max_tag": f"v{VERSION}",
+        "event_sha": SHA_A,
+    }
+
+
+def test_publish_order_refuses_an_old_run_after_a_higher_stable_tag_exists(tmp_path):
+    _write_manifests(tmp_path)
+    tags = (
+        _tag_lines("v0.11.1", object_sha=SHA_C)
+        + _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A)
+        + _tag_lines(f"v{NEXT_VERSION}", object_sha=TAG_OBJECT_2, peeled=SHA_B)
+    )
+    with pytest.raises(lane.ReleaseError) as caught:
+        lane.check_publish_order(tmp_path, tags, version=VERSION, event_sha=SHA_A)
+    message = str(caught.value)
+    assert f"refusing to publish v{VERSION} from an older workflow run" in message
+    assert f"higher stable tag v{NEXT_VERSION} already exists" in message
+
+
+def test_publish_order_refuses_wrong_commit_missing_tag_wrong_version_and_bad_sha(tmp_path):
+    _write_manifests(tmp_path)
+    current = _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A)
+    with pytest.raises(lane.ReleaseError, match="not the workflow commit"):
+        lane.check_publish_order(tmp_path, current, version=VERSION, event_sha=SHA_B)
+    with pytest.raises(lane.ReleaseError, match="does not exist"):
+        lane.check_publish_order(
+            tmp_path, _tag_lines("v0.11.1", object_sha=SHA_C), version=VERSION, event_sha=SHA_A
+        )
+    with pytest.raises(lane.ReleaseError, match="does not match checked-out manifest version"):
+        lane.check_publish_order(tmp_path, current, version=NEXT_VERSION, event_sha=SHA_A)
+    with pytest.raises(lane.ReleaseError, match="full lowercase git object id"):
+        lane.check_publish_order(tmp_path, current, version=VERSION, event_sha="main")
+    with pytest.raises(lane.ReleaseError, match="strict stable"):
+        lane.check_publish_order(tmp_path, current, version="v" + VERSION, event_sha=SHA_A)
+    with pytest.raises(lane.ReleaseError, match="malformed version-like"):
+        lane.check_publish_order(
+            tmp_path, current + _tag_lines("v0.12.0-rc.1", object_sha=SHA_C), version=VERSION, event_sha=SHA_A
+        )
+
+
+def test_cli_publish_order_accepts_current_and_refuses_older_run(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _write_manifests(root)
+    tags = tmp_path / "tags.remote"
+    current = (
+        _tag_lines("v0.11.1", object_sha=SHA_C)
+        + _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A)
+    )
+    tags.write_text(current, encoding="utf-8")
+    result = _run_lane_cli(
+        tmp_path, "check-publish-order", "--root", root, "--version", VERSION,
+        "--event-sha", SHA_A, "--tags-file", tags,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "version": VERSION, "tag": f"v{VERSION}", "max_tag": f"v{VERSION}", "event_sha": SHA_A,
+    }
+    tags.write_text(current + _tag_lines(f"v{NEXT_VERSION}", object_sha=SHA_B), encoding="utf-8")
+    result = _run_lane_cli(
+        tmp_path, "check-publish-order", "--root", root, "--version", VERSION,
+        "--event-sha", SHA_A, "--tags-file", tags,
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.startswith("release_lane: error: refusing to publish")
+    assert f"higher stable tag v{NEXT_VERSION} already exists" in result.stderr
+
+
+def test_auto_bump_patch_uses_actual_manifest_version_and_strict_canonical_form():
+    bump = _load_auto_bump()
+    assert bump.VERSION_FILES == (
+        "python/pyproject.toml",
+        "python/src/pact_harness/__init__.py",
+        "adapters/dsh/package.json",
+    )
+    assert bump.next_patch_version(VERSION) == NEXT_VERSION
+    for manifest in bump.VERSION_FILES:
+        text = (ROOT / manifest).read_text(encoding="utf-8")
+        declared = (f'version = "{VERSION}"', f'__version__ = "{VERSION}"', f'"version": "{VERSION}"')
+        assert any(line in text for line in declared), manifest
+    assert f"## v{VERSION}:" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    for malformed in ("01.2.3", "1.02.3", "1.2.03", "1.2.3\n", "+1.2.3", "-1.2.3", None, 123):
+        with pytest.raises(ValueError, match="canonical X.Y.Z"):
+            bump.next_patch_version(malformed)
+
+
+def _workflow_run_commands():
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        document = _MiniYaml(path.read_text(encoding="utf-8")).parse()
+        assert isinstance(document, dict) and isinstance(document.get("jobs"), dict), path.name
+        for job_id, job in document["jobs"].items():
+            if not isinstance(job, dict):
+                continue
+            for step in job.get("steps", []) or []:
+                if isinstance(step, dict) and isinstance(step.get("run"), str):
+                    yield path.name, job_id, step.get("name"), step["run"]
+
+
+def test_every_workflow_dsh_global_install_uses_the_exact_native_allowlist():
+    allowlist = "@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs"
+    dsh_installs = []
+    pnpm_installs = []
+    for filename, job_id, step_name, run in _workflow_run_commands():
+        for line in run.splitlines():
+            command = " ".join(line.split())
+            if "npm install --global" in command and "@deepseek-ai/dsh@" in command:
+                dsh_installs.append((filename, job_id, step_name))
+                assert command == (
+                    "npm install --global --allow-scripts=" + allowlist + " @deepseek-ai/dsh@0.2.2-rc.5"
+                ), (filename, job_id, step_name, command)
+            if command == "npm install --global pnpm@10":
+                pnpm_installs.append((filename, job_id, step_name))
+    assert [name for name, _job, _step in dsh_installs].count("model-nightly.yml") == 3
+    assert len(dsh_installs) == 8
+    assert {name for name, _job, _step in dsh_installs} == {
+        "durability.yml", "lifecycle-lane.yml", "memory-lane.yml",
+        "model-nightly.yml", "p6-host-lane.yml", "state-contract.yml",
+    }
+    assert [name for name, _job, _step in pnpm_installs].count("model-nightly.yml") == 3
+    assert len(pnpm_installs) == 8
+    raw = (ROOT / ".github" / "workflows" / "model-nightly.yml").read_text(encoding="utf-8")
+    assert raw.count("--allow-scripts=" + allowlist) == 3
+    assert raw.count("run: npm install --global pnpm@10") == 3
