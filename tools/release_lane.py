@@ -1101,7 +1101,21 @@ def http_get(
         reader = io.BufferedReader(_DeadlineSocketReader(sock, budget), buffer_size=8192)
         response = http.client.HTTPResponse(_BufferedResponseSocket(reader), method="GET")
         budget.remaining("response status and headers")
-        response.begin()
+        try:
+            response.begin()
+        except http.client.HTTPException as exc:
+            # Patched CPython 3.12 (RFC 9112 §6.3 backport) raises HTTPException
+            # inside response.begin() after status/headers are already populated
+            # whenever duplicate/comma Content-Length tokens differ lexically
+            # (e.g. "5" vs "0005") or genuinely conflict. Defer to our own
+            # fail-closed _validate_response_framing() so leading-zero numeric
+            # equals normalize and true conflicts become permanent ReleaseError.
+            if (
+                "conflicting Content-Length" not in str(exc)
+                or getattr(response, "headers", None) is None
+                or getattr(response, "status", None) is None
+            ):
+                raise
         # Check even for an immediately complete empty/error/redirect response:
         # receipt at or after the deadline is never a final classification.
         budget.remaining("response status and headers")

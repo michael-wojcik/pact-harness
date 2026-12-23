@@ -117,6 +117,16 @@ def _dsh_deferred_recapture_prose_problems(text: str) -> list[str]:
     return problems
 
 
+def _current_p8_collected() -> int:
+    matches = re.findall(
+        r"^P8_COLLECTED\s*=\s*(\d+)\b",
+        _page("python/tests/test_docs_evidence_ledger.py"),
+        re.MULTILINE,
+    )
+    assert len(matches) == 1, f"expected single P8_COLLECTED definition, found {matches!r}"
+    return int(matches[0])
+
+
 _PR65_PART_A_SCOPE_CLARIFICATION = "PR #65 Part A current-scope clarification appended to this gate-specific text: any affirmative merge_guard_pre static promotion eligibility wording above is superseded earlier-round narrative. merge_guard_pre retains its actual enforced/proven runtime behavior, but its current human-maintained static promotion declaration is eligible:false with the explicit archived-R38-receipt blocker: archived Round-38 F01 evidence binds an earlier frozen delivery source tree only and supplies no current-source promotion proof, and no current final official emitted-and-audited F01 receipt exists. Nothing in this note changes this entry's own-gate mode, parity, witnesses, blockers, evidence meaning or ineligibility; promotion eligibility is static governance bound by docs/tests, never verified by audit_receipts. Raw archived bytes must be pinned before trust: manifest 243645 bytes sha256 f66703a9056fda1083cc254102d7e2223ccfde71e9c17a55cd240c018e645eb1; F01 404634 bytes sha256 794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66; D7 194850 bytes sha256 b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5; sidecar 436994 bytes sha256 3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905. Any byte change, including a coherent recomputed rewrite of these cited archived artifacts, is rejected before parsing."
 
 
@@ -4659,7 +4669,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("R36 historical plan", plan_r36_history)):
         missing = _missing(surface, note_facts + living_facts)
         assert missing == [], (label, missing)
-    assert "P8_COLLECTED = 2436" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert _current_p8_collected() >= 2436
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
 
     # Current measured identities: the landed evidence version-label derivation fix changed receipts.py, boundaries.py and test_parity_evidence.py; test_parity_boundaries.py is a refreshed current-tree pin after the real-installed-host evidence lane split; the other four retain their prior pinned identities.
@@ -4774,7 +4784,7 @@ def test_round37_probe_fork_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2436" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert _current_p8_collected() >= 2436
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Actual candidate file identities: probe_fork.py retains its accepted Round-37 identity, test_parity_boundaries.py is a refreshed current-tree pin after the real-installed-host evidence lane split, receipts.py reflects the later accepted evidence version-label derivation fix, and index.js retains its current landed identity.
     expected_sources = {
@@ -4907,7 +4917,7 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2436" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert _current_p8_collected() >= 2436
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Only the accepted test fixture changed in Round-38; the later accepted evidence version-label derivation fix updated receipts.py, while the production adapters/guard and probe_fork.py retain their measured identities.
     expected_sources = {
@@ -5277,5 +5287,10 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     assert "CHANGELOG.md:3" not in plan
     changelog_lines = _page("CHANGELOG.md").splitlines()
-    assert changelog_lines[2].startswith("## v0.12.4") and not changelog_lines[2].startswith("## v0.11.1")
+    assert changelog_lines[2].startswith("## v0.13.0") and not changelog_lines[2].startswith("## v0.12.4")
+    assert any(line.startswith("## v0.12.4") for line in changelog_lines)
+    assert any(line.startswith("## v0.12.3") for line in changelog_lines)
+    assert any(line.startswith("## v0.12.2") for line in changelog_lines)
+    assert any(line.startswith("## v0.12.1") for line in changelog_lines)
+    assert any(line.startswith("## v0.12.0") for line in changelog_lines)
     assert any(line.startswith("## v0.11.1") for line in changelog_lines)

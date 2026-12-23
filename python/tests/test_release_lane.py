@@ -16,7 +16,6 @@ import socket
 import ssl
 import subprocess
 import sys
-import textwrap
 import threading
 import time
 from contextlib import contextmanager
@@ -862,7 +861,7 @@ def test_compare_decisions_rejects_a_changed_decision(tmp_path: Path) -> None:
         {"decision": "publish"},
         {"action": "publish"},
         {"decision": "recovery", "action": "create-tag", "tag_commit": SHA_A},
-        {"version": "0.13.0"},
+        {"version": NEXT_VERSION},
         {"tag": f"v{NEXT_VERSION}"},
         {"tag": f"{VERSION}"},
         {"event_sha": SHA_A.upper()},
