@@ -3,8 +3,12 @@
 
 Only the mechanical part is automated: pin, submodule pointer, portable surface
 manifest, corpus baseline, harness version and changelog. If the diff is not L0 or
-L1, or verify/conformance fail, the tree is restored and nothing is opened. The
-PR is never merged and no tag is ever created; a human does both.
+L1, or verify/conformance fail, the tree is restored and nothing is opened.
+
+This script never merges the PR and never creates a tag. Merging the PR into
+main triggers the automatic release lane, which verifies the merged commit,
+creates the annotated vX.Y.Z tag, publishes the GitHub release and, when
+enabled, publishes to PyPI and npm. No manual tagging step is needed.
 
 Exit codes: 0 the branch was prepared (or deliberately not prepared, with the
 reason in the output), 1 publishing failed.
@@ -15,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -31,6 +36,14 @@ VERSION_FILES = (
 
 def run(args: list[str], *, cwd: Path | str | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True)
+
+
+def next_patch_version(current: str) -> str:
+    """Return the next stable patch version for an X.Y.Z manifest version."""
+    if not isinstance(current, str) or re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", current) is None:
+        raise ValueError("version is not a canonical X.Y.Z manifest version: " + repr(current))
+    major, minor, patch = (int(part) for part in current.split("."))
+    return str(major) + "." + str(minor) + "." + str(patch + 1)
 
 
 def module(args: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -147,8 +160,7 @@ def main(argv: list[str]) -> int:
     pyproject = Path("python/pyproject.toml")
     text = pyproject.read_text(encoding="utf-8")
     current = tomllib.loads(text)["project"]["version"]
-    major, minor, patch = (int(part) for part in current.split("."))
-    new_version = str(major) + "." + str(minor) + "." + str(patch + 1)
+    new_version = next_patch_version(current)
     replacements = {
         "python/pyproject.toml": ('version = "' + current + '"', 'version = "' + new_version + '"'),
         "python/src/pact_harness/__init__.py": ('__version__ = "' + current + '"', '__version__ = "' + new_version + '"'),
@@ -215,7 +227,8 @@ def main(argv: list[str]) -> int:
             "- pin and submodule pointer\n- portable surface manifest\n"
             "- corpus baseline for " + new_pact + "\n- harness version v" + new_version + "\n"
             "- changelog entry\n\n"
-            "Merge after the contract lane is green, then tag v" + new_version + "; the release lane publishes.\n"
+            "Merge after the contract lane is green; the merge triggers the automatic release lane, "
+            "which verifies the merged commit, creates tag v" + new_version + " and publishes the GitHub release and registries.\n"
             "Review docs/progress.md for prose that still names the previous pin.\n"
         )
         Path(args.body_file).write_text(body, encoding="utf-8")
@@ -255,8 +268,30 @@ def main(argv: list[str]) -> int:
             "could not open the pull request: " + (detail[-1] if detail else "unknown"),
         )
         return 1
-    run(["gh", "workflow", "run", "contract.yml", "--ref", branch])
-    write_output(args.github_output, True, "opened pull request for " + branch)
+    return dispatch_contract(branch, args.github_output)
+
+
+def dispatch_contract(branch: str, github_output_path: str | None, *, runner=run) -> int:
+    """Dispatch the contract lane for the opened PR; report failures as opened=false, exit 1."""
+    try:
+        dispatch = runner(["gh", "workflow", "run", "contract.yml", "--ref", branch])
+    except OSError as exc:
+        write_output(
+            github_output_path,
+            False,
+            "opened pull request for " + branch + " but could not dispatch contract.yml: " + str(exc),
+        )
+        return 1
+    if dispatch.returncode != 0:
+        detail = (dispatch.stderr or dispatch.stdout).strip().splitlines()
+        write_output(
+            github_output_path,
+            False,
+            "opened pull request for " + branch + " but could not dispatch contract.yml: "
+            + (detail[-1] if detail else "unknown"),
+        )
+        return 1
+    write_output(github_output_path, True, "opened pull request for " + branch + " and dispatched contract.yml")
     return 0
 
 

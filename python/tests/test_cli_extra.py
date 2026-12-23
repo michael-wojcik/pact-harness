@@ -238,7 +238,10 @@ def test_doctor_reports_the_catalog_and_the_gate_matrix(tmp_path: Path, monkeypa
     payload = json.loads(out)
     assert payload["gate_matrix_error"] is None
     assert payload["gates"]["enforced"] == ["merge_guard_pre", "git_commit_check"]
-    assert payload["gates"]["ineligible"] == 13
+    # PR #65 demotes merge_guard_pre's static promotion declaration to eligible:false
+    # under its archived-R38-receipt blocker while keeping its runtime enforcement.
+    # Doctor counts that static governance declaration truthfully as ineligible.
+    assert payload["gates"]["ineligible"] == 14
     assert payload["gates"]["rows"][0]["parity"] == "proven"
     assert payload["gates"]["source"] == "default"
     catalog = payload["tool_catalog"]
@@ -268,7 +271,9 @@ def test_doctor_text_prints_the_catalog_and_gate_matrix(
     code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh"])
     assert code == 0, err
     assert "tool catalog : " in out
-    assert "gate matrix : 15 controls (13 gates + 2 policies), 2 enforced, 13 ineligible" in out
+    # Two gates remain enforced at runtime; merge_guard_pre's promotion declaration
+    # is now static eligible:false (PR #65), so doctor reports 14 ineligible.
+    assert "gate matrix : 15 controls (13 gates + 2 policies), 2 enforced, 14 ineligible" in out
     assert "(global mode source: default)" in out
     assert "  merge_guard_pre" in out
 

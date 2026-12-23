@@ -36,6 +36,23 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Every pull request and every manual dispatch on a non-main branch must
+      # carry a version strictly ahead of the highest stable release tag AND a
+      # nonempty CHANGELOG section for that exact version
+      # (tools/release_lane.py check-pr checks both). Pushes to main and manual
+      # dispatches on main are not checked here: after a merge the release lane
+      # revalidates the version, tags, and notes, then creates the tag at that
+      # same commit, so a strict "ahead" rule would reject both a normal release
+      # and a recovery rerun. Manual main dispatch is for re-running main
+      # validation after the tag already exists.
+      - name: Release version and notes must be ready for the next stable tag
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/main')
+        run: |
+          set -euo pipefail
+          git fetch --tags origin
+          git ls-remote --tags origin > "$RUNNER_TEMP/tags.remote"
+          python tools/release_lane.py check-pr --root . --tags-file "$RUNNER_TEMP/tags.remote"
+
       # Upstream's suite enforces its own environment: scripts/verify_ci_environment.py
       # compares the importable distributions against constraints-ci.txt and exits
       # rather than running with a subset. Mirror upstream's CI install, hash-pinned
@@ -59,7 +76,7 @@ jobs:
       # The Python suite cannot see a disconnected emitter: the G-03 coverage
       # test checks the DECLARATION (events.js), not that index.js actually
       # dispatches on it. The node suite is the liveness half, so pull requests
-      # must run it too -- not only release.yml on tag pushes.
+      # must run it too -- not only release.yml after merges to main.
       - name: Bridge tests
         run: node --test adapters/dsh/test/*.test.js
 

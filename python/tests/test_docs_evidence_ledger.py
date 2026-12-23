@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1888  # re-measured at the landed v4.9.9-absorption source HEAD f76d32e after the post-Round-38 upstream-absorption, DSH/runtime witness and evidence version-label test and source edits on this worktree (the declared skip inventory is unchanged): fresh `pytest --collect-only -q python/tests -p no:cacheprovider` reported 1888 tests collected
+P8_COLLECTED = 2406  # freshly re-measured after merging origin/main v4.9.9 into the PR #65 automatic-release-on-merge worktree (the declared skip inventory is unchanged): pytest --collect-only -q python/tests -p no:cacheprovider reported 2406 tests collected
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -985,6 +985,32 @@ def test_the_checker_bites() -> None:
     )
 
 
+def _current_tree_census_problems(text: str, collected: int) -> list[str]:
+    """Bind the active section-7 census prose to the current collected count."""
+    marker = "## 7. Current-tree census"
+    if marker not in text:
+        return ["current_tree_census:missing_section"]
+    section = text.split(marker, 1)[1].split("\n## ", 1)[0]
+    patterns = {
+        "measured": (
+            r"`pytest --collect-only -q python/tests -p no:cacheprovider`"
+            r"\s+measured\s+(\d+)\s+collected\s+tests"
+        ),
+        "pin": (
+            r"`P8_COLLECTED`\s+pin\s+in\s+"
+            r"`python/tests/test_docs_evidence_ledger\.py`\s+records\s+(\d+),"
+        ),
+    }
+    problems: list[str] = []
+    for label, pattern in patterns.items():
+        found = re.findall(pattern, section)
+        if len(found) != 1:
+            problems.append(f"current_tree_census:{label}:occurrences={len(found)}")
+        elif int(found[0]) != collected:
+            problems.append(f"current_tree_census:{label}:{found[0]}!={collected}")
+    return problems
+
+
 def test_the_p8_collected_count_is_self_measured() -> None:
     """The P8 current-tree pin is re-measured, not hand-maintained.
 
@@ -1036,6 +1062,28 @@ def test_the_p8_collected_count_is_self_measured() -> None:
         f"the P8 current-tree pin is stale: pinned {P8_COLLECTED}, measured {measured}; "
         "re-measure and update P8_COLLECTED and the P8 ledger together"
     )
+    ledger = _page(root, P8_LEDGER)
+    assert _current_tree_census_problems(ledger, measured) == [], (
+        "the active section-7 census prose is stale; re-measure and update the "
+        "ledger census together with P8_COLLECTED"
+    )
+    # Negative controls: either prose occurrence drifting reds, and removing
+    # the active section cannot silently disable the binding.
+    stale_measured = ledger.replace(
+        f"measured {measured} collected", f"measured {measured - 1} collected", 1
+    )
+    assert stale_measured != ledger
+    assert _current_tree_census_problems(stale_measured, measured) == [
+        f"current_tree_census:measured:{measured - 1}!={measured}"
+    ]
+    stale_pin = ledger.replace(f"records {measured},", f"records {measured - 1},", 1)
+    assert stale_pin != ledger
+    assert _current_tree_census_problems(stale_pin, measured) == [
+        f"current_tree_census:pin:{measured - 1}!={measured}"
+    ]
+    assert _current_tree_census_problems(
+        ledger.replace("## 7. Current-tree census", "## 7. Withdrawn census", 1), measured
+    ) == ["current_tree_census:missing_section"]
 
 
 def test_the_p8_ledger_pre_slice_baseline_is_bound() -> None:
