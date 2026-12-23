@@ -1,0 +1,269 @@
+{
+  "schemaVersion": 2,
+  "capabilities": {
+    "control.spawn.inject": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (unclaimed spawn-time context injection boundary)",
+        "docs/platforms/antigravity.md (no PreToolUse spawn-payload mutation channel on Antigravity)"
+      ]
+    },
+    "control.tool.ask": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (PreToolUse Directive.ask rendered directly as decision='ask' without downgrading to allow)"
+      ]
+    },
+    "control.tool.cancel": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (unclaimed pre-dispatch cancellation boundary)",
+        "docs/platforms/antigravity.md (PreToolUse veto prevents dispatch; no in-flight cancellation hook)"
+      ]
+    },
+    "control.tool.veto": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_conformance.py (real vendored git_commit_check staged-secret deny parity)",
+        "python/tests/test_install_antigravity.py (pure-stdlib fail-closed shim emits PreToolUse deny at exit 0 on startup/import/config crash)",
+        "python/tests/test_antigravity_adapter.py (PreToolUse deny rendering and fail-closed argparse/stdin/worker handling)"
+      ]
+    },
+    "control.turn.block": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (Stop enforced block emits decision='continue' strictly when not continuationActive and terminationReason in {'', 'NO_TOOL_CALL'}; PreInvocation block emits terminationBehavior='terminate')"
+      ]
+    },
+    "control.turn.steer": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (unclaimed mid-turn steering boundary)",
+        "docs/platforms/antigravity.md (no true mid-turn steering hook on Antigravity)"
+      ]
+    },
+    "event.agent.idle": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for TeammateIdle)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose TeammateIdle)"
+      ]
+    },
+    "event.agent.spawn.pre": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (invoke_subagent multi-spec and swarm(action='add') PreToolUse upgraded to agent.spawn.pre with collision-free event IDs)"
+      ]
+    },
+    "event.agent.start": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for SubagentStart)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose SubagentStart)"
+      ]
+    },
+    "event.agent.stop": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for SubagentStop)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose SubagentStop)"
+      ]
+    },
+    "event.compact.post": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for PostCompact)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose PostCompact)"
+      ]
+    },
+    "event.compact.pre": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for PreCompact)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose PreCompact)"
+      ]
+    },
+    "event.prompt.submit": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (PreInvocation invocationNum==0 prompt.submit normalization, /pact:pact-bootstrap claim, and /pact:pact-pin-memory rewrite)",
+        "python/tests/test_antigravity_board.py (PreInvocation live MCP board message drain)"
+      ]
+    },
+    "event.session.end": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for SessionEnd)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose SessionEnd)"
+      ]
+    },
+    "event.session.start": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (SessionStart normalization, activation record, deterministic rootConversationId identity, and quiet unknown-role behavior)",
+        "python/tests/test_antigravity_board.py (SessionStart live MCP board drain and post-stdout acknowledgment)"
+      ]
+    },
+    "event.task.completed": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for TaskCompleted)",
+        "docs/platforms/antigravity.md (Antigravity has no native task board or TaskCompleted hook)"
+      ]
+    },
+    "event.tool.fail": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (PostToolUse explicit error and non-zero Probe C run_command exit code synthesized into tool.fail)"
+      ]
+    },
+    "event.tool.post": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (PostToolUse Probe C run_command stdout extraction, Probe D2 invoke_subagent child-UUID extraction, and pending-queue deferral)"
+      ]
+    },
+    "event.tool.pre": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_conformance.py (direct Claude/Antigravity real vendored git_commit_check staged-secret verdict parity)",
+        "python/tests/test_antigravity_adapter.py (19 live agy 1.6.1 tools and 12 legacy aliases normalized to canonical vocabulary with fail-closed PreToolUse)"
+      ]
+    },
+    "event.turn.stop": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (Stop normalization preserving continuationActive and terminationReason without fabricating background_tasks from fullyIdle)"
+      ]
+    },
+    "native.commands": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_install_antigravity.py (13 compiled /pact-* command skills installed cleanly under skills/pact-*/SKILL.md)",
+        "python/tests/test_antigravity_adapter.py (/pact-bootstrap, /pact:pact-bootstrap, /pact:pact-pin-memory, and /pact:pact-prune-memory slash triggers handled)"
+      ]
+    },
+    "native.instruction_file": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity non-claim for .claude/CLAUDE.md instruction channel)",
+        "docs/platforms/antigravity.md (Antigravity loads plugin rules/AGENTS.md and GEMINI.md rather than .claude/CLAUDE.md)"
+      ]
+    },
+    "native.messaging": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (native send_message tool canonicalized to SendMessage)",
+        "python/tests/test_install_antigravity.py (send_message granted to orchestrator, specialists, and read-only reviewers in compiled agents/*.md)"
+      ]
+    },
+    "native.skills": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_install_antigravity.py (34 zero-symlink copied skills, <=24,000-byte SKILL.md wrappers with relative references/full.md, and bundled protocols)"
+      ]
+    },
+    "native.subagents.named": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_install_antigravity.py (13 named personas in agents/*.md with least-privilege tools and inheritMcp: false on read-only reviewers)",
+        "python/tests/test_antigravity_adapter.py (invoke_subagent named subagent dispatch, rootConversationId teammate identity, and PostToolUse child-UUID persona upgrade)"
+      ]
+    },
+    "native.task.board": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_TOOLS binding for TaskCreate/TaskUpdate)",
+        "python/tests/test_antigravity_board.py (generalized MCP PACT board under PACT_HOME/antigravity/board/ as declared replacement)",
+        "docs/platforms/antigravity.md (no native TaskCreate/TaskUpdate task board)"
+      ]
+    },
+    "native.transcript": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity non-claim for Claude Code JSONL transcript format)",
+        "docs/platforms/antigravity.md (Antigravity does not emit Claude Code JSONL transcripts)"
+      ]
+    },
+    "ui.compact.instructions": {
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "status": "declared-unsupported",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (unclaimed compact custom_instructions boundary)",
+        "docs/platforms/antigravity.md (no PreCompact or compaction instruction channel)"
+      ]
+    },
+    "ui.context.inject": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (SessionStart, PreInvocation, and PostInvocation injectSteps systemMessage rendering and pending-queue drain)",
+        "python/tests/test_antigravity_board.py (MCP board messages formatted into injectSteps and acknowledged post-stdout flush)"
+      ]
+    },
+    "ui.notify": {
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "status": "claimed",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (Probe A verified metadata.user_markdown rendering for notify directives with strict key validation and sanitization)"
+      ]
+    }
+  }
+}

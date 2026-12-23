@@ -1,0 +1,337 @@
+{
+  "schemaVersion": 1,
+  "adapter": "antigravity",
+  "evidenceProfile": {
+    "dshVersion": "agy-1.6.1",
+    "profile": "pact-harness native plugin (Tier T2)",
+    "agentPreset": null,
+    "captureScope": "agent",
+    "at": "2026-12-22"
+  },
+  "capabilities": {
+    "event.session.start": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1195",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (SessionStart normalization, activation record, deterministic rootConversationId identity, and quiet unknown-role behavior)",
+        "python/tests/test_antigravity_board.py (SessionStart live MCP board drain and post-stdout acknowledgment)"
+      ],
+      "honestLimit": "Root sessions default to unknown role until /pact-bootstrap or explicit lead identity; child sessions rely on rootConversationId != conversationId for deterministic teammate classification.",
+      "status": "claimed"
+    },
+    "event.session.end": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for SessionEnd)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose SessionEnd)"
+      ],
+      "honestLimit": "Antigravity hooks.json exposes no SessionEnd event, so session_end.py cannot run automatically; use /pact-wrap-up or /pact-pause to checkpoint and reap state.",
+      "status": "declared-unsupported"
+    },
+    "event.prompt.submit": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1196",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (PreInvocation invocationNum==0 prompt.submit normalization, /pact:pact-bootstrap claim, and /pact:pact-pin-memory rewrite)",
+        "python/tests/test_antigravity_board.py (PreInvocation live MCP board message drain)"
+      ],
+      "honestLimit": "Only PreInvocation with invocationNum==0 (or omitted) emits prompt.submit; follow-up model calls (invocationNum > 0) drain queued and board injectSteps without re-running prompt hooks.",
+      "status": "claimed"
+    },
+    "event.tool.pre": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1197",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_conformance.py (direct Claude/Antigravity real vendored git_commit_check staged-secret verdict parity)",
+        "python/tests/test_antigravity_adapter.py (19 live agy 1.6.1 tools and 12 legacy aliases normalized to canonical vocabulary with fail-closed PreToolUse)"
+      ],
+      "honestLimit": "Only git_commit_check is certified enforce by default; other PreToolUse gates remain shadow/blocked, and host-level hook launch/timeout fails open.",
+      "status": "claimed"
+    },
+    "event.tool.post": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1198",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (PostToolUse Probe C run_command stdout extraction, Probe D2 invoke_subagent child-UUID extraction, and pending-queue deferral)"
+      ],
+      "honestLimit": "PostToolUse.result is parsed strictly for verified run_command stdout/exit code and invoke_subagent child UUIDs; ask_question and other tools keep tool.result=None, and PostToolUse stdout cannot emit injectSteps directly (notices drain on PostInvocation/PreInvocation).",
+      "status": "claimed"
+    },
+    "event.tool.fail": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1199",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (PostToolUse explicit error and non-zero Probe C run_command exit code synthesized into tool.fail)"
+      ],
+      "honestLimit": "Non-zero run_command exit codes and explicit PostToolUse error fields emit tool.fail; ABI §4 preserves error as a dict object rather than a bare string.",
+      "status": "claimed"
+    },
+    "event.agent.spawn.pre": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1200",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (invoke_subagent multi-spec and swarm(action='add') PreToolUse upgraded to agent.spawn.pre with collision-free event IDs)"
+      ],
+      "honestLimit": "Derived from PreToolUse on invoke_subagent and swarm(action='add'), not a distinct host event; dispatch_gate stays shadow/blocked without a native task board.",
+      "status": "claimed"
+    },
+    "event.agent.start": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for SubagentStart)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose SubagentStart)"
+      ],
+      "honestLimit": "No native SubagentStart hook exists (and child SessionStart races ~23ms ahead of parent PostToolUse); deterministic rootConversationId teammate pinning plus parent PostToolUse child-UUID persona upgrade mitigate identity without fabricating SubagentStart.",
+      "status": "declared-unsupported"
+    },
+    "event.agent.stop": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for SubagentStop)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose SubagentStop)"
+      ],
+      "honestLimit": "No native SubagentStop hook exists; child Stop fires on every idle turn, so validate_handoff.py stays disabled and MCP pact_task_update owns durable 6-field HANDOFF validation and agent_handoff journaling.",
+      "status": "declared-unsupported"
+    },
+    "event.agent.idle": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for TeammateIdle)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose TeammateIdle)"
+      ],
+      "honestLimit": "No TeammateIdle hook exists on Antigravity; coordinate idle/completion transitions via native send_message, MCP board messages drained on PostInvocation/PreInvocation, and session journals.",
+      "status": "declared-unsupported"
+    },
+    "event.task.completed": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for TaskCompleted)",
+        "docs/platforms/antigravity.md (Antigravity has no native task board or TaskCompleted hook)"
+      ],
+      "honestLimit": "No native TaskCompleted hook exists; MCP pact_task_update emits canonical task_created and agent_handoff journal events under PACT_HOME/antigravity/board/.",
+      "status": "declared-unsupported"
+    },
+    "event.compact.pre": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for PreCompact)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose PreCompact)"
+      ],
+      "honestLimit": "Antigravity exposes no PreCompact hook; checkpoint state manually with /pact-refresh or /pact-pause before starting a fresh session.",
+      "status": "declared-unsupported"
+    },
+    "event.compact.post": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for PostCompact)",
+        "docs/platforms/antigravity.md (Antigravity hooks.json does not expose PostCompact)"
+      ],
+      "honestLimit": "Antigravity exposes no PostCompact hook; postcompact_archive.py cannot run automatically.",
+      "status": "declared-unsupported"
+    },
+    "event.turn.stop": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1201",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (Stop normalization preserving continuationActive and terminationReason without fabricating background_tasks from fullyIdle)"
+      ],
+      "honestLimit": "agy 1.6.1 Stop reports boolean fullyIdle rather than structured background_tasks[] or session_crons[], so stop_background_gate stays shadow/blocked.",
+      "status": "claimed"
+    },
+    "control.tool.veto": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1203",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_conformance.py (real vendored git_commit_check staged-secret deny parity)",
+        "python/tests/test_install_antigravity.py (pure-stdlib fail-closed shim emits PreToolUse deny at exit 0 on startup/import/config crash)",
+        "python/tests/test_antigravity_adapter.py (PreToolUse deny rendering and fail-closed argparse/stdin/worker handling)"
+      ],
+      "honestLimit": "Proof covers explicit exit-0 protojson deny inside the shim/bridge; host-level hook launch failures or hook timeouts still fail open in agy, so native approval remains important for high assurance.",
+      "status": "claimed"
+    },
+    "control.tool.ask": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1204",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (PreToolUse Directive.ask rendered directly as decision='ask' without downgrading to allow)"
+      ],
+      "honestLimit": "Antigravity renders PreToolUse decision='ask' via native confirmation UI; PostToolUse does not surface ask_question reply payloads back to hooks (Probe E3).",
+      "status": "claimed"
+    },
+    "control.tool.cancel": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (unclaimed pre-dispatch cancellation boundary)",
+        "docs/platforms/antigravity.md (PreToolUse veto prevents dispatch; no in-flight cancellation hook)"
+      ],
+      "honestLimit": "PreToolUse deny prevents dispatch; no Antigravity hook cancels an already-running tool call.",
+      "status": "declared-unsupported"
+    },
+    "control.turn.block": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1205",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (Stop enforced block emits decision='continue' strictly when not continuationActive and terminationReason in {'', 'NO_TOOL_CALL'}; PreInvocation block emits terminationBehavior='terminate')"
+      ],
+      "honestLimit": "Stop continuation is strictly gated on non-continuation NO_TOOL_CALL turns and never overrides USER_CANCELED, ERROR, or MAX_STEPS; Stop emits decision='allow' on all allow paths.",
+      "status": "claimed"
+    },
+    "control.turn.steer": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (unclaimed mid-turn steering boundary)",
+        "docs/platforms/antigravity.md (no true mid-turn steering hook on Antigravity)"
+      ],
+      "honestLimit": "Turn-end Stop continue and PostInvocation/PreInvocation injectSteps deliver feedback at turn/invocation boundaries, not true mid-turn steering.",
+      "status": "declared-unsupported"
+    },
+    "control.spawn.inject": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (unclaimed spawn-time context injection boundary)",
+        "docs/platforms/antigravity.md (no PreToolUse spawn-payload mutation channel on Antigravity)"
+      ],
+      "honestLimit": "PreToolUse cannot mutate invoke_subagent prompts in flight; child context is supplied via the dispatch Prompt, bundled agent persona files, and child SessionStart/PreInvocation injectSteps.",
+      "status": "declared-unsupported"
+    },
+    "ui.context.inject": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1207",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (SessionStart, PreInvocation, and PostInvocation injectSteps systemMessage rendering and pending-queue drain)",
+        "python/tests/test_antigravity_board.py (MCP board messages formatted into injectSteps and acknowledged post-stdout flush)"
+      ],
+      "honestLimit": "injectSteps is accepted on SessionStart, PreInvocation, and PostInvocation only; PostToolUse and Stop directives queue to antigravity-pending-<session>.jsonl and drain on the next invocation hook.",
+      "status": "claimed"
+    },
+    "ui.notify": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1208",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (Probe A verified metadata.user_markdown rendering for notify directives with strict key validation and sanitization)"
+      ],
+      "honestLimit": "Notify directives render via injectSteps systemMessage metadata.user_markdown (bounded to SYSTEM_MESSAGE_MAX_CHARS) on SessionStart, PreInvocation, and PostInvocation; PostToolUse notices drain on the subsequent invocation hook.",
+      "status": "claimed"
+    },
+    "ui.compact.instructions": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (unclaimed compact custom_instructions boundary)",
+        "docs/platforms/antigravity.md (no PreCompact or compaction instruction channel)"
+      ],
+      "honestLimit": "Antigravity exposes neither PreCompact nor a compaction custom_instructions channel; recovery uses session journals, MCP board state, and /pact-refresh.",
+      "status": "declared-unsupported"
+    },
+    "native.task.board": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_TOOLS binding for TaskCreate/TaskUpdate)",
+        "python/tests/test_antigravity_board.py (generalized MCP PACT board under PACT_HOME/antigravity/board/ as declared replacement)",
+        "docs/platforms/antigravity.md (no native TaskCreate/TaskUpdate task board)"
+      ],
+      "honestLimit": "Antigravity has no native Claude-style task board; the generalized MCP PACT board (pact_team_*, pact_task_*, pact_message_* under PACT_HOME/antigravity/board/) is the executable replacement without inferring native.task.board.",
+      "status": "declared-unsupported"
+    },
+    "native.messaging": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1213",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_antigravity_adapter.py (native send_message tool canonicalized to SendMessage)",
+        "python/tests/test_install_antigravity.py (send_message granted to orchestrator, specialists, and read-only reviewers in compiled agents/*.md)"
+      ],
+      "honestLimit": "Native send_message delivers directly at turn start without populating PACT_HOME/teams/<team>/inboxes/*.json (which remain static empty existence witnesses); durable board messages use MCP pact_message_* with hook drain/ack.",
+      "status": "claimed"
+    },
+    "native.skills": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1214",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_install_antigravity.py (34 zero-symlink copied skills, <=24,000-byte SKILL.md wrappers with relative references/full.md, and bundled protocols)"
+      ],
+      "honestLimit": "All 34 skills (21 copied vendored + 13 compiled commands) are installed with zero symlinks because agy 1.6.1 skips external symlinks; bodies exceeding 24,000 bytes are split into SKILL.md + references/full.md.",
+      "status": "claimed"
+    },
+    "native.commands": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1215",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_install_antigravity.py (13 compiled /pact-* command skills installed cleanly under skills/pact-*/SKILL.md)",
+        "python/tests/test_antigravity_adapter.py (/pact-bootstrap, /pact:pact-bootstrap, /pact:pact-pin-memory, and /pact:pact-prune-memory slash triggers handled)"
+      ],
+      "honestLimit": "Claude-only telegram-setup is excluded; plugin-namespaced /pact:pact-* invocations are supported alongside bare /pact-* slash commands.",
+      "status": "claimed"
+    },
+    "native.subagents.named": {
+      "declaredBy": "python/src/pact_harness/adapters/antigravity.py:1216",
+      "rung": "CP3",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_install_antigravity.py (13 named personas in agents/*.md with least-privilege tools and inheritMcp: false on read-only reviewers)",
+        "python/tests/test_antigravity_adapter.py (invoke_subagent named subagent dispatch, rootConversationId teammate identity, and PostToolUse child-UUID persona upgrade)"
+      ],
+      "honestLimit": "Named subagents run concurrently with deterministic teammate role via rootConversationId; exact persona TypeName upgrades lazily after parent PostToolUse (~23ms race window after child SessionStart).",
+      "status": "claimed"
+    },
+    "native.transcript": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity non-claim for Claude Code JSONL transcript format)",
+        "docs/platforms/antigravity.md (Antigravity does not emit Claude Code JSONL transcripts)"
+      ],
+      "honestLimit": "Antigravity uses its own trajectory/conversation store rather than Claude Code's JSONL transcript format, so native.transcript is intentionally unclaimed.",
+      "status": "declared-unsupported"
+    },
+    "native.instruction_file": {
+      "declaredBy": "docs/platforms/antigravity.md (Unsupported capability declarations)",
+      "rung": "CP1",
+      "evidenceClass": "A",
+      "witnesses": [
+        "python/tests/test_docs_unsupported.py (Antigravity non-claim for .claude/CLAUDE.md instruction channel)",
+        "docs/platforms/antigravity.md (Antigravity loads plugin rules/AGENTS.md and GEMINI.md rather than .claude/CLAUDE.md)"
+      ],
+      "honestLimit": "Antigravity loads plugin rules/AGENTS.md and GEMINI.md rather than .claude/CLAUDE.md; native.instruction_file stays unclaimed while CLAUDE.md pin-gate edits are still normalized when targeted.",
+      "status": "declared-unsupported"
+    }
+  }
+}
