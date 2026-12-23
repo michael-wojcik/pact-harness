@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1852  # re-measured after the Round-38 test-only native /tmp alias-lock fixture portability truth-test edits on the integrated PR #64 worktree (including this new bounded truth guard; the declared skip inventory is unchanged): fresh `pytest --collect-only -q python/tests -p no:cacheprovider` reported 1852 tests collected
+P8_COLLECTED = 1888  # re-measured at the landed v4.9.9-absorption source HEAD f76d32e after the post-Round-38 upstream-absorption, DSH/runtime witness and evidence version-label test and source edits on this worktree (the declared skip inventory is unchanged): fresh `pytest --collect-only -q python/tests -p no:cacheprovider` reported 1888 tests collected
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
