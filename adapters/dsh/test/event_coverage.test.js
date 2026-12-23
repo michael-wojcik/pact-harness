@@ -628,7 +628,12 @@ test('the TaskCompleted frame carries the lead session, team, owner and env root
   assert.equal(event.session.cwd, PROJECT_DIR);
   assert.equal(event.session.project_dir, PROJECT_DIR);
   assert.equal(event.team.name, LEAD_TEAM);
-  assert.deepEqual(event.actor, { role: 'teammate', name: 'architect', type: 'architect' });
+  // C1: the synthesized event is the root-session system projection of the
+  // mirrored ledger revision, not a teammate-authored frame. It names the owner
+  // but carries no actor.type, so the Python frame has no agent_type and the
+  // v4.9.9 emitter writes the handoff itself instead of stepping aside.
+  assert.deepEqual(event.actor, { role: 'unknown', name: 'architect' });
+  assert.equal('type' in event.actor, false);
   assert.equal(event.task.id, 'task-2');
   assert.equal(event.task.subject, 'the subject');
   assert.equal(event.task.team_name, LEAD_TEAM);

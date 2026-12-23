@@ -327,9 +327,20 @@ export function sessionEventOf(session) {
  * Build a task-completed event from a committed team task revision.
  *
  * The event belongs to the LEAD session (the one the post gates and the harvest
- * read), while the actor and teammate_name are the task owner. `teamName` is
- * the session team minted from that same lead session id; it is passed in so
- * the caller never re-derives it from a task snapshot that has no team field.
+ * read), while the task attribution stays the owner (`task.owner`,
+ * `task.teammate_name`). `teamName` is the session team minted from that same
+ * lead session id; it is passed in so the caller never re-derives it from a
+ * task snapshot that has no team field.
+ *
+ * The actor is the root-session SYSTEM projection of the mirrored ledger
+ * revision, not a teammate-authored hook frame: the bridge synthesized it in
+ * the lead session and no teammate hook process authored it. So it carries
+ * `role: 'unknown'` and NO `type` -- the Python actor projection then omits
+ * `agent_type`, which is what the vendored v4.9.9 `agent_handoff_emitter`
+ * needs to emit the one `agent_handoff` row itself. A teammate-typed actor
+ * here would present a synthesized lead-session frame as an in-process
+ * teammate completion, and v4.9.9's step-aside would defer the row to the
+ * lead-side emit that DSH's child-session TaskUpdate frames never reach.
  */
 export function taskEvent(task, session, teamName) {
   const owner = String(task?.owner ?? task?.ownerName ?? '');
@@ -340,7 +351,7 @@ export function taskEvent(task, session, teamName) {
     at: new Date().toISOString(),
     adapter: 'dsh',
     session: sessionEventOf(session),
-    actor: { role: 'teammate', name: sanitizeId(owner), type: sanitizeId(owner) },
+    actor: { role: 'unknown', name: sanitizeId(owner) },
     team: { name: String(teamName ?? '') },
     task: {
       id: sanitizeId(task?.id),
