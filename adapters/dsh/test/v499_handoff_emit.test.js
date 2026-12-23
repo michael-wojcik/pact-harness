@@ -105,9 +105,22 @@ function makeWorker(stateRoot) {
   });
 }
 
+// The worker binds the hook socket under `<stateRoot>/pact-harness/`, so an
+// inherited TMPDIR with a long macOS per-user path overflows AF_UNIX's
+// 104-byte sun_path. Pin fixtures to a short root regardless of TMPDIR.
+function shortTempDir(prefix) {
+  const candidates = process.platform === 'darwin' ? ['/private/tmp', '/tmp'] : ['/tmp', '/private/tmp'];
+  for (const base of candidates) {
+    try {
+      if (fs.statSync(base).isDirectory()) return fs.mkdtempSync(path.join(base, prefix));
+    } catch { /* try the next candidate */ }
+  }
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
 function makeFixture(prefix = 'pact-v499') {
-  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix + '-'));
-  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix + '-p-'));
+  const stateRoot = shortTempDir(prefix + '-');
+  const projectDir = shortTempDir(prefix + '-p-');
   return {
     stateRoot,
     projectDir,
