@@ -1,0 +1,1480 @@
+#!/usr/bin/env python3
+"""Fail-closed release control plane for pact-harness (stdlib only).
+
+The release lane runs automatically for pushes to `main` and for `v*` tag
+pushes.  This module owns the decisions that must be testable without a live
+GitHub, PyPI or npm account:
+
+* manifest versions must agree and be a strict stable semver;
+* the merged/tagged commit must be a valid next release or an exact same-commit
+  recovery of the highest stable tag;
+* a PR/branch must carry a version strictly ahead of every published stable tag;
+* CHANGELOG sections are validated and extracted without a fallback;
+* registry and GitHub release state are compared byte-for-byte before any
+  irreversible mutation.
+
+All network and git mutations happen through the CLI subcommands used by the
+workflows.  Tests inject fakes for HTTP and packers, and use temporary git
+repositories for tag creation/push.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import base64
+import binascii
+import hashlib
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+import urllib.error as urlerror
+import urllib.request as urlrequest
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+STABLE_SEMVER_PATTERN = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+STABLE_SEMVER_RE = re.compile(r"^" + STABLE_SEMVER_PATTERN + r"$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+HEX_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+NPM_PACKAGE_RE = re.compile(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$")
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+REMOTE_RE = re.compile(r"^(?!-)[A-Za-z0-9._-]+$")
+OUTPUT_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+VERSION_LIKE_TAG_RE = re.compile(r"^[vV]?[0-9]")
+PYPI_PROJECT = "pact-harness"
+NPM_PACKAGE = "@pact-harness/dsh"
+NPM_REGISTRY = "https://registry.npmjs.org"
+PYPI_API_BASE = "https://pypi.org"
+GITHUB_API_BASE = "https://api.github.com"
+GITHUB_USER_AGENT = "pact-harness-release-lane"
+
+
+class ReleaseError(RuntimeError):
+    """A release invariant did not hold; the lane must fail closed."""
+
+
+# ---------------------------------------------------------------------------
+# Versions and manifests
+# ---------------------------------------------------------------------------
+
+
+def parse_stable_semver(value: object) -> tuple[int, int, int]:
+    """Parse strict stable semver (no v prefix, prerelease or leading zero)."""
+    if not isinstance(value, str):
+        raise ReleaseError(f"version is not a string: {value!r}")
+    if STABLE_SEMVER_RE.fullmatch(value) is None:
+        raise ReleaseError(f"not a strict stable semver: {value!r}")
+    try:
+        major, minor, patch = (int(part) for part in value.split("."))
+    except (TypeError, ValueError) as exc:
+        raise ReleaseError(f"not a strict stable semver: {value!r}") from exc
+    return (major, minor, patch)
+
+
+def stable_version_from_tag(tag: object) -> str | None:
+    """Return the version for a strict `vN.N.N` tag, else None."""
+    if not isinstance(tag, str) or not tag.startswith("v"):
+        return None
+    version = tag[1:]
+    if STABLE_SEMVER_RE.fullmatch(version) is None:
+        return None
+    return version
+
+
+def validate_tag(tag: object) -> str:
+    version = stable_version_from_tag(tag)
+    if version is None:
+        raise ReleaseError(f"not a strict stable release tag: {tag!r}")
+    parse_stable_semver(version)
+    return version
+
+
+def validate_sha(value: object) -> str:
+    if not isinstance(value, str) or SHA_RE.fullmatch(value) is None:
+        raise ReleaseError(f"not a full lowercase git object id: {value!r}")
+    return value
+
+
+def read_pyproject_version(path: Path) -> str:
+    try:
+        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
+        raise ReleaseError(f"cannot read pyproject.toml at {path}: {exc}") from exc
+    project = data.get("project")
+    if not isinstance(project, dict) or "version" not in project:
+        raise ReleaseError(f"{path} has no project.version")
+    version = project["version"]
+    parse_stable_semver(version)
+    return version
+
+
+def read_json_version(path: Path, key: str = "version") -> str:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ReleaseError(f"cannot read JSON manifest at {path}: {exc}") from exc
+    if not isinstance(data, dict) or key not in data:
+        raise ReleaseError(f"{path} has no {key!r} field")
+    version = data[key]
+    parse_stable_semver(version)
+    return version
+
+
+def read_package_version(path: Path) -> str:
+    """Read __version__ from a Python literal assignment, never computed code."""
+    path = Path(path)
+    try:
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+    except (OSError, SyntaxError, ValueError) as exc:
+        raise ReleaseError(f"cannot parse package module at {path}: {exc}") from exc
+    found: list[str] = []
+    for node in tree.body:
+        targets: list[str] = []
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            targets = [target.id for target in node.targets if isinstance(target, ast.Name)]
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            targets = [node.target.id]
+            value = node.value
+        else:
+            continue
+        if "__version__" not in targets:
+            continue
+        if value is None:
+            raise ReleaseError(f"{path}: __version__ is not assigned a literal string")
+        try:
+            literal = ast.literal_eval(value)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as exc:
+            raise ReleaseError(f"{path}: __version__ is not a literal string: {exc}") from exc
+        if not isinstance(literal, str):
+            raise ReleaseError(f"{path}: __version__ must be a string literal, got {type(literal).__name__}")
+        parse_stable_semver(literal)
+        found.append(literal)
+    if not found:
+        raise ReleaseError(f"{path}: no top-level __version__ assignment")
+    if len(set(found)) != 1:
+        raise ReleaseError(f"{path}: conflicting __version__ assignments: {sorted(set(found))}")
+    return found[0]
+
+
+def read_manifest_versions(root: Path) -> dict[str, str]:
+    root = Path(root)
+    return {
+        "harness": read_pyproject_version(root / "python" / "pyproject.toml"),
+        "adapter": read_json_version(root / "adapters" / "dsh" / "package.json"),
+        "package": read_package_version(root / "python" / "src" / "pact_harness" / "__init__.py"),
+    }
+
+
+def resolve_manifest_version(root: Path) -> str:
+    """Return the single agreed manifest version, or fail closed."""
+    versions = read_manifest_versions(root)
+    if len(set(versions.values())) != 1:
+        detail = ", ".join(f"{name}={value}" for name, value in versions.items())
+        raise ReleaseError(f"manifest versions disagree: {detail}")
+    version = next(iter(versions.values()))
+    parse_stable_semver(version)
+    return version
+
+
+# ---------------------------------------------------------------------------
+# Remote tag parsing and release decisions
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RemoteTag:
+    name: str
+    object_sha: str
+    peeled_sha: str | None = None
+
+    @property
+    def commit_sha(self) -> str:
+        # An annotated tag advertises a peeled commit; a lightweight tag points
+        # straight at the commit.  Only the peeled object proves the commit.
+        return self.peeled_sha if self.peeled_sha is not None else self.object_sha
+
+
+@dataclass(frozen=True)
+class TagState:
+    stable: Mapping[str, RemoteTag]
+    malformed: tuple[str, ...] = ()
+
+    def max_version(self) -> str | None:
+        if not self.stable:
+            return None
+        return max(self.stable, key=lambda version: parse_stable_semver(version))
+
+    def max_tag(self) -> str | None:
+        version = self.max_version()
+        return None if version is None else "v" + version
+
+
+def parse_tag_listing(text: str) -> list[RemoteTag]:
+    """Parse `git ls-remote --tags` output, including ^{} peeled entries."""
+    if not isinstance(text, str):
+        raise ReleaseError("tag listing is not text")
+    entries: dict[str, dict[str, str | None]] = {}
+    for line_number, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip():
+            continue
+        if "\t" not in raw:
+            raise ReleaseError(f"malformed tag listing line {line_number}: missing tab")
+        sha, separator, ref = raw.partition("\t")
+        if not separator:
+            raise ReleaseError(f"malformed tag listing line {line_number}: missing tab")
+        if SHA_RE.fullmatch(sha) is None:
+            raise ReleaseError(f"malformed tag listing line {line_number}: invalid object id")
+        if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in ref):
+            raise ReleaseError(f"malformed tag listing line {line_number}: invalid ref characters")
+        if not ref.startswith("refs/tags/"):
+            raise ReleaseError(f"malformed tag listing line {line_number}: not a tag ref")
+        name = ref[len("refs/tags/") :]
+        peeled = name.endswith("^{}")
+        if peeled:
+            name = name[:-3]
+        if not name:
+            raise ReleaseError(f"malformed tag listing line {line_number}: empty tag name")
+        entry = entries.setdefault(name, {"object": None, "peeled": None})
+        field = "peeled" if peeled else "object"
+        if entry[field] is not None and entry[field] != sha:
+            raise ReleaseError(f"conflicting tag listing entry for {name!r}")
+        if entry[field] is not None:
+            raise ReleaseError(f"duplicate tag listing entry for {name!r}")
+        entry[field] = sha
+    tags: list[RemoteTag] = []
+    for name in sorted(entries):
+        entry = entries[name]
+        if entry["object"] is None:
+            raise ReleaseError(f"peeled entry without tag object for {name!r}")
+        tags.append(RemoteTag(name=name, object_sha=str(entry["object"]), peeled_sha=entry["peeled"]))
+    return tags
+
+
+def classify_tags(tags: list[RemoteTag]) -> TagState:
+    """Keep strict stable vN.N.N tags; fail closed on malformed version tags."""
+    stable: dict[str, RemoteTag] = {}
+    malformed: list[str] = []
+    for tag in tags:
+        if not isinstance(tag, RemoteTag):
+            raise ReleaseError("tag collection contains a non-RemoteTag entry")
+        version = stable_version_from_tag(tag.name)
+        if version is not None:
+            stable[version] = tag
+        elif VERSION_LIKE_TAG_RE.match(tag.name) is not None:
+            malformed.append(tag.name)
+    if malformed:
+        raise ReleaseError("malformed version-like release tag refs: " + ", ".join(sorted(malformed)))
+    return TagState(stable=stable, malformed=tuple(sorted(malformed)))
+
+
+@dataclass(frozen=True)
+class Decision:
+    mode: str
+    decision: str
+    action: str
+    version: str
+    tag: str
+    event_sha: str
+    max_tag: str | None
+    tag_commit: str | None
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class PrReadiness:
+    ready: bool
+    version: str
+    max_tag: str | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _tag_state_from_text(tags_text: str) -> TagState:
+    return classify_tags(parse_tag_listing(tags_text))
+
+
+def decide_release(
+    root: Path,
+    tags_text: str,
+    *,
+    mode: str,
+    event_sha: str,
+    event_tag: str | None = None,
+) -> Decision:
+    """Decide create/recovery for a main-branch push or a tag push."""
+    if mode not in ("main", "tag"):
+        raise ReleaseError(f"unsupported release mode: {mode!r}")
+    event_sha = validate_sha(event_sha)
+    candidate = resolve_manifest_version(root)
+    candidate_parts = parse_stable_semver(candidate)
+    state = _tag_state_from_text(tags_text)
+    max_version = state.max_version()
+    max_tag = state.max_tag()
+    target_tag = "v" + candidate
+    target = state.stable.get(candidate)
+
+    if mode == "main":
+        if max_version is None or candidate_parts > parse_stable_semver(max_version):
+            if target is not None:
+                # Unreachable if max_version is computed correctly, but keep an
+                # explicit invariant in case the tag state changes shape.
+                raise ReleaseError(f"inconsistent tag state for target {target_tag}")
+            return Decision(
+                mode="main",
+                decision="create",
+                action="create-tag",
+                version=candidate,
+                tag=target_tag,
+                event_sha=event_sha,
+                max_tag=max_tag,
+                tag_commit=None,
+                reason=(
+                    f"manifest version {candidate} is ahead of every stable release tag"
+                    if max_tag is None
+                    else f"manifest version {candidate} is ahead of {max_tag}"
+                ),
+            )
+        if candidate == max_version:
+            if target is None:
+                raise ReleaseError(f"highest stable tag {max_tag} is missing from the tag map")
+            commit = target.commit_sha
+            if commit != event_sha:
+                raise ReleaseError(
+                    f"tag {target_tag} resolves to {commit}, not the event commit {event_sha}"
+                )
+            return Decision(
+                mode="main",
+                decision="recovery",
+                action="reuse-tag",
+                version=candidate,
+                tag=target_tag,
+                event_sha=event_sha,
+                max_tag=max_tag,
+                tag_commit=commit,
+                reason="highest stable tag already points at the event commit; recover without moving it",
+            )
+        raise ReleaseError(
+            f"stale version {candidate}: highest stable release tag is {max_tag}; "
+            "a lower version is never republished even when an old tag shares the commit"
+        )
+
+    # Tag push mode: the event tag itself must match manifests and be the
+    # highest stable tag, peeled to the event commit.
+    if event_tag is None:
+        raise ReleaseError("tag mode requires --event-tag")
+    validate_tag(event_tag)
+    if event_tag != target_tag:
+        raise ReleaseError(
+            f"event tag {event_tag} does not match manifest version {candidate} ({target_tag})"
+        )
+    if max_version is None or candidate != max_version:
+        if max_version is not None and candidate_parts < parse_stable_semver(max_version):
+            raise ReleaseError(
+                f"event tag {event_tag} is stale: highest stable release tag is {max_tag}"
+            )
+        raise ReleaseError(f"event tag {event_tag} is not the highest fetched stable release tag")
+    if target is None:
+        raise ReleaseError(f"event tag {event_tag} is missing from the fetched tag listing")
+    commit = target.commit_sha
+    if commit != event_sha:
+        raise ReleaseError(
+            f"event tag {event_tag} peels to {commit}, not the event commit {event_sha}"
+        )
+    return Decision(
+        mode="tag",
+        decision="recovery",
+        action="reuse-tag",
+        version=candidate,
+        tag=target_tag,
+        event_sha=event_sha,
+        max_tag=max_tag,
+        tag_commit=commit,
+        reason="event tag matches manifests and peels to the event commit",
+    )
+
+
+def check_pr(root: Path, tags_text: str) -> PrReadiness:
+    """PR readiness: version ahead of every stable tag and nonempty release notes."""
+    candidate = resolve_manifest_version(root)
+    state = _tag_state_from_text(tags_text)
+    max_version = state.max_version()
+    max_tag = state.max_tag()
+    if max_version is not None and parse_stable_semver(candidate) <= parse_stable_semver(max_version):
+        raise ReleaseError(
+            f"version {candidate} must be strictly greater than highest stable release tag {max_tag}"
+        )
+    # Catch a missing, duplicate, or empty section on the PR before merge. The
+    # release lane still extracts and validates the same notes at publish time.
+    changelog_notes_from_root(root, candidate)
+    return PrReadiness(ready=True, version=candidate, max_tag=max_tag)
+
+
+def decision_outputs(decision: Decision) -> dict[str, str]:
+    return {
+        "decision": decision.decision,
+        "action": decision.action,
+        "version": decision.version,
+        "tag": decision.tag,
+        "event_sha": decision.event_sha,
+        "max_tag": decision.max_tag or "",
+    }
+
+
+# ---------------------------------------------------------------------------
+# CHANGELOG notes
+# ---------------------------------------------------------------------------
+
+_CHANGELOG_END_RE = re.compile(r"^#{1,2}(?:[ \t]|$)", re.MULTILINE)
+
+
+def changelog_notes(text: str, version: str) -> str:
+    """Extract the nonempty ## vVERSION section up to the next #/## heading."""
+    parse_stable_semver(version)
+    if not isinstance(text, str):
+        raise ReleaseError("CHANGELOG is not text")
+    heading = re.compile(r"^## v" + re.escape(version) + r"(?=$|\s|:(?:\s|$))", re.MULTILINE)
+    matches = list(heading.finditer(text))
+    if not matches:
+        raise ReleaseError(f"CHANGELOG has no '## v{version}' section")
+    if len(matches) > 1:
+        raise ReleaseError(f"CHANGELOG has more than one '## v{version}' section")
+    match = matches[0]
+    line_end = text.find("\n", match.end())
+    body_start = len(text) if line_end == -1 else line_end + 1
+    following = _CHANGELOG_END_RE.search(text, body_start)
+    end = following.start() if following is not None else len(text)
+    notes = text[body_start:end].strip()
+    if not notes:
+        raise ReleaseError(f"CHANGELOG section '## v{version}' is empty")
+    return notes
+
+
+def changelog_notes_from_root(root: Path, version: str) -> str:
+    parse_stable_semver(version)
+    path = Path(root) / "CHANGELOG.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ReleaseError(f"cannot read CHANGELOG at {path}: {exc}") from exc
+    return changelog_notes(text, version)
+
+
+# ---------------------------------------------------------------------------
+# GitHub Actions output and JSON files
+# ---------------------------------------------------------------------------
+
+
+def write_github_output(path: str | Path, values: Mapping[str, str]) -> None:
+    """Append validated single-line key=value pairs to a GITHUB_OUTPUT file."""
+    if not isinstance(values, Mapping):
+        raise ReleaseError("GitHub output values must be a mapping")
+    rendered: list[str] = []
+    for key, value in values.items():
+        if not isinstance(key, str) or OUTPUT_KEY_RE.fullmatch(key) is None:
+            raise ReleaseError(f"invalid GitHub output key: {key!r}")
+        if not isinstance(value, str) or any(char in value for char in ("\n", "\r", "\0")):
+            raise ReleaseError(f"invalid GitHub output value for {key}")
+        rendered.append(f"{key}={value}\n")
+    try:
+        with Path(path).open("a", encoding="utf-8", newline="") as handle:
+            handle.write("".join(rendered))
+    except OSError as exc:
+        raise ReleaseError(f"cannot write GitHub output at {path}: {exc}") from exc
+
+
+def _write_text(path: Path, content: str) -> None:
+    try:
+        Path(path).write_text(content, encoding="utf-8")
+    except OSError as exc:
+        raise ReleaseError(f"cannot write {path}: {exc}") from exc
+
+
+def _read_json_file(path: str | Path, what: str) -> Any:
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ReleaseError(f"cannot read {what} at {path}: {exc}") from exc
+    try:
+        return json.loads(raw)
+    except ValueError as exc:
+        raise ReleaseError(f"{what} at {path} is not valid JSON: {exc}") from exc
+
+
+def _decode_json(body: bytes, what: str) -> Any:
+    if not isinstance(body, (bytes, bytearray)):
+        raise ReleaseError(f"{what} response body is not bytes")
+    try:
+        return json.loads(bytes(body).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ReleaseError(f"{what} is not valid JSON: {exc}") from exc
+
+
+def _load_decision(path: str | Path) -> dict[str, Any]:
+    data = _read_json_file(path, "release decision")
+    if not isinstance(data, dict):
+        raise ReleaseError(f"release decision at {path} is not an object")
+    required = ("mode", "decision", "action", "version", "tag", "event_sha", "max_tag", "tag_commit", "reason")
+    for key in required:
+        if key not in data:
+            raise ReleaseError(f"release decision at {path} is missing {key!r}")
+    if data["mode"] not in ("main", "tag"):
+        raise ReleaseError("release decision has an invalid mode")
+    if data["decision"] not in ("create", "recovery"):
+        raise ReleaseError("release decision has an invalid decision")
+    if data["action"] not in ("create-tag", "reuse-tag"):
+        raise ReleaseError("release decision has an invalid action")
+    if (data["decision"], data["action"]) not in (("create", "create-tag"), ("recovery", "reuse-tag")):
+        raise ReleaseError("release decision action does not match its decision")
+    version = data["version"]
+    parse_stable_semver(version)
+    if data["tag"] != "v" + version:
+        raise ReleaseError("release decision tag does not match version")
+    validate_sha(data["event_sha"])
+    if data["max_tag"] is not None:
+        validate_tag(data["max_tag"])
+    if data["tag_commit"] is not None:
+        validate_sha(data["tag_commit"])
+    if data["decision"] == "create" and data["tag_commit"] is not None:
+        raise ReleaseError("a create decision cannot carry a tag commit")
+    if data["decision"] == "recovery" and data["tag_commit"] is None:
+        raise ReleaseError("a recovery decision must carry the resolved tag commit")
+    if data["decision"] == "recovery" and data["tag_commit"] != data["event_sha"]:
+        raise ReleaseError("a recovery decision must reuse a tag at the event commit")
+    if not isinstance(data["reason"], str) or not data["reason"].strip():
+        raise ReleaseError("release decision has no reason")
+    return data
+
+
+_DECISION_COMPARE_KEYS = ("mode", "decision", "action", "version", "tag", "event_sha", "max_tag", "tag_commit")
+
+
+def compare_decisions(first: str | Path, second: str | Path) -> None:
+    left = _load_decision(first)
+    right = _load_decision(second)
+    differing = [key for key in _DECISION_COMPARE_KEYS if left.get(key) != right.get(key)]
+    if differing:
+        detail = ", ".join(f"{key}: {left.get(key)!r} != {right.get(key)!r}" for key in differing)
+        raise ReleaseError(f"release decision changed between checks: {detail}")
+
+
+# ---------------------------------------------------------------------------
+# Artifacts and registry planning
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Artifact:
+    name: str
+    size: int
+    sha256: str
+    path: Path
+
+    def digest(self) -> str:
+        return "sha256:" + self.sha256
+
+
+@dataclass(frozen=True)
+class HttpResponse:
+    status: int
+    body: bytes
+
+
+def http_get(url: str, headers: Mapping[str, str] | None = None, *, timeout: float = 30.0) -> HttpResponse:
+    """Minimal fail-closed HTTP GET; non-success responses become statuses."""
+    request_headers = {"User-Agent": GITHUB_USER_AGENT}
+    if headers:
+        request_headers.update(headers)
+    try:
+        request = urlrequest.Request(url, headers=request_headers)
+    except ValueError as exc:
+        raise ReleaseError(f"cannot construct request for {url}: {exc}") from exc
+    try:
+        with urlrequest.urlopen(request, timeout=timeout) as response:
+            return HttpResponse(int(response.status), response.read())
+    except urlerror.HTTPError as exc:
+        return HttpResponse(int(exc.code), b"")
+    except (urlerror.URLError, TimeoutError, OSError) as exc:
+        raise ReleaseError(f"registry/API request failed for {url}: {exc}") from exc
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with Path(path).open("rb") as handle:
+            while True:
+                chunk = handle.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+    except OSError as exc:
+        raise ReleaseError(f"cannot hash {path}: {exc}") from exc
+    return digest.hexdigest()
+
+
+def local_artifacts(dist_dir: Path) -> dict[str, Artifact]:
+    """Inventory dist/ files with exact sizes and SHA-256 digests."""
+    dist_dir = Path(dist_dir)
+    if not dist_dir.is_dir():
+        raise ReleaseError(f"distribution directory does not exist: {dist_dir}")
+    artifacts: dict[str, Artifact] = {}
+    try:
+        children = sorted(dist_dir.iterdir(), key=lambda path: path.name)
+    except OSError as exc:
+        raise ReleaseError(f"cannot list {dist_dir}: {exc}") from exc
+    for path in children:
+        if path.name.startswith("."):
+            continue
+        if path.is_dir():
+            raise ReleaseError(f"unexpected directory inside {dist_dir}: {path.name}")
+        if not path.is_file():
+            raise ReleaseError(f"unexpected non-file inside {dist_dir}: {path.name}")
+        if ARTIFACT_NAME_RE.fullmatch(path.name) is None:
+            raise ReleaseError(f"unsafe distribution artifact name: {path.name!r}")
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            raise ReleaseError(f"cannot stat {path}: {exc}") from exc
+        artifacts[path.name] = Artifact(
+            name=path.name,
+            size=size,
+            sha256=sha256_file(path),
+            path=path,
+        )
+    if not artifacts:
+        raise ReleaseError(f"no distribution artifacts in {dist_dir}")
+    return artifacts
+
+
+@dataclass(frozen=True)
+class RegistryPlan:
+    registry: str
+    version: str
+    state: str  # absent | verified
+    action: str  # publish | skip
+    reason: str
+    url: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _artifact_diff(registry: str, version: str, expected: Mapping[str, str], remote: Mapping[str, str]) -> str:
+    missing = sorted(set(expected) - set(remote))
+    unexpected = sorted(set(remote) - set(expected))
+    mismatched = sorted(name for name in set(expected) & set(remote) if expected[name] != remote[name])
+    parts: list[str] = []
+    if missing:
+        parts.append("missing=" + ",".join(missing))
+    if unexpected:
+        parts.append("unexpected=" + ",".join(unexpected))
+    if mismatched:
+        parts.append("digest-mismatch=" + ",".join(mismatched))
+    return f"{registry} {version} does not match the built artifacts ({'; '.join(parts)})"
+
+
+def plan_pypi(
+    version: str,
+    artifacts: Mapping[str, Artifact],
+    *,
+    project: str = PYPI_PROJECT,
+    api_base: str = PYPI_API_BASE,
+    http_get_fn: Callable[[str, Mapping[str, str] | None], HttpResponse] | None = None,
+) -> RegistryPlan:
+    """Compare PyPI's published files with canonical dist artifacts."""
+    parse_stable_semver(version)
+    if not artifacts:
+        raise ReleaseError("no distribution artifacts supplied for the PyPI preflight")
+    if not isinstance(project, str) or not project or "/" in project or any(ch in project for ch in "\r\n"):
+        raise ReleaseError("invalid PyPI project name")
+    expected: dict[str, str] = {}
+    for name, artifact in artifacts.items():
+        if not isinstance(artifact, Artifact):
+            raise ReleaseError("artifact collection contains a non-Artifact entry")
+        if name != artifact.name:
+            raise ReleaseError(f"artifact key {name!r} does not match artifact name {artifact.name!r}")
+        if not (name.endswith(".whl") or name.endswith(".tar.gz")):
+            raise ReleaseError(f"unexpected distribution artifact for PyPI: {name!r}")
+        if not isinstance(artifact.sha256, str) or HEX_SHA256_RE.fullmatch(artifact.sha256) is None:
+            raise ReleaseError(f"artifact {name!r} has an invalid sha256 digest")
+        expected[name] = artifact.sha256
+    getter = http_get_fn or http_get
+    url = f"{api_base.rstrip('/')}/pypi/{project}/{version}/json"
+    response = getter(url, {"Accept": "application/json"})
+    if not isinstance(response, HttpResponse):
+        raise ReleaseError("PyPI HTTP getter returned an invalid response")
+    if response.status == 404:
+        return RegistryPlan(
+            registry="pypi",
+            version=version,
+            state="absent",
+            action="publish",
+            reason="version is not present on PyPI",
+            url=url,
+        )
+    if response.status != 200:
+        raise ReleaseError(f"PyPI lookup for {project} {version} returned HTTP {response.status}")
+    data = _decode_json(response.body, "PyPI response")
+    if not isinstance(data, dict):
+        raise ReleaseError("PyPI response is not a JSON object")
+    info = data.get("info")
+    if not isinstance(info, dict) or info.get("version") != version:
+        raise ReleaseError(f"PyPI response version does not match requested {version}")
+    urls = data.get("urls")
+    if not isinstance(urls, list) or not urls:
+        raise ReleaseError(f"PyPI version {version} has no published files")
+    remote: dict[str, str] = {}
+    for entry in urls:
+        if not isinstance(entry, dict):
+            raise ReleaseError("PyPI response contains a non-object file entry")
+        filename = entry.get("filename")
+        if not isinstance(filename, str) or ARTIFACT_NAME_RE.fullmatch(filename) is None:
+            raise ReleaseError(f"PyPI response has an invalid filename: {filename!r}")
+        if filename in remote:
+            raise ReleaseError(f"PyPI response lists {filename} more than once")
+        digests = entry.get("digests")
+        if not isinstance(digests, dict):
+            raise ReleaseError(f"PyPI response has no digests for {filename}")
+        digest = digests.get("sha256")
+        if not isinstance(digest, str) or HEX_SHA256_RE.fullmatch(digest) is None:
+            raise ReleaseError(f"PyPI response has an invalid sha256 for {filename}")
+        remote[filename] = digest
+    if remote != expected:
+        raise ReleaseError(_artifact_diff("PyPI", version, expected, remote))
+    return RegistryPlan(
+        registry="pypi",
+        version=version,
+        state="verified",
+        action="skip",
+        reason="every expected PyPI file exists with the exact built SHA-256",
+        url=url,
+    )
+
+
+@dataclass(frozen=True)
+class NpmPack:
+    filename: str
+    integrity: str
+    size: int
+
+
+def sri_sha512(data: bytes) -> str:
+    return "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
+
+
+def validate_sha512_integrity(value: object) -> str:
+    if not isinstance(value, str) or not value.startswith("sha512-"):
+        raise ReleaseError(f"not a sha512 SRI integrity value: {value!r}")
+    encoded = value[len("sha512-") :]
+    if not encoded or any(char.isspace() for char in encoded):
+        raise ReleaseError("sha512 SRI integrity value is malformed")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ReleaseError("sha512 SRI integrity value is not valid base64") from exc
+    if len(raw) != 64 or base64.b64encode(raw).decode("ascii") != encoded:
+        raise ReleaseError("sha512 SRI integrity value is not a canonical 64-byte digest")
+    return value
+
+
+def read_npm_manifest(package_dir: Path) -> dict[str, Any]:
+    path = Path(package_dir) / "package.json"
+    data = _read_json_file(path, "npm package manifest")
+    if not isinstance(data, dict) or not isinstance(data.get("name"), str) or not isinstance(data.get("version"), str):
+        raise ReleaseError(f"{path} must declare string name and version")
+    parse_stable_semver(data["version"])
+    return data
+
+
+def pack_npm(
+    package_dir: Path,
+    *,
+    npm: str = "npm",
+    runner: Callable[..., Any] = subprocess.run,
+) -> NpmPack:
+    """Pack the adapter into a temporary directory and hash the tarball."""
+    package_dir = Path(package_dir)
+    if not (package_dir / "package.json").is_file():
+        raise ReleaseError(f"no package.json in {package_dir}")
+    with tempfile.TemporaryDirectory(prefix="pact-release-npm-") as temporary:
+        destination = Path(temporary)
+        try:
+            proc = runner(
+                [npm, "pack", "--json", "--pack-destination", str(destination)],
+                cwd=str(package_dir),
+                capture_output=True,
+                text=True,
+            )
+        except OSError as exc:
+            raise ReleaseError(f"cannot run npm pack: {exc}") from exc
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            raise ReleaseError("npm pack failed: " + (detail[-1] if detail else f"exit {proc.returncode}"))
+        try:
+            data = json.loads(proc.stdout)
+        except ValueError as exc:
+            raise ReleaseError(f"npm pack output is not valid JSON: {exc}") from exc
+        if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+            raise ReleaseError("npm pack output must be a one-element JSON array")
+        entry = data[0]
+        filename = entry.get("filename")
+        if (
+            not isinstance(filename, str)
+            or Path(filename).name != filename
+            or not filename.endswith(".tgz")
+            or ARTIFACT_NAME_RE.fullmatch(filename) is None
+        ):
+            raise ReleaseError(f"npm pack returned an unsafe filename: {filename!r}")
+        tarball = destination / filename
+        if not tarball.is_file():
+            raise ReleaseError(f"npm pack did not create {filename}")
+        raw = tarball.read_bytes()
+        integrity = sri_sha512(raw)
+        reported = entry.get("integrity")
+        if reported is not None and reported != integrity:
+            raise ReleaseError("npm pack reported integrity does not match the packed tarball bytes")
+        return NpmPack(filename=filename, integrity=integrity, size=len(raw))
+
+
+def plan_npm(
+    version: str,
+    package_dir: Path,
+    *,
+    package: str = NPM_PACKAGE,
+    registry: str = NPM_REGISTRY,
+    http_get_fn: Callable[[str, Mapping[str, str] | None], HttpResponse] | None = None,
+    packer: Callable[[Path], NpmPack] = pack_npm,
+    packed: NpmPack | None = None,
+) -> RegistryPlan:
+    """Compare npm's dist.integrity with a locally packed tarball."""
+    parse_stable_semver(version)
+    if not isinstance(package, str) or NPM_PACKAGE_RE.fullmatch(package) is None:
+        raise ReleaseError(f"invalid npm package name: {package!r}")
+    manifest = read_npm_manifest(package_dir)
+    if manifest["name"] != package:
+        raise ReleaseError(f"package manifest name {manifest['name']!r} does not match {package!r}")
+    if manifest["version"] != version:
+        raise ReleaseError(f"package manifest version {manifest['version']!r} does not match {version!r}")
+    if packed is None:
+        packed = packer(Path(package_dir))
+    if not isinstance(packed, NpmPack):
+        raise ReleaseError("npm packer returned an invalid pack record")
+    validate_sha512_integrity(packed.integrity)
+    getter = http_get_fn or http_get
+    encoded = package.replace("/", "%2F")
+    url = f"{registry.rstrip('/')}/{encoded}/{version}"
+    response = getter(url, {"Accept": "application/json"})
+    if not isinstance(response, HttpResponse):
+        raise ReleaseError("npm HTTP getter returned an invalid response")
+    if response.status == 404:
+        return RegistryPlan(
+            registry="npm",
+            version=version,
+            state="absent",
+            action="publish",
+            reason="version is not present on npm",
+            url=url,
+        )
+    if response.status != 200:
+        raise ReleaseError(f"npm registry lookup for {package}@{version} returned HTTP {response.status}")
+    data = _decode_json(response.body, "npm registry response")
+    if not isinstance(data, dict):
+        raise ReleaseError("npm registry response is not a JSON object")
+    if "versions" in data:
+        versions = data["versions"]
+        if not isinstance(versions, dict):
+            raise ReleaseError("npm packument versions is not an object")
+        if version not in versions:
+            raise ReleaseError(f"npm registry response has no version entry for {version}")
+        entry = versions[version]
+    else:
+        entry = data
+    if not isinstance(entry, dict):
+        raise ReleaseError("npm version entry is not an object")
+    if entry.get("version") != version:
+        raise ReleaseError(f"npm registry entry version does not match requested {version}")
+    dist = entry.get("dist")
+    if not isinstance(dist, dict):
+        raise ReleaseError("npm registry entry has no dist object")
+    integrity = dist.get("integrity")
+    validate_sha512_integrity(integrity)
+    if integrity != packed.integrity:
+        raise ReleaseError(
+            f"npm registry integrity for {package}@{version} does not match the locally packed tarball"
+        )
+    return RegistryPlan(
+        registry="npm",
+        version=version,
+        state="verified",
+        action="skip",
+        reason="npm dist.integrity matches the locally packed tarball from this commit",
+        url=url,
+    )
+
+
+# ---------------------------------------------------------------------------
+# GitHub release planning
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReleasePlan:
+    state: str  # absent | exists
+    missing: tuple[str, ...]
+    verified: tuple[str, ...]
+    complete: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "state": self.state,
+            "missing": list(self.missing),
+            "verified": list(self.verified),
+            "complete": self.complete,
+        }
+
+
+def fetch_github_release(
+    tag: str,
+    *,
+    token: str,
+    repository: str,
+    api_base: str = GITHUB_API_BASE,
+    http_get_fn: Callable[[str, Mapping[str, str] | None], HttpResponse] | None = None,
+) -> dict[str, Any] | None:
+    """Read a release by tag; 404 is the only absent signal."""
+    validate_tag(tag)
+    if not isinstance(repository, str) or REPO_RE.fullmatch(repository) is None:
+        raise ReleaseError(f"invalid GitHub repository: {repository!r}")
+    if (
+        not isinstance(token, str)
+        or not token.strip()
+        or any(ord(char) < 0x21 or ord(char) > 0x7E for char in token)
+    ):
+        raise ReleaseError("GitHub token is missing or malformed")
+    getter = http_get_fn or http_get
+    url = f"{api_base.rstrip('/')}/repos/{repository}/releases/tags/{tag}"
+    response = getter(
+        url,
+        {
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    if not isinstance(response, HttpResponse):
+        raise ReleaseError("GitHub HTTP getter returned an invalid response")
+    if response.status == 404:
+        return None
+    if response.status != 200:
+        raise ReleaseError(f"GitHub release lookup for {tag} returned HTTP {response.status}")
+    data = _decode_json(response.body, "GitHub release response")
+    if not isinstance(data, dict):
+        raise ReleaseError("GitHub release response is not a JSON object")
+    return data
+
+
+def plan_release_assets(
+    tag: str,
+    artifacts: Mapping[str, Artifact],
+    release: Mapping[str, Any] | None,
+    *,
+    require_complete: bool = False,
+) -> ReleasePlan:
+    """Validate an existing release and return the missing asset names."""
+    validate_tag(tag)
+    if not artifacts:
+        raise ReleaseError("no distribution artifacts supplied for the release plan")
+    expected: dict[str, Artifact] = {}
+    for name, artifact in artifacts.items():
+        if not isinstance(artifact, Artifact):
+            raise ReleaseError("artifact collection contains a non-Artifact entry")
+        if name != artifact.name or ARTIFACT_NAME_RE.fullmatch(name) is None:
+            raise ReleaseError(f"unsafe artifact name in release plan: {name!r}")
+        expected[name] = artifact
+    if release is None:
+        if require_complete:
+            raise ReleaseError(f"GitHub release {tag} does not exist")
+        return ReleasePlan(
+            state="absent",
+            missing=tuple(sorted(expected)),
+            verified=(),
+            complete=False,
+        )
+    if not isinstance(release, Mapping):
+        raise ReleaseError("GitHub release payload is not an object")
+    if release.get("tag_name") != tag:
+        raise ReleaseError(f"GitHub release tag_name does not match {tag}")
+    if release.get("draft") is not False:
+        raise ReleaseError(f"GitHub release {tag} is a draft or its draft flag is missing")
+    if release.get("prerelease") is not False:
+        raise ReleaseError(f"GitHub release {tag} is a prerelease or its prerelease flag is missing")
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        raise ReleaseError(f"GitHub release {tag} has no asset list")
+    seen: set[str] = set()
+    for item in assets:
+        if not isinstance(item, Mapping):
+            raise ReleaseError("GitHub release contains a non-object asset entry")
+        name = item.get("name")
+        if not isinstance(name, str) or name in seen:
+            raise ReleaseError(f"GitHub release has an invalid or duplicate asset name: {name!r}")
+        if name not in expected:
+            raise ReleaseError(f"GitHub release {tag} has an unexpected asset: {name}")
+        artifact = expected[name]
+        size = item.get("size")
+        if isinstance(size, bool) or not isinstance(size, int) or size != artifact.size:
+            raise ReleaseError(f"GitHub release asset {name} size does not match the built artifact")
+        digest = item.get("digest")
+        if not isinstance(digest, str) or digest != artifact.digest():
+            raise ReleaseError(f"GitHub release asset {name} sha256 does not match the built artifact")
+        seen.add(name)
+    missing = tuple(sorted(set(expected) - seen))
+    plan = ReleasePlan(
+        state="exists",
+        missing=missing,
+        verified=tuple(sorted(seen)),
+        complete=not missing,
+    )
+    if require_complete and missing:
+        raise ReleaseError(f"GitHub release {tag} is missing assets: {', '.join(missing)}")
+    return plan
+
+
+# ---------------------------------------------------------------------------
+# Git tag creation and push (non-force)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TagOutcome:
+    action: str  # existing | created
+    created: bool
+    pushed: bool
+    tag: str
+    commit: str
+    recovered_ambiguous_push: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _validate_remote(remote: object) -> str:
+    if not isinstance(remote, str) or REMOTE_RE.fullmatch(remote) is None:
+        raise ReleaseError(f"invalid git remote name: {remote!r}")
+    return remote
+
+
+def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        raise ReleaseError(f"cannot run git: {exc}") from exc
+    if check and proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise ReleaseError(f"git {args[0]} failed: " + (detail[-1] if detail else f"exit {proc.returncode}"))
+    return proc
+
+
+def remote_tag_listing(repo: Path, remote: str = "origin") -> str:
+    _validate_remote(remote)
+    return _git(repo, "ls-remote", "--tags", remote).stdout
+
+
+def head_commit(repo: Path) -> str:
+    output = _git(repo, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+    return validate_sha(output)
+
+
+def verify_head(repo: Path, event_sha: str) -> str:
+    event_sha = validate_sha(event_sha)
+    current = head_commit(repo)
+    if current != event_sha:
+        raise ReleaseError(f"checked out HEAD {current} is not the event commit {event_sha}")
+    return current
+
+
+def create_annotated_tag(
+    repo: Path,
+    tag: str,
+    event_sha: str,
+    *,
+    message: str | None = None,
+) -> None:
+    validate_tag(tag)
+    event_sha = validate_sha(event_sha)
+    verify_head(repo, event_sha)
+    if message is None:
+        message = f"pact-harness {tag}"
+    if not isinstance(message, str) or not message.strip() or "\0" in message:
+        raise ReleaseError("annotated tag message is invalid")
+    existing = _git(repo, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}", check=False)
+    if existing.returncode == 0:
+        raise ReleaseError(f"local tag {tag} already exists; refusing to move it")
+    _git(
+        repo,
+        "-c",
+        "user.name=pact-harness-bot",
+        "-c",
+        "user.email=pact-harness-bot@users.noreply.github.com",
+        "tag",
+        "-a",
+        tag,
+        event_sha,
+        "-m",
+        message,
+    )
+
+
+def push_tag(repo: Path, tag: str, *, event_sha: str, remote: str = "origin") -> bool:
+    """Push an existing local tag without force; return True if recovered ambiguously."""
+    validate_tag(tag)
+    event_sha = validate_sha(event_sha)
+    _validate_remote(remote)
+    push = _git(repo, "push", remote, f"refs/tags/{tag}:refs/tags/{tag}", check=False)
+    if push.returncode == 0:
+        return False
+    detail_lines = (push.stderr or push.stdout or "").strip().splitlines()
+    detail = detail_lines[-1] if detail_lines else f"exit {push.returncode}"
+    try:
+        state = classify_tags(parse_tag_listing(remote_tag_listing(repo, remote)))
+    except ReleaseError as exc:
+        raise ReleaseError(f"git push of {tag} failed ({detail}) and remote tags could not be re-fetched: {exc}") from exc
+    observed = state.stable.get(tag[1:])
+    if observed is not None and observed.commit_sha == event_sha:
+        return True
+    if observed is None:
+        raise ReleaseError(f"git push of {tag} failed ({detail}); remote tag is absent")
+    raise ReleaseError(
+        f"git push of {tag} failed ({detail}); remote tag points at {observed.commit_sha}, not {event_sha}"
+    )
+
+
+def ensure_tag(repo: Path, tag: str, event_sha: str, *, remote: str = "origin") -> TagOutcome:
+    """Create/push annotated tag at event_sha, or accept an exact same-SHA tag."""
+    validate_tag(tag)
+    event_sha = validate_sha(event_sha)
+    _validate_remote(remote)
+    verify_head(repo, event_sha)
+    state = classify_tags(parse_tag_listing(remote_tag_listing(repo, remote)))
+    existing = state.stable.get(tag[1:])
+    if existing is not None:
+        if existing.commit_sha != event_sha:
+            raise ReleaseError(
+                f"tag {tag} already exists at {existing.commit_sha}, not the event commit {event_sha}"
+            )
+        return TagOutcome(action="existing", created=False, pushed=False, tag=tag, commit=existing.commit_sha)
+    create_annotated_tag(repo, tag, event_sha)
+    recovered = push_tag(repo, tag, event_sha=event_sha, remote=remote)
+    # Re-fetch and prove the remote tag peels to the event commit after the
+    # push, including when the push command failed ambiguously.
+    confirmed = classify_tags(parse_tag_listing(remote_tag_listing(repo, remote)))
+    observed = confirmed.stable.get(tag[1:])
+    if observed is None or observed.commit_sha != event_sha:
+        raise ReleaseError(f"tag {tag} could not be confirmed at {event_sha} on {remote}")
+    return TagOutcome(
+        action="created",
+        created=True,
+        pushed=True,
+        tag=tag,
+        commit=observed.commit_sha,
+        recovered_ambiguous_push=recovered,
+    )
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def _read_tags_file(path: str | Path) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ReleaseError(f"cannot read tags file {path}: {exc}") from exc
+
+
+def _cmd_decide(args: argparse.Namespace) -> None:
+    decision = decide_release(
+        Path(args.root),
+        _read_tags_file(args.tags_file),
+        mode=args.mode,
+        event_sha=args.event_sha,
+        event_tag=args.event_tag,
+    )
+    rendered = decision.to_dict()
+    if args.output:
+        _write_text(Path(args.output), json.dumps(rendered, indent=2) + "\n")
+    if args.github_output:
+        write_github_output(args.github_output, decision_outputs(decision))
+    print(json.dumps(rendered, indent=2))
+
+
+def _cmd_check_pr(args: argparse.Namespace) -> None:
+    readiness = check_pr(Path(args.root), _read_tags_file(args.tags_file))
+    rendered = readiness.to_dict()
+    if args.output:
+        _write_text(Path(args.output), json.dumps(rendered, indent=2) + "\n")
+    if args.github_output:
+        write_github_output(
+            args.github_output,
+            {
+                "ready": "true",
+                "version": readiness.version,
+                "max_tag": readiness.max_tag or "",
+            },
+        )
+    print(json.dumps(rendered, indent=2))
+
+
+def _cmd_verify_head(args: argparse.Namespace) -> None:
+    head = verify_head(Path(args.root), args.event_sha)
+    print(json.dumps({"head": head, "event_sha": args.event_sha}, indent=2))
+
+
+def _cmd_notes(args: argparse.Namespace) -> None:
+    notes = changelog_notes_from_root(Path(args.root), args.version)
+    _write_text(Path(args.out), notes + "\n")
+    print(json.dumps({"version": args.version, "chars": len(notes)}, indent=2))
+
+
+def _cmd_ensure_tag(args: argparse.Namespace) -> None:
+    outcome = ensure_tag(Path(args.root), args.tag, args.event_sha, remote=args.remote)
+    print(json.dumps(outcome.to_dict(), indent=2))
+
+
+def _cmd_compare_decisions(args: argparse.Namespace) -> None:
+    compare_decisions(args.first, args.second)
+    print(json.dumps({"same": True}, indent=2))
+
+
+def _cmd_verify_decision(args: argparse.Namespace) -> None:
+    data = _load_decision(args.file)
+    checks = (
+        ("expect_decision", "decision"),
+        ("expect_version", "version"),
+        ("expect_tag", "tag"),
+        ("expect_event_sha", "event_sha"),
+    )
+    for argument, key in checks:
+        expected = getattr(args, argument)
+        if expected is not None and data[key] != expected:
+            raise ReleaseError(f"release decision {key} is {data[key]!r}, expected {expected!r}")
+    print(json.dumps({"verified": True, **data}, indent=2))
+
+
+def _validated_attempts(attempts: int, delay: float) -> tuple[int, float]:
+    if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 1:
+        raise ReleaseError("attempts must be a positive integer")
+    if not isinstance(delay, (int, float)) or isinstance(delay, bool) or not math.isfinite(delay) or delay < 0:
+        raise ReleaseError("delay must be a finite non-negative number")
+    return attempts, float(delay)
+
+
+def _cmd_preflight_pypi(args: argparse.Namespace) -> None:
+    parse_stable_semver(args.version)
+    attempts, delay = _validated_attempts(args.attempts, args.delay)
+    artifacts = local_artifacts(Path(args.dist))
+    plan: RegistryPlan | None = None
+    for attempt in range(attempts):
+        plan = plan_pypi(
+            args.version,
+            artifacts,
+            project=args.project,
+            api_base=args.api_base,
+        )
+        if not args.require_present or plan.state == "verified":
+            break
+        if attempt + 1 < attempts:
+            time.sleep(delay)
+    if plan is None:
+        raise ReleaseError("PyPI preflight produced no plan")
+    if args.require_present and plan.state != "verified":
+        raise ReleaseError(
+            f"PyPI {args.project} {args.version} is not present and verified after {attempts} attempt(s)"
+        )
+    if args.github_output:
+        write_github_output(args.github_output, {"state": plan.state, "action": plan.action})
+    print(json.dumps(plan.to_dict(), indent=2))
+
+
+def _cmd_preflight_npm(args: argparse.Namespace) -> None:
+    parse_stable_semver(args.version)
+    attempts, delay = _validated_attempts(args.attempts, args.delay)
+    packed = pack_npm(Path(args.package_dir))
+    plan: RegistryPlan | None = None
+    for attempt in range(attempts):
+        plan = plan_npm(
+            args.version,
+            Path(args.package_dir),
+            package=args.package,
+            registry=args.registry,
+            packed=packed,
+        )
+        if not args.require_present or plan.state == "verified":
+            break
+        if attempt + 1 < attempts:
+            time.sleep(delay)
+    if plan is None:
+        raise ReleaseError("npm preflight produced no plan")
+    if args.require_present and plan.state != "verified":
+        raise ReleaseError(
+            f"npm {args.package}@{args.version} is not present and verified after {attempts} attempt(s)"
+        )
+    if args.github_output:
+        write_github_output(args.github_output, {"state": plan.state, "action": plan.action})
+    print(json.dumps(plan.to_dict(), indent=2))
+
+
+def _cmd_release_plan(args: argparse.Namespace) -> None:
+    validate_tag(args.tag)
+    artifacts = local_artifacts(Path(args.dist))
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise ReleaseError("GH_TOKEN or GITHUB_TOKEN is required to read GitHub release state")
+    release = fetch_github_release(
+        args.tag,
+        token=token,
+        repository=args.repository,
+        api_base=args.api_base,
+    )
+    plan = plan_release_assets(args.tag, artifacts, release, require_complete=args.require_complete)
+    out_dir = Path(args.out_dir)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ReleaseError(f"cannot create release plan directory {out_dir}: {exc}") from exc
+    _write_text(out_dir / "missing.txt", "".join(name + "\n" for name in plan.missing))
+    if args.github_output:
+        write_github_output(
+            args.github_output,
+            {
+                "state": plan.state,
+                "complete": "true" if plan.complete else "false",
+                "missing_count": str(len(plan.missing)),
+            },
+        )
+    print(json.dumps(plan.to_dict(), indent=2))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="release_lane.py",
+        description="Fail-closed release decisions, registry preflights, assets and tags.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    decide = subparsers.add_parser("decide", help="decide create/recovery for main or tag push")
+    decide.add_argument("--root", default=".")
+    decide.add_argument("--mode", choices=("main", "tag"), required=True)
+    decide.add_argument("--event-sha", required=True)
+    decide.add_argument("--event-tag")
+    decide.add_argument("--tags-file", required=True)
+    decide.add_argument("--github-output")
+    decide.add_argument("--output")
+    decide.set_defaults(handler=_cmd_decide)
+
+    check_pr_parser = subparsers.add_parser("check-pr", help="require version ahead of stable tags and nonempty release notes")
+    check_pr_parser.add_argument("--root", default=".")
+    check_pr_parser.add_argument("--tags-file", required=True)
+    check_pr_parser.add_argument("--github-output")
+    check_pr_parser.add_argument("--output")
+    check_pr_parser.set_defaults(handler=_cmd_check_pr)
+
+    verify_head_parser = subparsers.add_parser("verify-head", help="require HEAD to be the decision commit")
+    verify_head_parser.add_argument("--root", default=".")
+    verify_head_parser.add_argument("--event-sha", required=True)
+    verify_head_parser.set_defaults(handler=_cmd_verify_head)
+
+    notes = subparsers.add_parser("notes", help="validate and extract CHANGELOG release notes")
+    notes.add_argument("--root", default=".")
+    notes.add_argument("--version", required=True)
+    notes.add_argument("--out", required=True)
+    notes.set_defaults(handler=_cmd_notes)
+
+    ensure_tag_parser = subparsers.add_parser("ensure-tag", help="create/push annotated tag or accept same-SHA tag")
+    ensure_tag_parser.add_argument("--root", default=".")
+    ensure_tag_parser.add_argument("--tag", required=True)
+    ensure_tag_parser.add_argument("--event-sha", required=True)
+    ensure_tag_parser.add_argument("--remote", default="origin")
+    ensure_tag_parser.set_defaults(handler=_cmd_ensure_tag)
+
+    compare = subparsers.add_parser("compare-decisions", help="require two decision files to be identical")
+    compare.add_argument("first")
+    compare.add_argument("second")
+    compare.set_defaults(handler=_cmd_compare_decisions)
+
+    verify_decision = subparsers.add_parser("verify-decision", help="assert a decision file's fields")
+    verify_decision.add_argument("--file", required=True)
+    verify_decision.add_argument("--expect-decision", choices=("create", "recovery"))
+    verify_decision.add_argument("--expect-version")
+    verify_decision.add_argument("--expect-tag")
+    verify_decision.add_argument("--expect-event-sha")
+    verify_decision.set_defaults(handler=_cmd_verify_decision)
+
+    pypi = subparsers.add_parser("preflight-pypi", help="compare PyPI release files with dist/")
+    pypi.add_argument("--version", required=True)
+    pypi.add_argument("--dist", default="dist")
+    pypi.add_argument("--project", default=PYPI_PROJECT)
+    pypi.add_argument("--api-base", default=PYPI_API_BASE)
+    pypi.add_argument("--require-present", action="store_true")
+    pypi.add_argument("--attempts", type=int, default=1)
+    pypi.add_argument("--delay", type=float, default=0.0)
+    pypi.add_argument("--github-output")
+    pypi.set_defaults(handler=_cmd_preflight_pypi)
+
+    npm = subparsers.add_parser("preflight-npm", help="compare npm dist.integrity with npm pack tarball")
+    npm.add_argument("--version", required=True)
+    npm.add_argument("--package-dir", default="adapters/dsh")
+    npm.add_argument("--package", default=NPM_PACKAGE)
+    npm.add_argument("--registry", default=NPM_REGISTRY)
+    npm.add_argument("--require-present", action="store_true")
+    npm.add_argument("--attempts", type=int, default=1)
+    npm.add_argument("--delay", type=float, default=0.0)
+    npm.add_argument("--github-output")
+    npm.set_defaults(handler=_cmd_preflight_npm)
+
+    release_plan = subparsers.add_parser("release-plan", help="validate GitHub release assets and list missing ones")
+    release_plan.add_argument("--tag", required=True)
+    release_plan.add_argument("--dist", default="dist")
+    release_plan.add_argument("--repository", required=True)
+    release_plan.add_argument("--api-base", default=GITHUB_API_BASE)
+    release_plan.add_argument("--out-dir", required=True)
+    release_plan.add_argument("--require-complete", action="store_true")
+    release_plan.add_argument("--github-output")
+    release_plan.set_defaults(handler=_cmd_release_plan)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        args.handler(args)
+    except ReleaseError as exc:
+        print(f"release_lane: error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

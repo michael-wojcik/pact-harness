@@ -428,21 +428,27 @@ Milestones M0–M6 are implemented: contract, adapters, warm transport, DSH
 bridge, playbook compiler, MCP adapter, the upstream compatibility pipeline, and
 the release surface.
 
-The current released harness version is **v0.11.1** (PR #60 → `edc9e2b`; tag
-`v0.11.1`; GitHub release published 2026-12-13 with wheel and sdist); v0.11.1
-is verified on **PyPI**. Its npm publish job succeeded, but registry propagation
-was pending at close-out — v0.11.1 npm availability is not claimed verified
-here. **PACT v4.9.5** (pin `edfea499`) is absorbed as the pinned plugin, but it is
-**not released and not verified as a release**; v0.11.1's release evidence (and
-its upstream verification against the pinned tree) must never be read as PACT
-v4.9.5 release parity or as evidence that v4.9.5 was released. See
+The last verified released harness version is **v0.11.1** (PR #60 → `edc9e2b`;
+tag `v0.11.1`; GitHub release published 2026-12-13 with wheel and sdist);
+v0.11.1 is verified on **PyPI**. Its npm publish job succeeded, but registry
+propagation was pending at close-out — v0.11.1 npm availability is not claimed
+verified here. The **v0.12.0** release candidate is version-prepared in the
+three manifests and in [CHANGELOG.md](CHANGELOG.md), but it has not been
+tagged, released, or published at the time of writing. **PACT v4.9.5** (pin
+`edfea499`) is absorbed as the pinned plugin, but it is **not released and not
+verified as a release**; v0.11.1's release evidence (and its upstream
+verification against the pinned tree) must never be read as PACT v4.9.5
+release parity or as evidence that v4.9.5 was released. See
 [CHANGELOG.md](CHANGELOG.md) and
 [docs/architecture/absorb-upstream-v4.9.5.md](docs/architecture/absorb-upstream-v4.9.5.md).
 
-Four lanes guard it: contract (push, PR and tag: tests, pin invariant and
-upstream's own suite), release (tags: build and publish to PyPI and npm over
-OIDC), model-nightly (a real model-backed DSH session), and upstream (daily:
-upstream main still fits, plus the release loop below).
+Four lanes guard it: contract (push, PR and branch dispatch: tests, pin
+invariant, early release-version check on pull requests and branch dispatches,
+and upstream's own suite), release (every push to `main` and every `v*` tag:
+verify, build, create or verify the tag and GitHub release, then publish to
+PyPI and npm over OIDC when enabled), model-nightly (a real model-backed DSH
+session), and upstream (daily: upstream main still fits, plus the release loop
+below).
 
 The upstream loop is automated as far as judgement allows:
 
@@ -452,8 +458,9 @@ The upstream loop is automated as far as judgement allows:
   upstream-bump issue, and turns the lane red unless the bump is mechanical.
 - With the repository variable AUTO_BUMP=true, an L0/L1 waiting release also
   gets a prepared pull request: pin, surface manifest, corpus baseline, harness
-  version and changelog. The PR is never merged and no tag is created; a person
-  merges it and tags the release.
+  version and changelog. The PR is never merged and no tag is created by the
+  helper; a person merges it, and that merge into `main` triggers the automatic
+  release lane — no manual tagging step is needed.
 - The model-nightly workflow also runs the orchestration lane twice: a keyless
 run with a scripted provider, and a real-model run, both asserting the bootstrap
 skill, the shared task board, the secretary spawn, the team roster and the marker.
@@ -789,9 +796,53 @@ command, and `doctor` warns when the tree in use has uncommitted changes.
 
 ## Publishing
 
-A tag whose version matches every manifest triggers the release lane: both test
-suites, the vendor-pin check, the build, a GitHub release, and optionally PyPI
-and npm.
+Merging a pull request into the protected `main` branch is the normal release
+trigger and the publish authority; the lane changes no branch-protection or
+review requirements. The `release` workflow runs on every push to `main` and on
+every `v*` tag push. A tag pushed with `GITHUB_TOKEN` does not trigger another
+workflow, so a merge-triggered run verifies, tags, creates the GitHub release
+and publishes in the same run.
+
+Only a merged commit whose three manifests (`python/pyproject.toml`,
+`adapters/dsh/package.json` and `python/src/pact_harness/__init__.py`) all equal
+one strict stable `X.Y.Z` version that is strictly greater than every existing
+stable `vN.N.N` tag creates a release. That run:
+
+- requires a nonempty `## vX.Y.Z` section in `CHANGELOG.md` for the release
+  notes, runs both test suites, the vendor-pin check and `python -m build`, then
+  revalidates the checkout and tag state against the remote after the build;
+- checks that PyPI and npm do not already hold conflicting artifacts for the
+  version, creates and pushes a non-force annotated `vX.Y.Z` tag at the merged
+  commit, and confirms the final tag decision before publishing;
+- creates or verifies the GitHub release with the nonempty `## vX.Y.Z` section
+  from `CHANGELOG.md` as its notes, and attaches the exact built artifacts
+  (only byte-identical existing assets are skipped);
+- publishes to PyPI and/or npm when the version is absent from that registry and
+  the matching repository variable (`PYPI_PUBLISH` / `NPM_PUBLISH`) is `true`;
+  after publishing, the lane verifies the served artifacts.
+
+A `v*` tag push runs the same lane in recovery mode: the tag must equal `v` plus
+the manifest version, be the highest stable release tag, and peel to that
+commit. Re-running the workflow for the commit already tagged with the highest
+stable tag is also recovery; it reuses the tag without moving it. Stale or
+duplicate candidates fail closed — including a lower version even when an old
+tag shares the commit, or an existing tag at a different commit. A partial
+failure is recovered manually by re-running the failed jobs or the whole
+workflow on the same commit: existing byte-identical state is skipped, and
+mismatched release assets, registry contents or tags fail closed. The lane
+never force-moves or deletes a tag, never overwrites release assets, and never
+republishes a mismatched registry version.
+
+Every pull request, including docs-only and automated upstream-bump PRs, must
+carry the next version: all three manifests must agree on one strict stable
+`X.Y.Z` version strictly ahead of every stable `vN.N.N` tag, and `CHANGELOG.md`
+must carry a nonempty `## vX.Y.Z` section for the release notes. The required
+early PR guard in the `contract-and-pin` lane checks both the manifest
+agreement and version ahead of tags and the nonempty CHANGELOG notes on pull
+requests and branch dispatches; the release lane revalidates all of them before
+it creates a tag or release. The PR check does not reserve a version: if two PRs
+prepare the same version, the first merge releases it and the second merge fails
+closed as stale and needs a fresh bump PR.
 
 - **npm**: the bridge is published by the release lane with trusted publishing
   (OIDC), no stored token, under the `@pact-harness` scope. Register a trusted publisher on

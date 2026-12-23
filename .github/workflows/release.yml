@@ -1,28 +1,47 @@
 name: release
 
-# A tag is a promise: it says the tree at that commit passed the suite, the pin
-# is intact, and the version in every manifest agrees with the tag. This lane
-# checks those three before it builds anything, then attaches the artifacts to a
-# GitHub release and, when enabled, publishes to PyPI and npm.
+# A merge is a release. This lane runs for every push to main (and for v* tag
+# pushes), and only the merged commit whose manifests all equal a strict stable
+# version ahead of every published stable tag may become a release. The single
+# exception is recovery of the highest stable tag when it already points at this
+# exact commit. A lower or conflicting version fails closed.
 #
 # Both registries use trusted publishing (OIDC): no long-lived registry tokens are
 # stored. npm's trusted publisher must name the 'npm' environment and allow direct
 # publishing; PyPI's pending publisher names 'pypi'.
+#
+# This workflow publishes the tag it creates in the same run: a tag pushed by
+# GITHUB_TOKEN does not trigger another workflow run. To recover after a partial
+# failure, re-run the failed jobs (or the whole run) for the same commit; tag,
+# release and registry steps accept only already-existing byte-identical state.
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
 
 permissions:
-  contents: write
-  # Both publish jobs exchange this for short-lived registry credentials.
-  id-token: write
+  contents: read
+
+# One lane at a time, and never cancel a queued or running release. GitHub's
+# queue setting keeps the latest pending run instead of dropping it.
+concurrency:
+  group: release-lane
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   release:
     name: verify-and-publish
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.decide.outputs.version }}
+      tag: ${{ steps.decide.outputs.tag }}
+      event_sha: ${{ steps.decide.outputs.event_sha }}
+      decision: ${{ steps.decide.outputs.decision }}
     steps:
       - name: Check out with the vendored tree
         uses: actions/checkout@v4
@@ -40,113 +59,142 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install the test runner and builder
-        run: python -m pip install --upgrade pip pytest build
-
-      - name: The tag matches the version in every manifest
+      - name: Decide the release from manifests and remote tags
+        id: decide
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          python - <<'PYEOF'
-          import ast
-          import json
-          import os
-          import tomllib
-          from pathlib import Path
+          set -euo pipefail
+          git ls-remote --tags origin > "$RUNNER_TEMP/tags.remote"
+          EVENT_SHA="$(git rev-parse --verify 'HEAD^{commit}')"
+          if [ "$REF_TYPE" = "tag" ]; then
+            python tools/release_lane.py decide --root . --mode tag --event-tag "$REF_NAME" --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.remote" --output "$RUNNER_TEMP/release-decision.json" --github-output "$GITHUB_OUTPUT"
+          else
+            python tools/release_lane.py decide --root . --mode main --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.remote" --output "$RUNNER_TEMP/release-decision.json" --github-output "$GITHUB_OUTPUT"
+          fi
 
-          tag = os.environ["GITHUB_REF_NAME"].removeprefix("v")
-          version = tomllib.loads(Path("python/pyproject.toml").read_text())["project"]["version"]
-          adapter = json.loads(Path("adapters/dsh/package.json").read_text())["version"]
-          package = None
-          module = ast.parse(Path("python/src/pact_harness/__init__.py").read_text())
-          for node in module.body:
-              if isinstance(node, ast.Assign):
-                  targets = [
-                      target.id
-                      for target in node.targets
-                      if isinstance(target, ast.Name)
-                  ]
-                  value = node.value
-              elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                  targets = [node.target.id]
-                  value = node.value
-              else:
-                  continue
-              if "__version__" not in targets or value is None:
-                  continue
-              try:
-                  package = ast.literal_eval(value)
-              except ValueError as error:
-                  raise SystemExit(
-                      f"__version__ is not a literal string: {error}"
-                  ) from error
-          if not (tag == version == adapter == package):
-              raise SystemExit(
-                  f"tag {tag}, harness {version}, bridge {adapter}, package {package}"
-              )
-          print(f"version {version} agrees with tag {tag} (bridge {adapter}, package {package})")
-          PYEOF
+      - name: Extract and validate the CHANGELOG release notes
+        env:
+          VERSION: ${{ steps.decide.outputs.version }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py notes --root . --version "$VERSION" --out "$RUNNER_TEMP/release-notes.md"
+
+      - name: Install the test runner and builder
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip pytest build
 
       - name: Contract tests
-        run: PYTHONPATH=python/src python -m pytest python/tests -q
+        run: |
+          set -euo pipefail
+          PYTHONPATH=python/src python -m pytest python/tests -q
 
       - name: Bridge tests
-        run: node --test adapters/dsh/test/*.test.js
+        run: |
+          set -euo pipefail
+          node --test adapters/dsh/test/*.test.js
 
       - name: Vendor pin invariant
-        run: tools/check-vendor-pin.sh
+        run: |
+          set -euo pipefail
+          tools/check-vendor-pin.sh
 
       - name: Build the distribution
-        run: python -m build python --outdir dist
+        run: |
+          set -euo pipefail
+          python -m build python --outdir dist
+
+      - name: Revalidate checkout and tag state after the build
+        env:
+          EVENT_SHA: ${{ steps.decide.outputs.event_sha }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py verify-head --root . --event-sha "$EVENT_SHA"
+          git ls-remote --tags origin > "$RUNNER_TEMP/tags.recheck"
+          if [ "$REF_TYPE" = "tag" ]; then
+            python tools/release_lane.py decide --root . --mode tag --event-tag "$REF_NAME" --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.recheck" --output "$RUNNER_TEMP/release-decision.recheck.json"
+          else
+            python tools/release_lane.py decide --root . --mode main --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.recheck" --output "$RUNNER_TEMP/release-decision.recheck.json"
+          fi
+          python tools/release_lane.py compare-decisions "$RUNNER_TEMP/release-decision.json" "$RUNNER_TEMP/release-decision.recheck.json"
+
+      - name: Check PyPI availability before tagging
+        env:
+          VERSION: ${{ steps.decide.outputs.version }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py preflight-pypi --root . --version "$VERSION" --dist dist
+
+      - name: Check npm availability before tagging
+        env:
+          VERSION: ${{ steps.decide.outputs.version }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py preflight-npm --version "$VERSION" --package-dir adapters/dsh
+
+      - name: Create or verify the annotated release tag
+        env:
+          TAG: ${{ steps.decide.outputs.tag }}
+          EVENT_SHA: ${{ steps.decide.outputs.event_sha }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py ensure-tag --root . --tag "$TAG" --event-sha "$EVENT_SHA" --remote origin
+
+      - name: Confirm the final tag decision before release creation
+        env:
+          EVENT_SHA: ${{ steps.decide.outputs.event_sha }}
+          VERSION: ${{ steps.decide.outputs.version }}
+          TAG: ${{ steps.decide.outputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git ls-remote --tags origin > "$RUNNER_TEMP/tags.final"
+          if [ "$REF_TYPE" = "tag" ]; then
+            python tools/release_lane.py decide --root . --mode tag --event-tag "$REF_NAME" --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.final" --output "$RUNNER_TEMP/release-decision.final.json"
+          else
+            python tools/release_lane.py decide --root . --mode main --event-sha "$EVENT_SHA" --tags-file "$RUNNER_TEMP/tags.final" --output "$RUNNER_TEMP/release-decision.final.json"
+          fi
+          python tools/release_lane.py verify-decision --file "$RUNNER_TEMP/release-decision.final.json" --expect-decision recovery --expect-version "$VERSION" --expect-tag "$TAG" --expect-event-sha "$EVENT_SHA"
+
+      - name: Plan the GitHub release assets
+        id: release-plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.decide.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py release-plan --tag "$TAG" --dist dist --repository "$GITHUB_REPOSITORY" --out-dir "$RUNNER_TEMP/release-plan" --github-output "$GITHUB_OUTPUT"
 
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.decide.outputs.tag }}
+          RELEASE_STATE: ${{ steps.release-plan.outputs.state }}
         run: |
-          TAG="$GITHUB_REF_NAME"
-          python - <<'PYEOF'
-          import os
-          import re
-          from pathlib import Path
-
-          tag = os.environ["GITHUB_REF_NAME"]
-          version = tag.removeprefix("v")
-          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
-          # A lookahead keeps the match end at the version so the heading LINE
-          # can be skipped whole (a bare heading must not eat the first body
-          # line, and the auto-bump colon form '## vX: upstream PACT' is valid).
-          heading = re.compile(
-              r"^## v" + re.escape(version) + r"(?=:|\s|$)", re.MULTILINE
-          )
-          match = heading.search(text)
-          notes = ""
-          if match:
-              # The body starts after the heading LINE, so the release notes do
-              # not begin with a dangling em-dash status fragment.
-              line_end = text.find("\n", match.end())
-              body_start = len(text) if line_end == -1 else line_end + 1
-              following = re.compile(r"^## ", re.MULTILINE).search(text, body_start)
-              end = following.start() if following else len(text)
-              notes = text[body_start:end].strip()
-          if notes:
-              print("release notes: CHANGELOG section for " + tag)
-          else:
-              notes = "pact-harness " + tag
-              print("release notes: stub fallback for " + tag)
-          Path(os.environ["RUNNER_TEMP"], "release-notes.md").write_text(
-              notes + "\n", encoding="utf-8"
-          )
-          PYEOF
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+          set -euo pipefail
+          if [ "$RELEASE_STATE" = "absent" ]; then
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+          elif [ "$RELEASE_STATE" != "exists" ]; then
+            echo "unexpected release state: $RELEASE_STATE" >&2
+            exit 1
           fi
-          existing="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
-          for file in dist/*; do
-            name="$(basename "$file")"
-            if grep -qxF "$name" <<< "$existing"; then
-              echo "$name is already attached; left in place"
-            else
-              gh release upload "$TAG" "$file"
-            fi
-          done
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            gh release upload "$TAG" "dist/$name"
+          done < "$RUNNER_TEMP/release-plan/missing.txt"
+
+      - name: Verify the GitHub release is complete
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.decide.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py release-plan --tag "$TAG" --dist dist --repository "$GITHUB_REPOSITORY" --out-dir "$RUNNER_TEMP/release-plan-final" --require-complete
 
       - name: Keep the distribution for the publish jobs
         uses: actions/upload-artifact@v4
@@ -162,17 +210,46 @@ jobs:
     runs-on: ubuntu-latest
     # Must match the environment named in the PyPI pending publisher.
     environment: pypi
+    permissions:
+      contents: read
+      id-token: write
     steps:
+      - name: Check out the release tooling at the released commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.event_sha }}
+
+      - name: Use Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Download the distribution
         uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist
 
+      - name: Check whether PyPI already has this exact version
+        id: pypi-preflight
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py preflight-pypi --version "$VERSION" --dist dist --github-output "$GITHUB_OUTPUT"
+
       - name: Publish to PyPI
+        if: steps.pypi-preflight.outputs.state == 'absent'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
+
+      - name: Verify PyPI now serves the built artifacts
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py preflight-pypi --version "$VERSION" --dist dist --require-present --attempts 6 --delay 5
 
   publish-npm:
     name: publish-npm
@@ -181,9 +258,14 @@ jobs:
     runs-on: ubuntu-latest
     # Must match the environment named in npm's trusted publisher configuration.
     environment: npm
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - name: Check out
+      - name: Check out the bridge at the released commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.event_sha }}
 
       - name: Use Node 24 (npm 11 supports trusted publishing)
         uses: actions/setup-node@v4
@@ -191,7 +273,29 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Publish the bridge
+      - name: Use Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check whether npm already has this exact version
+        id: npm-preflight
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
+          set -euo pipefail
+          python tools/release_lane.py preflight-npm --version "$VERSION" --package-dir adapters/dsh --github-output "$GITHUB_OUTPUT"
+
+      - name: Publish the bridge
+        if: steps.npm-preflight.outputs.state == 'absent'
+        run: |
+          set -euo pipefail
           cd adapters/dsh
-          npm publish --access public
+          npm publish --access public --provenance
+
+      - name: Verify npm now serves the packed tarball integrity
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          python tools/release_lane.py preflight-npm --version "$VERSION" --package-dir adapters/dsh --require-present --attempts 6 --delay 5

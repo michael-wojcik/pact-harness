@@ -251,8 +251,10 @@ PYTHONPATH=python/src python3 -m pact_harness doctor --adapter claude-code
 ## Repository and release
 
 The project is public at https://github.com/michael-wojcik/pact-harness. The MIT
-license is in the repository; the current release line is v0.11.1 with both
-artifacts (PyPI and npm), preceded by v0.11.0/v0.10.1/v0.10.0/v0.9.0/v0.8.0/v0.7.1/v0.7.0/
+license is in the repository; the last verified release line is v0.11.1 (PyPI
+verified; the npm publish job succeeded, registry propagation pending at
+close-out, so npm availability is not claimed verified), preceded by
+v0.11.0/v0.10.1/v0.10.0/v0.9.0/v0.8.0/v0.7.1/v0.7.0/
 v0.6.2/v0.6.1/v0.5.1/v0.5.0/v0.4.1/v0.4.0/v0.3.0/v0.2.0/v0.1.x;
 the PACT 4.8.41 absorption was released as v0.5.1 (PR #13 → `433deac`), the P5
 release is v0.6.1 (PR #14 → `ed84298` plus the `0.5.1`→`0.6.1` manifest bump), the
@@ -351,8 +353,9 @@ the recorder skipped it. The playbook compiles with unchanged counts
 — 13 commands, 13 personas, 22 protocols, 3 references, 21 skills, with
 `telegram-setup` the one excluded command, warnings `[]`, and the prose
 declaration counts still `ToolSearch`=15 and `python3`=135. The PACT 4.9.5
-absorption is not released; the tag and release-close remain a separate user
-decision.
+absorption is not released; there is no separate manual tag or release-close
+step — merging a pull request that carries the next version in all three
+manifests triggers the release lane automatically.
 
 Pin-dependent tests and the corpus baseline filename follow the pin of record,
 so the next upstream bump needs no test edits; the release history stays static
@@ -376,8 +379,9 @@ The upstream loop is now end-to-end except for the decisions. The daily radar
 pre-qualifies a waiting release, reports its L-level, and tracks it in an
 upstream-bump issue (opened, updated and closed automatically). With the
 AUTO_BUMP repository variable set, an L0/L1 release also gets a prepared PR
-(pin, manifest, baseline, version, changelog) that a person merges and tags; the
-PR body names the tag and the release step. The on-demand qualify workflow runs
+(pin, manifest, baseline, version, changelog) that a person merges; the merge
+triggers the automatic release lane, and the PR body names the next tag and the
+merge-triggered release. The on-demand qualify workflow runs
 PACT's own suite at a tag that is not pinned yet, and can record the hook frames
 that suite exercises into a parity corpus (pact corpus harvest-upstream /
 pact conformance --upstream-corpus), so the parity lane can grow beyond the 24
@@ -417,9 +421,23 @@ every declared residual is fixed with its named witness or declared with
 reproducible evidence (`docs/plans/residuals-close.md`), completing the
 universalization roadmap before the D1–D8 close. The G-41/G-52 in-repo close is released as `v0.7.1` (PR #32 → `a040809`; tag `v0.7.1`; verified GitHub, PyPI and npm), keeping both declared (G-41 witnessed, G-52 mitigated). **P6 — DSH plugin integration** (PR #33 → `c127aea`) and the **PACT v4.9.1 absorption** (PR #34 → `aec75af`) are merged and released as `v0.8.0` (PR #35 → `f3cea0b`; tag `v0.8.0`; verified GitHub, PyPI and npm).
 
-Releases now publish to three places from one tag: GitHub release, PyPI
-(trusted publishing) and npm (trusted publishing). No registry token is stored;
-both use OIDC. v0.1.4 is the first release on every channel.
+Releases now publish to three places: GitHub release, PyPI (trusted
+publishing) and npm (trusted publishing). Merging a pull request into the
+protected `main` branch is the normal release trigger and the publish authority;
+no branch-protection or review requirement changes. Every push to `main` runs
+the release lane, which verifies the merged commit, creates the annotated tag
+and GitHub release, and publishes to PyPI and npm when enabled in the same run,
+because a tag pushed with `GITHUB_TOKEN` does not trigger another workflow. A
+`v*` tag push is accepted only as same-commit recovery of the highest stable
+release tag. Before merge, the required early PR guard in `contract-and-pin`
+checks on pull requests and branch dispatches that all three manifests agree on
+one strict stable version strictly ahead of every stable release tag and that
+`CHANGELOG.md` has the nonempty `## vX.Y.Z` release notes; the release lane
+revalidates both before tagging or publishing. At the time of writing, v0.12.0
+is prepared as the first automatic release candidate and is not yet tagged,
+released, or published. No
+registry token is stored; both registries use OIDC. v0.1.4 is the first release
+on every channel.
 
 Two operational notes:
 

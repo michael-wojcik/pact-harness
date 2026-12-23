@@ -30,10 +30,11 @@ def test_the_bridge_package_tracks_the_harness_version() -> None:
     root = harness_root()
     adapter = json.loads((root / "adapters" / "dsh" / "package.json").read_text(encoding="utf-8"))
     # A04: @pact-harness/dsh ships the negotiated worker capability protocol
-    # as an unreleased minor bump, 0.11.1 -> 0.12.0, metadata only. The Python
-    # harness release stays 0.11.1 until its own release includes it. Pin the
-    # intentional gap explicitly; a silent drift in either number fails here.
-    assert __version__ == "0.11.1"
+    # as a minor bump, 0.11.1 -> 0.12.0, metadata only. Release preparation for
+    # the automatic release lane advances the Python harness to the same
+    # 0.12.0, so all three manifests agree on the candidate version. Pin both
+    # numbers explicitly; a silent drift in either number fails here.
+    assert __version__ == "0.12.0"
     assert adapter["version"] == "0.12.0"
 
 

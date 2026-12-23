@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.12.0: automatic release on every merge to main
+
+### Release lane
+
+- Merging a pull request into `main` now triggers the release workflow for the merged commit. Pushing a `v*` tag runs the same lane in tag-recovery mode.
+- The lane verifies that all three manifests equal a strict stable semver ahead of every existing stable `vN.N.N` tag, runs the Python and Node suites, vendor pin check and distribution build, then creates and pushes a non-force annotated tag at the event commit and publishes or verifies the GitHub release assets.
+- PyPI and npm publish only when the version is absent. A rerun of the highest stable tag at the same commit, or of a partial run with byte-identical release assets, is recovered idempotently; stale, conflicting or mismatched state fails closed without overwriting anything.
+- Pull requests and branch workflow dispatches now run an early release-lane check requiring the candidate version to be strictly greater than the highest stable release tag, so every PR (including automated upstream bumps) lands with agreed manifests, a non-empty CHANGELOG section and the next version.
+- `tools/release_lane.py` centralizes version, tag, CHANGELOG, registry and release-asset decisions. `tools/auto-bump.py` guidance now describes merge-triggered release instead of a manual tag.
+- Version preparation advances `python/pyproject.toml` and `python/src/pact_harness/__init__.py` to `0.12.0`; `adapters/dsh/package.json` already carries `0.12.0`.
+
+### Portability and parity
+
+- Includes the upstream PACT v4.9.5 absorption (PR #61), the Kimi Code adapter integration (PR #47) and the DSH behavioral-parity remediation (PR #64).
+
 ## v0.11.1 — released (PR #60 → `edc9e2b`; tag `v0.11.1`; GitHub release published 2026-12-13 with wheel and sdist and a body generated from this section by the hardened lane, PyPI verified; npm publish job succeeded, registry propagation pending at close-out)
 
 Patch release for what landed after the v0.11.0 tag. The only shipped behaviour change is PR #57's
