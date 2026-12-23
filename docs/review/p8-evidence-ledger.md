@@ -208,14 +208,14 @@ inventory and its set equality byte-identical. Re-measured on 2026-12-09:
 100.44 s), and the default run → 898 passed, 1 skipped (90.09 s); the default tuple did not change
 and was not re-pinned.
 
-## 7. Current-tree census (2026-12-23, automatic release-lane candidate)
+## 7. Current-tree census (2026-12-23, automatic release-lane candidate after merging origin/main v4.9.9)
 
 This is a dated Tier-2 current-tree collection measurement, not a delivered tuple, a
 pass count or a claim of official evidence. On 2026-12-23 in the
-auto-release-on-merge candidate worktree, a fresh
-`pytest --collect-only -q python/tests -p no:cacheprovider` measured 2332 collected
+auto-release-on-merge candidate worktree after merging origin/main v4.9.9, a fresh
+`pytest --collect-only -q python/tests -p no:cacheprovider` measured 2406 collected
 tests. The Tier-2 `P8_COLLECTED` pin in
-`python/tests/test_docs_evidence_ledger.py` records 2332, and the declared default-firing
+`python/tests/test_docs_evidence_ledger.py` records 2406, and the declared default-firing
 skip registry remains its single existing opt-in entry. The delivered tuple in
 sections 1-6 and every historical count recorded there remain dated history and are
 not rewritten by this current-tree census.
