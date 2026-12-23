@@ -51,8 +51,37 @@ const settings = (overrides = {}) =>
   normalizeConfig({ mode: 'shadow', enforceGates: [], ...overrides });
 
 function depsFor(evaluate, ctx, extra = {}) {
+  // Pass-through A18 ownership fixture for legacy lifecycle tests: no managed
+  // block exists at the resolved target, so the upstream hook runs normally.
+  const worker = {
+    resolveProjectMemory: async ({ stateRoot: root }) => {
+      const base = path.join(root ?? '/tmp/pact-lifecycle-fixture-state', 'resolved-project');
+      return {
+        type: 'resolve_project_memory', status: 'ok', ok: true,
+        target: { path: path.join(base, 'CLAUDE.md'), base, realpath: base, exists: false, canonicalProjectRoot: base },
+        baselinePath: path.join(base, 'pact-sessions', 'resolved-project', 'claude-md-baseline.json'),
+        resolverSource: {},
+      };
+    },
+  };
+  const projectMemoryGuard = {
+    ensureSafeTarget: ({ target }) => ({
+      ok: true,
+      safe: true,
+      path: target.path,
+      base: target.base,
+      canonicalBaselinePath: path.join(target.base, 'pact-sessions', 'resolved-project', 'claude-md-baseline.json'),
+    }),
+    acquireOwnershipLock: () => ({ ok: true, release() {} }),
+    parseManagedOwnership: () => ({ ok: false, state: 'absent' }),
+    verifyLiveForeignOwner: () => ({ ok: false, reason: 'no managed block in this fixture' }),
+    mergeOwnership: () => ({ ok: false, reason: 'not expected' }),
+    readBaseline: () => null,
+  };
   return {
     logger: ctx.logger,
+    worker,
+    projectMemoryGuard,
     evaluate,
     makeMessage: (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'pact-dsh' } }),
     ...extra,

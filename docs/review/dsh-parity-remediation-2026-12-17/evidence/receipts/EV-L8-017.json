@@ -1,0 +1,669 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-L8-017",
+  "lane": "L8",
+  "rows": [
+    "LIF-01-stop-agent-taskstop"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "LIF-01-stop-agent-taskstop",
+      "aspect": "bridge tool mapping and roster mutation logic",
+      "statement": "Pinned registerStopAgent maps stop_agent to subagent interrupt/remove/tombstone using resolved host targetId and ancestor authority, is membership-first over stale tombstones, returns already_stopped without mutation for nonmembers, and leaves roster unchanged when resolution/interrupt is unauthorized or transiently fails."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-22T07:38:45.401Z",
+  "endedAtUtc": "2026-12-22T07:38:45.721Z",
+  "baseline": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "pact_harness 0.11.1",
+    "hostVersion": "0.3.0-rc.4",
+    "hostArtifact": {
+      "command": "/usr/local/bin/dsh",
+      "executable": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+      "version": "0.3.0-rc.4",
+      "cliSha256": "40b68f325593278f02a6e8192a2426636fe71123e4baf531daa6cedcfc5979cb",
+      "cliBytes": 699,
+      "asarPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+      "asarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+      "asarBytes": 246219346
+    },
+    "versionCli": {
+      "adapters": [
+        "claude-code",
+        "dsh",
+        "kimi-code",
+        "mcp"
+      ],
+      "contract": 1,
+      "harness": "0.11.1",
+      "pact": "v4.9.5 (edfea49920a2)"
+    },
+    "sourceTreeDirtyAtRun": true,
+    "sourceTreeStatusEntryCount": 154,
+    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
+    "sourceTreeFileCount": 660,
+    "sourceTreeScope": {
+      "trackedAndUntrackedNonIgnoredPaths": 661,
+      "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
+      "excludedPaths": [
+        "docs/review/dsh-behavioral-parity-remediation-closure.md",
+        "docs/review/dsh-behavioral-parity-remediation-closure.json"
+      ],
+      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records; regular-file mode canonicalized to Git-style 100755 iff S_IXUSR else 100644; nonregular/absent modes preserved"
+    }
+  },
+  "environment": {
+    "mode": "explicit minimal scratch environment (13 forwarded keys)",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project",
+    "verifiedPluginRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME"
+    ],
+    "liveStateTouched": false
+  },
+  "inputs": {
+    "fixturePaths": [
+      "scripts/record.mjs",
+      "scripts/probes/lif01.mjs"
+    ],
+    "fixtureSha256": [
+      "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673"
+    ],
+    "freshRunOf": "RCPT-L8-017",
+    "originalProducerReceipt": "RCPT-L8-017",
+    "originalProducerReceiptSha256": "c01a084be975ac324d1cf7f3eed0b6d11f35bcc92795cb1aec778cfcfbe47736",
+    "archivedRecorderSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "archivedProbeScripts": [
+      {
+        "sha256": "fc63a8e184e8047f6a306de26a9608103c9d5dd97d0fce9fb9ae9710666d3291",
+        "archivePath": "archive/scripts/fc63a8e184e8047f6a306de26a9608103c9d5dd97d0fce9fb9ae9710666d3291",
+        "bytes": 13708
+      },
+      {
+        "sha256": "1a280100512180bbbd496e916c837046a2eed41f78da4ef3141c01d0a06576b9",
+        "archivePath": "archive/scripts/1a280100512180bbbd496e916c837046a2eed41f78da4ef3141c01d0a06576b9",
+        "bytes": 11147
+      },
+      {
+        "sha256": "fab89c1244975e86876742a5481817da8b9937d0e4b33a87d3cf42d8972ab7c4",
+        "archivePath": "archive/scripts/fab89c1244975e86876742a5481817da8b9937d0e4b33a87d3cf42d8972ab7c4",
+        "bytes": 17388
+      },
+      {
+        "sha256": "28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673",
+        "archivePath": "archive/scripts/28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673",
+        "bytes": 13330
+      },
+      {
+        "sha256": "3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6",
+        "archivePath": "archive/scripts/3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6",
+        "bytes": 13939
+      },
+      {
+        "sha256": "81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0",
+        "archivePath": "archive/scripts/81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0",
+        "bytes": 22988
+      },
+      {
+        "sha256": "429e3abfc72d3bf42671dcd8f248492850717ebe369ec51d199f4ceca0c9f43b",
+        "archivePath": "archive/scripts/429e3abfc72d3bf42671dcd8f248492850717ebe369ec51d199f4ceca0c9f43b",
+        "bytes": 21251
+      },
+      {
+        "sha256": "f6ad5ada59c0f58574f39cf21cab23f947d89cc4ae4571572fe409c905c759c1",
+        "archivePath": "archive/scripts/f6ad5ada59c0f58574f39cf21cab23f947d89cc4ae4571572fe409c905c759c1",
+        "bytes": 12661
+      },
+      {
+        "sha256": "5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225",
+        "archivePath": "archive/scripts/5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225",
+        "bytes": 9429
+      },
+      {
+        "sha256": "0bd7ce8cc2d5746a6fdec84ba34b277a11bc6781ab2980645e527d6920517a9f",
+        "archivePath": "archive/scripts/0bd7ce8cc2d5746a6fdec84ba34b277a11bc6781ab2980645e527d6920517a9f",
+        "bytes": 16509
+      }
+    ],
+    "declaredExecutedScriptHashes": [
+      "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673"
+    ]
+  },
+  "oracle": {
+    "description": "Fresh scratch-root execution of pinned registerStopAgent against a recording subagents stub and real scratch team config/inbox witnesses; compare exact returns, interrupt calls, roster and tombstones.",
+    "command": "/Users/mj/n/bin/node scripts/record.mjs RCPT-L8-017",
+    "hookPaths": [
+      "adapters/dsh/index.js",
+      "adapters/dsh/lib/team.js",
+      "adapters/dsh/lib/events.js"
+    ]
+  },
+  "commands": [
+    {
+      "argv": [
+        "/Users/mj/n/bin/node",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/.parity-evidence-l8-stage-48_f2xsm/a/b/c/l8-work/scripts/record.mjs",
+        "RCPT-L8-017"
+      ],
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project",
+      "exitCode": 0,
+      "durationMs": 1094
+    }
+  ],
+  "expected": {
+    "tool": "stop_agent maps to host TaskStop",
+    "liveReturn": {
+      "stopped": true
+    },
+    "interruptTargetId": "session-child-architect",
+    "authority": {
+      "kind": "ancestor",
+      "agent": "lead"
+    },
+    "afterStop": "member removed, one tombstone, inbox witness removed",
+    "repeat": {
+      "stopped": true,
+      "already_stopped": true
+    },
+    "staletombstoneLiveMemberInterrupts": true,
+    "nonLeadNonResident": "UNAUTHORIZED",
+    "interruptDenied": "UNAUTHORIZED unchanged roster",
+    "transientResolve": "STOP_AGENT_RESOLVE_FAILED unchanged roster"
+  },
+  "observed": {
+    "live": {
+      "nRegistered": 1,
+      "result": {
+        "ok": true,
+        "value": {
+          "stopped": true
+        }
+      },
+      "calls": {
+        "resolve": [
+          {
+            "caller": "lead",
+            "name": "architect"
+          },
+          {
+            "caller": "lead",
+            "name": "architect"
+          }
+        ],
+        "interrupt": [
+          {
+            "targetId": "session-child-architect",
+            "authority": {
+              "kind": "ancestor",
+              "agent": {
+                "name": "lead",
+                "session": {
+                  "id": "session-a1b2c3d4",
+                  "header": {
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "targetId": "session-child-architect",
+            "authority": {
+              "kind": "ancestor",
+              "agent": {
+                "name": "lead",
+                "session": {
+                  "id": "session-a1b2c3d4",
+                  "header": {
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "members": [
+        "team-lead"
+      ],
+      "stopped": [
+        {
+          "name": "architect",
+          "at": 1797925125495,
+          "reason": "stop_agent"
+        }
+      ],
+      "inboxExists": false
+    },
+    "repeat": {
+      "result": {
+        "ok": true,
+        "value": {
+          "stopped": true,
+          "already_stopped": true
+        }
+      },
+      "calls": {
+        "resolve": [
+          {
+            "caller": "lead",
+            "name": "architect"
+          },
+          {
+            "caller": "lead",
+            "name": "architect"
+          }
+        ],
+        "interrupt": [
+          {
+            "targetId": "session-child-architect",
+            "authority": {
+              "kind": "ancestor",
+              "agent": {
+                "name": "lead",
+                "session": {
+                  "id": "session-a1b2c3d4",
+                  "header": {
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "targetId": "session-child-architect",
+            "authority": {
+              "kind": "ancestor",
+              "agent": {
+                "name": "lead",
+                "session": {
+                  "id": "session-a1b2c3d4",
+                  "header": {
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "stopped": [
+        {
+          "name": "architect",
+          "at": 1797925125495,
+          "reason": "stop_agent"
+        }
+      ]
+    },
+    "stranger": {
+      "result": {
+        "ok": true,
+        "value": {
+          "stopped": true,
+          "already_stopped": true
+        }
+      },
+      "calls": {
+        "resolve": [
+          {
+            "caller": "lead",
+            "name": "architect"
+          },
+          {
+            "caller": "lead",
+            "name": "architect"
+          }
+        ],
+        "interrupt": [
+          {
+            "targetId": "session-child-architect",
+            "authority": {
+              "kind": "ancestor",
+              "agent": {
+                "name": "lead",
+                "session": {
+                  "id": "session-a1b2c3d4",
+                  "header": {
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "targetId": "session-child-architect",
+            "authority": {
+              "kind": "ancestor",
+              "agent": {
+                "name": "lead",
+                "session": {
+                  "id": "session-a1b2c3d4",
+                  "header": {
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "stopped": [
+        {
+          "name": "architect",
+          "at": 1797925125495,
+          "reason": "stop_agent"
+        }
+      ]
+    },
+    "staleTombstoneLiveMember": {
+      "result": {
+        "ok": true,
+        "value": {
+          "stopped": true
+        }
+      },
+      "calls": {
+        "resolve": [
+          {
+            "caller": "lead",
+            "name": "architect"
+          },
+          {
+            "caller": "lead",
+            "name": "architect"
+          }
+        ],
+        "interrupt": [
+          {
+            "targetId": "session-child-architect",
+            "authority": {
+              "kind": "ancestor",
+              "agent": {
+                "name": "lead",
+                "session": {
+                  "id": "session-a1b2c3d4",
+                  "header": {
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "targetId": "session-child-architect",
+            "authority": {
+              "kind": "ancestor",
+              "agent": {
+                "name": "lead",
+                "session": {
+                  "id": "session-a1b2c3d4",
+                  "header": {
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "members": [
+        "team-lead"
+      ],
+      "stopped": [
+        {
+          "name": "architect",
+          "at": 1797925125526,
+          "reason": "stop_agent"
+        }
+      ]
+    },
+    "knownMemberHostNotFound": {
+      "result": {
+        "ok": true,
+        "value": {
+          "stopped": true,
+          "already_stopped": true
+        }
+      },
+      "calls": {
+        "resolve": [
+          {
+            "caller": "lead",
+            "name": "reviewer"
+          }
+        ],
+        "interrupt": []
+      },
+      "members": [
+        "team-lead"
+      ],
+      "stopped": [
+        {
+          "name": "reviewer",
+          "at": 1797925125594,
+          "reason": "stop_agent"
+        }
+      ]
+    },
+    "nonLeadBranded": {
+      "result": {
+        "ok": false,
+        "name": "Error",
+        "code": "UNAUTHORIZED",
+        "message": "stop_agent: only the team lead may finalise a non-resident teammate"
+      },
+      "calls": {
+        "resolve": [
+          {
+            "caller": "architect",
+            "name": "coder"
+          }
+        ],
+        "interrupt": []
+      },
+      "members": [
+        "team-lead",
+        "coder"
+      ]
+    },
+    "interruptDenied": {
+      "result": {
+        "ok": false,
+        "name": "Error",
+        "code": "UNAUTHORIZED",
+        "message": "host denied interrupt"
+      },
+      "calls": {
+        "resolve": [
+          {
+            "caller": "lead",
+            "name": "designer"
+          }
+        ],
+        "interrupt": [
+          {
+            "targetId": "session-child-designer",
+            "authority": {
+              "kind": "ancestor",
+              "agent": {
+                "name": "lead",
+                "session": {
+                  "id": "session-a1b2c3d4",
+                  "header": {
+                    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "members": [
+        "team-lead",
+        "designer"
+      ]
+    },
+    "resolveTransient": {
+      "result": {
+        "ok": false,
+        "name": "Error",
+        "code": "STOP_AGENT_RESOLVE_FAILED",
+        "message": "stop_agent: could not resolve ops: temporary backend unavailable"
+      },
+      "calls": {
+        "resolve": [
+          {
+            "caller": "lead",
+            "name": "ops"
+          }
+        ],
+        "interrupt": []
+      },
+      "members": [
+        "team-lead",
+        "ops"
+      ]
+    },
+    "emptyName": {
+      "ok": false,
+      "name": "Error",
+      "message": "stop_agent: an agent name is required"
+    },
+    "environment": {
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-qofhavv2/project",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME"
+      ]
+    },
+    "recorderComparison": {
+      "result": "match",
+      "summary": "All 14 stop_agent mapping/roster checks passed.",
+      "normalisationsApplied": [
+        "Tombstone at timestamps omitted from equality summary; raw observation retains numeric values."
+      ]
+    }
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "All 14 stop_agent mapping/roster checks passed.",
+    "predicateResults": {
+      "recorderAllChecksPassed": true,
+      "recorderCommandExitedZero": true
+    },
+    "normalisationsApplied": [
+      "Tombstone at timestamps omitted from equality summary; raw observation retains numeric values."
+    ]
+  },
+  "rawArtifacts": [
+    {
+      "path": "raw/EV-L8-017/state-diff.txt",
+      "bytes": 2223,
+      "sha256": "b747ff8149fe7ca5e765b0386f1f126afa5d99b8dc7125248510efc688bd057f"
+    },
+    {
+      "path": "raw/EV-L8-017/stderr.txt",
+      "bytes": 1,
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    },
+    {
+      "path": "raw/EV-L8-017/stdout.txt",
+      "bytes": 8069,
+      "sha256": "cb61b5026772d3e67b7df8e8d2aa3fc5d56e4dcc6435ffbfcf30a1a8052b4aaa"
+    },
+    {
+      "path": "raw/EV-L8-017/recorder-stdout.txt",
+      "bytes": 680,
+      "sha256": "58a1223c52d01da3e397259cd1889e21c77e31f8f894f3db034e64fbab3ef3e9"
+    }
+  ],
+  "controls": {
+    "positive": [
+      {
+        "description": "Live roster member architect stopped in scratch through resolved targetId; repeat stop and unknown stranger are already_stopped; stale tombstone re-admitted via fixture live member interrupts again.",
+        "receiptId": "RCPT-L8-017"
+      }
+    ],
+    "negative": [
+      {
+        "description": "Non-lead branded nonresident gets UNAUTHORIZED; host interrupt denial propagates UNAUTHORIZED; transient resolve E_TEMP becomes STOP_AGENT_RESOLVE_FAILED; each leaves member present and no tombstone.",
+        "command": "in-process registerStopAgent stub rejection controls",
+        "observed": {
+          "nonLead": "UNAUTHORIZED",
+          "interruptDenied": "UNAUTHORIZED",
+          "transient": "STOP_AGENT_RESOLVE_FAILED"
+        },
+        "rawArtifact": "raw/RCPT-L8-017/stdout.txt",
+        "result": "passed"
+      }
+    ]
+  },
+  "stateDiff": {
+    "summary": "Only scratch pact-home/<case>/teams/session-a1b2c3d4 config/inbox files created; state-diff.txt hashes them. No live state.",
+    "scratchIsolated": true,
+    "liveStateTouched": false,
+    "processGroupSupervised": true,
+    "processGroupAnchoring": "identity_anchored_non_reaping_unreaped_leader",
+    "processGroupScope": "fresh session/process group anchored by its unreaped leader (pid==pgid plus C-locale ps start token); numeric PGID signalling only after positive fresh anchor revalidation and only while that leader stays unreaped, with the exited zombie retained until cleanup is verified; descendants that call setsid/start_new_session leave the group unobserved, and unavailable/mismatched verification fails closed"
+  },
+  "sanitization": {
+    "credentialsPresent": false,
+    "redactions": [],
+    "controlCharsStrippedForExcerpt": true
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",
+  "limitations": [
+    "subagents.interrupt/resolveName are recording stubs, not the DSH host. This does not prove a real TaskStop interrupts a live process or the host supplies these target ids/authority semantics.",
+    "Roster and tombstone effects are bridge-owned scratch files only; later-send refusal is measured separately by LIF-02.",
+    "The intentional nonlead probe attempts no privileged call; it only asserts the bridge guard and unchanged scratch roster.",
+    "Fresh run executed the retained final recorder bytes under an isolated scratch environment. The nine old receipts predate any execution archive: six (RCPT-L8-015..020) declare rev1 SHA dc5bb46a..., whose exact bytes are retained only as historical frozen reference files outside archive; three (RCPT-L8-025/027/029) declare unretained intermediate revision hashes. No old receipt is rewritten or upgraded; these fresh receipts supersede, rather than repair, the old provenance.",
+    "Process supervision is identity-anchored and non-reaping for the fresh producer-owned session/process group of the unmodified recorder: the leader stays unreaped as the pid==pgid/start-token anchor while waitid(WNOWAIT) observes exit and fresh C-locale ps snapshots gate anchored TERM/KILL only after positive revalidation. A verified snapshot showing the exited/zombie leader with no live group members is required before final Popen.wait and scratch or recorder-stage removal. A descendant that calls setsid/start_new_session leaves the group unobserved; unavailable or unverifiable snapshots/anchors fail closed with ProcessCleanupError and preserved scratch/stage, not pidfd/cgroup containment."
+  ],
+  "supersedes": "RCPT-L8-017",
+  "script": {
+    "path": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l8-tasks-handoff-wake/scripts/record.mjs",
+    "sha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "bytes": 10437,
+    "mode": "0444"
+  },
+  "tool": {
+    "name": "node",
+    "version": "v26.13.1",
+    "executable": "/Users/mj/n/bin/node",
+    "sha256": "266dec4dce3a6cdcf5cdc38722a00cf5ae6a12cc51068d2a227655bbb75751ec"
+  }
+}

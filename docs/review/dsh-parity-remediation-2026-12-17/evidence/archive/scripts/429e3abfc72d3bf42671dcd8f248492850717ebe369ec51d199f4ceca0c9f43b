@@ -1,0 +1,162 @@
+import { mkdirSync, existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+// LIF-04 scoped deterministic probe: registration/activation bridge mechanism only.
+// startActivation, recording subagents service and ctx event loop are test doubles.
+// No genuine DSH subagent is started and no model is called.
+export default async function probe({ id, worktree, scratch }) {
+  const url = (rel) => pathToFileURL(path.join(worktree, rel)).href;
+  const index = await import(url('adapters/dsh/index.js'));
+  const team = await import(url('adapters/dsh/lib/team.js'));
+  const events = await import(url('adapters/dsh/lib/events.js'));
+  const lifecycle = await import(url('adapters/dsh/lib/lifecycle.js'));
+  const checks = [];
+  const observed = {};
+  const check = (id, pass, detail) => checks.push({ id, pass: Boolean(pass), detail });
+  const cwd = path.join(scratch, 'project');
+  const home = process.env.HOME;
+  mkdirSync(cwd, { recursive: true });
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const textOf = (message) => (message?.content || []).map((part) => part?.text || '').join('');
+  const textsOf = (messages) => messages.map(textOf);
+  const playbook = { personas: [{ name: 'pact-test-engineer', body: 'You test systems.' }, { name: 'pact-architect', body: 'You design systems.' }] };
+
+  async function makeRig(label, opts = {}) {
+    const stateRoot = path.join(scratch, 'pact-home', label);
+    mkdirSync(stateRoot, { recursive: true });
+    const LEAD_ID = opts.leadId || 'session-a1b2c3d4-lead';
+    const CHILD_ID = opts.childId || 'session-child-1';
+    const CHILD_KEY = events.sanitizeId(events.stripSessionPrefix(CHILD_ID));
+    const leadInjected = [];
+    const injected = [];
+    const lead = { name: 'lead', session: { id: LEAD_ID, header: { cwd } }, inject: (message) => leadInjected.push(message) };
+    const child = { name: opts.childName || 'lane-teammate', session: { id: CHILD_ID, header: { origin: 'subagent', parentSession: LEAD_ID, cwd } }, inject: (message) => injected.push(message) };
+    const registered = [];
+    const activations = [];
+    const lifecycleProbe = {};
+    const services = { tools: { register: (definition) => { registered.push(definition); return () => {}; } }, subagents: { rootOf: (agent) => (agent === lead ? lead : lead) } };
+    if (!opts.omitActivation) {
+      services.subagents.startActivation = async (spec) => {
+        activations.push(spec);
+        await ctx.emit('agent/created', { agent: child, source: 'startup' });
+        lifecycleProbe.mapDuringSpawn = deps.childPersonas instanceof Map ? Object.fromEntries(deps.childPersonas.entries()) : null;
+        return { name: spec.name ?? 'child', childId: CHILD_ID };
+      };
+    }
+    const listeners = new Map();
+    const ctx = {
+      logger,
+      get: (name) => services[name],
+      on(event, fn) { if (!listeners.has(event)) listeners.set(event, []); listeners.get(event).push(fn); return () => {}; },
+      async emit(event, ...args) { const out = []; for (const fn of listeners.get(event) || []) out.push(await fn(...args)); return out.filter((x) => x !== undefined); },
+    };
+    const config = { mode: 'shadow', enforceGates: [], stateRoot, ...(opts.provider ? { subagentProvider: opts.provider } : {}) };
+    const settings = index.normalizeConfig(config);
+    const deps = { logger, home, playbook, evaluate: async () => ({ v: 1, directives: [], meta: { hook: 'l8-probe', event: 'tool.post', adapter: 'dsh' } }), makeMessage: (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'pact-dsh' } }) };
+    return { stateRoot, LEAD_ID, CHILD_ID, CHILD_KEY, lead, child, leadInjected, injected, registered, activations, lifecycleProbe, ctx, settings, deps };
+  }
+
+  // Positive A: default provider, caller-chosen label different from persona name.
+  const a = await makeRig('primary');
+  index.wire(a.ctx, a.settings, a.deps);
+  const rcA = await index.registerPactAgent(a.ctx, a.settings, logger, a.deps);
+  const def = a.registered[0];
+  const schema = def && def.parameters;
+  observed.registration = { returned: rcA, registeredDefinitions: a.registered.map((d) => ({ keys: Object.keys(d).sort(), name: d.name, description: d.description, isConcurrencySafeIsFunction: typeof d.isConcurrencySafe === 'function', isConcurrencySafeCall: typeof d.isConcurrencySafe === 'function' ? d.isConcurrencySafe() : null, timeoutMs: d.timeoutMs, parameters: d.parameters, output: d.output, renderExample: d.output && typeof d.output.render === 'function' ? d.output.render({}, { name: 'lane-teammate' }) : null })) };
+  check('registers-exactly-one-pact-agent', rcA === 1 && a.registered.length === 1 && def.name === 'pact_agent' && typeof def.execute === 'function', observed.registration);
+  check('schema-closed-shape', schema && schema.type === 'object' && schema.additionalProperties === false && JSON.stringify(schema.required) === JSON.stringify(['subagent_type', 'prompt']) && Object.keys(schema.properties || {}).sort().join(',') === 'description,name,prompt,subagent_type' && ['subagent_type', 'prompt', 'name', 'description'].every((k) => schema.properties[k].type === 'string'), schema);
+  check('schema-output-and-metadata', def.output && def.output.schema && def.output.schema.type === 'object' && def.output.schema.additionalProperties === false && def.output.schema.properties.name.type === 'string' && def.output.schema.properties.child_id.type === 'string' && JSON.stringify(def.output.schema.required) === JSON.stringify(['name', 'child_id']) && typeof def.output.render === 'function' && def.output.render({}, { name: 'lane-teammate' })[0].text === 'started lane-teammate' && typeof def.isConcurrencySafe === 'function' && def.isConcurrencySafe() === false && typeof def.timeoutMs === 'number', { output: observed.registration.registeredDefinitions[0].output, renderExample: observed.registration.registeredDefinitions[0].renderExample, isConcurrencySafeCall: observed.registration.registeredDefinitions[0].isConcurrencySafeCall, timeoutMs: def.timeoutMs });
+  await a.ctx.emit('agent/created', { agent: a.lead, source: 'startup' });
+  const teamName = events.teamNameForSession(events.sessionIdOf(a.lead));
+  const teamBefore = team.readTeam(a.stateRoot, teamName);
+  observed.leadActivation = { teamName, membersBeforeSpawn: (teamBefore?.members || []).map((m) => ({ name: m.name, agentType: m.agentType })), leadInjected: textsOf(a.leadInjected) };
+  check('lead-activation-mirrors-team', teamName === 'session-a1b2c3d4' && teamBefore && teamBefore.members.some((m) => m.name === 'team-lead'), observed.leadActivation);
+  const exec = { agent: a.lead, signal: undefined };
+  const resultA = await def.execute({ subagent_type: 'pact-test-engineer', name: 'lane-teammate', prompt: 'do the work' }, exec);
+  const specA = a.activations[0];
+  observed.primary = { result: resultA, activationCalls: a.activations.length, spec: specA ? { keys: Object.keys(specA).sort(), provider: specA.provider, label: specA.label, name: specA.name, prompt: JSON.parse(JSON.stringify(specA.prompt)), parentIsLead: specA.parent === a.lead, delivery: specA.delivery, hasSignal: Object.prototype.hasOwnProperty.call(specA, 'signal'), signalIsUndefined: specA.signal === undefined } : null, mapDuringSpawn: a.lifecycleProbe.mapDuringSpawn, mapAfterReturn: Object.fromEntries(a.deps.childPersonas.entries()), childInjected: textsOf(a.injected), leadInjected: textsOf(a.leadInjected) };
+  check('activation-uses-default-spawn-provider-and-label-name', a.activations.length === 1 && specA.provider === 'spawn' && specA.label === 'lane-teammate' && specA.name === 'lane-teammate', observed.primary.spec);
+  check('activation-forwards-prompt-parent-delivery-signal', JSON.stringify(specA.prompt) === JSON.stringify([{ type: 'text', text: 'do the work' }]) && specA.parent === a.lead && specA.delivery === 'parent' && Object.prototype.hasOwnProperty.call(specA, 'signal') && specA.signal === undefined, observed.primary.spec);
+  check('label-mapped-during-spawn-before-activation-returns', JSON.stringify(a.lifecycleProbe.mapDuringSpawn) === JSON.stringify({ [a.CHILD_KEY]: 'pact-test-engineer' }), a.lifecycleProbe.mapDuringSpawn);
+  check('mapping-promoted-to-child-key-and-label-consumed', JSON.stringify(Object.fromEntries(a.deps.childPersonas.entries())) === JSON.stringify({ [a.CHILD_KEY]: 'pact-test-engineer' }) && a.deps.childPersonas instanceof Map, observed.primary.mapAfterReturn);
+  check('returns-activation-name-and-child-id', JSON.stringify(resultA) === JSON.stringify({ name: 'lane-teammate', child_id: 'session-child-1' }), resultA);
+  const memPath = path.join(home, '.claude', 'agent-memory', 'PACT-pact-test-engineer', 'MEMORY.md');
+  const roleText = 'PACT ROLE (pact-test-engineer):\n\nYou test systems.';
+  const injectedTexts = textsOf(a.injected);
+  check('renamed-child-receives-persona-role-body', a.injected.length === 2 && a.injected.filter((m) => textOf(m) === roleText).length === 1 && a.injected[1].role === 'user' && a.injected[1].source?.kind === 'pact-dsh', a.injected);
+  check('child-receives-own-memory-address-not-leads', a.injected[0].role === 'user' && textOf(a.injected[0]).startsWith('AGENT MEMORY (compat #4): ' + memPath + '\n') && !textOf(a.injected[0]).includes('PACT-pact-orchestrator') && !a.leadInjected.some((m) => textOf(m).includes('PACT-pact-test-engineer')), { childAddress: injectedTexts[0], leadInjected: textsOf(a.leadInjected) });
+  check('specialist-memory-seeded-in-scratch-home', existsSync(memPath) && (statSync(path.dirname(memPath)).mode & 0o777) === 0o700 && (statSync(memPath).mode & 0o777) === 0o600 && readFileSync(memPath, 'utf8').startsWith('# PACT-pact-test-engineer agent memory\n'), { memPath, dirMode: existsSync(path.dirname(memPath)) ? (statSync(path.dirname(memPath)).mode & 0o777).toString(8) : null, fileMode: existsSync(memPath) ? (statSync(memPath).mode & 0o777).toString(8) : null });
+  const cfgAfter = team.readTeam(a.stateRoot, teamName);
+  const mirrored = (cfgAfter?.members || []).filter((m) => m.name === 'lane-teammate');
+  observed.primary.mirroredMembers = mirrored.map((m) => ({ agentId: m.agentId, name: m.name, agentType: m.agentType, backendType: m.backendType }));
+  check('activation-mirrors-persona-under-lead-team', mirrored.length === 1 && mirrored[0].agentType === 'pact-test-engineer' && mirrored[0].agentId === 'lane-teammate@' + teamName && mirrored[0].backendType === 'in-process' && existsSync(path.join(a.stateRoot, 'teams', teamName, 'inboxes', 'lane-teammate.json')), observed.primary.mirroredMembers);
+
+  // Native negative: a host child merely carrying the same label, without a bridge spawn record, gets nothing.
+  const nativeInjected = [];
+  const native = { name: 'lane-teammate', session: { id: 'session-native-42', header: { origin: 'subagent', parentSession: a.LEAD_ID, cwd } }, inject: (m) => nativeInjected.push(m) };
+  await a.ctx.emit('agent/created', { agent: native, source: 'startup' });
+  observed.unmappedNativeChild = { childName: native.name, childId: native.session.id, injected: textsOf(nativeInjected), mapAfter: Object.fromEntries(a.deps.childPersonas.entries()) };
+  check('unmapped-native-child-label-confers-no-role-or-address', nativeInjected.length === 0 && !a.deps.childPersonas.has('native-42') && JSON.stringify(Object.fromEntries(a.deps.childPersonas.entries())) === JSON.stringify({ [a.CHILD_KEY]: 'pact-test-engineer' }), observed.unmappedNativeChild);
+
+  // Invalid execute requests reject before any activation or mapping side effect.
+  const beforeInvalid = { calls: a.activations.length, map: JSON.stringify(Object.fromEntries(a.deps.childPersonas.entries())), members: (team.readTeam(a.stateRoot, teamName)?.members || []).map((m) => m.name) };
+  let blankErr = null;
+  try { await def.execute({ subagent_type: '   ', name: 'ghost', prompt: 'never started' }, { agent: a.lead }); } catch (e) { blankErr = String(e?.message || e); }
+  let noAgentErr = null;
+  try { await def.execute({ subagent_type: 'pact-test-engineer', name: 'ghost', prompt: 'never started' }, {}); } catch (e) { noAgentErr = String(e?.message || e); }
+  const afterInvalid = { calls: a.activations.length, map: JSON.stringify(Object.fromEntries(a.deps.childPersonas.entries())), members: (team.readTeam(a.stateRoot, teamName)?.members || []).map((m) => m.name) };
+  observed.invalidExecutes = { blankErr, noAgentErr, beforeInvalid, afterInvalid };
+  check('blank-persona-rejected-no-activation', blankErr === 'pact_agent: subagent_type is required' && a.activations.length === 1, blankErr);
+  check('parentless-call-rejected-no-activation', noAgentErr === 'pact_agent: no calling agent to parent the child' && a.activations.length === 1, noAgentErr);
+  check('rejected-calls-no-mapping-or-mirror-mutation', JSON.stringify(beforeInvalid.map) === JSON.stringify(afterInvalid.map) && !JSON.stringify(afterInvalid.members).includes('ghost') && beforeInvalid.calls === afterInvalid.calls, { beforeInvalid, afterInvalid });
+
+  // Positive B: configured provider, omitted label derives from persona, pre-existing memory is never overwritten.
+  const b = await makeRig('configured', { provider: 'fork', leadId: 'session-deadbeef-lead', childId: 'session-child-2', childName: 'architect' });
+  const archDir = path.join(home, '.claude', 'agent-memory', 'PACT-pact-architect');
+  const archPath = path.join(archDir, 'MEMORY.md');
+  mkdirSync(archDir, { recursive: true, mode: 0o700 });
+  writeFileSync(archPath, 'pre-existing architect memory sentinel\n', { mode: 0o600 });
+  index.wire(b.ctx, b.settings, b.deps);
+  const rcB = await index.registerPactAgent(b.ctx, b.settings, logger, b.deps);
+  await b.ctx.emit('agent/created', { agent: b.lead, source: 'startup' });
+  const resultB = await b.registered[0].execute({ subagent_type: 'pact-architect', prompt: 'design the thing' }, { agent: b.lead });
+  const specB = b.activations[0];
+  const teamB = events.teamNameForSession(events.sessionIdOf(b.lead));
+  const memberB = (team.readTeam(b.stateRoot, teamB)?.members || []).find((m) => m.name === 'architect');
+  observed.configured = { returned: rcB, result: resultB, spec: specB ? { provider: specB.provider, label: specB.label, name: specB.name, prompt: specB.prompt } : null, childInjected: textsOf(b.injected), mapAfter: Object.fromEntries(b.deps.childPersonas.entries()), member: memberB ? { name: memberB.name, agentType: memberB.agentType } : null, memoryContent: readFileSync(archPath, 'utf8') };
+  check('configured-provider-and-label-defaulted-from-persona', rcB === 1 && b.registered.length === 1 && b.activations.length === 1 && specB.provider === 'fork' && specB.label === 'architect' && specB.name === 'architect' && JSON.stringify(specB.prompt) === JSON.stringify([{ type: 'text', text: 'design the thing' }]), observed.configured.spec);
+  check('second-rig-returns-child-id-and-maps-key', JSON.stringify(resultB) === JSON.stringify({ name: 'architect', child_id: 'session-child-2' }) && b.deps.childPersonas.get('child-2') === 'pact-architect', { result: resultB, map: observed.configured.mapAfter });
+  check('derived-label-child-receives-role-and-existing-memory-address', textsOf(b.injected).length === 2 && textsOf(b.injected)[1] === 'PACT ROLE (pact-architect):\n\nYou design systems.' && textsOf(b.injected)[0].startsWith('AGENT MEMORY (compat #4): ' + archPath + '\n'), textsOf(b.injected));
+  check('existing-memory-index-preserved-not-rewritten', readFileSync(archPath, 'utf8') === 'pre-existing architect memory sentinel\n' && b.deps.childPersonas.get('architect') === undefined, observed.configured.memoryContent);
+  check('configured-rig-mirrors-member-under-its-own-team', teamB === 'session-deadbeef' && memberB && memberB.agentType === 'pact-architect', observed.configured.member);
+
+  // Negative capability control: without startActivation registration returns 0 and registers no tool.
+  const n = await makeRig('no-activation', { omitActivation: true });
+  const rcN = await index.registerPactAgent(n.ctx, n.settings, logger, n.deps);
+  observed.missingActivationService = { returned: rcN, registeredCount: n.registered.length };
+  check('missing-startActivation-skips-registration', rcN === 0 && n.registered.length === 0, observed.missingActivationService);
+
+  const pass = checks.every((c) => c.pass);
+  const expected = { registration: 'one pact_agent definition; closed object schema requiring subagent_type/prompt; default provider spawn', renamedChild: { returns: { name: 'lane-teammate', child_id: 'session-child-1' }, injectedOrder: ['AGENT MEMORY (compat #4) for PACT-pact-test-engineer/MEMORY.md', 'PACT ROLE (pact-test-engineer) role body'], mirrorMember: { name: 'lane-teammate', agentType: 'pact-test-engineer' } }, configuredChild: { provider: 'fork', label: 'architect', returns: { name: 'architect', child_id: 'session-child-2' }, existingIndexPreserved: true }, negative: ['native same-label child unmapped gets no injection', 'blank persona or missing parent rejects without mutation', 'missing startActivation returns 0 with no registration'] };
+  return {
+    evidenceClass: 'fresh_deterministic_probe',
+    scopeClaimsCovered: [{ rowId: 'LIF-04-pact-agent-activation', aspect: 'bridge registration, label/persona mapping and activation request construction against a recording test double', statement: 'Pinned registerPactAgent registers pact_agent only when tools and subagents.startActivation exist, constructs the activation request (configured provider, caller label or persona-derived default, prompt, parent, delivery), maps the chosen persona by label before start and promotes it to the child session id during agent/created, then injects that persona role and its own scratch memory address into a recording child and mirrors it on the scratch team.' }],
+    checks, expected, observed,
+    inputs: { fixturePaths: [], fixtureSha256: [] },
+    oracle: { description: 'Fresh scratch execution of pinned registerPactAgent/wire with a fake ctx and recording subagents.startActivation test double emitting a synthetic agent/created; compare returned values, captured activation spec, injected messages, persona map, real scratch team/memory files and rejection controls.', command: '/Users/mj/n/bin/node scripts/record.mjs ' + id, hookPaths: ['adapters/dsh/index.js', 'adapters/dsh/lib/team.js', 'adapters/dsh/lib/events.js', 'adapters/dsh/lib/lifecycle.js'] },
+    commands: [{ argv: ['/Users/mj/n/bin/node', 'scripts/record.mjs', id], cwd: process.cwd(), exitCode: pass ? 0 : 1, durationMs: null }],
+    comparison: { result: pass ? 'match' : 'divergence', summary: pass ? 'All ' + checks.length + ' bridge registration/activation-labelling checks passed against the recording test double.' : 'Inspect failed checks.', normalisationsApplied: ['Undefined signal rendered as hasSignal=true/signalIsUndefined=true in observed summary.', 'Scratch memory sentinel and role bodies are public synthetic fixtures.'] },
+    controls: {
+      positive: { description: 'Primary renamed-label spawn and configured-provider persona-derived spawn each inject the selected role and specialist-specific scratch memory address; mapped native label without bridge spawn injects nothing.', receiptId: id },
+      negative: { description: 'Blank persona and parentless calls reject before activation or map/mirror mutation; missing startActivation service registers no tool.', command: 'in-process pact_agent execute and register capability controls', observed: { blankErr, noAgentErr, nativeInjectedCount: nativeInjected.length, missingActivation: observed.missingActivationService }, rawArtifact: 'raw/' + id + '/stdout.txt', result: checks.filter((c) => ['blank-persona-rejected-no-activation', 'parentless-call-rejected-no-activation', 'rejected-calls-no-mapping-or-mirror-mutation', 'unmapped-native-child-label-confers-no-role-or-address', 'missing-startActivation-skips-registration'].every((k) => checks.find((c) => c.id === k)?.pass)) ? 'passed' : 'failed' },
+    },
+    stateDiff: 'Only scratch pact-home/<rig>/teams configs/inboxes and scratch home/.claude/agent-memory indexes created; state-diff.txt hashes final scratch contents. No live state, tool registration, or child process.',
+    limitations: [
+      'subagents.startActivation, subagents.rootOf and the ctx event bus are recording stubs/test doubles. No genuine DSH host event, tool dispatch through the host schema validator, subagent process, roster, or child context assembly occurred; this receipt cannot satisfy the genuine_host_event required witness.',
+      'No model was called or sampled. Message text shows only what the bridge passed to agent.inject on a synthetic child; it does not prove the host delivers those messages, honours the persona, uses the caller label as host identity, or produces the expected model behaviour.',
+      'Provider selection is observed only as the spec.provider string forwarded to the stub; no spawn/fork/in-process provider routing or model selection was exercised.',
+      'The injection assertions are exact only for this synthetic playbook and public role bodies, not the installed playbook persona content.',
+    ],
+  };
+}

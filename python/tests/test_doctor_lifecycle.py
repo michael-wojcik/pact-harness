@@ -235,6 +235,33 @@ def test_text_lines_name_lifecycle_ledger_and_memory(
     assert "agent memory :" in output
 
 
+def test_doctor_static_reports_aliases_and_no_live_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prepare(tmp_path, monkeypatch)
+    payload = doctor_json(capsys)
+    assert payload["errors"] == []
+    catalog = payload["tool_catalog"]
+    assert catalog["summary"]["aliases"] == 3
+    assert [(row["native"], row["canonical"]) for row in catalog["aliases"]] == [
+        ("pwsh", "Bash"),
+        ("str_replace_editor", "Edit"),
+        ("apply_patch", "Edit"),
+    ]
+    assert all(row["availability"] == "packaged" and row["evidence"] == "source" for row in catalog["aliases"])
+    assert any(
+        warning.startswith("catalog_live_validation_unavailable:")
+        and "live validation unavailable" in warning
+        for warning in payload["warnings"]
+    ), payload["warnings"]
+
+    code = cli.main(["doctor", "--adapter", "dsh"])
+    assert code == 0
+    output = capsys.readouterr().out
+    assert "tool aliases : 3 declared (pwsh -> Bash, str_replace_editor -> Edit, apply_patch -> Edit)" in output
+    assert "live validation unavailable" in output
+
+
 def test_lifecycle_surface_is_dsh_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -724,4 +751,3 @@ def test_doctor_journal_has_no_ignore_list_for_the_known_anomaly(
     strict_code, strict = run_doctor(capsys, "--strict-journal")
     assert strict_code == 1
     assert "work_outside_session" in journal_rules(strict["journal"])
-

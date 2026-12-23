@@ -1,0 +1,625 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-BOUND-F05",
+  "lane": "BOUNDARIES",
+  "rows": [
+    "EXT-F05"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "EXT-F05",
+      "aspect": "installed-host-pretool-decision",
+      "statement": "Installed DSH PreToolDecision only allows allow/deny/cancel/ask; deny materializes failed canonical result and concludeTurn is only on ToolExecutionSuccess. A controlled synthetic canonical uppercase Write tools/pre-execute event is passed directly to ctx.emit on the real adapter wire listener with a real pinned-hook worker; this is not a live installed-host invocation. Pinned acceptance stall call5 returns a strict deny reason carrying visible PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher), a v2 turn_stop directive whose gate field is the exact bounded acceptance_stall_launcher attribution, and one structured turn_stop_requested warning whose gate field matches and whose shadowed field is boolean false. No host-enforced graceful ending is claimed."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-22T07:48:58Z",
+  "endedAtUtc": "2026-12-22T07:49:05Z",
+  "baseline": {
+    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "0.12.0",
+    "hostVersion": "0.3.0-rc.4"
+  },
+  "environment": {
+    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONDONTWRITEBYTECODE",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME",
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "scratchIsolation": "fresh /tmp scratch; live profiles and pact state untouched"
+  },
+  "inputs": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "installedAsar": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+    "installedAsarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+    "pinnedHookSources": {
+      "hooks.json": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+        "bytes": 7523,
+        "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
+      },
+      "track_files.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+        "bytes": 23820,
+        "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
+      },
+      "file_tracker.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+        "bytes": 9669,
+        "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
+      },
+      "validate_handoff.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+        "bytes": 17776,
+        "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
+      },
+      "acceptance_stall_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+        "bytes": 110181,
+        "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
+      },
+      "acceptance_stall_launcher.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+        "bytes": 1118,
+        "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+      },
+      "stop_background_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+        "bytes": 2602,
+        "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
+      },
+      "shared/turn_end_jobs.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+        "bytes": 2501,
+        "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
+      },
+      "shared/turn_end_gate.py": {
+        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+        "bytes": 22388,
+        "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
+      }
+    },
+    "adapterVersion": "0.12.0",
+    "adapterFiles": {
+      "package.json": {
+        "bytes": 891,
+        "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
+      },
+      "index.js": {
+        "bytes": 151289,
+        "sha256": "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"
+      },
+      "lib/decisions.js": {
+        "bytes": 29294,
+        "sha256": "d7adcc4bc0dfafc28673412feb555dfd9841bd98f8ea269c1f41183f80c44f5e"
+      },
+      "lib/events.js": {
+        "bytes": 15611,
+        "sha256": "3a7be7c754585397f755155ecd6ec0931aa5ade62a0ea36226629593a9b9b513"
+      },
+      "lib/forge_readiness.js": {
+        "bytes": 23317,
+        "sha256": "c753508ce9cd9356a9bbcf64629e534aa606621b0ebc78fc52749bd83aa6b15c"
+      },
+      "lib/handoff.js": {
+        "bytes": 6597,
+        "sha256": "53b6be4017a42b6f21768c1d397bb3e9aeab3057e4f549931dcb71bdcc78efb4"
+      },
+      "lib/lifecycle.js": {
+        "bytes": 12542,
+        "sha256": "4a3e8bf04f2b24cee9c12d73b604d7d01b32cf7c5c189d568b67b8e5ec321759"
+      },
+      "lib/project-memory-guard.js": {
+        "bytes": 103699,
+        "sha256": "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"
+      },
+      "lib/reconcile.js": {
+        "bytes": 17735,
+        "sha256": "b8e84a84f8059636c1918b6a712416910dd9f56d0cdb13da904847a95befe2d6"
+      },
+      "lib/state_paths.js": {
+        "bytes": 31449,
+        "sha256": "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"
+      },
+      "lib/tasks.js": {
+        "bytes": 20845,
+        "sha256": "2b7482e6d7cbbe9be8bed3499087450910c8d2f4958ac30a902ae637d31cdfb5"
+      },
+      "lib/team.js": {
+        "bytes": 10156,
+        "sha256": "15bdb5ce9d30181ba45c9781354a1db231caf1b00272e0b0e6f0fa1b9ede12fe"
+      },
+      "lib/tools.js": {
+        "bytes": 54457,
+        "sha256": "2f0a29358485369d41a798e8114fc731408047c46faf98f3d73150f9417c70e4"
+      },
+      "lib/worker.js": {
+        "bytes": 32137,
+        "sha256": "a26ecedf84752ac900a7d9c4c2e01b9ee99c7cba83582775373abe06800d7059"
+      }
+    },
+    "realWorker": true,
+    "liveLlmCalls": 0
+  },
+  "oracle": {
+    "installedTypesAndPipeline": "hashed read-only installed ASAR sources",
+    "pinnedHook": "acceptance_stall_gate.py + acceptance_stall_launcher.py hashes",
+    "realWorker": "HarnessWorker real pinned launcher dispatch + adapter wire tools/pre-execute listener",
+    "checks": {
+      "realWorkerEnvelopeVersion2": true,
+      "call5EnvelopeHasDenyAndTurnStop": true,
+      "call5HostKindDeny": true,
+      "strictHostKeysOnly": true,
+      "noUnsupportedHostFields": true,
+      "visibleGuidancePresent": true,
+      "originalStopReasonVisible": true,
+      "warningLogTurnStopRequested": true,
+      "earlierCallsCarryNoTurnStop": true,
+      "call5TurnStopFromPinnedAcceptanceStall": true,
+      "call5AcceptanceStallDirectivePresent": true,
+      "observedBootstrapGateCoDenialReportedNotHidden": true,
+      "call5TurnStopGateAttributionExact": true,
+      "call5StructuredWarningGateAndShadowExact": true
+    }
+  },
+  "commands": [
+    {
+      "argv": [
+        "/Users/mj/n/bin/node",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_evidence/host_contract_probe.mjs",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+        "<fresh-scratch>",
+        "/Users/mj/.pyenv/versions/3.14.6/bin/python3"
+      ],
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+      "exitCode": 0,
+      "durationMs": 5219.4
+    }
+  ],
+  "expected": {
+    "hostDecisionKeys": [
+      "kind",
+      "reason"
+    ],
+    "kind": "deny",
+    "guidance": "PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): ... Stop now instead of retrying or calling more tools. Stop reason: ...",
+    "earlierCalls": "no turn_stop before pinned call5",
+    "governance": "no unsupported continue/stopReason/concludeTurn fields injected",
+    "turnStopGateAttribution": {
+      "directiveField": "gate",
+      "value": "acceptance_stall_launcher",
+      "boundedNonblankString": true,
+      "structuredWarning": {
+        "gate": "acceptance_stall_launcher",
+        "shadowed": false
+      }
+    }
+  },
+  "observed": {
+    "environment": {
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "__CF_USER_TEXT_ENCODING"
+      ]
+    },
+    "kind": "dsh-parity-installed-and-real-worker-boundary-f05",
+    "sourceHashes": {
+      "runtimeTools": {
+        "node": {
+          "path": "/Users/mj/n/bin/node",
+          "version": "v26.13.1"
+        },
+        "python": {
+          "path": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+          "version": "3.14.6"
+        },
+        "hostProbeScript": {
+          "path": "tools/parity_evidence/host_contract_probe.mjs",
+          "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840"
+        },
+        "boundariesOrchestrator": {
+          "path": "tools/parity_evidence/boundaries.py",
+          "sha256": "27442675885d5deebdfaa0c2965ee144aed0194f37cbe538b6fa18b5e70fdd52"
+        }
+      },
+      "installedAsar": {
+        "path": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+        "sha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+        "bytes": 246219346
+      },
+      "installedHostSources": {
+        "dsh-tools/src/contracts.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-tools/src/contracts.ts",
+          "bytes": 24457,
+          "sha256": "01e6def392a223b1f14ed7930621812139ddba290a435fbb78a0bf14659eb86a"
+        },
+        "dsh-tools/src/events.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-tools/src/events.ts",
+          "bytes": 4118,
+          "sha256": "800b7f25f4e843613cedf55cb53b4cbc55bf70b5ded8ea44117bedb20c3fbb59"
+        },
+        "dsh-tools/src/pipeline.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-tools/src/pipeline.ts",
+          "bytes": 42044,
+          "sha256": "e17b27f23cbbd6e11ab9bb1b7e86005430e52be1db988193deb33badddc3c070"
+        },
+        "dsh-agent/src/runtime-types.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-agent/src/runtime-types.ts",
+          "bytes": 21353,
+          "sha256": "2efd41d7b0e1c52d3b1cada23c4af63d9f6cd58f62812bdc9147bbfb282e3203"
+        },
+        "dsh-agent-loop/src/agent.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-agent-loop/src/agent.ts",
+          "bytes": 30202,
+          "sha256": "6e898110ede40ecd996d4a2fdc3441a8b4318b5a89ce8f90af521de4b93d3ae2"
+        },
+        "dsh-jobs/src/index.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-jobs/src/index.ts",
+          "bytes": 8895,
+          "sha256": "a15198c541e64bec2b32d8931b6e37ad09c510eae7206b546d83bc9ecb3e23f4"
+        },
+        "dsh-jobs/src/view.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-jobs/src/view.ts",
+          "bytes": 4284,
+          "sha256": "f4ea9bef82c6af31c352560715bc14ee9fed5723a5c7f8c04e4ee611d305478a"
+        },
+        "dsh-subagent/src/index.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-subagent/src/index.ts",
+          "bytes": 31861,
+          "sha256": "41ecc39e1a32bbced00b5f5a5c1d7db58caf609e7d5d8c366685a0a01e2d2ed9"
+        },
+        "dsh-subagent/src/types.ts": {
+          "entry": "dsh/node_modules/@deepseek-ai/dsh-subagent/src/types.ts",
+          "bytes": 14695,
+          "sha256": "8687e5f7b99aedb9a732195c9a87d4aa7b7e22f08fe776a9494154394ce9ed17"
+        }
+      },
+      "pinnedHookSources": {
+        "hooks.json": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+          "bytes": 7523,
+          "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
+        },
+        "track_files.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+          "bytes": 23820,
+          "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
+        },
+        "file_tracker.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+          "bytes": 9669,
+          "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
+        },
+        "validate_handoff.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+          "bytes": 17776,
+          "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
+        },
+        "acceptance_stall_gate.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+          "bytes": 110181,
+          "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
+        },
+        "acceptance_stall_launcher.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+          "bytes": 1118,
+          "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+        },
+        "stop_background_gate.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+          "bytes": 2602,
+          "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
+        },
+        "shared/turn_end_jobs.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+          "bytes": 2501,
+          "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
+        },
+        "shared/turn_end_gate.py": {
+          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+          "bytes": 22388,
+          "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
+        }
+      },
+      "adapterFiles": {
+        "package.json": {
+          "bytes": 891,
+          "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
+        },
+        "index.js": {
+          "bytes": 151289,
+          "sha256": "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"
+        },
+        "lib/decisions.js": {
+          "bytes": 29294,
+          "sha256": "d7adcc4bc0dfafc28673412feb555dfd9841bd98f8ea269c1f41183f80c44f5e"
+        },
+        "lib/events.js": {
+          "bytes": 15611,
+          "sha256": "3a7be7c754585397f755155ecd6ec0931aa5ade62a0ea36226629593a9b9b513"
+        },
+        "lib/forge_readiness.js": {
+          "bytes": 23317,
+          "sha256": "c753508ce9cd9356a9bbcf64629e534aa606621b0ebc78fc52749bd83aa6b15c"
+        },
+        "lib/handoff.js": {
+          "bytes": 6597,
+          "sha256": "53b6be4017a42b6f21768c1d397bb3e9aeab3057e4f549931dcb71bdcc78efb4"
+        },
+        "lib/lifecycle.js": {
+          "bytes": 12542,
+          "sha256": "4a3e8bf04f2b24cee9c12d73b604d7d01b32cf7c5c189d568b67b8e5ec321759"
+        },
+        "lib/project-memory-guard.js": {
+          "bytes": 103699,
+          "sha256": "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"
+        },
+        "lib/reconcile.js": {
+          "bytes": 17735,
+          "sha256": "b8e84a84f8059636c1918b6a712416910dd9f56d0cdb13da904847a95befe2d6"
+        },
+        "lib/state_paths.js": {
+          "bytes": 31449,
+          "sha256": "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"
+        },
+        "lib/tasks.js": {
+          "bytes": 20845,
+          "sha256": "2b7482e6d7cbbe9be8bed3499087450910c8d2f4958ac30a902ae637d31cdfb5"
+        },
+        "lib/team.js": {
+          "bytes": 10156,
+          "sha256": "15bdb5ce9d30181ba45c9781354a1db231caf1b00272e0b0e6f0fa1b9ede12fe"
+        },
+        "lib/tools.js": {
+          "bytes": 54457,
+          "sha256": "2f0a29358485369d41a798e8114fc731408047c46faf98f3d73150f9417c70e4"
+        },
+        "lib/worker.js": {
+          "bytes": 32137,
+          "sha256": "a26ecedf84752ac900a7d9c4c2e01b9ee99c7cba83582775373abe06800d7059"
+        }
+      }
+    },
+    "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
+    "timestamp": "2026-12-22T07:49:00.531Z",
+    "observation": {
+      "boundary": "controlled synthetic canonical tools/pre-execute event through the real adapter wire and real pinned-hook worker; NOT a live installed-host invocation",
+      "controlKind": "direct ctx.emit of a controlled synthetic canonical uppercase Write event (hook-frame-shaped fixture), evaluated by the real adapter listener and real pinned-hook worker",
+      "liveInstalledHostInvocation": false,
+      "controlledSyntheticToolName": "Write",
+      "controlDisclosure": "This control calls ctx.emit(\"tools/pre-execute\", syntheticUppercaseWriteExec, next) directly with a hand-built uppercase Write fixture. It does not invoke the installed DSH tool pipeline, does not write a file, and does not claim an installed-host invocation or live host turn termination. The real adapter wire listener and real pinned Python worker evaluate the synthetic event; the worker invokes the pinned acceptance_stall_launcher.py -> acceptance_stall_gate.py chain.",
+      "installedPreToolDecisionKinds": [
+        "allow",
+        "deny",
+        "cancel",
+        "ask"
+      ],
+      "installedPreToolDecisionRegion": {
+        "lineStart": 481,
+        "lineEnd": 485,
+        "text": "export type PreToolDecision =\n  | { kind: 'allow' }\n  | { kind: 'deny'; reason: string; info?: ToolErrorInfo }\n  | { kind: 'cancel' }\n  | { kind: 'ask'; reason?: string; displayReason?: { readonly en: string; readonly [locale: string]: string } }"
+      },
+      "installedSuccessConcludesTurnContractRegion": {
+        "lineStart": 446,
+        "lineEnd": 456,
+        "text": "export interface ToolExecutionSuccess {\n  readonly isError: false\n  /** Execution-local canonical value; deliberately omitted from durable events. */\n  readonly value: JsonValue\n  readonly content: ContentBlock[]\n  readonly error?: never\n  readonly meta?: JsonValue\n  readonly additionalContexts?: UserMessage[]\n  /** The agent loop stops after committing this successful result batch. */\n  readonly concludesTurn?: true\n}"
+      },
+      "installedFailureConcludesTurnContractRegion": {
+        "lineStart": 459,
+        "lineEnd": 467,
+        "text": "export interface ToolExecutionFailure {\n  readonly isError: true\n  readonly error: ToolFailure\n  readonly value?: never\n  readonly content: ContentBlock[]\n  readonly meta?: JsonValue\n  readonly additionalContexts?: UserMessage[]\n  readonly concludesTurn?: never\n}"
+      },
+      "installedDenyMaterialization": {
+        "lineStart": 329,
+        "lineEnd": 339,
+        "text": "      if (denial !== undefined) {\n        const { reason: denialReason, info: denialInfo } = denial\n        return {\n          kind: 'post-result',\n          exec,\n          result: this.materializeFinalResult({\n            content: [{ type: 'text', text: `Error: ${denialReason}` }],\n            isError: true,\n            error: { message: denialReason, ...denialInfo === undefined ? {} : { info: denialInfo } },\n          }),\n        }"
+      },
+      "installedSuccessConcludesTurnRegion": {
+        "lineStart": 693,
+        "lineEnd": 700,
+        "text": "    const concludesTurn = this.concludingExecutions.has(exec)\n    return this.markCanonical(exec, this.materializeFinalResult({\n      isError: false,\n      value,\n      content,\n      ...meta !== undefined ? { meta } : {},\n      ...concludesTurn ? { concludesTurn: true as const } : {},\n    }) as ToolExecutionSuccess)"
+      },
+      "installedMaterializeFailureRegion": {
+        "lineStart": 729,
+        "lineEnd": 731,
+        "text": "    if (result.isError) {\n      return materializePresentation({ isError: true as const, error: result.error, ...presentation })\n    }"
+      },
+      "realWorkerCall5": {
+        "decision": {
+          "kind": "deny",
+          "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\n\nPACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): the hook requested a turn stop, and the host cannot end the turn automatically. Stop now instead of retrying or calling more tools. Stop reason: PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+        },
+        "decisionKeys": [
+          "kind",
+          "reason"
+        ],
+        "envelopeVersion": 2,
+        "directives": [
+          {
+            "kind": "deny",
+            "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+            "rule": "acceptance_stall_launcher"
+          },
+          {
+            "kind": "deny",
+            "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+            "rule": "bootstrap_gate"
+          },
+          {
+            "kind": "turn_stop",
+            "gate": "acceptance_stall_launcher",
+            "stop_reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+            "continue": false
+          }
+        ],
+        "newWarnings": [
+          "pact-dsh: turn_stop_requested {\"code\":\"turn_stop_requested\",\"boundary\":\"tools/pre-execute\",\"hook\":\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\",\"gate\":\"acceptance_stall_launcher\",\"reason\":\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\",\"shadowed\":false}"
+        ]
+      },
+      "earlierCallsNoTurnStop": [
+        {
+          "call": 1,
+          "envelopeVersion": 1,
+          "directiveKinds": [
+            "deny"
+          ]
+        },
+        {
+          "call": 2,
+          "envelopeVersion": 1,
+          "directiveKinds": [
+            "deny"
+          ]
+        },
+        {
+          "call": 3,
+          "envelopeVersion": 1,
+          "directiveKinds": [
+            "deny",
+            "deny"
+          ]
+        },
+        {
+          "call": 4,
+          "envelopeVersion": 1,
+          "directiveKinds": [
+            "deny",
+            "deny"
+          ]
+        }
+      ],
+      "controls": {
+        "realWorkerEnvelopeVersion2": true,
+        "call5EnvelopeHasDenyAndTurnStop": true,
+        "call5HostKindDeny": true,
+        "strictHostKeysOnly": true,
+        "noUnsupportedHostFields": true,
+        "visibleGuidancePresent": true,
+        "originalStopReasonVisible": true,
+        "warningLogTurnStopRequested": true,
+        "earlierCallsCarryNoTurnStop": true,
+        "call5TurnStopFromPinnedAcceptanceStall": true,
+        "call5AcceptanceStallDirectivePresent": true,
+        "observedBootstrapGateCoDenialReportedNotHidden": true,
+        "call5TurnStopGateAttributionExact": true,
+        "call5StructuredWarningGateAndShadowExact": true
+      }
+    },
+    "discardedInputs": [
+      "No live LLM host turn was executed; live model turn stopping is not claimed",
+      "Earlier calls also carried unrelated pinned bootstrap_gate co-denial; they are not claimed allowed"
+    ],
+    "warningText": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\n\nPACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): the hook requested a turn stop, and the host cannot end the turn automatically. Stop now instead of retrying or calling more tools. Stop reason: PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+    "externalLimit": "Host pre-execute denial cannot gracefully conclude a turn; adapter appends explicit operator/model stop guidance and records warning. Host-enforced graceful turn ending is unsupported."
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "EV-BOUND-F05: fresh hashed boundary witness matched all 18 predicates; explicit external scope retained.",
+    "predicateResults": {
+      "realWorkerEnvelopeVersion2": true,
+      "call5EnvelopeHasDenyAndTurnStop": true,
+      "call5HostKindDeny": true,
+      "strictHostKeysOnly": true,
+      "noUnsupportedHostFields": true,
+      "visibleGuidancePresent": true,
+      "originalStopReasonVisible": true,
+      "warningLogTurnStopRequested": true,
+      "earlierCallsCarryNoTurnStop": true,
+      "call5TurnStopFromPinnedAcceptanceStall": true,
+      "call5AcceptanceStallDirectivePresent": true,
+      "observedBootstrapGateCoDenialReportedNotHidden": true,
+      "call5TurnStopGateAttributionExact": true,
+      "call5StructuredWarningGateAndShadowExact": true,
+      "installedHostHashesVerified": true,
+      "pinnedSourceHashesVerified": true,
+      "adapterFilesHashesVerified": true,
+      "realWorkerProcessUsed": true
+    }
+  },
+  "rawArtifacts": [
+    {
+      "path": "boundaries/host-contract-report.json",
+      "bytes": 308132,
+      "sha256": "eae18981f870b2928bbcf538b9d141b7f8d1e37bf7cbbd6195793b92ccff9a85"
+    }
+  ],
+  "controls": {
+    "negative": [
+      "strict unsupported host keys rejected by validator",
+      "absence of turn_stop on earlier calls asserted",
+      "missing, malformed or mismatched turn_stop gate attribution rejected",
+      "shadowed, unparsed, missing or mismatched structured warning attribution rejected",
+      "mutated installed-type fixture fails parser"
+    ],
+    "positive": [
+      "real pinned worker launcher call5 v2 envelope deny+turn_stop with exact gate attribution",
+      "adapter wire enforce call5 strict deny reason with visible guidance and unshadowed structured warning carrying the same gate"
+    ]
+  },
+  "stateDiff": {
+    "liveProfilesChanged": false,
+    "livePactStateChanged": false,
+    "frozenEvidenceChanged": false,
+    "vendorChanged": false,
+    "scratchRootRemoved": true,
+    "writes": "new files only inside supplied evidence root"
+  },
+  "sanitization": {
+    "secrets": "none read or written; no LLM/network call",
+    "hostAccess": "installed ASAR opened read-only",
+    "sentinelValues": "synthetic D08 sentinels exist only in real worker scratch memory",
+    "environment": "fresh /tmp scratch roots, cleaned before receipts materialize"
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli boundaries --out docs/review/dsh-parity-remediation-2026-12-17/evidence",
+  "limitations": [
+    "Real worker proves pinned launcher + engine protocol v2 + adapter host listener. No live LLM turn or host-managed graceful stop was measured.",
+    "Calls 1..4 observed incidental bootstrap_gate co-denial in the synthetic fixture; this proof only binds call5 turn_stop guidance and strict host shape.",
+    "No runtime files or adapter code were modified by this evidence run; hashes bind the adapter bytes present when executed."
+  ],
+  "supersedes": null,
+  "script": {
+    "path": "tools/parity_evidence/host_contract_probe.mjs",
+    "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840",
+    "archivePath": "archive/scripts/0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840",
+    "bytes": 64126,
+    "mode": "0444"
+  },
+  "tool": {
+    "name": "host_contract_probe.mjs",
+    "version": "v26.13.1",
+    "executable": "/Users/mj/n/bin/node",
+    "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840"
+  }
+}

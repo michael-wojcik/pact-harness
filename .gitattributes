@@ -1,0 +1,6 @@
+# Round-24 narrow immutable-artifact whitespace exemptions; archived bytes stay unchanged.
+# Independent-review Markdown uses trailing padding as hard breaks: ignore only blank-at-eol.
+docs/review/dsh-parity-remediation-2026-12-17/reviews/*.md whitespace=-blank-at-eol
+docs/review/dsh-parity-remediation-2026-12-17/review-phase2/*.md whitespace=-blank-at-eol
+# Hash-bound raw evidence records one historical blank EOF: ignore only blank-at-eof.
+docs/review/dsh-parity-remediation-2026-12-17/evidence/raw/EV-L8-015/state-diff.txt whitespace=-blank-at-eof

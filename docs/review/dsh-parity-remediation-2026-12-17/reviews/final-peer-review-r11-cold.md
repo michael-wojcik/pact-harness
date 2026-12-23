@@ -1,0 +1,13 @@
+# Anonymous cold-lane review — Round 11
+
+Base 949ea177dec34659740149205219693d4fe07c9f..tracked HEAD 9fdb95fdf3a213f32fd10f421e2bc0fb8f2d2ec2 (branch fix/dsh-parity-remediation-2026-12-16).
+
+VERDICT: No confirmed blocking or nonblocking product defects found.
+
+SCOPE: Read-only adversarial diff inspection using tracked-only content. Reviewed adapters/dsh/lib/tools.js in full (consent answersByQuestion projection, nested question/option descriptors, raw answer IDs, recommended-label restoration, collision-safe tagging, tool/task normalization and shell/terminal/task result projections); adapters/dsh/lib/events.js; adapters/dsh/index.js hooks/mirroring/wake/background-job/task-metadata/stop-agent wiring and guarded project-memory restore; adapters/dsh/lib/project-memory-guard.js ownership/lock/foreign-owner verification and merge; state_paths.js confinement primitives; worker.js socket path and protocol validation; tasks.js; tools/parity_witnesses/runtime_witness_runner.py supervision/identity tracking/PGID ownership and receipts handling; tools/parity_evidence/receipts.py owned-process cleanup and SIGTERM unwinding; relevant docs/platforms/dsh.md claims. Checked Round-9/10/11 diffs e6ca96a, 73550b8, 9fdb95f and explicit limitations versus code.
+
+REPRODUCTION OF FINDINGS: none. Examined hardening edge cases (malformed non-installed AskUserQuestion payloads, readback failure after atomic rename, narrow PGID-recycle window) did not produce a confirmed reachable defect in installed-host paths; process-group and anchored-PGID limits are explicitly disclosed in docs and receipts.
+
+TESTS RUN: In private tracked-only /tmp/r11-cold-review. Focused JS suites (tool_normalization, project_memory_guard, project_memory_integration, state_paths, state_confinement, tasks, worker_socket_path, worker_private_state, worker_identity): 168 tests, 145 passed, 2 skipped, 21 failed for environment only — missing vendor hook modules (shared/merge_guard_post/pin_marker_writer/acceptance_stall_gate), python3 ENOENT in an oracle spawn, and absent vendor plugin root (/tmp/r11-cold-review/vendor/pact-plugin/pact-plugin has no hooks). Python test_parity_runtime_witnesses + test_dsh_adapter: 36 passed, 20 failed for environment only — absent vendor warm-worker hooks (IndexError/KeyError) and scratch git lacking full HEAD history for fingerprint `git show` (exit 128); one adapter alias-oracle test also failed on absent vendor. Logs: /tmp/r11-cold-review-js.log and /tmp/r11-cold-review-py.log. No repo files, commits, or live state modified; scratch-only operations under /tmp.
+
+Archive note (lead): cold results are tracked-only environment-limited, not green-suite credit; lead's hermetic full suites with vendored material are the suite evidence.

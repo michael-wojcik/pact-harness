@@ -1,0 +1,142 @@
+import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export default async function probe({ id, worktree, scratch }) {
+  const url = (rel) => pathToFileURL(path.join(worktree, rel)).href;
+  const index = await import(url('adapters/dsh/index.js'));
+  const team = await import(url('adapters/dsh/lib/team.js'));
+  const events = await import(url('adapters/dsh/lib/events.js'));
+  const checks = [];
+  const observed = {};
+  const check = (id, pass, detail) => checks.push({ id, pass: Boolean(pass), detail });
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const cwd = path.join(scratch, 'project');
+  mkdirSync(cwd, { recursive: true });
+  const SESSION_ID = 'session-a1b2c3d4';
+  const lead = { name: 'lead', session: { id: SESSION_ID, header: { cwd } } };
+  const teamName = events.teamNameForSession(events.sessionIdOf(lead));
+
+  function makeRig(label, opts = {}) {
+    const stateRoot = path.join(scratch, 'pact-home', label);
+    mkdirSync(stateRoot, { recursive: true });
+    team.ensureTeam(stateRoot, { teamName, sessionId: 'lead-1', cwd });
+    for (const name of opts.members || ['architect']) team.recordMember(stateRoot, { teamName, sessionId: 'lead-1', cwd, name, agentType: 'pact-' + name });
+    let definition;
+    const calls = { resolve: [], interrupt: [] };
+    const roots = new Map(opts.roots || []);
+    const subagents = {
+      rootOf: (a) => roots.get(a) ?? a,
+      resolveName: async (caller, name) => {
+        calls.resolve.push({ caller: caller?.name, name });
+        if (opts.resolve) return opts.resolve(name, calls.resolve.length);
+        return 'session-child-' + name;
+      },
+      interrupt: (targetId, authority) => {
+        calls.interrupt.push({ targetId, authority: JSON.parse(JSON.stringify(authority ?? null)) });
+        if (opts.interrupt) return opts.interrupt(targetId, authority, calls.interrupt.length);
+        return { ok: true };
+      },
+    };
+    const tools = { register(d) { definition = d; } };
+    const services = { tools, subagents };
+    const ctx = { get: (n) => services[n], logger, effect() {} };
+    const n = index.registerStopAgent(ctx, { stateRoot }, logger, {});
+    const run = async (args, caller = lead, execSignal) => {
+      try { return { ok: true, value: await definition.execute(args, { agent: caller, signal: execSignal }) }; }
+      catch (e) { return { ok: false, name: e.name, code: e.code, message: e.message }; }
+    };
+    const readConfig = () => team.readTeam(stateRoot, teamName);
+    return { label, stateRoot, definition, calls, run, n, readConfig };
+  }
+
+  // Positive: registered live member is interrupted through resolved host id, then removed/tombstoned.
+  const live = makeRig('live');
+  const rLive = await live.run({ agent: 'architect' });
+  const cLive = live.readConfig();
+  const inboxLive = path.join(live.stateRoot, 'teams', teamName, 'inboxes', 'architect.json');
+  observed.live = { nRegistered: live.n, result: rLive, calls: live.calls, members: cLive.members.map((m) => m.name), stopped: cLive.stopped, inboxExists: existsSync(inboxLive) };
+  check('registered', live.n === 1 && live.definition.name === 'stop_agent' && live.definition.parameters.properties.agent.type === 'string', live.n);
+  check('live-member-stopped', rLive.ok && rLive.value.stopped === true && !('already_stopped' in rLive.value), rLive);
+  check('interrupt-once-resolved-target-and-ancestor-authority', live.calls.interrupt.length === 1 && live.calls.interrupt[0].targetId === 'session-child-architect' && JSON.stringify(live.calls.interrupt[0].authority) === JSON.stringify({ kind: 'ancestor', agent: lead }), live.calls.interrupt);
+  check('member-removed-tombstone-recorded', !cLive.members.some((m) => m.name === 'architect') && cLive.stopped.length === 1 && cLive.stopped[0].name === 'architect' && cLive.stopped[0].reason === 'stop_agent', cLive.stopped);
+  check('inbox-witness-removed', !existsSync(inboxLive), existsSync(inboxLive));
+  const rRepeat = await live.run({ agent: 'architect' });
+  const cRepeat = live.readConfig();
+  observed.repeat = { result: rRepeat, calls: live.calls, stopped: cRepeat.stopped };
+  check('repeat-nonmember-already-stopped-no-interrupt', rRepeat.ok && rRepeat.value.stopped === true && rRepeat.value.already_stopped === true && live.calls.interrupt.length === 1 && live.calls.resolve.length === 1 && cRepeat.stopped.length === 1, rRepeat);
+  const rStranger = await live.run({ agent: 'stranger' });
+  const cStranger = live.readConfig();
+  observed.stranger = { result: rStranger, calls: live.calls, stopped: cStranger.stopped };
+  check('unknown-nonmember-refused-as-already-stopped-no-tombstone', rStranger.ok && rStranger.value.stopped === true && rStranger.value.already_stopped === true && live.calls.interrupt.length === 1 && cStranger.stopped.length === 1 && cStranger.stopped.every((s) => s.name !== 'stranger'), rStranger);
+
+  // Stale tombstone beside a live roster member: membership wins; still interrupt.
+  const cPath = path.join(live.stateRoot, 'teams', teamName, 'config.json');
+  const cfg = JSON.parse(readFileSync(cPath, 'utf8'));
+  cfg.members.push({ agentId: 'architect@' + teamName, name: 'architect', agentType: 'pact-architect', joinedAt: Date.now(), cwd, subscriptions: [], backendType: 'in-process' });
+  cfg.stopped.push({ name: 'architect', at: Date.now(), reason: 'stale-tombstone-fixture' });
+  writeFileSync(cPath, JSON.stringify(cfg, null, 2));
+  const rStale = await live.run({ agent: 'architect' });
+  const cStale = live.readConfig();
+  observed.staleTombstoneLiveMember = { result: rStale, calls: live.calls, members: cStale.members.map((m) => m.name), stopped: cStale.stopped };
+  check('stale-tombstone-live-member-is-interrupted', rStale.ok && rStale.value.stopped === true && !('already_stopped' in rStale.value) && live.calls.interrupt.length === 2 && live.calls.resolve.length === 2, rStale);
+  check('stale-tombstone-normalised-to-one', (cStale.stopped || []).length === 1 && cStale.stopped[0].name === 'architect' && !cStale.members.some((m) => m.name === 'architect'), cStale.stopped);
+
+  // Known roster member missing on host: lead may finalise dead resident; no interrupt.
+  const gone = makeRig('gone', { members: ['reviewer'], resolve: () => { throw Object.assign(new Error('host name missing'), { code: 'AGENT_NAME_NOT_FOUND' }); } });
+  const rGone = await gone.run({ agent: 'reviewer' });
+  const cGone = gone.readConfig();
+  observed.knownMemberHostNotFound = { result: rGone, calls: gone.calls, members: cGone.members.map((m) => m.name), stopped: cGone.stopped };
+  check('known-member-not-found-lead-finalises', rGone.ok && rGone.value.stopped === true && rGone.value.already_stopped === true && gone.calls.interrupt.length === 0 && (cGone.stopped || []).length === 1 && cGone.stopped[0].name === 'reviewer' && !cGone.members.some((m) => m.name === 'reviewer'), rGone);
+
+  // A teammate cannot finalise a non-resident/branded target: UNAUTHORIZED and roster untouched.
+  const nonLead = makeRig('nonlead', { members: ['coder'], resolve: (name) => name });
+  const teammate = { name: 'architect', session: { id: 'session-child-architect', header: { origin: 'subagent', cwd } } };
+  // Root mapping is fixed before registration because the closure captures it at makeRig time.
+  const nonLead2 = makeRig('nonlead2', { members: ['coder'], resolve: (name) => name, roots: [[teammate, lead]] });
+  const rNonLead = await nonLead2.run({ agent: 'coder' }, teammate);
+  const cNonLead = nonLead2.readConfig();
+  observed.nonLeadBranded = { result: rNonLead, calls: nonLead2.calls, members: cNonLead.members.map((m) => m.name), stopped: cNonLead.stopped };
+  check('nonlead-nonresident-unauthorized-roster-untouched', !rNonLead.ok && rNonLead.code === 'UNAUTHORIZED' && /only the team lead may finalise/.test(rNonLead.message) && nonLead2.calls.interrupt.length === 0 && cNonLead.members.some((m) => m.name === 'coder') && (cNonLead.stopped || []).length === 0, rNonLead);
+
+  // Host interrupt UNAUTHORIZED propagates before removal/tombstone.
+  const denied = makeRig('denied', { members: ['designer'], interrupt: () => { throw Object.assign(new Error('host denied interrupt'), { code: 'UNAUTHORIZED' }); } });
+  const rDenied = await denied.run({ agent: 'designer' });
+  const cDenied = denied.readConfig();
+  observed.interruptDenied = { result: rDenied, calls: denied.calls, members: cDenied.members.map((m) => m.name), stopped: cDenied.stopped };
+  check('interrupt-denied-no-finalise', !rDenied.ok && rDenied.code === 'UNAUTHORIZED' && /host denied interrupt/.test(rDenied.message) && cDenied.members.some((m) => m.name === 'designer') && (cDenied.stopped || []).length === 0, rDenied);
+
+  // Transient resolve error is distinct from already_stopped and mutates nothing.
+  const transient = makeRig('transient', { members: ['ops'], resolve: () => { throw Object.assign(new Error('temporary backend unavailable'), { code: 'E_TEMP' }); } });
+  const rTransient = await transient.run({ agent: 'ops' });
+  const cTransient = transient.readConfig();
+  observed.resolveTransient = { result: rTransient, calls: transient.calls, members: cTransient.members.map((m) => m.name), stopped: cTransient.stopped };
+  check('transient-resolve-error-distinct-no-finalise', !rTransient.ok && rTransient.code === 'STOP_AGENT_RESOLVE_FAILED' && /could not resolve ops/.test(rTransient.message) && transient.calls.interrupt.length === 0 && cTransient.members.some((m) => m.name === 'ops') && (cTransient.stopped || []).length === 0, rTransient);
+
+  // Empty target rejected as input error.
+  const empty = await live.run({ agent: '   ' });
+  observed.emptyName = empty;
+  check('empty-name-rejected', !empty.ok && /agent name is required/.test(empty.message), empty);
+
+  const pass = checks.every((c) => c.pass);
+  const expected = { tool: 'stop_agent maps to host TaskStop', liveReturn: { stopped: true }, interruptTargetId: 'session-child-architect', authority: { kind: 'ancestor', agent: 'lead' }, afterStop: 'member removed, one tombstone, inbox witness removed', repeat: { stopped: true, already_stopped: true }, staletombstoneLiveMemberInterrupts: true, nonLeadNonResident: 'UNAUTHORIZED', interruptDenied: 'UNAUTHORIZED unchanged roster', transientResolve: 'STOP_AGENT_RESOLVE_FAILED unchanged roster' };
+  return {
+    evidenceClass: 'fresh_deterministic_probe',
+    scopeClaimsCovered: [{ rowId: 'LIF-01-stop-agent-taskstop', aspect: 'bridge tool mapping and roster mutation logic', statement: 'Pinned registerStopAgent maps stop_agent to subagent interrupt/remove/tombstone using resolved host targetId and ancestor authority, is membership-first over stale tombstones, returns already_stopped without mutation for nonmembers, and leaves roster unchanged when resolution/interrupt is unauthorized or transiently fails.' }],
+    checks, expected, observed,
+    inputs: { fixturePaths: [], fixtureSha256: [] },
+    oracle: { description: 'Fresh scratch-root execution of pinned registerStopAgent against a recording subagents stub and real scratch team config/inbox witnesses; compare exact returns, interrupt calls, roster and tombstones.', command: '/Users/mj/n/bin/node scripts/record.mjs ' + id, hookPaths: ['adapters/dsh/index.js', 'adapters/dsh/lib/team.js', 'adapters/dsh/lib/events.js'] },
+    commands: [{ argv: ['/Users/mj/n/bin/node', 'scripts/record.mjs', id], cwd: process.cwd(), exitCode: pass ? 0 : 1, durationMs: null }],
+    comparison: { result: pass ? 'match' : 'divergence', summary: pass ? 'All ' + checks.length + ' stop_agent mapping/roster checks passed.' : 'Inspect failed checks.', normalisationsApplied: ['Tombstone at timestamps omitted from equality summary; raw observation retains numeric values.'] },
+    controls: {
+      positive: { description: 'Live roster member architect stopped in scratch through resolved targetId; repeat stop and unknown stranger are already_stopped; stale tombstone re-admitted via fixture live member interrupts again.', receiptId: id },
+      negative: { description: 'Non-lead branded nonresident gets UNAUTHORIZED; host interrupt denial propagates UNAUTHORIZED; transient resolve E_TEMP becomes STOP_AGENT_RESOLVE_FAILED; each leaves member present and no tombstone.', command: 'in-process registerStopAgent stub rejection controls', observed: { nonLead: rNonLead.code, interruptDenied: rDenied.code, transient: rTransient.code }, rawArtifact: 'raw/' + id + '/stdout.txt', result: (!rNonLead.ok && !rDenied.ok && !rTransient.ok && (cDenied.stopped || []).length === 0 && (cTransient.stopped || []).length === 0) ? 'passed' : 'failed' },
+    },
+    stateDiff: 'Only scratch pact-home/<case>/teams/session-a1b2c3d4 config/inbox files created; state-diff.txt hashes them. No live state.',
+    limitations: [
+      'subagents.interrupt/resolveName are recording stubs, not the DSH host. This does not prove a real TaskStop interrupts a live process or the host supplies these target ids/authority semantics.',
+      'Roster and tombstone effects are bridge-owned scratch files only; later-send refusal is measured separately by LIF-02.',
+      'The intentional nonlead probe attempts no privileged call; it only asserts the bridge guard and unchanged scratch roster.',
+    ],
+  };
+}

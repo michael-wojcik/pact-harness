@@ -1,0 +1,284 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-L7-005",
+  "lane": "L7",
+  "rows": [
+    "STATE-PROJECT-MEMORY",
+    "HOOK-session_init"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "aspect": "BL-01 minimal same-checkout repro: host-owned CLAUDE.md sentinel, first PACT lead then foreign-team PACT lead with same cwd/project_dir; paired isolated-project foreign-only control.",
+      "rowId": "STATE-PROJECT-MEMORY",
+      "statement": "Session startup writes managed PACT blocks into target project .claude/CLAUDE.md; must not silently erase host-owned project memory or another session's Current Session block when sharing a checkout."
+    },
+    {
+      "aspect": "Same fresh hook-frame lead initializer receipt mapped to session_init because it invokes session_init via engine for both starts; RCPT-L7-001 covers fresh creation and malformed scratch config.",
+      "rowId": "HOOK-session_init",
+      "statement": "Heavy SessionStart initializer creates team dirs/symlinks, writes managed project memory blocks/context/team identity, messaging recommendations and hook/roster state; can overwrite host project memory when a foreign session runs with cwd in shared checkout (BL-01)."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-22T07:38:36Z",
+  "endedAtUtc": "2026-12-22T07:38:36Z",
+  "baseline": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "pact_harness 0.11.1",
+    "hostVersion": "0.3.0-rc.4",
+    "hostArtifact": {
+      "command": "/usr/local/bin/dsh",
+      "executable": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+      "version": "0.3.0-rc.4",
+      "cliSha256": "40b68f325593278f02a6e8192a2426636fe71123e4baf531daa6cedcfc5979cb",
+      "cliBytes": 699,
+      "asarPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+      "asarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+      "asarBytes": 246219346
+    },
+    "versionCli": {
+      "adapters": [
+        "claude-code",
+        "dsh",
+        "kimi-code",
+        "mcp"
+      ],
+      "contract": 1,
+      "harness": "0.11.1",
+      "pact": "v4.9.5 (edfea49920a2)"
+    },
+    "sourceTreeDirtyAtRun": true,
+    "sourceTreeStatusEntryCount": 154,
+    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
+    "sourceTreeFileCount": 660,
+    "sourceTreeScope": {
+      "trackedAndUntrackedNonIgnoredPaths": 661,
+      "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
+      "excludedPaths": [
+        "docs/review/dsh-behavioral-parity-remediation-closure.md",
+        "docs/review/dsh-behavioral-parity-remediation-closure.json"
+      ],
+      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records; regular-file mode canonicalized to Git-style 100755 iff S_IXUSR else 100644; nonregular/absent modes preserved"
+    }
+  },
+  "environment": {
+    "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-_ib0ti7z/project",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "GH_TELEMETRY",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME",
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "liveStateTouched": false
+  },
+  "inputs": {
+    "freshRunOf": "IVR-L7-005",
+    "oldReceiptPath": "verification/receipts/IVR-L7-005.json",
+    "oldReceiptSha256": "723497900c6fef58e81ead454d5a5f5cec7ac27b65af7d274a48a04b90c730e3",
+    "oldSchemaVersion": 1,
+    "oldEvidenceClass": "fresh_deterministic_probe",
+    "scopeStatementsRecoveredFromFrozenCanonicalDefinitions": [
+      {
+        "scopeIndex": 0,
+        "rowId": "STATE-PROJECT-MEMORY",
+        "aspect": "BL-01 minimal same-checkout repro: host-owned CLAUDE.md sentinel, first PACT lead then foreign-team PACT lead with same cwd/project_dir; paired isolated-project foreign-only control.",
+        "oldStatementPresent": false,
+        "statementSource": "architecture/matrix-skeleton.json#rows.STATE-PROJECT-MEMORY.upstreamBehavior",
+        "statementSha256": "4e79f24c8b5fdf0de8ca2f074475400e0cabb042aee31e5cf40cc0e8824c4107"
+      },
+      {
+        "scopeIndex": 1,
+        "rowId": "HOOK-session_init",
+        "aspect": "Same fresh hook-frame lead initializer receipt mapped to session_init because it invokes session_init via engine for both starts; RCPT-L7-001 covers fresh creation and malformed scratch config.",
+        "oldStatementPresent": false,
+        "statementSource": "architecture/matrix-skeleton.json#rows.HOOK-session_init.upstreamBehavior",
+        "statementSha256": "3b03761388c9a1ffd0ed14ce5009740ed9aec7338910932925bbfc39cd02b054"
+      }
+    ],
+    "oldScopeStatementsMissingCount": 2,
+    "corroborationOnlyOldClass": null,
+    "archivedRunnerSource": "tools/parity_evidence/receipts.py#PROBE_RUNNER",
+    "freshExecution": true
+  },
+  "oracle": {
+    "description": "Fresh deterministic live-surface probe executed by archived runner 282029b5de063f23b5c8616f10a3efad1debcd29cb39f39ec654c715e0b28d73",
+    "probeId": "IVR-L7-005",
+    "lane": "L7",
+    "kind": "live_import_and_cli_surface_probe"
+  },
+  "commands": [
+    {
+      "argv": [
+        "node",
+        "--input-type=module",
+        "-e",
+        "\nconst mods = process.argv.slice(1);\nconst out = {};\nfor (const spec of mods) {\n  try {\n    const m = await import(spec);\n    const vals = {};\n    for (const k of Object.keys(m).sort()) {\n      const v = m[k];\n      if (typeof v === \"function\") vals[k] = {\"type\":\"function\"};\n      else if (typeof v === \"string\" || typeof v === \"number\" || typeof v === \"boolean\" || v === null) vals[k] = {\"type\":typeof v,\"value\":v};\n      else if (Array.isArray(v)) vals[k] = {\"type\":\"array\",\"length\":v.length,\"sample\":v.slice(0,8).map(x => typeof x === \"object\" ? JSON.stringify(x).slice(0,160) : String(x))};\n      else if (typeof v === \"object\") vals[k] = {\"type\":\"object\",\"keys\":Object.keys(v).slice(0,64)};\n    }\n    out[spec.split(\"/\").pop()] = {\"loaded\":true,\"exports\":vals};\n  } catch (e) { out[spec.split(\"/\").pop()] = {\"loaded\":false,\"error\":String(e)}; }\n}\nconsole.log(JSON.stringify(out));\n",
+        "--",
+        "file:///Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/adapters/dsh/lib/tasks.js"
+      ],
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-_ib0ti7z/project",
+      "durationMs": 74,
+      "exitCode": 0
+    }
+  ],
+  "expected": {
+    "exitZero": true,
+    "allPredicateChecksPass": true
+  },
+  "observed": {
+    "tasks": {
+      "tasks.js": {
+        "exports": {
+          "MAX_METADATA_DEPTH": {
+            "type": "number",
+            "value": 64
+          },
+          "canonicalTask": {
+            "type": "function"
+          },
+          "claimCompletion": {
+            "type": "function"
+          },
+          "mergeMetadata": {
+            "type": "function"
+          },
+          "ownerNameOf": {
+            "type": "function"
+          },
+          "readTaskFile": {
+            "type": "function"
+          },
+          "removeTaskFile": {
+            "type": "function"
+          },
+          "taskFilePath": {
+            "type": "function"
+          },
+          "tasksDirectory": {
+            "type": "function"
+          },
+          "writeTaskFile": {
+            "type": "function"
+          }
+        },
+        "loaded": true
+      }
+    },
+    "environment": {
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-_ib0ti7z/project",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "GH_TELEMETRY",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "__CF_USER_TEXT_ENCODING"
+      ]
+    },
+    "checks": {
+      "exitZero": true,
+      "loaded": true,
+      "taskFileExports": true
+    },
+    "passed": true
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "All 3 live-surface predicate checks passed.",
+    "predicateResults": {
+      "exitZero": true,
+      "loaded": true,
+      "taskFileExports": true
+    }
+  },
+  "rawArtifacts": [
+    {
+      "path": "raw/EV-L7-005/runner-stdout.txt",
+      "bytes": 3282,
+      "sha256": "c98fd415873ac303961a0a7cc5fae9b0976e3d2fdbddb443082d2af0989c5c94"
+    }
+  ],
+  "controls": {
+    "positive": [
+      {
+        "check": "exitZero",
+        "passed": true
+      },
+      {
+        "check": "loaded",
+        "passed": true
+      },
+      {
+        "check": "taskFileExports",
+        "passed": true
+      }
+    ],
+    "negative": [
+      {
+        "description": "Runner predicates gate on live command exit codes and actual parsed values; a missing module/command or failed value changes the matching boolean and comparison outcome.",
+        "rawArtifact": "raw/EV-L7-005/runner-stdout.txt"
+      }
+    ]
+  },
+  "stateDiff": {
+    "summary": "All writes and generated outputs were confined to the temporary scratch directory; the archived runner read current worktree sources and wrote only runner stdout captured under raw/. Each command's fresh leader remained unreaped as the identity anchor through anchored TERM/KILL supervision, exited as a zombie while any surviving group members were removed, and was Popen.wait-reaped only after a fresh snapshot verified the exited/zombie leader and no live group members. Descendants that left the group via setsid/start_new_session are outside this scope; unverifiable anchors fail closed.",
+    "scratchIsolated": true,
+    "liveStateTouched": false,
+    "processGroupSupervised": true,
+    "processGroupAnchoring": "identity_anchored_non_reaping_unreaped_leader",
+    "processGroupScope": "fresh session/process group anchored by its unreaped leader (pid==pgid plus C-locale ps start token); numeric PGID signalling only after positive fresh anchor revalidation and only while that leader stays unreaped, with the exited zombie retained until cleanup is verified; descendants that call setsid/start_new_session leave the group unobserved, and unavailable/mismatched verification fails closed"
+  },
+  "sanitization": {
+    "credentialsPresent": false,
+    "redactions": [],
+    "environmentForwardedByWhitelist": true
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",
+  "limitations": [
+    "Fresh live-surface probe executed against this worktree's current modules and CLI; it is not a verbatim rerun of the frozen 2026-12-16 lane oracle.",
+    "Predicates cover only the live imports, help/JSON CLI surfaces, catalog parsing or constants named in comparison.predicateResults; they do not claim the full original deeper scenario oracle. Original frozen evidence remains read-only historical context.",
+    "Scratch state only: forwarded environment keys are exactly observed.environment.envKeys; no DSH host session or live project state was touched.",
+    "Non-L8 probes set GH_TELEMETRY=false for real gh readiness invocations only; commands, exit codes and readiness observations are unchanged, while gh creates no device-id/telemetry state in scratch. No fake external executable or fabricated result is used.",
+    "Process supervision is identity-anchored and non-reaping: the fresh leader stays unreaped (live or zombie) as the pid==pgid/start-token anchor while waitid(WNOWAIT) observes exit and fresh C-locale ps snapshots gate TERM/KILL only on positive revalidation. A verified snapshot showing an exited/zombie leader and no live group members is required before final Popen.wait. A descendant that calls setsid/start_new_session leaves the owned group and is neither observed nor guaranteed killed. Unavailable or unverifiable snapshots/anchors fail closed with ProcessCleanupError; this is not pidfd/cgroup or complete process-tree containment."
+  ],
+  "supersedes": "IVR-L7-005",
+  "script": {
+    "path": "tools/parity_evidence/receipts.py#PROBE_RUNNER",
+    "sha256": "282029b5de063f23b5c8616f10a3efad1debcd29cb39f39ec654c715e0b28d73",
+    "archivePath": "archive/scripts/282029b5de063f23b5c8616f10a3efad1debcd29cb39f39ec654c715e0b28d73",
+    "bytes": 78394,
+    "mode": "0444"
+  },
+  "tool": {
+    "name": "python3",
+    "version": "3.14.6",
+    "executable": "/Users/mj/.pyenv/versions/3.14.6/bin/python3.14",
+    "sha256": "c5e5e6027b9e8ea5d4c9bfeae55a1ec583cdc23b07ed76b0c035b18b263ca837"
+  }
+}

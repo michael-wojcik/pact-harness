@@ -1,0 +1,435 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-L8-018",
+  "lane": "L8",
+  "rows": [
+    "LIF-02-wake-ledger"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "LIF-02-wake-ledger",
+      "aspect": "bridge-local send/consume ledger and stopped-target refusal",
+      "statement": "Pinned wire emits a successful-member-send record to per-team scratch wake-ledger JSONL and appends running consumption with messageId; lifecycle.unconfirmedWakes matches one consumption to at most one pending send; failed/nonmember sends are ignored and tombstoned targets are denied before dispatch."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-22T07:38:46.604Z",
+  "endedAtUtc": "2026-12-22T07:38:46.703Z",
+  "baseline": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "pact_harness 0.11.1",
+    "hostVersion": "0.3.0-rc.4",
+    "hostArtifact": {
+      "command": "/usr/local/bin/dsh",
+      "executable": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+      "version": "0.3.0-rc.4",
+      "cliSha256": "40b68f325593278f02a6e8192a2426636fe71123e4baf531daa6cedcfc5979cb",
+      "cliBytes": 699,
+      "asarPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+      "asarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+      "asarBytes": 246219346
+    },
+    "versionCli": {
+      "adapters": [
+        "claude-code",
+        "dsh",
+        "kimi-code",
+        "mcp"
+      ],
+      "contract": 1,
+      "harness": "0.11.1",
+      "pact": "v4.9.5 (edfea49920a2)"
+    },
+    "sourceTreeDirtyAtRun": true,
+    "sourceTreeStatusEntryCount": 154,
+    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
+    "sourceTreeFileCount": 660,
+    "sourceTreeScope": {
+      "trackedAndUntrackedNonIgnoredPaths": 661,
+      "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
+      "excludedPaths": [
+        "docs/review/dsh-behavioral-parity-remediation-closure.md",
+        "docs/review/dsh-behavioral-parity-remediation-closure.json"
+      ],
+      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records; regular-file mode canonicalized to Git-style 100755 iff S_IXUSR else 100644; nonregular/absent modes preserved"
+    }
+  },
+  "environment": {
+    "mode": "explicit minimal scratch environment (13 forwarded keys)",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-gml6e8io/project",
+    "verifiedPluginRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME"
+    ],
+    "liveStateTouched": false
+  },
+  "inputs": {
+    "fixturePaths": [
+      "scripts/record.mjs",
+      "scripts/probes/lif02.mjs"
+    ],
+    "fixtureSha256": [
+      "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6"
+    ],
+    "freshRunOf": "RCPT-L8-018",
+    "originalProducerReceipt": "RCPT-L8-018",
+    "originalProducerReceiptSha256": "3690f18cc370abecf585c36cb8353844d3e190e4faced6eaa9289a3bd43f98a4",
+    "archivedRecorderSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "archivedProbeScripts": [
+      {
+        "sha256": "fc63a8e184e8047f6a306de26a9608103c9d5dd97d0fce9fb9ae9710666d3291",
+        "archivePath": "archive/scripts/fc63a8e184e8047f6a306de26a9608103c9d5dd97d0fce9fb9ae9710666d3291",
+        "bytes": 13708
+      },
+      {
+        "sha256": "1a280100512180bbbd496e916c837046a2eed41f78da4ef3141c01d0a06576b9",
+        "archivePath": "archive/scripts/1a280100512180bbbd496e916c837046a2eed41f78da4ef3141c01d0a06576b9",
+        "bytes": 11147
+      },
+      {
+        "sha256": "fab89c1244975e86876742a5481817da8b9937d0e4b33a87d3cf42d8972ab7c4",
+        "archivePath": "archive/scripts/fab89c1244975e86876742a5481817da8b9937d0e4b33a87d3cf42d8972ab7c4",
+        "bytes": 17388
+      },
+      {
+        "sha256": "28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673",
+        "archivePath": "archive/scripts/28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673",
+        "bytes": 13330
+      },
+      {
+        "sha256": "3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6",
+        "archivePath": "archive/scripts/3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6",
+        "bytes": 13939
+      },
+      {
+        "sha256": "81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0",
+        "archivePath": "archive/scripts/81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0",
+        "bytes": 22988
+      },
+      {
+        "sha256": "429e3abfc72d3bf42671dcd8f248492850717ebe369ec51d199f4ceca0c9f43b",
+        "archivePath": "archive/scripts/429e3abfc72d3bf42671dcd8f248492850717ebe369ec51d199f4ceca0c9f43b",
+        "bytes": 21251
+      },
+      {
+        "sha256": "f6ad5ada59c0f58574f39cf21cab23f947d89cc4ae4571572fe409c905c759c1",
+        "archivePath": "archive/scripts/f6ad5ada59c0f58574f39cf21cab23f947d89cc4ae4571572fe409c905c759c1",
+        "bytes": 12661
+      },
+      {
+        "sha256": "5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225",
+        "archivePath": "archive/scripts/5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225",
+        "bytes": 9429
+      },
+      {
+        "sha256": "0bd7ce8cc2d5746a6fdec84ba34b277a11bc6781ab2980645e527d6920517a9f",
+        "archivePath": "archive/scripts/0bd7ce8cc2d5746a6fdec84ba34b277a11bc6781ab2980645e527d6920517a9f",
+        "bytes": 16509
+      }
+    ],
+    "declaredExecutedScriptHashes": [
+      "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6"
+    ]
+  },
+  "oracle": {
+    "description": "Fresh scratch-root execution of pinned wire with recording event loop and real team/lifecycle modules; inspect JSONL lines, modes, pending helper results and emitted pre-execute denial.",
+    "command": "/Users/mj/n/bin/node scripts/record.mjs RCPT-L8-018",
+    "hookPaths": [
+      "adapters/dsh/index.js",
+      "adapters/dsh/lib/lifecycle.js",
+      "adapters/dsh/lib/team.js"
+    ]
+  },
+  "commands": [
+    {
+      "argv": [
+        "/Users/mj/n/bin/node",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/.parity-evidence-l8-stage-48_f2xsm/a/b/c/l8-work/scripts/record.mjs",
+        "RCPT-L8-018"
+      ],
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-gml6e8io/project",
+      "exitCode": 0,
+      "durationMs": 956
+    }
+  ],
+  "expected": {
+    "ledgerFile": "{stateRoot}/pact-harness/wake-ledger-<team>.jsonl",
+    "append": "one JSON object line per successful member send",
+    "consumption": "one running event consumes at most one matching pending send by messageId",
+    "failedOrNonmemberSend": "not recorded",
+    "stoppedTombstonedTarget": "deny with spawn replacement reason"
+  },
+  "observed": {
+    "flight": {
+      "duringFlightLines": 0,
+      "appended": [
+        {
+          "at": "2026-12-22T07:38:46.693Z",
+          "from": "lead",
+          "to": "reviewer",
+          "messageId": "msg-flight"
+        },
+        {
+          "at": "2026-12-22T07:38:46.693Z",
+          "to": "reviewer",
+          "consumed": true,
+          "messageId": "msg-flight"
+        }
+      ]
+    },
+    "stoppedDenial": {
+      "preStopped": [
+        {
+          "kind": "deny",
+          "reason": "pact-dsh: agent architect was stopped; its task is terminated; spawn a replacement"
+        }
+      ],
+      "removedStopped": [
+        {
+          "name": "architect",
+          "at": 1797925126694,
+          "reason": "stop_agent"
+        }
+      ]
+    },
+    "ledgerPath": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-gml6e8io/pact-home/pact-harness/wake-ledger-session-a1b2c3d4.jsonl",
+    "lines": [
+      {
+        "at": "2026-12-22T07:38:46.683Z",
+        "from": "lead",
+        "to": "architect",
+        "messageId": "msg-1"
+      },
+      {
+        "at": "2026-12-22T07:38:46.684Z",
+        "to": "architect",
+        "consumed": true,
+        "messageId": "msg-1"
+      },
+      {
+        "at": "2026-12-22T07:38:46.688Z",
+        "from": "lead",
+        "to": "reviewer",
+        "messageId": "msg-dup"
+      },
+      {
+        "at": "2026-12-22T07:38:46.689Z",
+        "from": "lead",
+        "to": "reviewer",
+        "messageId": "msg-dup"
+      },
+      {
+        "at": "2026-12-22T07:38:46.690Z",
+        "to": "reviewer",
+        "consumed": true,
+        "messageId": "msg-dup"
+      },
+      {
+        "at": "2026-12-22T07:38:46.691Z",
+        "to": "reviewer",
+        "consumed": true,
+        "messageId": "msg-dup"
+      },
+      {
+        "at": "2026-12-22T07:38:46.693Z",
+        "from": "lead",
+        "to": "reviewer",
+        "messageId": "msg-flight"
+      },
+      {
+        "at": "2026-12-22T07:38:46.693Z",
+        "to": "reviewer",
+        "consumed": true,
+        "messageId": "msg-flight"
+      }
+    ],
+    "modes": {
+      "dir": "700",
+      "file": "600"
+    },
+    "results": {
+      "pre1": [
+        {
+          "kind": "allow-from-next"
+        }
+      ],
+      "post1": [
+        {
+          "kind": "allow-from-next"
+        }
+      ],
+      "preHealthy": [
+        {
+          "kind": "allow-from-next"
+        }
+      ],
+      "preStopped": [
+        {
+          "kind": "deny",
+          "reason": "pact-dsh: agent architect was stopped; its task is terminated; spawn a replacement"
+        }
+      ]
+    },
+    "pending": {
+      "before": [
+        {
+          "at": "2026-12-22T07:38:46.683Z",
+          "from": "lead",
+          "to": "architect",
+          "messageId": "msg-1"
+        }
+      ],
+      "dupAfterOne": [
+        {
+          "at": "2026-12-22T07:38:46.689Z",
+          "from": "lead",
+          "to": "reviewer",
+          "messageId": "msg-dup"
+        }
+      ],
+      "final": {
+        "architect": [],
+        "reviewer": []
+      }
+    },
+    "environment": {
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-gml6e8io/project",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME"
+      ]
+    },
+    "recorderComparison": {
+      "result": "match",
+      "summary": "All 22 wake-ledger/refusal checks passed.",
+      "normalisationsApplied": [
+        "Timestamps remain verbatim in raw observation; tests assert parseable, no timestamp equality."
+      ]
+    }
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "All 22 wake-ledger/refusal checks passed.",
+    "predicateResults": {
+      "recorderAllChecksPassed": true,
+      "recorderCommandExitedZero": true
+    },
+    "normalisationsApplied": [
+      "Timestamps remain verbatim in raw observation; tests assert parseable, no timestamp equality."
+    ]
+  },
+  "rawArtifacts": [
+    {
+      "path": "raw/EV-L8-018/state-diff.txt",
+      "bytes": 520,
+      "sha256": "b38cb2a60812d6819c796281cc68d39dec605cb28e469c364dce54069e4bbbaf"
+    },
+    {
+      "path": "raw/EV-L8-018/stderr.txt",
+      "bytes": 1,
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    },
+    {
+      "path": "raw/EV-L8-018/stdout.txt",
+      "bytes": 2788,
+      "sha256": "8cf5f46f7ab848c3746997f2dd7bd8473bfd846f298d2facb3af7718d5d3a471"
+    },
+    {
+      "path": "raw/EV-L8-018/recorder-stdout.txt",
+      "bytes": 893,
+      "sha256": "57522064e0f82578f23a87e861aaf3344c3a2aebc49789be9ea00cf93501d443"
+    }
+  ],
+  "controls": {
+    "positive": [
+      {
+        "description": "Send to live member architect recorded then running event consumed msg-1; two duplicate msg-dup sends each required own consumption; in-flight running during send produced paired record.",
+        "receiptId": "RCPT-L8-018"
+      }
+    ],
+    "negative": [
+      {
+        "description": "Failed host send and successful send to nonmember appended nothing. Running with empty queue appended nothing. Tombstoned/removed architect pre-execute SendMessage denied and no ledger line.",
+        "command": "in-process wire event-loop controls",
+        "observed": {
+          "denied": [
+            {
+              "kind": "deny",
+              "reason": "pact-dsh: agent architect was stopped; its task is terminated; spawn a replacement"
+            }
+          ],
+          "pendingAfterOneDup": 1,
+          "ledgerLines": 8
+        },
+        "rawArtifact": "raw/RCPT-L8-018/stdout.txt",
+        "result": "passed"
+      }
+    ]
+  },
+  "stateDiff": {
+    "summary": "Only scratch pact-home teams/inboxes and pact-harness/wake-ledger-session-a1b2c3d4.jsonl created; modes/hashes in state-diff.txt. No live state.",
+    "scratchIsolated": true,
+    "liveStateTouched": false,
+    "processGroupSupervised": true,
+    "processGroupAnchoring": "identity_anchored_non_reaping_unreaped_leader",
+    "processGroupScope": "fresh session/process group anchored by its unreaped leader (pid==pgid plus C-locale ps start token); numeric PGID signalling only after positive fresh anchor revalidation and only while that leader stays unreaped, with the exited zombie retained until cleanup is verified; descendants that call setsid/start_new_session leave the group unobserved, and unavailable/mismatched verification fails closed"
+  },
+  "sanitization": {
+    "credentialsPresent": false,
+    "redactions": [],
+    "controlCharsStrippedForExcerpt": true
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",
+  "limitations": [
+    "Recording event loop and deps.evaluate are fakes, not the DSH host. Genuine host send delivery, agent/status emission and actual model wake remain unproven (required witness genuine_host_event).",
+    "A ledger row is bridge-observable visibility only: send success + running status do not prove the target model received/read/acted on the message.",
+    "No real timeouts/doctor unconfirmed-wake warning path exercised; helper pending queue is measured deterministically.",
+    "Fresh run executed the retained final recorder bytes under an isolated scratch environment. The nine old receipts predate any execution archive: six (RCPT-L8-015..020) declare rev1 SHA dc5bb46a..., whose exact bytes are retained only as historical frozen reference files outside archive; three (RCPT-L8-025/027/029) declare unretained intermediate revision hashes. No old receipt is rewritten or upgraded; these fresh receipts supersede, rather than repair, the old provenance.",
+    "Process supervision is identity-anchored and non-reaping for the fresh producer-owned session/process group of the unmodified recorder: the leader stays unreaped as the pid==pgid/start-token anchor while waitid(WNOWAIT) observes exit and fresh C-locale ps snapshots gate anchored TERM/KILL only after positive revalidation. A verified snapshot showing the exited/zombie leader with no live group members is required before final Popen.wait and scratch or recorder-stage removal. A descendant that calls setsid/start_new_session leaves the group unobserved; unavailable or unverifiable snapshots/anchors fail closed with ProcessCleanupError and preserved scratch/stage, not pidfd/cgroup containment."
+  ],
+  "supersedes": "RCPT-L8-018",
+  "script": {
+    "path": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l8-tasks-handoff-wake/scripts/record.mjs",
+    "sha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "bytes": 10437,
+    "mode": "0444"
+  },
+  "tool": {
+    "name": "node",
+    "version": "v26.13.1",
+    "executable": "/Users/mj/n/bin/node",
+    "sha256": "266dec4dce3a6cdcf5cdc38722a00cf5ae6a12cc51068d2a227655bbb75751ec"
+  }
+}

@@ -1,0 +1,146 @@
+import { mkdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export default async function probe({ id, worktree, scratch }) {
+  const url = (rel) => pathToFileURL(path.join(worktree, rel)).href;
+  const tasks = await import(url('adapters/dsh/lib/tasks.js'));
+  const toolArgs = await import(url('adapters/dsh/lib/tools.js'));
+  const index = await import(url('adapters/dsh/index.js'));
+  const stateRoot = path.join(scratch, 'pact-home');
+  mkdirSync(stateRoot, { recursive: true });
+  const team = 'session-a1b2c3d4';
+  const lead = { name: 'lead', session: { id: 'session-a1b2c3d4', header: { cwd: path.join(scratch, 'project') } } };
+  let definition;
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const services = { tools: { register(def) { definition = def; } }, subagents: { rootOf: (a) => a }, agentTeams: { getTask() { return null; } } };
+  const ctx = { get: (n) => services[n], effect() {}, logger };
+  const nRegistered = index.registerPactTaskMetadata(ctx, { stateRoot }, logger, {});
+  const file = path.join(stateRoot, 'tasks', team, 'task-meta.json');
+  const onDisk = () => JSON.parse(readFileSync(file, 'utf8'));
+  const checks = [];
+  const check = (id, pass, detail) => checks.push({ id, pass: Boolean(pass), detail });
+  const call = async (args) => {
+    try { return { ok: true, value: await definition.execute(args, { agent: lead }) }; }
+    catch (e) { return { ok: false, message: e.message }; }
+  };
+  check('registration', nRegistered === 1 && definition.name === 'pact_task_metadata' && definition.parameters.additionalProperties === false, { nRegistered, name: definition?.name });
+  check('schema-advertises-bounds', definition.parameters.properties.task_id.maxLength === 128 && definition.parameters.properties.metadata.maxProperties === 64 && definition.parameters.properties.replace.type === 'boolean' && JSON.stringify(definition.parameters.required) === JSON.stringify(['task_id', 'metadata']), definition.parameters);
+
+  tasks.claimCompletion(stateRoot, team, { id: 'task-meta', subject: 'Metadata bearer', description: 'd', status: 'in_progress', owner: 'worker-a', blockedBy: [], revision: 1 });
+  const beforeKeys = { id: onDisk().id, status: onDisk().status, owner: onDisk().owner, revision: onDisk().revision };
+  const firstPatch = { teachback_submit: { understanding: 'u', most_likely_wrong: 'm' }, handoff: { produced: ['p'], decisions: ['d'] }, variety: { total: 16 }, intentional_wait: { reason: 'awaiting_lead_completion' }, type: 'blocker', level: 'alert', category: 'QUALITY', custom_key: { keep: true } };
+  const r1 = await call({ task_id: 'task-meta', metadata: firstPatch });
+  check('tool-success-shape', r1.ok && r1.value.task_id === 'task-meta' && r1.value.revision === 1 && JSON.stringify(r1.value.metadata_keys) === JSON.stringify(Object.keys(firstPatch).sort()), r1);
+  check('all-metadata-kinds-merged', r1.ok && JSON.stringify(onDisk().metadata) === JSON.stringify(firstPatch), Object.keys(onDisk().metadata));
+  check('board-fields-preserved', JSON.stringify({ id: onDisk().id, status: onDisk().status, owner: onDisk().owner, revision: onDisk().revision }) === JSON.stringify(beforeKeys), { id: onDisk().id, status: onDisk().status, owner: onDisk().owner, revision: onDisk().revision });
+
+  const r2 = await call({ task_id: 'task-meta', metadata: { handoff: { produced: ['updated'] }, added_later: 42 } });
+  const m2 = onDisk().metadata;
+  check('patch-merges-preserves-unrelated', r2.ok && m2.added_later === 42 && m2.handoff.produced[0] === 'updated' && m2.teachback_submit.understanding === 'u' && m2.variety.total === 16 && m2.intentional_wait.reason === 'awaiting_lead_completion' && m2.custom_key.keep === true, Object.keys(m2));
+  const r3 = await call({ task_id: 'task-meta', metadata: { variety: null, custom_key: null } });
+  const m3 = onDisk().metadata;
+  check('null-deletes-only-named-keys', r3.ok && !('variety' in m3) && !('custom_key' in m3) && m3.handoff.produced[0] === 'updated' && m3.added_later === 42 && m3.type === 'blocker', Object.keys(m3));
+  const r4 = await call({ task_id: 'task-meta', metadata: { only: 'replacement' }, replace: true });
+  check('replace-swaps-entire-metadata', r4.ok && JSON.stringify(onDisk().metadata) === JSON.stringify({ only: 'replacement' }) && JSON.stringify(r4.value.metadata_keys) === JSON.stringify(['only']), onDisk().metadata);
+  const r5 = await call({ task_id: 'task-meta', metadata: { after: { nested: [1, 2] } } });
+  check('merge-after-replace', r5.ok && onDisk().metadata.only === 'replacement' && onDisk().metadata.after.nested[1] === 2, onDisk().metadata);
+
+  // Bad inputs are controls: they must reject and leave mirror bytes unchanged.
+  const bytesBeforeBad = readFileSync(file);
+  const badMissing = await call({ metadata: { x: 1 } });
+  const badWhitespace = await call({ task_id: '   ', metadata: { x: 1 } });
+  const badPatch = await call({ task_id: 'task-meta', metadata: null });
+  const badArray = await call({ task_id: 'task-meta', metadata: [1, 2] });
+  const badCamel = await call({ taskId: 'task-meta', metadata: { camel: true } });
+  const badNoAgent = await (async () => { try { await definition.execute({ task_id: 'task-meta', metadata: {} }, {}); return { ok: true }; } catch (e) { return { ok: false, message: e.message }; } })();
+  check('missing-task-id-rejected', !badMissing.ok && /task_id is required/.test(badMissing.message), badMissing);
+  check('whitespace-task-id-rejected', !badWhitespace.ok && /task_id is required/.test(badWhitespace.message), badWhitespace);
+  check('non-object-patch-rejected', !badPatch.ok && /metadata must be an object/.test(badPatch.message) && !badArray.ok && /metadata must be an object/.test(badArray.message), { badPatch, badArray });
+  check('camelCase-taskId-not-accepted-by-tool', !badCamel.ok && /task_id is required/.test(badCamel.message), badCamel);
+  check('missing-exec-agent-rejected', !badNoAgent.ok && /no calling agent/.test(badNoAgent.message), badNoAgent);
+  check('bad-inputs-leave-mirror-unchanged', readFileSync(file).equals(bytesBeforeBad), { bytes: bytesBeforeBad.length });
+
+  // Missing mirror consults shared board; absent or deleted board task is rejected without creating a mirror.
+  const missingNoBoard = await call({ task_id: 'no-such-task', metadata: { a: 1 } });
+  services.agentTeams.getTask = () => null;
+  const absentBoard = await call({ task_id: 'no-such-task', metadata: { a: 1 } });
+  services.agentTeams.getTask = () => ({ id: 'gone-task', subject: 'gone', status: 'deleted', revision: 9, metadata: {} });
+  const deletedBoard = await call({ task_id: 'gone-task', metadata: { a: 1 } });
+  check('absent-task-rejected', !absentBoard.ok && /was not found/.test(absentBoard.message), absentBoard);
+  check('deleted-board-task-rejected', !deletedBoard.ok && /is deleted/.test(deletedBoard.message), deletedBoard);
+
+  // Size boundary: serialized patch exactly 1 MiB accepted; one byte over rejected pre-write.
+  // Clear through the pinned bridge API with the true prior snapshot so prior keys are deliberately deleted, not treated as hook additions.
+  const cleared = await call({ task_id: 'task-meta', metadata: {}, replace: true });
+  check('fixture-metadata-cleared', cleared.ok && JSON.stringify(onDisk().metadata) === '{}', { cleared, metadata: onDisk().metadata });
+  const limit = 1024 * 1024;
+  const overhead = Buffer.byteLength(JSON.stringify({ blob: '' }), 'utf8');
+  const exactPatch = { blob: 'x'.repeat(limit - overhead) };
+  check('fixture-exact-size', Buffer.byteLength(JSON.stringify(exactPatch), 'utf8') === limit, Buffer.byteLength(JSON.stringify(exactPatch), 'utf8'));
+  const nearLimit = await call({ task_id: 'task-meta', metadata: exactPatch });
+  const diskNear = onDisk();
+  check('exact-1MiB-accepted-and-stored', nearLimit.ok && Buffer.byteLength(JSON.stringify(diskNear.metadata), 'utf8') === limit && diskNear.metadata.blob.length === limit - overhead, { ok: nearLimit.ok, message: nearLimit.message, storedBytes: Buffer.byteLength(JSON.stringify(diskNear.metadata), 'utf8'), storedBlob: diskNear.metadata?.blob?.length });
+  const bytesAtLimit = readFileSync(file);
+  const overPatch = { blob: 'x'.repeat(limit - overhead + 1) };
+  const overLimit = await call({ task_id: 'task-meta', metadata: overPatch });
+  check('patch-over-1MiB-rejected-unchanged', !overLimit.ok && /exceeds the 1 MiB serialized limit/.test(overLimit.message) && readFileSync(file).equals(bytesAtLimit), overLimit);
+  tasks.writeTaskFile(stateRoot, team, { ...tasks.canonicalTask(diskNear, {}), metadata: { first: 'y'.repeat(700000) } }, { priorMetadata: diskNear.metadata });
+  const bytesMergedBase = readFileSync(file);
+  const mergedOver = await call({ task_id: 'task-meta', metadata: { second: 'z'.repeat(500000) } });
+  check('merged-over-1MiB-rejected-unchanged', !mergedOver.ok && /merged metadata exceeds the 1 MiB serialized limit/.test(mergedOver.message) && readFileSync(file).equals(bytesMergedBase), mergedOver);
+
+  // Alias normalization: pinned helpers, pure new objects.
+  const rawCreate = { task_id: 't1', subject: 's', description: 'd', status: 'pending', owner: 'alice', blocked_by: ['b1'], stray_owner: 'kept-as-unknown' };
+  const rawCreateCopy = JSON.stringify(rawCreate);
+  const createOut = toolArgs.normalizeArguments('TaskCreate', rawCreate, 'team_task_create');
+  check('create-aliases', createOut.taskId === 't1' && createOut.owner === 'alice' && JSON.stringify(createOut.addBlockedBy) === JSON.stringify(['b1']) && createOut.status === undefined && JSON.stringify(rawCreate) === rawCreateCopy && createOut !== rawCreate, createOut);
+  const rawClaim = { task_id: 't1', action: 'claim', status: 'stale-board-status', owner: 'alice', blocked_by: ['b1'], addBlockedBy: ['stale'], keep: 1 };
+  const claimOut = toolArgs.normalizeArguments('TaskUpdate', rawClaim, 'team_task_update');
+  check('update-claim-aliases-and-drops-unapplied', claimOut.taskId === 't1' && claimOut.status === 'in_progress' && !('owner' in claimOut) && !('addBlockedBy' in claimOut) && claimOut.keep === 1 && rawClaim.status === 'stale-board-status', claimOut);
+  const expectedStatus = { complete: 'completed', reopen: 'pending', delete: 'deleted' };
+  const statusOut = {};
+  for (const [action, status] of Object.entries(expectedStatus)) {
+    const o = toolArgs.normalizeArguments('TaskUpdate', { task_id: 't1', action }, 'team_task_update');
+    statusOut[action] = { status: o.status, hasOwner: 'owner' in o, hasAddBlockedBy: 'addBlockedBy' in o };
+    check('action-' + action, o.status === status && o.taskId === 't1' && !o.hasOwner && !o.hasAddBlockedBy, statusOut[action]);
+  }
+  const depOut = toolArgs.normalizeArguments('TaskUpdate', { task_id: 't1', action: 'set_dependencies', blocked_by: ['b1', 'b2'], owner: 'alice' }, 'team_task_update');
+  check('set_dependencies-blockers-aliased-owner-dropped', JSON.stringify(depOut.addBlockedBy) === JSON.stringify(['b1', 'b2']) && !('owner' in depOut) && depOut.status === undefined, depOut);
+  const reassignOut = toolArgs.normalizeArguments('TaskUpdate', { task_id: 't1', action: 'reassign', owner: 'bob', blocked_by: ['b1'] }, 'team_task_update');
+  check('reassign-owner-kept-blockers-dropped', reassignOut.owner === 'bob' && !('addBlockedBy' in reassignOut) && reassignOut.status === undefined, reassignOut);
+  const unknownAction = toolArgs.normalizeArguments('TaskUpdate', { task_id: 't1', action: 'release', status: 'in_progress' }, 'team_task_update');
+  check('unmapped-release-no-status', unknownAction.status === undefined && unknownAction.taskId === 't1', unknownAction);
+  const camelInput = toolArgs.normalizeArguments('TaskUpdate', { taskId: 'stale', task_id: 't1', action: 'complete', owner: 'x' }, 'team_task_update');
+  check('canonical-task_id-wins-stale-taskId', camelInput.taskId === 't1' && !('owner' in camelInput), camelInput);
+  const nonTask = toolArgs.normalizeArguments('SendMessage', { agent: 'a', message: 'm', task_id: 'untouched' }, 'send_message');
+  check('non-task-tool-untouched', nonTask.task_id === 'untouched' && nonTask.taskId === undefined, nonTask);
+
+  const pass = checks.every((c) => c.pass);
+  const expected = { registered: true, mergeTopLevelWithNullDelete: true, replaceSwapsWholeObject: true, preservedBoardFields: true, exactBytesAccepted: 1048576, overBytesRejected: 1048577, badInputsRejected: 6, aliasMap: { task_id: 'taskId', claim: 'in_progress', complete: 'completed', reopen: 'pending', delete: 'deleted' } };
+  const observed = { nRegistered, definitionName: definition?.name, schema: definition?.parameters, responses: { r1, r2, r3, r4, r5 }, mirrorAfterValidOps: onDisk(), negativeControls: { badMissing, badWhitespace, badPatch, badArray, badCamel, badNoAgent, absentBoard, deletedBoard, overLimit, mergedOver }, nearLimit: { ok: nearLimit.ok, message: nearLimit.message, storedBytes: Buffer.byteLength(JSON.stringify(diskNear.metadata || {}), 'utf8') }, aliasOutputs: { createOut, claimOut, statusOut, depOut, reassignOut, unknownAction, camelInput, nonTask } };
+  const repo = {
+    evidenceClass: 'fresh_deterministic_probe',
+    scopeClaimsCovered: [
+      { rowId: 'TASK-02-metadata-merge', aspect: 'bridge metadata writeback', statement: 'Pinned registerPactTaskMetadata executes top-level merge for teachback_submit/handoff/variety/intentional_wait/signal fields and unrelated keys, null-deletes named keys, replaces on replace:true, preserves board fields, and rejects invalid/missing ids and >1 MiB patches or merged results without changing the mirror.' },
+      { rowId: 'TASK-02-metadata-merge', aspect: 'upstream-shaped task argument aliases', statement: 'Pinned normalizeArguments maps task_id to taskId and claim/complete/reopen/delete actions to in_progress/completed/pending/deleted while dropping owner/blockers DSH cannot apply; release stays unmapped.' },
+    ],
+    checks, expected, observed,
+    inputs: { fixturePaths: [], fixtureSha256: [] },
+    oracle: { description: 'Fresh scratch-root execution of pinned registerPactTaskMetadata with a minimal registering ctx and pinned normalizeArguments; assertions compare returned objects and parsed scratch mirror bytes.', command: '/Users/mj/n/bin/node scripts/record.mjs ' + id, hookPaths: ['adapters/dsh/index.js', 'adapters/dsh/lib/tasks.js', 'adapters/dsh/lib/tools.js'] },
+    commands: [{ argv: ['/Users/mj/n/bin/node', 'scripts/record.mjs', id], cwd: process.cwd(), exitCode: pass ? 0 : 1, durationMs: null }],
+    comparison: { result: pass ? 'match' : 'divergence', summary: pass ? 'All ' + checks.length + ' deterministic metadata/alias checks passed.' : 'Inspect failed checks for exact divergence.', normalisationsApplied: ['Scratch absolute prefixes omitted from summary; raw observation retains them.'] },
+    controls: {
+      positive: { description: 'Register tool, seed in-progress mirror, merge every representative metadata kind, merge a patch, null-delete keys, replace all, and store exact 1 MiB metadata.', receiptId: id },
+      negative: { description: 'Invalid patch/missing ids/camelCase-only id/no caller/absent or deleted task rejected; overlarge patch and merged result rejected with mirror bytes identical.', command: 'in-process registerPactTaskMetadata invalid-call controls', observed: { badMissing: badMissing.message, badPatch: badPatch.message, badCamel: badCamel.message, overLimit: overLimit.message, mergedOver: mergedOver.message }, rawArtifact: 'raw/' + id + '/stdout.txt', result: (!badMissing.ok && !badPatch.ok && !overLimit.ok && !mergedOver.ok && readFileSync(file).equals(bytesMergedBase)) ? 'passed' : 'failed' },
+    },
+    stateDiff: 'Only scratch pact-home/tasks/session-a1b2c3d4/task-meta.json and tasks dir created/tightened; no live state. Final metadata is oversized-accepted then merged-base fixture; raw observation records exact bytes.',
+    limitations: [
+      'This is bridge-local deterministic tool execution with a recording stub ctx. It does not establish that the DSH host exposes pact_task_metadata to a model or enforces the advertised schema (maxLength/maxProperties).',
+      'Calls invoke .execute directly with caller object; host exec/approval/telemetry semantics are out of scope.',
+      'Normalization assertions prove emitted frame arguments only; downstream upstream hook reactions are separate rows.',
+      'No test here asserts timeout/abort or concurrent execute serialization.',
+    ],
+  };
+  return repo;
+}

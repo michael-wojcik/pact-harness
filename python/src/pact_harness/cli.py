@@ -1878,6 +1878,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     f"{catalog_summary['gated']} gated / {catalog_summary['exempt']} exempt, "
                     f"{catalog_summary['unverified']} unverified"
                 )
+                alias_payload = tool_catalog_payload.get("aliases")
+                alias_rows = alias_payload if isinstance(alias_payload, list) else []
+                alias_names = ", ".join(
+                    f"{row.get('native')} -> {row.get('canonical')}"
+                    for row in alias_rows
+                    if isinstance(row, dict)
+                )
+                print(
+                    "tool aliases : "
+                    f"{len(alias_rows)} declared ({alias_names or 'none'}); "
+                    "static export agreement only, live validation unavailable"
+                )
         if gates_payload:
             gate_rows = gates_payload["rows"]
             enforced_rows = gates_payload["enforced"]
@@ -3322,6 +3334,7 @@ def _cmd_mcp_serve(args: argparse.Namespace) -> int:
 def _cmd_serve(args: argparse.Namespace) -> int:
     """Run the warm hook worker until the process is terminated."""
     from .runtime.warm import WarmTransportError, serve
+    from .runtime.worker_identity import PrivateDirError
 
     plugin_root = _plugin_root_from(args.plugin_root)
     if plugin_root is None:
@@ -3332,8 +3345,11 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         )
         return EXIT_PROBLEM
     try:
-        serve(Path(args.socket), plugin_root)
-    except WarmTransportError as exc:
+        if args.adapter_state_root is not None:
+            serve(Path(args.socket), plugin_root, adapter_state_root=Path(args.adapter_state_root))
+        else:
+            serve(Path(args.socket), plugin_root)
+    except (WarmTransportError, PrivateDirError) as exc:
         print(f"pact: {exc}", file=sys.stderr)
         return EXIT_PROBLEM
     return EXIT_OK
@@ -3679,6 +3695,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--socket", required=True, metavar="PATH", help="unix socket to bind")
     serve.add_argument(
         "--plugin-root", metavar="DIR", help="vendored PACT tree to serve (default: resolve)"
+    )
+    serve.add_argument(
+        "--adapter-state-root",
+        metavar="DIR",
+        default=None,
+        help=argparse.SUPPRESS,
     )
     serve.set_defaults(func=_cmd_serve)
 

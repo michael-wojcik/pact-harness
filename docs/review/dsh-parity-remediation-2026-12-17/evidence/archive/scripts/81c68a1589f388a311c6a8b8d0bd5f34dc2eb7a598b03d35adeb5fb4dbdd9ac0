@@ -1,0 +1,217 @@
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export default async function probe({ id, worktree, scratch }) {
+  const url = (rel) => pathToFileURL(path.join(worktree, rel)).href;
+  const reconcile = await import(url('adapters/dsh/lib/reconcile.js'));
+  const projectDir = process.cwd();
+  const pluginRoot = process.env.PACT_PLUGIN_ROOT;
+  const stateBase = path.join(scratch, 'pact-home', 'lif03-scratch');
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const checks = [];
+  const observed = { cases: {}, logs: {} };
+  const check = (name, pass, detail) => checks.push({ id: name, pass: Boolean(pass), detail });
+  const deadChild = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  const deadPid = deadChild.pid;
+  check('fixture-dead-pid-really-dead', Number.isInteger(deadPid) && deadPid > 0 && reconcile.pidAlive(deadPid) === false && reconcile.pidAlive(process.pid) === true, { deadPid, deadAlive: reconcile.pidAlive(deadPid), livePid: process.pid, liveAlive: reconcile.pidAlive(process.pid) });
+  const DAY = 24 * 60 * 60 * 1000;
+  const ts = '2026-12-16T00:00:00Z';
+  const rowStart = { v: 1, type: 'session_start', ts };
+  const rowEnd = { v: 1, type: 'session_end', ts };
+  const rowOther = { v: 1, type: 'agent_handoff', ts, task_id: 'x' };
+  const ctxFor = (sessionId, overrides = {}) => ({ session_id: sessionId, project_dir: projectDir, started_at: nowIso, process_key: deadPid + ':0', ...overrides });
+  const stateFor = (name) => path.join(stateBase, name);
+  const rootOf = (stateRoot) => reconcile.sessionsRootFor({ stateRoot, projectDir });
+  const dirOf = (stateRoot, sessionId) => path.join(rootOf(stateRoot), sessionId);
+  function seed(stateRoot, sessionId, { context, journal, ctxOverrides = {} } = {}) {
+    const dir = dirOf(stateRoot, sessionId);
+    mkdirSync(dir, { recursive: true });
+    if (context === 'valid') writeFileSync(path.join(dir, 'pact-session-context.json'), JSON.stringify(ctxFor(sessionId, ctxOverrides)) + '\n');
+    else if (context !== undefined) writeFileSync(path.join(dir, 'pact-session-context.json'), context);
+    if (Array.isArray(journal)) writeFileSync(path.join(dir, 'session-journal.jsonl'), journal.map((r) => JSON.stringify(r) + '\n').join(''));
+    else if (typeof journal === 'string') writeFileSync(path.join(dir, 'session-journal.jsonl'), journal);
+    return dir;
+  }
+  function journalFile(dir) { return path.join(dir, 'session-journal.jsonl'); }
+  function rawJournal(dir) { return existsSync(journalFile(dir)) ? readFileSync(journalFile(dir), 'utf8') : null; }
+  function rows(dir) { const raw = rawJournal(dir); return raw === null ? null : raw.split(/\r?\n/).filter((l) => l.trim()).map((l) => JSON.parse(l)); }
+  function markers(dir) { return readdirSync(dir).filter((n) => n.startsWith(reconcile.RECONCILE_MARKER_PREFIX) || n === reconcile.LEGACY_RECONCILE_MARKER).sort(); }
+  function loggerFor(name) { observed.logs[name] = []; return { info: (m) => observed.logs[name].push({ level: 'info', message: String(m) }), warn: (m) => observed.logs[name].push({ level: 'warn', message: String(m) }), error() {}, debug() {} }; }
+  function endScan(name, stateRoot, options = {}, currentSessionId = 'session-current', windowDays = 7) {
+    return reconcile.reconcileSessions({ stateRoot, projectDir, currentSessionId, python: 'python3', pluginRoot, logger: loggerFor(name), windowDays, now, ...options });
+  }
+  function startRepair(name, stateRoot, currentSessionId, options = {}) {
+    return reconcile.reconcileAdoptedStart({ stateRoot, projectDir, currentSessionId, python: 'python3', pluginRoot, logger: loggerFor(name), ...options });
+  }
+  const eqObj = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const iso = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(v) && Number.isFinite(Date.parse(v));
+  const zero = { reconciled: 0, eligible: 0, live: 0, ended: 0, outsideWindow: 0, unreadable: 0, alreadyReconciled: 0, failed: 0 };
+  const startZero = { synthesized: 0, alreadyStarted: 0, unanchored: 0, missing: 0, unreadable: 0, failed: 0 };
+
+  // G-51 positive: disposed session's OPEN interval is closed through the pinned journal CLI.
+  {
+    const name = 'disposed-open'; const stateRoot = stateFor(name);
+    const dir = seed(stateRoot, 'disposed-open', { context: 'valid', journal: [rowStart] });
+    let markerAtWrite = null; let writeCalls = 0; const supplied = [];
+    const traceWrite = (args) => { writeCalls += 1; supplied.push(args.data); markerAtWrite = existsSync(reconcile.reconcileMarkerPath(dir, 1)); return reconcile.writeSynthesizedEnd(args); };
+    const summary = endScan(name, stateRoot, { write: traceWrite });
+    const rowsAfter = rows(dir); const names = markers(dir);
+    observed.cases[name] = { summary, rows: rowsAfter, markers: names, markerAtWrite, supplied };
+    check('disposed-open-summary', eqObj(summary, { ...zero, reconciled: 1, eligible: 1 }), summary);
+    check('disposed-open-marker-claimed-before-write', markerAtWrite === true && writeCalls === 1, { markerAtWrite, writeCalls });
+    check('disposed-open-one-cli-written-session-end', rowsAfter.length === 2 && eqObj(rowsAfter[0], rowStart) && rowsAfter[1].type === 'session_end' && rowsAfter[1].v === 1 && rowsAfter[1].session_id === 'disposed-open' && rowsAfter[1].source === 'reconciled' && rowsAfter[1].synthesized === true && rowsAfter[1].reason === 'disposed-without-session_end' && iso(rowsAfter[1].ts), rowsAfter);
+    check('disposed-open-stable-interval-marker', eqObj(names, ['.session_end_reconciled.1']) && existsSync(reconcile.reconcileMarkerPath(dir, 1)), names);
+    const second = endScan(name + '-second', stateRoot);
+    observed.cases[name].second = second;
+    check('disposed-open-second-adoption-no-second-end', eqObj(second, { ...zero, eligible: 1, ended: 1 }) && rows(dir).length === 2 && eqObj(markers(dir), names), { second, count: rows(dir).length });
+  }
+
+  // Per-interval marker: pre-existing marker for the same interval suppresses; legacy count-less marker does not.
+  {
+    const name = 'covered-marker'; const stateRoot = stateFor(name);
+    const dir = seed(stateRoot, 'covered', { context: 'valid', journal: [rowStart] });
+    const marker = reconcile.reconcileMarkerPath(dir, 1); writeFileSync(marker, 'preclaimed-for-this-interval\n');
+    const summary = endScan(name, stateRoot);
+    observed.cases[name] = { summary, rows: rows(dir), markers: markers(dir), markerText: readFileSync(marker, 'utf8') };
+    check('same-interval-marker-suppresses', eqObj(summary, { ...zero, eligible: 1, alreadyReconciled: 1 }) && rows(dir).length === 1 && readFileSync(marker, 'utf8') === 'preclaimed-for-this-interval\n', { summary, rows: rows(dir) });
+  }
+  {
+    const name = 'legacy-marker'; const stateRoot = stateFor(name);
+    const dir = seed(stateRoot, 'legacy', { context: 'valid', journal: [rowStart] });
+    const legacy = path.join(dir, reconcile.LEGACY_RECONCILE_MARKER); writeFileSync(legacy, 'legacy-count-less\n');
+    const summary = endScan(name, stateRoot); const r = rows(dir);
+    observed.cases[name] = { summary, rows: r, markers: markers(dir) };
+    check('legacy-countless-marker-does-not-cover', eqObj(summary, { ...zero, eligible: 1, reconciled: 1 }) && r.length === 2 && r[1].type === 'session_end' && eqObj(markers(dir), ['.session_end_reconciled', '.session_end_reconciled.1']) && readFileSync(legacy, 'utf8') === 'legacy-count-less\n', { summary, markers: markers(dir) });
+  }
+  {
+    const name = 'failed-write-rollback'; const stateRoot = stateFor(name);
+    const dir = seed(stateRoot, 'fail-once', { context: 'valid', journal: [rowStart] });
+    let attempts = 0; const failed = endScan(name, stateRoot, { write: () => { attempts += 1; return false; } });
+    const afterFail = { summary: failed, rows: rows(dir), markers: markers(dir), attempts };
+    const retry = endScan(name + '-retry', stateRoot); const afterRetry = { summary: retry, rows: rows(dir), markers: markers(dir) };
+    observed.cases[name] = { afterFail, afterRetry };
+    check('failed-journal-write-rolls-back-marker', eqObj(failed, { ...zero, eligible: 1, failed: 1 }) && attempts === 1 && afterFail.rows.length === 1 && afterFail.markers.length === 0, afterFail);
+    check('failed-write-retry-repairs-once', eqObj(retry, { ...zero, eligible: 1, reconciled: 1 }) && afterRetry.rows.length === 2 && afterRetry.rows[1].type === 'session_end' && eqObj(afterRetry.markers, ['.session_end_reconciled.1']), afterRetry);
+  }
+  {
+    const name = 'next-interval'; const stateRoot = stateFor(name);
+    const dir = seed(stateRoot, 'two-intervals', { context: 'valid', journal: [rowStart, rowEnd, rowStart] });
+    writeFileSync(reconcile.reconcileMarkerPath(dir, 1), 'covered-first-interval\n');
+    const summary = endScan(name, stateRoot); const r = rows(dir);
+    observed.cases[name] = { summary, rows: r, markers: markers(dir) };
+    check('stale-marker-does-not-cover-later-open-interval', eqObj(summary, { ...zero, eligible: 1, reconciled: 1 }) && r.length === 4 && r[3].type === 'session_end' && r[3].source === 'reconciled' && eqObj(markers(dir), ['.session_end_reconciled.1', '.session_end_reconciled.2']), { summary, rows: r, markers: markers(dir) });
+  }
+  {
+    const name = 'claimed-before-crash'; const stateRoot = stateFor(name);
+    const dir = seed(stateRoot, 'crash-window', { context: 'valid', journal: [rowStart, rowEnd, rowStart] });
+    const marker = reconcile.reconcileMarkerPath(dir, 2); writeFileSync(marker, 'claimed-before-crash\n'); const rawBefore = rawJournal(dir);
+    const summary = endScan(name, stateRoot); const r = rows(dir);
+    observed.cases[name] = { summary, rows: r, markers: markers(dir), log: observed.logs[name] };
+    check('marker-without-end-suppresses-until-new-interval', eqObj(summary, { ...zero, eligible: 1, alreadyReconciled: 1 }) && r.length === 3 && rawJournal(dir) === rawBefore, { summary, rows: r });
+  }
+
+  // G-51 eligibility / fail-closed negatives, each in its own sibling directory under one scan.
+  {
+    const name = 'noneligible-controls'; const stateRoot = stateFor(name);
+    const closed = seed(stateRoot, 'closed', { context: 'valid', journal: [rowStart, rowEnd] });
+    const live = seed(stateRoot, 'live', { context: 'valid', journal: [rowStart], ctxOverrides: { process_key: process.pid + ':0' } });
+    const old = seed(stateRoot, 'old', { context: 'valid', journal: [rowStart], ctxOverrides: { started_at: new Date(now - 10 * DAY).toISOString() } });
+    const missingCtx = seed(stateRoot, 'missing-context', { journal: [rowStart] });
+    const malformedCtx = seed(stateRoot, 'malformed-context', { context: '{not json\n', journal: [rowStart] });
+    const badStart = seed(stateRoot, 'bad-started-at', { context: 'valid', journal: [rowStart], ctxOverrides: { started_at: 'not-a-date' } });
+    const badKey = seed(stateRoot, 'bad-process-key', { context: 'valid', journal: [rowStart], ctxOverrides: { process_key: 'garbage' } });
+    const noJournal = seed(stateRoot, 'no-journal', { context: 'valid' });
+    const malformed = seed(stateRoot, 'malformed-journal', { context: 'valid', journal: '{"v":1,"type":"session_start"}\nnot-json\n' });
+    const before = Object.fromEntries(Object.entries({ closed, live, old, missingCtx, malformedCtx, badStart, badKey, noJournal, malformed }).map(([k, d]) => [k, rawJournal(d)]));
+    const summary = endScan(name, stateRoot);
+    const after = Object.fromEntries(Object.entries({ closed, live, old, missingCtx, malformedCtx, badStart, badKey, noJournal, malformed }).map(([k, d]) => [k, rawJournal(d)]));
+    const markerState = Object.fromEntries(Object.entries({ closed, live, old, missingCtx, malformedCtx, badStart, badKey, noJournal, malformed }).map(([k, d]) => [k, markers(d)]));
+    observed.cases[name] = { summary, before, after, markerState };
+    check('noneligible-summary-exact', eqObj(summary, { ...zero, eligible: 5, ended: 1, live: 1, outsideWindow: 1, unreadable: 6 }), summary);
+    check('noneligible-journals-untouched-no-markers', JSON.stringify(before) === JSON.stringify(after) && Object.values(markerState).every((m) => m.length === 0), { before, after, markerState });
+  }
+  {
+    const name = 'current-session-skipped'; const stateRoot = stateFor(name);
+    const dir = seed(stateRoot, 'session-current', { context: 'valid', journal: [rowStart] });
+    const summary = endScan(name, stateRoot, {}, 'session-current');
+    observed.cases[name] = { summary, rows: rows(dir), markers: markers(dir) };
+    check('current-session-not-end-reconciled', eqObj(summary, zero) && rows(dir).length === 1 && markers(dir).length === 0, { summary, rows: rows(dir) });
+  }
+
+  // G-69 positive: adopted session whose journal ends in an end receives one synthesized start; sibling untouched.
+  {
+    const name = 'adopted-after-close'; const stateRoot = stateFor(name);
+    const dir = seed(stateRoot, 'adopted-closed', { context: 'valid', journal: [rowStart, rowEnd] });
+    const siblingDir = seed(stateRoot, 'sibling-closed', { context: 'valid', journal: [rowStart, rowEnd] });
+    const siblingBefore = rawJournal(siblingDir);
+    const summary = startRepair(name, stateRoot, 'adopted-closed'); const r = rows(dir);
+    observed.cases[name] = { summary, rows: r, markers: markers(dir), siblingUnchanged: rawJournal(siblingDir) === siblingBefore };
+    check('adopted-start-summary', eqObj(summary, { ...startZero, synthesized: 1 }), summary);
+    check('adopted-start-one-cli-written-session-start', r.length === 3 && r[2].type === 'session_start' && r[2].v === 1 && r[2].session_id === 'adopted-closed' && r[2].project_dir === projectDir && r[2].source === 'adopted' && r[2].synthesized === true && r[2].reason === 'adopted-after-close' && iso(r[2].ts), r);
+    check('adopted-start-sibling-untouched-no-marker', rawJournal(siblingDir) === siblingBefore && markers(dir).length === 0, { siblingUnchanged: rawJournal(siblingDir) === siblingBefore, markers: markers(dir) });
+    const second = startRepair(name + '-second', stateRoot, 'adopted-closed'); observed.cases[name].second = second;
+    check('adopted-start-second-call-idempotent', eqObj(second, { ...startZero, alreadyStarted: 1 }) && rows(dir).length === 3, { second, count: rows(dir).length });
+  }
+  {
+    const name = 'adopted-controls'; const stateRoot = stateFor(name);
+    const open = seed(stateRoot, 'already-open', { context: 'valid', journal: [rowStart] });
+    const early = seed(stateRoot, 'early-start', { context: 'valid', journal: [rowStart, rowEnd] }); const earlyRaw = rawJournal(early);
+    const unanchored = seed(stateRoot, 'unanchored', { context: 'valid', journal: [rowOther] }); const unanchoredRaw = rawJournal(unanchored);
+    const noJournal = seed(stateRoot, 'no-journal', { context: 'valid' });
+    const malformed = seed(stateRoot, 'malformed', { context: 'valid', journal: 'not-json\n' }); const malformedRaw = rawJournal(malformed);
+    const openSummary = startRepair(name + '-open', stateRoot, 'already-open');
+    const earlySummary = startRepair(name + '-early', stateRoot, 'early-start');
+    const unanchoredSummary = startRepair(name + '-unanchored', stateRoot, 'unanchored');
+    const noJournalSummary = startRepair(name + '-no-journal', stateRoot, 'no-journal');
+    const malformedSummary = startRepair(name + '-malformed', stateRoot, 'malformed');
+    const missingDirSummary = startRepair(name + '-missing-dir', stateRoot, 'absent-session');
+    const missingInputSummary = startRepair(name + '-missing-input', stateRoot, '');
+    observed.cases[name] = { openSummary, earlySummary, unanchoredSummary, noJournalSummary, malformedSummary, missingDirSummary, missingInputSummary, earlyRaw, unanchoredRaw, malformedRaw };
+    check('start-already-open-no-write', eqObj(openSummary, { ...startZero, alreadyStarted: 1 }) && rows(open).length === 1, openSummary);
+    check('start-after-close-earlier-interval-still-repaired', eqObj(earlySummary, { ...startZero, synthesized: 1 }) && rows(early).length === 3 && rows(early)[2].type === 'session_start', { earlySummary, rows: rows(early) });
+    check('start-unanchored-no-write', eqObj(unanchoredSummary, { ...startZero, unanchored: 1 }) && rawJournal(unanchored) === unanchoredRaw, unanchoredSummary);
+    check('start-missing-journal-or-dir-no-write', eqObj(noJournalSummary, { ...startZero, missing: 1 }) && eqObj(missingDirSummary, { ...startZero, missing: 1 }) && eqObj(missingInputSummary, { ...startZero, missing: 1 }) && rawJournal(noJournal) === null, { noJournalSummary, missingDirSummary, missingInputSummary });
+    check('start-unreadable-journal-no-write', eqObj(malformedSummary, { ...startZero, unreadable: 1 }) && rawJournal(malformed) === malformedRaw, malformedSummary);
+  }
+  {
+    const name = 'adopted-failed-write'; const stateRoot = stateFor(name);
+    const dir = seed(stateRoot, 'adopt-fail', { context: 'valid', journal: [rowStart, rowEnd] });
+    let attempts = 0; const failed = startRepair(name, stateRoot, 'adopt-fail', { write: () => { attempts += 1; return false; } });
+    const afterFail = { summary: failed, rows: rows(dir), attempts };
+    const retry = startRepair(name + '-retry', stateRoot, 'adopt-fail'); const afterRetry = { summary: retry, rows: rows(dir) };
+    observed.cases[name] = { afterFail, afterRetry };
+    check('start-failed-write-reported-and-not-poisoned', eqObj(failed, { ...startZero, failed: 1 }) && attempts === 1 && afterFail.rows.length === 2 && eqObj(retry, { ...startZero, synthesized: 1 }) && afterRetry.rows.length === 3 && afterRetry.rows[2].source === 'adopted', { afterFail, afterRetry });
+  }
+
+  const pass = checks.every((c) => c.pass);
+  const expected = {
+    synthesizedEnd: { type: 'session_end', source: 'reconciled', synthesized: true, reason: 'disposed-without-session_end', intervalMarker: '.session_end_reconciled.<session_start count>' },
+    synthesizedStart: { type: 'session_start', source: 'adopted', synthesized: true, reason: 'adopted-after-close' },
+    eligibility: 'only recent dead-process sessions whose last lifecycle event is session_start are reconciled; closed/live/outside-window/unreadable/current are skipped',
+    atMostOnce: 'one end per open interval through O_EXCL marker; failed write rolls back only its marker; legacy count-less marker never covers',
+    startScope: 'current adopted session only, only when readable journal ends in session_end',
+  };
+  return {
+    evidenceClass: 'fresh_deterministic_probe',
+    scopeClaimsCovered: [{ rowId: 'LIF-03-adoption-reconcile', aspect: 'bridge-local G-51/G-69 adoption reconciliation and at-most-once markers', statement: 'Pinned reconcile.js plus the vendored session_journal.py CLI deterministically synthesizes session_end for disposed recent open intervals and session_start for an adopted closed journal in scratch state, skips noneligible sessions/current scope, and writes at most one synthesized event per interval; this is bridge-local mechanism evidence, not proof of real host disposal timing or SessionEnd delivery.' }],
+    checks, expected, observed,
+    inputs: { fixturePaths: [], fixtureSha256: [] },
+    oracle: { description: 'Fresh scratch stateRoots seeded with session contexts and JSONL journals; call pinned reconcileSessions/reconcileAdoptedStart with explicit now/window and real vendored journal CLI; inspect summaries, journal rows, marker files and rollback.', command: '/Users/mj/n/bin/node scripts/record.mjs ' + id, hookPaths: ['adapters/dsh/lib/reconcile.js', 'vendor/pact-plugin/pact-plugin/hooks/shared/session_journal.py'] },
+    commands: [{ argv: ['/Users/mj/n/bin/node', 'scripts/record.mjs', id], cwd: projectDir, exitCode: pass ? 0 : 1, durationMs: null }],
+    comparison: { result: pass ? 'match' : 'divergence', summary: pass ? 'All ' + checks.length + ' reconciliation checks passed.' : 'Inspect failed checks.', normalisationsApplied: ['Clock supplied as fixed epoch milliseconds; synthesized event timestamps are left verbatim and only required to be parseable ISO-8601 UTC.', 'Fresh scratch directories and pids appear verbatim in raw observations; no live state or pid is modified.'] },
+    controls: {
+      positive: { description: 'Disposed open interval reconciled once via real CLI with marker present before write; new interval after stale marker reconciled; adopted closed journal received one synthesized start; injected write failure then retry repaired exactly once.', receiptId: id },
+      negative: { description: 'Closed/live/outside-window/malformed-or-missing-context/bad-key/missing-or-malformed journal/current-session were untouched; same-interval preclaimed marker and legacy count-less marker behaved as specified; unanchored or already-open adoption did not write.', command: 'in-process reconcileSessions/reconcileAdoptedStart with injected write failure controls', observed: { noneligible: observed.cases['noneligible-controls'].summary, covered: observed.cases['covered-marker'].summary, rollback: observed.cases['failed-write-rollback'].afterFail, adoptedControls: observed.cases['adopted-controls'] }, rawArtifact: 'raw/' + id + '/stdout.txt', result: checks.filter((c) => ['noneligible-summary-exact', 'noneligible-journals-untouched-no-markers', 'same-interval-marker-suppresses', 'legacy-countless-marker-does-not-cover', 'failed-journal-write-rolls-back-marker', 'start-unanchored-no-write', 'start-missing-journal-or-dir-no-write', 'start-unreadable-journal-no-write'].includes(c.id)).every((c) => c.pass) ? 'passed' : 'failed' },
+    },
+    stateDiff: 'All created/updated files are under scratch pact-home/lif03-scratch: pact-session-context.json and session-journal.jsonl fixtures, appended synthesized events and .session_end_reconciled markers. No live state. Full scratch hashes/modes are in state-diff.txt.',
+    limitations: [
+      'Bridge-local deterministic probe only: uses fake scratch sessions/contexts and a real dead child pid. It does not prove DSH emits SessionEnd at-most-once, when actual disposal/adoption happens, or that lead activation invokes reconciliation in the genuine host.',
+      'Genuine host disposal/adoption wiring and the upstream session_end hook remain outside this deterministic receipt; HOOK-session_end stays UNKNOWN absent genuine host-event evidence.',
+      'Deliberate fail-injection exercises marker rollback, not an actual mid-write SIGKILL. The documented crash-after-claim window is observed to suppress same-interval repair until a later interval marker changes; this is a declared fail-safe limitation of the pinned bridge.',
+      'Session context/journal seed rows are minimal JSON type markers for the pinned reader; synthesized rows are produced and validated by the actual vendored journal CLI. Does not enumerate all malformed schemas or pid-reuse cases.',
+    ],
+  };
+}

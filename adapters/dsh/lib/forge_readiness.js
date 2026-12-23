@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ensurePrivateDir, writeStateFileAtomic } from './state_paths.js';
 
 export const FORGE_RECORD_SCHEMA_VERSION = 1;
 export const FORGE_RECORD_KIND = 'forge-readiness';
@@ -161,12 +162,15 @@ export function parseRemoteUrl(configText) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
     if (line.startsWith('[')) {
-      const match = /^\[remote\s+"([^"]+)"\]$/.exec(line);
+      // Git section names and variable names are case-insensitive; the
+      // subsection (the remote name) is case-sensitive, so capture it as
+      // written and keep the exact 'origin' preference below.
+      const match = /^\[remote\s+"([^"]+)"\]$/i.exec(line);
       section = match ? match[1] : null;
       continue;
     }
     if (section === null) continue;
-    const match = /^url\s*=\s*(.*)$/.exec(line);
+    const match = /^url\s*=\s*(.*)$/i.exec(line);
     if (!match) continue;
     let url = match[1].trim();
     if (
@@ -334,6 +338,11 @@ export function buildForgeReadinessRecord({
 /** Remove temporaries left by a crashed writer; only old ones, best effort. */
 const STALE_TEMP_MS = 60 * 60 * 1000;
 
+// Both the unpredictable names published by the confined atomic writer and
+// the legacy predictable names old bridge versions could have left behind.
+const LEGACY_TEMP_PATTERN = /^\.forge-readiness\..+\.tmp$/;
+const ATOMIC_TEMP_PATTERN = /^forge-readiness\.json\.tmp-\d+-\d+-[0-9a-f]{8}$/;
+
 function cleanupStaleTemporaries(directory) {
   let names = [];
   try {
@@ -342,54 +351,72 @@ function cleanupStaleTemporaries(directory) {
     return;
   }
   for (const name of names) {
-    if (!name.startsWith('.forge-readiness.') || !name.endsWith('.tmp')) continue;
+    if (!LEGACY_TEMP_PATTERN.test(name) && !ATOMIC_TEMP_PATTERN.test(name)) continue;
     const candidate = path.join(directory, name);
     try {
-      if (Date.now() - fs.statSync(candidate).mtimeMs > STALE_TEMP_MS) {
-        fs.rmSync(candidate, { force: true });
-      }
+      // lstat never follows a symlink: a planted link (even an old one) is
+      // not a regular file and is left alone, as is a foreign-owned entry.
+      const stat = fs.lstatSync(candidate);
+      if (stat.isSymbolicLink() || !stat.isFile()) continue;
+      if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) continue;
+      // A fresh temp may belong to another active writer; age is the only
+      // signal that its owner is gone, and unlinking never follows links.
+      if (Date.now() - stat.mtimeMs > STALE_TEMP_MS) fs.unlinkSync(candidate);
     } catch {
       // best effort
     }
   }
 }
 
-/** Atomic temp+rename, mode 0600; a failed write keeps the previous record. */
+/**
+ * Atomic temp+rename inside the confined private state directory, mode 0600.
+ * The shared writer creates an unpredictable O_EXCL|O_NOFOLLOW temp, checks
+ * and chmods the owned descriptor, fsyncs, and renames only a complete regular
+ * file; a refused write keeps the previous record and leaves no owned temp.
+ * The returned public path keeps the legacy shape and resolves to that file
+ * even when the operator's state root is itself a symlink alias.
+ */
 export function writeForgeReadinessRecord(stateRoot, record) {
-  const directory = path.join(String(stateRoot), 'pact-harness');
-  fs.mkdirSync(directory, { recursive: true });
+  const root = String(stateRoot ?? '');
+  const payload = JSON.stringify(record, null, 2) + '\n';
+  // Validate the root, then create or repair (same-uid) the private directory
+  // to 0700 before listing it for stale cleanup or opening anything inside.
+  const directory = ensurePrivateDir(root, ['pact-harness']);
   cleanupStaleTemporaries(directory);
-  const target = path.join(directory, RECORD_FILE);
-  const temporary = path.join(
-    directory,
-    '.forge-readiness.' + process.pid + '.' + Date.now() + '.tmp',
-  );
-  try {
-    fs.writeFileSync(temporary, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
-    fs.chmodSync(temporary, 0o600);
-    fs.renameSync(temporary, target);
-    return target;
-  } catch (error) {
-    try {
-      fs.rmSync(temporary, { force: true });
-    } catch {
-      // nothing to clean
-    }
-    throw error;
-  } finally {
-    // The record copy is the deliverable; a temp file must never survive.
-    try {
-      if (fs.existsSync(temporary)) fs.rmSync(temporary, { force: true });
-    } catch {
-      // already gone
-    }
-  }
+  writeStateFileAtomic(root, ['pact-harness', RECORD_FILE], payload, { mode: 0o600 });
+  return path.join(root, 'pact-harness', RECORD_FILE);
 }
 
 /** Ask the provider once; classify what cannot answer as unknown, never ready. */
 export async function probeReadiness(forge, repository, { timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+  const budget = Math.max(0, Number.isFinite(Number(timeoutMs)) ? Number(timeoutMs) : PROBE_TIMEOUT_MS);
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer = null;
+  // A provider that ignores its AbortSignal must still not hold lead creation
+  // past the probe budget: race the provider against the same deadline.
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        controller.abort();
+      } catch {
+        // abort is advisory to the provider
+      }
+      resolve({ __probeTimedOut: true });
+    }, budget);
+    timer?.unref?.();
+  });
   try {
-    const result = await forge.readiness(repository, AbortSignal.timeout(timeoutMs));
+    const provider = Promise.resolve().then(() => forge.readiness(repository, controller.signal));
+    const result = await Promise.race([provider, deadline]);
+    if (result?.__probeTimedOut || timedOut) {
+      return {
+        status: 'unknown',
+        detail: 'probe-timeout',
+        message: 'forge readiness probe timed out after ' + budget + 'ms',
+      };
+    }
     const status = result?.state;
     if (!PROVIDER_STATES.has(status)) {
       return {
@@ -400,11 +427,20 @@ export async function probeReadiness(forge, repository, { timeoutMs = PROBE_TIME
     }
     return { status, message: result?.message ?? null, detail: null };
   } catch (error) {
+    if (timedOut || error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+      return {
+        status: 'unknown',
+        detail: 'probe-timeout',
+        message: 'forge readiness probe timed out after ' + budget + 'ms',
+      };
+    }
     return {
       status: 'unknown',
       detail: 'probe-error',
       message: error?.message ?? String(error),
     };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -497,10 +533,11 @@ export async function probeAndRecordForgeReadiness({
 }
 
 /**
- * Fire-and-forget lead-activation hook: wait for the service if it mounts late,
- * otherwise record the honest degradation after a short grace period.
+ * Awaited, bounded lead-activation hook: wait for the service if it mounts late,
+ * otherwise record the honest degradation after a short grace period. Resolves
+ * to a typed state; it never rejects and never invents readiness.
  */
-export function recordForgeReadinessWhenReady({
+export async function recordForgeReadinessWhenReady({
   ctx,
   settings = {},
   cwd,
@@ -509,49 +546,116 @@ export function recordForgeReadinessWhenReady({
   logger = null,
   now = () => new Date(),
   delayMs = NOT_APPLICABLE_DELAY_MS,
+  timeoutMs = PROBE_TIMEOUT_MS,
 } = {}) {
   const stateRoot = settings.stateRoot;
-  if (!stateRoot) return;
-  const attempt = () => {
-    const forge = serviceOf(ctx, 'forge');
-    if (!forge) return false;
-    void probeAndRecordForgeReadiness({ stateRoot, forge, cwd, sessionId, env, now }).catch((error) => {
-      logger?.warn?.('pact-dsh: forge readiness probe failed: ' + (error?.message ?? error));
-    });
-    return true;
-  };
-  if (attempt()) return;
-  let mounted = false;
-  try {
-    if (typeof ctx?.inject === 'function') {
-      ctx.inject(['forge'], () => {
-        mounted = true;
-        try {
-          attempt();
-        } catch (error) {
-          logger?.warn?.(
-            'pact-dsh: forge readiness registration failed: ' + (error?.message ?? error),
-          );
-        }
-      });
+  if (!stateRoot) return { status: 'not_applicable', reason: 'state-root-absent' };
+  const classify = (record) => {
+    if (!record) return { status: 'error', reason: 'no-record' };
+    if (record.status === 'ready') return { status: 'ready', record };
+    if (record.status === 'not-applicable') {
+      return { status: 'not_applicable', reason: record.detail ?? 'not-applicable', record };
     }
-  } catch (error) {
-    logger?.warn?.('pact-dsh: could not wait for forge readiness: ' + (error?.message ?? error));
-  }
-  const timer = setTimeout(() => {
+    if (record.status === 'unknown' && record.detail === 'probe-timeout') {
+      return { status: 'timeout', reason: 'probe-timeout', record };
+    }
+    return { status: 'unavailable', reason: record.detail ?? record.status ?? 'unavailable', record };
+  };
+  const runProbe = async (forge) => {
     try {
-      if (!mounted && !attempt()) {
-        void probeAndRecordForgeReadiness({ stateRoot, forge: null, cwd, sessionId, env, now }).catch(
-          (error) => {
-            logger?.warn?.(
-              'pact-dsh: forge readiness record failed: ' + (error?.message ?? error),
-            );
-          },
+      const record = await probeAndRecordForgeReadiness({
+        stateRoot,
+        forge,
+        cwd,
+        sessionId,
+        env,
+        now,
+        timeoutMs,
+      });
+      const result = classify(record);
+      if (result.status === 'timeout' || (result.status === 'unavailable' && record?.detail === 'probe-error')) {
+        logger?.warn?.(
+          'pact-dsh: forge readiness ' + result.status + ': ' + (result.reason ?? 'unknown'),
         );
       }
+      return result;
     } catch (error) {
-      logger?.warn?.('pact-dsh: forge readiness record failed: ' + (error?.message ?? error));
+      const reason = error?.message ?? String(error);
+      logger?.warn?.('pact-dsh: forge readiness probe failed: ' + reason);
+      return { status: 'error', reason };
     }
-  }, Math.max(0, Number(delayMs) || 0));
-  timer?.unref?.();
+  };
+  const mountedForge = serviceOf(ctx, 'forge');
+  if (mountedForge) return runProbe(mountedForge);
+  // The service is absent now: wait at most delayMs for a late mount, then
+  // record the honest absent state. Every timer is cleared on either outcome.
+  return new Promise((resolve) => {
+    let settled = false;
+    let probing = false;
+    let timer = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve(result);
+    };
+    // Cordis ctx.inject callback receives a DERIVED CONTEXT, never the
+    // resolved service itself. Resolve forge through that context's accessor /
+    // getter; fall back to the root context only if the derived one exposes no
+    // service, and never treat the first callback argument as a forge service
+    // (F-RC-02).
+    const lateAttempt = (derivedCtx) => {
+      if (settled || probing) return;
+      let forge = serviceOf(derivedCtx, 'forge');
+      if (!forge) {
+        try {
+          forge = serviceOf(ctx, 'forge');
+        } catch {
+          forge = undefined;
+        }
+      }
+      if (!forge) return;
+      probing = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      runProbe(forge).then(finish, (error) =>
+        finish({ status: 'error', reason: error?.message ?? String(error) }),
+      );
+    };
+    timer = setTimeout(() => {
+      timer = null;
+      if (settled || probing) return;
+      probing = true;
+      let forge;
+      try {
+        forge = serviceOf(ctx, 'forge');
+      } catch {
+        forge = undefined;
+      }
+      runProbe(forge ?? null).then(finish, (error) =>
+        finish({ status: 'error', reason: error?.message ?? String(error) }),
+      );
+    }, Math.max(0, Number(delayMs) || 0));
+    timer?.unref?.();
+    try {
+      if (typeof ctx?.inject === 'function') {
+        ctx.inject(['forge'], (derivedCtx) => {
+          try {
+            lateAttempt(derivedCtx);
+          } catch (error) {
+            logger?.warn?.(
+              'pact-dsh: forge readiness registration failed: ' + (error?.message ?? error),
+            );
+          }
+        });
+      }
+    } catch (error) {
+      logger?.warn?.('pact-dsh: could not wait for forge readiness: ' + (error?.message ?? error));
+    }
+  });
 }

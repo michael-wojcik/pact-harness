@@ -1,0 +1,134 @@
+{
+  "flight": {
+    "duringFlightLines": 0,
+    "appended": [
+      {
+        "at": "2026-12-22T07:38:46.693Z",
+        "from": "lead",
+        "to": "reviewer",
+        "messageId": "msg-flight"
+      },
+      {
+        "at": "2026-12-22T07:38:46.693Z",
+        "to": "reviewer",
+        "consumed": true,
+        "messageId": "msg-flight"
+      }
+    ]
+  },
+  "stoppedDenial": {
+    "preStopped": [
+      {
+        "kind": "deny",
+        "reason": "pact-dsh: agent architect was stopped; its task is terminated; spawn a replacement"
+      }
+    ],
+    "removedStopped": [
+      {
+        "name": "architect",
+        "at": 1797925126694,
+        "reason": "stop_agent"
+      }
+    ]
+  },
+  "ledgerPath": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-gml6e8io/pact-home/pact-harness/wake-ledger-session-a1b2c3d4.jsonl",
+  "lines": [
+    {
+      "at": "2026-12-22T07:38:46.683Z",
+      "from": "lead",
+      "to": "architect",
+      "messageId": "msg-1"
+    },
+    {
+      "at": "2026-12-22T07:38:46.684Z",
+      "to": "architect",
+      "consumed": true,
+      "messageId": "msg-1"
+    },
+    {
+      "at": "2026-12-22T07:38:46.688Z",
+      "from": "lead",
+      "to": "reviewer",
+      "messageId": "msg-dup"
+    },
+    {
+      "at": "2026-12-22T07:38:46.689Z",
+      "from": "lead",
+      "to": "reviewer",
+      "messageId": "msg-dup"
+    },
+    {
+      "at": "2026-12-22T07:38:46.690Z",
+      "to": "reviewer",
+      "consumed": true,
+      "messageId": "msg-dup"
+    },
+    {
+      "at": "2026-12-22T07:38:46.691Z",
+      "to": "reviewer",
+      "consumed": true,
+      "messageId": "msg-dup"
+    },
+    {
+      "at": "2026-12-22T07:38:46.693Z",
+      "from": "lead",
+      "to": "reviewer",
+      "messageId": "msg-flight"
+    },
+    {
+      "at": "2026-12-22T07:38:46.693Z",
+      "to": "reviewer",
+      "consumed": true,
+      "messageId": "msg-flight"
+    }
+  ],
+  "modes": {
+    "dir": "700",
+    "file": "600"
+  },
+  "results": {
+    "pre1": [
+      {
+        "kind": "allow-from-next"
+      }
+    ],
+    "post1": [
+      {
+        "kind": "allow-from-next"
+      }
+    ],
+    "preHealthy": [
+      {
+        "kind": "allow-from-next"
+      }
+    ],
+    "preStopped": [
+      {
+        "kind": "deny",
+        "reason": "pact-dsh: agent architect was stopped; its task is terminated; spawn a replacement"
+      }
+    ]
+  },
+  "pending": {
+    "before": [
+      {
+        "at": "2026-12-22T07:38:46.683Z",
+        "from": "lead",
+        "to": "architect",
+        "messageId": "msg-1"
+      }
+    ],
+    "dupAfterOne": [
+      {
+        "at": "2026-12-22T07:38:46.689Z",
+        "from": "lead",
+        "to": "reviewer",
+        "messageId": "msg-dup"
+      }
+    ],
+    "final": {
+      "architect": [],
+      "reviewer": []
+    }
+  }
+}

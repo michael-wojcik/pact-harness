@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 from pact_harness.adapters.base import AdapterContext
@@ -207,3 +214,384 @@ def test_the_bridge_never_invokes_plugin_management() -> None:
         f"(pluginManager={joined.count('pluginManager')}, "
         f"pluginMarket={joined.count('pluginMarket')}; scanned: {files})"
     )
+
+
+# ---------------------------------------------------------------------------
+# T1 oracle: the pin-marker hook receives the same command through real DSH
+# normalisation as it receives from a raw upstream-shaped Skill frame.
+# ---------------------------------------------------------------------------
+
+_ORACLE_PLUGIN = (
+    Path(__file__).resolve().parents[2] / "vendor" / "pact-plugin" / "pact-plugin"
+)
+_ORACLE_WRITER = _ORACLE_PLUGIN / "hooks" / "pin_marker_writer.py"
+_ORACLE_EVENTS = (
+    Path(__file__).resolve().parents[2] / "adapters" / "dsh" / "lib" / "events.js"
+)
+_ORACLE_PINNED_PROSE = (
+    b"<!-- PACT_MEMORY_PINNED_START -->\n"
+    b"## Pinned Context\n\n"
+    b"### A pin\n"
+    b"Pinned prose that must survive.\n\n"
+    b"<!-- PACT_MEMORY_PINNED_END -->\n"
+    b"## Working Memory"
+)
+
+
+def _oracle_node() -> str:
+    executable = shutil.which("node")
+    if executable is None:
+        raise AssertionError(
+            "node is required: the oracle must exercise the real DSH skill-argument normaliser"
+        )
+    return executable
+
+
+def _oracle_fixture(scratch: Path, project: Path) -> Path:
+    """Build a real managed document through the pinned manager, with pins."""
+    (project / ".claude").mkdir(parents=True)
+    document = project / ".claude" / "CLAUDE.md"
+    env = os.environ.copy()
+    env.update(
+        {
+            "HOME": str(scratch / "fixture-home"),
+            "PACT_HOME": str(scratch / "fixture-pact-home"),
+            "CLAUDE_CONFIG_DIR": str(scratch / "fixture-claude"),
+            "CLAUDE_PROJECT_DIR": str(project),
+        }
+    )
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from shared.claude_md_manager import ManagedDocument, ensure_project_memory_md\n"
+        "ensure_project_memory_md(ManagedDocument(Path(sys.argv[2]), Path(sys.argv[3]), False))\n"
+    )
+    made = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            code,
+            str(_ORACLE_PLUGIN / "hooks"),
+            str(document),
+            str(project),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert made.returncode == 0, made.stderr
+    text = document.read_text(encoding="utf-8")
+    old = "## Pinned Context\n\n## Working Memory"
+    assert text.count(old) == 1
+    document.write_text(
+        text.replace(
+            old,
+            "## Pinned Context\n\n### A pin\n"
+            "Pinned prose that must survive.\n\n## Working Memory",
+        ),
+        encoding="utf-8",
+    )
+    before = document.read_bytes()
+    assert b"PACT_MEMORY_PINNED_START" not in before
+    assert b"PACT_MEMORY_PINNED_END" not in before
+    return document
+
+
+def _oracle_seed_session(state: Path, project: Path, session_id: str) -> None:
+    """Give the pinned journal writer the context an initialized session has."""
+    directory = state / "pact-sessions" / project.resolve().name / session_id
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "pact-session-context.json").write_text(
+        json.dumps(
+            {
+                "session_id": session_id,
+                "project_dir": str(project),
+                "team_name": "t99team",
+                "started_at": "2026-12-17T00:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _oracle_journal(
+    state: Path, project: Path, session_id: str
+) -> tuple[bytes, dict]:
+    path = (
+        state
+        / "pact-sessions"
+        / project.resolve().name
+        / session_id
+        / "session-journal.jsonl"
+    )
+    data = path.read_bytes()
+    lines = data.decode("utf-8").splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    return data, record
+
+
+def _oracle_run_raw(
+    scratch: Path, name: str, skill: str
+) -> tuple[bytes, bytes, bytes, Path, Path]:
+    project = scratch / f"raw-{name}"
+    document = _oracle_fixture(scratch, project)
+    state = scratch / f"raw-{name}-state"
+    session_id = "t99-session"
+    _oracle_seed_session(state, project, session_id)
+    frame = {
+        "hook_event_name": "PostToolUse",
+        "session_id": session_id,
+        "cwd": str(project),
+        "project_dir": str(project),
+        "tool_name": "Skill",
+        "tool_input": {"skill": skill},
+    }
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(scratch / "hook-home"),
+        "PACT_HOME": str(scratch / "hook-pact-home"),
+        "CLAUDE_CONFIG_DIR": str(state),
+        "CLAUDE_PROJECT_DIR": str(project),
+        "CLAUDE_CODE_SESSION_ID": session_id,
+        "PYTHONPATH": str(_ORACLE_PLUGIN / "hooks"),
+    }
+    ran = subprocess.run(
+        [sys.executable, str(_ORACLE_WRITER)],
+        input=json.dumps(frame).encode("utf-8"),
+        env=env,
+        cwd=str(project),
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    return document.read_bytes(), ran.stdout, ran.stderr, state, project
+
+
+def _oracle_native_event(
+    scratch: Path, project: Path, native_name: str
+) -> dict:
+    executable = {
+        "name": "skill",
+        "callId": "call-pin-1",
+        "arguments": {
+            "name": native_name,
+            "args": "ship it",
+            "prompt": "/PACT:pin-memory keep this prompt untouched",
+            "extra": {"keep": True, "note": "preserve me"},
+        },
+        "agent": {
+            "session": {"id": "session-t99", "header": {"cwd": str(project)}},
+            "name": "lead",
+        },
+    }
+    node_code = (
+        "import {toolEvent} from "
+        + json.dumps(_ORACLE_EVENTS.as_uri())
+        + "; const exe="
+        + json.dumps(executable)
+        + "; process.stdout.write(JSON.stringify(toolEvent('tool.post',exe,{})));"
+    )
+    ran = subprocess.run(
+        [_oracle_node(), "--input-type=module", "-e", node_code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    return json.loads(ran.stdout)
+
+
+def _oracle_run_dsh(
+    worker,
+    scratch: Path,
+    name: str,
+    native_name: str,
+    existing_document: Path | None = None,
+) -> tuple[bytes, bytes, object, Path, Path, dict]:
+    project = scratch / f"dsh-{name}"
+    document = (
+        _oracle_fixture(scratch, project)
+        if existing_document is None
+        else existing_document
+    )
+    state = scratch / f"dsh-{name}-state"
+    # JS events strip the host's "session-" prefix: session-t99 becomes t99.
+    session_id = "t99"
+    _oracle_seed_session(state, project, session_id)
+    native = _oracle_native_event(scratch, project, native_name)
+    assert native["tool"]["canonical"] == "Skill"
+    assert native["tool"]["native"] == "skill"
+    normalized_input = native["tool"]["input"]
+    assert normalized_input["name"] == native_name
+    assert normalized_input["args"] == "ship it"
+    assert normalized_input["prompt"] == "/PACT:pin-memory keep this prompt untouched"
+    assert normalized_input["extra"] == {"keep": True, "note": "preserve me"}
+    if native_name == "pact-pin-memory":
+        assert normalized_input["skill"] == "PACT:pin-memory"
+    elif native_name == "pact-prune-memory":
+        assert normalized_input["skill"] == "PACT:prune-memory"
+    else:
+        assert "skill" not in normalized_input
+
+    real = adapter()
+    event_v1 = real.normalize(native)
+    frame = real.legacy_stdin(event_v1)
+    wire = json.loads(frame.data)
+    assert wire["tool_name"] == "Skill"
+    assert wire["session_id"] == session_id
+    if "skill" in normalized_input:
+        assert wire["tool_input"]["skill"] == normalized_input["skill"]
+    else:
+        assert "skill" not in wire["tool_input"]
+    assert wire["tool_input"]["name"] == native_name
+    assert wire["tool_input"]["args"] == "ship it"
+    assert wire["tool_input"]["prompt"] == "/PACT:pin-memory keep this prompt untouched"
+    assert wire["tool_input"]["extra"] == {"keep": True, "note": "preserve me"}
+
+    from pact_harness.runtime.env import build_hook_env
+
+    hook_env = build_hook_env(
+        state_root=state,
+        plugin_root=_ORACLE_PLUGIN,
+        session_id=event_v1.session.id,
+        project_dir=str(project),
+        base_env={
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(scratch / "hook-home"),
+            "PACT_HOME": str(scratch / "hook-pact-home"),
+        },
+    )
+    result = worker.transport.run(
+        _ORACLE_WRITER,
+        frame.data,
+        env=hook_env.values,
+        python=sys.executable,
+        timeout_s=30,
+        cwd=str(project),
+    )
+    assert result.exit == 0, (result.stderr, result.launch_error)
+    assert result.stderr == b""
+    return document.read_bytes(), result.stdout, result, state, project, wire
+
+
+def test_pin_marker_writer_alias_matches_raw_oracle() -> None:
+    """T1: the real DSH normaliser, adapter, warm worker and pinned writer
+    produce the same authorized pin/prune write as a raw upstream Skill frame.
+
+    A native unmapped skill reaches the same writer without gaining authority:
+    the frame preserves its arguments and the document/state stay untouched.
+    """
+    from pact_harness.runtime.warm import spawn_worker
+
+    scratch = Path(tempfile.mkdtemp(prefix="p99-", dir="/tmp"))
+    worker = None
+    try:
+        socket_path = scratch / "wsock" / "worker.sock"
+        worker = spawn_worker(
+            python=sys.executable,
+            plugin_root=_ORACLE_PLUGIN,
+            socket_path=socket_path,
+            base_env=os.environ.copy(),
+        )
+        worker_results = []
+        for name, command in (("pin", "pin-memory"), ("prune", "prune-memory")):
+            skill = f"PACT:{command}"
+            native_name = f"pact-{command}"
+            raw_doc, raw_out, raw_err, raw_state, raw_project = _oracle_run_raw(
+                scratch, name, skill
+            )
+            assert raw_err == b""
+            dsh_doc, dsh_out, result, dsh_state, dsh_project, wire = _oracle_run_dsh(
+                worker, scratch, name, native_name
+            )
+            # Both established the same command route through real paths.
+            assert wire["tool_input"]["skill"] == skill
+            assert raw_out == dsh_out
+            output = json.loads(dsh_out)
+            assert output == {
+                "suppressOutput": True,
+                "hookSpecificOutput": {"hookEventName": "PostToolUse"},
+            }
+
+            # The document bytes -- original pins plus both inserted marker
+            # lines -- are identical, not merely equal after normalising.
+            assert raw_doc == dsh_doc
+            assert raw_doc.count(_ORACLE_PINNED_PROSE) == 1
+            assert raw_doc.count(b"PACT_MEMORY_PINNED_START") == 1
+            assert raw_doc.count(b"PACT_MEMORY_PINNED_END") == 1
+            digest = hashlib.sha256(raw_doc).hexdigest()
+            assert digest == hashlib.sha256(dsh_doc).hexdigest()
+            assert len(raw_doc) == 800
+
+            # Both writer journals recorded the same authorized event. The
+            # timestamp is wall-clock metadata; every other field, and the
+            # serialized length, must agree byte for byte.
+            raw_bytes, raw_event = _oracle_journal(
+                raw_state, raw_project, "t99-session"
+            )
+            dsh_bytes, dsh_event = _oracle_journal(dsh_state, dsh_project, "t99")
+            assert len(raw_bytes) == len(dsh_bytes)
+            assert re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", raw_event["ts"]
+            )
+            assert re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", dsh_event["ts"]
+            )
+            raw_state_fields = {
+                key: value for key, value in raw_event.items() if key != "ts"
+            }
+            dsh_state_fields = {
+                key: value for key, value in dsh_event.items() if key != "ts"
+            }
+            assert raw_state_fields == {
+                "v": 1,
+                "type": "pin_marker_write",
+                "route": "skill",
+                "command": skill,
+                "outcome": "written",
+            }
+            assert dsh_state_fields == raw_state_fields
+
+            def state_bytes(fields: dict) -> bytes:
+                return json.dumps(
+                    fields, sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")
+
+            assert state_bytes(raw_state_fields) == state_bytes(dsh_state_fields)
+            worker_results.append((skill, digest, len(raw_doc)))
+
+        assert [entry[0] for entry in worker_results] == [
+            "PACT:pin-memory",
+            "PACT:prune-memory",
+        ]
+
+        # Negative control: an ordinary PACT skill with no hook alias. Real
+        # JS normalisation adds no "skill" key, the adapter preserves all
+        # arguments, and the real writer neither writes nor journals.
+        project = scratch / "dsh-unmapped"
+        document = _oracle_fixture(scratch, project)
+        before_hash = hashlib.sha256(document.read_bytes()).hexdigest()
+        _, _, _, state, project, wire = _oracle_run_dsh(
+            worker, scratch, "unmapped", "pact-memory", existing_document=document
+        )
+        assert "skill" not in wire["tool_input"]
+        assert hashlib.sha256(document.read_bytes()).hexdigest() == before_hash
+        assert b"PACT_MEMORY_PINNED_START" not in document.read_bytes()
+        journal = (
+            state
+            / "pact-sessions"
+            / project.resolve().name
+            / "t99"
+            / "session-journal.jsonl"
+        )
+        assert not journal.exists()
+    finally:
+        if worker is not None:
+            worker.stop()
+        shutil.rmtree(scratch, ignore_errors=True)

@@ -1,0 +1,127 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+// Deterministic adapter helper probe with INJECTED dispatch/verify/wait seams.
+// Proves dispatchVerified's bounded one-retry state machine in scratch only.
+// It is not a genuine DSH TaskCompleted event and does not prove host wiring.
+export default async function probe({ id, worktree, scratch }) {
+  const { dispatchVerified, verifyHandoffEmitted, sessionDirFor, projectSlug } = await import(pathToFileURL(path.join(worktree, 'adapters/dsh/lib/handoff.js')).href);
+  const projectDir = path.join(scratch, 'project');
+  const base = path.join(scratch, 'pact-home', 'lif-handoff');
+  const checks = [];
+  const observed = { cases: {} };
+  const check = (name, pass, detail) => checks.push({ id: name, pass: Boolean(pass), detail });
+  const logs = [];
+  const logger = { info() {}, debug() {}, error() {}, warn: (m) => logs.push(String(m)) };
+  const sleep = async () => {};
+  const ev = (sessionId = 'session-handoff-1') => ({ v: 1, type: 'task.completed', task: { id: 'task-abc' }, session: { id: sessionId, cwd: projectDir } });
+  function caseDir(name, persisted) {
+    const stateRoot = path.join(base, name);
+    const dir = path.join(stateRoot, 'pact-sessions', projectSlug(projectDir), 'session-handoff-1');
+    mkdirSync(persisted ? dir : path.dirname(dir), { recursive: true });
+    if (persisted) writeFileSync(path.join(dir, 'pact-session-context.json'), JSON.stringify({ team_name: 'session-handoff', session_id: 'session-handoff-1', project_dir: projectDir }) + '\n');
+    return { stateRoot, dir, journal: path.join(dir, 'session-journal.jsonl') };
+  }
+  const appendRow = (file, row) => writeFileSync(file, JSON.stringify(row) + '\n', { flag: 'a' });
+  const persist = (dir) => { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, 'pact-session-context.json'), JSON.stringify({ team_name: 'session-handoff', session_id: 'session-handoff-1', project_dir: projectDir }) + '\n'); };
+  const opts = (stateRoot, extra = {}) => ({ stateRoot, event: ev(), taskId: 'task-abc', logger, wait: sleep, waitMs: 100, stepMs: 10, ...extra });
+
+  // Missing dispatch function is a programmer error.
+  let typeErr = null;
+  try { await dispatchVerified({ stateRoot: base, event: ev() }); } catch (e) { typeErr = e; }
+  check('missing-dispatch-TypeError', typeErr instanceof TypeError, String(typeErr && typeErr.message));
+
+  // Positive: dispatch writes matching agent_handoff; default disk verifier sees it; no retry.
+  {
+    const c = caseDir('positive-first', true); let calls = 0;
+    const r = await dispatchVerified(opts(c.stateRoot, { dispatch: async () => { calls++; appendRow(c.journal, { v: 1, type: 'agent_handoff', task_id: 'task-abc', agent: 'architect' }); } }));
+    check('persisted-first-dispatch-confirmed', calls === 1 && r.emitted === true && r.retried === false && r.declared === null && r.verified === true, { calls, ...r });
+    check('real-journal-reader-matches-row', verifyHandoffEmitted({ stateRoot: c.stateRoot, event: ev(), taskId: 'task-abc' }) === true, readFileSync(c.journal, 'utf8').trim());
+    observed.cases.positiveFirst = { calls, result: r };
+  }
+  // Negative: persisted context but first dispatch wrote nothing; exactly one retry; still missing -> declared retry-suppressed.
+  {
+    const c = caseDir('retry-suppressed', true); let calls = 0;
+    const r = await dispatchVerified(opts(c.stateRoot, { dispatch: async () => { calls++; } }));
+    check('persisted-unverified-retries-exactly-once-then-suppresses', calls === 2 && r.emitted === false && r.retried === true && r.declared === 'retry-suppressed' && r.verified === true, { calls, ...r });
+    check('final-warning-retry-suppressed', logs.some((m) => m.includes('still unverified after one retry') && m.includes('task-abc') && m.includes('G-50 retry-suppressed')), logs);
+    observed.cases.retrySuppressed = { calls, result: r };
+  }
+  // Negative control for the positive path: same shape but only a non-handoff or other-task row -> still retries and suppresses.
+  {
+    const c = caseDir('irrelevant-rows', true); let calls = 0;
+    const r = await dispatchVerified(opts(c.stateRoot, { dispatch: async () => { calls++; appendRow(c.journal, { type: 'agent_handoff', task_id: 'other-task' }); appendRow(c.journal, { type: 'task_completed', task_id: 'task-abc' }); } }));
+    check('other-task-and-nonhandoff-rows-do-not-confirm', calls === 2 && r.emitted === false && r.retried === true && r.declared === 'retry-suppressed', { calls, ...r });
+    observed.cases.irrelevantRows = { calls, result: r };
+  }
+  // Retry success: first call leaves no journal; second call writes matching row.
+  {
+    const c = caseDir('retry-success', true); let calls = 0;
+    const r = await dispatchVerified(opts(c.stateRoot, { dispatch: async () => { calls++; if (calls === 2) appendRow(c.journal, { v: 1, type: 'agent_handoff', task_id: 'task-abc' }); } }));
+    check('second-attempt-success-reported-retried', calls === 2 && r.emitted === true && r.retried === true && r.declared === null && r.verified === true, { calls, ...r });
+    observed.cases.retrySuccess = { calls, result: r };
+  }
+  // G-50 context-unpersisted: never retry when context did not persist within wait bound.
+  {
+    const c = caseDir('context-unpersisted', false); let calls = 0; let waits = 0;
+    const r = await dispatchVerified(opts(c.stateRoot, { waitMs: 30, stepMs: 10, wait: async () => { waits++; }, dispatch: async () => { calls++; } }));
+    check('context-unpersisted-one-dispatch-no-retry', calls === 1 && r.emitted === false && r.retried === false && r.declared === 'context-unpersisted' && r.verified === true, { calls, waits, ...r });
+    check('context-unpersisted-waits-bound-in-steps', waits === 3, { waits });
+    check('context-unpersisted-warning-G-50', logs.some((m) => m.includes('session context is unpersisted') && m.includes('no retry (G-50 context-unpersisted)')), logs);
+    observed.cases.contextUnpersisted = { calls, waits, result: r };
+  }
+  // Positive control for persistence polling: first dispatch doesn't persist context, one wait persists it, second dispatch writes journal.
+  {
+    const c = caseDir('persist-during-wait', false); let calls = 0; let waits = 0;
+    const r = await dispatchVerified(opts(c.stateRoot, { waitMs: 100, stepMs: 10, wait: async () => { waits++; persist(c.dir); }, dispatch: async () => { calls++; if (calls === 2) appendRow(c.journal, { type: 'agent_handoff', task_id: 'task-abc' }); } }));
+    check('context-appearing-during-wait-permits-one-retry', calls === 2 && waits === 1 && r.emitted === true && r.retried === true && r.declared === null && r.verified === true, { calls, waits, ...r });
+    observed.cases.persistDuringWait = { calls, waits, result: r };
+  }
+  // Zero budget with persisted context still retries once; with unpersisted returns after zero polls without retry.
+  {
+    const c = caseDir('zero-budget-persisted', true); let calls = 0; let waits = 0;
+    const r = await dispatchVerified(opts(c.stateRoot, { waitMs: 0, wait: async () => { waits++; }, dispatch: async () => { calls++; if (calls === 2) appendRow(c.journal, { type: 'agent_handoff', task_id: 'task-abc' }); } }));
+    check('zero-budget-persisted-skips-poll-retries-once', calls === 2 && waits === 0 && r.emitted === true && r.retried === true, { calls, waits, ...r });
+    const c2 = caseDir('zero-budget-unpersisted', false); calls = 0; waits = 0;
+    const r2 = await dispatchVerified(opts(c2.stateRoot, { waitMs: 0, wait: async () => { waits++; }, dispatch: async () => { calls++; } }));
+    check('zero-budget-unpersisted-no-poll-no-retry', calls === 1 && waits === 0 && r2.declared === 'context-unpersisted' && r2.retried === false, { calls, waits, ...r2 });
+  }
+  // Verification matches task_id only: a preexisting matching row confirms even if injected dispatch writes nothing (idempotent already-recorded behavior).
+  {
+    const c = caseDir('already-recorded', true); appendRow(c.journal, { type: 'agent_handoff', task_id: 'task-abc', agent: 'prior-occupant' }); let calls = 0;
+    const r = await dispatchVerified(opts(c.stateRoot, { dispatch: async () => { calls++; } }));
+    check('preexisting-matching-task-row-confirms-no-retry', calls === 1 && r.emitted === true && r.retried === false, { calls, ...r });
+    check('verifier-task-id-only-ignores-agent-team-content', verifyHandoffEmitted({ stateRoot: c.stateRoot, event: ev(), taskId: 'task-abc' }) === true, 'documented observed granularity; task_id only');
+  }
+  // Session identity unavailable: derive null after dispatch -> verified false; no wait/retry.
+  {
+    let calls = 0;
+    const r = await dispatchVerified({ dispatch: async () => { calls++; }, stateRoot: path.join(base, 'missing-session'), event: { task: { id: 'task-abc' }, session: {} }, taskId: 'task-abc', logger, wait: sleep, waitMs: 100 });
+    check('missing-session-identity-no-verify-no-retry', calls === 1 && r.emitted === null && r.retried === false && r.declared === null && r.verified === false, { calls, ...r });
+  }
+  // Positive control: default seams under real timers confirm a first-dispatch write without invoking wait.
+  {
+    const c = caseDir('default-seams', true); let calls = 0;
+    const r = await dispatchVerified({ stateRoot: c.stateRoot, event: ev(), taskId: 'task-abc', logger, dispatch: async () => { calls++; appendRow(c.journal, { type: 'agent_handoff', task_id: 'task-abc' }); } });
+    check('injected-dispatch-real-journal-default-seams', calls === 1 && r.emitted === true && r.retried === false && r.verified === true, { calls, ...r });
+  }
+  check('sessionDirFor-fixture-path-as-expected', sessionDirFor({ stateRoot: path.join(base, 'positive-first'), projectDir, sessionId: 'session-handoff-1' }) === path.join(base, 'positive-first', 'pact-sessions', projectSlug(projectDir), 'session-handoff-1'), projectSlug(projectDir));
+  const passed = checks.every((c) => c.pass);
+  return {
+    observed, checks,
+    evidenceClass: 'fresh_deterministic_probe',
+    scopeClaimsCovered: [{ rowId: 'LIF-HANDOFF-DISPATCH', aspect: 'Adapter helper state machine with injected dispatch/wait seams and real scratch verification reader', statement: 'dispatchVerified awaits dispatch, confirms a matching agent_handoff row, retries at most once only when session context is persisted, and classifies context-unpersisted/retry-suppressed/verified outcomes; no genuine host TaskCompleted event or journal-sink wiring is proven.' }],
+    inputs: { fixturePaths: ['scripts/probes/lif_handoff.mjs'], fixtureSha256: [] },
+    oracle: { description: 'Authored deterministic helper probe with injected side-effect functions; real scratch journal verification, counters, and pinned return values.', command: 'node scripts/replay.sh-driven scripts/probes/lif_handoff.mjs', hookPaths: ['adapters/dsh/lib/handoff.js', 'adapters/dsh/lib/events.js'] },
+    commands: [{ argv: [process.execPath, 'scripts/probes/lif_handoff.mjs'], cwd: projectDir, exitCode: passed ? 0 : 1, durationMs: null }],
+    expected: { exactlyOneRetryOnlyWhenPersisted: true, noRetryWhenContextUnpersisted: true, positiveFirstDispatchConfirmed: true, genuineHostEvent: false },
+    comparison: { result: passed ? 'match' : 'divergence', summary: passed ? 'All injected-seam helper checks match the pinned helper implementation; scope is bridge helper only.' : 'At least one helper expectation diverged; see checks.', normalisationsApplied: ['Scratch absolute paths and generated timestamps excluded from assertions.'] },
+    controls: {
+      positive: { description: 'First dispatch writes real agent_handoff row in scratch journal; confirmed without retry. Also retry-success when delayed write arrives on second call.', receiptId: null },
+      negative: { description: 'No-write dispatch retries exactly once then suppresses; context-unpersisted controls forbid retry; non-handoff/wrong-task rows do not confirm.', command: 'node scripts/probes/lif_handoff.mjs (negative scenarios)', observed: { cases: Object.keys(observed.cases).length, warningLogs: logs }, rawArtifact: 'raw/' + id + '/stdout.txt', result: 'passed' },
+    },
+    stateDiff: 'Scratch pact-home lif-handoff journals/context only.',
+    limitations: 'Injected dispatch and wait functions are test seams, not the real DSH host sink. The real verify reader is exercised only against synthetic scratch journal rows. No genuine TaskCompleted dispatch, real host asynchronous journal timing, or adapter registration is established here; matrix requiredWitness genuine_host_event remains unmet.',
+  };
+}

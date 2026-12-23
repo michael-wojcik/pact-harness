@@ -1,0 +1,618 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-L5-003",
+  "lane": "L5",
+  "rows": [
+    "TOOL-ask_user_question",
+    "TOOL-bash",
+    "TOOL-create_goal",
+    "TOOL-create_worktree",
+    "TOOL-cua",
+    "TOOL-edit",
+    "TOOL-get_goal",
+    "TOOL-glob",
+    "TOOL-grep",
+    "TOOL-job_kill",
+    "TOOL-job_list",
+    "TOOL-job_output",
+    "TOOL-list_agents",
+    "TOOL-list_subagent_models",
+    "TOOL-load_workspace_dependencies",
+    "TOOL-pact_agent",
+    "TOOL-pact_agent_memory_append",
+    "TOOL-present",
+    "TOOL-ralph",
+    "TOOL-run_code",
+    "TOOL-read",
+    "TOOL-read_image",
+    "TOOL-schedule_create",
+    "TOOL-schedule_edit",
+    "TOOL-schedule_list",
+    "TOOL-schedule_view",
+    "TOOL-send_message",
+    "TOOL-session_event_read",
+    "TOOL-session_event_search",
+    "TOOL-session_event_trace",
+    "TOOL-session_search",
+    "TOOL-session_trace",
+    "TOOL-skill",
+    "TOOL-subagent",
+    "TOOL-subagent_fork",
+    "TOOL-team_task_create",
+    "TOOL-team_task_get",
+    "TOOL-team_task_list",
+    "TOOL-team_task_update",
+    "TOOL-terminal_close",
+    "TOOL-terminal_list",
+    "TOOL-terminal_open",
+    "TOOL-terminal_read",
+    "TOOL-terminal_send",
+    "TOOL-terminal_signal",
+    "TOOL-todo_write",
+    "TOOL-update_goal",
+    "TOOL-user_terminal_list",
+    "TOOL-user_terminal_read",
+    "TOOL-wait_agent",
+    "TOOL-web_fetch",
+    "TOOL-web_search",
+    "TOOL-working_directory",
+    "TOOL-write",
+    "TOOL-workflow",
+    "TOOL-spawn_teammate",
+    "TOOL-office_render",
+    "TOOL-office_convert",
+    "TOOL-office_recalculate",
+    "TOOL-exit_plan_mode",
+    "TOOL-pact_task_metadata",
+    "TOOL-stop_agent",
+    "TOOL-plugin_market",
+    "TOOL-plugin_manager",
+    "TOOLS-01-catalog-compliance"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "TOOLS-01-catalog-compliance",
+      "aspect": "all-64 bridge normalization and emitted event shape",
+      "statement": "Every catalog row was driven through pinned events.toolEvent with a representative synthetic frame; observed canonical/mapped/policy/gate are recorded per row. This is bridge-level behavior only, not a real DSH invocation."
+    },
+    {
+      "rowId": "TOOL-ask_user_question",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=ask_user_question canonicalizes to AskUserQuestion mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-bash",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=bash canonicalizes to Bash mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-create_goal",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=create_goal canonicalizes to create_goal mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-create_worktree",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=create_worktree canonicalizes to create_worktree mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-cua",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=cua canonicalizes to cua mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-edit",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=edit canonicalizes to Edit mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-get_goal",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=get_goal canonicalizes to get_goal mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-glob",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=glob canonicalizes to Glob mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-grep",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=grep canonicalizes to Grep mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-job_kill",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=job_kill canonicalizes to job_kill mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-job_list",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=job_list canonicalizes to job_list mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-job_output",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=job_output canonicalizes to job_output mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-list_agents",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=list_agents canonicalizes to list_agents mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-list_subagent_models",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=list_subagent_models canonicalizes to list_subagent_models mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-load_workspace_dependencies",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=load_workspace_dependencies canonicalizes to load_workspace_dependencies mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-pact_agent",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=pact_agent canonicalizes to Agent mapped=True; synthetic pre emits agent.spawn.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-pact_agent_memory_append",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=pact_agent_memory_append canonicalizes to pact_agent_memory_append mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-present",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=present canonicalizes to present mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-ralph",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=ralph canonicalizes to ralph mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves deny rule=native_dispatch."
+    },
+    {
+      "rowId": "TOOL-run_code",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=run_code canonicalizes to RunCode mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves deny rule=run_code_capability."
+    },
+    {
+      "rowId": "TOOL-read",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=read canonicalizes to Read mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-read_image",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=read_image canonicalizes to Read mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-schedule_create",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=schedule_create canonicalizes to schedule_create mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-schedule_edit",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=schedule_edit canonicalizes to schedule_edit mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-schedule_list",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=schedule_list canonicalizes to schedule_list mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-schedule_view",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=schedule_view canonicalizes to schedule_view mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-send_message",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=send_message canonicalizes to SendMessage mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-session_event_read",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=session_event_read canonicalizes to session_event_read mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-session_event_search",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=session_event_search canonicalizes to session_event_search mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-session_event_trace",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=session_event_trace canonicalizes to session_event_trace mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-session_search",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=session_search canonicalizes to session_search mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-session_trace",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=session_trace canonicalizes to session_trace mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-skill",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=skill canonicalizes to Skill mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-subagent",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=subagent canonicalizes to Agent mapped=True; synthetic pre emits agent.spawn.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-subagent_fork",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=subagent_fork canonicalizes to Agent mapped=True; synthetic pre emits agent.spawn.pre, post tool.post, fail tool.fail; policy at enforce resolves deny rule=native_dispatch."
+    },
+    {
+      "rowId": "TOOL-team_task_create",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=team_task_create canonicalizes to TaskCreate mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-team_task_get",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=team_task_get canonicalizes to TaskGet mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-team_task_list",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=team_task_list canonicalizes to TaskList mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-team_task_update",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=team_task_update canonicalizes to TaskUpdate mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-terminal_close",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=terminal_close canonicalizes to terminal_close mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-terminal_list",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=terminal_list canonicalizes to terminal_list mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-terminal_open",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=terminal_open canonicalizes to terminal_open mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-terminal_read",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=terminal_read canonicalizes to terminal_read mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-terminal_send",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=terminal_send canonicalizes to Bash mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-terminal_signal",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=terminal_signal canonicalizes to terminal_signal mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-todo_write",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=todo_write canonicalizes to TodoWrite mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-update_goal",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=update_goal canonicalizes to update_goal mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-user_terminal_list",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=user_terminal_list canonicalizes to user_terminal_list mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-user_terminal_read",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=user_terminal_read canonicalizes to user_terminal_read mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-wait_agent",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=wait_agent canonicalizes to wait_agent mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-web_fetch",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=web_fetch canonicalizes to WebFetch mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-web_search",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=web_search canonicalizes to WebSearch mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-working_directory",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=working_directory canonicalizes to working_directory mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-write",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=write canonicalizes to Write mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-workflow",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=workflow canonicalizes to workflow mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves deny rule=native_dispatch."
+    },
+    {
+      "rowId": "TOOL-spawn_teammate",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=spawn_teammate canonicalizes to Agent mapped=True; synthetic pre emits agent.spawn.pre, post tool.post, fail tool.fail; policy at enforce resolves deny rule=native_dispatch."
+    },
+    {
+      "rowId": "TOOL-office_render",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=office_render canonicalizes to office_render mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-office_convert",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=office_convert canonicalizes to office_convert mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-office_recalculate",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=office_recalculate canonicalizes to office_recalculate mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-exit_plan_mode",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=exit_plan_mode canonicalizes to ExitPlanMode mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-pact_task_metadata",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=pact_task_metadata canonicalizes to TaskUpdate mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-stop_agent",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=stop_agent canonicalizes to TaskStop mapped=True; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-plugin_market",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=plugin_market canonicalizes to plugin_market mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    },
+    {
+      "rowId": "TOOL-plugin_manager",
+      "aspect": "deterministic bridge mapping/event routing",
+      "statement": "Pinned bridge input native=plugin_manager canonicalizes to plugin_manager mapped=False; synthetic pre emits tool.pre, post tool.post, fail tool.fail; policy at enforce resolves allow_no_policy rule=None."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-22T07:38:31Z",
+  "endedAtUtc": "2026-12-22T07:38:31Z",
+  "baseline": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "pact_harness 0.11.1",
+    "hostVersion": "0.3.0-rc.4",
+    "hostArtifact": {
+      "command": "/usr/local/bin/dsh",
+      "executable": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+      "version": "0.3.0-rc.4",
+      "cliSha256": "40b68f325593278f02a6e8192a2426636fe71123e4baf531daa6cedcfc5979cb",
+      "cliBytes": 699,
+      "asarPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+      "asarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+      "asarBytes": 246219346
+    },
+    "versionCli": {
+      "adapters": [
+        "claude-code",
+        "dsh",
+        "kimi-code",
+        "mcp"
+      ],
+      "contract": 1,
+      "harness": "0.11.1",
+      "pact": "v4.9.5 (edfea49920a2)"
+    },
+    "sourceTreeDirtyAtRun": true,
+    "sourceTreeStatusEntryCount": 154,
+    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
+    "sourceTreeFileCount": 660,
+    "sourceTreeScope": {
+      "trackedAndUntrackedNonIgnoredPaths": 661,
+      "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
+      "excludedPaths": [
+        "docs/review/dsh-behavioral-parity-remediation-closure.md",
+        "docs/review/dsh-behavioral-parity-remediation-closure.json"
+      ],
+      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records; regular-file mode canonicalized to Git-style 100755 iff S_IXUSR else 100644; nonregular/absent modes preserved"
+    }
+  },
+  "environment": {
+    "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-zmtspjya/project",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "GH_TELEMETRY",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME",
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "liveStateTouched": false
+  },
+  "inputs": {
+    "freshRunOf": "IVR-L5-003",
+    "oldReceiptPath": "verification/receipts/IVR-L5-003.json",
+    "oldReceiptSha256": "4697f45a0eaedd46a0c673969d8c4e3f8938108473e20d6d68e11640714b7518",
+    "oldSchemaVersion": 1,
+    "oldEvidenceClass": "fresh_deterministic_probe",
+    "scopeStatementsRecoveredFromFrozenCanonicalDefinitions": [],
+    "oldScopeStatementsMissingCount": 0,
+    "corroborationOnlyOldClass": null,
+    "archivedRunnerSource": "tools/parity_evidence/receipts.py#PROBE_RUNNER",
+    "freshExecution": true
+  },
+  "oracle": {
+    "description": "Fresh deterministic live-surface probe executed by archived runner 282029b5de063f23b5c8616f10a3efad1debcd29cb39f39ec654c715e0b28d73",
+    "probeId": "IVR-L5-003",
+    "lane": "L5",
+    "kind": "live_import_and_cli_surface_probe"
+  },
+  "commands": [
+    {
+      "argv": [
+        "node",
+        "--input-type=module",
+        "-e",
+        "const spec=process.argv[1]; const t=await import(spec); const names=['bash','Bash','apply_patch','str_replace_editor','ralph','workflow','pwsh','ask_user_question','run_code']; console.log(JSON.stringify(Object.fromEntries(names.map(n=>[n,t.canonicalize(n)]))));",
+        "--",
+        "file:///Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/adapters/dsh/lib/tools.js"
+      ],
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-zmtspjya/project",
+      "durationMs": 136,
+      "exitCode": 0
+    }
+  ],
+  "expected": {
+    "exitZero": true,
+    "allPredicateChecksPass": true
+  },
+  "observed": {
+    "canonicalization": {
+      "Bash": "Bash",
+      "apply_patch": "Edit",
+      "ask_user_question": "AskUserQuestion",
+      "bash": "Bash",
+      "pwsh": "Bash",
+      "ralph": "ralph",
+      "run_code": "RunCode",
+      "str_replace_editor": "Edit",
+      "workflow": "workflow"
+    },
+    "environment": {
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-zmtspjya/project",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "GH_TELEMETRY",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "__CF_USER_TEXT_ENCODING"
+      ]
+    },
+    "checks": {
+      "bashCanonical": true,
+      "exitZero": true,
+      "mappedResult": true
+    },
+    "passed": true
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "All 3 live-surface predicate checks passed.",
+    "predicateResults": {
+      "bashCanonical": true,
+      "exitZero": true,
+      "mappedResult": true
+    }
+  },
+  "rawArtifacts": [
+    {
+      "path": "raw/EV-L5-003/runner-stdout.txt",
+      "bytes": 1874,
+      "sha256": "e71cf5b0c3e7a57d9e98621e7b47374139f3d51f98416ed7a6eaa7d42fdb89a9"
+    }
+  ],
+  "controls": {
+    "positive": [
+      {
+        "check": "bashCanonical",
+        "passed": true
+      },
+      {
+        "check": "exitZero",
+        "passed": true
+      },
+      {
+        "check": "mappedResult",
+        "passed": true
+      }
+    ],
+    "negative": [
+      {
+        "description": "Runner predicates gate on live command exit codes and actual parsed values; a missing module/command or failed value changes the matching boolean and comparison outcome.",
+        "rawArtifact": "raw/EV-L5-003/runner-stdout.txt"
+      }
+    ]
+  },
+  "stateDiff": {
+    "summary": "All writes and generated outputs were confined to the temporary scratch directory; the archived runner read current worktree sources and wrote only runner stdout captured under raw/. Each command's fresh leader remained unreaped as the identity anchor through anchored TERM/KILL supervision, exited as a zombie while any surviving group members were removed, and was Popen.wait-reaped only after a fresh snapshot verified the exited/zombie leader and no live group members. Descendants that left the group via setsid/start_new_session are outside this scope; unverifiable anchors fail closed.",
+    "scratchIsolated": true,
+    "liveStateTouched": false,
+    "processGroupSupervised": true,
+    "processGroupAnchoring": "identity_anchored_non_reaping_unreaped_leader",
+    "processGroupScope": "fresh session/process group anchored by its unreaped leader (pid==pgid plus C-locale ps start token); numeric PGID signalling only after positive fresh anchor revalidation and only while that leader stays unreaped, with the exited zombie retained until cleanup is verified; descendants that call setsid/start_new_session leave the group unobserved, and unavailable/mismatched verification fails closed"
+  },
+  "sanitization": {
+    "credentialsPresent": false,
+    "redactions": [],
+    "environmentForwardedByWhitelist": true
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",
+  "limitations": [
+    "Fresh live-surface probe executed against this worktree's current modules and CLI; it is not a verbatim rerun of the frozen 2026-12-16 lane oracle.",
+    "Predicates cover only the live imports, help/JSON CLI surfaces, catalog parsing or constants named in comparison.predicateResults; they do not claim the full original deeper scenario oracle. Original frozen evidence remains read-only historical context.",
+    "Scratch state only: forwarded environment keys are exactly observed.environment.envKeys; no DSH host session or live project state was touched.",
+    "Non-L8 probes set GH_TELEMETRY=false for real gh readiness invocations only; commands, exit codes and readiness observations are unchanged, while gh creates no device-id/telemetry state in scratch. No fake external executable or fabricated result is used.",
+    "Process supervision is identity-anchored and non-reaping: the fresh leader stays unreaped (live or zombie) as the pid==pgid/start-token anchor while waitid(WNOWAIT) observes exit and fresh C-locale ps snapshots gate TERM/KILL only on positive revalidation. A verified snapshot showing an exited/zombie leader and no live group members is required before final Popen.wait. A descendant that calls setsid/start_new_session leaves the owned group and is neither observed nor guaranteed killed. Unavailable or unverifiable snapshots/anchors fail closed with ProcessCleanupError; this is not pidfd/cgroup or complete process-tree containment."
+  ],
+  "supersedes": "IVR-L5-003",
+  "script": {
+    "path": "tools/parity_evidence/receipts.py#PROBE_RUNNER",
+    "sha256": "282029b5de063f23b5c8616f10a3efad1debcd29cb39f39ec654c715e0b28d73",
+    "archivePath": "archive/scripts/282029b5de063f23b5c8616f10a3efad1debcd29cb39f39ec654c715e0b28d73",
+    "bytes": 78394,
+    "mode": "0444"
+  },
+  "tool": {
+    "name": "python3",
+    "version": "3.14.6",
+    "executable": "/Users/mj/.pyenv/versions/3.14.6/bin/python3.14",
+    "sha256": "c5e5e6027b9e8ea5d4c9bfeae55a1ec583cdc23b07ed76b0c035b18b263ca837"
+  }
+}

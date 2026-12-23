@@ -1,0 +1,152 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+
+// Direct Claude-shaped TaskCompleted frames into the PINNED upstream v4.9.5
+// agent_handoff_emitter.py. This proves pinned pure-hook behavior in scratch
+// only. It does NOT invoke DSH TaskCompleted dispatch or prove host wiring.
+export default async function probe({ id, worktree }) {
+  const hooks = path.join(worktree, 'vendor/pact-plugin/pact-plugin/hooks');
+  const emitter = path.join(hooks, 'agent_handoff_emitter.py');
+  const projectDir = process.cwd();
+  const team = 'session-l8team';
+  const session = 'session-l8emitter';
+  const config = process.env.CLAUDE_CONFIG_DIR;
+  const sessionDir = path.join(config, 'pact-sessions', path.basename(projectDir), session);
+  const tasksDir = path.join(config, 'tasks', team);
+  mkdirSync(sessionDir, { recursive: true });
+  mkdirSync(tasksDir, { recursive: true });
+  const context = { team_name: team, session_id: session, project_dir: projectDir, plugin_root: process.env.PACT_PLUGIN_ROOT, started_at: new Date().toISOString(), process_key: process.pid + ':0', lead_address: 'lead' };
+  writeFileSync(path.join(sessionDir, 'pact-session-context.json'), JSON.stringify(context, null, 2) + '\n');
+  const journalPath = path.join(sessionDir, 'session-journal.jsonl');
+  const checks = [];
+  const observed = { cases: {}, journalEvents: [], progress: [] };
+  const records = [];
+  const check = (name, pass, detail) => checks.push({ id: name, pass: Boolean(pass), detail });
+  function task(id, patch) { writeFileSync(path.join(tasksDir, id + '.json'), JSON.stringify({ id, status: 'completed', ...patch }, null, 2) + '\n'); }
+  function events() { return existsSync(journalPath) ? readFileSync(journalPath, 'utf8').split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l)) : []; }
+  function handoffs() { return events().filter((e) => e.type === 'agent_handoff'); }
+  function run(name, frame, { env = {} } = {}) {
+    const input = typeof frame === 'string' ? frame : JSON.stringify(frame);
+    const result = spawnSync('python3', [emitter], { cwd: projectDir, input, encoding: 'utf8', timeout: 15000, env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir, CLAUDE_PLUGIN_ROOT: process.env.PACT_PLUGIN_ROOT, ...env } });
+    const out = { name, status: result.status, stdout: result.stdout, stderr: result.stderr, events: events().filter((e) => e.type === 'agent_handoff') };
+    records.push(out);
+    return out;
+  }
+  function frame(id, subject, extra = {}) { return { hook_event_name: 'TaskCompleted', session_id: session, cwd: projectDir, task_id: id, task_subject: subject, team_name: team, ...extra }; }
+  const quiet = (r) => r.status === 0 && r.stdout.trim() === '{"suppressOutput": true}';
+  const h1 = { produced: ['src/a.mjs'], decisions: ['use append-only journal'], reasoning_chain: ['why'], uncertainty: ['none'], integration: ['none'], open_questions: [] };
+  const h2 = { ...h1, decisions: ['use append-only journal', 'retry once'] };
+
+  // Positive: one well-formed completed task with structured HANDOFF.
+  task('emit-one', { owner: 'architect', metadata: { handoff: h1 } });
+  const before = handoffs().length;
+  const r1 = run('emit-one', frame('emit-one', 'Build widget'));
+  let hs = handoffs(); let e1 = hs[hs.length - 1] || {};
+  check('first-fire-exit-and-suppress-output', quiet(r1), { status: r1.status, stdout: r1.stdout, stderr: r1.stderr });
+  check('first-fire-one-agent-handoff', hs.length === before + 1, hs.length);
+  check('event-fields-agent-task-subject-handoff-team', e1.type === 'agent_handoff' && e1.agent === 'architect' && e1.task_id === 'emit-one' && e1.task_subject === 'Build widget' && JSON.stringify(e1.handoff) === JSON.stringify(h1) && e1.team === team, e1);
+  check('event-envelope-v-ts', e1.v === 1 && Number.isFinite(Date.parse(e1.ts)), { v: e1.v, ts: e1.ts });
+  // Idempotence: identical occupant + identical handoff content.
+  run('emit-one', frame('emit-one', 'Build widget'));
+  check('identical-refire-suppressed', handoffs().length === before + 1, handoffs().length);
+  // Revised content emits again for the same occupant.
+  task('emit-one', { owner: 'architect', metadata: { handoff: h2 } });
+  run('emit-one', frame('emit-one', 'Build widget'));
+  hs = handoffs(); e1 = hs[hs.length - 1] || {};
+  check('revised-handoff-emits-second-event', hs.length === before + 2 && JSON.stringify(e1.handoff) === JSON.stringify(h2), { count: hs.length, decisions: e1.handoff?.decisions });
+  run('emit-one', frame('emit-one', 'Build widget'));
+  check('revised-identical-refire-suppressed', handoffs().length === before + 2, handoffs().length);
+  // Occupant is (owner, subject): subject change and owner change each re-key.
+  task('emit-one', { owner: 'architect', metadata: { handoff: h2 } });
+  run('emit-one', frame('emit-one', 'Build widget v2'));
+  hs = handoffs();
+  check('changed-subject-rekeys-occupant', hs.length === before + 3 && hs[hs.length - 1].task_subject === 'Build widget v2', hs.length);
+  task('emit-one', { owner: 'reviewer', metadata: { handoff: h2 } });
+  run('emit-one', frame('emit-one', 'Build widget v2'));
+  hs = handoffs();
+  check('changed-owner-rekeys-occupant', hs.length === before + 4 && hs[hs.length - 1].agent === 'reviewer', hs.length);
+  // Reused id by a fresh occupant later is not suppressed by prior occupant marker.
+  task('reuse-id', { owner: 'architect', metadata: { handoff: h1 } });
+  run('reuse-id', frame('reuse-id', 'First occupant'));
+  task('reuse-id', { owner: 'reviewer', metadata: { handoff: h1 } });
+  run('reuse-id', frame('reuse-id', 'Second occupant'));
+  check('reused-id-second-occupant-emits', handoffs().filter((e) => e.task_id === 'reuse-id').length === 2, handoffs().filter((e) => e.task_id === 'reuse-id').map((e) => e.agent));
+
+  // Negative gates: each has an observable legitimate alternative.
+  task('signal-task', { owner: 'architect', metadata: { type: 'blocker', handoff: h1 } });
+  const rs = run('signal-task', frame('signal-task', 'Blocker'));
+  check('signal-task-suppressed', quiet(rs) && handoffs().filter((e) => e.task_id === 'signal-task').length === 0, { status: rs.status, stderr: rs.stderr });
+  task('algedonic-task', { owner: 'architect', metadata: { type: 'algedonic', handoff: h1 } });
+  run('algedonic-task', frame('algedonic-task', 'HALT'));
+  check('algedonic-task-suppressed', handoffs().filter((e) => e.task_id === 'algedonic-task').length === 0, handoffs().length);
+  task('no-handoff', { owner: 'architect', metadata: { variety: { total: 8 } } });
+  run('no-handoff', frame('no-handoff', 'No handoff'));
+  check('absent-handoff-suppressed', handoffs().filter((e) => e.task_id === 'no-handoff').length === 0, handoffs().length);
+  task('empty-handoff', { owner: 'architect', metadata: { handoff: {} } });
+  run('empty-handoff', frame('empty-handoff', 'Empty handoff'));
+  task('scalar-handoff', { owner: 'architect', metadata: { handoff: 'prose only' } });
+  run('scalar-handoff', frame('scalar-handoff', 'Scalar handoff'));
+  check('empty-or-nondict-handoff-suppressed', handoffs().filter((e) => ['empty-handoff', 'scalar-handoff'].includes(e.task_id)).length === 0, handoffs().length);
+  task('no-owner', { metadata: { handoff: h1 } });
+  run('no-owner', frame('no-owner', 'Ownerless'));
+  check('missing-owner-and-payload-agent-suppressed', handoffs().filter((e) => e.task_id === 'no-owner').length === 0, handoffs().length);
+  task('blank-owner', { owner: '   ', metadata: { handoff: h1 } });
+  run('blank-owner', frame('blank-owner', 'Blank owner'));
+  check('whitespace-owner-suppressed', handoffs().filter((e) => e.task_id === 'blank-owner').length === 0, handoffs().length);
+  task('payload-agent', { metadata: { handoff: h1 } });
+  run('payload-agent', frame('payload-agent', 'Payload agent', { teammate_name: 'tester' }));
+  const pa = handoffs().find((e) => e.task_id === 'payload-agent');
+  check('payload-teammate-fallback-when-owner-absent', pa?.agent === 'tester', pa?.agent || null);
+  task('owner-precedence', { owner: 'architect', metadata: { handoff: h1 } });
+  run('owner-precedence', frame('owner-precedence', 'Owner wins', { teammate_name: 'tester' }));
+  const op = handoffs().find((e) => e.task_id === 'owner-precedence');
+  check('task-owner-precedes-payload-agent', op?.agent === 'architect', op?.agent || null);
+  // Hook event other than TaskCompleted falls back to on-disk completed status.
+  task('fallback-done', { owner: 'architect', metadata: { handoff: h1 } });
+  run('fallback-done', frame('fallback-done', 'Fallback done', { hook_event_name: 'TaskUpdate' }));
+  check('non-TaskCompleted-with-completed-disk-status-emits', handoffs().filter((e) => e.task_id === 'fallback-done').length === 1, handoffs().length);
+  task('fallback-pending', { owner: 'architect', status: 'in_progress', metadata: { handoff: h1 } });
+  run('fallback-pending', frame('fallback-pending', 'Fallback pending', { hook_event_name: 'TaskUpdate' }));
+  check('non-TaskCompleted-pending-disk-status-suppresses', handoffs().filter((e) => e.task_id === 'fallback-pending').length === 0, handoffs().length);
+  // Sentinel preservation: TaskCompleted still emits with omitted id? Missing id resolves unknown absent on disk, so no owner.
+  // Malformed stdin / non-dict must fail open with suppressOutput and zero events.
+  const bad1 = run('malformed-json', '{not json');
+  const bad2 = run('array-json', '[]');
+  check('malformed-or-nondict-stdin-fail-open', quiet(bad1) && quiet(bad2), { statuses: [bad1.status, bad2.status], outputs: [bad1.stdout, bad2.stdout] });
+  // Missing context (fresh config dir) suppresses writable-journal precondition.
+  const altConfig = path.join(process.env.HOME, 'alt-config-no-context');
+  mkdirSync(altConfig, { recursive: true });
+  const rn = run('no-context', frame('no-context', 'No context', { team_name: '', session_id: 'absent-session' }), { env: { CLAUDE_CONFIG_DIR: altConfig } });
+  check('missing-persisted-context-suppresses', quiet(rn) && handoffs().filter((e) => e.task_id === 'no-context').length === 0, { status: rn.status, stdout: rn.stdout });
+  // Missing task id with available context: docs say unknown sentinel, no task owner => suppress.
+  run('missing-id', { hook_event_name: 'TaskCompleted', session_id: session, cwd: projectDir, task_subject: 'No id', teammate_name: 'architect' });
+  check('missing-task-id-no-task-owner-suppresses', handoffs().filter((e) => e.task_id === 'unknown').length === 0, handoffs().length);
+
+  const total = handoffs().length;
+  observed.journalEvents = events();
+  observed.cases = Object.fromEntries(records.map((r) => [r.name, { ...r, events: r.events.slice(0, 8) }]));
+  check('total-agent-handoff-events', total === 9, total);
+  const allQuiet = records.filter((r) => r.status === 0 && r.stdout.trim() === '{"suppressOutput": true}').length;
+  check('every-invocation-exit0-suppressOutput', allQuiet === records.length, { quiet: allQuiet, total: records.length });
+  const expectedTotal = 9;
+  const passAll = checks.every((c) => c.pass);
+  return {
+    observed, checks,
+    evidenceClass: 'fresh_deterministic_probe',
+    scopeClaimsCovered: [
+      { rowId: 'HOOK-agent_handoff_emitter', aspect: 'Pinned upstream hook logic under direct Claude-shaped stdin frames in scratch', statement: 'agent_handoff events are emitted once per (team, task id, owner/subject occupant, handoff content), with signal/no-owner/no-handoff/malformed inputs suppressed; real DSH TaskCompleted dispatch is not exercised.' },
+    ],
+    inputs: { fixturePaths: ['scripts/probes/hook_emitter.mjs'], fixtureSha256: [] },
+    oracle: { description: 'Each fresh python3 subprocess runs pinned agent_handoff_emitter.py via stdin JSON; oracle reads only scratch session journal and counts/validates emitted events.', command: 'python3 pinned-hooks/agent_handoff_emitter.py < scratch-frame.json', hookPaths: ['hooks/agent_handoff_emitter.py', 'hooks/shared/agent_handoff_marker.py', 'hooks/shared/task_utils.py', 'hooks/shared/session_journal.py'] },
+    commands: [{ argv: ['python3', emitter], cwd: projectDir, exitCode: allQuiet === records.length ? 0 : 1, durationMs: null }],
+    expected: { totalAgentHandoffEvents: expectedTotal, suppression: 'quiet exit0 for every frame', directFrameScopeOnly: true },
+    comparison: { result: passAll ? 'match' : 'divergence', summary: passAll ? 'All pinned-emitter direct-frame checks match; counts/progression/negative gates observed. Host TaskCompleted invocation remains unproven by this receipt.' : 'At least one direct-frame expectation diverged; see checks.', normalisationsApplied: ['Frame timestamps, event ts values, runtime duration and scratch absolute paths are not compared byte-for-byte.'] },
+    controls: {
+      positive: { description: 'Completed task with structured handoff emits one event; content/occupant changes emit again.', receiptId: null },
+      negative: { description: 'Same completed task refire suppressed; blocker/algedonic/no-handoff/no-owner variants remain suppressed; malformed stdin fails open.', command: 'same pinned hook invoked with negative-control frames', observed: { totalEvents: total, quietInvocations: allQuiet, totalInvocations: records.length }, rawArtifact: 'raw/' + id + '/stdout.txt', result: 'passed' },
+    },
+    stateDiff: 'Scratch claude-config tasks/pact-sessions plus alt-config-only; no live state.',
+    limitations: 'Direct Claude-shaped Python hook frames only; not a genuine DSH TaskCompleted host event, not proof of adapter wiring, journal durability under crash, or harvest consumption. Row verdict remains governed by requiredWitness genuine_host_event.',
+  };
+}

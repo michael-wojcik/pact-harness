@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 1331  # re-measured after rebasing onto current main
+P8_COLLECTED = 1852  # re-measured after the Round-38 test-only native /tmp alias-lock fixture portability truth-test edits on the integrated PR #64 worktree (including this new bounded truth guard; the declared skip inventory is unchanged): fresh `pytest --collect-only -q python/tests -p no:cacheprovider` reported 1852 tests collected
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is
@@ -167,6 +167,14 @@ DECLARED_SKIP_ALLOWANCES: tuple[DeclaredSkipAllowance, ...] = (
         ),
         path="python/tests/test_session_journal_invariants.py",
         reason="known anomalous session ",
+    ),
+    # Real-host boundary witnesses need the installed mac host, pinned
+    # runtimes and frozen oracle. Only absence skips; present-but-invalid
+    # prerequisites still run and fail closed. Controlled fixtures run anywhere.
+    DeclaredSkipAllowance(
+        site="python/tests/test_parity_boundaries.py::_require_real_host_prerequisites[skip_call#0]",
+        path="python/tests/test_parity_boundaries.py",
+        reason="real installed-host parity prerequisites unavailable: ",
     ),
 )
 
@@ -282,10 +290,16 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_memory.py::plugin_root[skip_call#0]",
     "python/tests/test_memory.py::plugin_root[skip_call#1]",
     "python/tests/test_mode_cli.py::adapter_dir[skip_call#0]",
+    "python/tests/test_parity_boundaries.py::_require_real_host_prerequisites[skip_call#0]",
+    "python/tests/test_parity_runtime_witnesses.py::traces[skip_call#0]",
+    "python/tests/test_parity_runtime_witnesses.py::test_ask_user_question_projection_is_hook_facing_and_leaves_raw_native_untouched[skip_call#0]",
+    "python/tests/test_parity_runtime_witnesses.py::test_runner_archives_and_audits_fresh_receipts_end_to_end[skip_call#0]",
+    "python/tests/test_parity_runtime_witnesses.py::test_run_driver_timeout_preserves_raw_partial_and_watchdog_diagnostic[skip_call#0]",
     "python/tests/test_playbook.py::plugin_root[skip_call#0]",
     "python/tests/test_playbook.py::plugin_root[skip_call#1]",
     "python/tests/test_playbook_dsh_notes.py::plugin_root[skip_call#0]",
     "python/tests/test_playbook_dsh_notes.py::plugin_root[skip_call#1]",
+    "python/tests/test_project_memory_resolver.py::test_resolves_enclosing_checkout[skip_call#0]",
     "python/tests/test_prose_declarations.py::plugin_root[skip_call#0]",
     "python/tests/test_prose_declarations.py::plugin_root[skip_call#1]",
     "python/tests/test_registry.py::plugin_root[skip_call#0]",
@@ -320,12 +334,21 @@ P8_SKIP_INVENTORY: tuple[str, ...] = (
     "python/tests/test_warm.py::pytestmark[pytestmark#0]",
     "python/tests/test_warm.py::plugin_root[skip_call#0]",
     "python/tests/test_warm.py::plugin_root[skip_call#1]",
+    "python/tests/test_warm_request_bounds.py::pytestmark[pytestmark#0]",
+    "python/tests/test_warm_request_bounds.py::_plugin_root[skip_call#0]",
+    "python/tests/test_warm_request_bounds.py::_plugin_root[skip_call#1]",
     "python/tests/test_worker_identity.py::test_the_doctor_reports_a_stale_worker[skip_call#0]",
     "python/tests/test_worker_identity.py::test_the_doctor_reports_a_stale_worker[skip_call#1]",
     "python/tests/test_worker_identity.py::test_the_doctor_reports_an_unreadable_tree_instead_of_crashing[skip_call#0]",
     "python/tests/test_worker_identity.py::test_the_doctor_reports_an_unreadable_tree_instead_of_crashing[skip_call#1]",
     "python/tests/test_worker_identity.py::test_a_huge_pid_record_does_not_crash_the_doctor[skip_call#0]",
     "python/tests/test_worker_identity.py::test_a_huge_pid_record_does_not_crash_the_doctor[skip_call#1]",
+    "python/tests/test_worker_private_state.py::plugin_root[skip_call#0]",
+    "python/tests/test_worker_private_state.py::plugin_root[skip_call#1]",
+    "python/tests/test_worker_private_state.py::test_r22_existing_root_owned_foreign_root_and_foreign_missing_ancestor_refused[skip_call#0]",
+    "python/tests/test_worker_private_state.py::test_r22_missing_root_under_root_owned_platform_prefix_is_created_0700[skip_call#0]",
+    "python/tests/test_worker_private_state.py::test_r22_warm_serve_initial_adapter_validation_refuses_before_import_or_unlink[skip_call#0]",
+    "python/tests/test_worker_private_state.py::test_r22_warm_serve_revalidation_blocks_unlink_bind_and_identity_after_parent_changes[skip_call#0]",
 )
 
 #: The P7 delivered tuple, phrased identically on the ledger and CHANGELOG pages.
@@ -1331,9 +1354,10 @@ def test_the_skip_inventory_is_complete(tmp_path: Path) -> None:
     inventory = set(P8_SKIP_INVENTORY)
     tree = set(scanned)
     assert len(P8_SKIP_INVENTORY) == len(inventory), "inventory identities are not unique"
-    assert len(inventory) == 105, (
-        "the frozen inventory must hold the tree census: 104 skip calls + 1 "
-        "module-level pytestmark = 105 (architecture section 3.1 erratum)"
+    assert len(inventory) == 120, (
+        "the frozen inventory must hold the tree census: 118 skip calls + 2 "
+        "module-level pytestmarks = 120 (PR64 portability adds the declared "
+        "absent-real-host-prerequisite gate to the measured tree census)"
     )
     assert tree == inventory, (
         "skip inventory drift: "

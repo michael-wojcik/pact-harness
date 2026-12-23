@@ -21,10 +21,15 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .capabilities import Tier
-from .contract import Directive, EnvelopeMeta, EnvelopeV1, EventV1
+from .contract import Directive, EnvelopeMeta, EnvelopeV1, EnvelopeV2, EventV1, envelope_for
 from .errors import PactHarnessError
 from .paths import resolve_plugin_root, resolve_state_root
 from .runtime.abi import HookRun, run_event
+from .runtime.decode import (
+    TURN_STOP_MISSING_REASON,
+    _turn_stop_reason,
+)
+from .contract import TURN_STOP_REASON_MAX_CHARS
 from .runtime.manifest import MANIFEST_BY_KIND
 from .runtime.registry import HookRegistry
 from .runtime.transport import DEFAULT_TRANSPORT, HookTransport
@@ -106,6 +111,27 @@ def config_for(
     )
 
 
+def _authored_stop_reason(run: HookRun, directive: Directive) -> str | None:
+    """The hook-authored stop reason, or None when the decoder supplied the fallback.
+
+    A decoded hook keeps its payload, so the original stopReason distinguishes
+    an authored reason that happens to equal the adapter's fixed fallback text
+    from the fallback the decoder generated for a missing or sanitized-empty
+    reason. Directly constructed directives (no decoded turn-stop payload) use
+    the fixed text itself as the missing marker.
+    """
+    reason = directive.stop_reason
+    if not isinstance(reason, str) or not reason:
+        return None
+    payload = run.decoded.payload
+    if isinstance(payload, Mapping) and payload.get("continue") is False:
+        usable = _turn_stop_reason(
+            payload.get("stopReason"), bound=TURN_STOP_REASON_MAX_CHARS
+        )
+        return reason if usable is not None else None
+    return None if reason == TURN_STOP_MISSING_REASON else reason
+
+
 def fold(runs: tuple[HookRun, ...], event: EventV1) -> tuple[Directive, ...]:
     """Turn several hook outcomes into one ordered directive list.
 
@@ -118,6 +144,8 @@ def fold(runs: tuple[HookRun, ...], event: EventV1) -> tuple[Directive, ...]:
     asks: list[Directive] = []
     cancels: list[Directive] = []
     additive: list[Directive] = []
+    turn_stop_slot: int | None = None
+    turn_stop_reason: str | None = None
     veto_capable = event.kind in VETO_CAPABLE
 
     for run in runs:
@@ -132,6 +160,28 @@ def fold(runs: tuple[HookRun, ...], event: EventV1) -> tuple[Directive, ...]:
                 asks.append(directive)
             elif directive.kind == "cancel":
                 cancels.append(directive)
+            elif directive.kind == "turn_stop":
+                # A03/Cold#3: a typed turn-stop request is additive. Several
+                # hooks may independently request a stop, but the wire
+                # contract permits exactly one turn_stop per envelope. Keep
+                # the first stop's additive slot and the first non-empty
+                # authored reason in decoded hook order; the decoder's fixed
+                # missing-reason text is only a fallback when no hook supplied
+                # an authored reason. Other additive directives keep their
+                # original order around that slot.
+                authored = _authored_stop_reason(run, directive)
+                if turn_stop_slot is None:
+                    turn_stop_slot = len(additive)
+                    additive.append(directive)
+                    if authored is not None:
+                        turn_stop_reason = authored
+                elif turn_stop_reason is None and authored is not None:
+                    turn_stop_reason = authored
+                    # The winner's own provenance travels with the reason it
+                    # authored; never infer a gate from another hook or refusal.
+                    additive[turn_stop_slot] = Directive.turn_stop(
+                        turn_stop_reason, gate=directive.gate
+                    )
             elif directive.kind == "allow":
                 continue
             elif directive.kind == "hook_error":
@@ -191,7 +241,7 @@ def evaluate(
     config: EngineConfig,
     *,
     adapter: Any = None,
-) -> EnvelopeV1:
+) -> EnvelopeV1 | EnvelopeV2:
     """Run every hook for one event and fold the result."""
     from .adapters.base import AdapterContext
     from .adapters.registry import normalize_adapter_id
@@ -241,7 +291,9 @@ def evaluate(
         elapsed_ms=elapsed_ms,
         gate_skips=skips,
     )
-    return EnvelopeV1(meta=meta, directives=tuple(directives))
+    # A03: ordinary outputs keep the v1 wire bytes; envelope_for selects v2
+    # only when the folded directives include a turn_stop request.
+    return envelope_for(meta=meta, directives=tuple(directives))
 
 
 def manifest_event_for(kind: str) -> str:

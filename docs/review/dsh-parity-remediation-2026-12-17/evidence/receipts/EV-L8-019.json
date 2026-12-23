@@ -1,0 +1,1040 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-L8-019",
+  "lane": "L8",
+  "rows": [
+    "LIF-03-adoption-reconcile"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "LIF-03-adoption-reconcile",
+      "aspect": "bridge-local G-51/G-69 adoption reconciliation and at-most-once markers",
+      "statement": "Pinned reconcile.js plus the vendored session_journal.py CLI deterministically synthesizes session_end for disposed recent open intervals and session_start for an adopted closed journal in scratch state, skips noneligible sessions/current scope, and writes at most one synthesized event per interval; this is bridge-local mechanism evidence, not proof of real host disposal timing or SessionEnd delivery."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-22T07:38:47.552Z",
+  "endedAtUtc": "2026-12-22T07:38:51.473Z",
+  "baseline": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "pact_harness 0.11.1",
+    "hostVersion": "0.3.0-rc.4",
+    "hostArtifact": {
+      "command": "/usr/local/bin/dsh",
+      "executable": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+      "version": "0.3.0-rc.4",
+      "cliSha256": "40b68f325593278f02a6e8192a2426636fe71123e4baf531daa6cedcfc5979cb",
+      "cliBytes": 699,
+      "asarPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+      "asarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+      "asarBytes": 246219346
+    },
+    "versionCli": {
+      "adapters": [
+        "claude-code",
+        "dsh",
+        "kimi-code",
+        "mcp"
+      ],
+      "contract": 1,
+      "harness": "0.11.1",
+      "pact": "v4.9.5 (edfea49920a2)"
+    },
+    "sourceTreeDirtyAtRun": true,
+    "sourceTreeStatusEntryCount": 154,
+    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
+    "sourceTreeFileCount": 660,
+    "sourceTreeScope": {
+      "trackedAndUntrackedNonIgnoredPaths": 661,
+      "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
+      "excludedPaths": [
+        "docs/review/dsh-behavioral-parity-remediation-closure.md",
+        "docs/review/dsh-behavioral-parity-remediation-closure.json"
+      ],
+      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records; regular-file mode canonicalized to Git-style 100755 iff S_IXUSR else 100644; nonregular/absent modes preserved"
+    }
+  },
+  "environment": {
+    "mode": "explicit minimal scratch environment (13 forwarded keys)",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-0gqmxkaz/project",
+    "verifiedPluginRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME"
+    ],
+    "liveStateTouched": false
+  },
+  "inputs": {
+    "fixturePaths": [
+      "scripts/record.mjs",
+      "scripts/probes/lif03.mjs"
+    ],
+    "fixtureSha256": [
+      "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0"
+    ],
+    "freshRunOf": "RCPT-L8-019",
+    "originalProducerReceipt": "RCPT-L8-019",
+    "originalProducerReceiptSha256": "773c346bf9395afecfc95025abd77038c74d12733f26c6d2bf081163dfe0fea8",
+    "archivedRecorderSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "archivedProbeScripts": [
+      {
+        "sha256": "fc63a8e184e8047f6a306de26a9608103c9d5dd97d0fce9fb9ae9710666d3291",
+        "archivePath": "archive/scripts/fc63a8e184e8047f6a306de26a9608103c9d5dd97d0fce9fb9ae9710666d3291",
+        "bytes": 13708
+      },
+      {
+        "sha256": "1a280100512180bbbd496e916c837046a2eed41f78da4ef3141c01d0a06576b9",
+        "archivePath": "archive/scripts/1a280100512180bbbd496e916c837046a2eed41f78da4ef3141c01d0a06576b9",
+        "bytes": 11147
+      },
+      {
+        "sha256": "fab89c1244975e86876742a5481817da8b9937d0e4b33a87d3cf42d8972ab7c4",
+        "archivePath": "archive/scripts/fab89c1244975e86876742a5481817da8b9937d0e4b33a87d3cf42d8972ab7c4",
+        "bytes": 17388
+      },
+      {
+        "sha256": "28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673",
+        "archivePath": "archive/scripts/28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673",
+        "bytes": 13330
+      },
+      {
+        "sha256": "3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6",
+        "archivePath": "archive/scripts/3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6",
+        "bytes": 13939
+      },
+      {
+        "sha256": "81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0",
+        "archivePath": "archive/scripts/81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0",
+        "bytes": 22988
+      },
+      {
+        "sha256": "429e3abfc72d3bf42671dcd8f248492850717ebe369ec51d199f4ceca0c9f43b",
+        "archivePath": "archive/scripts/429e3abfc72d3bf42671dcd8f248492850717ebe369ec51d199f4ceca0c9f43b",
+        "bytes": 21251
+      },
+      {
+        "sha256": "f6ad5ada59c0f58574f39cf21cab23f947d89cc4ae4571572fe409c905c759c1",
+        "archivePath": "archive/scripts/f6ad5ada59c0f58574f39cf21cab23f947d89cc4ae4571572fe409c905c759c1",
+        "bytes": 12661
+      },
+      {
+        "sha256": "5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225",
+        "archivePath": "archive/scripts/5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225",
+        "bytes": 9429
+      },
+      {
+        "sha256": "0bd7ce8cc2d5746a6fdec84ba34b277a11bc6781ab2980645e527d6920517a9f",
+        "archivePath": "archive/scripts/0bd7ce8cc2d5746a6fdec84ba34b277a11bc6781ab2980645e527d6920517a9f",
+        "bytes": 16509
+      }
+    ],
+    "declaredExecutedScriptHashes": [
+      "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0"
+    ]
+  },
+  "oracle": {
+    "description": "Fresh scratch stateRoots seeded with session contexts and JSONL journals; call pinned reconcileSessions/reconcileAdoptedStart with explicit now/window and real vendored journal CLI; inspect summaries, journal rows, marker files and rollback.",
+    "command": "/Users/mj/n/bin/node scripts/record.mjs RCPT-L8-019",
+    "hookPaths": [
+      "adapters/dsh/lib/reconcile.js",
+      "vendor/pact-plugin/pact-plugin/hooks/shared/session_journal.py"
+    ]
+  },
+  "commands": [
+    {
+      "argv": [
+        "/Users/mj/n/bin/node",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/.parity-evidence-l8-stage-48_f2xsm/a/b/c/l8-work/scripts/record.mjs",
+        "RCPT-L8-019"
+      ],
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-0gqmxkaz/project",
+      "exitCode": 0,
+      "durationMs": 4681
+    }
+  ],
+  "expected": {
+    "synthesizedEnd": {
+      "type": "session_end",
+      "source": "reconciled",
+      "synthesized": true,
+      "reason": "disposed-without-session_end",
+      "intervalMarker": ".session_end_reconciled.<session_start count>"
+    },
+    "synthesizedStart": {
+      "type": "session_start",
+      "source": "adopted",
+      "synthesized": true,
+      "reason": "adopted-after-close"
+    },
+    "eligibility": "only recent dead-process sessions whose last lifecycle event is session_start are reconciled; closed/live/outside-window/unreadable/current are skipped",
+    "atMostOnce": "one end per open interval through O_EXCL marker; failed write rolls back only its marker; legacy count-less marker never covers",
+    "startScope": "current adopted session only, only when readable journal ends in session_end"
+  },
+  "observed": {
+    "cases": {
+      "disposed-open": {
+        "summary": {
+          "reconciled": 1,
+          "eligible": 1,
+          "live": 0,
+          "ended": 0,
+          "outsideWindow": 0,
+          "unreadable": 0,
+          "alreadyReconciled": 0,
+          "failed": 0
+        },
+        "rows": [
+          {
+            "v": 1,
+            "type": "session_start",
+            "ts": "2026-12-16T00:00:00Z"
+          },
+          {
+            "v": 1,
+            "type": "session_end",
+            "session_id": "disposed-open",
+            "source": "reconciled",
+            "synthesized": true,
+            "reason": "disposed-without-session_end",
+            "ts": "2026-12-22T07:38:48Z"
+          }
+        ],
+        "markers": [
+          ".session_end_reconciled.1"
+        ],
+        "markerAtWrite": true,
+        "supplied": [
+          {
+            "session_id": "disposed-open",
+            "source": "reconciled",
+            "synthesized": true,
+            "reason": "disposed-without-session_end"
+          }
+        ],
+        "second": {
+          "reconciled": 0,
+          "eligible": 1,
+          "live": 0,
+          "ended": 1,
+          "outsideWindow": 0,
+          "unreadable": 0,
+          "alreadyReconciled": 0,
+          "failed": 0
+        }
+      },
+      "covered-marker": {
+        "summary": {
+          "reconciled": 0,
+          "eligible": 1,
+          "live": 0,
+          "ended": 0,
+          "outsideWindow": 0,
+          "unreadable": 0,
+          "alreadyReconciled": 1,
+          "failed": 0
+        },
+        "rows": [
+          {
+            "v": 1,
+            "type": "session_start",
+            "ts": "2026-12-16T00:00:00Z"
+          }
+        ],
+        "markers": [
+          ".session_end_reconciled.1"
+        ],
+        "markerText": "preclaimed-for-this-interval\n"
+      },
+      "legacy-marker": {
+        "summary": {
+          "reconciled": 1,
+          "eligible": 1,
+          "live": 0,
+          "ended": 0,
+          "outsideWindow": 0,
+          "unreadable": 0,
+          "alreadyReconciled": 0,
+          "failed": 0
+        },
+        "rows": [
+          {
+            "v": 1,
+            "type": "session_start",
+            "ts": "2026-12-16T00:00:00Z"
+          },
+          {
+            "v": 1,
+            "type": "session_end",
+            "session_id": "legacy",
+            "source": "reconciled",
+            "synthesized": true,
+            "reason": "disposed-without-session_end",
+            "ts": "2026-12-22T07:38:48Z"
+          }
+        ],
+        "markers": [
+          ".session_end_reconciled",
+          ".session_end_reconciled.1"
+        ]
+      },
+      "failed-write-rollback": {
+        "afterFail": {
+          "summary": {
+            "reconciled": 0,
+            "eligible": 1,
+            "live": 0,
+            "ended": 0,
+            "outsideWindow": 0,
+            "unreadable": 0,
+            "alreadyReconciled": 0,
+            "failed": 1
+          },
+          "rows": [
+            {
+              "v": 1,
+              "type": "session_start",
+              "ts": "2026-12-16T00:00:00Z"
+            }
+          ],
+          "markers": [],
+          "attempts": 1
+        },
+        "afterRetry": {
+          "summary": {
+            "reconciled": 1,
+            "eligible": 1,
+            "live": 0,
+            "ended": 0,
+            "outsideWindow": 0,
+            "unreadable": 0,
+            "alreadyReconciled": 0,
+            "failed": 0
+          },
+          "rows": [
+            {
+              "v": 1,
+              "type": "session_start",
+              "ts": "2026-12-16T00:00:00Z"
+            },
+            {
+              "v": 1,
+              "type": "session_end",
+              "session_id": "fail-once",
+              "source": "reconciled",
+              "synthesized": true,
+              "reason": "disposed-without-session_end",
+              "ts": "2026-12-22T07:38:49Z"
+            }
+          ],
+          "markers": [
+            ".session_end_reconciled.1"
+          ]
+        }
+      },
+      "next-interval": {
+        "summary": {
+          "reconciled": 1,
+          "eligible": 1,
+          "live": 0,
+          "ended": 0,
+          "outsideWindow": 0,
+          "unreadable": 0,
+          "alreadyReconciled": 0,
+          "failed": 0
+        },
+        "rows": [
+          {
+            "v": 1,
+            "type": "session_start",
+            "ts": "2026-12-16T00:00:00Z"
+          },
+          {
+            "v": 1,
+            "type": "session_end",
+            "ts": "2026-12-16T00:00:00Z"
+          },
+          {
+            "v": 1,
+            "type": "session_start",
+            "ts": "2026-12-16T00:00:00Z"
+          },
+          {
+            "v": 1,
+            "type": "session_end",
+            "session_id": "two-intervals",
+            "source": "reconciled",
+            "synthesized": true,
+            "reason": "disposed-without-session_end",
+            "ts": "2026-12-22T07:38:49Z"
+          }
+        ],
+        "markers": [
+          ".session_end_reconciled.1",
+          ".session_end_reconciled.2"
+        ]
+      },
+      "claimed-before-crash": {
+        "summary": {
+          "reconciled": 0,
+          "eligible": 1,
+          "live": 0,
+          "ended": 0,
+          "outsideWindow": 0,
+          "unreadable": 0,
+          "alreadyReconciled": 1,
+          "failed": 0
+        },
+        "rows": [
+          {
+            "v": 1,
+            "type": "session_start",
+            "ts": "2026-12-16T00:00:00Z"
+          },
+          {
+            "v": 1,
+            "type": "session_end",
+            "ts": "2026-12-16T00:00:00Z"
+          },
+          {
+            "v": 1,
+            "type": "session_start",
+            "ts": "2026-12-16T00:00:00Z"
+          }
+        ],
+        "markers": [
+          ".session_end_reconciled.2"
+        ],
+        "log": [
+          {
+            "level": "info",
+            "message": "pact-dsh: session_end reconciliation (window 7d): reconciled 0, eligible 1, live 0, already-closed 0, outside-window 0, unreadable 0, reconciled-before 1, failed 0"
+          }
+        ]
+      },
+      "noneligible-controls": {
+        "summary": {
+          "reconciled": 0,
+          "eligible": 5,
+          "live": 1,
+          "ended": 1,
+          "outsideWindow": 1,
+          "unreadable": 6,
+          "alreadyReconciled": 0,
+          "failed": 0
+        },
+        "before": {
+          "closed": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n{\"v\":1,\"type\":\"session_end\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "live": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "old": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "missingCtx": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "malformedCtx": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "badStart": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "badKey": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "noJournal": null,
+          "malformed": "{\"v\":1,\"type\":\"session_start\"}\nnot-json\n"
+        },
+        "after": {
+          "closed": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n{\"v\":1,\"type\":\"session_end\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "live": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "old": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "missingCtx": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "malformedCtx": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "badStart": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "badKey": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+          "noJournal": null,
+          "malformed": "{\"v\":1,\"type\":\"session_start\"}\nnot-json\n"
+        },
+        "markerState": {
+          "closed": [],
+          "live": [],
+          "old": [],
+          "missingCtx": [],
+          "malformedCtx": [],
+          "badStart": [],
+          "badKey": [],
+          "noJournal": [],
+          "malformed": []
+        }
+      },
+      "current-session-skipped": {
+        "summary": {
+          "reconciled": 0,
+          "eligible": 0,
+          "live": 0,
+          "ended": 0,
+          "outsideWindow": 0,
+          "unreadable": 0,
+          "alreadyReconciled": 0,
+          "failed": 0
+        },
+        "rows": [
+          {
+            "v": 1,
+            "type": "session_start",
+            "ts": "2026-12-16T00:00:00Z"
+          }
+        ],
+        "markers": []
+      },
+      "adopted-after-close": {
+        "summary": {
+          "synthesized": 1,
+          "alreadyStarted": 0,
+          "unanchored": 0,
+          "missing": 0,
+          "unreadable": 0,
+          "failed": 0
+        },
+        "rows": [
+          {
+            "v": 1,
+            "type": "session_start",
+            "ts": "2026-12-16T00:00:00Z"
+          },
+          {
+            "v": 1,
+            "type": "session_end",
+            "ts": "2026-12-16T00:00:00Z"
+          },
+          {
+            "v": 1,
+            "type": "session_start",
+            "session_id": "adopted-closed",
+            "project_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-0gqmxkaz/project",
+            "source": "adopted",
+            "synthesized": true,
+            "reason": "adopted-after-close",
+            "ts": "2026-12-22T07:38:50Z"
+          }
+        ],
+        "markers": [],
+        "siblingUnchanged": true,
+        "second": {
+          "synthesized": 0,
+          "alreadyStarted": 1,
+          "unanchored": 0,
+          "missing": 0,
+          "unreadable": 0,
+          "failed": 0
+        }
+      },
+      "adopted-controls": {
+        "openSummary": {
+          "synthesized": 0,
+          "alreadyStarted": 1,
+          "unanchored": 0,
+          "missing": 0,
+          "unreadable": 0,
+          "failed": 0
+        },
+        "earlySummary": {
+          "synthesized": 1,
+          "alreadyStarted": 0,
+          "unanchored": 0,
+          "missing": 0,
+          "unreadable": 0,
+          "failed": 0
+        },
+        "unanchoredSummary": {
+          "synthesized": 0,
+          "alreadyStarted": 0,
+          "unanchored": 1,
+          "missing": 0,
+          "unreadable": 0,
+          "failed": 0
+        },
+        "noJournalSummary": {
+          "synthesized": 0,
+          "alreadyStarted": 0,
+          "unanchored": 0,
+          "missing": 1,
+          "unreadable": 0,
+          "failed": 0
+        },
+        "malformedSummary": {
+          "synthesized": 0,
+          "alreadyStarted": 0,
+          "unanchored": 0,
+          "missing": 0,
+          "unreadable": 1,
+          "failed": 0
+        },
+        "missingDirSummary": {
+          "synthesized": 0,
+          "alreadyStarted": 0,
+          "unanchored": 0,
+          "missing": 1,
+          "unreadable": 0,
+          "failed": 0
+        },
+        "missingInputSummary": {
+          "synthesized": 0,
+          "alreadyStarted": 0,
+          "unanchored": 0,
+          "missing": 1,
+          "unreadable": 0,
+          "failed": 0
+        },
+        "earlyRaw": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n{\"v\":1,\"type\":\"session_end\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+        "unanchoredRaw": "{\"v\":1,\"type\":\"agent_handoff\",\"ts\":\"2026-12-16T00:00:00Z\",\"task_id\":\"x\"}\n",
+        "malformedRaw": "not-json\n"
+      },
+      "adopted-failed-write": {
+        "afterFail": {
+          "summary": {
+            "synthesized": 0,
+            "alreadyStarted": 0,
+            "unanchored": 0,
+            "missing": 0,
+            "unreadable": 0,
+            "failed": 1
+          },
+          "rows": [
+            {
+              "v": 1,
+              "type": "session_start",
+              "ts": "2026-12-16T00:00:00Z"
+            },
+            {
+              "v": 1,
+              "type": "session_end",
+              "ts": "2026-12-16T00:00:00Z"
+            }
+          ],
+          "attempts": 1
+        },
+        "afterRetry": {
+          "summary": {
+            "synthesized": 1,
+            "alreadyStarted": 0,
+            "unanchored": 0,
+            "missing": 0,
+            "unreadable": 0,
+            "failed": 0
+          },
+          "rows": [
+            {
+              "v": 1,
+              "type": "session_start",
+              "ts": "2026-12-16T00:00:00Z"
+            },
+            {
+              "v": 1,
+              "type": "session_end",
+              "ts": "2026-12-16T00:00:00Z"
+            },
+            {
+              "v": 1,
+              "type": "session_start",
+              "session_id": "adopt-fail",
+              "project_dir": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-0gqmxkaz/project",
+              "source": "adopted",
+              "synthesized": true,
+              "reason": "adopted-after-close",
+              "ts": "2026-12-22T07:38:51Z"
+            }
+          ]
+        }
+      }
+    },
+    "logs": {
+      "disposed-open": [
+        {
+          "level": "info",
+          "message": "pact-dsh: session_end reconciliation (window 7d): reconciled 1, eligible 1, live 0, already-closed 0, outside-window 0, unreadable 0, reconciled-before 0, failed 0"
+        }
+      ],
+      "disposed-open-second": [
+        {
+          "level": "info",
+          "message": "pact-dsh: session_end reconciliation (window 7d): reconciled 0, eligible 1, live 0, already-closed 1, outside-window 0, unreadable 0, reconciled-before 0, failed 0"
+        }
+      ],
+      "covered-marker": [
+        {
+          "level": "info",
+          "message": "pact-dsh: session_end reconciliation (window 7d): reconciled 0, eligible 1, live 0, already-closed 0, outside-window 0, unreadable 0, reconciled-before 1, failed 0"
+        }
+      ],
+      "legacy-marker": [
+        {
+          "level": "info",
+          "message": "pact-dsh: session_end reconciliation (window 7d): reconciled 1, eligible 1, live 0, already-closed 0, outside-window 0, unreadable 0, reconciled-before 0, failed 0"
+        }
+      ],
+      "failed-write-rollback": [
+        {
+          "level": "warn",
+          "message": "pact-dsh: session_end reconciliation could not write fail-once; the marker was rolled back"
+        },
+        {
+          "level": "info",
+          "message": "pact-dsh: session_end reconciliation (window 7d): reconciled 0, eligible 1, live 0, already-closed 0, outside-window 0, unreadable 0, reconciled-before 0, failed 1"
+        }
+      ],
+      "failed-write-rollback-retry": [
+        {
+          "level": "info",
+          "message": "pact-dsh: session_end reconciliation (window 7d): reconciled 1, eligible 1, live 0, already-closed 0, outside-window 0, unreadable 0, reconciled-before 0, failed 0"
+        }
+      ],
+      "next-interval": [
+        {
+          "level": "info",
+          "message": "pact-dsh: session_end reconciliation (window 7d): reconciled 1, eligible 1, live 0, already-closed 0, outside-window 0, unreadable 0, reconciled-before 0, failed 0"
+        }
+      ],
+      "claimed-before-crash": [
+        {
+          "level": "info",
+          "message": "pact-dsh: session_end reconciliation (window 7d): reconciled 0, eligible 1, live 0, already-closed 0, outside-window 0, unreadable 0, reconciled-before 1, failed 0"
+        }
+      ],
+      "noneligible-controls": [
+        {
+          "level": "warn",
+          "message": "pact-dsh: session_end reconciliation skipped a session with an unreadable process_key: bad-process-key"
+        },
+        {
+          "level": "warn",
+          "message": "pact-dsh: session_end reconciliation skipped a session without a readable started_at: bad-started-at"
+        },
+        {
+          "level": "warn",
+          "message": "pact-dsh: session_end reconciliation skipped an unreadable session context: malformed-context"
+        },
+        {
+          "level": "warn",
+          "message": "pact-dsh: session_end reconciliation skipped malformed-journal (journal-unreadable)"
+        },
+        {
+          "level": "warn",
+          "message": "pact-dsh: session_end reconciliation skipped an unreadable session context: missing-context"
+        },
+        {
+          "level": "warn",
+          "message": "pact-dsh: session_end reconciliation skipped no-journal (journal-missing)"
+        },
+        {
+          "level": "info",
+          "message": "pact-dsh: session_end reconciliation (window 7d): reconciled 0, eligible 5, live 1, already-closed 1, outside-window 1, unreadable 6, reconciled-before 0, failed 0"
+        }
+      ],
+      "current-session-skipped": [
+        {
+          "level": "info",
+          "message": "pact-dsh: session_end reconciliation (window 7d): reconciled 0, eligible 0, live 0, already-closed 0, outside-window 0, unreadable 0, reconciled-before 0, failed 0"
+        }
+      ],
+      "adopted-after-close": [
+        {
+          "level": "info",
+          "message": "pact-dsh: adoption session_start reconciliation: synthesized 1, already-open 0, unanchored 0, missing 0, unreadable 0, failed 0"
+        }
+      ],
+      "adopted-after-close-second": [
+        {
+          "level": "info",
+          "message": "pact-dsh: adoption session_start reconciliation: synthesized 0, already-open 1, unanchored 0, missing 0, unreadable 0, failed 0"
+        }
+      ],
+      "adopted-controls-open": [
+        {
+          "level": "info",
+          "message": "pact-dsh: adoption session_start reconciliation: synthesized 0, already-open 1, unanchored 0, missing 0, unreadable 0, failed 0"
+        }
+      ],
+      "adopted-controls-early": [
+        {
+          "level": "info",
+          "message": "pact-dsh: adoption session_start reconciliation: synthesized 1, already-open 0, unanchored 0, missing 0, unreadable 0, failed 0"
+        }
+      ],
+      "adopted-controls-unanchored": [
+        {
+          "level": "info",
+          "message": "pact-dsh: adoption session_start reconciliation: synthesized 0, already-open 0, unanchored 1, missing 0, unreadable 0, failed 0"
+        }
+      ],
+      "adopted-controls-no-journal": [
+        {
+          "level": "info",
+          "message": "pact-dsh: adoption session_start reconciliation: synthesized 0, already-open 0, unanchored 0, missing 1, unreadable 0, failed 0"
+        }
+      ],
+      "adopted-controls-malformed": [
+        {
+          "level": "warn",
+          "message": "pact-dsh: adoption session_start reconciliation skipped malformed (journal-unreadable)"
+        },
+        {
+          "level": "info",
+          "message": "pact-dsh: adoption session_start reconciliation: synthesized 0, already-open 0, unanchored 0, missing 0, unreadable 1, failed 0"
+        }
+      ],
+      "adopted-controls-missing-dir": [
+        {
+          "level": "info",
+          "message": "pact-dsh: adoption session_start reconciliation: synthesized 0, already-open 0, unanchored 0, missing 1, unreadable 0, failed 0"
+        }
+      ],
+      "adopted-controls-missing-input": [
+        {
+          "level": "info",
+          "message": "pact-dsh: adoption session_start reconciliation: synthesized 0, already-open 0, unanchored 0, missing 1, unreadable 0, failed 0"
+        }
+      ],
+      "adopted-failed-write": [
+        {
+          "level": "warn",
+          "message": "pact-dsh: adoption session_start reconciliation could not write adopt-fail"
+        },
+        {
+          "level": "info",
+          "message": "pact-dsh: adoption session_start reconciliation: synthesized 0, already-open 0, unanchored 0, missing 0, unreadable 0, failed 1"
+        }
+      ],
+      "adopted-failed-write-retry": [
+        {
+          "level": "info",
+          "message": "pact-dsh: adoption session_start reconciliation: synthesized 1, already-open 0, unanchored 0, missing 0, unreadable 0, failed 0"
+        }
+      ]
+    },
+    "environment": {
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-l8-0gqmxkaz/project",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME"
+      ]
+    },
+    "recorderComparison": {
+      "result": "match",
+      "summary": "All 25 reconciliation checks passed.",
+      "normalisationsApplied": [
+        "Clock supplied as fixed epoch milliseconds; synthesized event timestamps are left verbatim and only required to be parseable ISO-8601 UTC.",
+        "Fresh scratch directories and pids appear verbatim in raw observations; no live state or pid is modified."
+      ]
+    }
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "All 25 reconciliation checks passed.",
+    "predicateResults": {
+      "recorderAllChecksPassed": true,
+      "recorderCommandExitedZero": true
+    },
+    "normalisationsApplied": [
+      "Clock supplied as fixed epoch milliseconds; synthesized event timestamps are left verbatim and only required to be parseable ISO-8601 UTC.",
+      "Fresh scratch directories and pids appear verbatim in raw observations; no live state or pid is modified."
+    ]
+  },
+  "rawArtifacts": [
+    {
+      "path": "raw/EV-L8-019/state-diff.txt",
+      "bytes": 13317,
+      "sha256": "8ee678a2633f124de60326a6b8c1b01331e5f311a63653cab4f9c4e3a2906be1"
+    },
+    {
+      "path": "raw/EV-L8-019/stderr.txt",
+      "bytes": 1,
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    },
+    {
+      "path": "raw/EV-L8-019/stdout.txt",
+      "bytes": 18936,
+      "sha256": "911eb04f48c39defa3dd750b5d0a8435100b2e58f38cc50778b114e35d400c34"
+    },
+    {
+      "path": "raw/EV-L8-019/recorder-stdout.txt",
+      "bytes": 1177,
+      "sha256": "39a1b52a48bd54502c1a75f0ea4f6673cf38344dc39b05aa1215a4070ab29769"
+    }
+  ],
+  "controls": {
+    "positive": [
+      {
+        "description": "Disposed open interval reconciled once via real CLI with marker present before write; new interval after stale marker reconciled; adopted closed journal received one synthesized start; injected write failure then retry repaired exactly once.",
+        "receiptId": "RCPT-L8-019"
+      }
+    ],
+    "negative": [
+      {
+        "description": "Closed/live/outside-window/malformed-or-missing-context/bad-key/missing-or-malformed journal/current-session were untouched; same-interval preclaimed marker and legacy count-less marker behaved as specified; unanchored or already-open adoption did not write.",
+        "command": "in-process reconcileSessions/reconcileAdoptedStart with injected write failure controls",
+        "observed": {
+          "noneligible": {
+            "reconciled": 0,
+            "eligible": 5,
+            "live": 1,
+            "ended": 1,
+            "outsideWindow": 1,
+            "unreadable": 6,
+            "alreadyReconciled": 0,
+            "failed": 0
+          },
+          "covered": {
+            "reconciled": 0,
+            "eligible": 1,
+            "live": 0,
+            "ended": 0,
+            "outsideWindow": 0,
+            "unreadable": 0,
+            "alreadyReconciled": 1,
+            "failed": 0
+          },
+          "rollback": {
+            "summary": {
+              "reconciled": 0,
+              "eligible": 1,
+              "live": 0,
+              "ended": 0,
+              "outsideWindow": 0,
+              "unreadable": 0,
+              "alreadyReconciled": 0,
+              "failed": 1
+            },
+            "rows": [
+              {
+                "v": 1,
+                "type": "session_start",
+                "ts": "2026-12-16T00:00:00Z"
+              }
+            ],
+            "markers": [],
+            "attempts": 1
+          },
+          "adoptedControls": {
+            "openSummary": {
+              "synthesized": 0,
+              "alreadyStarted": 1,
+              "unanchored": 0,
+              "missing": 0,
+              "unreadable": 0,
+              "failed": 0
+            },
+            "earlySummary": {
+              "synthesized": 1,
+              "alreadyStarted": 0,
+              "unanchored": 0,
+              "missing": 0,
+              "unreadable": 0,
+              "failed": 0
+            },
+            "unanchoredSummary": {
+              "synthesized": 0,
+              "alreadyStarted": 0,
+              "unanchored": 1,
+              "missing": 0,
+              "unreadable": 0,
+              "failed": 0
+            },
+            "noJournalSummary": {
+              "synthesized": 0,
+              "alreadyStarted": 0,
+              "unanchored": 0,
+              "missing": 1,
+              "unreadable": 0,
+              "failed": 0
+            },
+            "malformedSummary": {
+              "synthesized": 0,
+              "alreadyStarted": 0,
+              "unanchored": 0,
+              "missing": 0,
+              "unreadable": 1,
+              "failed": 0
+            },
+            "missingDirSummary": {
+              "synthesized": 0,
+              "alreadyStarted": 0,
+              "unanchored": 0,
+              "missing": 1,
+              "unreadable": 0,
+              "failed": 0
+            },
+            "missingInputSummary": {
+              "synthesized": 0,
+              "alreadyStarted": 0,
+              "unanchored": 0,
+              "missing": 1,
+              "unreadable": 0,
+              "failed": 0
+            },
+            "earlyRaw": "{\"v\":1,\"type\":\"session_start\",\"ts\":\"2026-12-16T00:00:00Z\"}\n{\"v\":1,\"type\":\"session_end\",\"ts\":\"2026-12-16T00:00:00Z\"}\n",
+            "unanchoredRaw": "{\"v\":1,\"type\":\"agent_handoff\",\"ts\":\"2026-12-16T00:00:00Z\",\"task_id\":\"x\"}\n",
+            "malformedRaw": "not-json\n"
+          }
+        },
+        "rawArtifact": "raw/RCPT-L8-019/stdout.txt",
+        "result": "passed"
+      }
+    ]
+  },
+  "stateDiff": {
+    "summary": "All created/updated files are under scratch pact-home/lif03-scratch: pact-session-context.json and session-journal.jsonl fixtures, appended synthesized events and .session_end_reconciled markers. No live state. Full scratch hashes/modes are in state-diff.txt.",
+    "scratchIsolated": true,
+    "liveStateTouched": false,
+    "processGroupSupervised": true,
+    "processGroupAnchoring": "identity_anchored_non_reaping_unreaped_leader",
+    "processGroupScope": "fresh session/process group anchored by its unreaped leader (pid==pgid plus C-locale ps start token); numeric PGID signalling only after positive fresh anchor revalidation and only while that leader stays unreaped, with the exited zombie retained until cleanup is verified; descendants that call setsid/start_new_session leave the group unobserved, and unavailable/mismatched verification fails closed"
+  },
+  "sanitization": {
+    "credentialsPresent": false,
+    "redactions": [],
+    "controlCharsStrippedForExcerpt": true
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli generate --out docs/review/dsh-parity-remediation-2026-12-17/evidence --force",
+  "limitations": [
+    "Bridge-local deterministic probe only: uses fake scratch sessions/contexts and a real dead child pid. It does not prove DSH emits SessionEnd at-most-once, when actual disposal/adoption happens, or that lead activation invokes reconciliation in the genuine host.",
+    "Genuine host disposal/adoption wiring and the upstream session_end hook remain outside this deterministic receipt; HOOK-session_end stays UNKNOWN absent genuine host-event evidence.",
+    "Deliberate fail-injection exercises marker rollback, not an actual mid-write SIGKILL. The documented crash-after-claim window is observed to suppress same-interval repair until a later interval marker changes; this is a declared fail-safe limitation of the pinned bridge.",
+    "Session context/journal seed rows are minimal JSON type markers for the pinned reader; synthesized rows are produced and validated by the actual vendored journal CLI. Does not enumerate all malformed schemas or pid-reuse cases.",
+    "Fresh run executed the retained final recorder bytes under an isolated scratch environment. The nine old receipts predate any execution archive: six (RCPT-L8-015..020) declare rev1 SHA dc5bb46a..., whose exact bytes are retained only as historical frozen reference files outside archive; three (RCPT-L8-025/027/029) declare unretained intermediate revision hashes. No old receipt is rewritten or upgraded; these fresh receipts supersede, rather than repair, the old provenance.",
+    "Process supervision is identity-anchored and non-reaping for the fresh producer-owned session/process group of the unmodified recorder: the leader stays unreaped as the pid==pgid/start-token anchor while waitid(WNOWAIT) observes exit and fresh C-locale ps snapshots gate anchored TERM/KILL only after positive revalidation. A verified snapshot showing the exited/zombie leader with no live group members is required before final Popen.wait and scratch or recorder-stage removal. A descendant that calls setsid/start_new_session leaves the group unobserved; unavailable or unverifiable snapshots/anchors fail closed with ProcessCleanupError and preserved scratch/stage, not pidfd/cgroup containment."
+  ],
+  "supersedes": "RCPT-L8-019",
+  "script": {
+    "path": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l8-tasks-handoff-wake/scripts/record.mjs",
+    "sha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "bytes": 10437,
+    "mode": "0444"
+  },
+  "tool": {
+    "name": "node",
+    "version": "v26.13.1",
+    "executable": "/Users/mj/n/bin/node",
+    "sha256": "266dec4dce3a6cdcf5cdc38722a00cf5ae6a12cc51068d2a227655bbb75751ec"
+  }
+}

@@ -12,8 +12,9 @@
  * enforcement is the one failure the harness exists to prevent.
  */
 
-import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import fs, { readFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -24,11 +25,13 @@ import * as lifecycle from './lib/lifecycle.js';
 import * as reconciliation from './lib/reconcile.js';
 import * as tasks from './lib/tasks.js';
 import * as team from './lib/team.js';
+import * as tools from './lib/tools.js';
 import {
   recordForgeReadinessWhenReady,
   resolveStateRoot,
 } from './lib/forge_readiness.js';
 import { HarnessWorker } from './lib/worker.js';
+import { writeStateFileAtomic } from './lib/state_paths.js';
 
 export const name = 'pact-dsh';
 
@@ -684,8 +687,6 @@ export function registerSkills(ctx, settings, logger) {
 /** Write a startup record so a boot can be proven without a model. */
 export function recordActivation(settings, extra = {}) {
   const root = settings.stateRoot ?? path.join(os.homedir(), '.pact');
-  const directory = path.join(String(root), 'pact-harness');
-  mkdirSync(directory, { recursive: true });
   const record = {
     schemaVersion: 1,
     activatedAt: new Date().toISOString(),
@@ -694,7 +695,16 @@ export function recordActivation(settings, extra = {}) {
     enforceGates: [...settings.enforceGates],
     ...extra,
   };
-  writeFileSync(path.join(directory, 'dsh-activation.json'), JSON.stringify(record, null, 2));
+  // The adapter-owned socket parent lives in this directory and must already be
+  // private when HarnessWorker validates it. Create it privately on first use
+  // (and publish the record atomically 0600); never repair a pre-existing broad,
+  // foreign or symlinked directory here -- strict validation refuses those.
+  writeStateFileAtomic(
+    String(root),
+    ['pact-harness', 'dsh-activation.json'],
+    JSON.stringify(record, null, 2),
+    { strictExisting: true },
+  );
   return record;
 }
 
@@ -970,6 +980,7 @@ export function dependenciesFor(ctx, worker) {
   const logger = ctx?.logger ?? {};
   return {
     logger,
+    worker,
     evaluate: (event) => worker.evaluate(event),
     // DSH's inbox rejects two pending messages that share an id, and an
     // un-identified message is id `undefined` -- injecting two at once (which
@@ -985,9 +996,19 @@ export function dependenciesFor(ctx, worker) {
 }
 
 /** Ask the harness, converting an infrastructure failure into a policy answer. */
-async function ask(deps, settings, event) {
+function adapterEnvelopeMeta(event) {
+  const kind = typeof event?.kind === 'string' && event.kind.trim() ? event.kind.trim() : 'unknown';
+  return { hook: 'pact-dsh', event: kind.slice(0, 64), adapter: 'dsh' };
+}
+
+function adapterEmptyEnvelope(event) {
+  return { v: 1, directives: [], meta: adapterEnvelopeMeta(event) };
+}
+
+async function ask(deps, settings, event, options = {}) {
+  let raw;
   try {
-    return await deps.evaluate(event);
+    raw = await deps.evaluate(event);
   } catch (error) {
     const message = `PACT harness unavailable: ${error?.message ?? error}`;
     deps.logger?.warn?.(`pact-dsh: ${message}`);
@@ -995,9 +1016,574 @@ async function ask(deps, settings, event) {
     // harness must deny. Testing only the global mode would silently allow a
     // single per-gate `enforce` entry under a global shadow.
     if (decisions.anyGateEnforced(settings)) {
-      return { v: 1, directives: [{ kind: 'deny', reason: message, rule: 'pact-harness' }] };
+      return {
+        v: 1,
+        meta: adapterEnvelopeMeta(event),
+        directives: [{ kind: 'deny', reason: message, rule: 'pact-harness' }],
+      };
     }
-    return { v: 1, directives: [{ kind: 'notify', level: 'warning', text: message }] };
+    return {
+      v: 1,
+      meta: adapterEnvelopeMeta(event),
+      directives: [{ kind: 'notify', level: 'warning', text: message }],
+    };
+  }
+  // Cold#4: the protocol boundary is the single gate for every consumer. A
+  // response that is not a complete, strictly valid v1/v2 envelope contributes
+  // no directives at all -- no embedded deny/ask/block is enforced, no text is
+  // rendered or injected, and no block is used to steer.
+  const checked = decisions.validateEnvelope(raw);
+  if (!checked.ok) {
+    const detail = decisions.boundAdvisoryText(checked.reason ?? 'invalid envelope', 512);
+    const reason = 'ENVELOPE_REJECTED: the harness returned an invalid protocol envelope ('
+      + detail + '); no embedded directive was trusted.';
+    // Report the action actually taken: a prevent-gate denies only while some
+    // gate is effectively enforcing; shadow/off and observe-only consumers
+    // reject the untrusted response without enforcing or rendering it.
+    const failClosed = options.failClosed === true && decisions.anyGateEnforced(settings);
+    deps.logger?.warn?.('pact-dsh: ENVELOPE_REJECTED ' + JSON.stringify({
+      code: 'ENVELOPE_REJECTED',
+      event: adapterEnvelopeMeta(event).event,
+      boundary: options.boundary ?? 'ask',
+      reason: detail,
+      embeddedDirectivesIgnored: true,
+      failClosed,
+    }));
+    // Prevent-before-doing gates (tool execution and prompt admission) deny
+    // with an adapter-authored reason while enforcement is active. Observe /
+    // post-hoc gates receive an empty valid envelope: nothing is rendered or
+    // steered from the rejected response.
+    if (failClosed) {
+      return {
+        v: 1,
+        meta: adapterEnvelopeMeta(event),
+        directives: [{ kind: 'deny', reason, rule: 'pact-harness' }],
+      };
+    }
+    return adapterEmptyEnvelope(event);
+  }
+  return raw;
+}
+
+/**
+ * A17/A18 project-memory ownership guard for the lead's startup/resume path.
+ *
+ * The pinned SessionStart hook writes the managed block in CLAUDE.md. That is
+ * only safe when the block belongs to this session, is unowned, or its owner is
+ * provably gone. Before any ownership-mutating hook call we resolve the target
+ * through the pinned Python resolver, verify it through the guard, and take the
+ * cross-process lock. With a live or unverifiable foreign owner we still let
+ * the pinned hook create this session's own artifacts, then restore the foreign
+ * owner's exact block into the latest host document and rewrite a coherent
+ * drift baseline. No step here invents a target path or a baseline digest.
+ */
+let projectMemoryGuardModulePromise = null;
+
+async function loadProjectMemoryGuard(deps) {
+  if (deps?.projectMemoryGuard) return deps.projectMemoryGuard;
+  if (!projectMemoryGuardModulePromise) {
+    projectMemoryGuardModulePromise = import('./lib/project-memory-guard.js').catch((error) => {
+      projectMemoryGuardModulePromise = null;
+      throw error;
+    });
+  }
+  return projectMemoryGuardModulePromise;
+}
+
+function guardUnavailableError(code, reason, lockDiagnostic = null) {
+  const error = new Error(String(reason ?? code));
+  error.pactGuardCode = String(code || 'project_memory_guard_unavailable');
+  if (lockDiagnostic) error.pactLockDiagnostic = lockDiagnostic;
+  return error;
+}
+
+// O2: translate only the guard's bounded reclaim-guard diagnostic. Missing,
+// malformed, or differently-kinded diagnostics are not invented here; the
+// original fail-closed LOCK_TIMEOUT/reason still propagates in all cases.
+function reclaimGuardLockDiagnostic(acquired) {
+  if (!acquired || acquired.ok !== false || acquired.code !== 'LOCK_TIMEOUT' || acquired.reason !== 'stale_reclaim_in_progress') return null;
+  const source = acquired.diagnostic;
+  if (!source || typeof source !== 'object' || Array.isArray(source) || source.kind !== 'reclaim_guard_present' || source.automaticRecovery !== false) return null;
+  const lockPath = boundedGuardField(source.lockPath, 1024);
+  const guardPath = boundedGuardField(source.guardPath, 1024);
+  const operatorAction = boundedGuardField(source.operatorAction, 128);
+  const manualRecovery = boundedGuardField(source.manualRecovery, 1400);
+  if (!lockPath || !guardPath || operatorAction !== 'verify_no_active_reclaimer_then_remove_leftover_reclaim_guard' || !manualRecovery) return null;
+  return { kind: 'reclaim_guard_present', lockPath, guardPath, automaticRecovery: false, operatorAction, manualRecovery };
+}
+
+function boundedGuardField(value, max = 512) {
+  return decisions.boundAdvisoryText(value ?? '', max).replace(/\s+/g, ' ').trim();
+}
+
+function structuredGuardWarning(logger, line, payload) {
+  try {
+    logger?.warn?.(line + ' ' + JSON.stringify(payload));
+  } catch {
+    // Logging must never turn a handled ownership failure into a thrown one.
+  }
+}
+
+function appendEnvelopeNotice(envelope, notice) {
+  const base = envelope && typeof envelope === 'object' && !Array.isArray(envelope) ? envelope : {};
+  const directives = Array.isArray(base.directives) ? base.directives.slice() : [];
+  directives.push(notice);
+  return { ...base, directives };
+}
+
+function fsyncDirectorySync(directory) {
+  let fd = null;
+  try {
+    fd = fs.openSync(directory, fs.constants.O_RDONLY);
+    fs.fsyncSync(fd);
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+}
+
+/** Atomic same-directory replace: private temp inode, exact mode, fsync, rename, verify. */
+function atomicReplaceVerifiedSync(filePath, content, mode, verify) {
+  const directory = path.dirname(filePath);
+  const tempPath = path.join(
+    directory,
+    '.' + path.basename(filePath) + '.pact-' + process.pid + '-' + randomUUID() + '.tmp',
+  );
+  let fd = null;
+  let tempExists = false;
+  try {
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+      | (fs.constants.O_NOFOLLOW ?? 0);
+    fd = fs.openSync(tempPath, flags, mode);
+    tempExists = true;
+    fs.writeFileSync(fd, content, 'utf8');
+    fs.fchmodSync(fd, mode);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tempPath, filePath);
+    tempExists = false;
+    fsyncDirectorySync(directory);
+    verify?.(fs);
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* fd already unusable */ }
+    }
+    if (tempExists) {
+      try { fs.unlinkSync(tempPath); } catch { /* best-effort temp cleanup */ }
+    }
+  }
+}
+
+async function guardedLeadSessionStart({ ctx, settings, deps, payload, event }) {
+  const logger = deps?.logger;
+  let lock = null;
+  let stage = 'preflight';
+  let teamName = null;
+  let sessionId = null;
+  let targetPath = null;
+  const releaseLock = () => {
+    if (!lock) return;
+    try { lock.release?.(); } catch (error) {
+      structuredGuardWarning(logger, 'pact-dsh: project memory lock release failed', {
+        code: 'PROJECT_MEMORY_LOCK_RELEASE_FAILED',
+        reason: boundedGuardField(error?.message ?? String(error)),
+      });
+    }
+    lock = null;
+  };
+  try {
+    const stateRoot = typeof settings?.stateRoot === 'string' ? settings.stateRoot.trim() : '';
+    if (!stateRoot) throw guardUnavailableError('state_root_unavailable', 'state root is not configured');
+    const rawSessionId = payload?.agent?.session?.id ?? payload?.agent?.sessionId;
+    if (typeof rawSessionId !== 'string' || !rawSessionId.trim()) {
+      throw guardUnavailableError('session_id_unverified', 'agent carries no verified session id');
+    }
+    sessionId = events.sessionIdOf(payload.agent);
+    teamName = events.teamNameForSession(sessionId);
+    const rawCwd = payload?.agent?.session?.header?.cwd ?? payload?.agent?.cwd;
+    if (typeof rawCwd !== 'string' || !rawCwd.trim()) {
+      throw guardUnavailableError('project_directory_unavailable', 'agent carries no reported working directory');
+    }
+    const projectDir = rawCwd;
+    const worker = deps?.worker;
+    const resolverFn = worker && typeof worker.resolveProjectMemory === 'function'
+      ? worker.resolveProjectMemory
+      : typeof deps?.resolveProjectMemory === 'function' ? deps.resolveProjectMemory : null;
+    if (!resolverFn) throw guardUnavailableError('resolver_unavailable', 'no pinned project-memory resolver is connected');
+    let rpc;
+    try {
+      rpc = await resolverFn.call(worker ?? deps, {
+        cwd: projectDir,
+        projectDir,
+        sessionId,
+        stateRoot,
+        teamName,
+      });
+    } catch (error) {
+      throw guardUnavailableError('resolver_failed', error?.message ?? String(error));
+    }
+    if (!rpc || typeof rpc !== 'object' || Array.isArray(rpc)) {
+      throw guardUnavailableError('resolver_mismatch', 'resolver returned no structured target');
+    }
+    if (rpc.status === 'error' || rpc.ok === false) {
+      throw guardUnavailableError(
+        rpc.code || rpc.error || 'resolver_unavailable',
+        rpc.message || rpc.error || rpc.code || 'resolver refused the target',
+      );
+    }
+    if (rpc.status !== 'ok' || rpc.ok !== true || (rpc.type && rpc.type !== 'resolve_project_memory')
+      || !rpc.target || typeof rpc.target !== 'object'
+      || typeof rpc.target.path !== 'string' || typeof rpc.target.canonicalProjectRoot !== 'string'
+      || typeof rpc.baselinePath !== 'string' || !path.isAbsolute(rpc.baselinePath)) {
+      throw guardUnavailableError('resolver_mismatch', 'resolver response lacks complete pinned target provenance');
+    }
+    let guard;
+    try { guard = await loadProjectMemoryGuard(deps); } catch (error) {
+      throw guardUnavailableError('guard_unavailable', error?.message ?? String(error));
+    }
+    const requiredGuardFns = [
+      'ensureSafeTarget', 'acquireOwnershipLock', 'parseManagedOwnership',
+      'verifyLiveForeignOwner', 'mergeOwnership', 'readBaseline',
+    ];
+    if (!guard || requiredGuardFns.some((name) => typeof guard[name] !== 'function')) {
+      throw guardUnavailableError('guard_unavailable', 'project-memory guard module is incomplete');
+    }
+    let targetCheck;
+    try {
+      targetCheck = guard.ensureSafeTarget({
+        target: rpc.target,
+        resolverSource: rpc.resolverSource,
+        trustedCwd: rawCwd,
+        projectDir,
+        stateRoot,
+        homeDir: deps?.home ?? os.homedir(),
+        expectedBaselinePath: rpc.baselinePath,
+      });
+    } catch (error) {
+      throw guardUnavailableError('target_validation_failed', error?.message ?? String(error));
+    }
+    if (!targetCheck || targetCheck.ok !== true || targetCheck.safe !== true) {
+      throw guardUnavailableError(targetCheck?.reason || 'target_unsafe', targetCheck?.reason || 'project memory target failed safety validation');
+    }
+    // Consume ONLY the guard's independently derived canonical paths. RPC
+    // target/baseline claims were assertions inside ensureSafeTarget and are
+    // never used as read/write locations, lock identities, or session slugs.
+    const canonicalTargetPath = targetCheck.path;
+    const canonicalBaselinePath = targetCheck.canonicalBaselinePath;
+    const confirmedBase = targetCheck.base;
+    if (typeof canonicalTargetPath !== 'string' || !path.isAbsolute(canonicalTargetPath) || canonicalTargetPath.includes('\0')
+      || typeof canonicalBaselinePath !== 'string' || !path.isAbsolute(canonicalBaselinePath) || canonicalBaselinePath.includes('\0')
+      || typeof confirmedBase !== 'string' || !path.isAbsolute(confirmedBase) || confirmedBase.includes('\0')
+      || canonicalBaselinePath === canonicalTargetPath) {
+      throw guardUnavailableError('target_validation_failed', 'guard did not return canonical target, baseline, and base paths');
+    }
+    targetPath = canonicalTargetPath;
+    const baselinePath = canonicalBaselinePath;
+    const expectedBase = confirmedBase;
+    let acquired;
+    try {
+      acquired = guard.acquireOwnershipLock({ stateRoot, targetPath, timeoutMs: 5000, pollMs: 50 });
+    } catch (error) {
+      throw guardUnavailableError('lock_failed', error?.message ?? String(error));
+    }
+    if (!acquired || acquired.ok !== true || typeof acquired.release !== 'function') {
+      throw guardUnavailableError(
+        acquired?.code || 'LOCK_UNAVAILABLE',
+        acquired?.reason || acquired?.code || 'could not acquire the project-memory ownership lock',
+        reclaimGuardLockDiagnostic(acquired),
+      );
+    }
+    lock = acquired;
+    let document = null;
+    try {
+      document = fs.readFileSync(targetPath, 'utf8');
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        throw guardUnavailableError('target_read_failed', error?.message ?? String(error));
+      }
+    }
+    let parsed;
+    if (document === null) {
+      parsed = { ok: false, state: 'absent' };
+    } else {
+      try { parsed = guard.parseManagedOwnership(document); } catch (error) {
+        throw guardUnavailableError('ownership_parse_failed', error?.message ?? String(error));
+      }
+    }
+    const parsedState = parsed?.state ?? (parsed?.ok === true && typeof parsed?.block === 'string' ? 'found' : null);
+    if (parsedState !== 'absent' && !(parsedState === 'found' && parsed?.ok === true && typeof parsed.block === 'string')) {
+      throw guardUnavailableError('managed_ownership_unverifiable', parsed?.reason || ('managed block state: ' + String(parsedState ?? 'unknown')));
+    }
+    let preserve = false;
+    let verification = null;
+    if (parsedState === 'found') {
+      const sessionsRoot = path.dirname(baselinePath);
+      try {
+        verification = guard.verifyLiveForeignOwner({
+          block: parsed,
+          sessionsRoot,
+          projectSlug: path.basename(sessionsRoot),
+          ctx: { teamName, sessionId },
+        });
+      } catch (error) {
+        throw guardUnavailableError('ownership_verification_failed', error?.message ?? String(error));
+      }
+      if (!verification || verification.ok !== true) {
+        throw guardUnavailableError('ownership_verification_failed', verification?.reason || 'owner verification did not complete');
+      }
+      const verdict = verification.verdict;
+      const takeover = (verdict === 'self' || verdict === 'none' || verdict === 'ended' || verdict === 'dead')
+        && verification.preserve !== true && verification.takeoverAllowed !== false;
+      preserve = !takeover && (verification.preserve === true || verdict === 'live' || verdict === 'unknown');
+      if (!takeover && !preserve) {
+        throw guardUnavailableError('ownership_verification_ambiguous', verification.reason || ('owner verdict: ' + String(verdict ?? 'unknown')));
+      }
+    }
+    let foreignBlock = null;
+    let foreignOwner = null;
+    let priorBaseline = null;
+    let intendedMode = null;
+    if (preserve) {
+      let stat;
+      try { stat = fs.lstatSync(targetPath); } catch (error) {
+        throw guardUnavailableError('target_stat_failed', error?.message ?? String(error));
+      }
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        throw guardUnavailableError('target_not_regular_file', 'project memory target must be an existing regular file');
+      }
+      intendedMode = stat.mode & 0o777;
+      foreignBlock = parsed.block;
+      const metadata = parsed.metadata && typeof parsed.metadata === 'object' ? parsed.metadata : {};
+      foreignOwner = {
+        team: parsed.team ?? metadata.team ?? verification.owner?.team ?? null,
+        sessionId: parsed.sessionId ?? metadata.sessionId ?? verification.owner?.sessionId ?? null,
+        sessionDir: parsed.sessionDir ?? metadata.sessionDir ?? verification.sessionDir ?? null,
+      };
+      try { priorBaseline = guard.readBaseline(baselinePath); } catch { priorBaseline = null; }
+    }
+    stage = 'upstream';
+    if (!preserve) {
+      // Own, unowned, or provably ended/dead previous owner: the pinned hook
+      // performs its normal write and baseline update under the lock.
+      return await ask(deps, settings, event);
+    }
+    let envelope = null;
+    let askError = null;
+    try {
+      envelope = await ask(deps, settings, event);
+    } catch (error) {
+      askError = error;
+      envelope = adapterEmptyEnvelope(event);
+      if (askError) structuredGuardWarning(logger, 'pact-dsh: upstream session.start evaluation failed', {
+        code: 'UPSTREAM_EVALUATE_FAILED',
+        reason: boundedGuardField(askError?.message ?? String(askError), 512),
+      });
+    }
+    const conflictRecord = {
+      code: 'PACT_PROJECT_MEMORY_CONFLICT',
+      boundary: 'agent/created',
+      target: boundedGuardField(targetPath, 1024),
+      verdict: verification.verdict ?? null,
+      preservedOwner: {
+        team: boundedGuardField(foreignOwner.team ?? 'unknown', 128) || 'unknown',
+        sessionId: boundedGuardField(foreignOwner.sessionId ?? 'unknown', 128) || 'unknown',
+      },
+      currentOwner: { team: teamName, sessionId },
+      action: 'preserved_foreign_owner',
+      bSessionArtifacts: 'preserved',
+    };
+    try {
+      const latestDocument = fs.readFileSync(targetPath, 'utf8');
+      let afterBaseline = null;
+      try { afterBaseline = guard.readBaseline(baselinePath); } catch { afterBaseline = null; }
+      let merged;
+      try {
+        merged = guard.mergeOwnership({
+          currentDocument: latestDocument,
+          foreignBlock,
+          bBaseline: afterBaseline ?? priorBaseline,
+          snapshot: {
+            baselinePath,
+            baseline: priorBaseline,
+            base: expectedBase,
+            path: targetPath,
+            mode: intendedMode,
+            owner: typeof process.getuid === 'function' ? process.getuid() : null,
+          },
+        });
+      } catch (error) {
+        error.restoreCode = 'merge_failed';
+        throw error;
+      }
+      if (!merged || merged.ok !== true || typeof merged.document !== 'string') {
+        const error = new Error(merged?.reason || 'ownership merge refused the latest document');
+        error.restoreCode = 'merge_refused';
+        throw error;
+      }
+      const finalDocument = merged.document;
+      if (!finalDocument.includes(foreignBlock)) {
+        const error = new Error('merged document does not contain the preserved foreign block');
+        error.restoreCode = 'foreign_block_not_preserved';
+        throw error;
+      }
+      // Parity with the pinned guard's utf8/surrogatepass digest for WTF-8 host bytes.
+      const finalHash = typeof guard.sha256Hex === 'function'
+        ? guard.sha256Hex(finalDocument)
+        : createHash('sha256').update(finalDocument, 'utf8').digest('hex');
+      const baseline = merged.baseline;
+      const baselineProblem = !baseline || typeof baseline !== 'object' || Array.isArray(baseline)
+        ? 'baseline missing'
+        : typeof baseline.base !== 'string' || baseline.base !== String(expectedBase)
+          ? 'baseline base does not match the resolved target base'
+          : typeof baseline.path !== 'string' || baseline.path !== targetPath
+            ? 'baseline path does not match the final document path'
+            : baseline.hash !== finalHash
+              ? 'baseline hash does not match the final document'
+              : !(baseline.count === null || Number.isInteger(baseline.count))
+                ? 'baseline count is not null or an integer'
+                : typeof baseline.state !== 'string'
+                  ? 'baseline state is missing'
+                  : null;
+      if (baselineProblem) {
+        const error = new Error(baselineProblem);
+        error.restoreCode = 'baseline_incoherent';
+        throw error;
+      }
+      if (merged.changed === true) {
+        atomicReplaceVerifiedSync(targetPath, finalDocument, intendedMode, (fsp) => {
+          const readback = fsp.readFileSync(targetPath, 'utf8');
+          const stat = fsp.lstatSync(targetPath);
+          if (readback !== finalDocument || !readback.includes(foreignBlock)) {
+            const error = new Error('project memory read-back does not match the merged document');
+            error.restoreCode = 'publish_readback_mismatch';
+            throw error;
+          }
+          if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o777) !== intendedMode) {
+            const error = new Error('project memory mode or file type changed during restore');
+            error.restoreCode = 'publish_mode_mismatch';
+            throw error;
+          }
+        });
+      } else {
+        const readback = fs.readFileSync(targetPath, 'utf8');
+        if (readback !== finalDocument || !readback.includes(foreignBlock)) {
+          const error = new Error('project memory changed while restoring the foreign block');
+          error.restoreCode = 'publish_readback_mismatch';
+          throw error;
+        }
+      }
+      try {
+        fs.mkdirSync(path.dirname(baselinePath), { recursive: true, mode: 0o700 });
+        const baselineText = JSON.stringify(baseline);
+        atomicReplaceVerifiedSync(baselinePath, baselineText, 0o600, (fsp) => {
+          let parsedBaseline;
+          try { parsedBaseline = JSON.parse(fsp.readFileSync(baselinePath, 'utf8')); } catch {
+            const error = new Error('baseline read-back is not valid JSON');
+            error.restoreCode = 'baseline_readback_invalid';
+            throw error;
+          }
+          const stat = fsp.lstatSync(baselinePath);
+          if (!isDeepStrictEqual(parsedBaseline, baseline)) {
+            const error = new Error('baseline read-back differs from the coherent baseline');
+            error.restoreCode = 'baseline_readback_mismatch';
+            throw error;
+          }
+          if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o777) !== 0o600) {
+            const error = new Error('baseline mode or file type is not private');
+            error.restoreCode = 'baseline_mode_mismatch';
+            throw error;
+          }
+        });
+      } catch (error) {
+        if (!error.restoreCode) error.restoreCode = 'baseline_write_failed';
+        throw error;
+      }
+      structuredGuardWarning(logger, 'pact-dsh: PACT_PROJECT_MEMORY_CONFLICT', conflictRecord);
+      if (askError) {
+        structuredGuardWarning(logger, 'pact-dsh: session.start evaluation failed while ownership was preserved', {
+          code: 'PROJECT_MEMORY_SESSION_START_ASK_FAILED',
+          reason: boundedGuardField(askError?.message ?? String(askError)),
+        });
+      }
+      const ownerLabel = conflictRecord.preservedOwner.team + '/' + conflictRecord.preservedOwner.sessionId;
+      const conflictText = decisions.boundAdvisoryText(
+        'PACT_PROJECT_MEMORY_CONFLICT: the project Current Session block remains owned by a foreign PACT team/session ('
+        + ownerLabel + ') that is live or cannot be verified ended. This session (' + teamName + '/' + sessionId
+        + ") kept its own session directory, journal, context and activation. The checkout's CLAUDE.md keeps the foreign owner's exact block plus all other host content. Use a separate checkout or state root for this session, or end the owning session before taking ownership.",
+        decisions.ADVISORY_TEXT_MAX_CHARS,
+      );
+      return appendEnvelopeNotice(envelope, {
+        kind: 'notify',
+        level: 'warning',
+        gate: 'project_memory_guard',
+        text: conflictText,
+      });
+    } catch (error) {
+      const reasonCode = error?.restoreCode || 'restore_failed';
+      const failureRecord = {
+        code: 'PACT_PROJECT_MEMORY_RESTORE_FAILED',
+        boundary: 'agent/created',
+        reasonCode,
+        target: boundedGuardField(targetPath, 1024),
+        verdict: verification?.verdict ?? null,
+        preservedOwner: {
+          team: boundedGuardField(foreignOwner?.team ?? 'unknown', 128) || 'unknown',
+          sessionId: boundedGuardField(foreignOwner?.sessionId ?? 'unknown', 128) || 'unknown',
+        },
+        currentOwner: { team: teamName, sessionId },
+        restored: false,
+        reason: boundedGuardField(error?.message ?? String(error), 768),
+      };
+      structuredGuardWarning(logger, 'pact-dsh: PACT_PROJECT_MEMORY_RESTORE_FAILED', failureRecord);
+      const failureText = decisions.boundAdvisoryText(
+        'PACT_PROJECT_MEMORY_RESTORE_FAILED (' + reasonCode + '): could not restore or verify the foreign project-memory owner block or its drift baseline after session initialization. '
+        + failureRecord.reason + ' Do not treat the shared project memory as owned by this session; use a separate checkout or state root.',
+        decisions.ADVISORY_TEXT_MAX_CHARS,
+      );
+      return appendEnvelopeNotice(envelope, {
+        kind: 'notify',
+        level: 'warning',
+        gate: 'project_memory_guard',
+        text: failureText,
+      });
+    }
+  } catch (error) {
+    if (stage !== 'preflight') throw error;
+    const cause = error?.pactGuardCode || 'project_memory_guard_unavailable';
+    const reason = boundedGuardField(error?.message ?? String(error), 768);
+    const lockDiagnostic = error?.pactLockDiagnostic ? reclaimGuardLockDiagnostic({ ok: false, code: cause, reason, diagnostic: error.pactLockDiagnostic }) : null;
+    structuredGuardWarning(logger, 'pact-dsh: PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE', {
+      code: 'PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE',
+      boundary: 'agent/created',
+      cause,
+      reason,
+      teamName,
+      sessionId,
+      target: targetPath ? boundedGuardField(targetPath, 1024) : null,
+      upstreamHookSkipped: true,
+      projectMemoryChanged: false,
+      ...(lockDiagnostic ? { diagnostic: lockDiagnostic } : {}),
+    });
+    const unavailableText = decisions.boundAdvisoryText(
+      'PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE (' + cause + '): the project-memory ownership guard could not be established, so the ownership-mutating session initialization hook was skipped and no project memory was changed. ' + reason
+      + (lockDiagnostic
+        ? ' A stale-lock reclaim guard was observed at ' + lockDiagnostic.guardPath + ' beside the canonical lock ' + lockDiagnostic.lockPath + ', preventing lock acquisition. Recovery is manual only: ' + lockDiagnostic.manualRecovery
+        : '')
+      + ' Use a healthy checkout/state root before retrying startup.',
+      decisions.ADVISORY_TEXT_MAX_CHARS,
+    );
+    return {
+      v: 1,
+      meta: adapterEnvelopeMeta(event),
+      directives: [{
+        kind: 'notify',
+        level: 'warning',
+        gate: 'project_memory_guard',
+        text: unavailableText,
+      }],
+    };
+  } finally {
+    releaseLock();
   }
 }
 
@@ -1010,6 +1596,182 @@ async function ask(deps, settings, event) {
  */
 function memoryHome(deps) {
   return String(deps?.home ?? '').trim() || undefined;
+}
+
+/** A native team_task_update that a canonical TaskUpdate cannot express. */
+function compositeTaskWriteRefusal(native, rawArgs) {
+  if (native !== 'team_task_update') return null;
+  if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) return null;
+  const has = (key) => Object.prototype.hasOwnProperty.call(rawArgs, key)
+    && rawArgs[key] !== undefined && rawArgs[key] !== null
+    && !(typeof rawArgs[key] === 'string' && rawArgs[key].trim() === '')
+    && !(Array.isArray(rawArgs[key]) && rawArgs[key].length === 0);
+  const ownership = ['owner', 'user', 'agent'].some(has);
+  const dependency = [
+    'blocked_by', 'blockedBy', 'addBlocks', 'addBlockedBy', 'add_blocked_by',
+    'dependencies', 'dependency', 'blockedByAdd', 'addDependencies', 'removeBlockedBy',
+  ].some(has);
+  if (!ownership || !dependency) return null;
+  return 'COMPOSITE_TASK_WRITE_UNREPRESENTABLE: team_task_update combines an ownership change with a dependency mutation in one call; PACT cannot represent that composite write. The call was refused and no task state was changed. Issue separate supported writes (an owner-only update and a dependency-only update), or record explicit metadata instead.';
+}
+
+/** The caller's verified DSH session id, or null when no such path exists. */
+function verifiedSessionIdOf(agent) {
+  const id = agent?.session?.id;
+  if (typeof id !== 'string' || id.trim() === '') return null;
+  return id;
+}
+
+// Track in-flight turn-stopping continuations per verified raw session id.
+// Each handler owns a record in the current Set for that id. Session disposal
+// cancels every record in the Set and removes it from the Map; a record held
+// by a still-running old handler never creates a tombstone or deletes a newer
+// same-id Set. Completed handlers remove only their own record.
+function beginTurnStopContinuation(inFlightBySession, sessionId) {
+  if (!sessionId) return null;
+  let batch = inFlightBySession.get(sessionId);
+  if (!batch) {
+    batch = new Set();
+    inFlightBySession.set(sessionId, batch);
+  }
+  const continuation = { batch, cancelled: false };
+  batch.add(continuation);
+  return continuation;
+}
+
+function isTurnStopContinuationCancelled(continuation) {
+  return continuation !== null && continuation.cancelled === true;
+}
+
+function endTurnStopContinuation(inFlightBySession, sessionId, continuation) {
+  if (!continuation) return;
+  const current = inFlightBySession.get(sessionId);
+  if (current !== continuation.batch) return;
+  current.delete(continuation);
+  if (current.size === 0) inFlightBySession.delete(sessionId);
+}
+
+function cancelTurnStopContinuations(inFlightBySession, sessionId) {
+  if (!sessionId) return;
+  const batch = inFlightBySession.get(sessionId);
+  if (!batch) return;
+  for (const continuation of batch) continuation.cancelled = true;
+  batch.clear();
+  inFlightBySession.delete(sessionId);
+}
+
+const JOBS_LIST_TIMEOUT_MS = 1000;
+const BACKGROUND_TASK_FIELD_MAX = 512;
+
+function boundedTaskField(value, fallback = 'unknown') {
+  if (value === undefined || value === null) return fallback;
+  let text = String(value).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (!text) return fallback;
+  if (text.length > BACKGROUND_TASK_FIELD_MAX) {
+    // Reserve one UTF-16 code unit for the ellipsis. If that boundary falls
+    // between a high and low surrogate of one astral character, exclude the
+    // dangling high surrogate instead of emitting a lone one.
+    let end = BACKGROUND_TASK_FIELD_MAX - 1;
+    const boundaryCode = text.charCodeAt(end - 1);
+    if (boundaryCode >= 0xd800 && boundaryCode <= 0xdbff) end -= 1;
+    text = text.slice(0, end) + '…';
+  }
+  return text;
+}
+
+// Installed DSH rc.4 declares four built-in job producer kinds, and all four
+// differ from (or need checking against) the pinned hook vocabulary:
+// - tool-bash registers kind 'bash' for background commands;
+// - tool-pwsh registers kind 'pwsh' for run_in_background and foreground
+//   promotion;
+// - tool-terminal registers kind 'pty-send' for background terminal commands;
+// - tool-workflow registers kind 'workflow' for workflow jobs.
+// The pinned hooks count only their own allowlisted labels (the lead counts
+// 'shell'; own-process roles also count 'workflow'). Translate only for the
+// hook-facing turn.stop background_tasks frame (never mutate the host JobView):
+// the three shell-producing installed kinds bash, pwsh and pty-send become
+// 'shell', while workflow already uses its pinned name. Genuine upstream
+// vocabulary (shell, subagent, monitor, workflow, 'MCP task') passes through
+// unchanged, as does an unknown kind -- which the pinned counter then leaves
+// uncounted rather than inventing a countable kind.
+const INSTALLED_HOOK_JOB_KIND = Object.freeze({
+  bash: 'shell',
+  pwsh: 'shell',
+  'pty-send': 'shell',
+  workflow: 'workflow',
+});
+
+function hookFacingJobKind(kind) {
+  return typeof kind === 'string' && Object.prototype.hasOwnProperty.call(INSTALLED_HOOK_JOB_KIND, kind)
+    ? INSTALLED_HOOK_JOB_KIND[kind]
+    : kind;
+}
+
+/**
+ * Installed JobViews report an active owned job being stopped as 'stopping'.
+ * The pinned stop hook counts only exact status 'running'. Translate that one
+ * active installed status for hook-facing installed kinds only; terminal
+ * states were already excluded, and unknown kinds/statuses and upstream
+ * vocabulary stay verbatim (observable, uncounted) rather than invented.
+ */
+function hookFacingJobStatus(kind, status) {
+  const installedKind = typeof kind === 'string'
+    && Object.prototype.hasOwnProperty.call(INSTALLED_HOOK_JOB_KIND, kind);
+  return installedKind && status === 'stopping' ? 'running' : status;
+}
+
+/** Normalize one host JobView into a bounded background_tasks entry. */
+function backgroundTaskEntryOf(job, sessionId) {
+  if (!job || typeof job !== 'object' || Array.isArray(job)) return null;
+  if (job.owner !== sessionId) return null;
+  const rawStatus = job.status;
+  const status = (typeof rawStatus === 'string' && rawStatus.trim()) ? rawStatus : 'unknown';
+  // Terminal jobs are over; every other status (including an unrecognized one)
+  // stays active so an unknown state is never silently reported as finished.
+  if (status === 'completed' || status === 'killed' || status === 'failed') return null;
+  return {
+    id: boundedTaskField(job.id),
+    type: boundedTaskField(hookFacingJobKind(job.kind)),
+    status: boundedTaskField(hookFacingJobStatus(job.kind, status)),
+    command: boundedTaskField(job.label, ''),
+  };
+}
+
+/** Resolve ctx.jobs through the safe service accessor and validate list(). */
+function jobsServiceOf(ctx) {
+  if (ctx === null || ctx === undefined) return { ok: false, reason: 'jobs-service-unavailable' };
+  let service;
+  try {
+    service = typeof ctx.get === 'function' ? ctx.get('jobs') : ctx['jobs'];
+  } catch (error) {
+    return { ok: false, reason: 'jobs-service-threw: ' + (error?.message ?? error) };
+  }
+  if (!service || typeof service !== 'object' || typeof service.list !== 'function') {
+    return { ok: false, reason: 'jobs-service-unavailable' };
+  }
+  return { ok: true, service };
+}
+
+/** Await jobs.list(callerSessionId), bounded and never throwing. */
+async function listBackgroundJobs(service, sessionId, timeoutMs = JOBS_LIST_TIMEOUT_MS) {
+  let timer = null;
+  try {
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ __jobsTimeout: true }), timeoutMs);
+      timer?.unref?.();
+    });
+    const listed = await Promise.race([
+      Promise.resolve().then(() => service.list(sessionId)),
+      timeout,
+    ]);
+    if (listed?.__jobsTimeout) return { ok: false, reason: 'jobs-list-timeout' };
+    if (!Array.isArray(listed)) return { ok: false, reason: 'jobs-list-invalid-shape' };
+    return { ok: true, records: listed };
+  } catch (error) {
+    return { ok: false, reason: 'jobs-list-threw: ' + (error?.message ?? error) };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -1604,6 +2366,13 @@ export function wire(ctx, settings, deps) {
   // Bounded by construction: every entry is deleted on the matching end, a
   // restart of the same compaction, or the session's disposal.
   const compactionSummaries = new Map();
+  // One adapter continuation per turn: stop_hook_active reports that the
+  // adapter already steered a continuation for this session+turn. The guard
+  // resets when the turn id changes or a new user step arrives for a turn-less
+  // guard, and session disposal drops the session's retained entry and
+  // cancels every in-flight turn-stopping continuation for that raw id.
+  const turnSteerState = new Map();
+  const turnStopsInFlight = new Map();
 
   // The team lead's session id, learned from the lead's agent/created or from a
   // team/task append (which the host writes to the lead's session only).
@@ -1799,11 +2568,50 @@ export function wire(ctx, settings, deps) {
 
   ctx.on('tools/pre-execute', async (exec, next) => {
     const event = events.toolEvent('tool.pre', exec, ctx);
+    // A07: a native patch is projected to the pinned single-path trackers only
+    // when it unambiguously names one Add/Update File target. Every limited
+    // plan gets one structured warning and no fabricated file_path.
+    let limitedPatch = null;
+    if (exec?.name === 'apply_patch') {
+      const patchPlan = tools.inspectPatchTargets(exec.name, exec.arguments);
+      if (patchPlan.kind === 'limited') {
+        limitedPatch = patchPlan;
+        deps.logger?.warn?.('pact-dsh: PATCH_TRACKING_LIMITED ' + JSON.stringify({
+          code: 'PATCH_TRACKING_LIMITED',
+          boundary: 'tools/pre-execute',
+          native: 'apply_patch',
+          reason: patchPlan.reason,
+          targetCount: patchPlan.targetCount,
+          worktreeGuardMode: decisions.modeOf('worktree_guard', settings),
+        }));
+      }
+    }
     // A stopped teammate must stay stopped: DSH would wake a merely-interrupted
     // agent on the next send, so the tombstone refusal runs before (and
     // independently of) every gate-mode decision.
     const stopped = stoppedSendDenial({ ctx, settings, deps, event, exec });
     if (stopped) return stopped;
+    // A native composite write is invalid on this bridge: refuse it before any
+    // normalization drops a field, with a visible warning and no task mutation.
+    const composite = compositeTaskWriteRefusal(exec?.name, exec?.arguments);
+    if (composite) {
+      deps.logger?.warn?.('pact-dsh: ' + composite);
+      return { kind: 'deny', reason: composite };
+    }
+    // Cold#2: a native patch whose target cannot be tracked unambiguously must
+    // not slip past the pinned worktree guard by dodging file_path tracking.
+    // Under enforcement it is refused before the tool executes; the reason is
+    // adapter-authored and tells the caller how to make the call trackable.
+    if (limitedPatch && decisions.shouldEnforce('worktree_guard', settings)) {
+      return {
+        kind: 'deny',
+        reason: 'PATCH_TRACKING_LIMITED (' + limitedPatch.reason + '): this apply_patch call cannot be '
+          + 'tracked as a single file target, so the worktree guard refused it before execution. '
+          + 'Split the edit into separate apply_patch calls, each with exactly one unambiguous '
+          + 'Add File or Update File header; do not use Delete File, Move to, Rename, Copy, or '
+          + 'multiple files in one patch.',
+      };
+    }
     if (event?.tool?.canonical === 'SendMessage') {
       const target = String(event?.tool?.input?.agent ?? event?.tool?.input?.to ?? '').trim();
       if (target) {
@@ -1827,20 +2635,56 @@ export function wire(ctx, settings, deps) {
       sandboxPolicy:
         event?.tool?.native === 'run_code' ? resolveSandboxPolicy(ctx, exec) : undefined,
     });
+    let policyShadowed = false;
     if (policy) {
       if (decisions.shouldEnforce(policy.rule, settings)) {
         return { kind: 'deny', reason: policy.reason };
       }
       if (decisions.modeOf(policy.rule, settings) === 'shadow') {
+        policyShadowed = true;
         deps.logger?.warn?.(`pact-dsh: PACT would have denied (${policy.rule}): ${policy.reason}`);
       }
     }
-    const envelope = await ask(deps, settings, event);
+    const envelope = await ask(deps, settings, event, { failClosed: true, boundary: 'tools/pre-execute' });
     const { decision, shadowed } = decisions.decidePre(
       decisions.visibleDirectives(envelope.directives ?? [], settings),
       settings,
     );
     if (shadowed) deps.logger?.warn?.(`pact-dsh: ${shadowed}`);
+    // A valid v2 turn_stop intent may ride a deny decision, but only the stop's
+    // own origin gate governs whether it is honored (R17b B-1). The host
+    // PreToolDecision has one supported refusal shape: an enforced origin
+    // appends explicit operator/model guidance to an existing hook deny reason;
+    // never add continue/stopReason/concludeTurn properties. Shadow never
+    // guides or suppresses an unrelated enforced deny, off is silent, and a
+    // legacy stop with no origin is fail-closed: no guidance, no policy guess.
+    const stopIntent = decisions.turnStopOf(envelope);
+    if (stopIntent) {
+      const attribution = decisions.turnStopAttribution(envelope, {});
+      const hook = attribution.hook ?? null;
+      const gate = attribution.gate ?? null;
+      const reason = decisions.boundAdvisoryText(stopIntent.stopReason, decisions.TURN_STOP_REASON_MAX_CHARS);
+      const originMode = stopIntent.gate === null ? null : decisions.modeOf(stopIntent.gate, settings);
+      if (originMode === 'enforce') {
+        if (decision && decision.kind === 'deny') {
+          deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
+            code: 'turn_stop_requested', boundary: 'tools/pre-execute', hook, gate, reason,
+            shadowed: false,
+          }));
+          const guided = decisions.withTurnStopGuidance(decision.reason, stopIntent.stopReason, attribution);
+          return { kind: 'deny', reason: guided };
+        }
+      } else if (originMode === 'shadow') {
+        deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
+          code: 'turn_stop_requested', boundary: 'tools/pre-execute', hook, gate, reason,
+          shadowed: true,
+        }));
+      } else if (originMode !== 'off') {
+        deps.logger?.warn?.('pact-dsh: turn_stop_unattributed ' + JSON.stringify({
+          code: 'turn_stop_unattributed', boundary: 'tools/pre-execute', hook, gate, reason,
+        }));
+      }
+    }
     // G-16: the host owns the approval interaction on a native-ask tool, and a
     // PACT ask would be resolved by the approval seam -- swallowing the host's
     // own plan review. The defer runs AFTER decidePre, so an enforced deny is
@@ -1854,6 +2698,44 @@ export function wire(ctx, settings, deps) {
         `pact-dsh: deferred PACT ask on ${deferred.deferred.tool} (native ask)`,
       );
       return next();
+    }
+    // Additive advisories (inject/notify) are delivered only after the final
+    // decision allowed the call: an enforced or shadowed refusal/defer wins and
+    // suppresses them. Each inject is delivered once, in emitted order; notify
+    // is logging only and is never injected.
+    if (!decision && !shadowed && !policyShadowed) {
+      const advisories = decisions.additivePre(envelope.directives ?? [], settings);
+      const injects = advisories.filter((advisory) => advisory.kind === 'inject');
+      const notices = advisories.filter((advisory) => advisory.kind === 'notify');
+      for (const notice of notices) {
+        deps.logger?.warn?.(
+          `pact-dsh: PACT advisory (${notice.gate ?? 'unknown gate'}): ${notice.text}`,
+        );
+      }
+      if (injects.length) {
+        const sink = exec?.agent?.inject;
+        if (typeof sink !== 'function' || typeof deps.makeMessage !== 'function') {
+          deps.logger?.warn?.('pact-dsh: PACT inject advisory not delivered: exec.agent.inject unavailable ' + JSON.stringify({
+            code: 'INJECT_SINK_UNAVAILABLE',
+            gates: injects.map((item) => item.gate ?? null),
+            textBound: decisions.ADVISORY_TEXT_MAX_CHARS,
+            delivery: 'not_delivered',
+          }));
+        } else {
+          for (const inject of injects) {
+            try {
+              await sink.call(exec.agent, deps.makeMessage(inject.text));
+            } catch (error) {
+              deps.logger?.warn?.('pact-dsh: PACT inject advisory not delivered: ' + JSON.stringify({
+                code: 'INJECT_SINK_FAILED',
+                gate: inject.gate ?? null,
+                reason: String(error?.message ?? error),
+                delivery: 'not_delivered',
+              }));
+            }
+          }
+        }
+      }
     }
     return decision ?? next();
   });
@@ -1874,19 +2756,26 @@ export function wire(ctx, settings, deps) {
     const envelope = await ask(deps, settings, event);
     const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const block = decisions.blockOf(directives);
+    // F-R17-SEC-01: a diagnostic-only shadow block must not hide a later
+    // enforced block. Enforce the first enforced block in emitted order; only
+    // when none is enforced does the first visible shadow block diagnose.
+    const enforcedBlock = directives.find(
+      (directive) => directive?.kind === 'block'
+        && decisions.shouldEnforce(decisions.directiveGate(directive), settings),
+    );
     const messages = decisions
       .injectionsOf(directives)
       .concat(decisions.noticesOf(directives))
       .map((directive) => deps.makeMessage(directive.text));
+    if (enforcedBlock) {
+      return {
+        kind: 'block',
+        feedback: [{ type: 'text', text: enforcedBlock.reason }],
+        additionalContexts: messages,
+      };
+    }
     if (block) {
       const gate = decisions.directiveGate(block);
-      if (decisions.shouldEnforce(gate, settings)) {
-        return {
-          kind: 'block',
-          feedback: [{ type: 'text', text: block.reason }],
-          additionalContexts: messages,
-        };
-      }
       deps.logger?.warn?.(
         `pact-dsh: PACT would have blocked the tool result (${gate ?? 'unknown gate'}): ${block.reason}`,
       );
@@ -1896,12 +2785,26 @@ export function wire(ctx, settings, deps) {
   });
 
   ctx.on('agent/pre-step', async (payload, next) => {
+    // A new user/pre-step entry resets a turn-less continuation guard; a guard
+    // carrying a real turn id is reset by the turn id changing.
+    const preStepSession = verifiedSessionIdOf(payload?.agent);
+    if (preStepSession) {
+      const prior = turnSteerState.get(preStepSession);
+      if (prior && prior.turnKey.endsWith(':__no_turn__')) turnSteerState.delete(preStepSession);
+    }
     const event = events.promptEvent(payload, ctx);
-    const envelope = await ask(deps, settings, event);
+    const envelope = await ask(deps, settings, event, { failClosed: true, boundary: 'agent/pre-step' });
     const directives = decisions.visibleDirectives(envelope.directives ?? [], settings);
     const refusal = decisions.refusalOf(directives);
     const refusalGate = decisions.directiveGate(refusal);
-    if (refusal && decisions.shouldEnforce(refusalGate, settings)) {
+    // Every enforced deny is authoritative, regardless of an earlier shadowed
+    // deny (the same rule decidePre applies). The first shadow refusal is only
+    // the diagnostic when no enforced refusal exists.
+    const enforcedRefusal = directives.find(
+      (directive) => directive?.kind === 'deny'
+        && decisions.shouldEnforce(decisions.directiveGate(directive), settings),
+    );
+    if (enforcedRefusal) {
       return { kind: 'reject' };
     }
     if (refusal) {
@@ -2029,11 +2932,14 @@ export function wire(ctx, settings, deps) {
     const event = events.lifecycleEvent('session.start', payload?.agent, ctx, {
       source: payload?.source,
     });
-    const envelope = await ask(deps, settings, event);
+    const envelope = events.roleOf(ctx, payload?.agent) === 'lead'
+      ? await guardedLeadSessionStart({ ctx, settings, deps, payload, event })
+      : await ask(deps, settings, event);
     // G-58: one doctor-visible forge readiness record per lead activation.
-    // Fire-and-forget, read-only, and never a decision input: no gate or hook
-    // reads this record, and no model-facing tool exposes it. It writes under
-    // the same state root the Python doctor resolves.
+    // Awaited here (bounded by the readiness grace/probe deadlines), read-only,
+    // and never a decision input: no gate or hook reads this record, and no
+    // model-facing tool exposes it. It writes under the same state root the
+    // Python doctor resolves. A typed failure is logged, never thrown onward.
     if (events.roleOf(ctx, payload?.agent) === 'lead') {
       try {
         // S7: only a session-reported cwd may be attributed. events.cwdOf()
@@ -2042,13 +2948,18 @@ export function wire(ctx, settings, deps) {
         // repository-unknown in the probe instead.
         const reportedCwd =
           payload?.agent?.session?.header?.cwd ?? payload?.agent?.cwd ?? null;
-        recordForgeReadinessWhenReady({
+        const readiness = await recordForgeReadinessWhenReady({
           ctx,
           settings,
           cwd: typeof reportedCwd === 'string' && reportedCwd.trim() ? reportedCwd : null,
           sessionId: events.sessionIdOf(payload?.agent),
           logger: deps.logger,
         });
+        if (readiness?.status === 'error') {
+          deps.logger?.warn?.(
+            'pact-dsh: forge readiness probe failed: ' + (readiness.reason ?? 'unknown error'),
+          );
+        }
       } catch (error) {
         deps.logger?.warn?.(
           'pact-dsh: forge readiness probe failed: ' + (error?.message ?? error),
@@ -2153,14 +3064,148 @@ export function wire(ctx, settings, deps) {
     }
   });
 
-  ctx.on('agent/turn-stopping', async (payload) => {
-    const event = events.lifecycleEvent('turn.stop', payload?.agent, ctx);
+  const runTurnStopping = async (payload, sessionId, continuation) => {
+    const agent = payload?.agent;
+    const hasTurn = payload?.turn !== undefined && payload?.turn !== null && String(payload.turn) !== '';
+    const turnKey = sessionId
+      ? sessionId + (hasTurn ? ':turn:' + String(payload.turn) : ':__no_turn__')
+      : null;
+    const priorGuard = sessionId ? turnSteerState.get(sessionId) : undefined;
+    const stopHookActive = Boolean(priorGuard && priorGuard.turnKey === turnKey && priorGuard.steered);
+
+    // Derive caller-owned background work from the host jobs service. Absence,
+    // a throw, a rejected list or a wrong shape is an explicit unknown, never
+    // an invented empty healthy list; the raw payload stays untouched.
+    const turnPayload = { stop_hook_active: stopHookActive };
+    if (Object.prototype.hasOwnProperty.call(payload ?? {}, 'session_crons')) {
+      // Preserve only schedule data the host genuinely supplied; never invent it.
+      turnPayload.session_crons = payload.session_crons;
+    }
+    let entries = null;
+    if (!sessionId) {
+      deps.logger?.warn?.('pact-dsh: JOBS_SERVICE_UNAVAILABLE ' + JSON.stringify({
+        code: 'JOBS_SERVICE_UNAVAILABLE',
+        boundary: 'agent/turn-stopping',
+        reason: 'caller-session-id-unverified',
+      }));
+    } else {
+      const service = jobsServiceOf(ctx);
+      if (!service.ok) {
+        deps.logger?.warn?.('pact-dsh: JOBS_SERVICE_UNAVAILABLE ' + JSON.stringify({
+          code: 'JOBS_SERVICE_UNAVAILABLE',
+          boundary: 'agent/turn-stopping',
+          reason: service.reason,
+        }));
+      } else {
+        const listed = await listBackgroundJobs(service.service, sessionId);
+        if (isTurnStopContinuationCancelled(continuation)) return;
+        if (!listed.ok) {
+          deps.logger?.warn?.('pact-dsh: JOBS_SERVICE_UNAVAILABLE ' + JSON.stringify({
+            code: 'JOBS_SERVICE_UNAVAILABLE',
+            boundary: 'agent/turn-stopping',
+            reason: listed.reason,
+          }));
+        } else {
+          entries = [];
+          for (const job of listed.records) {
+            const entry = backgroundTaskEntryOf(job, sessionId);
+            if (entry) entries.push(entry);
+          }
+          turnPayload.background_tasks = entries;
+          const suppliedCrons = Array.isArray(turnPayload.session_crons) && turnPayload.session_crons.length > 0;
+          if (entries.length > 0 && !suppliedCrons) {
+            deps.logger?.warn?.('pact-dsh: CRON_COVERAGE_UNSUPPORTED ' + JSON.stringify({
+              code: 'CRON_COVERAGE_UNSUPPORTED',
+              boundary: 'agent/turn-stopping',
+              reason: 'host session_crons/schedule coverage is not exposed by this adapter; absent or empty schedule data is not evidence that no follow-up is scheduled',
+              activeJobs: entries.length,
+            }));
+          }
+        }
+      }
+    }
+
+    const event = events.lifecycleEvent('turn.stop', agent, ctx, turnPayload);
     const envelope = await ask(deps, settings, event);
-    const block = decisions.blockOf(decisions.visibleDirectives(envelope.directives ?? [], settings));
-    if (block && decisions.shouldEnforce(decisions.directiveGate(block), settings)) {
-      payload?.agent?.steer?.(deps.makeMessage(block.reason));
+    if (isTurnStopContinuationCancelled(continuation)) return;
+    // At this boundary the host is already stopping. Only a turn_stop whose
+    // own origin gate is enforcing suppresses steering (R17b B-1). A shadowed
+    // origin is diagnostic-only: it never suppresses an enforced block's
+    // steer. An off origin is silent. A legacy stop without origin attribution
+    // fails closed: it is diagnosed distinctly and cannot suppress steering or
+    // provide guidance.
+    const stopIntent = decisions.turnStopOf(envelope);
+    if (stopIntent) {
+      const attribution = decisions.turnStopAttribution(envelope, {});
+      const gate = attribution.gate ?? null;
+      const reason = decisions.boundAdvisoryText(stopIntent.stopReason, decisions.TURN_STOP_REASON_MAX_CHARS);
+      const originMode = stopIntent.gate === null ? null : decisions.modeOf(stopIntent.gate, settings);
+      if (originMode === 'enforce') {
+        deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
+          code: 'turn_stop_requested', boundary: 'agent/turn-stopping',
+          hook: attribution.hook ?? null, gate, reason,
+          hostAlreadyStopping: true,
+        }));
+        return;
+      }
+      if (originMode === 'shadow') {
+        deps.logger?.warn?.('pact-dsh: turn_stop_requested ' + JSON.stringify({
+          code: 'turn_stop_requested', boundary: 'agent/turn-stopping',
+          hook: attribution.hook ?? null, gate, reason,
+          shadowed: true, hostAlreadyStopping: true,
+        }));
+      } else if (originMode !== 'off') {
+        deps.logger?.warn?.('pact-dsh: turn_stop_unattributed ' + JSON.stringify({
+          code: 'turn_stop_unattributed', boundary: 'agent/turn-stopping',
+          hook: attribution.hook ?? null, gate, reason,
+        }));
+      }
+    }
+    const visible = decisions.visibleDirectives(envelope.directives ?? [], settings);
+    const enforcedBlock = visible.find(
+      (directive) => directive?.kind === 'block'
+        && decisions.shouldEnforce(decisions.directiveGate(directive), settings),
+    );
+    const block = decisions.blockOf(visible);
+    if (enforcedBlock) {
+      const gate = decisions.directiveGate(enforcedBlock);
+      if (stopHookActive) {
+        deps.logger?.warn?.('pact-dsh: turn-end steer suppressed: adapter already continued this turn ' + JSON.stringify({
+          code: 'TURN_STEER_LOOP_GUARD', gate: gate ?? null,
+        }));
+        return;
+      }
+      const steer = agent?.steer;
+      if (typeof steer !== 'function' || typeof deps.makeMessage !== 'function') {
+        deps.logger?.warn?.('pact-dsh: turn-end steer unavailable: agent.steer missing ' + JSON.stringify({
+          code: 'STEER_SINK_UNAVAILABLE', gate: gate ?? null, delivery: 'not_delivered',
+        }));
+        return;
+      }
+      const boundedReason = decisions.boundAdvisoryText(enforcedBlock.reason, decisions.ADVISORY_TEXT_MAX_CHARS);
+      if (isTurnStopContinuationCancelled(continuation)) return;
+      try {
+        await steer.call(agent, deps.makeMessage(boundedReason));
+        if (isTurnStopContinuationCancelled(continuation)) return;
+        if (sessionId && turnKey) turnSteerState.set(sessionId, { turnKey, steered: true });
+      } catch (error) {
+        deps.logger?.warn?.('pact-dsh: turn-end steer failed ' + JSON.stringify({
+          code: 'STEER_SINK_FAILED', gate: gate ?? null, delivery: 'not_delivered',
+          reason: String(error?.message ?? error),
+        }));
+      }
     } else if (block) {
       deps.logger?.warn?.(`pact-dsh: PACT would have refused the turn end: ${block.reason}`);
+    }
+  };
+
+  ctx.on('agent/turn-stopping', async (payload) => {
+    const sessionId = verifiedSessionIdOf(payload?.agent);
+    const continuation = beginTurnStopContinuation(turnStopsInFlight, sessionId);
+    try {
+      return await runTurnStopping(payload, sessionId, continuation);
+    } finally {
+      endTurnStopContinuation(turnStopsInFlight, sessionId, continuation);
     }
   });
 
@@ -2187,6 +3232,16 @@ export function wire(ctx, settings, deps) {
     const prefix = String(session?.id ?? '') + ':';
     for (const key of compactionSummaries.keys()) {
       if (key.startsWith(prefix)) compactionSummaries.delete(key);
+    }
+    // Drop this disposed session's own continuation guard. The Session carries
+    // its id directly, so resolve it through the same verified helper used for
+    // set/get without widening the accepted shape or touching other sessions.
+    const disposedSessionId = verifiedSessionIdOf({ session });
+    if (disposedSessionId) {
+      // Invalidate old continuations before deleting the retained guard; a
+      // late resumption must not steer or reinsert state for a reused id.
+      cancelTurnStopContinuations(turnStopsInFlight, disposedSessionId);
+      turnSteerState.delete(disposedSessionId);
     }
     await ask(deps, settings, events.sessionEndEvent(session, ctx));
   });

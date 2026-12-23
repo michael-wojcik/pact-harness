@@ -14,16 +14,27 @@
  * of replacing it.
  */
 
-import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
+import {
+  NAME_PATTERN,
+  readStateDirectory,
+  readStateText,
+  removeStateFile,
+  writeStateFileAtomic,
+} from './state_paths.js';
 
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 
-// Both path segments this module builds are host-owned names, but they still
-// reach the filesystem, so they are validated by allowlist rather than by a
-// denylist: a denylist is always one character behind (`\n` slipped through).
-const NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
+// A mirrored task is one filename component: the canonical id plus '.json'.
+// state_paths caps a leaf at 255 bytes, so the canonical id is capped at 250.
+// NAME_PATTERN admits only ASCII, making its character and UTF-8 byte counts
+// identical. This bound belongs to the task-ID domain itself, so every public
+// boundary refuses an overlong id with the same TypeError before touching the
+// filesystem instead of letting lstat/open surface ENAMETOOLONG.
+const TASK_FILE_SUFFIX = '.json';
+const MAX_TASK_ID_LENGTH = 250;
 
 // Keys that must never be assigned through a computed property: a plain
 // `target['__proto__'] = value` swaps the object's prototype instead of adding
@@ -51,7 +62,6 @@ function mirrorError(code, message) {
 
 // One warning per unreadable file, not one per event.
 const warned = new Set();
-let temporaryCounter = 0;
 
 /**
  * File-system location of one mirrored team's task directory.
@@ -73,6 +83,54 @@ export function tasksDirectory(stateRoot, teamName) {
 }
 
 /**
+ * Trim and validate a task id exactly once at the boundary of every mirror
+ * operation. Only a real string with a NAME_PATTERN stem after trimming, no
+ * longer than MAX_TASK_ID_LENGTH characters, is a task id: padded valid ids
+ * address the same canonical file and payload id, while non-strings,
+ * empty/whitespace ids, separators, NUL, traversal and overlong ids fail
+ * closed before any filesystem call. Internal helpers below receive this
+ * already-normalized id and never re-interpret the raw caller value.
+ */
+function canonicalTaskIdOrNull(taskId) {
+  if (typeof taskId !== 'string') return null;
+  const id = taskId.trim();
+  if (id.length > MAX_TASK_ID_LENGTH || !NAME_PATTERN.test(id)) return null;
+  return id;
+}
+
+function normalizeTaskId(taskId) {
+  const id = canonicalTaskIdOrNull(taskId);
+  if (id === null) {
+    throw new TypeError('pact-dsh: refusing an unsafe task id for the mirror: ' + JSON.stringify(taskId));
+  }
+  return id;
+}
+
+/**
+ * Normalize the two dependency-reference arrays without touching writeScopes.
+ *
+ * A dependency reference names another task in this same mirrored team, so
+ * it must satisfy the direct task-ID domain after trimming. Valid string refs
+ * canonicalize to that id in their original order (including duplicates).
+ * Invalid, non-string and overlong entries are omitted deterministically:
+ * they are never string-coerced, mirrored as refs or used to derive inverse
+ * `blocks` edges, and a corrupt nested value cannot cause a raw fs error.
+ */
+function normalizeDependencyReferences(value) {
+  if (!Array.isArray(value)) return [];
+  const refs = [];
+  for (const entry of value) {
+    const ref = canonicalTaskIdOrNull(entry);
+    if (ref !== null) refs.push(ref);
+  }
+  return refs;
+}
+
+function taskFilePathForId(stateRoot, teamName, id) {
+  return path.join(tasksDirectory(stateRoot, teamName), id + TASK_FILE_SUFFIX);
+}
+
+/**
  * File-system location of one mirrored task.
  *
  * The filename is the task id because that is exactly how the vendored reader
@@ -81,87 +139,54 @@ export function tasksDirectory(stateRoot, teamName) {
  * it; the host mints ids, so a well-formed call never hits it.
  */
 export function taskFilePath(stateRoot, teamName, taskId) {
-  const id = String(taskId ?? '').trim();
-  if (!NAME_PATTERN.test(id)) {
-    throw new TypeError('pact-dsh: refusing an unsafe task id for the mirror: ' + JSON.stringify(taskId));
-  }
-  return path.join(tasksDirectory(stateRoot, teamName), id + '.json');
+  const id = normalizeTaskId(taskId);
+  return taskFilePathForId(stateRoot, teamName, id);
 }
 
 /**
- * Refuse a symlinked component of the team-directory path.
+ * Read one mirrored task through the confined state primitives.
  *
- * Only the task file itself used to be lstat'ed; the two bridge-created
- * components above it (`tasks` and `tasks/<team>`) were still followed, so a
- * planted link made mkdir/chmod/write land inside an attacker-chosen victim
- * directory (and the 0700 chmod retightened it). Refuse before any mutation.
- * The state root is deliberately NOT checked: it is operator-owned and may
- * legitimately be a symlink (PACT_HOME can be), and the vendored hooks read
- * through it too.
- *
- * lstat, not stat: the link itself is visible without following it. The window
- * between this check and the write is the path-based API's usual TOCTOU limit;
- * the bridge trusts its own state root, and this refusal removes the
- * pre-planted-link attack the P1 probe describes.
+ * The operator-owned state root may be a symlink alias, but every component
+ * below it (tasks, tasks/<team>, the leaf) must be a real adapter-owned entry.
+ * The empty read keeps this module's contract (absent/corrupt/unsafe reads as
+ * {}) and never throws into the hook callers that consume it.
  */
-function refuseSymlinkedComponents(stateRoot, teamName) {
-  const root = String(stateRoot);
-  const components = [path.join(root, 'tasks'), tasksDirectory(stateRoot, teamName)];
-  for (const component of components) {
-    let stat;
-    try {
-      stat = lstatSync(component);
-    } catch (error) {
-      if (error?.code === 'ENOENT') continue;
-      // A link cycle in the chain is the same class of failure.
-      if (error?.code === 'ELOOP') {
-        throw mirrorError(
-          SYMLINKED_COMPONENT,
-          'pact-dsh: refusing a symlinked task-mirror path component: ' + component,
-        );
-      }
-      throw error;
-    }
-    if (stat.isSymbolicLink()) {
-      throw mirrorError(
-        SYMLINKED_COMPONENT,
-        'pact-dsh: refusing a symlinked task-mirror path component: ' + component,
-      );
-    }
-  }
-}
-
-/** Read one mirrored task; absent, corrupt or unsafe reads as {} (logged once). */
-export function readTaskFile(stateRoot, teamName, taskId, logger) {
+function readTaskById(stateRoot, teamName, id, logger) {
   let file;
   try {
-    file = taskFilePath(stateRoot, teamName, taskId);
-    // G-49: the write and remove paths have refused a symlinked tasks or
-    // tasks/<team> component since P3; the read path must not follow one
-    // either, or a planted link could feed the bridge a victim's task data.
-    // The empty read keeps this module's contract (absent/corrupt/unsafe reads
-    // as {}) and never throws into the hook callers that consume it.
-    refuseSymlinkedComponents(stateRoot, teamName);
-  } catch (error) {
-    if (error?.code === SYMLINKED_COMPONENT && file && !warned.has(file)) {
-      warned.add(file);
-      logger?.warn?.(
-        'pact-dsh: refusing to read the task mirror through a symlinked path component (MIRROR_SYMLINKED_COMPONENT): ' +
-          file,
-      );
-    }
-    return {};
-  }
-  try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    file = taskFilePathForId(stateRoot, teamName, id);
+    const text = readStateText(stateRoot, ['tasks', teamName, id + TASK_FILE_SUFFIX]);
+    if (text === null) return {};
+    const parsed = JSON.parse(text);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch (error) {
-    if (error?.code !== 'ENOENT' && !warned.has(file)) {
+    if (!file) return {};
+    if (error?.code === SYMLINKED_COMPONENT || error?.code === 'ELOOP') {
+      if (!warned.has(file)) {
+        warned.add(file);
+        logger?.warn?.(
+          'pact-dsh: refusing to read the task mirror through a symlinked path component (MIRROR_SYMLINKED_COMPONENT): ' +
+            file,
+        );
+      }
+    } else if (!warned.has(file)) {
       warned.add(file);
       logger?.warn?.('pact-dsh: unreadable task mirror ' + file + ': ' + (error?.message ?? error));
     }
     return {};
   }
+}
+
+export function readTaskFile(stateRoot, teamName, taskId, logger) {
+  let id;
+  try {
+    id = normalizeTaskId(taskId);
+  } catch {
+    // An invalid id cannot name a mirrored file; the empty read is the
+    // fail-closed contract of this read path.
+    return {};
+  }
+  return readTaskById(stateRoot, teamName, id, logger);
 }
 
 /**
@@ -175,21 +200,24 @@ export function readTaskFile(stateRoot, teamName, taskId, logger) {
  * this task is something this task blocks. O(n) over a small team directory; a
  * missing directory is an empty list.
  */
-function derivedBlocks(stateRoot, teamName, taskId, logger) {
-  const id = String(taskId ?? '');
+function derivedBlocks(stateRoot, teamName, id, logger) {
   let names;
   try {
-    names = readdirSync(tasksDirectory(stateRoot, teamName));
+    const listed = readStateDirectory(stateRoot, ['tasks', teamName]);
+    if (listed === null) return [];
+    names = listed;
   } catch {
+    // Refused symlinked/non-directory parents or unsafe leaves contribute no
+    // dependency edges; each sibling read below is confined on its own.
     return [];
   }
   const blocks = [];
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
     const siblingId = name.slice(0, -'.json'.length);
-    if (!NAME_PATTERN.test(siblingId) || siblingId === id) continue;
-    const sibling = readTaskFile(stateRoot, teamName, siblingId, logger);
-    const blockedBy = Array.isArray(sibling.blockedBy) ? sibling.blockedBy.map(String) : [];
+    if (siblingId.length > MAX_TASK_ID_LENGTH || !NAME_PATTERN.test(siblingId) || siblingId === id) continue;
+    const sibling = readTaskById(stateRoot, teamName, siblingId, logger);
+    const blockedBy = normalizeDependencyReferences(sibling.blockedBy);
     if (blockedBy.includes(id)) blocks.push(siblingId);
   }
   blocks.sort();
@@ -262,7 +290,23 @@ function mergeOnWrite(current, task, options) {
       const prior = metadataObject(options.priorMetadata);
       const onDisk = metadataObject(base.metadata);
       for (const [key, value] of Object.entries(onDisk)) {
-        if (!Object.prototype.hasOwnProperty.call(prior, key)) hookAdded[key] = value;
+        if (!Object.prototype.hasOwnProperty.call(prior, key)) {
+          // Preserve a vendored hook addition even when its key is
+          // '__proto__': assignment would hit the prototype setter and
+          // silently drop the data. Define an own enumerable data property
+          // instead; object spread below then carries it into base.metadata
+          // without changing either object's prototype.
+          if (DANGEROUS_KEYS.has(key)) {
+            Object.defineProperty(hookAdded, key, {
+              value,
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+          } else {
+            hookAdded[key] = value;
+          }
+        }
       }
     }
     base.metadata = { ...hookAdded, ...metadataObject(board.metadata) };
@@ -282,17 +326,26 @@ function mergeOnWrite(current, task, options) {
  * must create no directory, retighten no victim directory, and leave an
  * existing mirror byte-identical.
  */
-export function writeTaskFile(stateRoot, teamName, task, options = {}) {
-  const file = taskFilePath(stateRoot, teamName, task?.id);
-  refuseSymlinkedComponents(stateRoot, teamName);
+function writeTaskById(stateRoot, teamName, id, task, options) {
+  const file = taskFilePathForId(stateRoot, teamName, id);
+  // Refuse a symlinked leaf before any read/mutation; the confined atomic
+  // writer repeats the no-follow validation below this check too.
+  refuseSymlinkedTaskFile(file);
   // G-33 board-SSOT merge-on-write (ruling A): re-read immediately before
   // composing, so a vendored hook back-write that landed after the caller's
   // read is merged rather than overwritten. The board revision wins every
   // board field; hook-added metadata keys survive; blocks is derived from the
   // mirrored team graph.
-  const current = readTaskFile(stateRoot, teamName, task?.id);
+  const current = readTaskById(stateRoot, teamName, id);
   const payload = mergeOnWrite(current, task, options);
-  payload.blocks = derivedBlocks(stateRoot, teamName, task?.id);
+  // The mirrored record carries the same canonical id as its filename even
+  // when the caller handed us a padded valid id.
+  payload.id = id;
+  // Direct writes bypass canonicalTask, and a merge may carry a legacy value
+  // from disk. Normalize blockedBy here too so padded refs are written in
+  // canonical form and invalid/non-string/overlong entries are never mirrored.
+  payload.blockedBy = normalizeDependencyReferences(payload.blockedBy);
+  payload.blocks = derivedBlocks(stateRoot, teamName, id);
   const depth = metadataDepth(payload.metadata);
   if (depth > MAX_METADATA_DEPTH) {
     throw mirrorError(
@@ -305,28 +358,21 @@ export function writeTaskFile(stateRoot, teamName, task, options = {}) {
         file,
     );
   }
-  const directory = path.dirname(file);
-  mkdirSync(directory, { recursive: true, mode: DIR_MODE });
-  // mkdir's mode is filtered by umask and does nothing to an existing directory,
-  // so tighten a pre-existing tasks/{team} directory on every write.
-  chmodSync(directory, DIR_MODE);
-  temporaryCounter += 1;
-  const temporary = file + '.tmp-' + process.pid + '-' + temporaryCounter;
-  let created = false;
-  try {
-    // 'wx' is O_CREAT|O_EXCL: it never follows a path that already exists
-    // (including an attacker-planted symlink), and fails instead of truncating
-    // whatever the path points at.
-    writeFileSync(temporary, JSON.stringify(payload, null, 2) + '\n', { mode: FILE_MODE, flag: 'wx' });
-    created = true;
-    refuseSymlinkedTaskFile(file);
-    renameSync(temporary, file);
-    created = false;
-  } finally {
-    // A failed write or rename must not leave the temp payload behind.
-    if (created) rmSync(temporary, { force: true });
-  }
+  // The confined writer validates/creates tasks and tasks/<team> as real 0700
+  // owned directories (repairing a pre-existing group-readable mode), writes a
+  // unique same-directory O_EXCL|O_NOFOLLOW 0600 temp, fsyncs, rechecks the leaf
+  // and atomically renames. A refused write creates/tightens nothing unsafe.
+  // Its default name is cryptographically random, so no caller-supplied or
+  // predictable temporary suffix can be pre-planted by another process.
+  writeStateFileAtomic(stateRoot, ['tasks', teamName, id + TASK_FILE_SUFFIX], JSON.stringify(payload, null, 2) + '\n', {
+    mode: FILE_MODE,
+  });
   return file;
+}
+
+export function writeTaskFile(stateRoot, teamName, task, options = {}) {
+  const id = normalizeTaskId(task?.id);
+  return writeTaskById(stateRoot, teamName, id, task, options);
 }
 
 /** Refuse to replace a task path that is itself a symlink. */
@@ -345,17 +391,26 @@ function refuseSymlinkedTaskFile(file) {
 }
 
 /** Remove one mirrored task (a deleted board revision has no file). */
-export function removeTaskFile(stateRoot, teamName, taskId) {
+function removeTaskById(stateRoot, teamName, id) {
   try {
-    // Removing through a symlinked component would unlink a victim's file, so
-    // the write path's refusal applies here too — as a quiet no-op: cleanup
-    // must never throw and never touch the victim (the board is the source of
-    // truth; a refused removal leaves the stale mirror for a later repair).
-    refuseSymlinkedComponents(stateRoot, teamName);
-    rmSync(taskFilePath(stateRoot, teamName, taskId), { force: true });
+    // The confined remover refuses symlinked components/leaf without following
+    // or unlinking the victim; cleanup is a quiet no-op on any refusal. The
+    // board is the source of truth, so a stale mirror waits for a later repair.
+    removeStateFile(stateRoot, ['tasks', teamName, id + TASK_FILE_SUFFIX]);
   } catch {
     // An unsafe id never produced a file, so there is nothing to remove.
   }
+}
+
+export function removeTaskFile(stateRoot, teamName, taskId) {
+  let id;
+  try {
+    id = normalizeTaskId(taskId);
+  } catch {
+    // An invalid id never produced a file, so there is nothing to remove.
+    return;
+  }
+  removeTaskById(stateRoot, teamName, id);
 }
 
 /**
@@ -381,13 +436,13 @@ export function canonicalTask(source, metadata) {
   const meta = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
   const list = (value) => (Array.isArray(value) ? value.map(String) : []);
   return {
-    id: String(source?.id ?? ''),
+    id: normalizeTaskId(source?.id ?? ''),
     subject: String(source?.subject ?? ''),
     description: String(source?.description ?? ''),
     status: String(source?.status ?? 'pending'),
     owner: ownerNameOf(source),
-    blockedBy: list(source?.blockedBy),
-    blocks: list(source?.blocks),
+    blockedBy: normalizeDependencyReferences(source?.blockedBy),
+    blocks: normalizeDependencyReferences(source?.blocks),
     writeScopes: list(source?.writeScopes),
     revision: Number.isFinite(source?.revision) ? source.revision : 0,
     metadata: { ...meta },
@@ -440,15 +495,17 @@ export function mergeMetadata(current, patch, { replace = false } = {}) {
  * and the caller skips its dispatch: never dispatch without the file.
  */
 export function claimCompletion(stateRoot, teamName, task, logger) {
-  const id = task?.id;
-  if (!id) return { previous: undefined, transitioned: false, task: undefined };
-  const prior = readTaskFile(stateRoot, teamName, id, logger);
+  if (!task || task.id === undefined || task.id === null) {
+    return { previous: undefined, transitioned: false, task: undefined };
+  }
+  const id = normalizeTaskId(task.id);
+  const prior = readTaskById(stateRoot, teamName, id, logger);
   if (task.status === 'deleted') {
-    removeTaskFile(stateRoot, teamName, id);
+    removeTaskById(stateRoot, teamName, id);
     return { previous: prior.status, transitioned: false, task: undefined };
   }
-  const next = canonicalTask(task, prior.metadata ?? {});
-  writeTaskFile(stateRoot, teamName, next, { priorMetadata: prior.metadata });
+  const next = canonicalTask({ ...task, id }, prior.metadata ?? {});
+  writeTaskById(stateRoot, teamName, id, next, { priorMetadata: prior.metadata });
   return {
     previous: prior.status,
     transitioned: prior.status !== 'completed' && next.status === 'completed',

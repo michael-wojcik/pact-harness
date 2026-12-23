@@ -41,6 +41,7 @@ REQUIRED_SURFACES = (
     "PreCompact",
     "custom_instructions rendering",
     "GUI compact on DSH",
+    "SubagentStop validation on DSH",
 )
 
 
@@ -108,7 +109,12 @@ AVAILABILITY_DIRECTIONS = {
     "Not shipped on any host": "not-shipped",
     "Native plan mode on both hosts": "native-plan-mode",
     "Human step on DSH": "human-step",
+    # D8: product-scope-only label for the DSH SubagentStop boundary. Only a
+    # product-scope row may carry it; a capability/event-coverage row with it
+    # is rejected rather than validated as a claim direction.
+    "No SubagentStop control channel on DSH": "no-subagentstop-control",
 }
+PRODUCT_SCOPE_ONLY_DIRECTIONS = frozenset({"no-subagentstop-control"})
 
 
 def _availability_direction(availability: str) -> str:
@@ -171,6 +177,7 @@ def test_a_product_scope_phrase_cannot_validate_as_a_claim_direction() -> None:
 def test_every_row_has_a_known_kind() -> None:
     for row in _table_rows():
         assert row["Kind"] in KINDS, f"unknown kind for {row['Surface']!r}: {row['Kind']!r}"
+        _assert_kind_availability(row)
 
 
 def test_required_surfaces_are_declared() -> None:
@@ -278,6 +285,7 @@ def test_availability_directions_are_exhaustive() -> None:
             "not-shipped",
             "native-plan-mode",
             "human-step",
+            "no-subagentstop-control",
         }
     assert _availability_direction("Claude Code only; DSH declared unsupported") == "claude-only"
     # Mutation control: an unknown leading family is an error naming the phrase.
@@ -328,3 +336,77 @@ def test_a_claude_only_row_cannot_be_claimed_on_dsh(monkeypatch) -> None:
     monkeypatch.setattr(module, "_claims", lambda adapter_id: fake[adapter_id])
     with pytest.raises(AssertionError, match="absent on DSH"):
         _assert_availability(Capability.NATIVE_TRANSCRIPT, "Claude Code only")
+
+def _assert_kind_availability(row: dict[str, str]) -> str:
+    """Validate one table row's availability label against its declaration kind."""
+    direction = _availability_direction(row["Availability"])
+    if direction in PRODUCT_SCOPE_ONLY_DIRECTIONS and row["Kind"] != "product-scope":
+        raise AssertionError(
+            f"{row['Surface']!r}: availability {row['Availability']!r} is a "
+            f"product-scope-only phrase and cannot label a {row['Kind']!r} row"
+        )
+    return direction
+
+
+def test_d8_product_scope_row_cites_literals() -> None:
+    """D8: the SubagentStop boundary is product scope, cited in docs AND matrix."""
+    rows = [
+        row for row in _table_rows()
+        if row["Surface"].startswith("SubagentStop validation on DSH")
+    ]
+    assert len(rows) == 1, rows
+    row = rows[0]
+    assert row["Kind"] == "product-scope"
+    assert "Capability." not in row["Declared where"], "no capability enum is fabricated"
+    assert _availability_direction(row["Availability"]) == "no-subagentstop-control"
+    citations = [part.strip() for part in row["Declared where"].split(" + ")]
+    sources: set[str] = set()
+    for citation in citations:
+        source, separator, literal = citation.partition("::")
+        assert separator, f"citation {citation!r} must be 'path::literal'"
+        source = source.strip().strip("`")
+        literal = literal.strip().strip("`")
+        sources.add(source)
+        target = _repo_root() / source
+        assert target.is_file(), f"citation file does not exist: {source!r}"
+        text = target.read_text(encoding="utf-8")
+        assert literal in text, f"{source!r} does not contain {literal!r}"
+        for token in (
+            "SubagentStop control channel",
+            "transcript",
+            "last_assistant_message",
+            "background_tasks",
+            "stop_hook_active",
+            "validate_handoff",
+        ):
+            assert token in literal, f"D8 disclosure lost {token!r}: {literal!r}"
+    assert sources == {"docs/platforms/dsh.md", "docs/conformance/claim-matrix.json"}
+    dsh_doc = (_repo_root() / "docs/platforms/dsh.md").read_text(encoding="utf-8")
+    for phrase in (
+        "documentation declaration only: the adapter deliberately emits no runtime warning",
+        "installed optional camelCase `lastAssistantMessage`",
+        "is not forwarded either",
+        "absence is not overclaimed as meaningful",
+    ):
+        assert phrase in dsh_doc, phrase
+    assert "documentation-level only" in row["Consequence"]
+    assert "emits no runtime warning" in row["Consequence"]
+
+
+def test_d8_product_scope_label_is_rejected_on_the_wrong_kind() -> None:
+    """The precise D8 availability phrase only validates a product-scope row."""
+    for row in _table_rows():
+        assert _assert_kind_availability(row) == _availability_direction(row["Availability"])
+    fake = {
+        "Surface": "fake capability",
+        "Kind": "capability",
+        "Availability": "No SubagentStop control channel on DSH",
+    }
+    with pytest.raises(AssertionError, match="product-scope-only phrase"):
+        _assert_kind_availability(fake)
+    # An unsupported phrase with the wrong wording is an unknown label, never
+    # a silent pass or a downgraded claim direction.
+    with pytest.raises(AssertionError, match="unknown availability phrase"):
+        _assert_kind_availability({**fake, "Kind": "product-scope", "Availability": "No SubagentStop channel"})
+    with pytest.raises(AssertionError, match="product-scope phrase"):
+        _assert_availability(Capability.NATIVE_TRANSCRIPT, "No SubagentStop control channel on DSH")

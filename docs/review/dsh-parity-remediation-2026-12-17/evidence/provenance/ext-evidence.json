@@ -1,0 +1,518 @@
+{
+  "schemaVersion": 1,
+  "kind": "dsh-parity-external-evidence-provenance",
+  "generatedAtUtc": "2026-12-22T07:38:52Z",
+  "frozenEvidenceMode": "real_read_only_worktree",
+  "frozenEvidenceRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16/docs/review/dsh-behavioral-parity-2026-12-16",
+  "frozenAnalysisRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16",
+  "frozenCommit": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+  "frozenNamespace": "docs/review/dsh-behavioral-parity-2026-12-16",
+  "oldReceipts": [
+    {
+      "receiptId": "RCPT-L8-015",
+      "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-015.json",
+      "sha256": "e2807ce1114f88b1f1a5c874a0fa06fb7b64d2892eac2c4996cd20dc4cc31722",
+      "rows": [
+        "TASK-01-mirror-write-through"
+      ],
+      "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+      "declaredFixturePaths": [
+        "scripts/record.mjs",
+        "scripts/probes/task01.mjs"
+      ],
+      "declaredFixtureSha256All": [
+        "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+        "5700206538390fcb37d2586e6a6df79d9421d7b38349622c2a70e35a90c70225"
+      ],
+      "declaredScriptPath": "scripts/record.mjs",
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "oldReceiptComparison": "match",
+      "disposition": "closed_documented_external_limit",
+      "declaredBytesRetainedInFrozen": true,
+      "retainedInFrozenReferenceFiles": [
+        "probes/l8-tasks-handoff-wake/scripts/record-rev1.mjs",
+        "verification/second/replay-l8/source-scripts/record-rev1.mjs"
+      ],
+      "declaredBytesRetainedInNewArchive": false,
+      "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive"
+    },
+    {
+      "receiptId": "RCPT-L8-016",
+      "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-016.json",
+      "sha256": "935a74e7e5fafa0a138113cbede5e08fee8ffa35fb3ed07377b04c3ac18416f5",
+      "rows": [
+        "TASK-02-metadata-merge"
+      ],
+      "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+      "declaredFixturePaths": [
+        "scripts/record.mjs",
+        "scripts/probes/task02.mjs"
+      ],
+      "declaredFixtureSha256All": [
+        "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+        "0bd7ce8cc2d5746a6fdec84ba34b277a11bc6781ab2980645e527d6920517a9f"
+      ],
+      "declaredScriptPath": "scripts/record.mjs",
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "oldReceiptComparison": "match",
+      "disposition": "closed_documented_external_limit",
+      "declaredBytesRetainedInFrozen": true,
+      "retainedInFrozenReferenceFiles": [
+        "probes/l8-tasks-handoff-wake/scripts/record-rev1.mjs",
+        "verification/second/replay-l8/source-scripts/record-rev1.mjs"
+      ],
+      "declaredBytesRetainedInNewArchive": false,
+      "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive"
+    },
+    {
+      "receiptId": "RCPT-L8-017",
+      "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-017.json",
+      "sha256": "c01a084be975ac324d1cf7f3eed0b6d11f35bcc92795cb1aec778cfcfbe47736",
+      "rows": [
+        "LIF-01-stop-agent-taskstop"
+      ],
+      "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+      "declaredFixturePaths": [
+        "scripts/record.mjs",
+        "scripts/probes/lif01.mjs"
+      ],
+      "declaredFixtureSha256All": [
+        "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+        "28d3b5a7b555b7ced2998b1211aac2292c411d86b60a8dca47a4492c39929673"
+      ],
+      "declaredScriptPath": "scripts/record.mjs",
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "oldReceiptComparison": "match",
+      "disposition": "closed_documented_external_limit",
+      "declaredBytesRetainedInFrozen": true,
+      "retainedInFrozenReferenceFiles": [
+        "probes/l8-tasks-handoff-wake/scripts/record-rev1.mjs",
+        "verification/second/replay-l8/source-scripts/record-rev1.mjs"
+      ],
+      "declaredBytesRetainedInNewArchive": false,
+      "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive"
+    },
+    {
+      "receiptId": "RCPT-L8-018",
+      "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-018.json",
+      "sha256": "3690f18cc370abecf585c36cb8353844d3e190e4faced6eaa9289a3bd43f98a4",
+      "rows": [
+        "LIF-02-wake-ledger"
+      ],
+      "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+      "declaredFixturePaths": [
+        "scripts/record.mjs",
+        "scripts/probes/lif02.mjs"
+      ],
+      "declaredFixtureSha256All": [
+        "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+        "3acc967d1a5dcb53dc4d833804361eb0979a939385ecb3b52b692c9bca1ecde6"
+      ],
+      "declaredScriptPath": "scripts/record.mjs",
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "oldReceiptComparison": "match",
+      "disposition": "closed_documented_external_limit",
+      "declaredBytesRetainedInFrozen": true,
+      "retainedInFrozenReferenceFiles": [
+        "probes/l8-tasks-handoff-wake/scripts/record-rev1.mjs",
+        "verification/second/replay-l8/source-scripts/record-rev1.mjs"
+      ],
+      "declaredBytesRetainedInNewArchive": false,
+      "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive"
+    },
+    {
+      "receiptId": "RCPT-L8-019",
+      "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-019.json",
+      "sha256": "773c346bf9395afecfc95025abd77038c74d12733f26c6d2bf081163dfe0fea8",
+      "rows": [
+        "LIF-03-adoption-reconcile"
+      ],
+      "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+      "declaredFixturePaths": [
+        "scripts/record.mjs",
+        "scripts/probes/lif03.mjs"
+      ],
+      "declaredFixtureSha256All": [
+        "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+        "81c68a1589f388a311c6a8b8d0bd5f34dc2eb7a598b03d35adeb5fb4dbdd9ac0"
+      ],
+      "declaredScriptPath": "scripts/record.mjs",
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "oldReceiptComparison": "match",
+      "disposition": "closed_documented_external_limit",
+      "declaredBytesRetainedInFrozen": true,
+      "retainedInFrozenReferenceFiles": [
+        "probes/l8-tasks-handoff-wake/scripts/record-rev1.mjs",
+        "verification/second/replay-l8/source-scripts/record-rev1.mjs"
+      ],
+      "declaredBytesRetainedInNewArchive": false,
+      "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive"
+    },
+    {
+      "receiptId": "RCPT-L8-020",
+      "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-020.json",
+      "sha256": "ee9796dde43ed95591895811e9532e130324bd798d1af3fc972e504b1ae88dc7",
+      "rows": [
+        "HOOK-agent_handoff_emitter"
+      ],
+      "declaredFixtureSha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+      "declaredFixturePaths": [
+        "scripts/record.mjs",
+        "scripts/probes/hook_emitter.mjs"
+      ],
+      "declaredFixtureSha256All": [
+        "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+        "fc63a8e184e8047f6a306de26a9608103c9d5dd97d0fce9fb9ae9710666d3291"
+      ],
+      "declaredScriptPath": "scripts/record.mjs",
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "oldReceiptComparison": "match",
+      "disposition": "closed_documented_external_limit",
+      "declaredBytesRetainedInFrozen": true,
+      "retainedInFrozenReferenceFiles": [
+        "probes/l8-tasks-handoff-wake/scripts/record-rev1.mjs",
+        "verification/second/replay-l8/source-scripts/record-rev1.mjs"
+      ],
+      "declaredBytesRetainedInNewArchive": false,
+      "byteRetentionStatus": "retained_as_historical_reference_outside_execution_archive"
+    },
+    {
+      "receiptId": "RCPT-L8-025",
+      "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-025.json",
+      "sha256": "0a4336768b94b71d2f3280f7eb2daf5369a581cb48193455952a4944722cee88",
+      "rows": [
+        "LIF-HANDOFF-DISPATCH"
+      ],
+      "declaredFixtureSha256": "5b4085694d5720f910b1aae7cb331d9c2d94cf243654ade5ec4c479bcbdd661a",
+      "declaredFixturePaths": [
+        "scripts/record.mjs",
+        "scripts/probes/lif_handoff.mjs"
+      ],
+      "declaredFixtureSha256All": [
+        "5b4085694d5720f910b1aae7cb331d9c2d94cf243654ade5ec4c479bcbdd661a",
+        "f6ad5ada59c0f58574f39cf21cab23f947d89cc4ae4571572fe409c905c759c1"
+      ],
+      "declaredScriptPath": "scripts/record.mjs",
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "oldReceiptComparison": "match",
+      "disposition": "closed_documented_external_limit",
+      "declaredBytesRetainedInFrozen": false,
+      "retainedInFrozenReferenceFiles": [],
+      "declaredBytesRetainedInNewArchive": false,
+      "byteRetentionStatus": "unretained_intermediate_revision_bytes_absent"
+    },
+    {
+      "receiptId": "RCPT-L8-027",
+      "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-027.json",
+      "sha256": "ca793a7daeef784d154b046d5c49de81c51e74bd0404a472d62fb38ed7c93f32",
+      "rows": [
+        "HOOK-task_lifecycle_gate"
+      ],
+      "declaredFixtureSha256": "0178108b26c87b5d304559556c26d918df3423ebc2ccc691a0964ce3471eaa4d",
+      "declaredFixturePaths": [
+        "scripts/record.mjs",
+        "scripts/probes/hook_lifecycle.mjs"
+      ],
+      "declaredFixtureSha256All": [
+        "0178108b26c87b5d304559556c26d918df3423ebc2ccc691a0964ce3471eaa4d",
+        "1a280100512180bbbd496e916c837046a2eed41f78da4ef3141c01d0a06576b9"
+      ],
+      "declaredScriptPath": "scripts/record.mjs",
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "oldReceiptComparison": "match",
+      "disposition": "closed_documented_external_limit",
+      "declaredBytesRetainedInFrozen": false,
+      "retainedInFrozenReferenceFiles": [],
+      "declaredBytesRetainedInNewArchive": false,
+      "byteRetentionStatus": "unretained_intermediate_revision_bytes_absent"
+    },
+    {
+      "receiptId": "RCPT-L8-029",
+      "relativePath": "probes/l8-tasks-handoff-wake/receipts/RCPT-L8-029.json",
+      "sha256": "5c87a56cbf97a48c84dcbd80b5afa8db28871ea2d1092e38dcd83f51246c9a54",
+      "rows": [
+        "HOOK-session_end"
+      ],
+      "declaredFixtureSha256": "422e8960f17757a32384abc9cb78e7ae0a808071c5b5e10a3b6893704c064bce",
+      "declaredFixturePaths": [
+        "scripts/record.mjs",
+        "scripts/probes/hook_session_end.mjs"
+      ],
+      "declaredFixtureSha256All": [
+        "422e8960f17757a32384abc9cb78e7ae0a808071c5b5e10a3b6893704c064bce",
+        "fab89c1244975e86876742a5481817da8b9937d0e4b33a87d3cf42d8972ab7c4"
+      ],
+      "declaredScriptPath": "scripts/record.mjs",
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "oldReceiptComparison": "match",
+      "disposition": "closed_documented_external_limit",
+      "declaredBytesRetainedInFrozen": false,
+      "retainedInFrozenReferenceFiles": [],
+      "declaredBytesRetainedInNewArchive": false,
+      "byteRetentionStatus": "unretained_intermediate_revision_bytes_absent"
+    }
+  ],
+  "oldReceiptCount": 9,
+  "declaredHashes": [
+    {
+      "sha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+      "receiptIds": [
+        "RCPT-L8-015",
+        "RCPT-L8-016",
+        "RCPT-L8-017",
+        "RCPT-L8-018",
+        "RCPT-L8-019",
+        "RCPT-L8-020"
+      ],
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "lookupPath": "archive/scripts/dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+      "declaredBytesRetainedInFrozen": true,
+      "retainedInFrozenReferenceFiles": [
+        "probes/l8-tasks-handoff-wake/scripts/record-rev1.mjs",
+        "verification/second/replay-l8/source-scripts/record-rev1.mjs"
+      ],
+      "declaredBytesRetainedInNewArchive": false
+    },
+    {
+      "sha256": "5b4085694d5720f910b1aae7cb331d9c2d94cf243654ade5ec4c479bcbdd661a",
+      "receiptIds": [
+        "RCPT-L8-025"
+      ],
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "lookupPath": "archive/scripts/5b4085694d5720f910b1aae7cb331d9c2d94cf243654ade5ec4c479bcbdd661a",
+      "declaredBytesRetainedInFrozen": false,
+      "retainedInFrozenReferenceFiles": [],
+      "declaredBytesRetainedInNewArchive": false
+    },
+    {
+      "sha256": "0178108b26c87b5d304559556c26d918df3423ebc2ccc691a0964ce3471eaa4d",
+      "receiptIds": [
+        "RCPT-L8-027"
+      ],
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "lookupPath": "archive/scripts/0178108b26c87b5d304559556c26d918df3423ebc2ccc691a0964ce3471eaa4d",
+      "declaredBytesRetainedInFrozen": false,
+      "retainedInFrozenReferenceFiles": [],
+      "declaredBytesRetainedInNewArchive": false
+    },
+    {
+      "sha256": "422e8960f17757a32384abc9cb78e7ae0a808071c5b5e10a3b6893704c064bce",
+      "receiptIds": [
+        "RCPT-L8-029"
+      ],
+      "archivePresent": false,
+      "archiveAbsent": true,
+      "lookupPath": "archive/scripts/422e8960f17757a32384abc9cb78e7ae0a808071c5b5e10a3b6893704c064bce",
+      "declaredBytesRetainedInFrozen": false,
+      "retainedInFrozenReferenceFiles": [],
+      "declaredBytesRetainedInNewArchive": false
+    }
+  ],
+  "declaredUniqueHashCount": 4,
+  "archiveAbsent": true,
+  "archiveAbsenceBasis": "No execution-time content-addressed archive existed: the frozen namespace contains no archive directory, all nine historical receipts lack a script.archivePath binding, and all nine declared historical hashes are absent from the new archive/scripts lookup. Six receipts (RCPT-L8-015..020) declare SHA dc5bb46a..., whose exact bytes ARE retained in frozen historical reference files scripts/record-rev1.mjs and verification/second/replay-l8/source-scripts/record-rev1.mjs (frozen README line 46 identifies record-rev1.mjs as the archived recorder used for RCPT-L8-015..020). The other three (RCPT-L8-025/027/029) declare intermediate revisions 5b408569..., 0178108b..., 422e8960... whose bytes are absent from the frozen namespace and unrecoverable. Historical rev1 reference bytes are outside any execution archive and are not substituted for archive proof; no bytes were synthesized and none of the nine old receipts is upgraded.",
+  "retainedReferenceComparison": {
+    "finalRecorderSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+    "retainedRev1Sha256": "dc5bb46aa8ece0a51511b2fff7ed4f613a65ae213e07819a31e5a3612e426f7a",
+    "retainedRev1Files": [
+      "probes/l8-tasks-handoff-wake/scripts/record-rev1.mjs",
+      "verification/second/replay-l8/source-scripts/record-rev1.mjs"
+    ],
+    "retainedRev1Note": "The six receipts RCPT-L8-015..020 declare rev1 SHA dc5bb46a..., and the retained historical record-rev1.mjs files hash to exactly those declared bytes. They are historical reference artifacts outside any execution-time archive; they are not counted as archive objects, do not prove pre-run retention, and do not upgrade old verdicts.",
+    "byteRetentionSummary": {
+      "receiptsWithDeclaredBytesRetainedAsHistoricalReference": 6,
+      "receiptIdsWithDeclaredBytesRetained": [
+        "RCPT-L8-015",
+        "RCPT-L8-016",
+        "RCPT-L8-017",
+        "RCPT-L8-018",
+        "RCPT-L8-019",
+        "RCPT-L8-020"
+      ],
+      "receiptIdsWhoseDeclaredBytesAreUnretained": [
+        "RCPT-L8-025",
+        "RCPT-L8-027",
+        "RCPT-L8-029"
+      ],
+      "retainedHistoricalReferenceHashCount": 1,
+      "unretainedDeclaredHashCount": 3
+    }
+  },
+  "affectedOldRows": [
+    "TASK-01-mirror-write-through",
+    "TASK-02-metadata-merge",
+    "LIF-01-stop-agent-taskstop",
+    "LIF-02-wake-ledger",
+    "LIF-03-adoption-reconcile"
+  ],
+  "affectedOldRowCount": 5,
+  "frozen_unchanged": true,
+  "frozenUnchangedEvidence": {
+    "assessed": true,
+    "frozenWorktreeStatusClean": true,
+    "frozenHead": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+    "receiptHashesRecomputedFromFrozenFiles": true,
+    "oldReceiptSha256ByName": {
+      "RCPT-L8-015": "e2807ce1114f88b1f1a5c874a0fa06fb7b64d2892eac2c4996cd20dc4cc31722",
+      "RCPT-L8-016": "935a74e7e5fafa0a138113cbede5e08fee8ffa35fb3ed07377b04c3ac18416f5",
+      "RCPT-L8-017": "c01a084be975ac324d1cf7f3eed0b6d11f35bcc92795cb1aec778cfcfbe47736",
+      "RCPT-L8-018": "3690f18cc370abecf585c36cb8353844d3e190e4faced6eaa9289a3bd43f98a4",
+      "RCPT-L8-019": "773c346bf9395afecfc95025abd77038c74d12733f26c6d2bf081163dfe0fea8",
+      "RCPT-L8-020": "ee9796dde43ed95591895811e9532e130324bd798d1af3fc972e504b1ae88dc7",
+      "RCPT-L8-025": "0a4336768b94b71d2f3280f7eb2daf5369a581cb48193455952a4944722cee88",
+      "RCPT-L8-027": "ca793a7daeef784d154b046d5c49de81c51e74bd0404a472d62fb38ed7c93f32",
+      "RCPT-L8-029": "5c87a56cbf97a48c84dcbd80b5afa8db28871ea2d1092e38dcd83f51246c9a54"
+    }
+  },
+  "oldVerdictsUpgraded": 0,
+  "supersededByFreshReceipts": [
+    {
+      "receiptId": "EV-L8-015",
+      "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "supersedes": "RCPT-L8-015",
+      "rows": [
+        "TASK-01-mirror-write-through"
+      ],
+      "comparisonResult": "match",
+      "freshExecuted": true,
+      "archiveMode": "0444"
+    },
+    {
+      "receiptId": "EV-L8-016",
+      "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "supersedes": "RCPT-L8-016",
+      "rows": [
+        "TASK-02-metadata-merge"
+      ],
+      "comparisonResult": "divergence",
+      "freshExecuted": true,
+      "archiveMode": "0444"
+    },
+    {
+      "receiptId": "EV-L8-017",
+      "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "supersedes": "RCPT-L8-017",
+      "rows": [
+        "LIF-01-stop-agent-taskstop"
+      ],
+      "comparisonResult": "match",
+      "freshExecuted": true,
+      "archiveMode": "0444"
+    },
+    {
+      "receiptId": "EV-L8-018",
+      "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "supersedes": "RCPT-L8-018",
+      "rows": [
+        "LIF-02-wake-ledger"
+      ],
+      "comparisonResult": "match",
+      "freshExecuted": true,
+      "archiveMode": "0444"
+    },
+    {
+      "receiptId": "EV-L8-019",
+      "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "supersedes": "RCPT-L8-019",
+      "rows": [
+        "LIF-03-adoption-reconcile"
+      ],
+      "comparisonResult": "match",
+      "freshExecuted": true,
+      "archiveMode": "0444"
+    }
+  ],
+  "externalEvidenceClosure": "closed_documented_external_limit",
+  "originalEbdmProvenanceCaveatRows": [
+    "TASK-01-mirror-write-through",
+    "TASK-02-metadata-merge",
+    "LIF-01-stop-agent-taskstop",
+    "LIF-02-wake-ledger",
+    "LIF-03-adoption-reconcile"
+  ],
+  "freshL8Receipts": [
+    {
+      "receiptId": "EV-L8-015",
+      "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "supersedes": "RCPT-L8-015",
+      "rows": [
+        "TASK-01-mirror-write-through"
+      ],
+      "comparisonResult": "match",
+      "freshExecuted": true,
+      "archiveMode": "0444"
+    },
+    {
+      "receiptId": "EV-L8-016",
+      "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "supersedes": "RCPT-L8-016",
+      "rows": [
+        "TASK-02-metadata-merge"
+      ],
+      "comparisonResult": "divergence",
+      "freshExecuted": true,
+      "archiveMode": "0444"
+    },
+    {
+      "receiptId": "EV-L8-017",
+      "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "supersedes": "RCPT-L8-017",
+      "rows": [
+        "LIF-01-stop-agent-taskstop"
+      ],
+      "comparisonResult": "match",
+      "freshExecuted": true,
+      "archiveMode": "0444"
+    },
+    {
+      "receiptId": "EV-L8-018",
+      "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "supersedes": "RCPT-L8-018",
+      "rows": [
+        "LIF-02-wake-ledger"
+      ],
+      "comparisonResult": "match",
+      "freshExecuted": true,
+      "archiveMode": "0444"
+    },
+    {
+      "receiptId": "EV-L8-019",
+      "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
+      "supersedes": "RCPT-L8-019",
+      "rows": [
+        "LIF-03-adoption-reconcile"
+      ],
+      "comparisonResult": "match",
+      "freshExecuted": true,
+      "archiveMode": "0444"
+    }
+  ],
+  "archiveVerification": {
+    "archive_verify": true,
+    "objectCount": 46,
+    "declaredHistoricalObjectsAbsent": true,
+    "finalRecorderArchivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975"
+  }
+}

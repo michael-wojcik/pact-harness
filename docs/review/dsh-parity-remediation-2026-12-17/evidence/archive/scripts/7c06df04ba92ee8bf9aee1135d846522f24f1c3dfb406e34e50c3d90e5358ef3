@@ -1,0 +1,263 @@
+"""Shared isolation, command, artifact and receipt helpers for PACT L1 probes."""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+LANE = Path(__file__).resolve().parent.parent
+WT = Path(sys.argv[1]).resolve()
+VENDOR_ROOT = WT / "vendor" / "pact-plugin" / "pact-plugin"
+PINNED_PYTHON = "/Users/mj/.pyenv/versions/3.14.6/bin/python3"
+NODE = "/Users/mj/n/bin/node"
+DSH = "/usr/local/bin/dsh"
+SAFE_PATH = "/Users/mj/n/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+ROOT = Path(tempfile.mkdtemp(prefix="pact-parity-L1.", dir="/tmp")).resolve()
+BASELINE = {}
+CTX_ARCH = None
+BASELINE_COMMANDS = []
+PROBE_PLUGIN_ROOTS = []
+DRIVER_INPUTS = ["scripts/probe_l1.py", "scripts/l1_core.py", "scripts/mode_oracle.mjs", "scripts/run_l1.sh"]
+
+
+def utcnow():
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def file_sha(path):
+    return sha256_bytes(Path(path).read_bytes())
+
+
+def make_env(name):
+    base = ROOT / name
+    dirs = {
+        "home": "home",
+        "tmp": "tmp",
+        "dsh-home": "dsh-home",
+        "pact-home": "pact-home",
+        "claude-config": "claude-config",
+        "xdg-config": "xdg-config",
+        "xdg-state": "xdg-state",
+        "xdg-cache": "xdg-cache",
+        "xdg-data": "xdg-data",
+        "project": "project",
+    }
+    for d in dirs.values():
+        (base / d).mkdir(parents=True, exist_ok=True)
+    env = {
+        "HOME": str(base / "home"),
+        "TMPDIR": str(base / "tmp"),
+        "DSH_HOME": str(base / "dsh-home"),
+        "PACT_HOME": str(base / "pact-home"),
+        "CLAUDE_CONFIG_DIR": str(base / "claude-config"),
+        "XDG_CONFIG_HOME": str(base / "xdg-config"),
+        "XDG_STATE_HOME": str(base / "xdg-state"),
+        "XDG_CACHE_HOME": str(base / "xdg-cache"),
+        "XDG_DATA_HOME": str(base / "xdg-data"),
+        "LANG": "C.UTF-8",
+        "PATH": SAFE_PATH,
+        "PYTHONPATH": str(WT / "python" / "src"),
+        "PACT_PLUGIN_ROOT": str(VENDOR_ROOT),
+    }
+    return {"name": name, "base": base, "env": env, "cwd": base / "project"}
+
+
+def run(ctx, argv, extra_env=None, cwd=None, timeout=120):
+    env = dict(ctx["env"])
+    if extra_env:
+        env.update(extra_env)
+    start = time.monotonic()
+    try:
+        proc = subprocess.run([str(a) for a in argv], cwd=str(cwd or ctx["cwd"]), env=env,
+                              capture_output=True, text=True, timeout=timeout)
+        rc, out, err = proc.returncode, proc.stdout, proc.stderr
+    except subprocess.TimeoutExpired as exc:
+        rc, out, err = -999, exc.stdout or "", (exc.stderr or "") + "\nTIMEOUT after " + str(timeout) + "s"
+    return {"argv": [str(a) for a in argv], "cwd": str(cwd or ctx["cwd"]), "exitCode": rc,
+            "durationMs": round((time.monotonic() - start) * 1000), "stdout": out, "stderr": err}
+
+
+def cmd_record(res):
+    return {k: res[k] for k in ("argv", "cwd", "exitCode", "durationMs")}
+
+
+def raw_dir(rid):
+    d = LANE / "raw" / rid
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def raw_artifact(rid, name, data):
+    path = raw_dir(rid) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, bytes):
+        path.write_bytes(data)
+    elif isinstance(data, str):
+        path.write_text(data, encoding="utf-8")
+    else:
+        path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return path
+
+
+def clean_raw(rid):
+    d = LANE / "raw" / rid
+    if d.exists():
+        shutil.rmtree(d)
+    d.mkdir(parents=True)
+
+
+def json_load(text):
+    try:
+        return json.loads(text)
+    except Exception:
+        return None
+
+
+def baseline():
+    global CTX_ARCH
+    CTX_ARCH = make_env("arch")
+    head = run(CTX_ARCH, ["git", "-C", str(WT), "rev-parse", "HEAD"])
+    vendor = run(CTX_ARCH, ["git", "-C", str(VENDOR_ROOT), "rev-parse", "HEAD"])
+    gitlink = run(CTX_ARCH, ["git", "-C", str(WT), "ls-tree", "HEAD", "vendor/pact-plugin"])
+    ver = run(CTX_ARCH, [PINNED_PYTHON, "-m", "pact_harness", "version", "--json"])
+    host = run(CTX_ARCH, [DSH, "--version"])
+    BASELINE_COMMANDS.extend([cmd_record(head), cmd_record(vendor), cmd_record(gitlink), cmd_record(ver), cmd_record(host)])
+    vj = json_load(ver["stdout"]) or {}
+    m = re.search(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", host["stdout"] + " " + host["stderr"])
+    BASELINE.update({
+        "worktree": str(WT),
+        "head": head["stdout"].strip(),
+        "vendorCommit": vendor["stdout"].strip(),
+        "pactVersion": "4.9.5",
+        "manifestSha256": file_sha(VENDOR_ROOT / "hooks" / "hooks.json"),
+        "hostVersion": m.group(0) if m else None,
+        "frameworkVersion": vj.get("harness"),
+    })
+    return CTX_ARCH
+
+
+def artifact_manifest(rid):
+    items = []
+    for path in sorted(raw_dir(rid).rglob("*")):
+        if path.is_file():
+            data = path.read_bytes()
+            items.append({"path": str(path.relative_to(LANE)), "bytes": len(data), "sha256": sha256_bytes(data)})
+    return items
+
+
+def input_path(p):
+    """Lane-local fixture/script path, or read-only worktree input such as docs/roadmap.md."""
+    local = LANE / p
+    return local if local.exists() else WT / p
+
+
+def input_hashes(paths):
+    resolved = []
+    for p in paths:
+        if p not in resolved:
+            resolved.append(p)
+    return {"fixturePaths": resolved, "fixtureSha256": [file_sha(input_path(p)) for p in resolved]}
+
+
+def emit(rid, rows, claims, started, commands, expected, observed, result, summary, limitations,
+         negative, positive=None, evidence_class="fresh_deterministic_probe", fixture_paths=None,
+         normalisations=None, extra=None):
+    """Emit one receipt from already-written raw artifacts. Result is match|divergence|inconclusive."""
+    assert rid not in ("RCPT-L1-001",), "ARCH receipt is emitted last after cross-probe root checks"
+    if positive is None:
+        positive = {"description": "The pinned runtime output for this receipt in raw/" + rid + "/ is the positive observation; expected values are recorded separately from observed values.", "receiptId": rid}
+    raw = artifact_manifest(rid)
+    assert raw, "receipt must have raw artifacts"
+    neg = dict(negative)
+    assert (LANE / neg["rawArtifact"]).is_file(), neg["rawArtifact"]
+    receipt = {
+        "schemaVersion": 1,
+        "receiptId": rid,
+        "lane": "L1",
+        "rows": rows,
+        "scopeClaimsCovered": claims,
+        "evidenceClass": evidence_class,
+        "startedAtUtc": started,
+        "endedAtUtc": utcnow(),
+        "baseline": dict(BASELINE),
+        "environment": {
+            "mode": "env -i whitelist scratch; one dedicated subprocess tree per receipt; scratch root " + str(ROOT),
+            "cwd": str(ROOT),
+            "verifiedPluginRoot": str(VENDOR_ROOT),
+            "envWhitelist": {"HOME": "<scratch>/home", "TMPDIR": "<scratch>/tmp", "DSH_HOME": "<scratch>/dsh-home",
+                             "PACT_HOME": "<scratch>/pact-home", "CLAUDE_CONFIG_DIR": "<scratch>/claude-config",
+                             "XDG_CONFIG_HOME": "<scratch>/xdg-config", "XDG_STATE_HOME": "<scratch>/xdg-state",
+                             "XDG_CACHE_HOME": "<scratch>/xdg-cache", "XDG_DATA_HOME": "<scratch>/xdg-data",
+                             "LANG": "C.UTF-8", "PATH": SAFE_PATH, "PYTHONPATH": str(WT / "python" / "src"),
+                             "PACT_PLUGIN_ROOT": str(VENDOR_ROOT)},
+            "liveStateTouched": False,
+        },
+        "inputs": input_hashes(DRIVER_INPUTS + [p for p in (fixture_paths or [])]),
+        "oracle": {"description": "Pinned worktree pact-harness v0.11.1 CLI / installed DSH host / pinned decisions.js runtime compared against the written expected contract below; expected is not derived from the observed output.",
+                   "command": "env -i whitelist: " + PINNED_PYTHON + " scripts/probe_l1.py " + str(WT),
+                   "hookPaths": [str(VENDOR_ROOT / "hooks" / "hooks.json")]},
+        "commands": commands,
+        "expected": expected,
+        "observed": observed,
+        "comparison": {"result": result, "summary": summary, "normalisationsApplied": normalisations or []},
+        "rawArtifacts": raw,
+        "controls": {"positive": positive, "negative": neg},
+        "stateDiff": "Scratch only under " + str(ROOT) + "; no live ~/.dsh, ~/.pact, ~/.claude or user profile used. Worktree writes are restricted to this lane's receipts/raw outputs; raw artifacts are the only files written there by the probe.",
+        "sanitization": {"credentialsPresent": False, "redactions": [], "controlCharsStrippedForExcerpt": True},
+        "replayable": True,
+        "replayCommand": "env -i bash " + str(LANE / "scripts" / "run_l1.sh"),
+        "limitations": limitations,
+        "supersedes": None,
+    }
+    if extra:
+        receipt.update(extra)
+    receipts = LANE / "receipts"
+    receipts.mkdir(parents=True, exist_ok=True)
+    (receipts / (rid + ".json")).write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(rid, result, summary)
+    return receipt
+
+
+def emit_arch(started, commands, expected, observed, result, summary, limitations, negative, fixture_paths=None):
+    rid = "RCPT-L1-001"
+    raw = artifact_manifest(rid)
+    receipt = {
+        "schemaVersion": 1, "receiptId": rid, "lane": "L1", "rows": ["ARCH-01-vendor-pin-integrity"],
+        "scopeClaimsCovered": [{"rowId": "ARCH-01-vendor-pin-integrity", "aspect": "pin, gitlink, manifest sha256, Python import origin, runtime plugin root", "statement": "Pinned worktree resolves the vendored PACT v4.9.5 commit/manifest and all fresh probe contexts resolve pluginRoot to this worktree's vendor root; a tampered copy changes the hash and an empty PYTHONPATH cannot import the harness."}],
+        "evidenceClass": "fresh_deterministic_probe", "startedAtUtc": started, "endedAtUtc": utcnow(),
+        "baseline": dict(BASELINE),
+        "environment": {"mode": "env -i whitelist scratch", "cwd": str(ROOT), "verifiedPluginRoot": str(VENDOR_ROOT),
+                        "envWhitelist": {"HOME": "<scratch>/home", "TMPDIR": "<scratch>/tmp", "DSH_HOME": "<scratch>/dsh-home", "PACT_HOME": "<scratch>/pact-home", "CLAUDE_CONFIG_DIR": "<scratch>/claude-config", "LANG": "C.UTF-8", "PATH": SAFE_PATH, "PYTHONPATH": str(WT / "python" / "src"), "PACT_PLUGIN_ROOT": str(VENDOR_ROOT)},
+                        "liveStateTouched": False},
+        "inputs": input_hashes(DRIVER_INPUTS + (fixture_paths or [])),
+        "oracle": {"description": "git rev-parse/ls-tree, direct hooks.json sha256, pinned import origin and cross-probe plugin_root comparison", "command": "env -i bash " + str(LANE / "scripts" / "run_l1.sh"), "hookPaths": [str(VENDOR_ROOT / "hooks" / "hooks.json")]},
+        "commands": commands, "expected": expected, "observed": observed,
+        "comparison": {"result": result, "summary": summary, "normalisationsApplied": []},
+        "rawArtifacts": raw,
+        "controls": {"positive": {"description": "Direct pinned git/hash/import/resolution checks plus real host activation pluginRoot and doctor outputs.", "receiptId": rid}, "negative": negative},
+        "stateDiff": "Scratch only under " + str(ROOT) + "; lane outputs only in receipts/ and raw/RCPT-L1-001/. No vendor/worktree tracked file modified.",
+        "sanitization": {"credentialsPresent": False, "redactions": [], "controlCharsStrippedForExcerpt": True},
+        "replayable": True, "replayCommand": "env -i bash " + str(LANE / "scripts" / "run_l1.sh"),
+        "limitations": limitations, "supersedes": None,
+    }
+    (LANE / "receipts").mkdir(parents=True, exist_ok=True)
+    (LANE / "receipts" / (rid + ".json")).write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(rid, result, summary)
+    return receipt
+
+
+def write_negative(rid, name, payload):
+    raw_artifact(rid, name, payload)
+    return "raw/" + rid + "/" + name

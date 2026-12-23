@@ -46,7 +46,7 @@
       "status": "claimed",
       "witnesses": [
         "adapters/dsh/test/approval.test.js (stop_background_gate block; validate_handoff block)",
-        "docs/conformance/gate-matrix.json (control parity rows)"
+        "docs/conformance/gate-matrix.json (control parity rows: acceptance_stall_launcher shadow / parity blocked / ineligible; validate_handoff shadow / parity blocked / ineligible)"
       ]
     },
     "control.turn.steer": {

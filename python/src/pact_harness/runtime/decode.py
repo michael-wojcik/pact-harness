@@ -65,7 +65,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from ..contract import Directive
+from ..contract import TURN_STOP_REASON_MAX_CHARS, Directive
 
 EXIT_REFUSED = 2
 
@@ -90,6 +90,14 @@ CONTEXT_MAX_CHARS = 8000  # measured 2,211; a multi-source join that grows
 SYSTEM_MESSAGE_MAX_CHARS = 2000  # measured 734
 COMPACT_INSTRUCTIONS_MAX_CHARS = 2000  # measured 150
 LAUNCH_ERROR_MAX_CHARS = 2000  # transport-generated text
+#: The only payload token that requests a turn stop is the JSON literal
+#: `false` (5 characters). Any other value -- true, 0, "false", missing -- is
+#: not a stop request; the bound records the admissible token width.
+TURN_STOP_FLAG_BOUND_CHARS = 5
+
+#: Adapter-supplied text used when a stop request carries no usable reason.
+#: It is clearly generated, never quoted as hook text.
+TURN_STOP_MISSING_REASON = "(no stopReason supplied)"
 
 #: Head-preserving cut marker for payload-derived text; the bound is supplied by
 #: the site so the printed figure cannot disagree with the cut.
@@ -137,6 +145,8 @@ PAYLOAD_EXTRACTION_SITES: tuple[PayloadSite, ...] = (
         "custom_instructions", "top-level", "compact_instructions", COMPACT_INSTRUCTIONS_MAX_CHARS
     ),
     PayloadSite("launch_error", "transport", "hook_error", LAUNCH_ERROR_MAX_CHARS),
+    PayloadSite("continue", "top-level", "turn_stop", TURN_STOP_FLAG_BOUND_CHARS),
+    PayloadSite("stopReason", "top-level", "turn_stop", TURN_STOP_REASON_MAX_CHARS),
 )
 
 
@@ -319,6 +329,39 @@ def _directive_text(value: Any, *, bound: int) -> str | None:
     return sanitized or None
 
 
+def _turn_stop_flag(value: Any, *, bound: int) -> bool:
+    """Whether a top-level `continue` value requests a turn stop (A02).
+
+    Identity with the bool singleton `False`: Python's `0 == False` and
+    `"false"`-style strings are not stop requests. `bound` names the policy
+    token width recorded in PAYLOAD_EXTRACTION_SITES.
+    """
+    if bound != TURN_STOP_FLAG_BOUND_CHARS:
+        raise ValueError("turn-stop flag bound must record the `false` token width")
+    return value is False
+
+
+def _turn_stop_reason(value: Any, *, bound: int) -> str | None:
+    """Sanitize and head-bound a hook-supplied stopReason inside `bound`.
+
+    The generic payload helper appends its truncation marker AFTER the head
+    budget. The turn_stop wire contract caps the whole stop_reason at `bound`,
+    so the head budget is trimmed until head plus marker fits inside it; the
+    marker names the trimmed budget, which is what was actually shown. Returns
+    None when the value is missing, not a string, or empty after sanitization
+    so the caller can substitute the fixed adapter text.
+    """
+    text = _string(value)
+    if text is None:
+        return None
+    head = bound
+    while head > 0 and head + 1 + len(DIRECTIVE_TRUNCATION_MARKER.format(bound=head)) > bound:
+        head -= 1
+    if head <= 0:
+        return None
+    return sanitize_directive_text(text, bound=head) or None
+
+
 def _parse(stdout: bytes) -> tuple[dict[str, Any] | None, bool]:
     """Return (payload, parsed). parsed is False only for malformed JSON."""
     text = _text(stdout)
@@ -489,6 +532,22 @@ def decode_hook_output(
         directive.kind in ("deny", "ask") for directive in directives
     ):
         directives.append(Directive.deny(reason or "hook refused without a reason", rule=hook))
+
+    # A02: top-level `continue: false` is the hook's own turn-stop request,
+    # independent of any permissionDecision. `continue` must be literally False
+    # and only a top-level object field is read; stopReason alone emits nothing.
+    # Emitted after the existing decisions so call5 keeps deny first.
+    if _turn_stop_flag(payload.get("continue"), bound=TURN_STOP_FLAG_BOUND_CHARS):
+        stop_reason = _turn_stop_reason(
+            payload.get("stopReason"), bound=TURN_STOP_REASON_MAX_CHARS
+        )
+        # Provenance comes from the actual hook whose output was decoded, not
+        # from another directive, a joined metadata label, or the stop text.
+        directives.append(
+            Directive.turn_stop(
+                stop_reason or TURN_STOP_MISSING_REASON, gate=hook
+            )
+        )
 
     if not directives:
         directives.append(Directive.silent())

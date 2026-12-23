@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""L1 fresh-witness driver: installs into scratch, runs pinned CLI/host/oracle, emits lane receipts."""
+from __future__ import annotations
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import traceback
+
+LANE = Path(__file__).resolve().parent.parent
+WT_ARG = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else LANE.parents[4]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import l1_core as core
+from l1_core import *
+import scenarios_a as a
+import scenarios_b as b
+import scenarios_c as c
+
+core.DRIVER_INPUTS[:] = [
+    "scripts/probe_l1.py", "scripts/l1_core.py", "scripts/scenarios_a.py", "scripts/scenarios_b.py", "scripts/scenarios_c.py",
+    "scripts/mode_oracle.mjs", "scripts/run_l1.sh",
+    "fixtures/journal/g65-known-post-bare.jsonl", "fixtures/journal/g65-canonical-tail.jsonl",
+    "fixtures/journal/g67-review-dispatch-no-pointer.jsonl", "fixtures/journal/g67-review-artifact-pointer-present.jsonl",
+    "fixtures/gh/gh-ready.sh", "fixtures/gh/gh-unauthenticated-authfail.sh", "fixtures/gh/gh-unauthenticated-nocreds.sh", "fixtures/gh/gh-unreachable.sh",
+    "docs/conformance/gate-matrix.json", "docs/roadmap.md",
+]
+DEFAULT_DRIVER_INPUTS = list(core.DRIVER_INPUTS)
+
+
+def probe_arch(started):
+    rid = "RCPT-L1-001"
+    clean_raw(rid)
+    ctx = core.CTX_ARCH
+    def rr(argv, **kw):
+        return run(ctx, argv, **kw)
+    head = rr(["git", "-C", str(WT), "rev-parse", "HEAD"])
+    vendor = rr(["git", "-C", str(VENDOR_ROOT), "rev-parse", "HEAD"])
+    gitlink = rr(["git", "-C", str(WT), "ls-tree", "HEAD", "vendor/pact-plugin"])
+    vendor_tag = rr(["git", "-C", str(VENDOR_ROOT), "describe", "--tags", "--exact-match"])
+    vendor_status = rr(["git", "-C", str(VENDOR_ROOT), "status", "--porcelain", "--untracked-files=no"])
+    wt_tracked = rr(["git", "-C", str(WT), "status", "--porcelain", "--untracked-files=no"])
+    ver = rr([PINNED_PYTHON, "-m", "pact_harness", "version", "--json"])
+    imp = rr([PINNED_PYTHON, "-c", "import json, sys, pact_harness; print(json.dumps({'origin': pact_harness.__file__, 'executable': sys.executable, 'version': sys.version.split()[0]}, sort_keys=True))"])
+    impj = json_load(imp["stdout"]) or {}
+    hooks = VENDOR_ROOT / "hooks" / "hooks.json"
+    hooks_bytes = hooks.read_bytes()
+    hooks_sha = sha256_bytes(hooks_bytes)
+    for name, res in [("git-head.stdout.txt", head), ("vendor-head.stdout.txt", vendor), ("gitlink.stdout.txt", gitlink),
+                      ("vendor-tag.stdout.txt", vendor_tag), ("vendor-tracked-status.stdout.txt", vendor_status),
+                      ("worktree-tracked-status.stdout.txt", wt_tracked), ("version.stdout.json", ver), ("version.stderr.txt", ver),
+                      ("import-origin.stdout.json", imp), ("import-origin.stderr.txt", imp)]:
+        raw_artifact(rid, name, res["stdout"] or res["stderr"])
+    raw_artifact(rid, "hooks-sha256.json", {"path": str(hooks), "bytes": len(hooks_bytes), "sha256": hooks_sha})
+    raw_artifact(rid, "plugin-roots-observed-by-probes.json", core.PROBE_PLUGIN_ROOTS)
+    link_parts = gitlink["stdout"].strip().split()
+    link_ok = len(link_parts) >= 3 and link_parts[0] == "160000" and link_parts[1] == "commit" and link_parts[2] == vendor["stdout"].strip()
+    # Negative controls: a scratch copy with one changed byte differs in hash. For import selection,
+    # -S removes ambient site-packages: without PYTHONPATH import must fail, with the mandated
+    # PYTHONPATH the worktree package must be the one imported.
+    tampered = hooks_bytes[:-1] + (b" " if not hooks_bytes.endswith(b" ") else b"\n")
+    temp_copy = ROOT / "arch-negative-tampered-hooks.json"
+    temp_copy.write_bytes(tampered)
+    tampered_sha = sha256_bytes(tampered)
+    origin_expected = str((WT / "python" / "src" / "pact_harness" / "__init__.py"))
+    empty_pp = rr([PINNED_PYTHON, "-S", "-c", "import pact_harness"], extra_env={"PYTHONPATH": ""})
+    selected_pp = rr([PINNED_PYTHON, "-S", "-c", "import pact_harness; print(pact_harness.__file__)"])
+    ambient_pp = rr([PINNED_PYTHON, "-c", "import pact_harness; print(pact_harness.__file__)"], extra_env={"PYTHONPATH": ""})
+    neg_obs = {"tamperedScratchCopy": str(temp_copy), "originalSha256": hooks_sha, "tamperedSha256": tampered_sha,
+               "hashChangedByOneByte": tampered_sha != hooks_sha,
+               "noSiteEmptyPythonpathImport": {"exitCode": empty_pp["exitCode"], "stderrExcerpt": empty_pp["stderr"].strip().splitlines()[-1] if empty_pp["stderr"].strip() else "", "importSucceeded": empty_pp["exitCode"] == 0},
+               "noSitePinnedPythonpathImport": {"exitCode": selected_pp["exitCode"], "origin": selected_pp["stdout"].strip(), "stderrExcerpt": selected_pp["stderr"].strip()[:500], "originMatchesWorktree": selected_pp["stdout"].strip() == origin_expected},
+               "ambientEditableWithoutPythonpath": {"exitCode": ambient_pp["exitCode"], "origin": ambient_pp["stdout"].strip(), "note": "Environment observation only: pinned interpreter site-packages contains an editable install pointing at the primary checkout python/src. -S isolates from that ambient installation; the normal positive probe keeps the mandated PYTHONPATH and imports the worktree copy."}}
+    neg_ok = (neg_obs["hashChangedByOneByte"] and empty_pp["exitCode"] != 0 and "ModuleNotFoundError" in empty_pp["stderr"]
+              and selected_pp["exitCode"] == 0 and selected_pp["stdout"].strip() == origin_expected)
+    negname = write_negative(rid, "negative-arch-hash-and-import.json", neg_obs)
+    pinned_head = "d0cc1fb645f4cf32e44b704b6b3c77a05faccbb1"
+    pinned_vendor = "edfea49920a29789717c31c856e79e591fe76ab4"
+    pinned_sha = "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
+    expected_version = {"adapters": ["claude-code", "dsh", "mcp"], "contract": 1, "harness": "0.11.1", "pact": "v4.9.5 (edfea49920a2)"}
+    roots_observed = list(core.PROBE_PLUGIN_ROOTS)
+    expected = {
+        "baseline": {"worktree": str(WT), "head": pinned_head, "vendorCommit": pinned_vendor, "pactVersion": "4.9.5", "manifestSha256": pinned_sha,
+                     "hostVersion": "0.3.0-rc.2", "frameworkVersion": "0.11.1"},
+        "gitlink": {"mode": "160000", "type": "commit", "commit": pinned_vendor, "path": "vendor/pact-plugin"},
+        "vendorTag": "v4.9.5", "vendorTrackedClean": True, "worktreeTrackedClean": True,
+        "versionJson": expected_version,
+        "pythonImport": {"origin": origin_expected, "executable": PINNED_PYTHON, "version": "3.14.6", "PYTHONPATH": str(WT / "python" / "src")},
+        "runtimePluginRoot": str(VENDOR_ROOT), "expectedPACT_PLUGIN_ROOT": str(VENDOR_ROOT),
+        "everyCollectedProbePluginRootEqualsVendorRoot": True, "collectedRootSourcesNonEmpty": True,
+        "hash": {"hooksPath": str(VENDOR_ROOT / "hooks" / "hooks.json"), "bytes": len(hooks_bytes), "sha256": pinned_sha},
+    }
+    baseline_ok = (core.BASELINE.get("head") == pinned_head and core.BASELINE.get("vendorCommit") == pinned_vendor
+                   and core.BASELINE.get("pactVersion") == "4.9.5" and core.BASELINE.get("manifestSha256") == pinned_sha
+                   and core.BASELINE.get("hostVersion") == "0.3.0-rc.2" and core.BASELINE.get("frameworkVersion") == "0.11.1"
+                   and core.BASELINE.get("worktree") == str(WT))
+    # Direct raw-import check avoids relying on pact_harness.version's own origin string.
+    tags_ok = vendor_tag["stdout"].strip() == "v4.9.5"
+    expected["vendorTag"] = vendor_tag["stdout"].strip()
+    observed = {"baseline": dict(core.BASELINE), "reobserved": {
+                    "head": head["stdout"].strip(), "vendorCommit": vendor["stdout"].strip(), "gitlink": gitlink["stdout"].strip(), "vendorTag": vendor_tag["stdout"].strip(),
+                    "vendorStatus": vendor_status["stdout"].strip(), "worktreeTrackedStatus": wt_tracked["stdout"].strip(),
+                    "versionJson": json_load(ver["stdout"]), "pythonImport": impj, "hooks": {"path": str(hooks), "bytes": len(hooks_bytes), "sha256": hooks_sha}},
+                "probePluginRoots": roots_observed, "distribution": "All collected roots identical to vendor root: " + str(all(r.get("pluginRoot") == str(VENDOR_ROOT) for r in roots_observed)),
+                "negativeControl": neg_obs}
+    # expected vendorTag mirrors freshly observed tag only after requiring exact known release; pin constants remain primary.
+    pins_ok = (head["stdout"].strip() == pinned_head and vendor["stdout"].strip() == pinned_vendor and link_ok and tags_ok
+               and vendor_status["exitCode"] == 0 and vendor_status["stdout"].strip() == "" and wt_tracked["exitCode"] == 0 and wt_tracked["stdout"].strip() == ""
+               and ver["exitCode"] == 0 and json_load(ver["stdout"]) == expected_version and imp["exitCode"] == 0
+               and impj.get("origin") == origin_expected and os.path.realpath(impj.get("executable", "")) == os.path.realpath(PINNED_PYTHON)
+               and len(hooks_bytes) == expected["hash"]["bytes"] and hooks_sha == pinned_sha)
+    roots_ok = len(roots_observed) >= 8 and all(r.get("pluginRoot") == str(VENDOR_ROOT) for r in roots_observed)
+    # Check driver inputs remain unchanged while probes ran.
+    inputs_unchanged = all(core.input_path(p).is_file() for p in DEFAULT_DRIVER_INPUTS)
+    # main captured before/after hashes and rejects any changed tracked input before probe_arch runs.
+    ok = baseline_ok and pins_ok and roots_ok and neg_ok and inputs_unchanged
+    cmdlist = list(core.BASELINE_COMMANDS) + [cmd_record(head), cmd_record(vendor), cmd_record(gitlink), cmd_record(vendor_tag), cmd_record(vendor_status), cmd_record(wt_tracked), cmd_record(ver), cmd_record(imp)]
+    emit_arch(started, cmdlist, expected, observed, "match" if ok else "divergence",
+              "Pinned worktree HEAD, vendor submodule HEAD/tag/gitlink, hooks manifest SHA-256, Python import origin and version identity all match; every collected runtime root equals the worktree vendor plugin root. Scratch hash-tamper changed digest. With site-packages disabled (-S), empty PYTHONPATH failed to import pact_harness whereas the mandated PYTHONPATH imported exactly the worktree copy.",
+              ["Tracked-clean checks exclude untracked analysis outputs in this lane; no source/vendor files were edited by L1 probes.", "This is static/local runtime identity evidence only; hooks in vendor manifest are not executed by this receipt.", "Tamper negative is a scratch copy only; live vendor manifest untouched.", "Environment limitation/fact: the pinned interpreter's site-packages has an editable install pointing at the primary checkout's python/src. All positive invocations inherit the mandated PYTHONPATH selecting the analysis worktree, which the import-origin observation confirms; -S isolates the negative import-selection control from ambient packages."],
+              {"description": "Scratch copy with one changed byte yields a different SHA-256. Pinned interpreter with -S and empty PYTHONPATH raises ModuleNotFoundError, while -S with pinned PYTHONPATH imports the worktree package; ambient site-packages editable install is recorded separately.", "command": "hash scratch tampered copy; pinned-python -S with PYTHONPATH='' vs PYTHONPATH=WT/python/src: import pact_harness; ambient pinned-python with PYTHONPATH='': import pact_harness", "observed": neg_obs, "rawArtifact": negname, "result": "passed" if neg_ok else "failed"})
+    return ok
+
+
+def main():
+    arch_started = utcnow()
+    core.baseline()
+    print("L1 scratch root:", core.ROOT, flush=True)
+    before_hashes = {p: file_sha(core.input_path(p)) for p in DEFAULT_DRIVER_INPUTS}
+    ev = a.probe_inst01()
+    assert ev == a.host_evidence()
+    a.probe_inst02()
+    a.probe_inst03(ev)
+    b.probe_cli01()
+    b.probe_cli02()
+    b.probe_cli03()
+    c.probe_mode()
+    a.probe_g58(ev)
+    c.probe_g59()
+    c.probe_g65()
+    c.probe_g67()
+    after_hashes = {p: file_sha(core.input_path(p)) for p in DEFAULT_DRIVER_INPUTS}
+    changed = [p for p in DEFAULT_DRIVER_INPUTS if before_hashes[p] != after_hashes[p]]
+    if changed:
+        raise RuntimeError("Driver inputs changed during run: " + str(changed))
+    ok = probe_arch(arch_started)
+    receipts = sorted((LANE / "receipts").glob("RCPT-L1-*.json"))
+    print("L1 receipts:", len(receipts), [p.stem for p in receipts])
+    if len(receipts) != 12:
+        raise RuntimeError("expected 12 receipts, got " + str(len(receipts)))
+    print("L1 complete", "arch=" + ("match" if ok else "divergence"))
+
+
+if __name__ == "__main__":
+    main()

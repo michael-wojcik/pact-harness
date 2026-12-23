@@ -1,0 +1,411 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-AF01-RETRY",
+  "lane": "AF01",
+  "rows": [
+    "AF-01",
+    "ROADMAP-G58-forge-readiness"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "AF-01",
+      "aspect": "corrected versioned probe fork explicit absent state",
+      "statement": "Corrected fork preserves frozen bytes, waits boundedly for readiness, and reports controlled forge None as explicit forge_absent typed not-applicable state with corrected parenthesized record_ok precedence and no unhandled rejection. Controlled evidence only; no live installed-host timing is claimed."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-22T07:48:36Z",
+  "endedAtUtc": "2026-12-22T07:48:38Z",
+  "baseline": {
+    "worktree": "committed-fixture://python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+    "head": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "0.11.1",
+    "hostVersion": "not-observed-controlled-fixture"
+  },
+  "environment": {
+    "mode": "fresh scratch extraction of committed baseline fixture; controlled explicit-absence input; child env whitelist",
+    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONDONTWRITEBYTECODE",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME",
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "liveStateTouched": false
+  },
+  "inputs": {
+    "forkVersion": "af-01-probe-fork-v2",
+    "controlledEvidence": {
+      "controlledEvidence": true,
+      "liveHostTimingMeasured": false,
+      "input": "Controlled explicit forge=None passed to byte-identical frozen probe_g58; no live DSH host invocation and no measurement of installed-host readiness timing.",
+      "hostVersion": {
+        "value": "not-observed-controlled-fixture",
+        "observation": "not-observed: controlled fixture generation invokes no installed host or dsh executable; this value is an explicit unavailable marker, not a claimed installed version."
+      },
+      "fixture": {
+        "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+        "archiveBytes": 1550908,
+        "archiveMemberCount": 211,
+        "uncompressedBytes": 5411086,
+        "baselineCommit": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+        "frozenScriptMemberPaths": {
+          "scenarios_a.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py",
+          "l1_core.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/l1_core.py",
+          "probe_l1.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/probe_l1.py"
+        }
+      },
+      "driverRuntime": {
+        "path": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+        "version": "Python 3.14.6",
+        "selection": "pinned-existing-path",
+        "versionObservationExitCode": 0
+      }
+    },
+    "fixture": {
+      "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+      "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+      "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+      "archiveBytes": 1550908,
+      "archiveMemberCount": 211,
+      "uncompressedBytes": 5411086,
+      "baselineCommit": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+      "frozenScriptMemberPaths": {
+        "scenarios_a.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py",
+        "l1_core.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/l1_core.py",
+        "probe_l1.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/probe_l1.py"
+      }
+    },
+    "frozenHashes": {
+      "scenarios_a.py": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+      "l1_core.py": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+      "probe_l1.py": "6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7"
+    },
+    "toolArchives": {
+      "probe_fork.py": {
+        "path": "tools/parity_evidence/probe_fork.py",
+        "sha256": "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+        "archivePath": "archive/scripts/081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+        "bytes": 52441,
+        "mode": "0444"
+      },
+      "frozen/l1_core.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/l1_core.py",
+        "sha256": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+        "archivePath": "archive/scripts/7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+        "bytes": 12113,
+        "mode": "0444"
+      },
+      "frozen/scenarios_a.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/scenarios_a.py",
+        "sha256": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+        "archivePath": "archive/scripts/dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+        "bytes": 30958,
+        "mode": "0444"
+      },
+      "frozen/probe_l1.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/probe_l1.py",
+        "sha256": "6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
+        "archivePath": "archive/scripts/6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
+        "bytes": 12572,
+        "mode": "0444"
+      },
+      "driver_original.py": {
+        "path": "generated/driver_original.py",
+        "sha256": "0dfa816ee7bac7ac15f731abcc5626ff87c9db50b9412a5e0e5f46a9248a7a38",
+        "archivePath": "archive/scripts/0dfa816ee7bac7ac15f731abcc5626ff87c9db50b9412a5e0e5f46a9248a7a38",
+        "bytes": 2474,
+        "mode": "0444"
+      },
+      "driver_corrected.py": {
+        "path": "generated/driver_corrected.py",
+        "sha256": "45f1958e42d5ef17d3ef7baf4f52dc01352d669da71a543484550ce281c039f1",
+        "archivePath": "archive/scripts/45f1958e42d5ef17d3ef7baf4f52dc01352d669da71a543484550ce281c039f1",
+        "bytes": 4189,
+        "mode": "0444"
+      }
+    },
+    "predecessorReceiptId": "EV-AF01-ORIGINAL",
+    "predecessorReceiptSha256": "c7915e6b274fbdbe67e5cabf747dc4562d83a163ee88b093e89f85614412a5fc",
+    "snapshot": {
+      "fixtureArchive": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+      "fixtureSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+      "ephemeralScratch": "/tmp/pact-af01-corrected.n38em8fb",
+      "treeFiles": {
+        "scenarios_a.py": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+        "l1_core.py": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+        "probe_l1.py": "6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
+        "driver": "45f1958e42d5ef17d3ef7baf4f52dc01352d669da71a543484550ce281c039f1"
+      }
+    }
+  },
+  "oracle": {
+    "description": "Corrected versioned fork helper in fresh scratch with frozen l1_core.py + scenarios_a.py bytes from the committed fixture preserved; controlled forge=None explicit normalization with a bounded readiness waiter; no live host invocation.",
+    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-corrected.n38em8fb/lane/scripts/driver_corrected.py /tmp/pact-af01-corrected.n38em8fb/baseline",
+    "hookPaths": [
+      "fixture:python/tests/fixtures/frozen-baseline-98959a6.tar.gz!/docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py"
+    ]
+  },
+  "commands": [
+    {
+      "argv": [
+        "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+        "/tmp/pact-af01-corrected.n38em8fb/lane/scripts/driver_corrected.py",
+        "/tmp/pact-af01-corrected.n38em8fb/baseline"
+      ],
+      "cwd": "/tmp/pact-af01-corrected.n38em8fb",
+      "exitCode": 0,
+      "durationMs": 1118.201
+    }
+  ],
+  "expected": {
+    "mode": "corrected versioned fork",
+    "forkVersion": "af-01-probe-fork-v2",
+    "controlledEvidence": true,
+    "liveHostTimingMeasured": false,
+    "fixtureArchiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+    "expectedOutcome": "No observed_error; forge_absent is explicitly True; typed_state.status not_applicable and reason forge-service-absent; recordOk False; bounded readiness wait on controlled missing record path returns typed timeout."
+  },
+  "observed": {
+    "controlledEvidence": {
+      "controlledEvidence": true,
+      "liveHostTimingMeasured": false,
+      "input": "Controlled explicit forge=None passed to byte-identical frozen probe_g58; no live DSH host invocation and no measurement of installed-host readiness timing.",
+      "hostVersion": {
+        "value": "not-observed-controlled-fixture",
+        "observation": "not-observed: controlled fixture generation invokes no installed host or dsh executable; this value is an explicit unavailable marker, not a claimed installed version."
+      },
+      "fixture": {
+        "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+        "archiveBytes": 1550908,
+        "archiveMemberCount": 211,
+        "uncompressedBytes": 5411086,
+        "baselineCommit": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
+        "frozenScriptMemberPaths": {
+          "scenarios_a.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py",
+          "l1_core.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/l1_core.py",
+          "probe_l1.py": "docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/probe_l1.py"
+        }
+      },
+      "driverRuntime": {
+        "path": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+        "version": "Python 3.14.6",
+        "selection": "pinned-existing-path",
+        "versionObservationExitCode": 0
+      }
+    },
+    "controlledInput": {
+      "activationSource": "controlled-explicit-absent-input",
+      "forge": "explicit Python None",
+      "forgePath": "/private/tmp/pact-parity-L1.ekntxyb8/af01-controlled-absent/pact-home/pact-harness/forge-readiness.json",
+      "forgePathExists": false,
+      "sessionId": "af01-controlled-explicit-absent-session"
+    },
+    "corrected_record_ok_none": false,
+    "forgePresent": false,
+    "forge_absent": true,
+    "liveHostTimingMeasured": false,
+    "no_unhandled_rejection": true,
+    "observedAt": "explicit-forge-None-branch",
+    "readiness": {
+      "attempts": 20,
+      "elapsedMs": 1003.082,
+      "reason": "forge-readiness-record-not-observed-within-bound",
+      "record": null,
+      "status": "timeout",
+      "timedOut": true,
+      "timeoutMs": 1000
+    },
+    "readinessPollSeconds": 0.05,
+    "readinessTimeoutSeconds": 1.0,
+    "recordOk": false,
+    "typed_state": {
+      "reason": "forge-service-absent",
+      "source": "explicit-absent-observation",
+      "status": "not_applicable"
+    },
+    "mode": "corrected-fork",
+    "forkVersion": "af-01-probe-fork-v2",
+    "observed_error": null,
+    "lineage": {
+      "forkVersion": "af-01-probe-fork-v2",
+      "predecessorReceiptId": "EV-AF01-ORIGINAL",
+      "predecessorReceiptRelativePath": "receipts/EV-AF01-ORIGINAL.json",
+      "predecessorReceiptSha256": "c7915e6b274fbdbe67e5cabf747dc4562d83a163ee88b093e89f85614412a5fc",
+      "successorReceiptId": "EV-AF01-RETRY",
+      "originalErrorType": "AttributeError",
+      "correctedExplicitAbsent": true,
+      "frozenScenariosSha256": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+      "fixtureArchiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
+      "controlledEvidence": true
+    },
+    "toolArchives": {
+      "probe_fork.py": {
+        "path": "tools/parity_evidence/probe_fork.py",
+        "sha256": "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+        "archivePath": "archive/scripts/081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+        "bytes": 52441,
+        "mode": "0444"
+      },
+      "frozen/l1_core.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/l1_core.py",
+        "sha256": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+        "archivePath": "archive/scripts/7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
+        "bytes": 12113,
+        "mode": "0444"
+      },
+      "frozen/scenarios_a.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/scenarios_a.py",
+        "sha256": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+        "archivePath": "archive/scripts/dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
+        "bytes": 30958,
+        "mode": "0444"
+      },
+      "frozen/probe_l1.py": {
+        "path": "frozen/l1-install-cli-doctor/scripts/probe_l1.py",
+        "sha256": "6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
+        "archivePath": "archive/scripts/6c1c4475f31348bc393abb1ab03698d703b6d8ea0e4776659d779a58f1115cb7",
+        "bytes": 12572,
+        "mode": "0444"
+      },
+      "driver_original.py": {
+        "path": "generated/driver_original.py",
+        "sha256": "0dfa816ee7bac7ac15f731abcc5626ff87c9db50b9412a5e0e5f46a9248a7a38",
+        "archivePath": "archive/scripts/0dfa816ee7bac7ac15f731abcc5626ff87c9db50b9412a5e0e5f46a9248a7a38",
+        "bytes": 2474,
+        "mode": "0444"
+      },
+      "driver_corrected.py": {
+        "path": "generated/driver_corrected.py",
+        "sha256": "45f1958e42d5ef17d3ef7baf4f52dc01352d669da71a543484550ce281c039f1",
+        "archivePath": "archive/scripts/45f1958e42d5ef17d3ef7baf4f52dc01352d669da71a543484550ce281c039f1",
+        "bytes": 4189,
+        "mode": "0444"
+      }
+    },
+    "frozenHashUnchanged": true,
+    "environment": {
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "__CF_USER_TEXT_ENCODING"
+      ]
+    }
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "Corrected fork returned explicit forge_absent typed not_applicable observation and typed timeout after bounded wait on controlled explicit forge=None; no exception or unhandled rejection.",
+    "predicateResults": {
+      "noObservedError": true,
+      "explicitForgeAbsent": true,
+      "typedNotApplicable": true,
+      "typedReasonForgeServiceAbsent": true,
+      "recordOkFalse": true,
+      "boundedWaitTypedTimeout": true,
+      "readinessTimedOutWithinBound": true,
+      "driverPredicatesAllTrue": true,
+      "controlledEvidenceDisclosed": true,
+      "liveHostTimingMeasuredFalse": true,
+      "fixtureArchiveHashPinned": true,
+      "frozenHashUnchanged": true
+    }
+  },
+  "rawArtifacts": [
+    {
+      "path": "raw/EV-AF01-RETRY/lineage.json",
+      "bytes": 593,
+      "sha256": "eeaf3979ebde8439c8fa6d781d23bc97e4778c38ded806980f47008ca14c8193"
+    },
+    {
+      "path": "raw/EV-AF01-RETRY/report.json",
+      "bytes": 3763,
+      "sha256": "598b09286c23135b7715a2847d72aa6280c5388c393f598da391e0f6d02439a7"
+    }
+  ],
+  "controls": {
+    "positive": [
+      {
+        "name": "corrected-explicit-absent",
+        "passed": true,
+        "evidence": "raw/EV-AF01-RETRY/report.json"
+      },
+      {
+        "name": "bounded-readiness-wait-typed-timeout",
+        "passed": true,
+        "observed": {
+          "status": "timeout",
+          "timeoutMs": 1000,
+          "elapsedMs": 1003.082
+        }
+      }
+    ],
+    "negative": [
+      {
+        "name": "no-AttributeError-on-controlled-None",
+        "passed": true,
+        "observed": null
+      }
+    ]
+  },
+  "stateDiff": {
+    "frozenWorktreeModified": false,
+    "fixtureArchiveModified": false,
+    "scratchRemoved": true,
+    "writes": [
+      "receipts/EV-AF01-RETRY.json",
+      "raw/EV-AF01-RETRY/",
+      "archive/scripts/"
+    ]
+  },
+  "sanitization": {
+    "credentialsPresent": false,
+    "redactions": [],
+    "liveStateTouched": false
+  },
+  "replayable": true,
+  "replayCommand": "python3 -m tools.parity_evidence.cli probe-fork --out docs/review/dsh-parity-remediation-2026-12-17/evidence",
+  "limitations": [
+    "Controlled explicit-absence evidence: the input forge=None and an absent readiness record path are deliberate. This receipt does not claim live DSH host invocation, installed-host readiness timing, or A15 runtime behavior.",
+    "The corrected fork keeps frozen l1_core.py and scenarios_a.py bytes unchanged in fresh scratch; only its separate versioned helpers supply the explicit None branch, parenthesized record_ok validation, and bounded readiness waiter.",
+    "Readiness returned typed timeout because the controlled record path stays absent; independently, the explicit forge=None branch yields typed_state not_applicable / forge-service-absent with recordOk False and no exception."
+  ],
+  "supersedes": "EV-AF01-ORIGINAL",
+  "script": {
+    "path": "tools/parity_evidence/probe_fork.py",
+    "sha256": "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+    "archivePath": "archive/scripts/081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0",
+    "bytes": 52441,
+    "mode": "0444"
+  }
+}

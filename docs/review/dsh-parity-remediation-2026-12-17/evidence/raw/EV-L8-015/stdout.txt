@@ -1,0 +1,122 @@
+{
+  "claim1": {
+    "transitioned": false,
+    "task": {
+      "id": "task-a",
+      "subject": "alpha",
+      "description": "first",
+      "status": "in_progress",
+      "owner": "worker-a",
+      "blockedBy": [],
+      "blocks": [],
+      "writeScopes": [
+        "src/a"
+      ],
+      "revision": 1,
+      "metadata": {}
+    }
+  },
+  "claim2": {
+    "previous": "in_progress",
+    "transitioned": true,
+    "task": {
+      "id": "task-a",
+      "subject": "alpha",
+      "description": "first",
+      "status": "completed",
+      "owner": "worker-a",
+      "blockedBy": [],
+      "blocks": [
+        "task-b"
+      ],
+      "writeScopes": [
+        "src/a"
+      ],
+      "revision": 2,
+      "metadata": {
+        "teachback_submit": {
+          "understanding": "x"
+        },
+        "handoff": {
+          "produced": [
+            "a"
+          ]
+        },
+        "variety": {
+          "total": 16
+        },
+        "intentional_wait": {
+          "reason": "await"
+        },
+        "custom_keep": {
+          "n": 1
+        }
+      }
+    }
+  },
+  "missing": {
+    "transitioned": false
+  },
+  "del": {
+    "previous": "pending",
+    "transitioned": false
+  },
+  "delAgain": {
+    "transitioned": false
+  },
+  "symlinkCode": "MIRROR_SYMLINKED_COMPONENT",
+  "modes": {
+    "dir": "700",
+    "file": "600"
+  },
+  "metadataKeysFirst": [],
+  "metadataKeysAfterBoardWrite": [
+    "teachback_submit",
+    "handoff",
+    "variety",
+    "intentional_wait",
+    "custom_keep"
+  ],
+  "files": {
+    "task-a.json": {
+      "bytes": 505,
+      "payload": {
+        "id": "task-a",
+        "subject": "alpha",
+        "description": "first",
+        "status": "completed",
+        "owner": "worker-a",
+        "blockedBy": [],
+        "writeScopes": [
+          "src/a"
+        ],
+        "revision": 2,
+        "metadata": {
+          "teachback_submit": {
+            "understanding": "x"
+          },
+          "handoff": {
+            "produced": [
+              "a"
+            ]
+          },
+          "variety": {
+            "total": 16
+          },
+          "intentional_wait": {
+            "reason": "await"
+          },
+          "custom_keep": {
+            "n": 1
+          }
+        },
+        "blocks": [
+          "task-b"
+        ]
+      }
+    },
+    "task-link.json": {
+      "symlink": true
+    }
+  }
+}

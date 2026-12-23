@@ -21,6 +21,9 @@ missing file is a "could not read the evidence" condition.
 from __future__ import annotations
 
 import json
+import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -67,6 +70,25 @@ _ROW_KEYS = frozenset(
 
 #: The exact keys an unsupportedCanonical entry may carry.
 _UNSUPPORTED_KEYS = frozenset({"canonical", "appliesTo", "reason"})
+
+#: A declared alias row carries the full tool-row field set plus its canonical
+#: target.  It is checked against the canonical target's declared route rather
+#: than trusted as an independent policy claim.
+_ALIAS_REQUIRED_KEYS = frozenset(
+    {
+        "native",
+        "canonical",
+        "mutating",
+        "channel",
+        "policy",
+        "gate",
+        "appliesTo",
+        "availability",
+        "evidence",
+        "reason",
+    }
+)
+_SAFE_TOOL_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class ToolCatalogError(PactHarnessError):
@@ -126,11 +148,13 @@ class CatalogReport:
     gated: int
     exempt: int
     unverified: int
+    aliases: tuple[CatalogRow, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         """The doctor JSON block."""
         return {
             "rows": [row.to_dict() for row in self.rows],
+            "aliases": [row.to_dict() for row in self.aliases],
             "failures": list(self.failures),
             "warnings": list(self.warnings),
             "summary": {
@@ -140,6 +164,7 @@ class CatalogReport:
                 "gated": self.gated,
                 "exempt": self.exempt,
                 "unverified": self.unverified,
+                "aliases": len(self.aliases),
             },
         }
 
@@ -170,6 +195,55 @@ def read_catalog(path: Path) -> Mapping[str, Any]:
     return raw
 
 
+def read_runtime_aliases(tools_js: Path) -> dict[str, str]:
+    """Read TOOL_ALIASES from the runtime module itself, never a copy.
+
+    The module is imported in a short-lived Node process with its own directory
+    as cwd.  Only the frozen export crosses the process boundary as JSON; any
+    failure to obtain it is a read error (fail closed), never an empty map.
+    """
+    tools_js = Path(tools_js)
+    if not tools_js.is_file():
+        raise ToolCatalogError(f"runtime alias export missing: {tools_js}")
+    node = shutil.which("node")
+    if node is None:
+        raise ToolCatalogError("runtime alias export unavailable: node not found")
+    script = (
+        "import('./tools.js').then(m => process.stdout.write(JSON.stringify(m.TOOL_ALIASES)))"
+    )
+    try:
+        completed = subprocess.run(
+            [node, "--input-type=module", "-e", script],
+            cwd=tools_js.parent,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ToolCatalogError(f"runtime alias export unavailable: {exc}") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip().splitlines()
+        message = detail[-1] if detail else f"exit {completed.returncode}"
+        raise ToolCatalogError(f"runtime alias export failed: {message}")
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise ToolCatalogError(f"runtime alias export unreadable: {exc}") from exc
+    if not isinstance(payload, dict) or not all(
+        isinstance(name, str) and isinstance(target, str)
+        for name, target in payload.items()
+    ):
+        raise ToolCatalogError(
+            "runtime alias export invalid: TOOL_ALIASES must be a name-to-canonical map"
+        )
+    return dict(payload)
+
+
+#: Compatibility spelling for callers that import the export reader by topic.
+runtime_alias_exports = read_runtime_aliases
+
+
 def evaluate_catalog(
     payload: Mapping[str, Any],
     *,
@@ -180,8 +254,16 @@ def evaluate_catalog(
     observed_tools: Iterable[str] | None = None,
     live_channel: str | None = None,
     live_drift_is_error: bool = False,
+    runtime_aliases: Mapping[str, str] | None = None,
 ) -> CatalogReport:
-    """Validate the catalog's schema, its completeness and (optionally) live drift."""
+    """Validate the catalog's schema, its completeness and (optionally) live drift.
+
+    ``runtime_aliases`` is the runtime's exported TOOL_ALIASES mapping.  When
+    supplied, the catalog's ``aliases[]`` rows must be exactly equal to it in
+    both name set and canonical targets.  The doctor's path entry point reads
+    the export from the sibling tools.js; callers validating a fixture pass it
+    explicitly.
+    """
     failures: list[str] = []
     warnings: list[str] = []
 
@@ -276,6 +358,24 @@ def evaluate_catalog(
         if row is not None:
             rows.append(row)
 
+    aliases_raw = payload.get("aliases", [])
+    alias_rows: list[CatalogRow] = []
+    if not isinstance(aliases_raw, list):
+        failures.append("catalog_schema_invalid: aliases must be an array")
+        aliases_raw = []
+    for index, item in enumerate(aliases_raw):
+        if isinstance(item, dict):
+            missing = sorted(k for k in _ALIAS_REQUIRED_KEYS if k not in item)
+            if missing:
+                label = item.get("native", index)
+                failures.append(
+                    f"catalog_schema_invalid: aliases[{label}] missing required field(s) "
+                    + ", ".join(missing)
+                )
+        row = _row_from_dict(item, index, failures, section="aliases")
+        if row is not None:
+            alias_rows.append(row)
+
     known_gates: set[str] | None = None
     if matrix is not None:
         known_gates = set(matrix.gate_ids())
@@ -287,6 +387,12 @@ def evaluate_catalog(
         if row.native in seen:
             failures.append(f"duplicate_native: {row.native}")
         seen.add(row.native)
+        if row.native in {"ralph", "workflow"} and not _truthful_packaged_raw_tool(row):
+            failures.append(
+                f"raw_tool_untruthful_channel: {row.native} must stay its own raw "
+                "tool canonical/channel, packaged with witness or source evidence, "
+                "gated by native_dispatch"
+            )
         if row.mutating and row.canonical is None:
             if row.policy != "exempt" or not row.reason.strip():
                 failures.append(f"mutating_row_without_coverage: {row.native}")
@@ -314,6 +420,9 @@ def evaluate_catalog(
             failures.append(f"exempt_without_reason: {row.native}")
         if row.evidence == "unverified":
             warnings.append(f"catalog_row_unverified: {row.native}")
+
+    alias_map = _validate_aliases(alias_rows, rows, failures)
+    _validate_runtime_aliases(alias_map, runtime_aliases, failures)
 
     covered = {
         row.canonical
@@ -356,7 +465,17 @@ def evaluate_catalog(
     # packaged/bridge is a declared row pretending to have been observed.
     for name in sorted(set(snapshot) & rowed):
         row = by_native[name]
-        documented_exception = row.availability == "bridge" or row.declared_only
+        # ralph is present in the dated SDK-binding snapshot but the runtime
+        # keeps raw ralph/workflow tool events; the catalog records that as a
+        # packaged raw-tool row with only synthetic witness/source evidence,
+        # never as proof that the host exposes it natively.  Only that exact
+        # truthful raw-tool shape is exempt; every other packaged/bridge row
+        # carrying a snapshot name still fails.
+        documented_exception = (
+            row.availability == "bridge"
+            or row.declared_only
+            or _truthful_packaged_raw_tool(row)
+        )
         if row.availability != "live" and not documented_exception:
             failures.append(
                 f"snapshot_name_not_live: {name} (availability {row.availability})"
@@ -367,7 +486,17 @@ def evaluate_catalog(
 
     live = tuple(live_tools) if live_tools is not None else ()
     scope = live_scope if isinstance(live_scope, str) else None
-    if live_tools is not None and live_channel is not None:
+    if live_tools is None:
+        # DSH live activation records are optional, so an absent record is a
+        # static-only warning.  Other adapters (Kimi MCP health) do not carry
+        # DSH's activation record and keep their own live-evidence contract.
+        if adapter_id == "dsh":
+            warnings.append(
+                "catalog_live_validation_unavailable: live validation unavailable for "
+                "this run — no fresh activation tool record; catalog rows and alias "
+                "declarations were checked statically only"
+            )
+    elif live_channel is not None:
         findings = failures if live_drift_is_error else warnings
         expected_live = {
             row.native
@@ -380,7 +509,7 @@ def evaluate_catalog(
             findings.append(f"live_tool_not_in_catalog: {name}")
         for name in sorted(expected_live - set(live)):
             findings.append(f"catalog_tool_not_live: {name}")
-    elif live_tools is not None:
+    else:
         for name in sorted(set(live) - rowed):
             warnings.append(f"live_tool_not_in_catalog: {name}")
         missing_live = [
@@ -447,7 +576,138 @@ def evaluate_catalog(
         gated=gated,
         exempt=exempt,
         unverified=unverified,
+        aliases=tuple(alias_rows),
     )
+
+
+def _truthful_packaged_raw_tool(row: CatalogRow) -> bool:
+    """Whether a row is the honest raw ralph/workflow tool identity.
+
+    Both names stay raw PACT tools (never Agent dispatch channels) and are
+    gated by native_dispatch on the raw tool channel.  The declared evidence
+    is only packaged witness/source, so a snapshot-name collision is not read
+    as live host exposure.
+    """
+    return (
+        row.native in {"ralph", "workflow"}
+        and row.canonical == row.native
+        and row.channel == "tool"
+        and row.mutating
+        and row.policy == "gated"
+        and row.gate == "native_dispatch"
+        and "dsh" in row.applies_to
+        and row.availability == "packaged"
+        and row.evidence in {"witness", "source"}
+        and bool(row.reason.strip())
+    )
+
+
+def _validate_aliases(
+    alias_rows: list[CatalogRow],
+    tool_rows: list[CatalogRow],
+    failures: list[str],
+) -> dict[str, str | None]:
+    """Validate alias declarations against the actual canonical tool routes."""
+    seen: set[str] = set()
+    tool_natives = {row.native for row in tool_rows}
+    canonical_targets = {
+        row.canonical for row in tool_rows if isinstance(row.canonical, str)
+    }
+    declared: dict[str, str | None] = {}
+    for alias in alias_rows:
+        name = alias.native
+        if name in seen:
+            failures.append(f"duplicate_alias: {name}")
+        seen.add(name)
+        declared[name] = alias.canonical
+        if _SAFE_TOOL_NAME.fullmatch(name) is None or ".." in name:
+            failures.append(f"alias_invalid_name: {name!r}")
+        if name in tool_natives:
+            failures.append(f"alias_shadows_tool: {name}")
+        canonical = alias.canonical
+        if canonical is None or not canonical.strip():
+            failures.append(f"alias_missing_canonical: {name}")
+            continue
+        if _SAFE_TOOL_NAME.fullmatch(canonical) is None or ".." in canonical:
+            failures.append(f"alias_invalid_canonical: {name} -> {canonical!r}")
+            continue
+        if canonical not in canonical_targets:
+            failures.append(f"alias_unknown_canonical: {name} -> {canonical}")
+        if "dsh" not in alias.applies_to:
+            failures.append(f"alias_not_applicable: {name} (appliesTo lacks dsh)")
+        if alias.channel != "tool":
+            failures.append(f"alias_channel_invalid: {name} (expected tool, got {alias.channel})")
+        if not alias.mutating:
+            failures.append(f"alias_not_mutating: {name}")
+        if not alias.reason.strip():
+            failures.append(f"alias_without_reason: {name}")
+        # CURRENT runtime aliases are declared from source, not observed from a
+        # fresh host session. Classification is exact: only packaged/source is
+        # admissible today. A live/witness declaration is rejected here, before
+        # any snapshot question; the dated snapshot cannot establish live use.
+        if alias.availability != "packaged" or alias.evidence != "source":
+            failures.append(
+                f"alias_evidence_not_packaged_source: {name} "
+                f"(availability {alias.availability}, evidence {alias.evidence})"
+            )
+        # The alias must follow the route its canonical target actually takes:
+        # mutating, channel, policy and gate all have to agree with a declared
+        # tool row for the same canonical target and adapter.
+        route_match = any(
+            row.canonical == canonical
+            and "dsh" in row.applies_to
+            and row.channel == alias.channel
+            and row.mutating == alias.mutating
+            and row.policy == alias.policy
+            and row.gate == alias.gate
+            for row in tool_rows
+        )
+        if not route_match:
+            failures.append(
+                f"alias_route_mismatch: {name} -> {canonical} does not match "
+                "the canonical tool route (mutating/channel/policy/gate)"
+            )
+    return declared
+
+
+def _validate_runtime_aliases(
+    catalog_aliases: Mapping[str, str | None],
+    runtime_aliases: Mapping[str, str] | None,
+    failures: list[str],
+) -> None:
+    """Require exact name-and-target agreement with the runtime export."""
+    if runtime_aliases is None:
+        return
+    if not isinstance(runtime_aliases, Mapping):
+        failures.append(
+            "runtime_alias_invalid: expected a mapping of alias name to canonical target"
+        )
+        return
+    runtime: dict[str, str] = {}
+    for name, target in runtime_aliases.items():
+        if (
+            not isinstance(name, str)
+            or not isinstance(target, str)
+            or _SAFE_TOOL_NAME.fullmatch(name) is None
+            or _SAFE_TOOL_NAME.fullmatch(target) is None
+            or ".." in name
+            or ".." in target
+        ):
+            failures.append(f"runtime_alias_invalid: {name!r} -> {target!r}")
+            continue
+        runtime[name] = target
+    catalog_names = set(catalog_aliases)
+    runtime_names = set(runtime)
+    for name in sorted(runtime_names - catalog_names):
+        failures.append(f"undeclared_runtime_alias: {name} -> {runtime[name]}")
+    for name in sorted(catalog_names - runtime_names):
+        failures.append(f"catalog_alias_not_exported: {name} -> {catalog_aliases[name]}")
+    for name in sorted(catalog_names & runtime_names):
+        if catalog_aliases[name] != runtime[name]:
+            failures.append(
+                f"runtime_alias_target_mismatch: {name} "
+                f"catalog={catalog_aliases[name]} runtime={runtime[name]}"
+            )
 
 
 def _enum_field(
@@ -480,8 +740,10 @@ def _enum_field(
     return value
 
 
-def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | None:
-    where = f"tools[{index}]"
+def _row_from_dict(
+    item: Any, index: int, failures: list[str], *, section: str = "tools"
+) -> CatalogRow | None:
+    where = f"{section}[{index}]"
     if not isinstance(item, dict):
         failures.append(f"catalog_schema_invalid: {where} must be an object")
         return None
@@ -489,7 +751,7 @@ def _row_from_dict(item: Any, index: int, failures: list[str]) -> CatalogRow | N
     if not isinstance(native, str) or not native.strip():
         failures.append(f"catalog_schema_invalid: {where}.native must be a non-empty string")
         return None
-    where = f"tools[{native}]"
+    where = f"{section}[{native}]"
     unknown_keys = sorted(set(item) - _ROW_KEYS)
     if unknown_keys:
         failures.append(
@@ -566,9 +828,22 @@ def evaluate_catalog_path(
     observed_tools: Iterable[str] | None = None,
     live_channel: str | None = None,
     live_drift_is_error: bool = False,
+    runtime_aliases: Mapping[str, str] | None = None,
 ) -> CatalogReport:
-    """Read and evaluate one catalog file (the doctor's entry point)."""
+    """Read and evaluate one catalog file (the doctor's entry point).
+
+    When no explicit runtime alias table is supplied, it is read from the
+    sibling tools.js.  A catalog carrying alias rows without a readable runtime
+    export is an error, not a pass.
+    """
+    path = Path(path)
     payload = read_catalog(path)
+    if runtime_aliases is None:
+        tools_js = path.parent / "tools.js"
+        if tools_js.is_file():
+            runtime_aliases = read_runtime_aliases(tools_js)
+        elif payload.get("aliases"):
+            raise ToolCatalogError(f"runtime alias export missing: {tools_js}")
     return evaluate_catalog(
         payload,
         matrix=matrix,
@@ -578,6 +853,7 @@ def evaluate_catalog_path(
         observed_tools=observed_tools,
         live_channel=live_channel,
         live_drift_is_error=live_drift_is_error,
+        runtime_aliases=runtime_aliases,
     )
 
 
@@ -600,5 +876,7 @@ __all__ = [
     "evaluate_catalog",
     "evaluate_catalog_path",
     "read_catalog",
+    "read_runtime_aliases",
+    "runtime_alias_exports",
     "summarize",
 ]

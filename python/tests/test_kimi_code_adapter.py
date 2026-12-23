@@ -185,14 +185,22 @@ def test_empty_tool_output_is_preserved_as_an_explicit_result() -> None:
     assert frame_of(value)["tool_response"] == {"output": ""}
 
 
-def test_failure_preserves_error_and_does_not_fabricate_a_result_or_exit_code() -> None:
-    frame = frame_of(event("tool.fail"))
-    assert frame["error"] == {
+def test_failure_projects_string_error_and_fails_closed_without_fabricating_output() -> None:
+    value = event("tool.fail")
+    frame = frame_of(value)
+    assert frame["hook_event_name"] == "PostToolUseFailure"
+    assert frame["error"] == "Command failed with exit code: 7."
+    assert type(frame["error"]) is str
+    assert frame["is_interrupt"] is True
+    assert "tool_response" not in frame
+    assert "exit_code" not in frame
+    assert "code" not in frame
+    # Only the legacy projection narrows the error mapping.
+    assert value.tool is not None
+    assert value.tool.error == {
         "code": "internal",
         "message": "Command failed with exit code: 7.",
     }
-    assert "tool_response" not in frame
-    assert "exit_code" not in frame["error"]
 
 
 def test_lead_uses_the_only_role_label_the_hooks_trust() -> None:

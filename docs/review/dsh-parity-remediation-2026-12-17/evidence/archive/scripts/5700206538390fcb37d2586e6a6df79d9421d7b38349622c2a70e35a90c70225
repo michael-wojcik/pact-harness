@@ -1,0 +1,95 @@
+import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync, chmodSync, readdirSync, lstatSync, symlinkSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export default async function probe({ id, worktree, scratch }) {
+  const modUrl = pathToFileURL(path.join(worktree, 'adapters/dsh/lib/tasks.js')).href;
+  const tasks = await import(modUrl);
+  const stateRoot = path.join(scratch, 'pact-home');
+  const team = 'session-a1b2c3d4';
+  const checks = [];
+  const check = (id, pass, detail) => checks.push({ id, pass: Boolean(pass), detail });
+  const dir = path.join(stateRoot, 'tasks', team);
+  mkdirSync(stateRoot, { recursive: true });
+  // Pre-existing loose directory must be retightened by the writer.
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
+  chmodSync(dir, 0o755);
+
+  // Independent sibling task makes blocks derivation observable.
+  const bFileExpected = path.join(dir, 'task-b.json');
+  writeFileSync(bFileExpected, JSON.stringify({ id: 'task-b', subject: 'dependent', status: 'pending', owner: 'worker-b', blockedBy: ['task-a'], metadata: { keepB: true } }, null, 2) + '\n', { mode: 0o644 });
+  chmodSync(bFileExpected, 0o644);
+
+  const claim1 = tasks.claimCompletion(stateRoot, team, { id: 'task-a', subject: 'alpha', description: 'first', status: 'in_progress', owner: 'worker-a', blockedBy: [], writeScopes: ['src/a'], revision: 1 });
+  const file = path.join(dir, 'task-a.json');
+  const parse = () => JSON.parse(readFileSync(file, 'utf8'));
+  const first = parse();
+  check('path-and-shape', claim1.transitioned === false && first.id === 'task-a' && first.subject === 'alpha' && first.status === 'in_progress' && first.owner === 'worker-a' && first.revision === 1, { returned: claim1.previous, transitioned: claim1.transitioned });
+  check('dir-0700', (statSync(dir).mode & 0o777) === 0o700, (statSync(dir).mode & 0o777).toString(8));
+  check('file-0600', (statSync(file).mode & 0o777) === 0o600, (statSync(file).mode & 0o777).toString(8));
+  check('blocks-derived', JSON.stringify(first.blocks) === JSON.stringify(['task-b']), first.blocks);
+  check('no-temp-leftovers', readdirSync(dir).every((n) => !n.includes('.tmp-')), readdirSync(dir));
+
+  // Bridge-owned metadata survives a later board transition (claimCompletion mirrors board fields without clobbering metadata).
+  const bridgeMeta = { teachback_submit: { understanding: 'x' }, handoff: { produced: ['a'] }, variety: { total: 16 }, intentional_wait: { reason: 'await' }, custom_keep: { n: 1 } };
+  tasks.writeTaskFile(stateRoot, team, { ...tasks.canonicalTask(first, {}), metadata: bridgeMeta }, { priorMetadata: {} });
+  const seeded = parse();
+  check('bridge-metadata-seeded', JSON.stringify(seeded.metadata) === JSON.stringify(bridgeMeta), Object.keys(seeded.metadata));
+  const claim2 = tasks.claimCompletion(stateRoot, team, { ...tasks.canonicalTask(first, {}), status: 'completed', revision: 2, owner: 'worker-a', metadata: { handoff: { malicious: 'board-cannot-clobber' } } });
+  const second = parse();
+  check('transition-reported', claim2.transitioned === true && claim2.previous === 'in_progress', { previous: claim2.previous, transitioned: claim2.transitioned });
+  check('metadata-preserved-on-board-write', JSON.stringify(second.metadata) === JSON.stringify(bridgeMeta) && second.metadata.custom_keep.n === 1 && second.metadata.handoff.produced[0] === 'a', Object.keys(second.metadata));
+  check('board-revision-wins', second.status === 'completed' && second.revision === 2 && second.subject === 'alpha', { status: second.status, revision: second.revision });
+  check('repeat-completion-not-transition', tasks.claimCompletion(stateRoot, team, { ...tasks.canonicalTask(second, {}), status: 'completed', revision: 2 }).transitioned === false, 'same completed revision');
+  check('file-still-0600', (statSync(file).mode & 0o777) === 0o600 && (statSync(dir).mode & 0o777) === 0o700, { file: (statSync(file).mode & 0o777).toString(8), dir: (statSync(dir).mode & 0o777).toString(8) });
+
+  // Missing id is a pure negative: no directory/file bytes change.
+  const beforeNames = readdirSync(dir).sort();
+  const beforeA = readFileSync(file);
+  const missing = tasks.claimCompletion(stateRoot, team, { subject: 'no id', status: 'completed' });
+  check('negative-missing-id-noop', missing.transitioned === false && missing.previous === undefined && missing.task === undefined && JSON.stringify(readdirSync(dir).sort()) === JSON.stringify(beforeNames) && readFileSync(file).equals(beforeA), missing);
+
+  // Deleted revision removes the mirror (only that task), and is a quiet no-op if already absent.
+  const del = tasks.claimCompletion(stateRoot, team, { id: 'task-b', status: 'deleted' });
+  check('deleted-removes-file', del.transitioned === false && del.previous === 'pending' && !existsSync(bFileExpected), del);
+  const delAgain = tasks.claimCompletion(stateRoot, team, { id: 'task-b', status: 'deleted' });
+  check('deleted-again-noop', delAgain.transitioned === false && delAgain.previous === undefined && existsSync(file), delAgain);
+
+  // Additional refusal: pre-existing symlink task file must not be replaced or followed.
+  const victim = path.join(scratch, 'victim.txt');
+  writeFileSync(victim, 'victim-unchanged\n', { mode: 0o600 });
+  symlinkSync(victim, path.join(dir, 'task-link.json'));
+  let symlinkCode = null;
+  try { tasks.claimCompletion(stateRoot, team, { id: 'task-link', subject: 's', status: 'in_progress', revision: 1 }); } catch (e) { symlinkCode = e.code; }
+  check('negative-symlink-refused', symlinkCode === 'MIRROR_SYMLINKED_COMPONENT' && readFileSync(victim, 'utf8') === 'victim-unchanged\n' && lstatSync(path.join(dir, 'task-link.json')).isSymbolicLink(), symlinkCode);
+
+  const files = {};
+  for (const n of readdirSync(dir)) {
+    const p = path.join(dir, n);
+    if (lstatSync(p).isFile()) files[n] = { bytes: statSync(p).size, payload: JSON.parse(readFileSync(p, 'utf8')) };
+    else files[n] = { symlink: true };
+  }
+  const expected = { path: stateRoot + '/tasks/' + team + '/<id>.json', directoryMode: '0700', fileMode: '0600', blocks: ['task-b'], bridgeMetadataPreserved: true, missingIdTransitioned: false, deletedRevisionRemovesMirror: true, symlinkRefusal: 'MIRROR_SYMLINKED_COMPONENT' };
+  const observed = { claim1, claim2, missing, del, delAgain, symlinkCode, modes: { dir: (statSync(dir).mode & 0o777).toString(8), file: (statSync(file).mode & 0o777).toString(8) }, metadataKeysFirst: Object.keys(first.metadata), metadataKeysAfterBoardWrite: Object.keys(second.metadata), files };
+  const pass = checks.every((c) => c.pass);
+  const allScope = [
+    { rowId: 'TASK-01-mirror-write-through', aspect: 'bridge-local deterministic filesystem mirror', statement: 'Pinned adapters/dsh/lib/tasks.js claimCompletion/writeTaskFile writes a canonical mirror under {stateRoot}/tasks/{team}/{id}.json, tightens dir 0700/file 0600, derives blocks from sibling blockedBy, preserves bridge metadata across a board write, and removes the mirror on a deleted revision.' },
+  ];
+  return {
+    evidenceClass: 'fresh_deterministic_probe', scopeClaimsCovered: allScope, checks, expected, observed,
+    inputs: { fixturePaths: [], fixtureSha256: [] },
+    oracle: { description: 'Fresh scratch-root execution of pinned tasks.js with explicit filesystem assertions: modes, parsed payload, derived blocks, metadata identity, missing-id/deleted-revision/symlink controls.', command: '/Users/mj/n/bin/node scripts/record.mjs ' + id, hookPaths: ['adapters/dsh/lib/tasks.js'] },
+    commands: [{ argv: ['/Users/mj/n/bin/node', 'scripts/record.mjs', id], cwd: process.cwd(), exitCode: pass ? 0 : 1, durationMs: null }],
+    comparison: { result: pass ? 'match' : 'divergence', summary: pass ? 'All ' + checks.length + ' deterministic filesystem/return-value checks matched the pinned module.' : 'One or more checks diverged; inspect checks.', normalisationsApplied: ['Scratch absolute prefixes omitted from expected; captured verbatim in observed.'] },
+    controls: {
+      positive: { description: 'Live-state-free claimCompletion writes and transitions task-a in scratch, retightening loose directory and observing derived blocks.', receiptId: id },
+      negative: { description: 'Missing id returns transitioned:false and leaves file names and bytes unchanged; a pre-existing symlink target is refused and victim untouched; repeated deletion is no-op.', command: 'in-process claimCompletion controls', observed: { missingTransitioned: missing.transitioned, missingTask: missing.task === undefined, victimAfter: readFileSync(victim, 'utf8').trim(), symlinkCode }, rawArtifact: 'raw/' + id + '/stdout.txt', result: (missing.transitioned === false && symlinkCode === 'MIRROR_SYMLINKED_COMPONENT') ? 'passed' : 'failed' },
+    },
+    stateDiff: 'Scratch pact-home contains only task-a.json (symlink fixture task-link.json and untouched victim.txt); state-diff.txt records mode/size/hash; no live state accessed.',
+    limitations: [
+      'This proves only bridge-local deterministic mirror behavior; host board authority/resolution is TASK-03.',
+      'No crash-injection during rename; atomic .tmp+renameSync is pinned by source read and indirectly corroborated by final file/mode/no leftover temp, not a proof of crash consistency.',
+      'claimCompletion uses process-local counter temp names; concurrent writers are outside this probe.',
+    ],
+  };
+}

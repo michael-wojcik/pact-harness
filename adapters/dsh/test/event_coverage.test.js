@@ -164,8 +164,47 @@ function rig({ stateRoot, services = {}, evaluate } = {}) {
     ...services,
   };
   const ctx = fakeCtx(allServices);
+  // A18: lead agent/created takes a resolver RPC and the ownership guard
+  // before the upstream hook runs. These coverage tests are not about project
+  // memory ownership, so use a pass-through fixture whose resolved target is
+  // absent; the dedicated integration test exercises the real guard.
+  const worker = {
+    resolveProjectMemory: async ({ stateRoot: root }) => {
+      const base = path.join(root, 'resolved-project');
+      return {
+        type: 'resolve_project_memory',
+        status: 'ok',
+        ok: true,
+        target: {
+          path: path.join(base, 'CLAUDE.md'),
+          base,
+          realpath: base,
+          exists: false,
+          canonicalProjectRoot: base,
+        },
+        baselinePath: path.join(root, 'pact-sessions', path.basename(base), 'claude-md-baseline.json'),
+        resolverSource: {},
+      };
+    },
+  };
+  const projectMemoryGuard = {
+    ensureSafeTarget: ({ target }) => ({
+      ok: true,
+      safe: true,
+      path: target.path,
+      base: target.base,
+      canonicalBaselinePath: path.join(target.base, 'pact-sessions', 'resolved-project', 'claude-md-baseline.json'),
+    }),
+    acquireOwnershipLock: () => ({ ok: true, release() {} }),
+    parseManagedOwnership: () => ({ ok: false, state: 'absent' }),
+    verifyLiveForeignOwner: () => ({ ok: false, reason: 'no managed block in this fixture' }),
+    mergeOwnership: () => ({ ok: false, reason: 'not expected' }),
+    readBaseline: () => null,
+  };
   const deps = {
     logger: ctx.logger,
+    worker,
+    projectMemoryGuard,
     evaluate:
       evaluate ??
       (async (event) => {
@@ -1026,6 +1065,8 @@ test('blocked_by is aliased only where the store applies it', async () => {
   // dispatch-variety deny reachable for a write that wired no dependency.
   const r = rig();
   try {
+    // A dependency list alone is an expressible write; A12 refuses a native
+    // composite that also carries an ownership change before this point.
     for (const action of ['claim', 'complete', 'reopen', 'edit', 'reassign', 'release', 'delete']) {
       await r.ctx.emit(
         'tools/pre-execute',
@@ -1033,7 +1074,6 @@ test('blocked_by is aliased only where the store applies it', async () => {
           task_id: 'task-2',
           expected_revision: 1,
           action,
-          owner: 'coder-x',
           blocked_by: ['task-1'],
         }),
         nextAllow,
@@ -1051,8 +1091,9 @@ test('blocked_by is aliased only where the store applies it', async () => {
 });
 
 test('owner is scoped to the writes DSH applies it on (G-40)', async () => {
-  // Ruling A: the owner is kept only for reassign and create, where PACT's
-  // wiring is canonical. On the other writes DSH discards it, and a frame
+  // Installed team_task_update applies owner only on reassign; on other writes
+  // the bridge drops it. Installed team_task_create accepts no owner at all and
+  // creates an UNOWNED pending task, so a raw owner is dropped there too. A frame
   // carrying owner + addBlockedBy is the composite
   // shared/dispatch_helpers.py:319-327 reads as terminal dispatch wiring --
   // which handoff_ordering_gate denies and task_lifecycle_gate E1 watches.
@@ -1066,7 +1107,6 @@ test('owner is scoped to the writes DSH applies it on (G-40)', async () => {
           expected_revision: 1,
           action,
           owner: 'coder-x',
-          blocked_by: ['task-1'],
         }),
         nextAllow,
       );
@@ -1076,11 +1116,9 @@ test('owner is scoped to the writes DSH applies it on (G-40)', async () => {
         false,
         action + ' must not carry the owner DSH discards',
       );
-      // The native blocked_by list travels only where the store applies it, and
-      // the native keys DSH executes from stay untouched.
-      if (action !== 'set_dependencies') {
-        assert.equal('addBlockedBy' in event.tool.input, false);
-      }
+      // The native keys DSH executes from stay untouched; this owner-only
+      // write synthesizes no dependency alias on any action.
+      assert.equal('addBlockedBy' in event.tool.input, false);
       assert.equal(event.tool.input.action, action);
       assert.equal(event.tool.input.task_id, 'task-4');
     }
@@ -1109,7 +1147,11 @@ test('owner is scoped to the writes DSH applies it on (G-40)', async () => {
     );
     const create = r.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
     assert.equal(create.tool.canonical, 'TaskCreate');
-    assert.equal(create.tool.input.owner, 'architect', 'create keeps the canonical owner wiring');
+    assert.equal(create.tool.input.subject, 'CODE: G-40');
+    assert.equal('owner' in create.tool.input, false, 'installed create is unowned; raw owner is not projected');
+    assert.deepEqual(create.tool.input.addBlockedBy, ['task-1']);
+    assert.equal('addBlockedBy' in create.tool.input, true);
+    assert.equal('blockedBy' in create.tool.input, false, 'no forged camelCase alias travels');
   } finally {
     fs.rmSync(r.stateRoot, { recursive: true, force: true });
   }
@@ -1164,14 +1206,13 @@ test('a write whose store discards blocked_by cannot reach the dispatch-variety 
     else process.env.PACT_DISPATCH_VARIETY_MODE = previousVarietyMode;
   });
 
-  // B1 end to end. The bridge's frame for an edit carrying owner + blocked_by
-  // must not present the owner+addBlockedBy composite: DSH discards that list,
-  // and the composite is what handoff_ordering_gate.py's dispatch-variety
-  // branch refuses (deny by default at the vendored layer; the bridge's shadow
-  // default is all that keeps it from refusing today). The liveness control
-  // below presents the pre-fix composite and must still be refused, so the
-  // no-deny assertion fails if the gate stopped running rather than because the
-  // alias narrowing removed the composite.
+  // B1 end to end. The bridge's frame for a dependency-only edit carrying
+  // blocked_by must not synthesize addBlockedBy: DSH discards that list on an
+  // edit, and a synthesized owner+addBlockedBy is the composite
+  // handoff_ordering_gate.py's dispatch-variety branch refuses. (A native
+  // composite carrying owner is refused earlier by A12.) The liveness control
+  // below presents the composite directly to the worker and must still be
+  // refused, so the no-deny assertion cannot pass because the gate stopped.
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-b1-state-'));
   const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-b1-project-'));
   const raws = rig();
@@ -1187,7 +1228,6 @@ test('a write whose store discards blocked_by cannot reach the dispatch-variety 
       task_id: 'task-99',
       expected_revision: 1,
       action: 'edit',
-      owner: 'coder-x',
       blocked_by: ['task-47'],
     }),
     nextAllow,
@@ -1279,9 +1319,11 @@ test('the B1 worker env pins the dispatch-variety deny against inherited PACT_*'
 });
 
 test('a set_dependencies write carrying the owner cannot reach the dispatch-variety deny (G-40)', { skip: !engineAvailable() }, async (t) => {
-  // Ruling A live probe. The bridge drops the owner on set_dependencies, so the
-  // composite shared/dispatch_helpers.py:319-327 reads as terminal dispatch
-  // wiring never leaves the bridge. The liveness control presents the composite
+  // G-40 live probe. A dependency-only set_dependencies call keeps its
+  // addBlockedBy alias and carries no owner, so the composite
+  // shared/dispatch_helpers.py:319-327 reads as terminal dispatch wiring never
+  // leaves the bridge. (A raw call co-presenting an ownership change is refused
+  // by A12 before normalization.) The liveness control presents the composite
   // DIRECTLY to the real hook and must still be refused, so the no-deny
   // assertion cannot pass because the gate stopped running.
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-g40-'));
@@ -1299,14 +1341,13 @@ test('a set_dependencies write carrying the owner cannot reach the dispatch-vari
       task_id: 'task-84',
       expected_revision: 1,
       action: 'set_dependencies',
-      owner: 'coder-x',
       blocked_by: ['task-47'],
     }),
     nextAllow,
   );
   const emitted = raws.calls.filter((entry) => entry.kind === 'tool.pre').at(-1);
   assert.deepEqual(emitted.tool.input.addBlockedBy, ['task-47']);
-  assert.equal('owner' in emitted.tool.input, false, 'the owner must be scoped away');
+  assert.equal('owner' in emitted.tool.input, false, 'a dependency-only write carries no owner');
 
   const team = events.teamNameForSession(emitted.session.id);
   const contextDir = path.join(stateRoot, 'pact-sessions', path.basename(project), emitted.session.id);

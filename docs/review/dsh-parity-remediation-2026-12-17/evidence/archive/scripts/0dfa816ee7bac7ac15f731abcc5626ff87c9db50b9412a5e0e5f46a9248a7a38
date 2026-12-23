@@ -1,0 +1,68 @@
+import json, sys, traceback
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import l1_core as core
+import scenarios_a as a
+
+WT = Path(sys.argv[1]).resolve()
+CONTROLLED_SESSION_ID = "af01-controlled-explicit-absent-session"
+report = {
+    "ok": False,
+    "mode": "original-frozen",
+    "driver": "original",
+    "controlledEvidence": True,
+    "liveHostTimingMeasured": False,
+    "frozenModuleInterpreter": sys.executable,
+}
+exit_code = 5
+try:
+    ctx = core.make_env("af01-controlled-absent")
+    forge_path = Path(ctx["base"]) / "pact-home" / "pact-harness" / "forge-readiness.json"
+    activation = {"sessionId": CONTROLLED_SESSION_ID, "source": "controlled-explicit-absent-input"}
+    ev = {
+        "ctx": ctx,
+        "forge": None,
+        "forgePath": forge_path,
+        "activation": activation,
+        "install": None,
+        "host": None,
+    }
+    report.update({
+        "forgePresent": False,
+        "forgeInputWasNone": True,
+        "activationPresent": True,
+        "activationSource": activation["source"],
+        "controlledSessionId": CONTROLLED_SESSION_ID,
+        "forgePath": str(forge_path),
+        "forgePathExists": forge_path.is_file(),
+    })
+    # Runtime-only portability binding: adapt the loaded frozen module's
+    # hardcoded development-interpreter prerequisite to the actual controlled
+    # interpreter for this scratch run. Frozen scenarios_a.py source bytes and
+    # probe_g58 function code/behavior are unchanged; only this prerequisite
+    # attribute is bound here, without rewriting or monkeypatching probe_g58.
+    a.PINNED_PYTHON = sys.executable
+    # Byte-identical frozen scenarios_a.py: inspect record_ok precedence by
+    # calling probe_g58 unchanged. No host_evidence() or live install is run.
+    a.probe_g58(ev)
+    report.update({"unexpectedCompletion": True, "error": "frozen probe_g58 completed without raising"})
+    exit_code = 5
+except AttributeError as exc:
+    report["observed_error"] = {
+        "type": type(exc).__name__,
+        "message": str(exc),
+        "traceback": traceback.format_exc(),
+    }
+    exit_code = 4
+except Exception as exc:
+    report["observed_error"] = {
+        "type": type(exc).__name__,
+        "message": str(exc),
+        "traceback": traceback.format_exc(),
+    }
+    report["unexpectedError"] = True
+    exit_code = 5
+finally:
+    report["l1ScratchRoot"] = str(core.ROOT)
+print(json.dumps(report, sort_keys=True))
+sys.exit(exit_code)

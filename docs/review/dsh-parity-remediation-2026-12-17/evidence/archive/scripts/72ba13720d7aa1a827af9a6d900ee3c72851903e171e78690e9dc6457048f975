@@ -1,0 +1,181 @@
+#!/usr/bin/env node
+// L8 receipt recorder. Run under scripts/replay.sh (env -i scratch isolation).
+import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const LANE = path.resolve(HERE, '..');
+const worktree = path.resolve(LANE, '../../../../..');
+const MAP = {
+  'RCPT-L8-001': ['task01.mjs', ['TASK-01-mirror-write-through']],
+  'RCPT-L8-002': ['task02.mjs', ['TASK-02-metadata-merge']],
+  'RCPT-L8-003': ['lif01.mjs', ['LIF-01-stop-agent-taskstop']],
+  'RCPT-L8-004': ['lif02.mjs', ['LIF-02-wake-ledger']],
+  'RCPT-L8-005': ['lif03.mjs', ['LIF-03-adoption-reconcile']],
+  'RCPT-L8-006': ['hook_emitter.mjs', ['HOOK-agent_handoff_emitter']],
+  'RCPT-L8-007': ['lif_handoff.mjs', ['LIF-HANDOFF-DISPATCH']],
+  'RCPT-L8-008': ['hook_lifecycle.mjs', ['HOOK-task_lifecycle_gate']],
+  'RCPT-L8-009': ['hook_session_end.mjs', ['HOOK-session_end']],
+  'RCPT-L8-010': ['lif04.mjs', ['LIF-04-pact-agent-activation']],
+  'RCPT-L8-011': ['task02.mjs', ['TASK-02-metadata-merge']],
+  'RCPT-L8-012': ['task02.mjs', ['TASK-02-metadata-merge']],
+  'RCPT-L8-013': ['lif01.mjs', ['LIF-01-stop-agent-taskstop']],
+  'RCPT-L8-014': ['lif02.mjs', ['LIF-02-wake-ledger']],
+  'RCPT-L8-015': ['task01.mjs', ['TASK-01-mirror-write-through']],
+  'RCPT-L8-016': ['task02.mjs', ['TASK-02-metadata-merge']],
+  'RCPT-L8-017': ['lif01.mjs', ['LIF-01-stop-agent-taskstop']],
+  'RCPT-L8-018': ['lif02.mjs', ['LIF-02-wake-ledger']],
+  'RCPT-L8-019': ['lif03.mjs', ['LIF-03-adoption-reconcile']],
+  'RCPT-L8-020': ['hook_emitter.mjs', ['HOOK-agent_handoff_emitter']],
+  'RCPT-L8-021': ['lif_handoff.mjs', ['LIF-HANDOFF-DISPATCH']],
+  'RCPT-L8-022': ['hook_lifecycle.mjs', ['HOOK-task_lifecycle_gate']],
+  'RCPT-L8-023': ['hook_session_end.mjs', ['HOOK-session_end']],
+  'RCPT-L8-024': ['lif04.mjs', ['LIF-04-pact-agent-activation']],
+  'RCPT-L8-025': ['lif_handoff.mjs', ['LIF-HANDOFF-DISPATCH']],
+  'RCPT-L8-026': ['hook_lifecycle.mjs', ['HOOK-task_lifecycle_gate']],
+  'RCPT-L8-027': ['hook_lifecycle.mjs', ['HOOK-task_lifecycle_gate']],
+  'RCPT-L8-028': ['hook_session_end.mjs', ['HOOK-session_end']],
+  'RCPT-L8-029': ['hook_session_end.mjs', ['HOOK-session_end']],
+  'RCPT-L8-030': ['lif04.mjs', ['LIF-04-pact-agent-activation']],
+  'RCPT-L8-031': ['lif04.mjs', ['LIF-04-pact-agent-activation']],
+};
+const SUPERSEDES = {
+  'RCPT-L8-011': 'RCPT-L8-002', 'RCPT-L8-012': 'RCPT-L8-011',
+  'RCPT-L8-013': 'RCPT-L8-003', 'RCPT-L8-014': 'RCPT-L8-004',
+  'RCPT-L8-015': 'RCPT-L8-001', 'RCPT-L8-016': 'RCPT-L8-012',
+  'RCPT-L8-017': 'RCPT-L8-013', 'RCPT-L8-018': 'RCPT-L8-014',
+  'RCPT-L8-019': 'RCPT-L8-005',
+  'RCPT-L8-025': 'RCPT-L8-021',
+  'RCPT-L8-027': 'RCPT-L8-026',
+  'RCPT-L8-028': 'RCPT-L8-023', 'RCPT-L8-029': 'RCPT-L8-028',
+  'RCPT-L8-030': 'RCPT-L8-024',
+  'RCPT-L8-031': 'RCPT-L8-030',
+};
+const id = process.argv[2];
+if (!MAP[id]) { console.error('unknown receipt id ' + id); process.exit(2); }
+const [file, rows] = MAP[id];
+const sha = (buf) => createHash('sha256').update(buf).digest('hex');
+const git = (...args) => {
+  const r = spawnSync('git', args, { cwd: worktree, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+  return r.stdout.trim();
+};
+const envExpect = ['HOME','TMPDIR','DSH_HOME','PACT_HOME','CLAUDE_CONFIG_DIR','XDG_CONFIG_HOME','XDG_STATE_HOME','XDG_CACHE_HOME','XDG_DATA_HOME','LANG','PATH','PYTHONPATH','PACT_PLUGIN_ROOT'];
+// macOS CoreFoundation may inject its private text-encoding variable even under env -i; it is not app state.
+delete process.env.__CF_USER_TEXT_ENCODING;
+const unexpected = Object.keys(process.env).filter((k) => !envExpect.includes(k) && k !== 'CLAUDE_PROJECT_DIR');
+if (unexpected.length) { console.error('unexpected environment keys: ' + unexpected.join(',')); process.exit(3); }
+for (const k of ['HOME','TMPDIR','DSH_HOME','PACT_HOME','CLAUDE_CONFIG_DIR','PYTHONPATH','PACT_PLUGIN_ROOT']) {
+  if (!process.env[k]) { console.error('missing scratch env ' + k); process.exit(3); }
+}
+const verifiedPluginRoot = path.resolve(process.env.PACT_PLUGIN_ROOT);
+const expectedRoot = path.join(worktree, 'vendor/pact-plugin/pact-plugin');
+if (verifiedPluginRoot !== expectedRoot) { console.error('plugin root mismatch'); process.exit(3); }
+const manifestSha256 = sha(readFileSync(path.join(verifiedPluginRoot, 'hooks/hooks.json')));
+const manifestRecorded = 'de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57';
+const pyVersionResult = spawnSync('python3', ['--version'], { encoding: 'utf8' });
+const pythonVersion = (pyVersionResult.stdout || pyVersionResult.stderr || 'python3 unknown').trim();
+if (manifestSha256 !== manifestRecorded) { console.error('manifest pin mismatch ' + manifestSha256); process.exit(3); }
+const scratch = path.resolve(process.env.HOME, '..');
+if (!process.cwd().startsWith(scratch + path.sep)) { console.error('cwd is not inside scratch'); process.exit(3); }
+const startedAtUtc = new Date().toISOString();
+const started = Date.now();
+let result, thrown = null;
+try {
+  const mod = await import('./probes/' + file);
+  result = await mod.default({ id, lane: LANE, worktree, scratch });
+} catch (error) {
+  thrown = error && error.stack ? error.stack : String(error);
+}
+const endedAtUtc = new Date().toISOString();
+const durationMs = Date.now() - started;
+const rawRel = 'raw/' + id;
+const rawDir = path.join(LANE, rawRel);
+mkdirSync(rawDir, { recursive: true });
+const observed = result ? result.observed : { probeThrew: thrown };
+const rawArtifacts = [];
+function emitRaw(name, text) {
+  const filePath = path.join(rawDir, name);
+  writeFileSync(filePath, text);
+  const buf = readFileSync(filePath);
+  rawArtifacts.push({ path: rawRel + '/' + name, bytes: buf.length, sha256: sha(buf) });
+}
+emitRaw('stdout.txt', JSON.stringify(observed, null, 2) + '\n');
+emitRaw('stderr.txt', (result && result.stderrText ? result.stderrText : '') + '\n');
+const stateLines = [];
+function snapshot(dir, rel = '') {
+  if (!existsSync(dir)) return;
+  for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name))) {
+    const p = path.join(dir, ent.name);
+    const r = path.join(rel, ent.name);
+    if (ent.isSymbolicLink()) { stateLines.push('L ' + r + ' -> ' + readFileSync(p, 'utf8')); }
+    else if (ent.isDirectory()) { stateLines.push('D ' + r + ' ' + (statSync(p).mode & 0o777).toString(8)); snapshot(p, r); }
+    else { const b = readFileSync(p); stateLines.push('F ' + r + ' ' + (statSync(p).mode & 0o777).toString(8) + ' ' + b.length + ' ' + sha(b)); }
+  }
+}
+for (const name of ['home','dsh-home','pact-home','claude-config']) snapshot(path.join(scratch, name), name);
+const stateText = stateLines.join('\n') + '\n';
+emitRaw('state-diff.txt', stateText);
+const allPassed = Boolean(result) && Array.isArray(result.checks) && result.checks.every((c) => c.pass === true);
+const receipt = {
+  schemaVersion: 1,
+  receiptId: id,
+  lane: 'L8',
+  rows,
+  scopeClaimsCovered: result ? result.scopeClaimsCovered : [],
+  evidenceClass: result ? result.evidenceClass : 'fresh_deterministic_probe',
+  startedAtUtc,
+  endedAtUtc,
+  baseline: {
+    worktree,
+    head: git('rev-parse', 'HEAD'),
+    vendorCommit: git('-C', 'vendor/pact-plugin', 'rev-parse', 'HEAD'),
+    pactVersion: '4.9.5',
+    manifestSha256,
+    hostVersion: '0.3.0-rc.2',
+    frameworkVersion: 'pact-dsh 0.11.1 / Node ' + process.version + ' / ' + pythonVersion,
+  },
+  environment: {
+    mode: 'env -i scratch',
+    cwd: process.cwd(),
+    verifiedPluginRoot,
+    envWhitelist: {
+      HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, DSH_HOME: process.env.DSH_HOME,
+      PACT_HOME: process.env.PACT_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+      XDG_CACHE_HOME: process.env.XDG_CACHE_HOME, XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      LANG: process.env.LANG, PATH: process.env.PATH, PYTHONPATH: process.env.PYTHONPATH,
+      PACT_PLUGIN_ROOT: process.env.PACT_PLUGIN_ROOT,
+    },
+    liveStateTouched: false,
+  },
+  inputs: result ? result.inputs : { fixturePaths: ['scripts/record.mjs', 'scripts/probes/' + file], fixtureSha256: [] },
+  oracle: result ? result.oracle : { description: 'probe did not complete', command: '', hookPaths: [] },
+  commands: result && result.commands ? result.commands : [],
+  expected: result ? result.expected : {},
+  observed,
+  comparison: result ? result.comparison : { result: 'inconclusive', summary: 'probe threw before comparison', normalisationsApplied: [] },
+  rawArtifacts,
+  controls: result ? result.controls : { positive: { description: 'probe did not complete', receiptId: null }, negative: { description: 'probe did not complete', command: '', observed: 'inconclusive', rawArtifact: rawRel + '/stdout.txt', result: 'failed' } },
+  stateDiff: result ? result.stateDiff : 'scratch files only; probe threw',
+  sanitization: { credentialsPresent: false, redactions: [], controlCharsStrippedForExcerpt: true },
+  replayable: true,
+  replayCommand: 'bash docs/review/dsh-behavioral-parity-2026-12-16/probes/l8-tasks-handoff-wake/scripts/replay.sh ' + id,
+  limitations: result ? result.limitations : 'probe threw; inconclusive',
+  supersedes: SUPERSEDES[id] || null,
+};
+// Fill measured command duration where modules emit a null placeholder.
+if (Array.isArray(receipt.commands)) receipt.commands = receipt.commands.map((c) => ({ ...c, durationMs: c.durationMs == null ? durationMs : c.durationMs }));
+// Record script input hashes too.
+const inputHashes = [];
+for (const rel of ['scripts/record.mjs', 'scripts/probes/' + file]) {
+  const p = path.join(LANE, rel);
+  inputHashes.push(sha(readFileSync(p)));
+}
+receipt.inputs = { fixturePaths: ['scripts/record.mjs', 'scripts/probes/' + file], fixtureSha256: inputHashes };
+writeFileSync(path.join(LANE, 'receipts', id + '.json'), JSON.stringify(receipt, null, 2) + '\n');
+console.log(JSON.stringify({ receiptId: id, result: receipt.comparison.result, checks: result ? result.checks.map((c) => c.id + ':' + c.pass) : null, exit: allPassed ? 0 : 1, threw: thrown ? thrown.split('\n').slice(0,6).join(' | ') : null }));
+process.exit(allPassed ? 0 : 1);

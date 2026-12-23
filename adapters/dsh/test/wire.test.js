@@ -30,6 +30,19 @@ import * as team from '../lib/team.js';
 import { sessionsRootFor } from '../lib/reconcile.js';
 import { HarnessWorker } from '../lib/worker.js';
 
+// AF_UNIX worker socket paths are length-bounded; macOS os.tmpdir() is a long
+// per-user /var/folders path. Real-worker fixtures keep their temp roots short.
+function shortSocketTempDir(prefix) {
+  const candidates = process.platform === 'darwin' ? ['/private/tmp', '/tmp'] : ['/tmp', '/private/tmp'];
+  for (const base of candidates) {
+    try {
+      fs.accessSync(base, fs.constants.W_OK | fs.constants.X_OK);
+      if (fs.statSync(base).isDirectory()) return fs.mkdtempSync(path.join(base, prefix));
+    } catch { /* try next short root */ }
+  }
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
 export function fakeCtx(services = {}) {
   const listeners = new Map();
   const warnings = [];
@@ -74,8 +87,38 @@ const settings = (overrides = {}) =>
   normalizeConfig({ mode: 'shadow', enforceGates: ['merge_guard_pre', 'git_commit_check'], ...overrides });
 
 function depsFor(evaluate, ctx, extra = {}) {
+  // Pass-through A18 ownership fixture for legacy wire tests: a resolved
+  // target with no managed block reaches the upstream hook unchanged. The
+  // real resolver/guard/lock integration lives in project_memory_integration.
+  const worker = {
+    resolveProjectMemory: async ({ stateRoot: root }) => {
+      const base = path.join(root ?? '/tmp/pact-wire-fixture-state', 'resolved-project');
+      return {
+        type: 'resolve_project_memory', status: 'ok', ok: true,
+        target: { path: path.join(base, 'CLAUDE.md'), base, realpath: base, exists: false, canonicalProjectRoot: base },
+        baselinePath: path.join(base, 'pact-sessions', 'resolved-project', 'claude-md-baseline.json'),
+        resolverSource: {},
+      };
+    },
+  };
+  const projectMemoryGuard = {
+    ensureSafeTarget: ({ target }) => ({
+      ok: true,
+      safe: true,
+      path: target.path,
+      base: target.base,
+      canonicalBaselinePath: path.join(target.base, 'pact-sessions', 'resolved-project', 'claude-md-baseline.json'),
+    }),
+    acquireOwnershipLock: () => ({ ok: true, release() {} }),
+    parseManagedOwnership: () => ({ ok: false, state: 'absent' }),
+    verifyLiveForeignOwner: () => ({ ok: false, reason: 'no managed block in this fixture' }),
+    mergeOwnership: () => ({ ok: false, reason: 'not expected' }),
+    readBaseline: () => null,
+  };
   return {
     logger: ctx.logger,
+    worker,
+    projectMemoryGuard,
     evaluate,
     makeMessage: (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'pact-dsh' } }),
     ...extra,
@@ -448,7 +491,7 @@ test('an off gate drops its session.start directive at the agent/created sink (A
   const ctx = fakeCtx();
   const injected = [];
   wire(ctx, settings({ gates: { bootstrap_gate: 'off' } }), depsFor(async () => envelope([
-    { kind: 'inject', text: 'bootstrap first', gate: 'bootstrap_gate' },
+    { kind: 'inject', text: 'bootstrap first', target: 'user', source: 'pact', gate: 'bootstrap_gate' },
     { kind: 'notify', level: 'warning', text: 'pin is stale', gate: 'bootstrap_gate' },
   ]), ctx));
   const agent = {
@@ -736,12 +779,14 @@ test('AskUserQuestion results carry the canonical answers dict for the hooks', (
     answers: { 'Approve merge?': 'Merge PR #3 when green' },
   });
 
-  // Multiple labels selected for one question are joined with ', '.
+  // Round-8 SEC: multiple labels for one question are never admitted as a raw
+  // clickable answer. Even on this single-select fixture the extra selection is
+  // deterministically tagged as a nonmatching value for the pinned hook.
   const multi = events.toolEvent('tool.post', exec, {}, {
     value: { answers: [{ id: 'q1', selected: ['Merge PR #3 when green', 'Also tag it'] }] },
   });
   assert.deepEqual(multi.tool.result, {
-    answers: { 'Approve merge?': 'Merge PR #3 when green, Also tag it' },
+    answers: { 'Approve merge?': '[PACT selected] Merge PR #3 when green, Also tag it' },
   });
 
   // The failure path keeps the error shape, and other tools keep { value }.
@@ -750,7 +795,8 @@ test('AskUserQuestion results carry the canonical answers dict for the hooks', (
     error: { message: 'cancelled' },
   });
   assert.equal(failed.tool.result, undefined);
-  assert.deepEqual(failed.tool.error, { message: 'cancelled' });
+  // A08: an absent interrupt signal is typed unknown (null), never inferred.
+  assert.deepEqual(failed.tool.error, { message: 'cancelled', is_interrupt: null });
   const bash = events.toolEvent('tool.post', {
     callId: 'c5',
     name: 'bash',
@@ -823,28 +869,38 @@ test('a staged force-push reaches the gates as a Bash command', async () => {
   assert.equal(seen[0].tool.input.command, 'git push --force origin main');
 });
 
-test('a foreground terminal result carries the canonical Bash response shape', () => {
+test('only an installed exited-success foreground terminal result carries the canonical Bash shape', () => {
   const agent = { session: { id: 's', header: { cwd: '/tmp' } } };
-  const exec = {
+  const execFor = (args) => ({
     callId: 'c9',
     name: 'terminal_send',
-    arguments: { sessionId: 't1', text: 'gh pr merge 3 --squash', submit: true },
+    arguments: args,
     agent,
+  });
+  const affirmative = {
+    kind: 'foreground',
+    viewport: 'Merged pull request #3',
+    waitReason: 'session_exit',
+    sessionStatus: { kind: 'exited', exitCode: 0, signal: null },
+    truncated: false,
   };
-  const post = events.toolEvent('tool.post', exec, {}, {
-    value: {
-      kind: 'foreground',
-      viewport: 'Merged pull request #3',
-      waitReason: 'inferred_idle',
-      sessionStatus: { kind: 'running' },
-      truncated: false,
-    },
+  for (const args of [
+    { sessionId: 't1', text: 'gh pr merge 3 --squash', submit: true },
+    { sessionId: 't1', text: 'gh pr merge 3 --squash' },
+  ]) {
+    const raw = structuredClone(affirmative);
+    const post = events.toolEvent('tool.post', execFor(args), {}, { value: affirmative });
+    assert.deepEqual(post.tool.result, {
+      stdout: 'Merged pull request #3',
+      stderr: '',
+      interrupted: false,
+    });
+    assert.deepEqual(affirmative, raw, 'native DTO is never mutated');
+  }
+  const truncated = events.toolEvent('tool.post', execFor({ sessionId: 't1', text: 'ls' }), {}, {
+    value: { ...structuredClone(affirmative), viewport: 'tail', truncated: true },
   });
-  assert.deepEqual(post.tool.result, {
-    stdout: 'Merged pull request #3',
-    stderr: '',
-    interrupted: false,
-  });
+  assert.deepEqual(truncated.tool.result, { stdout: 'tail', stderr: '', interrupted: false });
 
   // A plain Bash result keeps the {value} wrapper.
   const bash = events.toolEvent('tool.post', {
@@ -855,15 +911,23 @@ test('a foreground terminal result carries the canonical Bash response shape', (
   }, {}, { value: { stdout: 'ok' } });
   assert.deepEqual(bash.tool.result, { value: { stdout: 'ok' } });
 
-  // Background/promoted terminal results are dispatches, not completed runs;
-  // keeping {value} means merge_guard_post sees no success shape and keeps the
-  // consumed token (fail-closed on uncertainty).
-  for (const value of [
-    { kind: 'background', jobId: 'job-1' },
-    { kind: 'promoted', cwd: '/tmp', jobId: 'job-2', timeoutMs: 3000, output: 'ok' },
-  ]) {
+  // Dispatches, unfinished sessions, failures, and staged input never become
+  // a completed-run success shape for merge_guard_post to retire a token on.
+  const negatives = [
+    ['background', execFor({ sessionId: 't1', text: 'ls' }), { kind: 'background', jobId: 'job-1' }],
+    ['promoted', execFor({ sessionId: 't1', text: 'ls' }), { kind: 'promoted', cwd: '/tmp', jobId: 'job-2', timeoutMs: 3000, output: 'ok' }],
+    ['running', execFor({ sessionId: 't1', text: 'ls' }), { ...structuredClone(affirmative), waitReason: 'inferred_idle', sessionStatus: { kind: 'running' } }],
+    ['inferred_idle', execFor({ sessionId: 't1', text: 'ls' }), { ...structuredClone(affirmative), waitReason: 'inferred_idle' }],
+    ['timeout', execFor({ sessionId: 't1', text: 'ls' }), { ...structuredClone(affirmative), waitReason: 'timeout' }],
+    ['stdin_read', execFor({ sessionId: 't1', text: 'ls' }), { ...structuredClone(affirmative), waitReason: 'stdin_read' }],
+    ['nonzero_exit', execFor({ sessionId: 't1', text: 'ls' }), { ...structuredClone(affirmative), sessionStatus: { kind: 'exited', exitCode: 1, signal: 'SIGTERM' } }],
+    ['submit_false', execFor({ sessionId: 't1', text: 'ls', submit: false }), structuredClone(affirmative)],
+  ];
+  for (const [label, exec, value] of negatives) {
+    const raw = structuredClone(value);
     const dispatched = events.toolEvent('tool.post', exec, {}, { value });
-    assert.deepEqual(dispatched.tool.result, { value });
+    assert.deepEqual(dispatched.tool.result, { value }, label + ' must stay wrapped');
+    assert.deepEqual(value, raw, label + ' raw DTO must stay untouched');
   }
 });
 
@@ -876,7 +940,7 @@ test('a failed terminal command keeps the error shape', () => {
     agent,
   }, {}, { isError: true, error: { message: 'terminal session exited' } });
   assert.equal(failed.tool.result, undefined);
-  assert.deepEqual(failed.tool.error, { message: 'terminal session exited' });
+  assert.deepEqual(failed.tool.error, { message: 'terminal session exited', is_interrupt: null });
 });
 
 test('role is derived structurally', () => {
@@ -1681,7 +1745,7 @@ test('an off gate drops its decoded inject at the post sink (A11 gate field)', a
   // Production shape: inject/notify/block carry `gate`, never `rule`.
   const ctx = fakeCtx();
   wire(ctx, settings({ gates: { dispatch_gate: 'off' } }), depsFor(async () => envelope([
-    { kind: 'inject', text: 'delegate to a specialist', gate: 'dispatch_gate' },
+    { kind: 'inject', text: 'delegate to a specialist', target: 'step', source: 'pact', gate: 'dispatch_gate' },
   ]), ctx));
   const [result] = await ctx.emit('tools/post-execute', execFor('edit', {}), { isError: false }, nextAllow);
   assert.deepEqual(result, { kind: 'allow-from-next' });
@@ -1696,7 +1760,7 @@ test('an off gate drops its prompt-time directive at the pre-step sink', async (
   const ctx = fakeCtx();
   wire(ctx, settings({ gates: { bootstrap_gate: 'off' } }), depsFor(async () => envelope([
     { kind: 'deny', reason: 'stop', rule: 'bootstrap_gate' },
-    { kind: 'inject', text: 'read the plan first', gate: 'bootstrap_gate' },
+    { kind: 'inject', text: 'read the plan first', target: 'step', source: 'pact', gate: 'bootstrap_gate' },
   ]), ctx));
   const payload = { agent: { session: { id: 's', header: { cwd: '/tmp' } } }, messages: [], turn: 1, step: 1 };
   const [result] = await ctx.emit('agent/pre-step', payload, nextAllow);
@@ -1733,7 +1797,8 @@ test('an off gate cannot block a tool result', async () => {
 });
 
 test('turn-stop honours the per-gate table', async () => {
-  const shadowCtx = fakeCtx();
+  const jobs = { list: () => [] };
+  const shadowCtx = fakeCtx({ jobs });
   const shadowSteers = [];
   wire(shadowCtx, settings(), depsFor(async () => envelope([
     { kind: 'block', reason: 'jobs running', gate: 'stop_background_gate' },
@@ -1743,7 +1808,7 @@ test('turn-stop honours the per-gate table', async () => {
   assert.equal(shadowSteers.length, 0);
   assert.match(shadowCtx.warnings.join('\n'), /would have refused the turn end/);
 
-  const enforceCtx = fakeCtx();
+  const enforceCtx = fakeCtx({ jobs });
   const steers = [];
   wire(enforceCtx, settings({ gates: { stop_background_gate: 'enforce' } }), depsFor(async () => envelope([
     { kind: 'block', reason: 'jobs running', gate: 'stop_background_gate' },
@@ -1753,7 +1818,7 @@ test('turn-stop honours the per-gate table', async () => {
   assert.equal(steers.length, 1);
   assert.equal(steers[0].content[0].text, 'jobs running');
 
-  const offCtx = fakeCtx();
+  const offCtx = fakeCtx({ jobs });
   const offSteers = [];
   wire(offCtx, settings({ gates: { stop_background_gate: 'off' } }), depsFor(async () => envelope([
     { kind: 'block', reason: 'jobs running', gate: 'stop_background_gate' },
@@ -2209,7 +2274,7 @@ test('an empty agent-scope capture is not recorded as an empty record (P6-0)', a
 
 test('the pre-execute sink defers the PACT ask (next() runs); the host ask is the lane class-B evidence (W-APR-3, G-16)', async () => {
   const askEnvelope = envelope([
-    { kind: 'ask', reason: 'approval needed', gate: 'bootstrap_gate' },
+    { kind: 'ask', reason: 'approval needed' },
   ]);
   const infos = [];
   const ctx = fakeCtx();
@@ -2282,7 +2347,6 @@ test('the bridged PreToolUse path agrees with the real handoff_ordering_gate (G-
       task_id: 'task-g39',
       expected_revision: 1,
       action: 'set_dependencies',
-      owner: 'coder-x',
       blocked_by: ['task-1'],
     },
     { agent: { session: { id: 'sess-g39', header: { cwd: project } }, name: 'lead' } },
@@ -2392,4 +2456,146 @@ test('a completion write reaches the post frame with its status alias (G-39)', a
   assert.equal(post.tool.canonical, 'TaskUpdate');
   assert.equal(post.tool.input.status, 'completed', 'the completion status alias must reach the post frame');
   assert.equal(post.tool.input.taskId, 'task-9');
+});
+
+test('installed foreground Bash DTO retires the real pinned merge token; malformed or non-success DTOs keep it', { skip: !engineAvailable() }, async (t) => {
+  // F-RC-01 end-to-end oracle: the real pinned merge_guard_post mints on the
+  // canonical AskUserQuestion approval, then consumes the token only when the
+  // normalized Bash post result is the flat successful completion shape the
+  // pinned hook reads. The input is the installed dsh-tool-bash foreground DTO.
+  const root = shortSocketTempDir('pact-frc01-real-');
+  const project = shortSocketTempDir('pact-frc01-proj-');
+  const tokenDir = path.join(root, 'config');
+  fs.mkdirSync(tokenDir, { recursive: true });
+  const worker = new HarnessWorker({
+    python: TEST_PYTHON,
+    pluginRoot,
+    stateRoot: path.join(root, 'state'),
+    env: { ...workerEnv(pythonRoot), CLAUDE_CONFIG_DIR: tokenDir },
+    timeoutMs: 60000,
+  });
+  t.after(() => {
+    worker.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+  const agent = { session: { id: 'sess-frc01-real', header: { cwd: project } }, name: 'lead' };
+  const command = 'gh pr merge 42 --squash';
+  const askExec = {
+    callId: 'mint-frc01',
+    name: 'ask_user_question',
+    agent,
+    arguments: {
+      questions: [{
+        id: 'q1',
+        question: 'Merge the PR?',
+        options: [
+          { label: 'Yes, merge', description: 'Run `' + command + '`' },
+          { label: 'Cancel', description: 'Abort' },
+        ],
+      }],
+    },
+  };
+  const mint = async () => {
+    const mintEvent = events.toolEvent('tool.post', askExec, {}, {
+      isError: false,
+      value: { answers: [{ id: 'q1', selected: ['Yes, merge'] }] },
+    });
+    await worker.evaluate(mintEvent);
+    const active = fs.readdirSync(tokenDir).filter((name) => name.startsWith('merge-authorized-') && !name.endsWith('.consumed'));
+    assert.equal(active.length, 1, 'the real pinned hook must mint one token for the approval bundle');
+    return active[0];
+  };
+  const ctx = fakeCtx();
+  wire(ctx, settings({ mode: 'enforce', stateRoot: path.join(root, 'bridge-state') }), depsFor(
+    (event) => worker.evaluate(event),
+    ctx,
+  ));
+  const bashExec = { callId: 'run-frc01', name: 'bash', arguments: { command }, agent };
+  const post = (value) => ctx.emit('tools/post-execute', bashExec, { isError: false, value }, nextAllow);
+  const tokenExists = (name) => fs.existsSync(path.join(tokenDir, name));
+  const installedDto = {
+    kind: 'foreground', cwd: project, exitCode: 0, signal: null, timedOut: false,
+    aborted: false, timeoutMs: 120000,
+    stdout: { text: 'Merged pull request #42', truncated: false },
+    stderr: { text: '', truncated: false },
+  };
+
+  // Control: the pre-fix wrapped shape never retires a real token.
+  let token = await mint();
+  const wrappedResult = { value: installedDto };
+  const rawNormalized = events.toolEvent('tool.post', bashExec, {}, { isError: false, value: installedDto });
+  assert.deepEqual(rawNormalized.tool.result, { stdout: 'Merged pull request #42', stderr: '', interrupted: false });
+  // Reproduce the pre-fix adapter output to the pinned hook: wrapped value.
+  await worker.evaluate({ ...rawNormalized, tool: { ...rawNormalized.tool, result: wrappedResult } });
+  assert.equal(tokenExists(token), true, 'the wrapped DTO must keep the real token unconsumed');
+
+  // Malformed or unfinished DTOs also stay wrapped and keep the token.
+  const negatives = [
+    ['background', { kind: 'background', jobId: 'job-1' }],
+    ['promoted', { kind: 'promoted', cwd: project, jobId: 'job-2', timeoutMs: 3000, output: 'Merged pull request #42' }],
+    ['nonzero', { ...structuredClone(installedDto), exitCode: 1 }],
+    ['timed-out', { ...structuredClone(installedDto), exitCode: null, timedOut: true }],
+    ['aborted', { ...structuredClone(installedDto), exitCode: null, aborted: true, signal: 'SIGTERM', stdout: { text: '', truncated: false } }],
+    ['malformed-stream', { ...structuredClone(installedDto), stdout: 'Merged pull request #42' }],
+    ['unknown-extra-key', { ...structuredClone(installedDto), extra: true }],
+  ];
+  for (const [label, value] of negatives) {
+    token = await mint();
+    await post(value);
+    assert.equal(tokenExists(token), true, label + ' must keep the real token unconsumed');
+    assert.equal(fs.existsSync(path.join(tokenDir, token + '.consumed')), false, label + ' must not retire the token');
+  }
+
+  // Positive: verbatim installed foreground DTO -> flat success -> retired.
+  token = await mint();
+  const rawSnapshot = structuredClone(installedDto);
+  await post(installedDto);
+  assert.deepEqual(installedDto, rawSnapshot, 'native DTO is never mutated');
+  assert.equal(tokenExists(token), false, 'a completed foreground success retires the real token');
+  assert.equal(fs.existsSync(path.join(tokenDir, token + '.consumed')), true, 'retirement is the pinned hook\'s atomic .consumed rename');
+
+  // Installed terminal foreground DTO: only a submitted, exited session with
+  // numeric zero status and a null signal becomes the flat Bash success shape.
+  const terminalDto = {
+    kind: 'foreground',
+    viewport: 'Merged pull request #42',
+    waitReason: 'session_exit',
+    sessionStatus: { kind: 'exited', exitCode: 0, signal: null },
+    truncated: false,
+  };
+  const terminalPost = (args, value) => ctx.emit('tools/post-execute', {
+    callId: 'run-frc01-terminal',
+    name: 'terminal_send',
+    arguments: args,
+    agent,
+  }, { isError: false, value }, nextAllow);
+  const terminalArgs = { sessionId: 't1', text: command, submit: true };
+  const terminalNegatives = [
+    ['exited-nonzero', { ...structuredClone(terminalDto), sessionStatus: { kind: 'exited', exitCode: 1, signal: 'SIGTERM' } }, terminalArgs],
+    ['running', { ...structuredClone(terminalDto), waitReason: 'inferred_idle', sessionStatus: { kind: 'running' } }, terminalArgs],
+    ['inferred_idle', { ...structuredClone(terminalDto), waitReason: 'inferred_idle' }, terminalArgs],
+    ['timeout', { ...structuredClone(terminalDto), waitReason: 'timeout' }, terminalArgs],
+    ['stdin_read', { ...structuredClone(terminalDto), waitReason: 'stdin_read' }, terminalArgs],
+    ['submit-false', structuredClone(terminalDto), { sessionId: 't1', text: command, submit: false }],
+  ];
+  for (const [label, value, args] of terminalNegatives) {
+    token = await mint();
+    const snapshot = structuredClone(value);
+    await terminalPost(args, value);
+    assert.deepEqual(value, snapshot, label + ' terminal DTO is never mutated');
+    assert.equal(tokenExists(token), true, label + ' terminal result must keep the real token unconsumed');
+    assert.equal(fs.existsSync(path.join(tokenDir, token + '.consumed')), false, label + ' terminal result must not retire the token');
+  }
+  for (const [label, args] of [
+    ['explicit submit true', { sessionId: 't1', text: command, submit: true }],
+    ['omitted submit defaults to true', { sessionId: 't1', text: command }],
+  ]) {
+    token = await mint();
+    const rawTerminal = structuredClone(terminalDto);
+    await terminalPost(args, terminalDto);
+    assert.deepEqual(terminalDto, rawTerminal, label + ' native terminal DTO is never mutated');
+    assert.equal(tokenExists(token), false, label + ' affirmative terminal success retires the real token');
+    assert.equal(fs.existsSync(path.join(tokenDir, token + '.consumed')), true, label + ' retirement is the pinned hook\'s atomic .consumed rename');
+  }
 });

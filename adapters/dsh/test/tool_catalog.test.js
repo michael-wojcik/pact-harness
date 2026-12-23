@@ -291,6 +291,12 @@ test('every snapshot name is rowed live except any bridge or declaredOnly row (S
     assert.ok(row, native + ' has a row');
     if (row.availability === 'live') continue;
     if (row.availability === 'bridge' || row.declaredOnly === true) continue;
+    // A09 narrow honest exception: ralph is in the observed binding snapshot,
+    // but its catalog row is packaged/source-or-witness classification for the
+    // raw runtime tool event, not a claim that the host exposes a native tool.
+    if (native === 'ralph' && row.availability === 'packaged' && row.evidence === 'witness'
+      && row.canonical === 'ralph' && row.channel === 'tool' && row.policy === 'gated'
+      && row.gate === 'native_dispatch') continue;
     stray.push(native + '=' + row.availability);
   }
   assert.deepEqual(stray, []);

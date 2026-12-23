@@ -1,0 +1,2554 @@
+{
+  "schemaVersion": 2,
+  "receiptId": "EV-RUNTIME-D7-CALLS",
+  "lane": "runtime-witnesses",
+  "rows": [
+    "D7",
+    "F-05",
+    "A11",
+    "A14",
+    "EXT-F05"
+  ],
+  "scopeClaimsCovered": [
+    {
+      "rowId": "D7",
+      "aspect": "fresh_real_bridge_calls_1_to_6",
+      "statement": "Fresh-state real adapter wire -> real HarnessWorker -> real Python worker -> pinned acceptance_stall_launcher calls 1-6 in enforce and shadow modes. Calls 5-6 v2 turn_stop envelopes each carry the exact additive validated origin gate:'acceptance_stall_launcher', and fresh D7 requires that attribution in both modes. Enforce returned next,next,deny,deny,deny-with-guidance,deny-with-guidance; counts 1..5 persisted and stopped latched at call 3. Shadow returned next on all calls while counts/stopped advanced identically, proving no enforcement or steering. This replaces stale Claude Code witness evidence for the runtime threshold/reason and origin-attribution portion of D7."
+    },
+    {
+      "rowId": "F-05",
+      "aspect": "real_pinned_threshold_and_turn_stop_intent",
+      "statement": "Calls 1-2 allowed; calls 3-4 pinned launcher emitted enforced deny without turn_stop (v1); calls 5-6 emitted v2 envelope containing pinned deny plus turn_stop {continue:false, stop_reason exact pinned ended-turn reason, gate:'acceptance_stall_launcher'} with additive validated origin gate required by fresh D7. Enforce appended exact PACT_TURN_STOP_GUIDANCE to a single supported deny and logged shadowed:false with that gate origin; shadow logged intent shadowed:true with the same validated gate only. Receipt proves structured intent/diagnostic attribution and guidance behavior, NOT graceful host turn termination."
+    },
+    {
+      "rowId": "A11",
+      "aspect": "runtime_turn_stop_interpretation_observed",
+      "statement": "Real adapter runtime surfaced attributed turn_stop intent only from validated v2 call5-6 envelopes, each carrying the exact positive origin gate:'acceptance_stall_launcher' in both modes: enforce added guidance/log, shadow exposed the same origin intent in envelope/log without steering. Fresh D7 rejects missing/null/wrong/blank/overlong/non-string gates or cross-mode gate divergence; no claim here about pure helper unit coverage beyond this real pinned output."
+    },
+    {
+      "rowId": "A14",
+      "aspect": "strict_pretooldecision_deny_with_bounded_guidance",
+      "statement": "Enforced calls 3-6 returned exactly {kind:'deny',reason}; call5-6 reason is pinned reason + blank line + bounded guidance naming the validated origin gate, host cannot end automatically, stop instead of retrying/calling more tools, and sanitized stop reason. No continue/stopReason/stop_reason/concludeTurn fields leaked into the returned object. Calls1-2 returned the harness next sentinel (unblocked). Shadow returned next sentinel even with the same attributed v2 intent and never added guidance."
+    },
+    {
+      "rowId": "EXT-F05",
+      "aspect": "real_bridge_half_of_boundary_evidence_only",
+      "statement": "This receipt supplies the real-bridge half of EXT-F05: preserved deny+turn_stop at call5-6 with exact validated additive origin gate:'acceptance_stall_launcher', and explicit honest stop-now guidance/diagnostic. It does not by itself prove installed-host API limits or gracefully end a turn; EXT-F05 remains a separately proved documented external limit and D7 stays shadow/ineligible for host graceful end."
+    }
+  ],
+  "evidenceClass": "fresh_deterministic_probe",
+  "startedAtUtc": "2026-12-22T07:49:15Z",
+  "endedAtUtc": "2026-12-22T07:49:16Z",
+  "baseline": {
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pactVersion": "4.9.5",
+    "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
+    "frameworkVersion": "pact_harness 0.11.1",
+    "hostVersion": "0.3.0-rc.4",
+    "hostArtifact": {
+      "command": "/usr/local/bin/dsh",
+      "executable": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+      "version": "0.3.0-rc.4",
+      "cliSha256": "40b68f325593278f02a6e8192a2426636fe71123e4baf531daa6cedcfc5979cb",
+      "cliBytes": 699,
+      "asarPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
+      "asarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
+      "asarBytes": 246219346
+    },
+    "versionCli": {
+      "adapters": [
+        "claude-code",
+        "dsh",
+        "kimi-code",
+        "mcp"
+      ],
+      "contract": 1,
+      "harness": "0.11.1",
+      "pact": "v4.9.5 (edfea49920a2)"
+    },
+    "sourceTreeDirtyAtRun": true,
+    "sourceTreeStatusEntryCount": 157,
+    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
+    "sourceTreeFileCount": 660,
+    "sourceTreeScope": {
+      "trackedAndUntrackedNonIgnoredPaths": 661,
+      "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
+      "excludedPaths": [
+        "docs/review/dsh-behavioral-parity-remediation-closure.md",
+        "docs/review/dsh-behavioral-parity-remediation-closure.json"
+      ],
+      "algorithm": "sha256 over sorted length-delimited (kind, mode, relativePath, contentSha256) records; regular-file mode canonicalized to Git-style 100755 iff S_IXUSR else 100644; nonregular/absent modes preserved"
+    }
+  },
+  "environment": {
+    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "envWhitelist": [
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME",
+      "HOME",
+      "LANG",
+      "PACT_HOME",
+      "PACT_PLUGIN_ROOT",
+      "PATH",
+      "PYTHONPATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME",
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "scratchRoot": "/private/tmp/rw.5a0ddrav",
+    "isolation": "subprocess launched with only receipts._probe_env(worktree, scratch); env -i equivalent, no inherited host vars",
+    "platformAddedKeys": [
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "workerEnvironmentExport": "Each per-arm/per-scenario real HarnessWorker receives {...process.env, CLAUDE_CONFIG_DIR: stateRoot}; see limitations"
+  },
+  "inputs": {
+    "mode": "d7",
+    "driverScript": {
+      "path": "tools/parity_witnesses/runtime_witness_driver.mjs",
+      "sha256": "e3dd5db2875471ee4a995c6be40b8a14b1e99957f05ceb0b1dfea30fd41bea7b",
+      "archivePath": "archive/scripts/e3dd5db2875471ee4a995c6be40b8a14b1e99957f05ceb0b1dfea30fd41bea7b",
+      "bytes": 43207,
+      "mode": "0444"
+    },
+    "executedArgv": [
+      "/Users/mj/n/bin/node",
+      "/private/tmp/rw.5a0ddrav/runtime_witness_driver.mjs",
+      "d7",
+      "/private/tmp/rw.5a0ddrav",
+      "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21"
+    ],
+    "scratchRoot": "/private/tmp/rw.5a0ddrav",
+    "workerEnvExport": {
+      "CLAUDE_CONFIG_DIR": "stateRoot"
+    },
+    "freshScenarioStateRoots": [
+      "stall-enforce/config",
+      "stall-shadow/config"
+    ],
+    "fixture": {
+      "team": "session-acceptance-stall",
+      "leadSession": "aaaaaaaa-0000-4000-8000-000000000101",
+      "pendingValidTeachbackTaskIds": [
+        "101",
+        "102",
+        "103",
+        "104",
+        "105"
+      ],
+      "pendingOwners": [
+        "coder-1",
+        "coder-2",
+        "coder-3",
+        "coder-4",
+        "coder-5"
+      ],
+      "nativeTool": "write",
+      "canonicalTool": "Write"
+    },
+    "plans": {
+      "enforce": {
+        "globalMode": "shadow",
+        "gates": {
+          "acceptance_stall_launcher": "enforce"
+        },
+        "enforceGates": []
+      },
+      "shadow": {
+        "globalMode": "shadow",
+        "gates": {
+          "acceptance_stall_launcher": "shadow"
+        },
+        "enforceGates": []
+      }
+    },
+    "runtimeWatchdogPolicy": {
+      "activityReset": "observed stdout/stderr bytes (including structured progress)",
+      "rootVerification": "root pid+ps-start captured only from a successful snapshot while proc.poll()==None (positively live root) and the live root row has pid==pgid==root_pid; rootAnchorCaptured records ever captured; rootAnchorState is never_verified, anchored, verified_empty (captured/cleared; ok), or revoked. rootIdentityVerified is true only when captured and not revoked; never_verified and revoked are non-ok root_group_unverified with groupGone:false on normal exit; final snapshot failure observation_failed. A normal never-anchored/revoked exit uses no live-root fallback signals.",
+      "residualNormalExit": "continuously observed pid+ps-start identities; root/descendant discovery requires poll()==None for that sample; root and observed detached group leaders are identity-anchored while live/verified; revoke on leader identity mismatch, clear when verified empty; never-verified/revoked normal exit is root_group_unverified groupGone:false, not proof of cleanup; clean verified residual targets; unsampled between-sample orphans and verified-empty then recycled PGID whose new leader also exits between snapshots are explicit portable-ps/killpg external limits; ps lstart is textual one-second granularity, not pidfd/cgroup",
+      "forcedTerminationLiveRootFallback": "forced reasons inactivity, hard_ceiling, and output_limit only: when proc.poll() is None the unreaped root is our own live child whose PID cannot be reused; signal its individual PID directly if verified targets are unavailable or omit it; never add root_pid to groups or signal its numeric PGID; skip if root anchor was visibly mismatched/revoked, proc.poll() returns a status/raises, root_pid is unsafe or equals our pid; never used on normal-exit residual cleanup; never-anchored forced runs stay non-ok with groupGone:false even when own root is killed/reaped",
+      "rootUnverifiedStatus": "root_group_unverified (non-ok; groupGone:false; rootIdentityVerified:false; rootAnchorCaptured:false for never_verified or true for revoked); forced runs with unverified live root and unavailable probes may report termination_failed/groupGone:false",
+      "rootIdentityMarker": "portable ps lstart textual one-second-granularity marker; not a pidfd/cgroup kernel ownership handle",
+      "explicitResidualLimits": [
+        "descendant detaching/orphaned entirely between samples may survive anchored ok status",
+        "early exit or transient first-sample failure before root capture may leave quiet same-root-group survivor; reported non-ok root_group_unverified not containment proof",
+        "verified-empty numeric PGID recycled to unrelated group whose new visible leader also exits entirely between snapshots is indistinguishable"
+      ],
+      "inactivityTimeoutMs": 180000,
+      "hardCeilingMs": 1200000,
+      "descendantObservationIntervalMs": 100
+    }
+  },
+  "oracle": {
+    "kind": "real pinned upstream acceptance_stall_launcher via real DSH bridge/worker with adapter decisions/turn-stop rendering",
+    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "pinnedHookFiles": {
+      "acceptance_stall_launcher": {
+        "path": "hooks/acceptance_stall_launcher.py",
+        "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
+      }
+    }
+  },
+  "commands": [
+    {
+      "argv": [
+        "/Users/mj/n/bin/node",
+        "/private/tmp/rw.5a0ddrav/runtime_witness_driver.mjs",
+        "d7",
+        "/private/tmp/rw.5a0ddrav",
+        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21"
+      ],
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+      "exitCode": 0,
+      "durationMs": 1092
+    }
+  ],
+  "expected": {
+    "allCallsMustMatch": true,
+    "enforce": {
+      "calls": [
+        {
+          "index": 1,
+          "stallCount": 1,
+          "stopped": false,
+          "returned": "next",
+          "turnStopIntent": false,
+          "explicitGuidance": false
+        },
+        {
+          "index": 2,
+          "stallCount": 2,
+          "stopped": false,
+          "returned": "next",
+          "turnStopIntent": false,
+          "explicitGuidance": false
+        },
+        {
+          "index": 3,
+          "stallCount": 3,
+          "stopped": true,
+          "returned": "deny",
+          "turnStopIntent": false,
+          "explicitGuidance": false
+        },
+        {
+          "index": 4,
+          "stallCount": 4,
+          "stopped": true,
+          "returned": "deny",
+          "turnStopIntent": false,
+          "explicitGuidance": false
+        },
+        {
+          "index": 5,
+          "stallCount": 5,
+          "stopped": true,
+          "returned": "deny",
+          "turnStopIntent": true,
+          "explicitGuidance": true
+        },
+        {
+          "index": 6,
+          "stallCount": 5,
+          "stopped": true,
+          "returned": "deny",
+          "turnStopIntent": true,
+          "explicitGuidance": true
+        }
+      ]
+    },
+    "shadow": {
+      "calls": [
+        {
+          "index": 1,
+          "stallCount": 1,
+          "stopped": false,
+          "returned": "next",
+          "turnStopIntent": false,
+          "explicitGuidance": false
+        },
+        {
+          "index": 2,
+          "stallCount": 2,
+          "stopped": false,
+          "returned": "next",
+          "turnStopIntent": false,
+          "explicitGuidance": false
+        },
+        {
+          "index": 3,
+          "stallCount": 3,
+          "stopped": true,
+          "returned": "next",
+          "turnStopIntent": false,
+          "explicitGuidance": false
+        },
+        {
+          "index": 4,
+          "stallCount": 4,
+          "stopped": true,
+          "returned": "next",
+          "turnStopIntent": false,
+          "explicitGuidance": false
+        },
+        {
+          "index": 5,
+          "stallCount": 5,
+          "stopped": true,
+          "returned": "next",
+          "turnStopIntent": true,
+          "explicitGuidance": false
+        },
+        {
+          "index": 6,
+          "stallCount": 5,
+          "stopped": true,
+          "returned": "next",
+          "turnStopIntent": true,
+          "explicitGuidance": false
+        }
+      ]
+    },
+    "thresholds": {
+      "allowCalls": [
+        1,
+        2
+      ],
+      "denyWithoutTurnStopCalls": [
+        3,
+        4
+      ],
+      "denyWithTurnStopCalls": [
+        5,
+        6
+      ],
+      "pinnedStopMinimumCount": 5
+    },
+    "strictHostDecision": {
+      "enforceDenyKeysExactly": [
+        "kind",
+        "reason"
+      ],
+      "forbiddenKeys": [
+        "continue",
+        "stopReason",
+        "stop_reason",
+        "concludeTurn"
+      ],
+      "guidance": "PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): ... Stop reason: <turn_stop.stop_reason>"
+    }
+  },
+  "observed": {
+    "scenarios": {
+      "enforce": {
+        "settings": {
+          "mode": "shadow",
+          "gates": {
+            "acceptance_stall_launcher": "enforce"
+          },
+          "enforceGates": []
+        },
+        "calls": [
+          {
+            "index": 1,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-1"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 1,
+              "stopped": false,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (bootstrap_gate): PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 2,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-2"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 2,
+              "stopped": false,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (bootstrap_gate): PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 3,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-3"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "deny",
+              "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+            },
+            "returnedKind": "deny",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 3,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [],
+            "error": null
+          },
+          {
+            "index": 4,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-4"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "deny",
+              "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+            },
+            "returnedKind": "deny",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 4,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [],
+            "error": null
+          },
+          {
+            "index": 5,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-5"
+            },
+            "eventV": 1,
+            "envelopeVersion": 2,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              },
+              {
+                "kind": "turn_stop",
+                "gate": "acceptance_stall_launcher",
+                "stop_reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "continue": false
+              }
+            ],
+            "returned": {
+              "kind": "deny",
+              "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\n\nPACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): the hook requested a turn stop, and the host cannot end the turn automatically. Stop now instead of retrying or calling more tools. Stop reason: PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+            },
+            "returnedKind": "deny",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 5,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: turn_stop_requested {\"code\":\"turn_stop_requested\",\"boundary\":\"tools/pre-execute\",\"hook\":\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\",\"gate\":\"acceptance_stall_launcher\",\"reason\":\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\",\"shadowed\":false}"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 6,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-6"
+            },
+            "eventV": 1,
+            "envelopeVersion": 2,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              },
+              {
+                "kind": "turn_stop",
+                "gate": "acceptance_stall_launcher",
+                "stop_reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "continue": false
+              }
+            ],
+            "returned": {
+              "kind": "deny",
+              "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\n\nPACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): the hook requested a turn stop, and the host cannot end the turn automatically. Stop now instead of retrying or calling more tools. Stop reason: PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+            },
+            "returnedKind": "deny",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 5,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: turn_stop_requested {\"code\":\"turn_stop_requested\",\"boundary\":\"tools/pre-execute\",\"hook\":\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\",\"gate\":\"acceptance_stall_launcher\",\"reason\":\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\",\"shadowed\":false}"
+              }
+            ],
+            "error": null
+          }
+        ],
+        "stateSequence": [
+          [
+            1,
+            false
+          ],
+          [
+            2,
+            false
+          ],
+          [
+            3,
+            true
+          ],
+          [
+            4,
+            true
+          ],
+          [
+            5,
+            true
+          ],
+          [
+            5,
+            true
+          ]
+        ]
+      },
+      "shadow": {
+        "settings": {
+          "mode": "shadow",
+          "gates": {
+            "acceptance_stall_launcher": "shadow"
+          },
+          "enforceGates": []
+        },
+        "calls": [
+          {
+            "index": 1,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-1"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 1,
+              "stopped": false,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (bootstrap_gate): PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 2,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-2"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 2,
+              "stopped": false,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (bootstrap_gate): PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 3,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-3"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 3,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (acceptance_stall_launcher): PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 4,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-4"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 4,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (acceptance_stall_launcher): PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 5,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-5"
+            },
+            "eventV": 1,
+            "envelopeVersion": 2,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              },
+              {
+                "kind": "turn_stop",
+                "gate": "acceptance_stall_launcher",
+                "stop_reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "continue": false
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 5,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (acceptance_stall_launcher): PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+              },
+              {
+                "level": "warn",
+                "message": "pact-dsh: turn_stop_requested {\"code\":\"turn_stop_requested\",\"boundary\":\"tools/pre-execute\",\"hook\":\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\",\"gate\":\"acceptance_stall_launcher\",\"reason\":\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\",\"shadowed\":true}"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 6,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-6"
+            },
+            "eventV": 1,
+            "envelopeVersion": 2,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              },
+              {
+                "kind": "turn_stop",
+                "gate": "acceptance_stall_launcher",
+                "stop_reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "continue": false
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 5,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (acceptance_stall_launcher): PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+              },
+              {
+                "level": "warn",
+                "message": "pact-dsh: turn_stop_requested {\"code\":\"turn_stop_requested\",\"boundary\":\"tools/pre-execute\",\"hook\":\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\",\"gate\":\"acceptance_stall_launcher\",\"reason\":\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\",\"shadowed\":true}"
+              }
+            ],
+            "error": null
+          }
+        ],
+        "stateSequence": [
+          [
+            1,
+            false
+          ],
+          [
+            2,
+            false
+          ],
+          [
+            3,
+            true
+          ],
+          [
+            4,
+            true
+          ],
+          [
+            5,
+            true
+          ],
+          [
+            5,
+            true
+          ]
+        ]
+      }
+    },
+    "predicateCount": 209,
+    "failedPredicates": [],
+    "allPredicatesPassed": true,
+    "enforceReturned": [
+      "__next__",
+      "__next__",
+      "deny",
+      "deny",
+      "deny",
+      "deny"
+    ],
+    "shadowReturned": [
+      "__next__",
+      "__next__",
+      "__next__",
+      "__next__",
+      "__next__",
+      "__next__"
+    ],
+    "pinnedStopReasonLength": 1265,
+    "requiredTurnStopGate": "acceptance_stall_launcher",
+    "turnStopGates": {
+      "enforce": {
+        "5": "acceptance_stall_launcher",
+        "6": "acceptance_stall_launcher"
+      },
+      "shadow": {
+        "5": "acceptance_stall_launcher",
+        "6": "acceptance_stall_launcher"
+      }
+    },
+    "expectedGuidanceFormula": "PACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): ... Stop reason: <turn_stop.stop_reason appended after the pinned deny reason and a blank line>",
+    "environment": {
+      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+      "envKeys": [
+        "CLAUDE_CONFIG_DIR",
+        "DSH_HOME",
+        "HOME",
+        "LANG",
+        "PACT_HOME",
+        "PACT_PLUGIN_ROOT",
+        "PATH",
+        "PYTHONPATH",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "__CF_USER_TEXT_ENCODING"
+      ]
+    },
+    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "scratch": "/private/tmp/rw.5a0ddrav",
+    "rawTraceArtifact": "raw/d7-calls.trace.json",
+    "rawStderrArtifact": "raw/d7-calls.stderr.txt",
+    "runtimeWatchdog": {
+      "schemaVersion": 1,
+      "event": "runtime-witness-watchdog",
+      "mode": "d7",
+      "status": "ok",
+      "timeoutReason": null,
+      "timedOut": false,
+      "rootPid": 12862,
+      "returncode": 0,
+      "durationMs": 1092,
+      "inactivityTimeoutMs": 180000,
+      "hardCeilingMs": 1200000,
+      "lastActivityAgeMs": 62,
+      "lastActivityStream": "stdout",
+      "progressEventCount": 59,
+      "lastProgress": {
+        "event": "run-complete",
+        "seq": 59,
+        "pid": 12862,
+        "elapsedMs": 990,
+        "mode": "d7"
+      },
+      "rejectedProgressLines": 0,
+      "termination": {
+        "termSent": false,
+        "killSent": false,
+        "forcedKill": false,
+        "residualGroupFound": false,
+        "groupGone": true,
+        "reaped": true,
+        "rootIdentityVerified": true,
+        "rootAnchorCaptured": true,
+        "rootAnchorState": "verified_empty",
+        "descendantObservation": {
+          "intervalMs": 100,
+          "attempts": 9,
+          "successes": 9,
+          "errors": 0,
+          "probeErrors": 0,
+          "lastError": null,
+          "observedUniquePids": 8,
+          "observedDescendantPids": [
+            12865,
+            12869,
+            12874,
+            12891,
+            12906,
+            12915,
+            12924,
+            12948
+          ],
+          "observedDescendantGroups": []
+        },
+        "readersJoined": true
+      },
+      "stdoutBytes": 117250,
+      "stderrBytes": 8169,
+      "stdoutTruncated": false,
+      "stderrTruncated": false,
+      "captureErrors": {},
+      "diagnosticTails": {
+        "stdoutText": "are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\\\",\\\"shadowed\\\":true}\"\n        },\n        {\n          \"level\": \"warn\",\n          \"message\": \"pact-dsh: PACT would have denied (acceptance_stall_launcher): PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\"\n        },\n        {\n          \"level\": \"warn\",\n          \"message\": \"pact-dsh: turn_stop_requested {\\\"code\\\":\\\"turn_stop_requested\\\",\\\"boundary\\\":\\\"tools/pre-execute\\\",\\\"hook\\\":\\\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\\\",\\\"gate\\\":\\\"acceptance_stall_launcher\\\",\\\"reason\\\":\\\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\\\",\\\"shadowed\\\":true}\"\n        }\n      ],\n      \"initialFixture\": {\n        \"team\": \"session-acceptance-stall\",\n        \"leadSession\": \"aaaaaaaa-0000-4000-8000-000000000101\",\n        \"pendingGateIds\": [\n          \"101\",\n          \"102\",\n          \"103\",\n          \"104\",\n          \"105\"\n        ],\n        \"projectSlug\": \"project\"\n      },\n      \"teardown\": {\n        \"scope\": \"d7:shadow\",\n        \"pid\": 12915,\n        \"exitObserved\": true,\n        \"exitCode\": 0,\n        \"signal\": null,\n        \"exitWaitMs\": 14,\n        \"forcedKill\": false,\n        \"stopError\": null,\n        \"socketPath\": \"stall-shadow/config/pact-harness/dsh-12862-2.sock\",\n        \"socketChecked\": true,\n        \"socketRemoved\": true,\n        \"socketWaitMs\": 0,\n        \"elapsedMs\": 14\n      }\n    }\n  }\n}\n",
+        "stderrText": "dKill\":false}\nPACT_RUNTIME_PROGRESS {\"event\":\"scenario-begin\",\"seq\":31,\"pid\":12862,\"elapsedMs\":509,\"scope\":\"d7:shadow\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-create\",\"seq\":32,\"pid\":12862,\"elapsedMs\":510,\"scope\":\"d7:shadow\",\"stateRoot\":\"stall-shadow/config\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":33,\"pid\":12862,\"elapsedMs\":510,\"scope\":\"d7:shadow\",\"call\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":1,\"pid\":12862,\"elapsedMs\":511,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":1,\"pid\":12862,\"elapsedMs\":206,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":36,\"pid\":12862,\"elapsedMs\":717,\"scope\":\"d7:shadow\",\"call\":1,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":37,\"pid\":12862,\"elapsedMs\":717,\"scope\":\"d7:shadow\",\"call\":2}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":2,\"pid\":12862,\"elapsedMs\":717,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":2,\"pid\":12862,\"elapsedMs\":51,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":40,\"pid\":12862,\"elapsedMs\":768,\"scope\":\"d7:shadow\",\"call\":2,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":41,\"pid\":12862,\"elapsedMs\":768,\"scope\":\"d7:shadow\",\"call\":3}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":3,\"pid\":12862,\"elapsedMs\":768,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":3,\"pid\":12862,\"elapsedMs\":54,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":44,\"pid\":12862,\"elapsedMs\":823,\"scope\":\"d7:shadow\",\"call\":3,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":45,\"pid\":12862,\"elapsedMs\":823,\"scope\":\"d7:shadow\",\"call\":4}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":4,\"pid\":12862,\"elapsedMs\":823,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":4,\"pid\":12862,\"elapsedMs\":49,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":1}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":48,\"pid\":12862,\"elapsedMs\":872,\"scope\":\"d7:shadow\",\"call\":4,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":49,\"pid\":12862,\"elapsedMs\":872,\"scope\":\"d7:shadow\",\"call\":5}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":5,\"pid\":12862,\"elapsedMs\":872,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":5,\"pid\":12862,\"elapsedMs\":55,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":2}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":52,\"pid\":12862,\"elapsedMs\":927,\"scope\":\"d7:shadow\",\"call\":5,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-begin\",\"seq\":53,\"pid\":12862,\"elapsedMs\":927,\"scope\":\"d7:shadow\",\"call\":6}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-begin\",\"seq\":6,\"pid\":12862,\"elapsedMs\":927,\"scope\":\"d7:shadow\",\"kind\":\"tool.pre\"}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-evaluate-end\",\"seq\":6,\"pid\":12862,\"elapsedMs\":49,\"scope\":\"d7:shadow\",\"ok\":true,\"envelopeVersion\":2}\nPACT_RUNTIME_PROGRESS {\"event\":\"call-complete\",\"seq\":56,\"pid\":12862,\"elapsedMs\":976,\"scope\":\"d7:shadow\",\"call\":6,\"returned\":\"__next__\",\"error\":null}\nPACT_RUNTIME_PROGRESS {\"event\":\"worker-teardown\",\"seq\":57,\"pid\":12915,\"elapsedMs\":14,\"scope\":\"d7:shadow\",\"exitObserved\":true,\"exitCode\":0,\"signal\":null,\"exitWaitMs\":14,\"forcedKill\":false,\"stopError\":null,\"socketPath\":\"stall-shadow/config/pact-harness/dsh-12862-2.sock\",\"socketChecked\":true,\"socketRemoved\":true,\"socketWaitMs\":0}\nPACT_RUNTIME_PROGRESS {\"event\":\"scenario-complete\",\"seq\":58,\"pid\":12862,\"elapsedMs\":481,\"scope\":\"d7:shadow\",\"exitCode\":0,\"forcedKill\":false}\nPACT_RUNTIME_PROGRESS {\"event\":\"run-complete\",\"seq\":59,\"pid\":12862,\"elapsedMs\":990,\"mode\":\"d7\"}\n"
+      }
+    }
+  },
+  "comparison": {
+    "result": "match",
+    "summary": "209 runtime predicates passed; enforce calls1-2 next, calls3-4 deny, calls5-6 deny+guidance; shadow all next with attributed v2 intent shadowed; structured intent/guidance diagnostics and validated origin attribution only, no claim of host graceful end",
+    "predicateResults": {
+      "d7.cross.call3.same_pinned_acceptance_reason_in_both_modes": true,
+      "d7.cross.call4.same_pinned_acceptance_reason_in_both_modes": true,
+      "d7.cross.call5.same_pinned_acceptance_reason_in_both_modes": true,
+      "d7.cross.call5.same_turn_stop_intent_in_both_modes": true,
+      "d7.cross.call5.turn_stop_only_from_fifth_call": true,
+      "d7.cross.call6.same_pinned_acceptance_reason_in_both_modes": true,
+      "d7.cross.call6.same_turn_stop_intent_in_both_modes": true,
+      "d7.cross.call6.turn_stop_only_from_fifth_call": true,
+      "d7.cross.enforce_state_sequence_exact": true,
+      "d7.cross.shadow_state_sequence_exact_same_threshold": true,
+      "d7.cross.shadow_to_enforce_control_differs_calls_3_to_6": true,
+      "d7.enforce.call1.allowed_without_stall_directive": true,
+      "d7.enforce.call1.envelope_top_keys_strict": true,
+      "d7.enforce.call1.envelope_v1_v2_exact": true,
+      "d7.enforce.call1.event_is_real_pre_write": true,
+      "d7.enforce.call1.logs_are_warn_list": true,
+      "d7.enforce.call1.no_bridge_exception": true,
+      "d7.enforce.call1.only_unrelated_bootstrap_shadow_warning": true,
+      "d7.enforce.call1.returned_shape_strict": true,
+      "d7.enforce.call1.single_real_bridge_evaluation": true,
+      "d7.enforce.call1.stall_state_persisted": true,
+      "d7.enforce.call1.stateAfter_matches_observed": true,
+      "d7.enforce.call1.state_sequence_continues_from_previous": true,
+      "d7.enforce.call1.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.enforce.call2.allowed_without_stall_directive": true,
+      "d7.enforce.call2.envelope_top_keys_strict": true,
+      "d7.enforce.call2.envelope_v1_v2_exact": true,
+      "d7.enforce.call2.event_is_real_pre_write": true,
+      "d7.enforce.call2.logs_are_warn_list": true,
+      "d7.enforce.call2.no_bridge_exception": true,
+      "d7.enforce.call2.only_unrelated_bootstrap_shadow_warning": true,
+      "d7.enforce.call2.returned_shape_strict": true,
+      "d7.enforce.call2.single_real_bridge_evaluation": true,
+      "d7.enforce.call2.stall_state_persisted": true,
+      "d7.enforce.call2.stateAfter_matches_observed": true,
+      "d7.enforce.call2.state_sequence_continues_from_previous": true,
+      "d7.enforce.call2.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.enforce.call3.acceptance_is_first_enforced_directive": true,
+      "d7.enforce.call3.enforced_deny_exact_no_guidance": true,
+      "d7.enforce.call3.enforced_deny_no_logs": true,
+      "d7.enforce.call3.envelope_top_keys_strict": true,
+      "d7.enforce.call3.envelope_v1_v2_exact": true,
+      "d7.enforce.call3.event_is_real_pre_write": true,
+      "d7.enforce.call3.logs_are_warn_list": true,
+      "d7.enforce.call3.no_bridge_exception": true,
+      "d7.enforce.call3.no_stop_intent_log_before_fifth_call": true,
+      "d7.enforce.call3.no_turn_stop_before_fifth_call": true,
+      "d7.enforce.call3.pinned_deny_reason_returned": true,
+      "d7.enforce.call3.returned_shape_strict": true,
+      "d7.enforce.call3.single_real_bridge_evaluation": true,
+      "d7.enforce.call3.stall_state_persisted": true,
+      "d7.enforce.call3.stateAfter_matches_observed": true,
+      "d7.enforce.call3.state_sequence_continues_from_previous": true,
+      "d7.enforce.call3.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.enforce.call4.acceptance_is_first_enforced_directive": true,
+      "d7.enforce.call4.enforced_deny_exact_no_guidance": true,
+      "d7.enforce.call4.enforced_deny_no_logs": true,
+      "d7.enforce.call4.envelope_top_keys_strict": true,
+      "d7.enforce.call4.envelope_v1_v2_exact": true,
+      "d7.enforce.call4.event_is_real_pre_write": true,
+      "d7.enforce.call4.logs_are_warn_list": true,
+      "d7.enforce.call4.no_bridge_exception": true,
+      "d7.enforce.call4.no_stop_intent_log_before_fifth_call": true,
+      "d7.enforce.call4.no_turn_stop_before_fifth_call": true,
+      "d7.enforce.call4.pinned_deny_reason_returned": true,
+      "d7.enforce.call4.returned_shape_strict": true,
+      "d7.enforce.call4.single_real_bridge_evaluation": true,
+      "d7.enforce.call4.stall_state_persisted": true,
+      "d7.enforce.call4.stateAfter_matches_observed": true,
+      "d7.enforce.call4.state_sequence_continues_from_previous": true,
+      "d7.enforce.call4.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.enforce.call5.acceptance_is_first_enforced_directive": true,
+      "d7.enforce.call5.enforced_deny_with_exact_stop_guidance_only": true,
+      "d7.enforce.call5.envelope_top_keys_strict": true,
+      "d7.enforce.call5.envelope_v1_v2_exact": true,
+      "d7.enforce.call5.event_is_real_pre_write": true,
+      "d7.enforce.call5.exactly_one_enforced_turn_stop_log": true,
+      "d7.enforce.call5.exactly_one_valid_v2_turn_stop": true,
+      "d7.enforce.call5.logs_are_warn_list": true,
+      "d7.enforce.call5.no_bridge_exception": true,
+      "d7.enforce.call5.no_unsupported_host_decision_fields": true,
+      "d7.enforce.call5.pinned_deny_reason_returned": true,
+      "d7.enforce.call5.returned_shape_strict": true,
+      "d7.enforce.call5.single_real_bridge_evaluation": true,
+      "d7.enforce.call5.stall_state_persisted": true,
+      "d7.enforce.call5.stateAfter_matches_observed": true,
+      "d7.enforce.call5.state_sequence_continues_from_previous": true,
+      "d7.enforce.call5.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.enforce.call6.acceptance_is_first_enforced_directive": true,
+      "d7.enforce.call6.enforced_deny_with_exact_stop_guidance_only": true,
+      "d7.enforce.call6.envelope_top_keys_strict": true,
+      "d7.enforce.call6.envelope_v1_v2_exact": true,
+      "d7.enforce.call6.event_is_real_pre_write": true,
+      "d7.enforce.call6.exactly_one_enforced_turn_stop_log": true,
+      "d7.enforce.call6.exactly_one_valid_v2_turn_stop": true,
+      "d7.enforce.call6.logs_are_warn_list": true,
+      "d7.enforce.call6.no_bridge_exception": true,
+      "d7.enforce.call6.no_unsupported_host_decision_fields": true,
+      "d7.enforce.call6.pinned_deny_reason_returned": true,
+      "d7.enforce.call6.returned_shape_strict": true,
+      "d7.enforce.call6.single_real_bridge_evaluation": true,
+      "d7.enforce.call6.stall_state_persisted": true,
+      "d7.enforce.call6.stateAfter_matches_observed": true,
+      "d7.enforce.call6.state_sequence_continues_from_previous": true,
+      "d7.enforce.call6.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.enforce.real_bridge_settings": true,
+      "d7.enforce.six_calls": true,
+      "d7.shadow.call1.allowed_without_stall_directive": true,
+      "d7.shadow.call1.envelope_top_keys_strict": true,
+      "d7.shadow.call1.envelope_v1_v2_exact": true,
+      "d7.shadow.call1.event_is_real_pre_write": true,
+      "d7.shadow.call1.logs_are_warn_list": true,
+      "d7.shadow.call1.no_bridge_exception": true,
+      "d7.shadow.call1.only_unrelated_bootstrap_shadow_warning": true,
+      "d7.shadow.call1.returned_shape_strict": true,
+      "d7.shadow.call1.single_real_bridge_evaluation": true,
+      "d7.shadow.call1.stall_state_persisted": true,
+      "d7.shadow.call1.stateAfter_matches_observed": true,
+      "d7.shadow.call1.state_sequence_continues_from_previous": true,
+      "d7.shadow.call1.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.shadow.call2.allowed_without_stall_directive": true,
+      "d7.shadow.call2.envelope_top_keys_strict": true,
+      "d7.shadow.call2.envelope_v1_v2_exact": true,
+      "d7.shadow.call2.event_is_real_pre_write": true,
+      "d7.shadow.call2.logs_are_warn_list": true,
+      "d7.shadow.call2.no_bridge_exception": true,
+      "d7.shadow.call2.only_unrelated_bootstrap_shadow_warning": true,
+      "d7.shadow.call2.returned_shape_strict": true,
+      "d7.shadow.call2.single_real_bridge_evaluation": true,
+      "d7.shadow.call2.stall_state_persisted": true,
+      "d7.shadow.call2.stateAfter_matches_observed": true,
+      "d7.shadow.call2.state_sequence_continues_from_previous": true,
+      "d7.shadow.call2.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.shadow.call3.acceptance_is_first_enforced_directive": true,
+      "d7.shadow.call3.envelope_top_keys_strict": true,
+      "d7.shadow.call3.envelope_v1_v2_exact": true,
+      "d7.shadow.call3.event_is_real_pre_write": true,
+      "d7.shadow.call3.logs_are_warn_list": true,
+      "d7.shadow.call3.no_bridge_exception": true,
+      "d7.shadow.call3.no_stop_intent_log_before_fifth_call": true,
+      "d7.shadow.call3.no_turn_stop_before_fifth_call": true,
+      "d7.shadow.call3.pinned_deny_reason_returned": true,
+      "d7.shadow.call3.returned_shape_strict": true,
+      "d7.shadow.call3.shadow_logs_only_advisory": true,
+      "d7.shadow.call3.shadow_never_blocks_or_steers": true,
+      "d7.shadow.call3.shadow_only_advisory_warning_v1": true,
+      "d7.shadow.call3.single_real_bridge_evaluation": true,
+      "d7.shadow.call3.stall_state_persisted": true,
+      "d7.shadow.call3.stateAfter_matches_observed": true,
+      "d7.shadow.call3.state_sequence_continues_from_previous": true,
+      "d7.shadow.call3.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.shadow.call4.acceptance_is_first_enforced_directive": true,
+      "d7.shadow.call4.envelope_top_keys_strict": true,
+      "d7.shadow.call4.envelope_v1_v2_exact": true,
+      "d7.shadow.call4.event_is_real_pre_write": true,
+      "d7.shadow.call4.logs_are_warn_list": true,
+      "d7.shadow.call4.no_bridge_exception": true,
+      "d7.shadow.call4.no_stop_intent_log_before_fifth_call": true,
+      "d7.shadow.call4.no_turn_stop_before_fifth_call": true,
+      "d7.shadow.call4.pinned_deny_reason_returned": true,
+      "d7.shadow.call4.returned_shape_strict": true,
+      "d7.shadow.call4.shadow_logs_only_advisory": true,
+      "d7.shadow.call4.shadow_never_blocks_or_steers": true,
+      "d7.shadow.call4.shadow_only_advisory_warning_v1": true,
+      "d7.shadow.call4.single_real_bridge_evaluation": true,
+      "d7.shadow.call4.stall_state_persisted": true,
+      "d7.shadow.call4.stateAfter_matches_observed": true,
+      "d7.shadow.call4.state_sequence_continues_from_previous": true,
+      "d7.shadow.call4.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.shadow.call5.acceptance_is_first_enforced_directive": true,
+      "d7.shadow.call5.envelope_top_keys_strict": true,
+      "d7.shadow.call5.envelope_v1_v2_exact": true,
+      "d7.shadow.call5.event_is_real_pre_write": true,
+      "d7.shadow.call5.exactly_one_valid_v2_turn_stop": true,
+      "d7.shadow.call5.logs_are_warn_list": true,
+      "d7.shadow.call5.no_bridge_exception": true,
+      "d7.shadow.call5.pinned_deny_reason_returned": true,
+      "d7.shadow.call5.returned_shape_strict": true,
+      "d7.shadow.call5.shadow_logs_intent_as_shadowed": true,
+      "d7.shadow.call5.shadow_logs_only_advisory": true,
+      "d7.shadow.call5.shadow_never_blocks_or_steers": true,
+      "d7.shadow.call5.shadow_no_guidance_in_returned_object": true,
+      "d7.shadow.call5.single_real_bridge_evaluation": true,
+      "d7.shadow.call5.stall_state_persisted": true,
+      "d7.shadow.call5.stateAfter_matches_observed": true,
+      "d7.shadow.call5.state_sequence_continues_from_previous": true,
+      "d7.shadow.call5.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.shadow.call6.acceptance_is_first_enforced_directive": true,
+      "d7.shadow.call6.envelope_top_keys_strict": true,
+      "d7.shadow.call6.envelope_v1_v2_exact": true,
+      "d7.shadow.call6.event_is_real_pre_write": true,
+      "d7.shadow.call6.exactly_one_valid_v2_turn_stop": true,
+      "d7.shadow.call6.logs_are_warn_list": true,
+      "d7.shadow.call6.no_bridge_exception": true,
+      "d7.shadow.call6.pinned_deny_reason_returned": true,
+      "d7.shadow.call6.returned_shape_strict": true,
+      "d7.shadow.call6.shadow_logs_intent_as_shadowed": true,
+      "d7.shadow.call6.shadow_logs_only_advisory": true,
+      "d7.shadow.call6.shadow_never_blocks_or_steers": true,
+      "d7.shadow.call6.shadow_no_guidance_in_returned_object": true,
+      "d7.shadow.call6.single_real_bridge_evaluation": true,
+      "d7.shadow.call6.stall_state_persisted": true,
+      "d7.shadow.call6.stateAfter_matches_observed": true,
+      "d7.shadow.call6.state_sequence_continues_from_previous": true,
+      "d7.shadow.call6.unrelated_bootstrap_directive_observed_shadowed": true,
+      "d7.shadow.real_bridge_settings": true,
+      "d7.shadow.six_calls": true,
+      "d7.structure.both_scenarios": true,
+      "d7.structure.mode": true
+    }
+  },
+  "rawArtifacts": [
+    {
+      "path": "raw/d7-calls.trace.json",
+      "bytes": 117250,
+      "sha256": "1fd4f45040af5d6e2db4be2ccf5f312cf5ea353f51e1bedbf49b9ca261605c0b"
+    },
+    {
+      "path": "raw/d7-calls.stderr.txt",
+      "bytes": 8169,
+      "sha256": "6af10b0fa9556c0034b7f1f8e7c6e904ac17aa2e1afb2042dbc956e2bdae277b"
+    }
+  ],
+  "controls": {
+    "positive": [
+      "enforce calls 1-2 allowed; calls 3-4 deny without turn_stop; calls 5-6 deny with v2 turn_stop continue:false and validated additive gate:'acceptance_stall_launcher', strict deny shape and exact bounded stop-now guidance",
+      "real worker returned v2 only when turn_stop present; ordinary calls stayed v1; calls 5-6 attributed the stop to the exact pinned origin gate in both enforce and shadow",
+      "turn_stop_requested structured warning logged only at calls 5-6 in enforce with shadowed:false and validated origin gate",
+      "shadow calls 3-6 logged the pinned would-deny reasons and calls 5-6 logged turn_stop_requested shadowed:true with that same validated origin gate while never steering"
+    ],
+    "negative": [
+      "shadow control calls 1-6 all returned next sentinel; no deny/guidance steered the caller despite identical state counts/stopped latch and attributed v2 intent at calls 5-6",
+      "calls 1-2 had no acceptance_stall_launcher directive and advanced count to 1,2",
+      "calls 3-4 v1 envelopes contained no turn_stop and returned unmodified pinned denial reason (turn goes on)",
+      "no turn_stop_requested log before call 5 in either mode",
+      "fresh D7 grants no compatibility acceptance to legacy unattributed stops: missing/null/wrong/blank/overlong/non-string or cross-mode-differing gates fail validity/intent-log/cross-mode predicates (mutation-tested)",
+      "no unsupported continue/stopReason/concludeTurn keys added to supported deny"
+    ]
+  },
+  "stateDiff": {
+    "liveHostStateTouched": false,
+    "scratchRoot": "/private/tmp/rw.5a0ddrav",
+    "canonicalTmpRoot": "/private/tmp",
+    "resolvedScratchRoot": "/private/tmp/rw.5a0ddrav",
+    "scratchUnderTmpOnly": true,
+    "stallStateSequences": {
+      "enforce": {
+        "settings": {
+          "mode": "shadow",
+          "gates": {
+            "acceptance_stall_launcher": "enforce"
+          },
+          "enforceGates": []
+        },
+        "calls": [
+          {
+            "index": 1,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-1"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 1,
+              "stopped": false,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (bootstrap_gate): PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 2,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-2"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 2,
+              "stopped": false,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (bootstrap_gate): PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 3,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-3"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "deny",
+              "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+            },
+            "returnedKind": "deny",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 3,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [],
+            "error": null
+          },
+          {
+            "index": 4,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-4"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "deny",
+              "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+            },
+            "returnedKind": "deny",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 4,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [],
+            "error": null
+          },
+          {
+            "index": 5,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-5"
+            },
+            "eventV": 1,
+            "envelopeVersion": 2,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              },
+              {
+                "kind": "turn_stop",
+                "gate": "acceptance_stall_launcher",
+                "stop_reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "continue": false
+              }
+            ],
+            "returned": {
+              "kind": "deny",
+              "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\n\nPACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): the hook requested a turn stop, and the host cannot end the turn automatically. Stop now instead of retrying or calling more tools. Stop reason: PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+            },
+            "returnedKind": "deny",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 5,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: turn_stop_requested {\"code\":\"turn_stop_requested\",\"boundary\":\"tools/pre-execute\",\"hook\":\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\",\"gate\":\"acceptance_stall_launcher\",\"reason\":\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\",\"shadowed\":false}"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 6,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-enforce/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-enforce/project"
+              },
+              "callId": "stall-call-6"
+            },
+            "eventV": 1,
+            "envelopeVersion": 2,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              },
+              {
+                "kind": "turn_stop",
+                "gate": "acceptance_stall_launcher",
+                "stop_reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "continue": false
+              }
+            ],
+            "returned": {
+              "kind": "deny",
+              "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\n\nPACT_TURN_STOP_GUIDANCE (gate: acceptance_stall_launcher): the hook requested a turn stop, and the host cannot end the turn automatically. Stop now instead of retrying or calling more tools. Stop reason: PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+            },
+            "returnedKind": "deny",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 5,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: turn_stop_requested {\"code\":\"turn_stop_requested\",\"boundary\":\"tools/pre-execute\",\"hook\":\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\",\"gate\":\"acceptance_stall_launcher\",\"reason\":\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\",\"shadowed\":false}"
+              }
+            ],
+            "error": null
+          }
+        ],
+        "stateSequence": [
+          [
+            1,
+            false
+          ],
+          [
+            2,
+            false
+          ],
+          [
+            3,
+            true
+          ],
+          [
+            4,
+            true
+          ],
+          [
+            5,
+            true
+          ],
+          [
+            5,
+            true
+          ]
+        ]
+      },
+      "shadow": {
+        "settings": {
+          "mode": "shadow",
+          "gates": {
+            "acceptance_stall_launcher": "shadow"
+          },
+          "enforceGates": []
+        },
+        "calls": [
+          {
+            "index": 1,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-1"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 1,
+              "stopped": false,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (bootstrap_gate): PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 2,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-2"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 2,
+              "stopped": false,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (bootstrap_gate): PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 3,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-3"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 3,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (acceptance_stall_launcher): PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 4,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-4"
+            },
+            "eventV": 1,
+            "envelopeVersion": 1,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 4,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (acceptance_stall_launcher): PACT acceptance-stall: this Write call was denied and did not run. The turn goes on so that you can decide now; counted call 5 and every one after it also end the turn when made after a message that was denied. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 5,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-5"
+            },
+            "eventV": 1,
+            "envelopeVersion": 2,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              },
+              {
+                "kind": "turn_stop",
+                "gate": "acceptance_stall_launcher",
+                "stop_reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "continue": false
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 5,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (acceptance_stall_launcher): PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+              },
+              {
+                "level": "warn",
+                "message": "pact-dsh: turn_stop_requested {\"code\":\"turn_stop_requested\",\"boundary\":\"tools/pre-execute\",\"hook\":\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\",\"gate\":\"acceptance_stall_launcher\",\"reason\":\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\",\"shadowed\":true}"
+              }
+            ],
+            "error": null
+          },
+          {
+            "index": 6,
+            "nativeCall": {
+              "native": "write",
+              "canonical": "Write"
+            },
+            "normalizedEvent": {
+              "v": 1,
+              "kind": "tool.pre",
+              "adapter": "dsh",
+              "actor": {
+                "role": "lead",
+                "name": "lead",
+                "type": "pact-orchestrator"
+              },
+              "session": {
+                "id": "aaaaaaaa-0000-4000-8000-000000000101",
+                "cwd": "/private/tmp/rw.5a0ddrav/stall-shadow/project",
+                "project_dir": "/private/tmp/rw.5a0ddrav/stall-shadow/project"
+              },
+              "callId": "stall-call-6"
+            },
+            "eventV": 1,
+            "envelopeVersion": 2,
+            "envelopeKeys": [
+              "v",
+              "directives",
+              "meta"
+            ],
+            "directives": [
+              {
+                "kind": "deny",
+                "reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "rule": "acceptance_stall_launcher"
+              },
+              {
+                "kind": "deny",
+                "reason": "PACT bootstrap required. Invoke Skill(\"PACT:bootstrap\") first. Code-editing tools (Edit, Write) and agent dispatch (Agent) are blocked until bootstrap completes. Bash, Read, Glob, Grep are available. If bootstrap cannot complete because the task-management tools are unavailable, see https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn",
+                "rule": "bootstrap_gate"
+              },
+              {
+                "kind": "turn_stop",
+                "gate": "acceptance_stall_launcher",
+                "stop_reason": "PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.",
+                "continue": false
+              }
+            ],
+            "returned": {
+              "kind": "__next__"
+            },
+            "returnedKind": "next",
+            "stall": {
+              "stateKey": "pact-orchestrator",
+              "version": 1,
+              "team": "session-acceptance-stall",
+              "signature": "[[\"101\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"102\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"103\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"104\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"],[\"105\",1,\"d7093b1250321c9351abbf02e0a52d08ca4e1627001d237da6d49373d4359774\"]]",
+              "count": 5,
+              "stopped": true,
+              "owners": {
+                "101": "coder-1",
+                "102": "coder-2",
+                "103": "coder-3",
+                "104": "coder-4",
+                "105": "coder-5"
+              }
+            },
+            "logs": [
+              {
+                "level": "warn",
+                "message": "pact-dsh: PACT would have denied (acceptance_stall_launcher): PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending."
+              },
+              {
+                "level": "warn",
+                "message": "pact-dsh: turn_stop_requested {\"code\":\"turn_stop_requested\",\"boundary\":\"tools/pre-execute\",\"hook\":\"acceptance_stall_launcher,bootstrap_gate,worktree_guard,pin_staleness_gate,pin_caps_gate,task_claim_gate\",\"gate\":\"acceptance_stall_launcher\",\"reason\":\"PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. 2 non-resolution calls were already allowed while these valid teachbacks await acceptance, and every further one is denied until the pending set changes or the user types a new prompt. Pending: Task #101 (coder-1), Task #102 (coder-2), Task #103 (coder-3), Task #104 (coder-4), Task #105 (coder-5). Accept or reject each pending teachback and send its paired wake, or delete the task. Only calls to these tools are counted: Edit, MultiEdit, Write, NotebookEdit, Bash, TaskCreate, TaskUpdate, TaskStop, SendMessage, Agent, Task, CronCreate, CronDelete, Workflow, RemoteTrigger, PushNotification, EnterWorktree, ExitWorktree and KillShell. A call to any other tool is never counted or denied, and neither is a foreground shell command made only of read-only commands. One metadata write per teammate task that leaves a pending teachback's submission, revision, owner, subject and status as they are, one shutdown request or TaskStop per teammate, and one HALT message per teammate are allowed and do not clear this stop; so are a HALT or blocker signal task, the blocking edges to it and closing it. Confirms, nudges, dispatch and watcher arming wait until nothing is pending.\",\"shadowed\":true}"
+              }
+            ],
+            "error": null
+          }
+        ],
+        "stateSequence": [
+          [
+            1,
+            false
+          ],
+          [
+            2,
+            false
+          ],
+          [
+            3,
+            true
+          ],
+          [
+            4,
+            true
+          ],
+          [
+            5,
+            true
+          ],
+          [
+            5,
+            true
+          ]
+        ]
+      }
+    },
+    "note": "Only scratch stall-state files under each scenario stateRoot/pact-filler-state/aaaaaaaa-0000-4000-8000-000000000101.json changed (counts/stopped latch/signature/owners); no live state."
+  },
+  "sanitization": {
+    "secretsPresent": false,
+    "notes": "Fresh scratch only; synthetic PR #42 merge command, fixture team/tasks, scratch paths and pinned messages only. No credentials, tokens, user data, or live profile content. Raw trace retained verbatim; no redaction was needed."
+  },
+  "replayable": true,
+  "replayCommand": "PYTHONPATH=/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools:/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/python/src /Users/mj/.pyenv/versions/3.14.6/bin/python /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_witnesses/runtime_witness_runner.py --worktree /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21 --evidence-root /tmp/runtime-witnesses-replay",
+  "limitations": [
+    "Harness drives real exported adapter wire() with a capturing Cordis-like ctx and a fake next() sentinel. It does not boot or control the installed DSH GUI host; enforce calls 3-6 return the adapter's real deny object and calls 1-2/shadow pass through to the sentinel.",
+    "Pinned launcher emitted attributed structured turn_stop intent at call5-6 with validated additive origin gate 'acceptance_stall_launcher'; the adapter can only return a supported PreToolDecision deny plus explicit PACT_TURN_STOP_GUIDANCE telling the model/user to stop. It cannot gracefully end an installed host turn; EXT-F05 is a separate installed-host API proof and remains a documented external limit. D7 remains shadow/ineligible and is not upgraded to host graceful-end enforcement.",
+    "Global settings mode is shadow with only acceptance_stall_launcher explicitly enforced (or shadow). Unrelated pinned bootstrap_gate directives therefore appear as unenforced/shadow warnings on calls 1-2 in both modes and remain present in envelopes; they never steer the returned result and are disclosed in observed directives/logs.",
+    "Each real HarnessWorker is launched with {...process.env, CLAUDE_CONFIG_DIR: stateRoot} to mirror production apply() export for a host with unset CLAUDE_CONFIG_DIR while isolating the evidence harness scratch env per scenario.",
+    "macOS Node adds __CF_USER_TEXT_ENCODING to process.env; the receipt whitelist is the actual observed sorted key set (all 13 forwarded keys plus that platform-added key), verified against the trace.",
+    "Scratch directories and per-scenario state are ephemeral under /tmp and removed by the runner after raw capture; no live PACT/Claude/DSH state is touched. Raw trace preserves nondeterministic scratch paths and elapsed_ms.",
+    "Fresh D7 requires exact positive attribution on calls 5-6: the product wire contract may separately accept absent/null gates as legacy unattributed with no authority, but that is not accepted as fresh D7 evidence. The real driver trace is the positive attributed path; evaluator rejection of missing/null/wrong/blank/overlong/non-string and cross-mode-divergent gates is covered by owned mutation regressions, not by malformed product output in this trace.",
+    "This receipt is runtime evidence for the listed aspect of D7/F-05/A11/A14 and only the real-bridge half of EXT-F05. It proves structured intent/guidance diagnostics plus validated origin attribution only; it does not claim pure helper unit coverage, all four capability-skew cases, installed-host graceful turn ending, or any change to EXT-F05.",
+    "Runtime supervision (Round-5 reliability; Round-10 observed-descendant cleanup; Round-11 identity-anchored PGID reuse hardening; Round-12 root-verification truthfulness): driver stderr is the bounded PACT_RUNTIME_PROGRESS JSON-lines progress/diagnostic channel; raw stderr retains it and stdout remains one JSON trace. Node runs in its own session; inactivity resets only on observed child output and a fixed hard ceiling applies. The process table is sampled continuously. Root identity is recorded only from a successful snapshot while the original Popen process is positively live (proc.poll() returns None), with a live pid==pgid==root_pid leader and its ps-start. If poll() returns an exit status or raises, new root/descendant/anchor discovery is skipped for that sample while earlier verified identities/anchors are retained. Structured diagnostics distinguish rootAnchorState never_verified (rootAnchorCaptured:false; rootIdentityVerified:false), anchored/verified_empty (captured, not revoked, rootIdentityVerified:true, including a clean verified-empty normal exit), and revoked (captured but leader identity mismatch; rootIdentityVerified:false). Each observed detached group leader (pid==pgid) anchors its PGID to that leader's ps-start; a differing leader start revokes the anchor, a successful snapshot with no live member clears it, and numeric membership or an unverified numeric PGID is never signalled. A normal exit that never established a live root anchor, or whose root anchor was revoked, is non-ok root_group_unverified with groupGone:false even when observed residual targets disappear; a final probe failure is observation_failed. Such a normal exit has no PID fallback and sends no numeric PGID signal; a quiet same-root-group survivor can remain after an early exit or transient first-sample failure, so this non-ok status is fail-closed reporting, not proof of cleanup. During forced termination for inactivity, hard_ceiling, or output_limit only, while proc.poll() is still None the root is this supervisor's own unreaped live child whose PID cannot have been reused: its individual PID is directly signalled when verified targets are unavailable or omit it. That forced live-root fallback never signals a numeric PGID, is skipped if the root anchor was visibly mismatched/revoked, poll returns a status or raises, root_pid<=1 or equals our own pid, and is never used on normal-exit residual cleanup. A forced run whose probes never verify a root group remains non-ok and reports groupGone:false (termination_failed when probes cannot confirm reaping/group disappearance), even if the direct-PID fallback killed/reaped our own root. Explicit limits: a descendant that detaches and is orphaned entirely between samples may survive an otherwise anchored ok status; an early exit or transient first-sample probe failure can leave a quiet same-root-group survivor unreported and is then reported non-ok root_group_unverified, not proof of containment; if a verified group becomes completely empty, its numeric PGID is recycled to an unrelated group whose new visible leader also exits entirely between snapshots, unrelated surviving same-PGID members are indistinguishable with portable ps/killpg; and portable ps lstart is a textual one-second-granularity marker, not a pidfd/cgroup kernel identity handle. Accordingly this is not universal containment or absolute PID/PGID-reuse immunity. Each driver teardown awaits the real worker exit event and private-socket removal before natural Node exit."
+  ],
+  "supersedes": null,
+  "script": {
+    "path": "tools/parity_witnesses/runtime_witness_runner.py",
+    "sha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
+    "archivePath": "archive/scripts/56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
+    "bytes": 140493,
+    "mode": "0444"
+  },
+  "tool": {
+    "driverScript": {
+      "path": "tools/parity_witnesses/runtime_witness_driver.mjs",
+      "sha256": "e3dd5db2875471ee4a995c6be40b8a14b1e99957f05ceb0b1dfea30fd41bea7b",
+      "archivePath": "archive/scripts/e3dd5db2875471ee4a995c6be40b8a14b1e99957f05ceb0b1dfea30fd41bea7b",
+      "bytes": 43207,
+      "mode": "0444"
+    },
+    "node": "/Users/mj/n/bin/node",
+    "python": "/Users/mj/.pyenv/versions/3.14.6/bin/python",
+    "pythonVersion": "3.14.6",
+    "platform": "macOS-27.4-arm64-arm-64bit-Mach-O"
+  }
+}
