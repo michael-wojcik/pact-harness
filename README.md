@@ -409,7 +409,7 @@ Python shim itself cannot start or exceeds the host deadline, Kimi fails open.
   2026-12-03**, a single file edit ran five hooks (six since the v4.9.4 absorb
   added `acceptance_stall_launcher`). Those first-run, steady-state and warm
   figures (4.1–4.8 s; 201–380 ms; 28–31 ms) are historical: they have not been
-  re-measured on PACT v4.9.5 and are not DSH runtime latency. See
+  re-measured on PACT v4.9.9 and are not DSH runtime latency. See
   [docs/latency.md](docs/latency.md).
 - **Counts.** Measured in an isolated hermetic `pact doctor` run on 2026-12-17
   (harness 0.11.1): 35 registrations on **13** manifest event names (PACT's
@@ -432,12 +432,12 @@ The current released harness version is **v0.11.1** (PR #60 → `edc9e2b`; tag
 `v0.11.1`; GitHub release published 2026-12-13 with wheel and sdist); v0.11.1
 is verified on **PyPI**. Its npm publish job succeeded, but registry propagation
 was pending at close-out — v0.11.1 npm availability is not claimed verified
-here. **PACT v4.9.5** (pin `edfea499`) is absorbed as the pinned plugin, but it is
+here. **PACT v4.9.9** (pin `c56c722b`) is absorbed as the pinned plugin, but it is
 **not released and not verified as a release**; v0.11.1's release evidence (and
 its upstream verification against the pinned tree) must never be read as PACT
-v4.9.5 release parity or as evidence that v4.9.5 was released. See
+v4.9.9 release parity or as evidence that v4.9.9 was released. See
 [CHANGELOG.md](CHANGELOG.md) and
-[docs/architecture/absorb-upstream-v4.9.5.md](docs/architecture/absorb-upstream-v4.9.5.md).
+[docs/architecture/absorb-upstream-v4.9.9.md](docs/architecture/absorb-upstream-v4.9.9.md).
 
 Four lanes guard it: contract (push, PR and tag: tests, pin invariant and
 upstream's own suite), release (tags: build and publish to PyPI and npm over

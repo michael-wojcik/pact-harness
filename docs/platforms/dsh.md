@@ -206,22 +206,41 @@ bridge now supplies both halves:
   spelling: the platform equivalent is to set the dependent task's `blocked_by` before
   reassigning the teachback task, and the mirror's derived `blocks` then satisfies the gate.
   A handoff stored after the task already completed still dispatches, and a
-  revised handoff dispatches again, so completion cannot race a HANDOFF away. Attribution
-  is PACT-parity: one team is one trust domain, so the bridge does not add per-task write
-  authorization beyond what a Claude Code teammate already has. Concretely, any team member
-  can write or delete any team task's `handoff` through `pact_task_metadata`, the journal's
-  `agent` field follows the TASK OWNER rather than the writer, and the revised-handoff rule
-  lets a teammate produce repeated `agent_handoff` rows for one completed task.
+  revised handoff dispatches again, so completion cannot race a HANDOFF away.
+  Under pinned v4.9.9 dispatch is content-keyed: the bridge dispatches the
+  mirrored change and the vendored emitter claims a per-handoff content marker,
+  so a late handoff stored on an already-completed task fires once, a revised
+  handoff with distinct content adds one `agent_handoff` row, and identical
+  revised content is suppressed. Attribution is PACT-parity: one team is one
+  trust domain, so the bridge does not add per-task write authorization beyond
+  what a Claude Code teammate already has. Concretely, any team member can
+  write or delete any team task's `handoff` through `pact_task_metadata`, and
+  the journal's `agent` field follows the TASK OWNER rather than the writer.
+- **Session identity.** The bridge exports the canonical lead session id
+  (trimmed, prefix-stripped and sanitized the same way frame session ids are)
+  into the host process environment as `CLAUDE_CODE_SESSION_ID` when the lead's
+  `agent/created` event is observed, before any lead tool call can arm a
+  watcher. A lead tool call and the team/task branch are fallback callers for
+  an event stream that did not begin at creation; teammate creation never
+  seeds the lead id. An existing `CLAUDE_CODE_SESSION_ID` is never overwritten:
+  a matching operator value is left alone and a mismatching one is preserved
+  with a warning. `CLAUDE_PID` is never exported. Armed from that environment,
+  a real pinned `pact_wait` creates the lock
+  `{state_root}/pact-filler-state/wait-<canonical-sid>-<64hex>.lock`, the
+  naming `live_session_watcher` opens for the session; the deterministic
+  witnesses for every branch are in `v499_session_identity.test.js`.
 - **Harvest root.** DSH spawned agent shells without `CLAUDE_CONFIG_DIR` while hook
   children received it, so the harvest resolved a session directory that did not
   exist and read zero events. The bridge exports its state root into the host
   process environment at activation, and a test proves the real vendored resolver
   finds the seeded session directory from a child process.
 
-With those three links in place the chain runs end to end: a teammate's HANDOFF
-lands in the mirrored task file, the completion appends one `agent_handoff` event
-to the lead's journal, the secretary's harvest saves it to pact-memory, and
-wrap-up's consolidation emits `session_consolidated` and propagates Working Memory.
+With those links in place the chain runs end to end: a teammate's HANDOFF
+lands in the mirrored task file, the lead's completion dispatches the mirrored
+task update, and the vendor's v4.9.9 emitter appends one `agent_handoff` event
+to the lead's journal when the completed task carries an emittable handoff.
+The secretary's harvest saves that event to pact-memory, and wrap-up's
+consolidation emits `session_consolidated` and propagates Working Memory.
 
 `pact doctor` also reports a `task_mirror` block: the mirror root and each team
 directory must be real directories — absent is normal, a symlink or a
@@ -294,6 +313,65 @@ point-in-time checks, not `openat2`, TOCTOU-free, existence or creation guarante
 no other resolver paths are refactored. Real guard tests assert the canonical physical
 baseline location under `fs.realpathSync(stateRoot)` while retaining the raw request
 echo.
+
+### PACT v4.9.9 completion, turn-end and probe contract (Round 39)
+
+The absorbed v4.9.9 pin changes what the bridge projects on a mirrored task
+completion. The bridge's synthesized task-completion frame on the lead session
+carries `actor: { role: 'unknown', name: sanitizeId(owner) }` and no `type`;
+`task.owner` and `task.teammate_name` still name the owner. The actor is the
+root-session system projection of the mirrored task ledger, not a
+teammate-authored hook frame. The v4.9.8+ emitter steps aside only for a typed
+teammate actor, so this projection lets the vendored emitter take its own
+eligibility path: for an emittable HANDOFF it writes exactly one
+`agent_handoff` row to the lead's journal and claims its content marker. A
+typed teammate actor would instead make the emitter step aside while the bridge
+writes nothing; `v499_handoff_emit.test.js` witnesses both the positive path
+(canonical teammate self-completion, late handoff, revision and wired bridge)
+and the controlled contrast. The bridge never synthesizes or copies journal
+rows itself. Completions without an emittable handoff — no handoff, a
+teachback-only task, or a signal task — emit no row and claim no marker.
+When a first emit is deferred before the handoff context has persisted, no row
+or marker is written; once the context persists the single retry converges to
+one row. If the context never persists, the bridge declares
+`context-unpersisted`, warns once and does not retry blindly.
+
+**Turn-end gate (END-W, END-R).** Pinned v4.9.6's `wait_filler_gate` denies an
+inert filler Bash call for every role. On DSH, a real lead `PreToolUse Bash`
+frame for an inert filler while a live watcher lock for the exported canonical
+session id exists produces the gate's deny together with `continue: false` and
+its `stopReason`; the runtime decode maps that to the denial plus a single v2
+`turn_stop` attributed to `wait_filler_gate`. Without a live watcher lock the
+same filler is a plain deny with no `turn_stop`. The DSH adapter does not
+append a transcript path to hook frames, so the pinned gate's transcript tail
+is absent and its repeated-filler turn-stop branch (END-R) never fires here: a
+second consecutive filler is another plain deny with no `turn_stop`. That is a
+recorded platform outcome, not parity with the native turn-stop branch.
+Deterministic worker-backed witnesses establish the lock-present, lock-absent,
+repeated-filler and teammate deny paths against the real vendored hooks; they
+are not a live desktop observation. **Verified-scope limitation:** the live
+installed-DSH end-to-end probe — launching `pact_wait` as a background job in
+a real desktop turn and observing the turn actually stop at the filler call —
+was not performed in this unattended harness. End-to-end END-W on a live DSH
+desktop session therefore remains unverified; only the deterministic
+worker-backed path is claimed.
+
+**DSH platform notes emitted for v4.9.9.** `_PLATFORM_NOTES["dsh"]` in the
+playbook compiler is the DSH authority where upstream v4.9.9 command and
+persona bodies conflict with this host. Its v4.9.9 bullets state that
+`{config_dir}` in compiled bodies resolves to the bridge's active PACT state
+root from the injected environment path, not to a literal shell
+`echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"` probe, and that paths built from
+the harness-injected plugin root are absolute and point at the vendored PACT
+tree. For file-existence probes they require a DSH-native `glob` with a
+path-relative or cwd-relative pattern that has no leading `./`: this host's
+native glob treats a leading `./` literally and returns zero matches even when
+the file exists, so a `./`-prefixed zero-match is never evidence of absence —
+omit the prefix or list the directory. They also record that DSH `grep` is
+`grep(pattern, path, include)`, returns matching lines and has no
+`output_mode`; where upstream asks for `Grep(output_mode="count")`, matching
+lines for the anchored pattern are counted instead. Upstream skill, persona
+and protocol prose stays unmodified; the DSH notes supply the host spelling.
 
 Historical Round-20 record, superseded by Round-21 and later rounds and retained for provenance only: at
 that earlier freeze Round-20 corrected two further landed product seams with no
@@ -1455,7 +1533,7 @@ throwaway DSH install (G-61 historical evidence), covering stop/wake,
 pause/resume/refresh, host transitions (G-41: release/reassign and the declared
 frame omission), worktrees, agent memory, doctor and live isolation, with a
 completeness guard and an abort seam. That recorded result is historical: it is
-not a fresh lane run on the current pinned v4.9.5 tree, and this document makes
+not a fresh lane run on the current pinned v4.9.9 tree, and this document makes
 no current green-run claim. Declared residuals: **G-51** (headless SessionEnd delivery at-most-once; a lost end is synthesized at the next adoption) and **G-69** (when an adopted lead session's journal last lifecycle event is a close, the bridge synthesizes the missing start -- source=adopted, synthesized=true -- so the anchor stream is complete only from that adoption forward; historical journals stay incomplete, and the synthesized start also flips the vendor liveness predicate so realign/resume-census consumers treat the session as live until G-51 reconciles the lost end, a fail-safe direction).
 
 ## Warm worker and plugin-tree identity

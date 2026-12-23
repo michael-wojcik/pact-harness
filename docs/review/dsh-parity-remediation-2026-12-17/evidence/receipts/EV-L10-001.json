@@ -13,13 +13,13 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-22T07:38:39Z",
-  "endedAtUtc": "2026-12-22T07:38:40Z",
+  "startedAtUtc": "2026-12-23T12:05:43Z",
+  "endedAtUtc": "2026-12-23T12:05:43Z",
   "baseline": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
-    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
-    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
-    "pactVersion": "4.9.5",
+    "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
+    "head": "f72a58898b6908eefdf7f7346b34060e946cab91",
+    "vendorCommit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
+    "pactVersion": "4.9.9",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
     "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
     "frameworkVersion": "pact_harness 0.11.1",
@@ -43,14 +43,14 @@
       ],
       "contract": 1,
       "harness": "0.11.1",
-      "pact": "v4.9.5 (edfea49920a2)"
+      "pact": "v4.9.9 (c56c722b56cd)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 154,
-    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
-    "sourceTreeFileCount": 660,
+    "sourceTreeStatusEntryCount": 181,
+    "sourceTreeSha256": "a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b",
+    "sourceTreeFileCount": 670,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 661,
+      "trackedAndUntrackedNonIgnoredPaths": 671,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-m6u0jxll/project",
+    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-dltf15lj/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -107,10 +107,10 @@
         "-e",
         "\nconst mods = process.argv.slice(1);\nconst out = {};\nfor (const spec of mods) {\n  try {\n    const m = await import(spec);\n    const vals = {};\n    for (const k of Object.keys(m).sort()) {\n      const v = m[k];\n      if (typeof v === \"function\") vals[k] = {\"type\":\"function\"};\n      else if (typeof v === \"string\" || typeof v === \"number\" || typeof v === \"boolean\" || v === null) vals[k] = {\"type\":typeof v,\"value\":v};\n      else if (Array.isArray(v)) vals[k] = {\"type\":\"array\",\"length\":v.length,\"sample\":v.slice(0,8).map(x => typeof x === \"object\" ? JSON.stringify(x).slice(0,160) : String(x))};\n      else if (typeof v === \"object\") vals[k] = {\"type\":\"object\",\"keys\":Object.keys(v).slice(0,64)};\n    }\n    out[spec.split(\"/\").pop()] = {\"loaded\":true,\"exports\":vals};\n  } catch (e) { out[spec.split(\"/\").pop()] = {\"loaded\":false,\"error\":String(e)}; }\n}\nconsole.log(JSON.stringify(out));\n",
         "--",
-        "file:///Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/adapters/dsh/lib/lifecycle.js"
+        "file:///Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/adapters/dsh/lib/lifecycle.js"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-m6u0jxll/project",
-      "durationMs": 89,
+      "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-dltf15lj/project",
+      "durationMs": 49,
       "exitCode": 0
     }
   ],
@@ -165,7 +165,7 @@
       }
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-m6u0jxll/project",
+      "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-dltf15lj/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -203,8 +203,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L10-001/runner-stdout.txt",
-      "bytes": 3926,
-      "sha256": "210e726a1dcec427cb3d7e83c6a22f78ce92e4dbfa52a8242bfef4a7839f0d91"
+      "bytes": 3901,
+      "sha256": "8fb69082fec61bf07756d330278077fba18f5f64b79839d73901ddb763120e05"
     }
   ],
   "controls": {

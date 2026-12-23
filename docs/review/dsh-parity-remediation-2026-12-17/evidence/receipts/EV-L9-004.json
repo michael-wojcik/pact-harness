@@ -13,13 +13,13 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-22T07:38:37Z",
-  "endedAtUtc": "2026-12-22T07:38:37Z",
+  "startedAtUtc": "2026-12-23T12:05:41Z",
+  "endedAtUtc": "2026-12-23T12:05:41Z",
   "baseline": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
-    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
-    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
-    "pactVersion": "4.9.5",
+    "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
+    "head": "f72a58898b6908eefdf7f7346b34060e946cab91",
+    "vendorCommit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
+    "pactVersion": "4.9.9",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
     "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
     "frameworkVersion": "pact_harness 0.11.1",
@@ -43,14 +43,14 @@
       ],
       "contract": 1,
       "harness": "0.11.1",
-      "pact": "v4.9.5 (edfea49920a2)"
+      "pact": "v4.9.9 (c56c722b56cd)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 154,
-    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
-    "sourceTreeFileCount": 660,
+    "sourceTreeStatusEntryCount": 181,
+    "sourceTreeSha256": "a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b",
+    "sourceTreeFileCount": 670,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 661,
+      "trackedAndUntrackedNonIgnoredPaths": 671,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-unwk__6d/project",
+    "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-mspi4szs/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -102,14 +102,14 @@
   "commands": [
     {
       "argv": [
-        "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+        "/Users/mj/.pyenv/versions/3.14.6/bin/python",
         "-m",
         "pact_harness",
         "hook",
         "--help"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-unwk__6d/project",
-      "durationMs": 101,
+      "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-mspi4szs/project",
+      "durationMs": 87,
       "exitCode": 0
     }
   ],
@@ -120,7 +120,7 @@
   "observed": {
     "commandResult": "usage: pact hook [-h] [--adapter ID] [--plugin-root DIR] [--state-root DIR]\n                 [--python PATH] [--raw] [--passthrough]\n                 HOOK\n\npositional arguments:\n  HOOK\n\noptions:\n  -h, --help         show this help message a",
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-unwk__6d/project",
+      "cwd": "/private/tmp/u6h-ceremony-20261223/env/tmp/pact-parity-evidence-mspi4szs/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -156,8 +156,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L9-004/runner-stdout.txt",
-      "bytes": 1634,
-      "sha256": "e0d85054a06e0b227cc86566be60e2eb24ce930537460bf2e2683eb21916fe6b"
+      "bytes": 1604,
+      "sha256": "cc94029a8e3e4a956184003d4feae76fc46134cf27a2b819446826273a3e354b"
     }
   ],
   "controls": {

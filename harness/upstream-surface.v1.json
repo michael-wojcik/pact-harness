@@ -7,10 +7,10 @@
       "sha256": "ab5e57fff7d0cf5f5d3c30c8d9b6cafe1a94bfb8300728c2171e048579080efb"
     },
     {
-      "bytes": 16743,
+      "bytes": 17007,
       "kind": "agents",
       "path": "agents/pact-auditor.md",
-      "sha256": "6c5f9fa6f30a60d97bdc3ff4092fefc9585871ad378148bdf4737ccd04515a2a"
+      "sha256": "833ba316cae29a135edaaecf4a45ad8d4b838e2b0700616577803f23f59b051a"
     },
     {
       "bytes": 7872,
@@ -43,10 +43,10 @@
       "sha256": "ec7229b08178c7c7e04425a0af9144ed8da9044c6004b084db13b3a2ff0d4f7d"
     },
     {
-      "bytes": 92478,
+      "bytes": 95747,
       "kind": "agents",
       "path": "agents/pact-orchestrator.md",
-      "sha256": "32085ae7ab10d9240063894116b0919ed29e43cba2eddb91ce4a8b6242bb48f0"
+      "sha256": "c1a23a16a2b9a1a72ad78d77b2138f59c5da3b431997f9c6035f0167588b7018"
     },
     {
       "bytes": 8775,
@@ -61,10 +61,10 @@
       "sha256": "e7297f7ed05d37cbc025c1626d8d4684c300ba28d7755a1e405050f45d93458e"
     },
     {
-      "bytes": 41437,
+      "bytes": 43738,
       "kind": "agents",
       "path": "agents/pact-secretary.md",
-      "sha256": "2e69b6efc898d67bb8d3a575ebbc269d508b25f3e31da83e0e0ce59b739ac485"
+      "sha256": "5d31ddb5720dff848c69d0bd43a457c17c52b52e56200e484cc36bb180c4f0b6"
     },
     {
       "bytes": 6682,
@@ -79,16 +79,16 @@
       "sha256": "4a815fbaf6f59d03491cf7dc8204ee721617429a41b58071a727a57d6fd21652"
     },
     {
-      "bytes": 15833,
+      "bytes": 16663,
       "kind": "commands",
       "path": "commands/bootstrap.md",
-      "sha256": "58b28588bb2a4f48506be82f6332c84944b803dc901726d2ecb7980c2b1a70d6"
+      "sha256": "2284e838e7ce1fc09e76c5c0a740ad1c7488519ea0e23f900962abfa02aa428d"
     },
     {
-      "bytes": 40544,
+      "bytes": 40946,
       "kind": "commands",
       "path": "commands/comPACT.md",
-      "sha256": "6eb213f96ce0c5a951dece8860ea1ba04aa667631ad4a9b2df0977d8d34d3f04"
+      "sha256": "bd377141f38ca81c6427aa0dec886bb90edde60c161d5fa86153c897d781f848"
     },
     {
       "bytes": 11617,
@@ -103,10 +103,10 @@
       "sha256": "5114f5866c97d2d19ad0f897a3f549a2582c99c3bce03250415914f2fcfad465"
     },
     {
-      "bytes": 78985,
+      "bytes": 80675,
       "kind": "commands",
       "path": "commands/orchestrate.md",
-      "sha256": "a17898b8ae9d67ffb94ce963bdfa315f8316e67328f200416338268b24807fba"
+      "sha256": "2af3635751067b23c3f5881c163fb2e667cae7566c1532336bb89db8ef38256e"
     },
     {
       "bytes": 8543,
@@ -115,28 +115,28 @@
       "sha256": "0b89ad18474e7bae319960baeab8011c4641ed2744f8847203bd35c0facb0192"
     },
     {
-      "bytes": 81923,
+      "bytes": 82926,
       "kind": "commands",
       "path": "commands/peer-review.md",
-      "sha256": "8c1b84773a1dfbcefb34702b255140f538efd657f7e90fd4cf3589c358fb9251"
+      "sha256": "e7fcc5f91c263e1adf5c4d7621e6a745c373fd4a61f243182a000326b8303da1"
     },
     {
-      "bytes": 8601,
+      "bytes": 9503,
       "kind": "commands",
       "path": "commands/pin-memory.md",
-      "sha256": "970cbd9a0ac02b923036f18e0940df2624245c1acfca508d23cecd58c428d586"
+      "sha256": "22f1266e66f906a3948faa45b0e258b75d0cddac6507b042028387345cc63e37"
     },
     {
-      "bytes": 32310,
+      "bytes": 33558,
       "kind": "commands",
       "path": "commands/plan-mode.md",
-      "sha256": "e2a6d5382e0bc6a323b52de2de6c8c87134f58c7445444b1df8c1c7c9d2ec743"
+      "sha256": "29afaeeef52f978b2694541dc72ffb266031f1935af2f5ce08c9a2766391a081"
     },
     {
-      "bytes": 30356,
+      "bytes": 30220,
       "kind": "commands",
       "path": "commands/prune-memory.md",
-      "sha256": "030cd29b5e8030dffd9c9efba69852fb812d782553aedf7d4d010062f2ca5cc4"
+      "sha256": "1478c071d5ad8ec2d024687c770fd4bf67dee74c9d21a415de843c684b6b9b0f"
     },
     {
       "bytes": 25786,
@@ -145,22 +145,22 @@
       "sha256": "2d15034c75967e7b6a4709e0a872a749cfedb094cab68d3745224c94ed0a75bd"
     },
     {
-      "bytes": 11615,
+      "bytes": 11756,
       "kind": "commands",
       "path": "commands/refresh.md",
-      "sha256": "30153ad0dd40dd7f4906f1f9076fee7ae09b31c63dd48883d378e6eeec2495bb"
+      "sha256": "c223e2932a9d4d9cc0886075b7f23300af6c9d131aa1d3d97044ec245a3f831a"
     },
     {
-      "bytes": 7153,
+      "bytes": 7145,
       "kind": "commands",
       "path": "commands/telegram-setup.md",
-      "sha256": "261ad402c7715d83fd096e8833baa7406de5058c5020aa411053098c88a201cd"
+      "sha256": "6869bdce9992cb762ede599937da433f0aeaa2b1ced0277e68c36a56a27af4c0"
     },
     {
-      "bytes": 65792,
+      "bytes": 65933,
       "kind": "commands",
       "path": "commands/wrap-up.md",
-      "sha256": "0be7a671983f20dac966a7fad41a9933dd4a35cf17a8912b612573a7305b2b96"
+      "sha256": "e73d5d4bf026e0796980b211730e01b5b2d3626d760bf61793c89e319f52fbe7"
     },
     {
       "bytes": 15342,
@@ -175,10 +175,10 @@
       "sha256": "846de6123a32dfd4c88fe3a03b75a659e3dce414c309d3a8654d541b06e7a772"
     },
     {
-      "bytes": 13768,
+      "bytes": 14032,
       "kind": "protocols",
       "path": "protocols/pact-audit.md",
-      "sha256": "12283236d136c8647a718a219b94689665bc8825ce4893c906176389575eb13c"
+      "sha256": "d5360a0bf1151210e8c38ea7fded4775fd0737907a09733a9a21e980ef55b71b"
     },
     {
       "bytes": 13810,
@@ -193,10 +193,10 @@
       "sha256": "46ff824eb7e229509926c18368ff4e7ed57af2d6d318811adaebdf30e56cd98c"
     },
     {
-      "bytes": 35482,
+      "bytes": 35938,
       "kind": "protocols",
       "path": "protocols/pact-completion-authority.md",
-      "sha256": "31976b7f74f46c132b6f9f5dfdf6c1ec113c1ffe2abba7aeb9d310d51e1c3074"
+      "sha256": "778ddd39a1e2de5faac73e3374ae6132dded6409ce9c4f9a1112990f74d1b485"
     },
     {
       "bytes": 10988,
@@ -211,10 +211,10 @@
       "sha256": "a9880867cbbab0264760b7cb39b6d2f11753151309ae0004fd023e7ab4cc227f"
     },
     {
-      "bytes": 193212,
+      "bytes": 196178,
       "kind": "protocols",
       "path": "protocols/pact-protocols.md",
-      "sha256": "75d43ae54f0d26ea4a827f0c911bdb8f55419e85628194b5cd15399c21df734e"
+      "sha256": "56e65a37545fc236078c70b821a9ac882a52f0610131a323c011488e194c28d5"
     },
     {
       "bytes": 3245,
@@ -253,10 +253,10 @@
       "sha256": "57159c6d911691fbf724b59ad82686d64fd3916f12f366be4a59bcf76de1c83d"
     },
     {
-      "bytes": 9851,
+      "bytes": 10353,
       "kind": "protocols",
       "path": "protocols/pact-scope-contract.md",
-      "sha256": "ec986f3eefb59717b02a535235eb1dab3f21ffb30eedaf4780eb512fa99c0914"
+      "sha256": "c6054386ca5ad44546613676c381e078425d601599ba72af6ca63452765a8c07"
     },
     {
       "bytes": 8017,
@@ -265,16 +265,16 @@
       "sha256": "6f6bd73942403e3be8e473c54ee04516e617f595a77674804fd335880bc25b85"
     },
     {
-      "bytes": 5444,
+      "bytes": 5946,
       "kind": "protocols",
       "path": "protocols/pact-scope-phases.md",
-      "sha256": "772675e1892a9fa12818f7b51eeb25b44ef92bdb4ea76e98e68ec6ed21c50dad"
+      "sha256": "52b00eb3ccf89a17e10f98804ba05c6df6fc33876cb963d5431ba83d4999baf2"
     },
     {
-      "bytes": 16255,
+      "bytes": 17297,
       "kind": "protocols",
       "path": "protocols/pact-state-recovery.md",
-      "sha256": "46d3940b18e8fd25dfa9feed8fe36e99aa02e27791aae900102dc969243ddafd"
+      "sha256": "441455791621ccf673a4e68a49820bb97bb33a6fa296e25fab395face55c7d66"
     },
     {
       "bytes": 6148,
@@ -289,10 +289,10 @@
       "sha256": "897bb9305a1a89a21241741a2a5f9bb77334867655618b6a5a13489a41988fb2"
     },
     {
-      "bytes": 12552,
+      "bytes": 12752,
       "kind": "protocols",
       "path": "protocols/pact-workflows.md",
-      "sha256": "5c7e3154f336814b1feb1920b91f3c9359d0e7106be5e70bd7bd128399d6ecf6"
+      "sha256": "bd9e1e7f9d2244bafe7c801e137b6825d8eaf78633413cba18b71d5864782894"
     },
     {
       "bytes": 8521,
@@ -301,10 +301,10 @@
       "sha256": "282afd9dec12020b166b46b245daad7a7e3b43f043c33243afde09e9c1903f58"
     },
     {
-      "bytes": 3499,
+      "bytes": 3424,
       "kind": "reference",
       "path": "reference/unattended-runs.md",
-      "sha256": "689707bc680acb4b537e6f65a3f33b1f71a618191295f1931a5aa4b2701eda7c"
+      "sha256": "be2e707c6b1be6da6b6439b8597bbce40c23bf8f80f4edd4b70468687da11191"
     },
     {
       "bytes": 20067,
@@ -355,10 +355,10 @@
       "sha256": "e4d16a16db4723b35f81f8e4146b0310b87961ad9fe4f1bdef619a19604670d5"
     },
     {
-      "bytes": 68971,
+      "bytes": 72522,
       "kind": "skills",
       "path": "skills/pact-agent-teams/SKILL.md",
-      "sha256": "9660e764d47fd4556574448a8a2b7d1d6f79a2f44902aa13c3e92f99cd1ba779"
+      "sha256": "22c9000f03e1aeda2df4bf02ef27e35d84fa89d6336455693227ab27a9b5a2c1"
     },
     {
       "bytes": 11915,
@@ -373,16 +373,16 @@
       "sha256": "05bdc7ebf2cec62bb3524156228a35eba7fe58569f5c62cd95157d1ef1446310"
     },
     {
-      "bytes": 106549,
+      "bytes": 111217,
       "kind": "skills",
       "path": "skills/pact-handoff-harvest/SKILL.md",
-      "sha256": "2c5aa64acafe5e7994539ef5e1a95044a024711cb47d029fe79235b8303d2236"
+      "sha256": "514c801c3fafc565b46d9794a852517f764e0e11fd1da7aec0ab2826d43d4479"
     },
     {
-      "bytes": 59885,
+      "bytes": 59814,
       "kind": "skills",
       "path": "skills/pact-memory/SKILL.md",
-      "sha256": "eb593f9c9065cd0bf96bd53cfdfc901fa74a467d4ed1b5944bbe2728807bebef"
+      "sha256": "de5cde05aa0ebe85f9e66b0cfb6bcc73b29aeb63fc5b60da3f7fc152e34838bb"
     },
     {
       "bytes": 8434,
@@ -409,10 +409,10 @@
       "sha256": "e98d5a2e4de6fcc9d246f43c8be213698920b041c9f6d97d99c501147524647b"
     },
     {
-      "bytes": 31254,
+      "bytes": 31183,
       "kind": "skills",
       "path": "skills/pact-testing-strategies/SKILL.md",
-      "sha256": "727d0bf2d76db0257ae609c114c40a471ce2fa00690bc5c3a5322c4b5c9df3d2"
+      "sha256": "55ea5abefb096ffb3b8e19d83ded19bc9321834bc03cdc8e09217bcd6dbf8e94"
     },
     {
       "bytes": 1081,
@@ -442,10 +442,10 @@
   "decision_tokens": {
     "additionalContext": 109,
     "custom_instructions": 15,
-    "decision": 349,
-    "hookSpecificOutput": 66,
-    "permissionDecision": 60,
-    "suppressOutput": 71,
+    "decision": 357,
+    "hookSpecificOutput": 67,
+    "permissionDecision": 62,
+    "suppressOutput": 72,
     "systemMessage": 52
   },
   "env_reads": [
@@ -455,13 +455,13 @@
       "name": "CLAUDE_CODE_REMOTE"
     },
     {
-      "file": "hooks/shared/backlog.py",
-      "line": 264,
+      "file": "hooks/pact_wait.py",
+      "line": 261,
       "name": "CLAUDE_CODE_SESSION_ID"
     },
     {
       "file": "hooks/session_end.py",
-      "line": 1834,
+      "line": 1883,
       "name": "CLAUDE_CODE_TASK_LIST_ID"
     },
     {
@@ -546,11 +546,11 @@
     },
     {
       "path": "hooks/agent_handoff_emitter.py",
-      "sha256": "e8fac5a14f07e70e874385d577affe006729431841e1fbe077df7b2d04a2f3e0"
+      "sha256": "8fd6a9ea313bc84b279f83004005529dc243072f21e33be14b80b4f64e4d5725"
     },
     {
       "path": "hooks/bootstrap_gate.py",
-      "sha256": "7ecfd1dff0e4ab94128e12b504f62d35788a3b1a0cf97d397ce25291c6f80b63"
+      "sha256": "d20b21e9617b2e6bdb1663f5c3ead5225d2a83a0e6bc50f30166e07770f264da"
     },
     {
       "path": "hooks/bootstrap_marker_writer.py",
@@ -590,7 +590,7 @@
     },
     {
       "path": "hooks/pact_wait.py",
-      "sha256": "32ae52d306c6aee5ea3f01a2a0e9bf1f7a90479000541deabdd26cf1dc412a39"
+      "sha256": "6298427323bd1e217877df99317084ec4ba6528d8b7797018ac4495a3189a535"
     },
     {
       "path": "hooks/peer_inject.py",
@@ -626,11 +626,11 @@
     },
     {
       "path": "hooks/session_end.py",
-      "sha256": "9143b5ff5cc28db36e161a31d48c6b5ae99bc1d5d60a7be87fd219d0c22c0bbf"
+      "sha256": "afa6c1ef61d43bc189d0cc3eea54336ccebd39c377cab7e1dcba703738ff72f0"
     },
     {
       "path": "hooks/session_init.py",
-      "sha256": "b571fba4fdef1a0c17896a8e3144d148897dc7ceeb70e81e8756960a0078e736"
+      "sha256": "9f09446ebb5ee78092ae1677a579ff9ad9cf403a9cb724384b6d0165c102f039"
     },
     {
       "path": "hooks/staleness.py",
@@ -646,11 +646,11 @@
     },
     {
       "path": "hooks/task_lifecycle_gate.py",
-      "sha256": "e3ffba069717114cdce5801ece0bb4f9a1f667f8fd999f5369194790884a7c97"
+      "sha256": "012e9879c234fd6e25fa62e964cf71f92adf38c27feff7c3dc81b8016cc7a004"
     },
     {
       "path": "hooks/teammate_idle.py",
-      "sha256": "c51f315a16281b7ee9ed0963d943e44a240ae2aec43bd25d9e3808661a4da4d6"
+      "sha256": "e4732fa71d1d7ef5af6ce8aff893dfe35eaef9399ae071559362b0cb8d17eb58"
     },
     {
       "path": "hooks/track_files.py",
@@ -662,7 +662,7 @@
     },
     {
       "path": "hooks/wait_filler_gate.py",
-      "sha256": "d07cd80b6d003f82b6ca53b4ddeda61144a7c6920130a01dad5620a49d577516"
+      "sha256": "06b333346adf08a2d49333bd32784e018b5b80075605a1df557a7e5d1cc81a4d"
     },
     {
       "path": "hooks/worktree_guard.py",
@@ -678,7 +678,7 @@
     },
     {
       "path": "hooks/shared/agent_handoff_marker.py",
-      "sha256": "f20c1f3c96a3eb5ae43bb5899069cb228bbf94dac07a8563dfcc3a9679f86547"
+      "sha256": "43e77d753925b82c73967bb3114be576214a3ca6c69a63e375ef7d0154e30aa7"
     },
     {
       "path": "hooks/shared/background_launch.py",
@@ -718,7 +718,7 @@
     },
     {
       "path": "hooks/shared/compaction_owner.py",
-      "sha256": "f78e01376bc5f723cc2d97925761de24bebf329df50ea509041967ff5af01685"
+      "sha256": "fc9b3899ae3d7764b6309123973b618be002d8b1b87d6f6e27cc539aa8cf10d3"
     },
     {
       "path": "hooks/shared/constants.py",
@@ -742,7 +742,11 @@
     },
     {
       "path": "hooks/shared/failure_log.py",
-      "sha256": "683c04d3c31241d69f0017be8fe458ca6c46fb0d93e9e876e0ee0e61e774189e"
+      "sha256": "f1e5ef2a0c44ccf02628cd5328f29435569454779b9b22df0f9b6a69e49747fd"
+    },
+    {
+      "path": "hooks/shared/frame_role.py",
+      "sha256": "b80892fdd9d160baa6b66e3ac007c2941093129a29b40cd7758bae230e913607"
     },
     {
       "path": "hooks/shared/gh_helpers.py",
@@ -762,7 +766,7 @@
     },
     {
       "path": "hooks/shared/hook_infra_classifier.py",
-      "sha256": "425613e6960d31b6b88ed36595c51cb260cb588089fb5873fbd618c476293467"
+      "sha256": "ff3785bcc7175303eee23f21d55710d47b5e5ea6f175d8d042a2fc5abc03fd6a"
     },
     {
       "path": "hooks/shared/intentional_wait.py",
@@ -782,7 +786,7 @@
     },
     {
       "path": "hooks/shared/pact_context.py",
-      "sha256": "ae18171f4944c5dbaedd2c65b1a4e2d93fe96e6e5a574410489abdf7d775c53c"
+      "sha256": "c4fbbd8e857e1ef480e4171cdd23180c3bd2fa16c22003f3828d9e6c7fe52ab2"
     },
     {
       "path": "hooks/shared/pact_harvest.py",
@@ -881,6 +885,10 @@
       "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
     },
     {
+      "path": "hooks/shared/turn_scope.py",
+      "sha256": "a26ec13fb037814b2b676657b049fa7c2b404b0f7982b3c3bf4b9003db568b14"
+    },
+    {
       "path": "hooks/shared/variety_divergence.py",
       "sha256": "124d814415d3af99a2358c82a472d1465da0e86125fdeafb7dcb0f6fdfbcaf91"
     },
@@ -890,7 +898,7 @@
     },
     {
       "path": "hooks/shared/wait_target.py",
-      "sha256": "0438e16266d528b6df9e731e1d71f85501255ab49bf59d71975a1d2bd39bcfa4"
+      "sha256": "386941f557c724faff6fb072c668a286de785a2d47b1e0121606a745a3f6d832"
     },
     {
       "path": "hooks/shared/wrap_up_record.py",
@@ -898,9 +906,9 @@
     }
   ],
   "pact": {
-    "commit": "edfea49920a29789717c31c856e79e591fe76ab4",
-    "tag": "v4.9.5",
-    "version": "4.9.5"
+    "commit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
+    "tag": "v4.9.9",
+    "version": "4.9.9"
   },
   "plugin_root": "<plugin>",
   "registry": {

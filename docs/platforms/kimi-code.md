@@ -20,8 +20,8 @@ The machine-readable companions are the source for detailed claims:
 
 ## Certified host and evidence window
 
-The current integration pin is PACT 4.9.5 at submodule
-`edfea49920a29789717c31c856e79e591fe76ab4`. The Kimi CLI/Desktop empirical
+The current integration pin is PACT 4.9.9 at submodule
+`c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9`. The Kimi CLI/Desktop empirical
 receipts in this section are historical and were captured against PACT 4.9.4 at
 `25030f89b95bc7575e80eb5fa68b39c1e29017db`:
 
@@ -31,7 +31,7 @@ receipts in this section are historical and were captured against PACT 4.9.4 at
 | Kimi Desktop | app/version build 1.7.0; embedded core `serverVersion` 2.10.0; Electron 45.1.0 observed | Record app version, embedded core and payload captures independently of the separate CLI binary. |
 | CLI runtime | Node single-executable application; Node 24.16.0 identified in the binary | This is an implementation detail, not a supported plugin runtime. The adapter uses Python 3.12 stdlib. |
 | PACT historical host evidence | 4.9.4; 13 events, 35 registrations, 29 registered modules, 13 agents, 14 commands, 21 skills, 22 protocols | Re-run registry and upstream-surface checks on every pin move. |
-| PACT current integration | 4.9.5; 13 events, 35 registrations, 29 registered modules, 13 agents, 14 commands, 21 skills, 22 protocols | Bound to `edfea49920a29789717c31c856e79e591fe76ab4` and the current-tree registry checks. |
+| PACT current integration | 4.9.9; 13 events, 35 registrations, 29 registered modules, 13 agents, 14 commands, 21 skills, 22 protocols | Bound to `c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9` and the current-tree registry checks. |
 
 M3 observed the CLI binary being replaced during a Desktop background-update
 window while `kimi --version` continued to report 2.10.0. Version text alone is
@@ -60,15 +60,15 @@ zero xfail. The immutable P7/P8 released ledgers were not rewritten.
 
 | Lane | Final receipt |
 |---|---|
-| Python 3.12.7, current PACT 4.9.5, hermetic roots | Two full macOS runs: each 1,329 passed + 1 default skip + 1 failure (`test_a_post_auth_timeout_is_unreachable` timed out the immediate fake-`gh` auth probe at 0.2 seconds); focused rerun passed |
+| Python 3.12.7, historical PACT 4.9.5 receipt, hermetic roots | Two full macOS runs: each 1,329 passed + 1 default skip + 1 failure (`test_a_post_auth_timeout_is_unreachable` timed out the immediate fake-`gh` auth probe at 0.2 seconds); focused rerun passed |
 | Kimi stdlib host, historical PACT 4.9.4 receipt | 104/104 tests |
 | DSH Node with Python 3.12 pinned, historical PACT 4.9.4 receipt | 283/283 tests, zero skips |
 | Zero-PyYAML ABI/import/frame, historical PACT 4.9.4 receipt | 91/91 tests |
-| Vendor pin | Current PACT v4.9.5 pin OK at `edfea49920a29789717c31c856e79e591fe76ab4` |
+| Vendor pin | Current PACT v4.9.9 pin OK at `c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9` |
 | State contract, historical PACT 4.9.4 receipt | 34/34 checks, zero failed/not-run, at most four declared compat writes |
 | Shadow and enforce install/doctor, historical PACT 4.9.4 receipt | Both errors=[]; 19 real MCP tools, real `pact_status`, warm health, CLI 2.10.0 and Desktop 1.7.0 |
 | Live isolation, historical PACT 4.9.4 receipt | No closeout-owned workers or crash handlers remained; live Desktop was not forwarded and live config metadata was unchanged |
-| Linux Docker, current PACT 4.9.5 | Full unprivileged Python 3.12.16: 1,329 passed + 1 default skip + 1 failure (`test_real_m4_exact_8mib_framed_drain_ack_and_resend` exceeded its board-worker deadline); focused Linux rerun passed in 16.48 seconds |
+| Linux Docker, historical PACT 4.9.5 receipt | Full unprivileged Python 3.12.16: 1,329 passed + 1 default skip + 1 failure (`test_real_m4_exact_8mib_framed_drain_ack_and_resend` exceeded its board-worker deadline); focused Linux rerun passed in 16.48 seconds |
 | Linux CI portability, historical PACT 4.9.4 receipt | Full unprivileged Python 3.12.16: 1,322 passed + 1 skip; host 104/104; targeted installer 25 + bridge 25, including all seven former ACP failures |
 
 The portability correction compares canonical interpreter paths and binds every

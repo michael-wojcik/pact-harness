@@ -13,85 +13,160 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-22T07:48:58Z",
-  "endedAtUtc": "2026-12-22T07:49:05Z",
+  "startedAtUtc": "2026-12-23T12:05:56Z",
+  "endedAtUtc": "2026-12-23T12:05:59Z",
   "baseline": {
-    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
-    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
-    "pactVersion": "4.9.5",
+    "head": "f72a58898b6908eefdf7f7346b34060e946cab91",
+    "vendorCommit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
+    "pactVersion": "4.9.9",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
     "frameworkVersion": "0.12.0",
     "hostVersion": "0.3.0-rc.4"
   },
   "environment": {
-    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
     "envWhitelist": [
+      "AUTOJUMP_ERROR_PATH",
+      "AUTOJUMP_SOURCED",
+      "AWS_PROFILE",
+      "BILLION_CONTEXT_NATIVE",
+      "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING",
+      "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
       "CLAUDE_CONFIG_DIR",
+      "COMMAND_MODE",
+      "DEVBOX_PROFILE",
+      "DEVBOX_REGION",
+      "DEVELOPMENT_TEAM",
+      "DIRENV_DIFF",
+      "DIRENV_DIR",
+      "DIRENV_FILE",
+      "DIRENV_WATCHES",
       "DSH_HOME",
+      "DSH_INSTALL_DIR",
+      "DSH_NODE_EXECUTABLE",
+      "DSH_PROFILE",
+      "DSH_PROFILE_DIR",
+      "DSH_SESSION_ID",
+      "DSH_SHELL",
+      "DSH_WEB_URL",
+      "ELECTRON_RUN_AS_NODE",
+      "E_REL",
+      "FZF_BASE",
+      "FZF_DEFAULT_COMMAND",
+      "GIT_PAGER",
+      "GPG_TTY",
       "HOME",
+      "HOMEBREW_CELLAR",
+      "HOMEBREW_PREFIX",
+      "HOMEBREW_REPOSITORY",
+      "HOMEBREW_REQUIRE_TAP_TRUST",
+      "INFOPATH",
+      "KIMI_CODE_EXPERIMENTAL_FLAG",
+      "KIMI_DISABLE_TELEMETRY",
+      "KIMI_MODEL_ADAPTIVE_THINKING",
+      "KIMI_MODEL_CAPABILITIES",
+      "KIMI_MODEL_DEFAULT_THINKING",
+      "KIMI_MODEL_MAX_OUTPUT_SIZE",
+      "KIMI_MODEL_THINKING_EFFORT",
+      "KIMI_MODEL_THINKING_KEEP",
+      "KIMI_MODEL_THINKING_MODE",
       "LANG",
+      "LC_ALL",
+      "LESS",
+      "LOGNAME",
+      "LSCOLORS",
+      "LS_COLORS",
+      "LaunchInstanceID",
+      "MANPATH",
+      "MallocNanoZone",
+      "NO_COLOR",
+      "N_PREFIX",
+      "OLDPWD",
+      "OSLogRateLimit",
+      "PACT_AUTONOMOUS_SCOPE_DETECTION",
+      "PACT_DISPATCH_VARIETY_MODE",
+      "PACT_FROZEN_AUDIT_ROOT",
       "PACT_HOME",
       "PACT_PLUGIN_ROOT",
+      "PACT_PR_GREEDY_FIX",
+      "PAGER",
       "PATH",
+      "PWD",
+      "PYENV_ROOT",
+      "PYENV_SHELL",
+      "PYENV_VIRTUALENV_INIT",
       "PYTHONDONTWRITEBYTECODE",
       "PYTHONPATH",
+      "RBENV_SHELL",
+      "SECURITYSESSIONID",
+      "SHELL",
+      "SHLVL",
+      "SSH_AUTH_SOCK",
+      "TERM",
+      "TERMINFO",
       "TMPDIR",
+      "TREE_COLORS",
+      "USER",
       "XDG_CACHE_HOME",
       "XDG_CONFIG_HOME",
       "XDG_DATA_HOME",
       "XDG_STATE_HOME",
+      "XPC_FLAGS",
+      "XPC_SERVICE_NAME",
+      "_",
+      "__CFBundleIdentifier",
       "__CF_USER_TEXT_ENCODING"
     ],
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
     "scratchIsolation": "fresh /tmp scratch; live profiles and pact state untouched"
   },
   "inputs": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
     "installedAsar": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
     "installedAsarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
     "pinnedHookSources": {
       "hooks.json": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
         "bytes": 7523,
         "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
       },
       "track_files.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
         "bytes": 23820,
         "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
       },
       "file_tracker.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
         "bytes": 9669,
         "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
       },
       "validate_handoff.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
         "bytes": 17776,
         "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
       },
       "acceptance_stall_gate.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
         "bytes": 110181,
         "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
       },
       "acceptance_stall_launcher.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
         "bytes": 1118,
         "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
       },
       "stop_background_gate.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
         "bytes": 2602,
         "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
       },
       "shared/turn_end_jobs.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
         "bytes": 2501,
         "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
       },
       "shared/turn_end_gate.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
         "bytes": 22388,
         "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
       }
@@ -103,16 +178,16 @@
         "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
       },
       "index.js": {
-        "bytes": 151289,
-        "sha256": "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"
+        "bytes": 154536,
+        "sha256": "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"
       },
       "lib/decisions.js": {
         "bytes": 29294,
         "sha256": "d7adcc4bc0dfafc28673412feb555dfd9841bd98f8ea269c1f41183f80c44f5e"
       },
       "lib/events.js": {
-        "bytes": 15611,
-        "sha256": "3a7be7c754585397f755155ecd6ec0931aa5ade62a0ea36226629593a9b9b513"
+        "bytes": 16295,
+        "sha256": "f9938fe49ea90e14b930c1040081d4876bd9d5835342ae8c28bf0edecb87c791"
       },
       "lib/forge_readiness.js": {
         "bytes": 23317,
@@ -177,14 +252,14 @@
     {
       "argv": [
         "/Users/mj/n/bin/node",
-        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_evidence/host_contract_probe.mjs",
-        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+        "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/tools/parity_evidence/host_contract_probe.mjs",
+        "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
         "<fresh-scratch>",
         "/Users/mj/.pyenv/versions/3.14.6/bin/python3"
       ],
-      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+      "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
       "exitCode": 0,
-      "durationMs": 5219.4
+      "durationMs": 3305.7
     }
   ],
   "expected": {
@@ -212,22 +287,97 @@
   },
   "observed": {
     "environment": {
-      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+      "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
       "envKeys": [
+        "AUTOJUMP_ERROR_PATH",
+        "AUTOJUMP_SOURCED",
+        "AWS_PROFILE",
+        "BILLION_CONTEXT_NATIVE",
+        "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING",
+        "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
         "CLAUDE_CONFIG_DIR",
+        "COMMAND_MODE",
+        "DEVBOX_PROFILE",
+        "DEVBOX_REGION",
+        "DEVELOPMENT_TEAM",
+        "DIRENV_DIFF",
+        "DIRENV_DIR",
+        "DIRENV_FILE",
+        "DIRENV_WATCHES",
         "DSH_HOME",
+        "DSH_INSTALL_DIR",
+        "DSH_NODE_EXECUTABLE",
+        "DSH_PROFILE",
+        "DSH_PROFILE_DIR",
+        "DSH_SESSION_ID",
+        "DSH_SHELL",
+        "DSH_WEB_URL",
+        "ELECTRON_RUN_AS_NODE",
+        "E_REL",
+        "FZF_BASE",
+        "FZF_DEFAULT_COMMAND",
+        "GIT_PAGER",
+        "GPG_TTY",
         "HOME",
+        "HOMEBREW_CELLAR",
+        "HOMEBREW_PREFIX",
+        "HOMEBREW_REPOSITORY",
+        "HOMEBREW_REQUIRE_TAP_TRUST",
+        "INFOPATH",
+        "KIMI_CODE_EXPERIMENTAL_FLAG",
+        "KIMI_DISABLE_TELEMETRY",
+        "KIMI_MODEL_ADAPTIVE_THINKING",
+        "KIMI_MODEL_CAPABILITIES",
+        "KIMI_MODEL_DEFAULT_THINKING",
+        "KIMI_MODEL_MAX_OUTPUT_SIZE",
+        "KIMI_MODEL_THINKING_EFFORT",
+        "KIMI_MODEL_THINKING_KEEP",
+        "KIMI_MODEL_THINKING_MODE",
         "LANG",
+        "LC_ALL",
+        "LESS",
+        "LOGNAME",
+        "LSCOLORS",
+        "LS_COLORS",
+        "LaunchInstanceID",
+        "MANPATH",
+        "MallocNanoZone",
+        "NO_COLOR",
+        "N_PREFIX",
+        "OLDPWD",
+        "OSLogRateLimit",
+        "PACT_AUTONOMOUS_SCOPE_DETECTION",
+        "PACT_DISPATCH_VARIETY_MODE",
+        "PACT_FROZEN_AUDIT_ROOT",
         "PACT_HOME",
         "PACT_PLUGIN_ROOT",
+        "PACT_PR_GREEDY_FIX",
+        "PAGER",
         "PATH",
+        "PWD",
+        "PYENV_ROOT",
+        "PYENV_SHELL",
+        "PYENV_VIRTUALENV_INIT",
         "PYTHONDONTWRITEBYTECODE",
         "PYTHONPATH",
+        "RBENV_SHELL",
+        "SECURITYSESSIONID",
+        "SHELL",
+        "SHLVL",
+        "SSH_AUTH_SOCK",
+        "TERM",
+        "TERMINFO",
         "TMPDIR",
+        "TREE_COLORS",
+        "USER",
         "XDG_CACHE_HOME",
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
+        "XPC_FLAGS",
+        "XPC_SERVICE_NAME",
+        "_",
+        "__CFBundleIdentifier",
         "__CF_USER_TEXT_ENCODING"
       ]
     },
@@ -236,7 +386,7 @@
       "runtimeTools": {
         "node": {
           "path": "/Users/mj/n/bin/node",
-          "version": "v26.13.1"
+          "version": "v26.15.1"
         },
         "python": {
           "path": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
@@ -244,11 +394,11 @@
         },
         "hostProbeScript": {
           "path": "tools/parity_evidence/host_contract_probe.mjs",
-          "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840"
+          "sha256": "b20137030922de4f78889cb882c38866c514d84b9917461c2fa16785dbbd8b76"
         },
         "boundariesOrchestrator": {
           "path": "tools/parity_evidence/boundaries.py",
-          "sha256": "27442675885d5deebdfaa0c2965ee144aed0194f37cbe538b6fa18b5e70fdd52"
+          "sha256": "f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146"
         }
       },
       "installedAsar": {
@@ -305,47 +455,47 @@
       },
       "pinnedHookSources": {
         "hooks.json": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+          "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
           "bytes": 7523,
           "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
         },
         "track_files.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+          "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
           "bytes": 23820,
           "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
         },
         "file_tracker.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+          "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
           "bytes": 9669,
           "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
         },
         "validate_handoff.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+          "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
           "bytes": 17776,
           "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
         },
         "acceptance_stall_gate.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+          "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
           "bytes": 110181,
           "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
         },
         "acceptance_stall_launcher.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+          "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
           "bytes": 1118,
           "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
         },
         "stop_background_gate.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+          "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
           "bytes": 2602,
           "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
         },
         "shared/turn_end_jobs.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+          "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
           "bytes": 2501,
           "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
         },
         "shared/turn_end_gate.py": {
-          "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+          "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
           "bytes": 22388,
           "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
         }
@@ -356,16 +506,16 @@
           "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
         },
         "index.js": {
-          "bytes": 151289,
-          "sha256": "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"
+          "bytes": 154536,
+          "sha256": "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"
         },
         "lib/decisions.js": {
           "bytes": 29294,
           "sha256": "d7adcc4bc0dfafc28673412feb555dfd9841bd98f8ea269c1f41183f80c44f5e"
         },
         "lib/events.js": {
-          "bytes": 15611,
-          "sha256": "3a7be7c754585397f755155ecd6ec0931aa5ade62a0ea36226629593a9b9b513"
+          "bytes": 16295,
+          "sha256": "f9938fe49ea90e14b930c1040081d4876bd9d5835342ae8c28bf0edecb87c791"
         },
         "lib/forge_readiness.js": {
           "bytes": 23317,
@@ -409,8 +559,8 @@
         }
       }
     },
-    "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
-    "timestamp": "2026-12-22T07:49:00.531Z",
+    "command": "/Users/mj/n/bin/node /Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/tools/parity_evidence/host_contract_probe.mjs /Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9 <fresh-scratch> /Users/mj/.pyenv/versions/3.14.6/bin/python3",
+    "timestamp": "2026-12-23T12:05:56.808Z",
     "observation": {
       "installedSubagentContract": {
         "subagentEndSignature": {
@@ -502,11 +652,11 @@
         "v": 1,
         "id": "evt_d89ed87482c3ca89",
         "kind": "agent.stop",
-        "at": "2026-12-22T07:49:04.470Z",
+        "at": "2026-12-23T12:05:59.465Z",
         "adapter": "dsh",
         "session": {
           "id": "dddddddd-0000-4000-8000-000000000404",
-          "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21"
+          "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9"
         },
         "actor": {
           "role": "unknown"
@@ -564,7 +714,7 @@
           "event": "agent.stop",
           "adapter": "dsh",
           "tier": "T0",
-          "elapsed_ms": 6
+          "elapsed_ms": 3
         }
       },
       "runtimeWarnings": [],
@@ -618,8 +768,8 @@
   "rawArtifacts": [
     {
       "path": "boundaries/host-contract-report.json",
-      "bytes": 308132,
-      "sha256": "eae18981f870b2928bbcf538b9d141b7f8d1e37bf7cbbd6195793b92ccff9a85"
+      "bytes": 308174,
+      "sha256": "b1d00fddc606220ff771d89dd01e5fc2e173a8e2cf13e4b8a029a48f1249ab05"
     }
   ],
   "controls": {
@@ -658,15 +808,15 @@
   "supersedes": null,
   "script": {
     "path": "tools/parity_evidence/host_contract_probe.mjs",
-    "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840",
-    "archivePath": "archive/scripts/0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840",
-    "bytes": 64126,
+    "sha256": "b20137030922de4f78889cb882c38866c514d84b9917461c2fa16785dbbd8b76",
+    "archivePath": "archive/scripts/b20137030922de4f78889cb882c38866c514d84b9917461c2fa16785dbbd8b76",
+    "bytes": 64258,
     "mode": "0444"
   },
   "tool": {
     "name": "host_contract_probe.mjs",
-    "version": "v26.13.1",
+    "version": "v26.15.1",
     "executable": "/Users/mj/n/bin/node",
-    "sha256": "0d4bb9ceb72399ea27579a800a4e92fa163348f16f5bd804307b03ed8bcfc840"
+    "sha256": "b20137030922de4f78889cb882c38866c514d84b9917461c2fa16785dbbd8b76"
   }
 }

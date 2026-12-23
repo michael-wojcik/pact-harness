@@ -38,6 +38,71 @@ def dsh_notes(pin) -> str:
 def test_existing_note_contract_is_kept(dsh_notes: str) -> None:
     assert "ToolSearch does not exist" in dsh_notes
     assert "{arguments}" in dsh_notes
+    # v4.9.9 (C3/D-15): the opening absolute-path bullet is qualified — the
+    # injected plugin root is absolute, `{config_dir}` is resolved by the agent.
+    assert (
+        "Paths below built from the harness-injected plugin root are absolute and point at "
+        "the PACT tree vendored for this installation" in dsh_notes
+    )
+    assert (
+        "`{config_dir}` placeholders stay literal in compiled bodies and are resolved by you to "
+        "the bridge's active PACT state root, as the `{config_dir}` bullet below states"
+    ) in dsh_notes
+    # Negative control: the withdrawn unqualified absolute-path claim.
+    assert "Every path below is absolute" not in dsh_notes
+    # v4.9.9 (D-10): upstream #1761 rewrote absent-file probes to
+    # `Glob(pattern="./<name>", path=...)`, but DSH's native glob treats a
+    # leading "./" literally and returns zero matches for an existing file.
+    # The generated DSH notes carry the override; vendored text stays untouched.
+    assert (
+        "File-existence probes on DSH (PACT v4.9.9): probe files that may not exist with "
+        "DSH-native glob using a path/cwd-relative pattern WITHOUT a leading \"./\" (e.g. "
+        "`compact-summary.txt`, `docs/decision-logs/...`, `{project}/*/session-journal.jsonl`)"
+    ) in dsh_notes
+    assert (
+        "The native glob treats a leading \"./\" literally and returns zero matches even when "
+        "the file exists, so a \"./\"-prefixed zero-match is NEVER evidence of absence — "
+        "re-probe with the bare pattern or list the directory"
+    ) in dsh_notes
+    assert (
+        "Where upstream prose says `Glob(pattern=\"./X\")` or puts `./<name>` in `pattern`, "
+        "this override means `pattern=\"X\"` with the same `path`"
+    ) in dsh_notes
+    assert (
+        "On DSH Grep is `grep(pattern, path, include)`, which has no `output_mode` and returns "
+        "matching lines rather than count headers"
+    ) in dsh_notes
+    assert (
+        "where upstream asks for `Grep(output_mode=\"count\")`, count the returned matching "
+        "lines for the anchored pattern (or use `rg -c` via Bash) — never report a missing "
+        "count as zero matches by itself"
+    ) in dsh_notes
+    # The v4.9.9 probe override follows the `{config_dir}` bullet and precedes
+    # the v4.9.5 sections, so both v4.9.9 DSH corrections read together without
+    # weakening the state-root rule.
+    assert (
+        dsh_notes.index("`{config_dir}` on DSH (PACT v4.9.9)")
+        < dsh_notes.index("File-existence probes on DSH (PACT v4.9.9)")
+        < dsh_notes.index("Team contract (PACT v4.9.5)")
+    )
+    assert "`{config_dir}` is the bridge's active PACT state root" in dsh_notes
+    # Negative controls: the notes must not carry upstream's unqualified
+    # "Zero matches means absent" rule, must not restore a leading "./" as a
+    # valid probe prefix, and must not present `output_mode` as available on
+    # DSH's native grep.
+    folded_notes = _normalise_for_negative_control(dsh_notes)
+    withdrawn_claims = [
+        "zero matches means absent",
+        "a `./`-prefixed zero-match is evidence of absence",
+        "`grep(pattern, path, include)` supports `output_mode`",
+        "grep `output_mode` `count`",
+    ]
+    hits = [
+        claim
+        for claim in withdrawn_claims
+        if _normalise_for_negative_control(claim) in folded_notes
+    ]
+    assert hits == [], f"generated DSH notes carry withdrawn probe claims: {hits}"
 
 
 def test_stop_means_stop_agent_and_is_cooperative(dsh_notes: str) -> None:
@@ -128,7 +193,9 @@ def test_v495_team_config_path_is_derived_from_the_dsh_state_root(dsh_notes: str
     This pins prose in the generated notes, not runtime behavior. The runtime
     state-root and export rules are witnessed by the Node adapter tests
     (forge_readiness.test.js, harvest_root.test.js), and hook-child env override
-    by python/tests/test_runtime_env.py.
+    by python/tests/test_runtime_env.py. The v4.9.9 (C3/D-15) `{config_dir}`
+    authority bullet belongs to the same state-root contract and is pinned here
+    too: extending this guard keeps the collected test count unchanged.
     """
     # The notes are static and inherited by teammates too, but hold no resolved
     # path or live roster; the lead carries those in every Task B description.
@@ -158,6 +225,74 @@ def test_v495_team_config_path_is_derived_from_the_dsh_state_root(dsh_notes: str
     assert "teammates receive their persona body, not this note" not in dsh_notes
     assert "the `stateRoot` config when set" not in dsh_notes
     assert "`stateRoot` config when set" not in dsh_notes
+    # v4.9.9 (C3/D-15): upstream #1765's shell recipe is superseded on DSH.
+    # `{config_dir}` is the active state root, resolved from injected paths.
+    assert (
+        "`{config_dir}` on DSH (PACT v4.9.9): `{config_dir}` is the bridge's active PACT state "
+        "root — the configured state root the bridge exports to the host as `CLAUDE_CONFIG_DIR` "
+        "when the operator supplied none" in dsh_notes
+    )
+    assert (
+        "Resolve it from the absolute paths the harness already injected into your playbook and "
+        "session context, never from a shell expansion or `~`" in dsh_notes
+    )
+    assert (
+        "On DSH `{session_dir}` is `<state-root>/pact-sessions/<project>/<session id>`, so "
+        "upstream's first method still holds: dropping its last three path segments yields "
+        "`{config_dir}`" in dsh_notes
+    )
+    assert (
+        "Substitute that active state root for every literal `{config_dir}` placeholder in "
+        "the compiled bodies below — the state paths `{config_dir}/teams/…`, "
+        "`{config_dir}/tasks/…`, and `{config_dir}/pact-sessions/…` resolve under it" in dsh_notes
+    )
+    # CR-01 truth correction: the plugin root is separately injected and is
+    # not a path under the state root; DSH's state root has no plugins dir.
+    assert (
+        "The plugin root is separate: it is the separately injected absolute path to the PACT "
+        "tree vendored for this installation, not a path under the state root" in dsh_notes
+    )
+    assert "never derive the plugin root from `{config_dir}`" in dsh_notes
+    assert "never assume a `plugins/…` directory exists under it" in dsh_notes
+    # Negative control: the withdrawn claim that the vendored
+    # `{config_dir}/plugins/…` convention resolves under the state root.
+    assert "the vendored `{config_dir}/plugins/…` convention all resolve under it" not in dsh_notes
+    assert "`{config_dir}/plugins/…`" not in dsh_notes
+    assert (
+        "Never run the upstream `echo \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"` shell recipe to "
+        "resolve `{config_dir}`, and never treat its output as authoritative" in dsh_notes
+    )
+    assert "an operator-provided shell `CLAUDE_CONFIG_DIR` may differ from the active state root" in dsh_notes
+    assert "`$HOME/.claude` is not the DSH state root" in dsh_notes
+    assert (
+        "Where a vendored v4.9.9 command or persona body carries that literal recipe, this "
+        "injected-path rule overrides upstream's shell recipe — the recipe never becomes the "
+        "primary DSH instruction" in dsh_notes
+    )
+    # The new bullet sits ahead of the team contract so both state-root rules
+    # read together; the three v4.9.5 headings still describe their sections.
+    assert dsh_notes.index("`{config_dir}` on DSH (PACT v4.9.9)") < dsh_notes.index(
+        "Team contract (PACT v4.9.5)"
+    )
+    # Negative controls: the shell recipe is named only to be forbidden. No
+    # clause may present it, its printed path or `$HOME/.claude` as authority.
+    folded = _normalise_for_negative_control(dsh_notes)
+    recipe = 'echo "${claude_config_dir:-$home/.claude}"'
+    starts = [match.start() for match in re.finditer(re.escape(recipe), folded)]
+    assert len(starts) == 1, f"expected the superseded recipe once, found {len(starts)}"
+    preface = folded[max(0, starts[0] - 40):starts[0]]
+    assert "never run the upstream" in preface
+    assert "never treat its output as authoritative" in folded
+    assert "the recipe never becomes the primary dsh instruction" in folded
+    withdrawn_commands = [
+        "and use the path it prints",
+        "read it with one `bash` call, `echo",
+        "use the path `echo",
+        "`$home/.claude` is the dsh state root,",
+        "takes the value of `$claude_config_dir`",
+    ]
+    hits = [claim for claim in withdrawn_commands if claim in folded]
+    assert hits == [], f"generated DSH notes teach the shell recipe as authority: {hits}"
 
 
 def test_v495_boundary_drain_mirrored_inbox_is_only_a_witness(dsh_notes: str) -> None:
@@ -247,6 +382,27 @@ def test_compiled_playbook_keeps_team_config_placeholder_and_publishes_v495_note
         plugin_root(), pact_version=pin.pact_version, commit=pin.commit
     )
     notes = playbook.to_dict()["platform_notes"]
+    assert "`{config_dir}` on DSH (PACT v4.9.9)" in notes
+    assert "`{config_dir}` is the bridge's active PACT state root" in notes
+    assert "Every path below is absolute" not in notes
+    # v4.9.9 (D-10): the published JSON payload carries the DSH probe override,
+    # and the bullet is scoped to DSH only — the native Claude Code compile has
+    # no generated platform notes.
+    assert "File-existence probes on DSH (PACT v4.9.9)" in notes
+    assert "NEVER evidence of absence" in notes
+    assert "which has no `output_mode`" in notes
+    # CR-01 truth correction: the published payload states the separately
+    # injected plugin root and drops the false `{config_dir}/plugins/…` claim.
+    assert "The plugin root is separate:" in notes
+    assert "`{config_dir}/plugins/…`" not in notes
+    native = compile_playbook(
+        plugin_root(),
+        platform="claude-code",
+        pact_version=pin.pact_version,
+        commit=pin.commit,
+    )
+    assert native.platform_notes == ""
+    assert "File-existence probes on DSH (PACT v4.9.9)" not in native.platform_notes
     assert "Team contract (PACT v4.9.5)" in notes
     assert "Boundary drain (PACT v4.9.5)" in notes
     assert "Peer-wait alarms (PACT v4.9.5)" in notes
