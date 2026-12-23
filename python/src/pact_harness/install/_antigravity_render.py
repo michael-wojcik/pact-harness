@@ -447,6 +447,20 @@ def _compute_coverage_counts(
     )
 
 
+def _inline_code_span(text: str) -> str:
+    """Wrap ``text`` in a CommonMark inline code span safe against embedded backticks."""
+    longest_run = max((len(match.group(0)) for match in re.finditer(r"`+", text)), default=0)
+    fence = "`" * (longest_run + 1)
+    needs_pad = (
+        text.startswith("`")
+        or text.endswith("`")
+        or (text.startswith(" ") and text.endswith(" ") and text.strip() != "")
+    )
+    if needs_pad:
+        return f"{fence} {text} {fence}"
+    return f"{fence}{text}{fence}"
+
+
 def _render_rules_md(
     *,
     mode: str,
@@ -466,6 +480,7 @@ def _render_rules_md(
     has_bundled_hooks: bool | None = None,
     has_bundled_references: bool = False,
     has_bundled_protocols: bool = True,
+    state_root: str | Path | None = None,
 ) -> str:
     """Render plain Markdown ``rules/AGENTS.md`` (no YAML frontmatter, <= 24 KB)."""
     (
@@ -647,6 +662,26 @@ def _render_rules_md(
         if include_mcp
         else "  helpers share state with PACT hooks.\n"
     )
+    pinned_state_str = str(state_root) if state_root is not None else ""
+    if pinned_state_str:
+        pinned_path_span = _inline_code_span(pinned_state_str)
+        pinned_cmd_span = _inline_code_span(
+            f"CLAUDE_CONFIG_DIR={shlex.quote(pinned_state_str)}"
+        )
+        cli_state_root_block = (
+            f"- **Direct CLI state root**: this install pins `stateRoot` to {pinned_path_span}\n"
+            "  in `pact-config.json`; when running `pact_harvest.py`, `session_journal.py`,\n"
+            "  or `pact-memory` scripts via `run_command`, prefix the command with\n"
+            f"  {pinned_cmd_span} so CLI\n"
+            f"{cli_state_share_line}"
+        )
+    else:
+        cli_state_root_block = (
+            "- **Direct CLI state root**: when running `pact_harvest.py`,\n"
+            "  `session_journal.py`, or `pact-memory` scripts via `run_command`, prefix\n"
+            '  the command with `CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"` so CLI\n'
+            f"{cli_state_share_line}"
+        )
     mcp_tool_map_row = (
         "| MCP tools | `call_mcp_tool` on `pact_pact` (core harness + 11 PACT Board tools) |\n"
         if include_mcp
@@ -718,10 +753,7 @@ def _render_rules_md(
         "  destination override only — `agy` itself does not read it natively and\n"
         "  loads global plugins from `~/.gemini/config/plugins/` unless registered\n"
         "  in `~/.gemini/config/plugins.json`.\n"
-        "- **Direct CLI state root**: when running `pact_harvest.py`,\n"
-        "  `session_journal.py`, or `pact-memory` scripts via `run_command`, prefix\n"
-        '  the command with `CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"` so CLI\n'
-        f"{cli_state_share_line}"
+        f"{cli_state_root_block}"
         f"{workspace_plugin_root_line}"
         f"{diagnostics_line}"
         "\n"

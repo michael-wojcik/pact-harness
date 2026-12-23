@@ -4098,6 +4098,77 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     assert mcp_pinned["env"]["PACT_HOME"] == str(pinned_state)
     assert mcp_pinned["env"]["CLAUDE_CONFIG_DIR"] == str(pinned_state)
 
+    # 3) COLD-R89-S2: _render_rules_md() keeps CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"
+    #    when unpinned (global & workspace) and emits pinned shlex.quote(state_root) with
+    #    safe CommonMark backtick fencing when --state-root is pinned or preserved; --reset restores unpinned.
+    unpinned_rules = res_unpinned.rules_path.read_text(encoding="utf-8")
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in unpinned_rules
+    assert staged_state not in unpinned_rules
+    assert len(unpinned_rules.encode("utf-8")) <= MAX_RULE_BYTES
+
+    ws_unpinned_dir = tmp_path / "ws-r89-s2-unpinned"
+    ws_unpinned_dir.mkdir()
+    res_ws_unpinned = install_antigravity(
+        source, scope="workspace", target=ws_unpinned_dir, include_skills=False
+    )
+    assert (
+        'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"'
+        in res_ws_unpinned.rules_path.read_text(encoding="utf-8")
+    )
+
+    spaced_pinned_state = tmp_path / "path with spaces" / "pact-state"
+    agy_spaced = tmp_path / "agy-r89-s2-spaced"
+    res_spaced = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=agy_spaced,
+        state_root=spaced_pinned_state,
+        include_skills=False,
+    )
+    spaced_rules = res_spaced.rules_path.read_text(encoding="utf-8")
+    assert f"CLAUDE_CONFIG_DIR='{spaced_pinned_state}'" in spaced_rules
+    assert f"pins `stateRoot` to `{spaced_pinned_state}`" in spaced_rules
+    assert "${PACT_HOME:-$HOME/.pact}" not in spaced_rules
+    assert len(spaced_rules.encode("utf-8")) <= MAX_RULE_BYTES
+
+    # Reinstall without state_root= preserves pinned stateRoot in rules/AGENTS.md
+    res_spaced_preserved = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=agy_spaced,
+        include_skills=False,
+    )
+    preserved_rules = res_spaced_preserved.rules_path.read_text(encoding="utf-8")
+    assert f"CLAUDE_CONFIG_DIR='{spaced_pinned_state}'" in preserved_rules
+    assert "${PACT_HOME:-$HOME/.pact}" not in preserved_rules
+
+    # --reset clears pinned stateRoot and restores ${PACT_HOME:-$HOME/.pact}
+    res_spaced_reset = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=agy_spaced,
+        reset=True,
+        include_skills=False,
+    )
+    reset_rules = res_spaced_reset.rules_path.read_text(encoding="utf-8")
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in reset_rules
+    assert str(spaced_pinned_state) not in reset_rules
+
+    # Safe CommonMark code-span backtick fencing when pinned state_root contains backticks
+    backtick_state = tmp_path / "dir`tick" / "pact-state"
+    res_bt = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=tmp_path / "agy-r89-s2-bt",
+        state_root=backtick_state,
+        include_skills=False,
+    )
+    bt_rules = res_bt.rules_path.read_text(encoding="utf-8")
+    assert f"``CLAUDE_CONFIG_DIR='{backtick_state}'``" in bt_rules
+    assert f"``{backtick_state}``" in bt_rules
+    assert "${PACT_HOME:-$HOME/.pact}" not in bt_rules
+    assert len(bt_rules.encode("utf-8")) <= MAX_RULE_BYTES
+
 
 def test_r5_n2_shim_empty_event_flag_falls_back_to_stdin_peek_fail_closed(
     tmp_path: Path,
@@ -10458,6 +10529,44 @@ def test_r24_c_s1_install_antigravity_strips_and_rejects_blank_python(
     assert repaired_py_res.mode == "enforce"
     assert repaired_py_res.default_role == "lead"
     assert json.loads(repaired_py_res.config_path.read_text(encoding="utf-8"))["python"] == sys.executable
+
+    # 4b) COLD-R89-S1 & COLD-R89-S3: normalize_antigravity_python() enforces POSIX 0o111 execute
+    #     bits even when os.access(..., os.X_OK) returns True (simulated macOS/BSD UID-0), and
+    #     rejects CWD-relative PATH resolutions on scope="global" while keeping scope="workspace" portable.
+    from pact_harness.install._antigravity_fs import normalize_antigravity_python
+
+    r89_nonexec_dir = tmp_path / "r89-s1-nonexec"
+    r89_nonexec_dir.mkdir()
+    r89_nonexec_py = r89_nonexec_dir / "python3"
+    r89_nonexec_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    os.chmod(r89_nonexec_py, 0o644)
+    orig_os_access = os.access
+
+    def _uid0_access(path: object, mode: int, *args: object, **kwargs: object) -> bool:
+        if mode == os.X_OK and Path(os.fspath(path)).resolve() == r89_nonexec_py.resolve():  # type: ignore[arg-type]
+            return True
+        return orig_os_access(path, mode, *args, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as mp_uid0:
+        mp_uid0.setattr(os, "access", _uid0_access)
+        with pytest.raises(AntigravityInstallError, match="is missing or not executable"):
+            normalize_antigravity_python(str(r89_nonexec_py), scope="global")
+
+    r89_rel_cwd = tmp_path / "r89-s3-rel-cwd"
+    r89_rel_bin = r89_rel_cwd / "relbin"
+    r89_rel_bin.mkdir(parents=True)
+    r89_rel_py = r89_rel_bin / "python3"
+    r89_rel_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    os.chmod(r89_rel_py, 0o755)
+    rel_path_env = {"PATH": f"relbin{os.pathsep}{os.environ.get('PATH', '')}"}
+    with monkeypatch.context() as mp_rel:
+        mp_rel.chdir(r89_rel_cwd)
+        with pytest.raises(AntigravityInstallError, match="must be an absolute path"):
+            normalize_antigravity_python("python3", scope="global", env=rel_path_env)
+        assert (
+            normalize_antigravity_python("python3", scope="workspace", env=rel_path_env)
+            == "python3"
+        )
 
     # 5) R64-Cold-S1: non-standard sys.executable (e.g., python3.12-dbg) fails closed on
     #    global default installs (preflight, install, and CLI --venv before ensure_venv)

@@ -679,6 +679,11 @@ def _validate_antigravity_mcp_command(
                 None,
                 f"{_forge_display_text(located)} must not contain '.' or '..' segments",
             )
+        if not Path(located).is_absolute():
+            return (
+                None,
+                f"PATH-resolved {command_label} {_forge_display_text(located)} must be an absolute path",
+            )
         if not os.path.isfile(located) or not os.access(located, os.X_OK):
             return (
                 None,
@@ -703,6 +708,13 @@ def _validate_antigravity_mcp_command(
         return (
             None,
             f"{_forge_display_text(cleaned)} does not resolve to a Python interpreter",
+        )
+    if not os.access(resolved, os.X_OK) or (
+        os.name != "nt" and (resolved_st.st_mode & 0o111) == 0
+    ):
+        return (
+            None,
+            f"{_forge_display_text(cleaned)} is missing or not executable",
         )
 
     # Trust invariant (R4-C1 / R7-B1):

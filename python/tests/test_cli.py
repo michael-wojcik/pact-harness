@@ -1410,6 +1410,134 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
             ), (bad_label, doc_bad["errors"])
         r88_cfg_path.write_text(json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8")
 
+        # COLD-R89-S1: simulated macOS/BSD UID-0 os.access(..., os.X_OK) -> True on 0o644
+        # regular python3 file still fails _validate_antigravity_mcp_command() and doctor
+        # across hooks.json, mcp_config.json, AND pact-config.json["python"].
+        from pact_harness.cli_antigravity import _validate_antigravity_mcp_command
+
+        r88_plugin_dir = Path(r88_inst_res["plugin_dir"])
+        r88_hooks_path = Path(r88_inst_res["hooks_path"])
+        r88_mcp_path = Path(r88_inst_res["mcp_config_path"])
+        r88_orig_hooks = json.loads(r88_hooks_path.read_text(encoding="utf-8"))
+        r88_orig_mcp = json.loads(r88_mcp_path.read_text(encoding="utf-8"))
+        orig_access = os.access
+
+        def _fake_uid0_access(path: object, mode: int, *args: object, **kwargs: object) -> bool:
+            if mode == os.X_OK and Path(os.fspath(path)).resolve() == nonexec_py.resolve():  # type: ignore[arg-type]
+                return True
+            return orig_access(path, mode, *args, **kwargs)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_uid0_doc:
+            mp_uid0_doc.setattr(os, "access", _fake_uid0_access)
+            for cmd_lbl in ("hook command", "MCP command", "pact-config.json python"):
+                res_py, err_py = _validate_antigravity_mcp_command(
+                    str(nonexec_py),
+                    host_path=os.environ.get("PATH"),
+                    plugin_dir=r88_plugin_dir,
+                    state_root=r88_state,
+                    command_label=cmd_lbl,
+                )
+                assert res_py is None, (cmd_lbl, res_py)
+                assert err_py is not None and "is missing or not executable" in err_py, (
+                    cmd_lbl,
+                    err_py,
+                )
+            try:
+                # hooks.json tampered with 0o644 python3
+                bad_hooks = json.loads(json.dumps(r88_orig_hooks))
+                bad_hooks["pact-harness"]["PreToolUse"][0]["hooks"][0]["command"] = (
+                    f"{shlex.quote(str(nonexec_py))} -P ./scripts/pact-hook.py --event PreToolUse"
+                )
+                r88_hooks_path.write_text(json.dumps(bad_hooks, indent=2) + "\n", encoding="utf-8")
+                rc_hk = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                doc_hk = json.loads(capsys.readouterr().out)
+                assert rc_hk == cli.EXIT_PROBLEM, doc_hk
+                assert any(
+                    err.startswith("antigravity_hooks_invalid:")
+                    and "is missing or not executable" in err
+                    for err in doc_hk["errors"]
+                ), doc_hk["errors"]
+                r88_hooks_path.write_text(
+                    json.dumps(r88_orig_hooks, indent=2) + "\n", encoding="utf-8"
+                )
+
+                # mcp_config.json tampered with 0o644 python3
+                bad_mcp = json.loads(json.dumps(r88_orig_mcp))
+                bad_mcp["mcpServers"]["pact"]["command"] = str(nonexec_py)
+                r88_mcp_path.write_text(json.dumps(bad_mcp, indent=2) + "\n", encoding="utf-8")
+                rc_mcp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                doc_mcp = json.loads(capsys.readouterr().out)
+                assert rc_mcp == cli.EXIT_PROBLEM, doc_mcp
+                assert any(
+                    err.startswith("antigravity_mcp_command_invalid:")
+                    and "is missing or not executable" in err
+                    for err in doc_mcp["errors"]
+                ), doc_mcp["errors"]
+                r88_mcp_path.write_text(
+                    json.dumps(r88_orig_mcp, indent=2) + "\n", encoding="utf-8"
+                )
+
+                # pact-config.json["python"] tampered with 0o644 python3
+                r88_cfg_path.write_text(
+                    json.dumps({**r88_orig_cfg, "python": str(nonexec_py)}, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                rc_cfg_ne = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                doc_cfg_ne = json.loads(capsys.readouterr().out)
+                assert rc_cfg_ne == cli.EXIT_PROBLEM, doc_cfg_ne
+                assert any(
+                    err.startswith("antigravity_config_invalid:") for err in doc_cfg_ne["errors"]
+                ), doc_cfg_ne["errors"]
+            finally:
+                r88_hooks_path.write_text(
+                    json.dumps(r88_orig_hooks, indent=2) + "\n", encoding="utf-8"
+                )
+                r88_mcp_path.write_text(
+                    json.dumps(r88_orig_mcp, indent=2) + "\n", encoding="utf-8"
+                )
+                r88_cfg_path.write_text(
+                    json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8"
+                )
+
+        # COLD-R89-S3: _validate_antigravity_mcp_command() and doctor reject CWD-relative PATH matches
+        r89_rel_cwd = tmp_path / "r89-s3-doc-cwd"
+        r89_rel_bin = r89_rel_cwd / "relbin"
+        r89_rel_bin.mkdir(parents=True)
+        r89_rel_py = r89_rel_bin / "python3"
+        r89_rel_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(r89_rel_py, 0o755)
+        rel_host_path = f"relbin{os.pathsep}{os.environ.get('PATH', '')}"
+        with monkeypatch.context() as mp_rel_doc:
+            mp_rel_doc.chdir(r89_rel_cwd)
+            res_rel, err_rel = _validate_antigravity_mcp_command(
+                "python3",
+                host_path=rel_host_path,
+                plugin_dir=r88_plugin_dir,
+                state_root=r88_state,
+                command_label="pact-config.json python",
+            )
+            assert res_rel is None, res_rel
+            assert err_rel is not None and "must be an absolute path" in err_rel, err_rel
+
+            mp_rel_doc.setenv("PATH", rel_host_path)
+            r88_cfg_path.write_text(
+                json.dumps({**r88_orig_cfg, "python": "python3"}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            try:
+                rc_rel = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                doc_rel = json.loads(capsys.readouterr().out)
+                assert rc_rel == cli.EXIT_PROBLEM, doc_rel
+                assert any(
+                    err.startswith("antigravity_config_invalid:")
+                    and "must be an absolute path" in err
+                    for err in doc_rel["errors"]
+                ), doc_rel["errors"]
+            finally:
+                r88_cfg_path.write_text(
+                    json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8"
+                )
+
 
 def test_cli_antigravity_hook_bad_flags_fail_closed_and_help_still_works(
     capsys: pytest.CaptureFixture[str],

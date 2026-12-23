@@ -2089,6 +2089,7 @@ def install_antigravity(
         has_bundled_hooks=preflight_has_hooks,
         has_bundled_references=preflight_has_references,
         has_bundled_protocols=preflight_has_protocols,
+        state_root=effective_state_root,
     )
     preflight_rules_bytes = len(preflight_rules_text.encode("utf-8"))
     if preflight_rules_bytes > MAX_RULE_BYTES:
@@ -2776,6 +2777,7 @@ def install_antigravity(
             has_bundled_hooks=bool(bundled_hooks),
             has_bundled_references=bool(bundled_references),
             has_bundled_protocols=bool(bundled_protocols),
+            state_root=effective_state_root,
         )
         rules_bytes = len(rules_text.encode("utf-8"))
         if rules_bytes > MAX_RULE_BYTES:

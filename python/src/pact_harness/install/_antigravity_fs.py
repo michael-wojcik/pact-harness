@@ -546,6 +546,12 @@ def normalize_antigravity_python(
             raise AntigravityInstallError(
                 f"{label} {candidate_path!r} does not resolve to a Python interpreter{hint}"
             )
+        if not os.access(resolved, os.X_OK) or (
+            os.name != "nt" and (resolved_st.st_mode & 0o111) == 0
+        ):
+            raise AntigravityInstallError(
+                f"{label} {candidate_path!r} is missing or not executable{hint}"
+            )
 
     if is_explicit_path:
         _verify_executable_python(normalized)
@@ -562,6 +568,10 @@ def normalize_antigravity_python(
             )
         _assert_no_unsafe_path_control(located, label, hint=hint)
         _assert_no_dot_segments(located, label, hint=hint)
+        if not Path(located).is_absolute():
+            raise AntigravityInstallError(
+                f"PATH-resolved {label} {located!r} must be an absolute path{hint}"
+            )
         _verify_executable_python(located)
 
     return normalized

@@ -132,27 +132,32 @@ pact doctor --adapter antigravity
     subprocess `initialize` + `tools/list` 19-tool MCP probe, and zero symlinks
     across all eight bundled subdirectories (`skills/`, `hooks/`, `protocols/`,
     `reference/`, `agents/`, `rules/`, `scripts/`, `assets/`);
-    - **Hook and MCP interpreter trust rule:** `pact doctor` first settles
-      `effective_state_root` from `pact-config.json` (`stateRoot`) unless
-      `--state-root` is passed, and enforces the exact same Python interpreter
-      trust policy across **both** `hooks.json` (explicit Python interpreter
-      commands and direct-shim `./scripts/pact-hook.py` `#!/usr/bin/env python3`
-      resolution plus execute-permission verification, including `--no-mcp`
-      installs) **and** `mcp_config.json` (before executing the live bounded MCP
-      probe). To avoid executing untrusted binaries or PEP 405 virtual
-      environments referenced by tampered configs, `pact doctor` trusts only
-      either the exact Python interpreter currently running `pact doctor`
+    - **Config, hook, and MCP interpreter trust rule:** `pact doctor` first
+      settles `effective_state_root` from `pact-config.json` (`stateRoot`)
+      unless `--state-root` is passed, and then enforces the same Python
+      interpreter trust policy across **all three** surfaces: (1)
+      `pact-config.json["python"]` (raw pre-strip whitespace, blank,
+      control-character, dot-segment, and strict-tilde checks plus the shared
+      trust validator), (2) `hooks.json` (explicit Python interpreter commands
+      and direct-shim `./scripts/pact-hook.py` `#!/usr/bin/env python3`
+      resolution plus POSIX execute-permission verification, including
+      `--no-mcp` installs), and (3) `mcp_config.json` (before executing the live
+      bounded MCP probe). To avoid executing untrusted binaries or PEP 405
+      virtual environments referenced by tampered configs, `pact doctor` trusts
+      only either the exact Python interpreter currently running `pact doctor`
       (`sys.executable`) or a root-owned, non-writable system Python outside
       temp/plugin/state directories (with every ancestor directory up to `/`
-      root-owned and non-writable and no `pyvenv.cfg`). When an untrusted or
-      missing interpreter (such as a different venv configured via `--python`)
-      is rejected, `pact doctor` reports the exact interpreter validation error
-      and fails closed; on user-owned Python installs (Apple Silicon
+      root-owned and non-writable, no `pyvenv.cfg`, POSIX execute-bit
+      enforcement via `os.X_OK` and non-Windows mode bits `st_mode & 0o111`, and
+      rejection of CWD-relative `PATH` matches). When an untrusted or missing
+      interpreter (such as a different venv configured via `--python`) is
+      rejected, `pact doctor` reports the exact interpreter validation error and
+      fails closed; on user-owned Python installs (Apple Silicon
       `/opt/homebrew`, `pyenv`, `uv python`, `conda`, or a custom venv
       configured via `--python`), run `pact doctor` with that same Python
       interpreter or configure a root-owned system Python (`pact install
-      antigravity --venv` provisions `<state-root>/venv` solely for the
-      vendored `pact-memory` CLI, not for `pact_harness`, `hooks.json`, or
+      antigravity --venv` provisions `<state-root>/venv` solely for the vendored
+      `pact-memory` CLI, not for `pact_harness`, `hooks.json`, or
       `mcp_config.json`).
   - warm worker tree-identity staleness (`worker_identity`);
   - `antigravity-activation.json` opened via `O_DIRECTORY | O_NOFOLLOW` and
@@ -356,13 +361,17 @@ PACT Board** under `PACT_HOME/antigravity/board/projects/<project-hash>/`
   Unread board messages are drained on `SessionStart`, `PreInvocation`, and
   `PostInvocation` into `injectSteps` and acknowledged strictly **after** stdout
   flushes (a stdout write failure leaves messages unacknowledged for retry).
-- **Direct CLI helpers (`F-31`):** `mcp_config.json` pins both `PACT_HOME` and
-  `CLAUDE_CONFIG_DIR` when installed with an explicit `--state-root` (unpinned
-  installs omit both so MCP tools inherit runtime `PACT_HOME` resolution). When
-  running `pact_harvest.py`, `session_journal.py`, or `pact-memory` scripts
-  directly via `run_command`, prefix the command with
-  `CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"` so helper CLIs read the same
-  state root as hooks and MCP tools instead of defaulting to `~/.claude`.
+- **Direct CLI helpers (`F-31`):** On explicit `--state-root`-pinned installs
+  (or installs preserving a pinned `stateRoot`), `pact-config.json` pins
+  `stateRoot`, `mcp_config.json` pins both `PACT_HOME` and `CLAUDE_CONFIG_DIR`,
+  and generated `rules/AGENTS.md` emits the pinned
+  `CLAUDE_CONFIG_DIR=<shell-quoted stateRoot>` prefix for `pact_harvest.py`,
+  `session_journal.py`, and `pact-memory`. On unpinned installs,
+  `mcp_config.json` omits both env overrides (so MCP tools inherit runtime
+  `PACT_HOME` resolution) and generated `rules/AGENTS.md` emits
+  `CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"` so helper CLIs share the
+  runtime state root with hooks and MCP tools instead of defaulting to
+  `~/.claude`.
 
 ## Enforcement mode, warm worker, and fail-closed `PreToolUse`
 
