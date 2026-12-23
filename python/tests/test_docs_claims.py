@@ -580,15 +580,15 @@ _RELEASE_REQUIRED = (
     "npm publish job succeeded",
     "registry propagation was pending at close-out",
     "v0.11.1 npm availability is not claimed verified",
-    "PACT v4.9.5",
+    "PACT v4.9.9",
     "not released and not verified as a release",
-    "never be read as PACT v4.9.5 release parity",
+    "never be read as PACT v4.9.9 release parity",
 )
 _RELEASE_FORBIDDEN = (
-    "pact v4.9.5 is released",
-    "pact v4.9.5 was released",
-    "pact v4.9.5 release parity is verified",
-    "v4.9.5 is verified as a release",
+    "pact v4.9.9 is released",
+    "pact v4.9.9 was released",
+    "pact v4.9.9 release parity is verified",
+    "v4.9.9 is verified as a release",
     "v0.11.1 is verified on npm",
     "v0.11.1 npm availability is verified",
     "v0.11.1 is published on npm",
@@ -611,12 +611,12 @@ def _release_truth_violations(text: str) -> list[str]:
 
 def test_t01_t05_t08_release_truth_and_pending_npm_are_not_overclaimed() -> None:
     roadmap = _page("docs/roadmap.md")
-    assert "Pinned PACT plugin: v4.9.5" in _plain(roadmap)
+    assert "Pinned PACT plugin: v4.9.9" in _plain(roadmap)
     assert "absorbed but **not released and not verified as a release**" in roadmap
     assert "PyPI verified" in roadmap
     assert "registry propagation pending at close-out" in roadmap
     assert "not claimed verified" in roadmap
-    assert "PACT v4.9.5 is pinned/absorbed but not released" in roadmap
+    assert "PACT v4.9.9 is pinned/absorbed but not released" in roadmap
     readme = _page("README.md")
     assert _release_truth_violations(readme) == []
     # The release mapping is historical and must not be edited to make an
@@ -627,7 +627,7 @@ def test_t01_t05_t08_release_truth_and_pending_npm_are_not_overclaimed() -> None
         "4.9.4": "v0.10.1",
     }
     # Negative controls: parity inflation and pending-npm-as-verified.
-    parity = readme + "\nPACT v4.9.5 is released and verified as a release.\n"
+    parity = readme + "\nPACT v4.9.9 is released and verified as a release.\n"
     assert any("forbidden release overclaim" in item for item in _release_truth_violations(parity))
     npm = readme + "\nv0.11.1 is verified on npm.\n"
     assert any("forbidden release overclaim" in item for item in _release_truth_violations(npm))
@@ -641,7 +641,7 @@ def _latency_scope_violations(text: str) -> list[str]:
     required = (
         "Hook latency, measured (historical PACT v4.8.36, 2026-12-03)",
         "PACT v4.8.36 on 2026-12-03",
-        "not current PACT v4.9.5 or DSH runtime latency",
+        "not current PACT v4.9.9 or DSH runtime latency",
         "five hooks ran on every PreToolUse Edit frame; since the v4.9.4 absorb there are six",
         "acceptance_stall_launcher",
         "have not been re-measured on later pins",
@@ -664,7 +664,7 @@ def test_t02_latency_is_dated_historical_and_not_current_runtime_latency() -> No
     # does a README sentence presenting the numbers as current.
     mutated = latency.replace(
         "# Hook latency, measured (historical PACT v4.8.36, 2026-12-03)",
-        "# Hook latency, measured: current PACT v4.9.5 DSH runtime latency",
+        "# Hook latency, measured: current PACT v4.9.9 DSH runtime latency",
     ).replace("PACT v4.8.36 on 2026-12-03", "today's runtime")
     assert _latency_scope_violations(mutated)
     plain_readme = _plain(_normalise(_page("README.md"))).replace("**", "")
@@ -672,7 +672,7 @@ def test_t02_latency_is_dated_historical_and_not_current_runtime_latency() -> No
     assert "PACT v4.8.36 on 2026-12-03" in plain_readme
     mutated_readme = (plain_readme
         .replace("Latency (historical measurement)", "Latency (current runtime)")
-        .replace("PACT v4.8.36 on 2026-12-03", "PACT v4.9.5 today"))
+        .replace("PACT v4.8.36 on 2026-12-03", "PACT v4.9.9 today"))
     assert "Latency (historical measurement)" not in mutated_readme
     assert "PACT v4.8.36 on 2026-12-03" not in mutated_readme
 
@@ -4118,7 +4118,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
         "tools/parity_evidence/receipts.py": (213392, 3454, "abbdddd2fe4bb44f1c1b2af4c02689aa69751ae9ff6d854df8411396e0f97e33"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/boundaries.py": (153317, 1810, "27442675885d5deebdfaa0c2965ee144aed0194f37cbe538b6fa18b5e70fdd52"),
-        "adapters/dsh/index.js": (151289, 3432, "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"),
+        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
         "adapters/dsh/lib/state_paths.js": (31449, 693, "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"),
         "python/tests/test_parity_evidence.py": (312557, 5406, "ee627e65cf5187761e208d9ba47d01a573af00f1e35482ec109f79c44372c9c7"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
@@ -4231,7 +4231,7 @@ def test_round37_probe_fork_portability_truth_is_bounded():
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
         "tools/parity_evidence/receipts.py": (213392, 3454, "abbdddd2fe4bb44f1c1b2af4c02689aa69751ae9ff6d854df8411396e0f97e33"),
-        "adapters/dsh/index.js": (151289, 3432, "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"),
+        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
     }
     for path, (size, lines, digest) in expected_sources.items():
         source = _page(path)
@@ -4363,7 +4363,7 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     expected_sources = {
         "adapters/dsh/test/project_memory_guard.test.js": (192773, 2980, "2377bcbac9dfb8196589d8278f3a04e709e1da2f978afe2e6c90ae1cf6bde659"),
         "adapters/dsh/lib/project-memory-guard.js": (103699, 2012, "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"),
-        "adapters/dsh/index.js": (151289, 3432, "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"),
+        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/receipts.py": (213392, 3454, "abbdddd2fe4bb44f1c1b2af4c02689aa69751ae9ff6d854df8411396e0f97e33"),
     }

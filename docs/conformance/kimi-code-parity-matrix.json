@@ -10,8 +10,8 @@
     "commandRoutes": ["bootstrap", "orchestrate", "comPACT", "rePACT", "imPACT", "plan-mode", "peer-review", "pause", "refresh", "wrap-up"]
   },
   "upstream": {
-    "version": "4.9.5",
-    "commit": "edfea49920a29789717c31c856e79e591fe76ab4",
+    "version": "4.9.9",
+    "commit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
     "events": 13,
     "registrations": 35,
     "registeredModules": 29,

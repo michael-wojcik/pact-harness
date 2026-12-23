@@ -78,7 +78,7 @@ reads this and [plan.md](plan.md) before touching code.
   (exit code, directive kinds, decode health) for all 24 frames; `replay`
   compares a tree against a baseline and names each changed, added or removed
   cell. The baseline for the pin is committed at
-  `harness/corpus/pact-4.9.5.json` (53 cells, 29 hooks) and a test fails if the
+  `harness/corpus/pact-4.9.9.json` (53 cells, 29 hooks) and a test fails if the
   tree stops reproducing it. `sync-upstream.sh` replays it after a bump, because
   conformance asks whether every registration is understood while replay asks
   whether any of them now answers differently. `pact upstream inspect` extracts the surface: 35
@@ -94,7 +94,7 @@ reads this and [plan.md](plan.md) before touching code.
   and matcher tokens are both compared, because grouping changes stop hooks
   running on a tool while every token survives. `pact upstream check` reads the
   repository's tags and reports how far the pin is from the latest release
-  (the pin now follows upstream's latest, 4.9.5).
+  (the pin now follows upstream's latest, 4.9.9).
   `tools/sync-upstream.sh` performs the whole absorb: fetch, checkout,
   regenerate, classify, verify, conformance, rewrite the pin — and never
   commits, so a human reviews what moved. A guard test compiles the script's
@@ -274,7 +274,7 @@ PACT turn has been proven both in CI and locally.
 
 ## Upstream absorption
 
-The harness follows upstream's releases; the pin is now PACT v4.9.5 and nothing
+The harness follows upstream's releases; the pin is now PACT v4.9.9 and nothing
 is behind.
 
 v0.1.5 absorbed v4.8.37, whose only classified change was a 20-second timeout on
@@ -341,8 +341,8 @@ dispatches naming peers and the team-config path. No new registry, matcher,
 environment-read, event or artifact surface appears (35 registrations, 73
 artifacts, 29 hook modules); `pact upstream verify` reports 0 errors,
 conformance exercises 35/35 registrations across 24 frames (53 checks) with 0
-failures, and verdicts are unchanged from 4.9.4. The 4.9.5 **verdict** corpus is
-committed at `harness/corpus/pact-4.9.5.json` (53 cells); the **upstream parity
+failures, and verdicts are unchanged from 4.9.4. The 4.9.5 **verdict** corpus was
+harvested and committed at that pin (53 cells); the **upstream parity
 corpus is a CI/recorder artifact not committed for this pin**
 (`harness/corpus/upstream/` has no `pact-4.9.5.json`): G-53 (DONE, PR #23)
 already harvests the upstream parity corpus when the optional
@@ -353,6 +353,23 @@ the recorder skipped it. The playbook compiles with unchanged counts
 declaration counts still `ToolSearch`=15 and `python3`=135. The PACT 4.9.5
 absorption is not released; the tag and release-close remain a separate user
 decision.
+
+v4.9.9 is an L2 surface change with 41 classified differences: fourteen changed
+hook modules, two added shared modules (`frame_role`, `turn_scope`) — 93 hashed
+hook modules, up from 91 — and twenty-five changed artifact texts. No new
+registrations, matchers, environment reads, events or artifact counts appear
+(35 registrations, 14 environment reads, 73 artifacts; `pact upstream verify`
+reports 0 errors). Conformance exercises 35/35 registrations across 24 frames
+(53 checks) with 0 failures, corpus replay shows 0 changed cells against the
+4.9.9 baseline, and the playbook builds with unchanged counts — 13 commands, 13
+personas, 22 protocols, 3 references, 21 skills, warnings `[]`. The 4.9.9
+**verdict** corpus is committed at `harness/corpus/pact-4.9.9.json` (53 cells);
+the **upstream parity corpus is a CI/recorder artifact not committed for this
+pin** (`harness/corpus/upstream/` has no `pact-4.9.9.json`): G-53 (DONE, PR #23)
+already harvests the upstream parity corpus when the optional
+`PACT_UPSTREAM_REPO` is set, and that variable was unset during this sync, so
+the recorder skipped it. The PACT 4.9.9 absorption is not released; the tag and
+release-close remain a separate user decision.
 
 Pin-dependent tests and the corpus baseline filename follow the pin of record,
 so the next upstream bump needs no test edits; the release history stays static

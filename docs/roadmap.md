@@ -1,7 +1,7 @@
 # pact-harness — Universalization Roadmap
 
 Status: canonical planning document. Last updated 2026-12-17.
-Current release: v0.11.1 (PR #60 → `edc9e2b`; tag `v0.11.1`; release workflow on the tag). Pinned PACT plugin: v4.9.5 (`edfea499`), absorbed but **not released and not verified as a release** (v0.11.1 release evidence is not evidence of PACT v4.9.5 release parity; see CHANGELOG.md and docs/architecture/absorb-upstream-v4.9.5.md).
+Current release: v0.11.1 (PR #60 → `edc9e2b`; tag `v0.11.1`; release workflow on the tag). Pinned PACT plugin: v4.9.9 (`c56c722b`), absorbed but **not released and not verified as a release** (v0.11.1 release evidence is not evidence of PACT v4.9.9 release parity; see CHANGELOG.md and docs/architecture/absorb-upstream-v4.9.9.md).
 Owner: PACT orchestrator sessions on this repository. Read this file after bootstrap, before any work.
 
 ---
@@ -45,7 +45,7 @@ Definition of done (all eight must hold, each with evidence):
 
 | Area | State |
 |---|---|
-| Repo/release | latest released: `v0.11.1` (PR #60 → `edc9e2b`; tag `v0.11.1`; release workflow on the tag; GitHub release published 2026-12-13 with wheel and sdist, **PyPI verified**; npm publish job succeeded, registry propagation pending at close-out, so v0.11.1 npm availability is not claimed verified — CHANGELOG.md:3); main `edc9e2b`; `v0.11.0` (PR #55 → `73445c6`) is history. PACT v4.9.5 is pinned/absorbed but not released; v0.11.1 evidence is not PACT v4.9.5 release parity. |
+| Repo/release | latest released: `v0.11.1` (PR #60 → `edc9e2b`; tag `v0.11.1`; release workflow on the tag; GitHub release published 2026-12-13 with wheel and sdist, **PyPI verified**; npm publish job succeeded, registry propagation pending at close-out, so v0.11.1 npm availability is not claimed verified — CHANGELOG.md:3); main `edc9e2b`; `v0.11.0` (PR #55 → `73445c6`) is history. PACT v4.9.9 is pinned/absorbed but not released; v0.11.1 evidence is not PACT v4.9.9 release parity. |
 | Claude Code adapter | native and bridged modes; bridged byte-parity proven on the corpus (T3 path) |
 | DSH adapter | tier T2; 35/35 registrations emitted or declared unsupported (PreCompact declared); task-file mirror + `pact_task_metadata` (P1); P6 merged and released as `v0.8.0` (claim-matrix SSOT 30 rows; catalog 64 tool rows = 50 live / 10 packaged / 4 bridge plus 3 packaged aliases, measured 2026-12-17; G-16 native-ask defer, C9 two-listener witness, plan-mode evidence lane) |
 | Generic/MCP adapter | T0 advisory only; amended to T0 in plan, docs and code (G-17 DONE, PR #14, v0.6.1); the shipped adapter id is `mcp` and `generic` is an alias |
