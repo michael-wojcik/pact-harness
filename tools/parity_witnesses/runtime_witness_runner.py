@@ -41,6 +41,11 @@ LEGACY_TOOLS_PATH = "adapters/dsh/lib/tools.js"
 LEGACY_TOOLS_SHA256 = "3e5a65564d4ce1fd5c61822e7a642f171feb4e77f8509430f8e153aaaf61106e"
 LEGACY_TOOLS_LOGICAL = f"git:{LEGACY_TOOLS_COMMIT}:{LEGACY_TOOLS_PATH}"
 LEAD_SESSION = "aaaaaaaa-0000-4000-8000-000000000101"
+SESSION_EXPORT_INFO_PREFIX = "pact-dsh: exported CLAUDE_CODE_SESSION_ID="
+EXPECTED_SESSION_EXPORT_LOG = {
+    "level": "info",
+    "message": SESSION_EXPORT_INFO_PREFIX + LEAD_SESSION,
+}
 STALL_TEAM = "session-acceptance-stall"
 OK_LINE = "\u2713 Merged pull request #42 (Fix things)"
 MERGE_COMMAND = "gh pr merge 42 --squash"
@@ -745,6 +750,13 @@ def evaluate_d7(trace: dict) -> tuple[dict, dict]:
     prove structured intent/guidance diagnostics only, never installed-host
     graceful turn termination; D7 remains shadow/ineligible and EXT-F05 is
     unchanged.
+
+    The real adapter also performs one intentional C2 session-identity export
+    when the first enforce lead event publishes CLAUDE_CODE_SESSION_ID; that
+    single structured info log is accepted only at d7.enforce.call1 and must
+    equal EXPECTED_SESSION_EXPORT_LOG exactly. Every other log entry must be a
+    warn-level dict carrying a string message, and any other info entry,
+    missing/duplicate/retitled export, or malformed entry is rejected.
     """
     preds: dict[str, bool] = {}
 
@@ -819,14 +831,26 @@ def evaluate_d7(trace: dict) -> tuple[dict, dict]:
             check(f"{p}.unrelated_bootstrap_directive_observed_shadowed", len(boot) == 1 and isinstance(boot[0].get("reason"), str) and boot[0]["reason"].startswith("PACT bootstrap required."))
             check(f"{p}.envelope_v1_v2_exact", env.get("v") == (2 if i >= 5 else 1))
             logs = c.get("logs", [])
-            check(f"{p}.logs_are_warn_list", isinstance(logs, list) and all(isinstance(l, dict) and l.get("level") == "warn" and isinstance(l.get("message"), str) for l in logs))
-            log_msgs = [l.get("message", "") for l in logs] if isinstance(logs, list) else []
+            expected_info_logs = [EXPECTED_SESSION_EXPORT_LOG] if (mode == "enforce" and i == 1) else []
+            logs_is_list = isinstance(logs, list)
+            log_msgs = [l["message"] for l in logs if isinstance(l, dict) and isinstance(l.get("message"), str)] if logs_is_list else []
+            actual_info_logs = [l for l in logs if isinstance(l, dict) and l.get("level") == "info"] if logs_is_list else []
+            check(f"{p}.logs_are_expected_structured_list",
+                  logs_is_list
+                  and len(logs) == len(log_msgs)
+                  and all(isinstance(l, dict) and isinstance(l.get("message"), str) and l.get("level") in ("info", "warn") for l in logs)
+                  and actual_info_logs == expected_info_logs
+                  and all(l.get("level") == "warn" for l in logs if l.get("level") != "info"))
             turn_logs = [m for m in log_msgs if m.startswith(TURN_LOG_PREFIX)]
             shadow_msgs = [m for m in log_msgs if m.startswith(STALL_SHADOW_PREFIX)]
             bootstrap_msgs = [m for m in log_msgs if m.startswith("pact-dsh: PACT would have denied (bootstrap_gate): ")]
             if i <= 2:
                 check(f"{p}.allowed_without_stall_directive", env.get("v") == 1 and len(ds) == 1 and len(acceptance) == 0 and len(turn_stops) == 0 and kind == "next")
-                check(f"{p}.only_unrelated_bootstrap_shadow_warning", len(log_msgs) == 1 and len(bootstrap_msgs) == 1 and not turn_logs and not shadow_msgs)
+                check(f"{p}.only_expected_session_export_info_and_bootstrap_shadow_warning",
+                      logs_is_list and len(logs) == len(log_msgs)
+                      and len(log_msgs) == 1 + len(expected_info_logs)
+                      and actual_info_logs == expected_info_logs
+                      and len(bootstrap_msgs) == 1 and not turn_logs and not shadow_msgs)
             else:
                 ended = i >= 5
                 expected_prefix = ("PACT acceptance-stall: this Write call was denied and did not run, and this turn is ended. " if ended else
@@ -1804,7 +1828,7 @@ def main(argv=None) -> int:
                 limitations = [
                     "Harness drives real exported adapter wire() with a capturing Cordis-like ctx and a fake next() sentinel. It does not boot or control the installed DSH GUI host; enforce calls 3-6 return the adapter's real deny object and calls 1-2/shadow pass through to the sentinel.",
                     "Pinned launcher emitted attributed structured turn_stop intent at call5-6 with validated additive origin gate 'acceptance_stall_launcher'; the adapter can only return a supported PreToolDecision deny plus explicit PACT_TURN_STOP_GUIDANCE telling the model/user to stop. It cannot gracefully end an installed host turn; EXT-F05 is a separate installed-host API proof and remains a documented external limit. D7 remains shadow/ineligible and is not upgraded to host graceful-end enforcement.",
-                    "Global settings mode is shadow with only acceptance_stall_launcher explicitly enforced (or shadow). Unrelated pinned bootstrap_gate directives therefore appear as unenforced/shadow warnings on calls 1-2 in both modes and remain present in envelopes; they never steer the returned result and are disclosed in observed directives/logs.",
+                    "Global settings mode is shadow with only acceptance_stall_launcher explicitly enforced (or shadow). Unrelated pinned bootstrap_gate directives therefore appear as unenforced/shadow warnings on calls 1-2 in both modes and remain present in envelopes; they never steer the returned result and are disclosed in observed directives/logs. The adapter also performs its intentional one-time C2 session-identity export when the probe env omits CLAUDE_CODE_SESSION_ID: the evaluator permits exactly the single structured info log 'pact-dsh: exported CLAUDE_CODE_SESSION_ID=<lead session>' only on enforce call1, and rejects missing, duplicate, retitled, wrong-session, wrong-level or extra info logs there while rejecting any info entry on every other call. All remaining entries must still be warn-level structured diagnostics.",
                     "Each real HarnessWorker is launched with {...process.env, CLAUDE_CONFIG_DIR: stateRoot} to mirror production apply() export for a host with unset CLAUDE_CONFIG_DIR while isolating the evidence harness scratch env per scenario.",
                     "macOS Node adds __CF_USER_TEXT_ENCODING to process.env; the receipt whitelist is the actual observed sorted key set (all 13 forwarded keys plus that platform-added key), verified against the trace.",
                     "Scratch directories and per-scenario state are ephemeral under /tmp and removed by the runner after raw capture; no live PACT/Claude/DSH state is touched. Raw trace preserves nondeterministic scratch paths and elapsed_ms.",

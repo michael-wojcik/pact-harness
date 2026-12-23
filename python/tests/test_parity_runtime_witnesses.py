@@ -486,6 +486,151 @@ def test_d7_fresh_real_bridge_threshold_and_rendering_all_pass(traces):
             payload = json.loads(tlog["message"][len(rw.TURN_LOG_PREFIX):])
             assert payload["gate"] == rw.TURN_STOP_GATE
 
+def test_d7_allows_only_the_structured_one_time_session_export_info_log(traces):
+    trace = traces["d7"]
+    expected = {
+        "level": "info",
+        "message": "pact-dsh: exported CLAUDE_CODE_SESSION_ID=" + rw.LEAD_SESSION,
+    }
+    assert rw.EXPECTED_SESSION_EXPORT_LOG == expected
+    enforce_logs = [c["logs"] for c in trace["scenarios"]["enforce"]["calls"]]
+    shadow_logs = [c["logs"] for c in trace["scenarios"]["shadow"]["calls"]]
+    assert enforce_logs[0][0] == expected
+    assert len([l for logs in enforce_logs + shadow_logs for l in logs if l.get("level") == "info"]) == 1
+
+    preds, observed = rw.evaluate_d7(trace)
+    assert len(preds) == 209
+    assert [k for k, v in preds.items() if not v] == []
+    assert observed["allPredicatesPassed"] is True
+    assert preds["d7.enforce.call1.logs_are_expected_structured_list"] is True
+    assert preds["d7.enforce.call1.only_expected_session_export_info_and_bootstrap_shadow_warning"] is True
+    for old in ("logs_are_warn_list", "only_unrelated_bootstrap_shadow_warning"):
+        assert not any(k.endswith(old) for k in preds), old
+
+
+def _mutate_d7_call1_logs(logs, mutation):
+    info, boot = logs[0], logs[1]
+    if mutation == "missing_export_info":
+        return [boot]
+    if mutation == "duplicate_export_info":
+        return [info, copy.deepcopy(info), boot]
+    if mutation == "wrong_session_id":
+        return [{**info, "message": rw.SESSION_EXPORT_INFO_PREFIX + "aaaaaaaa-0000-4000-8000-000000000999"}, boot]
+    if mutation == "prefix_only_empty_id":
+        return [{"level": "info", "message": rw.SESSION_EXPORT_INFO_PREFIX}, boot]
+    if mutation == "wrong_prefix":
+        return [{"level": "info", "message": "pact-dsh: exported WRONG_VAR=" + rw.LEAD_SESSION}, boot]
+    if mutation == "trailing_text":
+        return [{**info, "message": info["message"] + " extra"}, boot]
+    if mutation == "wrong_level_warn":
+        return [{**info, "level": "warn"}, boot]
+    if mutation == "missing_level":
+        return [{"message": info["message"]}, boot]
+    if mutation == "missing_message":
+        return [{"level": "info"}, boot]
+    if mutation == "non_string_message_int":
+        return [{"level": "info", "message": 123}, boot]
+    if mutation == "non_string_message_list":
+        return [{"level": "info", "message": [info["message"]]}, boot]
+    if mutation == "non_string_message_none":
+        return [{"level": "info", "message": None}, boot]
+    if mutation == "non_dict_entry_replacing_export":
+        return ["pact-dsh: exported CLAUDE_CODE_SESSION_ID=" + rw.LEAD_SESSION, boot]
+    if mutation == "non_list_entry_replacing_export":
+        return [["info", info["message"]], boot]
+    if mutation == "non_dict_entry_appended":
+        return [info, boot, "string"]
+    if mutation == "list_entry_appended":
+        return [info, boot, ["list"]]
+    if mutation == "extra_info_entry_after_export":
+        return [info, {**info, "message": rw.SESSION_EXPORT_INFO_PREFIX + "other"}, boot]
+    if mutation == "error_level_entry_appended":
+        return [info, boot, {"level": "error", "message": "pact-dsh: boom"}]
+    if mutation == "warn_bootstrap_message_non_string":
+        return [info, {"level": "warn", "message": ["not", "a", "string"]}]
+    raise AssertionError(mutation)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "missing_export_info",
+        "duplicate_export_info",
+        "wrong_session_id",
+        "prefix_only_empty_id",
+        "wrong_prefix",
+        "trailing_text",
+        "wrong_level_warn",
+        "missing_level",
+        "missing_message",
+        "non_string_message_int",
+        "non_string_message_list",
+        "non_string_message_none",
+        "non_dict_entry_replacing_export",
+        "non_list_entry_replacing_export",
+        "non_dict_entry_appended",
+        "list_entry_appended",
+        "extra_info_entry_after_export",
+        "error_level_entry_appended",
+        "warn_bootstrap_message_non_string",
+    ],
+)
+def test_d7_rejects_malformed_or_unexpected_forced_session_export_info(traces, mutation):
+    good = traces["d7"]["scenarios"]["enforce"]["calls"][0]["logs"]
+    bad = copy.deepcopy(traces["d7"])
+    bad["scenarios"]["enforce"]["calls"][0]["logs"] = _mutate_d7_call1_logs(good, mutation)
+    preds, observed = rw.evaluate_d7(bad)
+    assert len(preds) == 209
+    failed = [k for k, v in preds.items() if not v]
+    assert failed == [
+        "d7.enforce.call1.logs_are_expected_structured_list",
+        "d7.enforce.call1.only_expected_session_export_info_and_bootstrap_shadow_warning",
+    ], mutation
+    assert observed["allPredicatesPassed"] is False
+    assert preds["d7.enforce.call2.logs_are_expected_structured_list"] is True
+
+
+def test_d7_call1_rejects_extra_warn_entry_while_structured_check_remains_typed(traces):
+    logs = copy.deepcopy(traces["d7"]["scenarios"]["enforce"]["calls"][0]["logs"])
+    logs.append({"level": "warn", "message": "pact-dsh: unrelated extra warning"})
+    bad = copy.deepcopy(traces["d7"])
+    bad["scenarios"]["enforce"]["calls"][0]["logs"] = logs
+    preds, observed = rw.evaluate_d7(bad)
+    assert [k for k, v in preds.items() if not v] == [
+        "d7.enforce.call1.only_expected_session_export_info_and_bootstrap_shadow_warning"
+    ]
+    assert preds["d7.enforce.call1.logs_are_expected_structured_list"] is True
+    assert observed["allPredicatesPassed"] is False
+
+
+@pytest.mark.parametrize(
+    "mode,call_no,existing_count_predicate",
+    [
+        ("enforce", 2, "only_expected_session_export_info_and_bootstrap_shadow_warning"),
+        ("enforce", 3, "enforced_deny_no_logs"),
+        ("enforce", 4, "enforced_deny_no_logs"),
+        ("enforce", 5, "exactly_one_enforced_turn_stop_log"),
+        ("enforce", 6, "exactly_one_enforced_turn_stop_log"),
+        ("shadow", 1, "only_expected_session_export_info_and_bootstrap_shadow_warning"),
+        ("shadow", 2, "only_expected_session_export_info_and_bootstrap_shadow_warning"),
+        ("shadow", 3, "shadow_only_advisory_warning_v1"),
+        ("shadow", 4, "shadow_only_advisory_warning_v1"),
+        ("shadow", 5, "shadow_logs_intent_as_shadowed"),
+        ("shadow", 6, "shadow_logs_intent_as_shadowed"),
+    ],
+)
+def test_d7_rejects_session_export_info_on_every_other_call(traces, mode, call_no, existing_count_predicate):
+    bad = copy.deepcopy(traces["d7"])
+    call = bad["scenarios"][mode]["calls"][call_no - 1]
+    call["logs"] = [copy.deepcopy(rw.EXPECTED_SESSION_EXPORT_LOG)] + list(call["logs"])
+    preds, observed = rw.evaluate_d7(bad)
+    p = f"d7.{mode}.call{call_no}"
+    assert len(preds) == 209
+    assert preds[f"{p}.logs_are_expected_structured_list"] is False
+    assert preds[f"{p}.{existing_count_predicate}"] is False
+    assert preds["d7.enforce.call1.logs_are_expected_structured_list"] is True
+    assert observed["allPredicatesPassed"] is False
+
 
 def test_d7_rejects_early_turn_stop_at_call4(traces):
     bad = copy.deepcopy(traces["d7"])
@@ -692,6 +837,11 @@ def test_runner_archives_and_audits_fresh_receipts_end_to_end():
             else:
                 assert rec["comparison"]["predicateResults"]["d7.enforce.call5.exactly_one_valid_v2_turn_stop"] is True
                 assert rec["comparison"]["predicateResults"]["d7.shadow.call6.exactly_one_valid_v2_turn_stop"] is True
+                assert rec["comparison"]["predicateResults"]["d7.enforce.call1.logs_are_expected_structured_list"] is True
+                assert rec["comparison"]["predicateResults"]["d7.enforce.call1.only_expected_session_export_info_and_bootstrap_shadow_warning"] is True
+                limitations_text = "\n".join(rec["limitations"])
+                assert "one-time C2 session-identity export" in limitations_text
+                assert "only on enforce call1" in limitations_text
                 assert rec["observed"]["turnStopGates"] == {
                     "enforce": {"5": "acceptance_stall_launcher", "6": "acceptance_stall_launcher"},
                     "shadow": {"5": "acceptance_stall_launcher", "6": "acceptance_stall_launcher"},
