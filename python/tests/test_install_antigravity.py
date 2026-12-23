@@ -9582,6 +9582,18 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
         encoding="utf-8",
     )
 
+    # COLD-R88-B1: 0o644 non-executable regular file named python3 fails closed with 4-path parity
+    nonexec_py_dir = tmp_path / "r88-nonexec-shim"
+    nonexec_py_dir.mkdir()
+    nonexec_py = nonexec_py_dir / "python3"
+    nonexec_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    os.chmod(nonexec_py, 0o644)
+    off_nonexec_py = cfg_dir / "off-nonexec-py.json"
+    off_nonexec_py.write_text(
+        json.dumps({"mode": "off", "enforceGates": [], "python": str(nonexec_py)}) + "\n",
+        encoding="utf-8",
+    )
+
     q18_good_home = tmp_path / "q18-good-home"
     q18_venv_py = q18_good_home / "myvenv" / "bin" / "python3"
     q18_venv_py.parent.mkdir(parents=True)
@@ -9597,6 +9609,27 @@ def test_r21_s1_mode_off_plugin_root_and_python_parity_across_healthy_and_broken
         (
             "r62_cfg_python_symlink_to_true_denies",
             ["--event", "PreToolUse", "--config", str(off_sym_true)],
+            {},
+            "deny",
+        ),
+        (
+            "r88_cfg_python_nonexec_denies",
+            ["--event", "PreToolUse", "--config", str(off_nonexec_py)],
+            {},
+            "deny",
+        ),
+        (
+            "r88_shadowed_nonexec_python_off_denies",
+            [
+                "--event",
+                "PreToolUse",
+                "--config",
+                str(off_plain),
+                "--python",
+                str(nonexec_py),
+                "--python",
+                sys.executable,
+            ],
             {},
             "deny",
         ),

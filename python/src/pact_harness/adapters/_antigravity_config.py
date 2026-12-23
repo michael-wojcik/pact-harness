@@ -548,6 +548,12 @@ def _normalize_python_setting(
             raise ValueError(
                 f"python must resolve to a regular executable file, got non-regular target: {cleaned!r}"
             )
+        if not os.access(resolved, os.X_OK) or (
+            os.name != "nt" and (resolved_st.st_mode & 0o111) == 0
+        ):
+            raise ValueError(
+                f"python must resolve to a regular executable file, target is not executable: {cleaned!r}"
+            )
         if not _BARE_PYTHON_EXE_RE.fullmatch(resolved.name):
             raise ValueError(
                 f"python resolved target basename must be a python interpreter name, got: {resolved.name!r} (from {cleaned!r})"

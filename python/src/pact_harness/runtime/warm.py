@@ -579,27 +579,25 @@ class WarmTransport:
     ) -> HookResult:
         hook_name = hook_name_for(registration_script)
         try:
-            script_fs = os.fspath(registration_script)
-            script_wire = (
-                os.fsdecode(script_fs)
-                if isinstance(script_fs, (str, bytes))
-                else str(registration_script)
+            validate_launch_inputs(registration_script, env=env, cwd=cwd, python=python)
+            script_wire = os.fsdecode(os.fspath(registration_script))
+            cwd_fs = os.fspath(cwd) if cwd is not None else None
+            cwd_wire = os.fsdecode(cwd_fs) if cwd_fs else None
+            env_wire = dict(env)
+        except ValueError as exc:
+            return HookResult(
+                hook=hook_name,
+                script=registration_script,
+                exit=None,
+                stdout=b"",
+                stderr=b"",
+                duration_ms=0,
+                launch_error=str(exc).strip() or "hook launch failed",
             )
-        except (TypeError, ValueError):
-            script_wire = str(registration_script)
-        cwd_wire: Any = cwd
-        if cwd is not None:
-            try:
-                cwd_fs = os.fspath(cwd)
-            except (TypeError, ValueError):
-                cwd_wire = cwd
-            else:
-                if isinstance(cwd_fs, (str, bytes)):
-                    cwd_wire = os.fsdecode(cwd_fs) if cwd_fs else None
         request = {
             "script": script_wire,
             "stdin": _b64encode(stdin),
-            "env": dict(env),
+            "env": env_wire,
             "cwd": cwd_wire,
             "timeout_s": timeout_s,
         }

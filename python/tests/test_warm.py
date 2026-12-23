@@ -2404,3 +2404,117 @@ def test_cross_python_nul_launch_validation_parity(tmp_path: Path) -> None:
         assert cold_bad_s.exit is None and cold_bad_s.launch_error is not None
         assert fork_bad_s.exit is None and fork_bad_s.launch_error is not None
         assert cold_bad_s.launch_error == fork_bad_s.launch_error
+
+    # 9) R88-COD-S1 / R88-TST-S1: WarmTransport.run() validates launch inputs upfront and
+    #    normalizes str, bytes, and custom os.PathLike script/cwd onto the JSON wire with
+    #    1:1 parity to launch_hook() and ForkTransport.run() (0 _roundtrip calls on invalid inputs).
+    import json
+
+    captured_requests: list[dict[str, Any]] = []
+
+    class _CapturingWarmTransport(warm.WarmTransport):
+        def _roundtrip(self, payload: Any, timeout_s: float | None) -> dict[str, Any]:
+            # Enforce JSON serializability exactly like WarmTransport._roundtrip.
+            json.dumps(payload)
+            captured_requests.append(dict(payload))
+            return {
+                "exit": 0,
+                "stdout": warm._b64encode(b"ok\n"),
+                "stderr": "",
+                "duration_ms": 1,
+                "timed_out": False,
+                "launch_error": None,
+            }
+
+    warm_tx = _CapturingWarmTransport(tmp_path / "never-opened.sock")
+
+    # 9a) Valid str, bytes, custom os.PathLike script/python and empty/non-empty cwd wire normalization.
+    for script_arg, py_arg in (
+        (str(ok_script), sys.executable),
+        (script_bytes, py_bytes),
+        (_CustomPath(str(ok_script)), _CustomPath(sys.executable)),
+        (_CustomPath(script_bytes), _CustomPath(py_bytes)),
+    ):
+        warm_ok = warm_tx.run(script_arg, b"", env={"PACT_OK": "1"}, python=py_arg)  # type: ignore[arg-type]
+        assert warm_ok.exit == 0 and warm_ok.launch_error is None and warm_ok.timed_out is False
+        assert warm_ok.hook == ok_script.stem and warm_ok.stdout.strip() == b"ok"
+        assert captured_requests[-1]["script"] == str(ok_script)
+        assert captured_requests[-1]["cwd"] is None
+        assert captured_requests[-1]["env"] == {"PACT_OK": "1"}
+
+    for empty_cwd in ("", b"", _CustomPath(""), _CustomPath(b"")):
+        warm_empty = warm_tx.run(ok_script, b"", env={}, python=sys.executable, cwd=empty_cwd)  # type: ignore[arg-type]
+        assert warm_empty.exit == 0 and warm_empty.launch_error is None
+        assert warm_empty.hook == ok_script.stem
+        assert captured_requests[-1]["script"] == str(ok_script)
+        assert captured_requests[-1]["cwd"] is None
+
+    for non_empty_cwd in (os.fsencode(tmp_path), _CustomPath(str(tmp_path)), _CustomPath(os.fsencode(tmp_path))):
+        warm_cwd = warm_tx.run(ok_script, b"", env={}, python=sys.executable, cwd=non_empty_cwd)  # type: ignore[arg-type]
+        assert warm_cwd.exit == 0 and warm_cwd.launch_error is None
+        assert captured_requests[-1]["cwd"] == str(tmp_path)
+
+    # 9b) Invalid script/cwd/env/python fail closed with structured HookResult.launch_error
+    #     matching launch_hook() and trigger 0 _roundtrip invocations (no uncaught TypeError).
+    class _BadStrPathLike:
+        def __init__(self, label: str) -> None:
+            self._label = label
+
+        def __fspath__(self) -> object:
+            raise TypeError("broken fspath")
+
+        def __str__(self) -> str:
+            return self._label
+
+    captured_requests.clear()
+    invalid_cases: tuple[tuple[Any, Any, Any, Any, str], ...] = (
+        (ok_script, {}, sys.executable, _BadPathLike(), "invalid cwd: broken fspath"),
+        (
+            ok_script,
+            {},
+            sys.executable,
+            bytearray(b"/tmp"),
+            "invalid cwd: expected str or PathLike, got bytearray",
+        ),
+        (ok_script, {}, sys.executable, "/ws/bad\x00cwd", "embedded null byte in cwd"),
+        (
+            _BadStrPathLike(str(ok_script)),
+            {},
+            sys.executable,
+            None,
+            "invalid script: broken fspath",
+        ),
+        (42, {}, sys.executable, None, "invalid script: expected str or PathLike, got int"),
+        (ok_script, 42, sys.executable, None, "invalid env: expected Mapping, got int"),
+        (ok_script, {"K": 123}, sys.executable, None, "invalid env value: expected str, got int"),
+        (
+            ok_script,
+            {"SECRET_KEY": "secret\x00leak"},
+            sys.executable,
+            None,
+            "embedded null byte in env value",
+        ),
+        (ok_script, {}, "py\x00", None, "embedded null byte in python"),
+        (ok_script, {}, 123, None, "invalid python: expected str or PathLike, got int"),
+    )
+    for bad_script_arg, bad_env_arg, bad_py_arg, bad_cwd_arg, expected_err in invalid_cases:
+        warm_bad = warm_tx.run(
+            bad_script_arg,  # type: ignore[arg-type]
+            b"",
+            env=bad_env_arg,  # type: ignore[arg-type]
+            python=bad_py_arg,  # type: ignore[arg-type]
+            cwd=bad_cwd_arg,  # type: ignore[arg-type]
+        )
+        cold_bad = launch_hook(
+            bad_script_arg,  # type: ignore[arg-type]
+            b"",
+            env=bad_env_arg,  # type: ignore[arg-type]
+            python=bad_py_arg,  # type: ignore[arg-type]
+            cwd=bad_cwd_arg,  # type: ignore[arg-type]
+        )
+        assert warm_bad.exit is None and warm_bad.timed_out is False, warm_bad
+        assert warm_bad.stdout == b"" and warm_bad.stderr == b"", warm_bad
+        assert warm_bad.launch_error == expected_err, (warm_bad, expected_err)
+        assert warm_bad.launch_error == cold_bad.launch_error, (warm_bad, cold_bad)
+        assert "secret" not in warm_bad.launch_error
+    assert captured_requests == []

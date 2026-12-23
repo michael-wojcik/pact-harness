@@ -1328,6 +1328,87 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         ]
     )
     assert rc_reset == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+
+    # COLD-R88-B1: pact doctor validates pact-config.json["python"] with the same
+    # trusted-interpreter contract as hooks.json / mcp_config.json (all 4 attack/failure
+    # scenarios + leading/trailing whitespace & blank strings fail doctor with
+    # antigravity_config_invalid, while omitted/null and sys.executable pass cleanly).
+    r88_agy = tmp_path / "r88-agy-doc"
+    r88_state = tmp_path / "r88-state-doc"
+    r88_agy.mkdir()
+    r88_state.mkdir()
+    rc_r88_inst = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(r88_agy),
+            "--state-root",
+            str(r88_state),
+            "--no-skills",
+            "--json",
+        ]
+    )
+    assert rc_r88_inst == cli.EXIT_OK
+    r88_inst_res = json.loads(capsys.readouterr().out)
+    r88_cfg_path = Path(r88_inst_res["config_path"])
+    r88_orig_cfg = json.loads(r88_cfg_path.read_text(encoding="utf-8"))
+    assert r88_orig_cfg["python"] == sys.executable
+
+    with monkeypatch.context() as mp_r88_doc:
+        mp_r88_doc.setenv("ANTIGRAVITY_CONFIG_DIR", str(r88_agy))
+        mp_r88_doc.setenv("PACT_HOME", str(r88_state))
+
+        # Baseline valid sys.executable, explicit null, and omitted "python" key all pass with 0 errors
+        for valid_label, valid_cfg in (
+            ("sys_executable", dict(r88_orig_cfg)),
+            ("explicit_null", {**r88_orig_cfg, "python": None}),
+            ("omitted_key", {k: v for k, v in r88_orig_cfg.items() if k != "python"}),
+        ):
+            r88_cfg_path.write_text(json.dumps(valid_cfg, indent=2) + "\n", encoding="utf-8")
+            rc_ok = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_ok = capsys.readouterr()
+            assert rc_ok == cli.EXIT_OK, (valid_label, cap_ok)
+            doc_ok = json.loads(cap_ok.out)
+            assert doc_ok["errors"] == [], (valid_label, doc_ok["errors"])
+
+        evil_bin = tmp_path / "r88-evil-bin"
+        evil_bin.mkdir()
+        evil_py = evil_bin / "python3"
+        evil_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(evil_py, 0o755)
+
+        nonexec_bin = tmp_path / "r88-nonexec-bin"
+        nonexec_bin.mkdir()
+        nonexec_py = nonexec_bin / "python3"
+        nonexec_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(nonexec_py, 0o644)
+
+        for bad_label, bad_py_val, extra_path in (
+            ("tampered_exec", str(evil_py), None),
+            ("missing_venv", "/nonexistent/deleted-venv/bin/python3", None),
+            ("nonexec_0644", str(nonexec_py), None),
+            ("bare_untrusted_path", "python3", f"{evil_bin}{os.pathsep}{os.environ.get('PATH', '')}"),
+            ("padded_whitespace", f" {sys.executable} ", None),
+            ("blank_whitespace", "   ", None),
+            ("empty_string", "", None),
+        ):
+            r88_cfg_path.write_text(
+                json.dumps({**r88_orig_cfg, "python": bad_py_val}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            with monkeypatch.context() as mp_case:
+                if extra_path is not None:
+                    mp_case.setenv("PATH", extra_path)
+                rc_bad = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                cap_bad = capsys.readouterr()
+            assert rc_bad == cli.EXIT_PROBLEM, (bad_label, cap_bad)
+            doc_bad = json.loads(cap_bad.out)
+            assert any(
+                err.startswith("antigravity_config_invalid:") for err in doc_bad["errors"]
+            ), (bad_label, doc_bad["errors"])
+        r88_cfg_path.write_text(json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8")
 
 
 def test_cli_antigravity_hook_bad_flags_fail_closed_and_help_still_works(
@@ -3417,6 +3498,71 @@ def test_r21_s3_unexpandable_tilde_and_poisoned_home_never_crash_doctor_install_
         assert rc_un == cli.EXIT_PROBLEM, cap_un
         assert "Traceback" not in cap_un.err
         assert cap_un.err.startswith("pact: "), cap_un.err
+
+    # 7) COLD-R88-S1: default unpinned global install (PACT_HOME unset) validates
+    #    default $HOME/.pact on disk pre-flight before writing ANY destination files.
+    r88_s1_sym_home = tmp_path / "r88-s1-sym-home"
+    r88_s1_sym_home.mkdir()
+    r88_s1_sym_target = tmp_path / "r88-s1-sym-target"
+    r88_s1_sym_target.mkdir()
+    (r88_s1_sym_home / ".pact").symlink_to(r88_s1_sym_target, target_is_directory=True)
+
+    r88_s1_file_home = tmp_path / "r88-s1-file-home"
+    r88_s1_file_home.mkdir()
+    (r88_s1_file_home / ".pact").write_text("not-a-dir\n", encoding="utf-8")
+
+    r88_s1_enotdir_home = tmp_path / "r88-s1-home-file"
+    r88_s1_enotdir_home.write_text("home-is-a-file\n", encoding="utf-8")
+
+    for s1_label, bad_home_path, expected_substr in (
+        ("symlink_dot_pact", r88_s1_sym_home, "symlink"),
+        ("regular_file_dot_pact", r88_s1_file_home, "not a directory"),
+        ("regular_file_home_enotdir", r88_s1_enotdir_home, "cannot be inspected"),
+    ):
+        dest_agy = tmp_path / f"r88-s1-dest-{s1_label}"
+        with monkeypatch.context() as mp_s1:
+            mp_s1.delenv("PACT_HOME", raising=False)
+            mp_s1.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+            mp_s1.setenv("HOME", str(bad_home_path))
+            rc_s1 = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(dest_agy),
+                    "--no-skills",
+                ]
+            )
+            cap_s1 = capsys.readouterr()
+        assert rc_s1 == cli.EXIT_PROBLEM, (s1_label, cap_s1)
+        assert "Traceback" not in cap_s1.err
+        assert expected_substr in cap_s1.err, (s1_label, cap_s1.err)
+        assert not dest_agy.exists(), f"{s1_label} wrote destination files despite preflight failure"
+
+    # Positive controls: clean missing $HOME/.pact and clean existing directory $HOME/.pact install cleanly
+    for ok_label, precreate_dot_pact in (("missing_dot_pact", False), ("existing_dir_dot_pact", True)):
+        ok_home = tmp_path / f"r88-s1-ok-home-{ok_label}"
+        ok_home.mkdir()
+        if precreate_dot_pact:
+            (ok_home / ".pact").mkdir()
+        ok_dest = tmp_path / f"r88-s1-ok-dest-{ok_label}"
+        with monkeypatch.context() as mp_ok:
+            mp_ok.delenv("PACT_HOME", raising=False)
+            mp_ok.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+            mp_ok.setenv("HOME", str(ok_home))
+            rc_ok = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(ok_dest),
+                    "--no-skills",
+                    "--json",
+                ]
+            )
+            cap_ok = capsys.readouterr()
+        assert rc_ok == cli.EXIT_OK, (ok_label, cap_ok)
+        assert (ok_dest / "plugins" / "pact" / "pact-config.json").is_file()
 
 
 def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(

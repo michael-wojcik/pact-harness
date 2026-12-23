@@ -321,8 +321,11 @@ def _valid_python_setting(value: object) -> bool:
                 resolved_st = os.lstat(resolved)
             except (OSError, ValueError, RuntimeError):
                 return False
-            if not stat.S_ISREG(resolved_st.st_mode) or not _BARE_PYTHON_EXE_RE.fullmatch(
-                resolved.name
+            if (
+                not stat.S_ISREG(resolved_st.st_mode)
+                or not os.access(resolved, os.X_OK)
+                or (os.name != "nt" and (resolved_st.st_mode & 0o111) == 0)
+                or not _BARE_PYTHON_EXE_RE.fullmatch(resolved.name)
             ):
                 return False
     return True

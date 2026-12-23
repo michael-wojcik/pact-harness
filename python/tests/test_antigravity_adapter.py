@@ -5082,6 +5082,21 @@ def test_r61_r62_r67_python_setting_cli_override_and_claude_md_posix_whitespace(
         py_sym_good = py_sym_good_dir / "python3"
         py_sym_good.symlink_to(sys.executable)
         assert BridgeConfig(python=str(py_sym_good)).python == str(py_sym_good)
+        # COLD-R88-B1: non-executable 0o644 regular file named python3 (and symlink to it) fails closed
+        py_nonexec_dir = tmp_path / "r88-nonexec-py"
+        py_nonexec_dir.mkdir()
+        py_nonexec = py_nonexec_dir / "python3"
+        py_nonexec.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(py_nonexec, 0o644)
+        py_sym_nonexec_dir = tmp_path / "r88-sym-nonexec"
+        py_sym_nonexec_dir.mkdir()
+        py_sym_nonexec = py_sym_nonexec_dir / "python3"
+        py_sym_nonexec.symlink_to(py_nonexec)
+        for bad_nonexec in (str(py_nonexec), str(py_sym_nonexec)):
+            with pytest.raises(ValueError, match="not executable"):
+                BridgeConfig(python=bad_nonexec)
+            with pytest.raises(ValueError, match="not executable"):
+                parse_bridge_config({"python": bad_nonexec})
         # Bare PATH name "python3" must NOT inspect ./python3 in CWD.
         py_cwd_dir = tmp_path / "r62-cwd-bare"
         (py_cwd_dir / "python3").mkdir(parents=True)

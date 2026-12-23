@@ -1973,6 +1973,7 @@ def _doctor_antigravity_plugin_with_paths(
                 config_valid = False
 
             bridge_cfg = None
+            parse_cfg_err: str | None = None
             try:
                 bridge_cfg = parse_bridge_config(
                     cfg_doc,
@@ -1981,8 +1982,9 @@ def _doctor_antigravity_plugin_with_paths(
                     env=environ,
                 )
             except (ValueError, OSError, PactHarnessError) as exc:
+                parse_cfg_err = str(exc)
                 errors.append(
-                    f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
+                    f"antigravity_config_invalid: {_forge_display_text(parse_cfg_err)}"
                 )
                 config_valid = False
 
@@ -2119,6 +2121,126 @@ def _doctor_antigravity_plugin_with_paths(
                                         f"{_forge_display_text(str(normalized_cfg_plugin))}"
                                     )
 
+            # R10-S2: preserve a cleanly normalized stateRoot even when an
+            # unrelated key (e.g. bogus mode/role/gate) invalidates pact-config.json,
+            # so doctor validates pact-config.json["python"], hooks.json, and
+            # mcp_config.json against the true configured state root and still
+            # runs the live MCP probe against it.
+            if normalized_cfg_state is not None:
+                raw_config_state_root = normalized_cfg_state
+                payload["config_state_root"] = _sanitize_path_display(
+                    str(normalized_cfg_state), bound=512
+                )
+                if not explicit_state_root:
+                    effective_state_root = normalized_cfg_state
+                    payload["effective_state_root"] = _sanitize_path_display(
+                        str(effective_state_root), bound=512
+                    )
+
+            # COLD-R88-B1: validate pact-config.json["python"] with the exact same
+            # trusted-interpreter contract as hooks.json and mcp_config.json (after
+            # effective_state_root is settled, inspecting raw value before .strip()).
+            raw_cfg_python = cfg_doc.get("python")
+            if raw_cfg_python is not None:
+                parse_python_failed = (
+                    parse_cfg_err is not None and parse_cfg_err.startswith("python ")
+                )
+                if not isinstance(raw_cfg_python, str):
+                    if not parse_python_failed:
+                        errors.append(
+                            "antigravity_config_invalid: pact-config.json python must be a string"
+                        )
+                    config_valid = False
+                elif _has_unsafe_path_controls(raw_cfg_python):
+                    if not parse_python_failed:
+                        errors.append(
+                            "antigravity_config_invalid: pact-config.json python contains unsafe "
+                            f"control characters: {_forge_display_text(raw_cfg_python)}"
+                        )
+                    config_valid = False
+                elif not raw_cfg_python.strip():
+                    errors.append(
+                        "antigravity_config_invalid: pact-config.json python must be a non-empty "
+                        "Python interpreter path or null"
+                    )
+                    config_valid = False
+                elif raw_cfg_python != raw_cfg_python.strip():
+                    errors.append(
+                        "antigravity_config_invalid: pact-config.json python must not have leading "
+                        f"or trailing whitespace: {_forge_display_text(raw_cfg_python)}"
+                    )
+                    config_valid = False
+                else:
+                    py_candidate: str | None = raw_cfg_python
+                    py_pre_err: str | None = None
+                    sep_suffixes = ("/", os.altsep) if os.altsep else ("/",)
+                    if raw_cfg_python.endswith(sep_suffixes):
+                        py_candidate = None
+                        py_pre_err = (
+                            f"pact-config.json python {_forge_display_text(raw_cfg_python)} "
+                            "must not have a trailing separator"
+                        )
+                    elif _has_dot_segments(raw_cfg_python):
+                        py_candidate = None
+                        py_pre_err = (
+                            f"pact-config.json python {_forge_display_text(raw_cfg_python)} "
+                            "must not contain '.' or '..' segments"
+                        )
+                    elif raw_cfg_python.startswith("~"):
+                        expanded_py, expand_err = _expand_cli_tilde_path(
+                            raw_cfg_python, env=environ
+                        )
+                        if expand_err is not None or expanded_py is None:
+                            py_candidate = None
+                            py_pre_err = (
+                                "pact-config.json python "
+                                f"{expand_err or 'cannot expand home directory'}"
+                            )
+                        else:
+                            expanded_py_str = str(expanded_py)
+                            if _has_unsafe_path_controls(expanded_py_str):
+                                py_candidate = None
+                                py_pre_err = (
+                                    "pact-config.json python expanded path contains unsafe "
+                                    f"control characters: {_forge_display_text(expanded_py_str)}"
+                                )
+                            elif expanded_py_str.endswith(sep_suffixes):
+                                py_candidate = None
+                                py_pre_err = (
+                                    f"pact-config.json python {_forge_display_text(expanded_py_str)} "
+                                    "must not have a trailing separator"
+                                )
+                            elif (
+                                _has_dot_segments(expanded_py_str)
+                                or not expanded_py.is_absolute()
+                            ):
+                                py_candidate = None
+                                py_pre_err = (
+                                    "pact-config.json python expanded to invalid path: "
+                                    f"{_forge_display_text(raw_cfg_python)}"
+                                )
+                            else:
+                                py_candidate = expanded_py_str
+                    if py_pre_err is not None:
+                        if not parse_python_failed:
+                            errors.append(f"antigravity_config_invalid: {py_pre_err}")
+                        config_valid = False
+                    elif py_candidate is not None:
+                        resolved_cfg_py, cfg_py_err = _validate_antigravity_mcp_command(
+                            py_candidate,
+                            host_path=environ.get("PATH"),
+                            plugin_dir=plugin_dir,
+                            state_root=effective_state_root,
+                            command_label="pact-config.json python",
+                        )
+                        if cfg_py_err is not None or resolved_cfg_py is None:
+                            if not parse_python_failed:
+                                errors.append(
+                                    "antigravity_config_invalid: "
+                                    f"{cfg_py_err or 'pact-config.json python is invalid'}"
+                                )
+                            config_valid = False
+
             if config_valid and bridge_cfg is not None:
                 profile: dict[str, Any] = {
                     "mode": _forge_display_text(bridge_cfg.mode, bound=32),
@@ -2141,21 +2263,6 @@ def _doctor_antigravity_plugin_with_paths(
                     raw_config_plugin_root = normalized_cfg_plugin
                     payload["config_plugin_root"] = _sanitize_path_display(
                         str(normalized_cfg_plugin), bound=512
-                    )
-
-            # R10-S2: preserve a cleanly normalized stateRoot even when an
-            # unrelated key (e.g. bogus mode/role/gate) invalidates pact-config.json,
-            # so doctor avoids spurious mcp_state_root_mismatch errors and still
-            # runs the live MCP probe against the true configured state root.
-            if normalized_cfg_state is not None:
-                raw_config_state_root = normalized_cfg_state
-                payload["config_state_root"] = _sanitize_path_display(
-                    str(normalized_cfg_state), bound=512
-                )
-                if not explicit_state_root:
-                    effective_state_root = normalized_cfg_state
-                    payload["effective_state_root"] = _sanitize_path_display(
-                        str(effective_state_root), bound=512
                     )
 
         # 3) hooks.json (all 6 Antigravity lifecycle events + handler structure validation, R29-S3/R34-S1/R34-N1)
@@ -4109,28 +4216,13 @@ def _preflight_antigravity_install_args(
             if pact_home_err is not None:
                 return None, pact_home_err
             if env_state is None:
-                raw_home_env = os.environ.get("HOME")
-                if raw_home_env is not None:
-                    if _has_unsafe_path_controls(raw_home_env):
-                        return (
-                            None,
-                            "HOME must not contain NUL or control/bidi characters: "
-                            f"{_forge_display_text(raw_home_env)}",
-                        )
-                    if not raw_home_env.strip():
-                        return None, "HOME must be a non-empty absolute path"
-                    if _has_dot_segments(raw_home_env):
-                        return (
-                            None,
-                            "HOME must not contain '.' or '..' segments: "
-                            f"{_forge_display_text(raw_home_env)}",
-                        )
-                    if not Path(raw_home_env).is_absolute():
-                        return (
-                            None,
-                            "HOME must be an absolute path: "
-                            f"{_forge_display_text(raw_home_env)}",
-                        )
+                # COLD-R88-S1: validate default $HOME/.pact on disk (symlink, regular file,
+                # ENOTDIR when HOME is a file) pre-flight before writing destination files.
+                resolved_default, default_err, _, _ = _resolve_validated_state_root(
+                    "antigravity"
+                )
+                if default_err is not None or resolved_default is None:
+                    return None, default_err or "cannot resolve state root"
 
     return (
         _NormalizedAntigravityInstallArgs(
