@@ -3162,8 +3162,7 @@ def test_release_workflow_stages_pypi_upload_and_keeps_pristine_dist_verifiable(
     assert publish["with"] == {"packages-dir": "pypi-upload/"}
     assert "--dist dist --require-present" in verify["run"]
     bash = shutil.which("bash")
-    if bash is None:
-        pytest.skip("the release workflow's staging shell runs on ubuntu-latest with bash")
+    assert bash is not None, "the release workflow's staging shell requires bash"
 
     fresh = tmp_path / "fresh"
     fresh.mkdir()
