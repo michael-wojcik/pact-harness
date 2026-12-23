@@ -28,6 +28,7 @@ import base64
 import binascii
 import hashlib
 import http.client
+import inspect
 import json
 import math
 import os
@@ -669,8 +670,148 @@ class HttpResponse:
     body: bytes
 
 
-def http_get(url: str, headers: Mapping[str, str] | None = None, *, timeout: float = 30.0) -> HttpResponse:
-    """Minimal fail-closed HTTP GET; non-success responses become statuses."""
+class _RejectRedirects(urlrequest.HTTPRedirectHandler):
+    """Never follow a redirect, including same-origin ones with credentials."""
+
+    def _reject(self, req, fp, code, msg, headers):  # type: ignore[no-untyped-def]
+        raise urlerror.HTTPError(req.full_url, code, f"redirect refused: {msg}", headers, fp)
+
+    http_error_301 = _reject
+    http_error_302 = _reject
+    http_error_303 = _reject
+    http_error_307 = _reject
+    http_error_308 = _reject
+
+
+def _remaining_http_budget(
+    deadline: float,
+    clock_fn: Callable[[], float],
+    url: str,
+    timeout: float,
+    phase: str,
+) -> float:
+    remaining = deadline - clock_fn()
+    if remaining <= 0:
+        raise TransientRegistryError(
+            f"registry/API request timed out for {url}: {phase} exceeded the {timeout:g}s total deadline"
+        )
+    return remaining
+
+
+def _set_response_read_timeout(response: Any, remaining: float) -> None:
+    """Best-effort tightening of the socket timeout for the next blocking read."""
+    raw = getattr(getattr(response, "fp", None), "raw", None)
+    sock = getattr(raw, "_sock", None)
+    setter = getattr(sock, "settimeout", None)
+    if callable(setter):
+        try:
+            setter(remaining)
+        except OSError:
+            pass
+
+
+def _read_bounded_body(
+    response: Any,
+    deadline: float,
+    clock_fn: Callable[[], float],
+    url: str,
+    timeout: float,
+) -> bytes:
+    """Read the body incrementally, charging every read to the same deadline."""
+    fp = getattr(response, "fp", None)
+    if fp is None:
+        raise ReleaseError(f"HTTP response for {url} has no body stream")
+
+    def read_at_most(limit: int) -> bytes:
+        remaining = _remaining_http_budget(deadline, clock_fn, url, timeout, "response read")
+        _set_response_read_timeout(response, remaining)
+        chunk = fp.read1(limit)
+        _remaining_http_budget(deadline, clock_fn, url, timeout, "response read")
+        return chunk
+
+    def read_line() -> bytes:
+        line = bytearray()
+        while True:
+            part = read_at_most(1)
+            if not part:
+                raise http.client.IncompleteRead(bytes(line), 1)
+            line.extend(part)
+            if part.endswith(b"\n"):
+                return bytes(line)
+            if len(line) > 8192:
+                raise ReleaseError(f"HTTP chunk framing line from {url} is too long")
+
+    chunks: list[bytes] = []
+    if getattr(response, "chunked", False):
+        while True:
+            line = read_line()
+            size_text = line.split(b";", 1)[0].strip()
+            if not size_text or any(byte not in b"0123456789abcdefABCDEF" for byte in size_text):
+                raise ReleaseError(f"invalid HTTP chunk size from {url}: {size_text!r}")
+            size = int(size_text, 16)
+            if size == 0:
+                while read_line() not in (b"\r\n", b"\n"):
+                    pass
+                break
+            remaining_in_chunk = size
+            while remaining_in_chunk:
+                part = read_at_most(min(65536, remaining_in_chunk))
+                if not part:
+                    raise http.client.IncompleteRead(b"".join(chunks), remaining_in_chunk)
+                chunks.append(part)
+                remaining_in_chunk -= len(part)
+            terminator = b""
+            while len(terminator) < 2:
+                more = read_at_most(2 - len(terminator))
+                if not more:
+                    raise http.client.IncompleteRead(terminator, 2 - len(terminator))
+                terminator += more
+            if terminator != b"\r\n":
+                raise ReleaseError(f"invalid HTTP chunk terminator from {url}: {terminator!r}")
+        return b"".join(chunks)
+    length = getattr(response, "length", None)
+    if isinstance(length, int) and not isinstance(length, bool):
+        remaining_in_body = max(0, length)
+        while remaining_in_body:
+            part = read_at_most(min(65536, remaining_in_body))
+            if not part:
+                raise http.client.IncompleteRead(b"".join(chunks), remaining_in_body)
+            chunks.append(part)
+            remaining_in_body -= len(part)
+        return b"".join(chunks)
+    while True:
+        part = read_at_most(65536)
+        if not part:
+            return b"".join(chunks)
+        chunks.append(part)
+
+
+def http_get(
+    url: str,
+    headers: Mapping[str, str] | None = None,
+    *,
+    timeout: float = 30.0,
+    clock: Callable[[], float] | None = None,
+) -> HttpResponse:
+    """Fail-closed HTTP GET with a total monotonic deadline and no redirects.
+
+    `timeout` covers connection, headers and incremental body reads, not just
+    one idle socket operation. Any 3xx is rejected as a permanent error rather
+    than followed, so Authorization can never be forwarded to another origin.
+    The socket timeout bounds one blocking OS read; between reads the deadline
+    is checked explicitly. An OS call that ignores its socket timeout is the
+    unavoidable residual of synchronous stdlib HTTP, not preemptible here.
+    """
+    if (
+        not isinstance(timeout, (int, float))
+        or isinstance(timeout, bool)
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ReleaseError("HTTP timeout must be a finite positive number")
+    clock_fn = time.monotonic if clock is None else clock
+    started = clock_fn()
+    deadline = started + float(timeout)
     request_headers = {"User-Agent": GITHUB_USER_AGENT}
     if headers:
         request_headers.update(headers)
@@ -678,11 +819,30 @@ def http_get(url: str, headers: Mapping[str, str] | None = None, *, timeout: flo
         request = urlrequest.Request(url, headers=request_headers)
     except ValueError as exc:
         raise ReleaseError(f"cannot construct request for {url}: {exc}") from exc
+    opener = urlrequest.build_opener(_RejectRedirects())
     try:
-        with urlrequest.urlopen(request, timeout=timeout) as response:
-            return HttpResponse(int(response.status), response.read())
+        remaining = _remaining_http_budget(deadline, clock_fn, url, timeout, "request start")
+        response = opener.open(request, timeout=remaining)
     except urlerror.HTTPError as exc:
-        return HttpResponse(int(exc.code), b"")
+        code = int(exc.code)
+        try:
+            exc.close()
+        except Exception:
+            pass
+        if 300 <= code < 400:
+            raise ReleaseError(f"redirect refused for {url}: HTTP {code}") from exc
+        return HttpResponse(code, b"")
+    except (urlerror.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+        raise TransientRegistryError(f"registry/API request failed for {url}: {exc}") from exc
+    try:
+        with response:
+            status = int(response.status)
+            if not 200 <= status < 300:
+                if 300 <= status < 400:
+                    raise ReleaseError(f"redirect refused for {url}: HTTP {status}")
+                return HttpResponse(status, b"")
+            body = _read_bounded_body(response, deadline, clock_fn, url, timeout)
+            return HttpResponse(status, body)
     except (urlerror.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
         raise TransientRegistryError(f"registry/API request failed for {url}: {exc}") from exc
 
@@ -1095,6 +1255,7 @@ class ReleasePlan:
     missing: tuple[str, ...]
     verified: tuple[str, ...]
     complete: bool
+    make_latest: bool
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1102,7 +1263,25 @@ class ReleasePlan:
             "missing": list(self.missing),
             "verified": list(self.verified),
             "complete": self.complete,
+            "make_latest": self.make_latest,
         }
+
+
+def decide_make_latest(tags_text: str, tag: str) -> bool:
+    """Return whether this existing release tag is still the highest stable tag.
+
+    The CLI derives this from freshly fetched remote tags at release-plan time.
+    An older recovery must not claim GitHub's Latest marker; only the highest
+    stable tag may set it.
+    """
+    version = validate_tag(tag)
+    state = _tag_state_from_text(tags_text)
+    highest = state.max_version()
+    if highest is None:
+        raise ReleaseError(f"no stable release tags found when planning {tag}")
+    if version not in state.stable:
+        raise ReleaseError(f"release tag {tag} is missing from the fresh remote tag state")
+    return parse_stable_semver(version) == parse_stable_semver(highest)
 
 
 def fetch_github_release(
@@ -1150,10 +1329,13 @@ def plan_release_assets(
     artifacts: Mapping[str, Artifact],
     release: Mapping[str, Any] | None,
     *,
+    make_latest: bool,
     require_complete: bool = False,
 ) -> ReleasePlan:
     """Validate an existing release and return the missing asset names."""
     validate_tag(tag)
+    if not isinstance(make_latest, bool):
+        raise ReleaseError("make_latest must be a boolean")
     if not artifacts:
         raise ReleaseError("no distribution artifacts supplied for the release plan")
     expected: dict[str, Artifact] = {}
@@ -1171,6 +1353,7 @@ def plan_release_assets(
             missing=tuple(sorted(expected)),
             verified=(),
             complete=False,
+            make_latest=make_latest,
         )
     if not isinstance(release, Mapping):
         raise ReleaseError("GitHub release payload is not an object")
@@ -1206,6 +1389,7 @@ def plan_release_assets(
         missing=missing,
         verified=tuple(sorted(seen)),
         complete=not missing,
+        make_latest=make_latest,
     )
     if require_complete and missing:
         raise ReleaseError(f"GitHub release {tag} is missing assets: {', '.join(missing)}")
@@ -1450,10 +1634,23 @@ def _log_progress(message: str) -> None:
     print(f"release_lane: {message}", file=sys.stderr, flush=True)
 
 
+def _check_accepts_remaining(check: Callable[..., RegistryPlan]) -> bool:
+    """Whether a check callback opts into the remaining monotonic budget."""
+    try:
+        signature = inspect.signature(check)
+    except (TypeError, ValueError):
+        return False
+    return any(
+        parameter.kind
+        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
+        for parameter in signature.parameters.values()
+    )
+
+
 def run_registry_preflight(
     registry: str,
     target: str,
-    check: Callable[[], RegistryPlan],
+    check: Callable[..., RegistryPlan],
     *,
     require_present: bool,
     policy: RetryPolicy | None = None,
@@ -1461,31 +1658,62 @@ def run_registry_preflight(
     sleeper: Callable[[float], None] | None = None,
     logger: Callable[[str], None] | None = None,
 ) -> RegistryPlan:
-    """Run one registry check, retrying only propagation waits and transients.
+    """Run one registry check within one total monotonic deadline.
 
     An absent answer is retried only when require_present is true (the
-    post-publish verification).  Permanent mismatches and malformed answers
-    are ReleaseError, not TransientRegistryError, and escape immediately.
+    post-publish verification). Permanent mismatches and malformed answers are
+    ReleaseError, not TransientRegistryError, and escape immediately. Check
+    callbacks may accept one positional argument to receive the remaining
+    budget before that attempt starts.
+
+    No attempt starts at or after the deadline, no sleep extends past it, and
+    a check that returns verified/absent after consuming the deadline is a
+    fail-closed timeout, never a success or a reason for another attempt.
     """
     policy = RetryPolicy() if policy is None else policy
     if not isinstance(policy, RetryPolicy):
         raise ReleaseError("policy must be a RetryPolicy")
+    if not callable(check):
+        raise ReleaseError("check must be callable")
     clock_fn = time.monotonic if clock is None else clock
     sleep_fn = time.sleep if sleeper is None else sleeper
     log = _log_progress if logger is None else logger
+    accepts_remaining = _check_accepts_remaining(check)
     started = clock_fn()
+    deadline = started + float(policy.timeout)
     next_backoff = min(policy.initial_delay, policy.max_delay)
     last_error: TransientRegistryError | None = None
     last_plan: RegistryPlan | None = None
     attempt = 0
-    for attempt in range(1, policy.max_attempts + 1):
+    while True:
+        now = clock_fn()
+        if now >= deadline or attempt >= policy.max_attempts:
+            break
+        attempt += 1
+        remaining = deadline - now
         last_error = None
         last_plan = None
+        plan: RegistryPlan | None = None
         try:
-            plan = check()
+            plan = check(remaining) if accepts_remaining else check()
         except TransientRegistryError as exc:
             last_error = exc
-        else:
+        after = clock_fn()
+        elapsed = max(0.0, after - started)
+        if after >= deadline:
+            if last_error is not None:
+                detail = f"last error: {last_error}"
+            elif isinstance(plan, RegistryPlan):
+                detail = f"check returned state={plan.state}"
+            else:
+                detail = "check returned no valid plan"
+            message = (
+                f"{registry} {target} timed out after {attempt} attempt(s): the "
+                f"{policy.timeout:g}s total deadline was exceeded at {elapsed:.1f}s elapsed ({detail})"
+            )
+            log(message)
+            raise TransientRegistryError(message) from last_error
+        if last_error is None:
             if not isinstance(plan, RegistryPlan):
                 raise ReleaseError("registry check returned an invalid plan")
             if plan.state not in ("absent", "verified"):
@@ -1495,10 +1723,9 @@ def run_registry_preflight(
                 return plan
             if not require_present:
                 return plan
-        elapsed = max(0.0, clock_fn() - started)
         if attempt >= policy.max_attempts:
             break
-        remaining = policy.timeout - elapsed
+        remaining = deadline - after
         if remaining <= 0:
             break
         delay = min(next_backoff, remaining)
@@ -1526,19 +1753,33 @@ def run_registry_preflight(
     raise ReleaseError(message)
 
 
+def _resolve_dist_dir(root: str, dist: str) -> Path:
+    root_path = Path(root)
+    dist_path = Path(dist)
+    return dist_path if dist_path.is_absolute() else root_path / dist_path
+
+
 def _cmd_preflight_pypi(args: argparse.Namespace) -> None:
     parse_stable_semver(args.version)
     policy = RetryPolicy.from_args(args)
-    artifacts = local_artifacts(Path(args.dist))
-    plan = run_registry_preflight(
-        "PyPI",
-        f"{args.project} {args.version}",
-        lambda: plan_pypi(
+    artifacts = local_artifacts(_resolve_dist_dir(args.root, args.dist))
+
+    def check_pypi(remaining: float) -> RegistryPlan:
+        def bounded_get(url: str, headers: Mapping[str, str] | None = None) -> HttpResponse:
+            return http_get(url, headers, timeout=remaining)
+
+        return plan_pypi(
             args.version,
             artifacts,
             project=args.project,
             api_base=args.api_base,
-        ),
+            http_get_fn=bounded_get,
+        )
+
+    plan = run_registry_preflight(
+        "PyPI",
+        f"{args.project} {args.version}",
+        check_pypi,
         require_present=args.require_present,
         policy=policy,
     )
@@ -1551,16 +1792,24 @@ def _cmd_preflight_npm(args: argparse.Namespace) -> None:
     parse_stable_semver(args.version)
     policy = RetryPolicy.from_args(args)
     packed = pack_npm(Path(args.package_dir))
-    plan = run_registry_preflight(
-        "npm",
-        f"{args.package}@{args.version}",
-        lambda: plan_npm(
+
+    def check_npm(remaining: float) -> RegistryPlan:
+        def bounded_get(url: str, headers: Mapping[str, str] | None = None) -> HttpResponse:
+            return http_get(url, headers, timeout=remaining)
+
+        return plan_npm(
             args.version,
             Path(args.package_dir),
             package=args.package,
             registry=args.registry,
             packed=packed,
-        ),
+            http_get_fn=bounded_get,
+        )
+
+    plan = run_registry_preflight(
+        "npm",
+        f"{args.package}@{args.version}",
+        check_npm,
         require_present=args.require_present,
         policy=policy,
     )
@@ -1572,6 +1821,7 @@ def _cmd_preflight_npm(args: argparse.Namespace) -> None:
 
 def _cmd_release_plan(args: argparse.Namespace) -> None:
     validate_tag(args.tag)
+    make_latest = decide_make_latest(_read_tags_file(args.tags_file), args.tag)
     artifacts = local_artifacts(Path(args.dist))
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -1582,7 +1832,13 @@ def _cmd_release_plan(args: argparse.Namespace) -> None:
         repository=args.repository,
         api_base=args.api_base,
     )
-    plan = plan_release_assets(args.tag, artifacts, release, require_complete=args.require_complete)
+    plan = plan_release_assets(
+        args.tag,
+        artifacts,
+        release,
+        make_latest=make_latest,
+        require_complete=args.require_complete,
+    )
     out_dir = Path(args.out_dir)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1596,6 +1852,7 @@ def _cmd_release_plan(args: argparse.Namespace) -> None:
                 "state": plan.state,
                 "complete": "true" if plan.complete else "false",
                 "missing_count": str(len(plan.missing)),
+                "make_latest": "true" if plan.make_latest else "false",
             },
         )
     print(json.dumps(plan.to_dict(), indent=2))
@@ -1692,6 +1949,7 @@ def build_parser() -> argparse.ArgumentParser:
     verify_decision.set_defaults(handler=_cmd_verify_decision)
 
     pypi = subparsers.add_parser("preflight-pypi", help="compare PyPI release files with dist/")
+    pypi.add_argument("--root", default=".", help="repository root for a relative --dist (default: .)")
     pypi.add_argument("--version", required=True)
     pypi.add_argument("--dist", default="dist")
     pypi.add_argument("--project", default=PYPI_PROJECT)
@@ -1714,6 +1972,7 @@ def build_parser() -> argparse.ArgumentParser:
     release_plan = subparsers.add_parser("release-plan", help="validate GitHub release assets and list missing ones")
     release_plan.add_argument("--tag", required=True)
     release_plan.add_argument("--dist", default="dist")
+    release_plan.add_argument("--tags-file", required=True, help="fresh git ls-remote --tags listing for make_latest")
     release_plan.add_argument("--repository", required=True)
     release_plan.add_argument("--api-base", default=GITHUB_API_BASE)
     release_plan.add_argument("--out-dir", required=True)

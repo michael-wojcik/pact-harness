@@ -268,8 +268,30 @@ def main(argv: list[str]) -> int:
             "could not open the pull request: " + (detail[-1] if detail else "unknown"),
         )
         return 1
-    run(["gh", "workflow", "run", "contract.yml", "--ref", branch])
-    write_output(args.github_output, True, "opened pull request for " + branch)
+    return dispatch_contract(branch, args.github_output)
+
+
+def dispatch_contract(branch: str, github_output_path: str | None, *, runner=run) -> int:
+    """Dispatch the contract lane for the opened PR; report failures as opened=false, exit 1."""
+    try:
+        dispatch = runner(["gh", "workflow", "run", "contract.yml", "--ref", branch])
+    except OSError as exc:
+        write_output(
+            github_output_path,
+            False,
+            "opened pull request for " + branch + " but could not dispatch contract.yml: " + str(exc),
+        )
+        return 1
+    if dispatch.returncode != 0:
+        detail = (dispatch.stderr or dispatch.stdout).strip().splitlines()
+        write_output(
+            github_output_path,
+            False,
+            "opened pull request for " + branch + " but could not dispatch contract.yml: "
+            + (detail[-1] if detail else "unknown"),
+        )
+        return 1
+    write_output(github_output_path, True, "opened pull request for " + branch + " and dispatched contract.yml")
     return 0
 
 

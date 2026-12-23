@@ -44,8 +44,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      # npm v12 gates dependency install scripts by default. Allow only the
-      # native packages DSH requires so its subprocess helper is built.
+      # Forward-compatible allowlist: npm 12 gates dependency install scripts
+      # by default, while Node 24's bundled npm 11 only warns for uncovered
+      # scripts. On npm 11 this is advisory, not an enforced security boundary.
+      # Keep these exact native packages allowed so the helper still builds.
       - name: Install DSH
         run: >-
           npm install --global
@@ -106,8 +108,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      # npm v12 gates dependency install scripts by default. Allow only the
-      # native packages DSH requires so its subprocess helper is built.
+      # Forward-compatible allowlist: npm 12 gates dependency install scripts
+      # by default, while Node 24's bundled npm 11 only warns for uncovered
+      # scripts. On npm 11 this is advisory, not an enforced security boundary.
+      # Keep these exact native packages allowed so the helper still builds.
       - name: Install DSH
         run: >-
           npm install --global
@@ -162,8 +166,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      # npm v12 gates dependency install scripts by default. Allow only the
-      # native packages DSH requires so its subprocess helper is built.
+      # Forward-compatible allowlist: npm 12 gates dependency install scripts
+      # by default, while Node 24's bundled npm 11 only warns for uncovered
+      # scripts. On npm 11 this is advisory, not an enforced security boundary.
+      # Keep these exact native packages allowed so the helper still builds.
       - name: Install DSH
         run: >-
           npm install --global

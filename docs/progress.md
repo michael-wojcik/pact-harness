@@ -387,7 +387,9 @@ upstream-bump issue (opened, updated and closed automatically). With the
 AUTO_BUMP repository variable set, an L0/L1 release also gets a prepared PR
 (pin, manifest, baseline, version, changelog) that a person merges; the merge
 triggers the automatic release lane, and the PR body names the next tag and the
-merge-triggered release. The on-demand qualify workflow runs
+merge-triggered release. If dispatching the auto-bump workflow fails, the helper
+writes opened=false with a visible reason and exits nonzero; opened=true is
+reported only after a successful dispatch. The on-demand qualify workflow runs
 PACT's own suite at a tag that is not pinned yet, and can record the hook frames
 that suite exercises into a parity corpus (pact corpus harvest-upstream /
 pact conformance --upstream-corpus), so the parity lane can grow beyond the 24
@@ -447,15 +449,24 @@ the PyPI upload-purged PEP 691 JSON simple index (`application/vnd.pypi.simple.v
 for exact target filenames and SHA-256 against the built wheel and sdist, and npm
 for `dist.integrity` SHA-512 matching the locally packed tarball. Absence means
 publish-ready; an exact complete copy is verified and skipped; partial, extra,
-malformed or digest-mismatched contents fail closed. The separate publish jobs
+malformed or digest-mismatched contents fail closed. `preflight-pypi --root`
+defaults to `.`, so relative `--dist` paths resolve relative to that root. The
+separate publish jobs
 run only when the version is absent and `PYPI_PUBLISH` or `NPM_PUBLISH` is
 `true`, then read back with `--require-present`. Registry retries cover only
 HTTP 408/425/429/5xx and transport failures, plus absence during post-publish
 readback; permanent mismatches and authorization failures fail immediately.
 Defaults are `--max-attempts 32`, `--wait-timeout 600` seconds, `--initial-delay 5`
 and `--max-delay 60`, delaying 5, 10, 20, 40, then capping at 60 seconds with the
-last delay clipped to the deadline. Only byte-identical existing release assets
-are skipped.
+last delay clipped to the deadline. One monotonic total deadline covers retry
+attempts and each HTTP connect, response-header and incremental body read; only
+the remaining budget is passed to the retry wait and HTTP reads. An attempt that
+returns at or after the deadline fails closed as a timeout even when it verified
+exact contents or absence. All HTTP redirects, including same-origin redirects,
+are permanently refused and `Authorization` is never forwarded. Synchronous OS
+calls already in progress may still block beyond the deadline; that residual is
+disclosed. The accepted pinned validation made no live HTTP registry call. Only
+byte-identical existing release assets are skipped.
 
 Tags never move. An existing candidate tag at the event commit can be reused by
 a manual rerun of that trusted main workflow to repair GitHub assets, even when
@@ -470,6 +481,25 @@ any tag and a newer stable release has since merged, that commit is not
 automatically recovered — ship a forward fix with a new version. A rerun may
 re-upload its workflow dist artifact with `overwrite: true`; that is not a
 release asset or registry overwrite.
+
+The explicit required `make_latest` boolean is derived from freshly fetched
+remote tags for both the first release plan and final verification. The workflow
+fetches fresh `tags.plan` and `tags.verify` and passes
+`gh release create --latest="$RELEASE_MAKE_LATEST"` after validating `true` or
+`false`; `true` applies only when the candidate equals the highest stable tag
+and older recovery uses `false`. npm allowlist comments are forward-compatible
+and advisory under bundled npm 11, not an enforced security boundary. The
+workflow `queue:max` comment says it retains up to 100 pending jobs FIFO and
+drops older excess. The final accepted implementation was independently
+validated by pinned Python 3.14.6 release-focused tests recording 452 passed,
+one third-party anyio warning and 23.85 seconds; those are dated local candidate
+observations, not live GitHub Actions, npm 12 or publication proof and no fresh
+official Round-39 receipt is claimed. Legacy interactive
+`tools/publish-npm.sh` is unchanged and outside CI. The installed `actionlint`
+schema lacks `queue:max` and produces only that known warning. The non-atomic
+publish-order race and forward-fix rule for an untagged failed first release
+after a newer stable remain disclosed; no live publication, CI green or merge is
+claimed.
 
 Before merge, the required early PR guard in `contract-and-pin` checks on pull
 requests and branch dispatches that all three manifests agree on one strict

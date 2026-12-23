@@ -373,30 +373,11 @@ Raw selected-only becomes an ordinary clicked offered label only when `custom` i
 
 An ordinary proven single-select click on an exact offered label, or an unambiguous Recommended restoration to the original offered label, can mint only when `custom` is omitted/`undefined`, `null`, or an empty, blank or whitespace-only string, and successful guarded Bash merge consumes the token; multi-select, duplicate-label, ambiguous, malformed-custom-bearing or nonblank string custom-bearing answers cannot mint and pinned refusal mints or consumes nothing. Real pinned `merge_guard_post` and real pinned-worker tests confirm these cases, including duplicate/malformed identity bundles returning raw and minting nothing, safe distinct controls, collision protection against global offered labels, and Round-10 nested accessor/proxy/exotic-array and raw-answer identity failures that return raw without invoking getters, minting or consuming. These are hook-facing tests, not live UI clicks or a claim that the installed host emits those malformed shapes. Dict keys including prototype-named question text are own enumerable data properties with no prototype pollution.
 
-The matrix row keeps its actual enforced/proven mode. Its human-maintained static
-`eligible: true` declaration is justified only while the newest final official
-emitted-and-audited evidence on the exact frozen delivery source tree and commit
-establishes, through the `EV-RUNTIME-F01-ARMS` schemaVersion 2 receipt,
-`comparison.result: match`, all emitted predicates true, its full emitted arm matrix
-matching pinned-hook expectations and binding to that exact frozen delivery source. The
-stored declaration is static governance metadata, never a dynamically computed
-result; stale evidence leaves it unjustified without rewriting it. Promotion
-eligibility is a human-maintained static declaration in the governance matrix,
-bound by owned governance docs and tests rather than enforced or verified by
-`audit_receipts`. The generic evidence audit validates receipt, schema, manifest,
-inventory, archive and closure structure only; it never reads
-`gate-matrix.json` or checks per-receipt gate coverage or promotion eligibility.
-`gates.py` checks static parity/blocker consistency only, not measured evidence
-coverage. Audit success therefore says nothing about whether `eligible: true` is
-justified; missing, stale, unaudited or mismatching evidence supplies no current
-proof and cannot justify `eligible: true`, and stale evidence never rewrites live
-gate behavior. Owned tests, local candidate counts or superseded receipts alone
-never supply that eligibility.
+The `merge_guard_pre` matrix row keeps its actual `enforce`/`proven` runtime mode. Its human-maintained static promotion declaration is demoted to `eligible: false` with the explicit `archived-R38-receipt` blocker: the archived Round-38 official `EV-RUNTIME-F01-ARMS` receipt binds an earlier frozen delivery source tree and supplies no current-source promotion proof, and no current final official emitted-and-audited F01 receipt exists. The stored declaration is static governance metadata, never a dynamically computed result; stale or archived evidence never rewrites the declaration or live gate behavior. Promotion eligibility is human-maintained in the governance matrix, bound by owned docs and tests rather than enforced or verified by `audit_receipts`. The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads `gate-matrix.json` or checks per-receipt gate coverage or promotion eligibility. `gates.py` checks static parity/blocker consistency only, not measured evidence coverage. Audit success therefore says nothing about whether promotion eligibility is declared or justified; missing, stale, unaudited, archived or mismatching evidence supplies no current proof, and owned tests, local candidate counts, superseded receipts or the archived Round-38 generation never supply current eligibility.
 
-Every other gate remains `shadow` and
-promotion-ineligible for the reasons recorded per row in the matrices; a matching
-deterministic runtime receipt does not promote a gate whose host control channel
-remains an external limit.
+Archived Round-38 artifacts are untrusted bytes until raw identity pins match: `evidence/manifest.json` is 241612 bytes with SHA-256 `302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7`; `evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json` is 404761 bytes with SHA-256 `9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625`; `evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json` is 193620 bytes with SHA-256 `5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1`; and `claims/claim-corrections.json` is 416887 bytes with SHA-256 `47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0` (all under `docs/review/dsh-parity-remediation-2026-12-17/`). The freshness helper and its tests verify these exact raw hashes and sizes before parsing any artifact and fail closed on mismatch; a byte change, including a self-consistent rewrite that recomputes embedded hashes and labels so parsing succeeds, is rejected rather than trusted.
+
+Every other refusing gate remains `shadow` and promotion-ineligible for the reasons recorded per row in the matrices; a matching deterministic runtime receipt does not promote a gate whose host control channel remains an external limit.
 
 Kimi Code has the same shadow/enforce distinction: shadow reports refusals and
 rewrites without applying them; enforce renders an explicit denial or native
@@ -466,7 +447,10 @@ The upstream loop is automated as far as judgement allows:
   gets a prepared pull request: pin, surface manifest, corpus baseline, harness
   version and changelog. The PR is never merged and no tag is created by the
   helper; a person merges it, and that merge into `main` triggers the automatic
-  release lane — no manual tagging step is needed.
+  release lane — no manual tagging step is needed. If dispatching the auto-bump
+  workflow fails, the helper writes opened=false with a visible reason and exits
+  nonzero; opened=true is reported only after a successful dispatch.
+- Release-lane configuration truth for this accepted change: npm allowlist comments are forward-compatible and advisory under bundled npm 11, not an enforced security boundary. The workflow queue:max comment says it retains up to 100 pending jobs FIFO and drops older excess. The installed actionlint schema lacks queue:max and emits only that known warning. Legacy interactive tools/publish-npm.sh is unchanged and outside CI. Pinned independent Python 3.14.6 release-focused validation for this change recorded 452 passed, one third-party anyio warning and 23.85 seconds as dated local candidate observations only; it is not live GitHub Actions, npm 12, live HTTP registry or actual publication proof, and no fresh official Round-39 receipt is claimed. Publish-order checks remain non-atomic with registry writes, synchronous OS calls can outlast the total deadline, and an untagged failed first run after a higher stable release is not automatically recovered — ship forward.
 - The model-nightly workflow also runs the orchestration lane twice: a keyless
 run with a scripted provider, and a real-model run, both asserting the bootstrap
 skill, the shared task board, the secretary spawn, the team roster and the marker.
@@ -828,6 +812,12 @@ when there are no stable release tags yet. That run:
   version fails closed;
 - creates and pushes a non-force annotated `vX.Y.Z` tag at the merged commit
   and confirms the final tag decision against the remote before publishing;
+- derives `make_latest` as an explicit required boolean from freshly fetched
+  remote tags for both the first release plan and final verification. The
+  workflow fetches fresh `tags.plan` and `tags.verify`, validates `true` or
+  `false`, and passes `gh release create --latest="$RELEASE_MAKE_LATEST"`;
+  `true` is used only when the candidate equals the highest stable tag, while
+  older-version recovery uses `false`;
 - creates or verifies the GitHub release with the nonempty `## vX.Y.Z` section
   from `CHANGELOG.md` as its notes, and attaches the exact built artifacts; only
   byte-identical existing assets are skipped;
@@ -845,7 +835,16 @@ preflight commands default to `--max-attempts 32`, `--wait-timeout 600` seconds,
 10, 20, 40, then cap at 60 seconds, with the final delay clipped to the deadline.
 The pre-tag preflight runs without `--require-present`, so absence means publish;
 post-publish readback uses `--require-present` and retries absence or transients
-within those bounds. Each publish job first checks the remote tags with
+within those bounds. One monotonic total deadline covers every retry attempt and
+each HTTP connect, response-header and incremental body read; only the remaining
+budget is passed into the retry wait and HTTP reads. An attempt returning at or
+after the deadline fails closed as a timeout even if it verified exact contents
+or absence. All HTTP redirects, including same-origin redirects, are permanently
+refused and `Authorization` is never forwarded. Synchronous OS calls already in
+progress can still block beyond the deadline, and that uninterruptible residual
+is disclosed. The accepted pinned validation made no live HTTP registry call.
+`preflight-pypi --root` defaults to `.`, so relative `--dist` paths resolve
+relative to that root. Each publish job first checks the remote tags with
 `check-publish-order`: it refuses to publish a version older than the highest
 stable tag or when the target tag does not resolve to the workflow's event
 commit. This check is fail-closed but not atomic with the registry write, so a

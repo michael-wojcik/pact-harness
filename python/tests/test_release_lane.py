@@ -5,14 +5,19 @@ from __future__ import annotations
 import base64
 import hashlib
 import http.client
+import http.server
 import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import textwrap
+import threading
+import time
 import urllib.error
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -1470,48 +1475,76 @@ def test_pack_npm_rejects_missing_created_tarball(npm_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-class _FakeUrlopenResponse:
-    def __init__(self, body: bytes) -> None:
-        self.status = 200
-        self.body = body
+@contextmanager
+def _http_server(responder):
+    """Run an ephemeral loopback HTTP/1.1 server for real transport tests."""
+    requests: list[dict[str, Any]] = []
 
-    def __enter__(self) -> "_FakeUrlopenResponse":
-        return self
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
 
-    def __exit__(self, *exc_info: object) -> bool:
-        return False
+        def do_GET(self):
+            requests.append({"path": self.path, "headers": {key.lower(): value for key, value in self.headers.items()}})
+            responder(self, requests)
 
-    def read(self) -> bytes:
-        return self.body
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
-def test_http_get_sends_user_agent_and_returns_status_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, Any] = {}
+def _respond(handler, status: int, body: bytes = b"", headers: dict[str, str] | None = None) -> None:
+    handler.send_response(status)
+    handler.send_header("Content-Length", str(len(body)))
+    for key, value in (headers or {}).items():
+        handler.send_header(key, value)
+    handler.end_headers()
+    handler.wfile.write(body)
+    handler.wfile.flush()
 
-    def fake_urlopen(request: Any, timeout: float) -> _FakeUrlopenResponse:
-        captured["url"] = request.full_url
-        captured["headers"] = {key.lower(): value for key, value in request.header_items()}
-        captured["timeout"] = timeout
-        return _FakeUrlopenResponse(b"{\"ok\": true}")
 
-    monkeypatch.setattr(lane.urlrequest, "urlopen", fake_urlopen)
-    response = lane.http_get("https://example.test/path", {"Accept": "application/json"}, timeout=4.5)
+class _RaisingOpener:
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+        self.timeouts: list[float] = []
+
+    def open(self, request: Any, timeout: float) -> Any:
+        self.timeouts.append(timeout)
+        raise self.error
+
+
+def test_http_get_sends_user_agent_and_returns_status_body() -> None:
+    with _http_server(lambda handler, _: _respond(handler, 200, b'{"ok": true}')) as (base, requests):
+        response = lane.http_get(base + "/path?q=1", {"Accept": "application/json"}, timeout=4.5)
     assert response == lane.HttpResponse(200, b'{"ok": true}')
-    assert captured["url"] == "https://example.test/path"
-    assert captured["timeout"] == 4.5
-    assert captured["headers"]["user-agent"] == lane.GITHUB_USER_AGENT
-    assert captured["headers"]["accept"] == "application/json"
+    assert [request["path"] for request in requests] == ["/path?q=1"]
+    assert requests[0]["headers"]["user-agent"] == lane.GITHUB_USER_AGENT
+    assert requests[0]["headers"]["accept"] == "application/json"
 
 
 @pytest.mark.parametrize("code", [404, 500])
-def test_http_get_returns_http_error_status_without_raising(
-    monkeypatch: pytest.MonkeyPatch, code: int
-) -> None:
-    def fake_urlopen(request: Any, timeout: float) -> Any:
-        raise urllib.error.HTTPError(request.full_url, code, "failure", hdrs=None, fp=None)
+def test_http_get_returns_http_error_status_without_raising(code: int) -> None:
+    with _http_server(lambda handler, _: _respond(handler, code, b"failure body")) as (base, requests):
+        assert lane.http_get(base + "/path") == lane.HttpResponse(code, b"")
+    assert len(requests) == 1
 
-    monkeypatch.setattr(lane.urlrequest, "urlopen", fake_urlopen)
-    assert lane.http_get("https://example.test/path") == lane.HttpResponse(code, b"")
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_http_get_rejects_every_redirect_status_without_following(code: int) -> None:
+    with _http_server(lambda handler, _: _respond(handler, code, headers={"Location": "/elsewhere"})) as (base, requests):
+        with pytest.raises(lane.ReleaseError, match=f"redirect refused.*HTTP {code}") as caught:
+            lane.http_get(base + "/start", {"Authorization": "Bearer must-not-forward"})
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert [request["path"] for request in requests] == ["/start"]
 
 
 @pytest.mark.parametrize(
@@ -1526,13 +1559,17 @@ def test_http_get_returns_http_error_status_without_raising(
 def test_http_get_classifies_transport_errors_as_transient_registry_errors(
     monkeypatch: pytest.MonkeyPatch, error: BaseException
 ) -> None:
-    def fake_urlopen(request: Any, timeout: float) -> Any:
-        raise error
-
-    monkeypatch.setattr(lane.urlrequest, "urlopen", fake_urlopen)
+    opener = _RaisingOpener(error)
+    captured_handlers: list[Any] = []
+    def fake_build_opener(*handlers: Any) -> _RaisingOpener:
+        captured_handlers.extend(handlers)
+        return opener
+    monkeypatch.setattr(lane.urlrequest, "build_opener", fake_build_opener)
     with pytest.raises(lane.TransientRegistryError, match="request failed") as caught:
-        lane.http_get("https://example.test/path")
+        lane.http_get("https://example.test/path", timeout=7.5)
     assert isinstance(caught.value, lane.ReleaseError)
+    assert any(isinstance(handler, lane._RejectRedirects) for handler in captured_handlers)
+    assert len(opener.timeouts) == 1 and 0 < opener.timeouts[0] <= 7.5
 
 
 def test_retry_policy_defaults_cover_ten_minute_propagation_window() -> None:
@@ -1600,7 +1637,7 @@ def test_registry_wait_uses_bounded_exponential_backoff_over_ten_minutes_by_defa
         calls += 1
         return _absent_plan()
 
-    with pytest.raises(lane.ReleaseError, match=r"not present and verified after 14 attempt\(s\) and 600\.0s elapsed \(last state=absent\)") as caught:
+    with pytest.raises(lane.ReleaseError, match=r"not present and verified after 13 attempt\(s\) and 600\.0s elapsed \(last state=absent\)") as caught:
         lane.run_registry_preflight(
             "npm", lane.NPM_PACKAGE, always_absent, require_present=True,
             clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append,
@@ -1609,13 +1646,13 @@ def test_registry_wait_uses_bounded_exponential_backoff_over_ten_minutes_by_defa
     expected_sleeps = [5.0, 10.0, 20.0, 40.0] + [60.0] * 8 + [45.0]
     assert virtual.sleeps == expected_sleeps
     assert sum(virtual.sleeps) == 600.0 == virtual.now
-    assert calls == 14
+    assert calls == 13
     assert max(virtual.sleeps) == 60.0
     assert len(logs) == 14  # one line per retry plus the terminal failure
     assert logs[0].startswith("npm @pact-harness/dsh: attempt 1/32 not verified at 0.0s elapsed (state=absent); retrying in 5.0s")
     assert "attempt 4/32 not verified at 35.0s elapsed (state=absent); retrying in 40.0s" in logs[3]
     assert "attempt 13/32 not verified at 555.0s elapsed (state=absent); retrying in 45.0s" in logs[12]
-    assert logs[-1].startswith("npm @pact-harness/dsh is not present and verified after 14 attempt(s) and 600.0s elapsed")
+    assert logs[-1].startswith("npm @pact-harness/dsh is not present and verified after 13 attempt(s) and 600.0s elapsed")
 
 
 def test_registry_wait_attempt_cap_and_short_backoff_are_honored() -> None:
@@ -1693,20 +1730,20 @@ def test_registry_wait_transient_exhaustion_is_bounded_by_deadline_and_keeps_cau
         calls += 1
         raise lane.TransientRegistryError(f"timeout #{calls}")
 
-    with pytest.raises(lane.TransientRegistryError, match=r"not verified after 3 attempt\(s\) and 10\.0s elapsed: timeout #3") as caught:
+    with pytest.raises(lane.TransientRegistryError, match=r"not verified after 2 attempt\(s\) and 10\.0s elapsed: timeout #2") as caught:
         lane.run_registry_preflight(
             "PyPI", "pact-harness", unavailable, require_present=True,
             policy=lane.RetryPolicy(timeout=10.0, initial_delay=6.0, max_delay=6.0, max_attempts=10),
             clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append,
         )
     assert isinstance(caught.value.__cause__, lane.TransientRegistryError)
-    assert str(caught.value.__cause__) == "timeout #3"
-    assert calls == 3
+    assert str(caught.value.__cause__) == "timeout #2"
+    assert calls == 2
     assert virtual.sleeps == [6.0, 4.0]  # second wait is clipped to the remaining deadline
     assert virtual.now == 10.0
     assert logs[0].startswith("PyPI pact-harness: attempt 1/10 not verified at 0.0s elapsed (last error: timeout #1); retrying in 6.0s")
     assert logs[1].startswith("PyPI pact-harness: attempt 2/10 not verified at 6.0s elapsed (last error: timeout #2); retrying in 4.0s")
-    assert logs[-1].startswith("PyPI pact-harness not verified after 3 attempt(s) and 10.0s elapsed: timeout #3")
+    assert logs[-1].startswith("PyPI pact-harness not verified after 2 attempt(s) and 10.0s elapsed: timeout #2")
 
 
 def test_registry_wait_does_not_retry_permanent_mismatch() -> None:
@@ -2034,7 +2071,7 @@ def test_cli_preflight_npm_retries_transient_transport_exhaustion_and_logs_deadl
         "--wait-timeout", "9", "--max-attempts", "10", "--initial-delay", "6", "--max-delay", "6", "--github-output", str(out),
     ])
     assert rc == 2
-    assert calls == 3
+    assert calls == 2
     assert virtual.sleeps == [6.0, 3.0]
     assert virtual.now == 9.0
     assert not out.exists()
@@ -2042,7 +2079,7 @@ def test_cli_preflight_npm_retries_transient_transport_exhaustion_and_logs_deadl
     assert captured.out == ""
     assert "attempt 1/10 not verified at 0.0s elapsed (last error: request failed: timeout #1); retrying in 6.0s" in captured.err
     assert "attempt 2/10 not verified at 6.0s elapsed (last error: request failed: timeout #2); retrying in 3.0s" in captured.err
-    assert "not verified after 3 attempt(s) and 9.0s elapsed: request failed: timeout #3" in captured.err
+    assert "not verified after 2 attempt(s) and 9.0s elapsed: request failed: timeout #2" in captured.err
 
 
 # ---------------------------------------------------------------------------
@@ -2134,31 +2171,31 @@ def test_fetch_github_release_rejects_non_stable_tag(tag):
 
 def test_plan_release_assets_absent_release_lists_every_artifact_as_missing(tmp_path):
     artifacts = _pypi_artifacts(tmp_path)
-    plan = lane.plan_release_assets("v0.12.0", artifacts, None)
+    plan = lane.plan_release_assets("v0.12.0", artifacts, None, make_latest=True)
     assert plan.state == "absent"
     assert plan.missing == tuple(sorted(artifacts))
     assert plan.verified == ()
     assert plan.complete is False
     assert plan.to_dict()["missing"] == sorted(artifacts)
     with pytest.raises(lane.ReleaseError, match="does not exist"):
-        lane.plan_release_assets("v0.12.0", artifacts, None, require_complete=True)
+        lane.plan_release_assets("v0.12.0", artifacts, None, make_latest=True, require_complete=True)
 
 
 def test_plan_release_assets_existing_empty_and_partial_are_incomplete(tmp_path):
     artifacts = _pypi_artifacts(tmp_path)
     names = sorted(artifacts)
-    empty = lane.plan_release_assets("v0.12.0", artifacts, _release_payload("v0.12.0", artifacts, assets=[]))
+    empty = lane.plan_release_assets("v0.12.0", artifacts, _release_payload("v0.12.0", artifacts, assets=[]), make_latest=True)
     assert empty.state == "exists" and empty.complete is False
     assert empty.missing == tuple(names) and empty.verified == ()
     partial_payload = _release_payload("v0.12.0", artifacts, assets=[
         {"name": names[0], "size": artifacts[names[0]].size, "digest": artifacts[names[0]].digest()}
     ])
-    partial = lane.plan_release_assets("v0.12.0", artifacts, partial_payload)
+    partial = lane.plan_release_assets("v0.12.0", artifacts, partial_payload, make_latest=True)
     assert partial.state == "exists" and partial.complete is False
     assert partial.missing == (names[1],)
     assert partial.verified == (names[0],)
     with pytest.raises(lane.ReleaseError, match=re.escape(names[1])):
-        lane.plan_release_assets("v0.12.0", artifacts, partial_payload, require_complete=True)
+        lane.plan_release_assets("v0.12.0", artifacts, partial_payload, make_latest=True, require_complete=True)
 
 
 def test_plan_release_assets_complete_ignores_asset_order_and_requires_exact_bytes(tmp_path):
@@ -2168,12 +2205,12 @@ def test_plan_release_assets_complete_ignores_asset_order_and_requires_exact_byt
         {"name": name, "size": artifacts[name].size, "digest": artifacts[name].digest(), "state": "uploaded"}
         for name in reversed(names)
     ])
-    plan = lane.plan_release_assets("v0.12.0", artifacts, payload, require_complete=True)
+    plan = lane.plan_release_assets("v0.12.0", artifacts, payload, make_latest=True, require_complete=True)
     assert plan.state == "exists"
     assert plan.complete is True
     assert plan.missing == ()
     assert plan.verified == tuple(names)
-    assert plan.to_dict() == {"state": "exists", "missing": [], "verified": names, "complete": True}
+    assert plan.to_dict() == {"state": "exists", "missing": [], "verified": names, "complete": True, "make_latest": True}
 
 
 def test_plan_release_assets_rejects_wrong_tag_draft_and_prerelease(tmp_path):
@@ -2187,7 +2224,7 @@ def test_plan_release_assets_rejects_wrong_tag_draft_and_prerelease(tmp_path):
         {k: v for k, v in good.items() if k != "prerelease"},
     ):
         with pytest.raises(lane.ReleaseError):
-            lane.plan_release_assets("v0.12.0", artifacts, bad)
+            lane.plan_release_assets("v0.12.0", artifacts, bad, make_latest=True)
 
 
 @pytest.mark.parametrize("assets", [None, "not-a-list", {"name": "a"}, 7])
@@ -2196,7 +2233,7 @@ def test_plan_release_assets_rejects_malformed_asset_list(tmp_path, assets):
     payload = _release_payload("v0.12.0", artifacts)
     payload["assets"] = assets
     with pytest.raises(lane.ReleaseError):
-        lane.plan_release_assets("v0.12.0", artifacts, payload)
+        lane.plan_release_assets("v0.12.0", artifacts, payload, make_latest=True)
 
 
 def test_plan_release_assets_rejects_malformed_unexpected_and_duplicate_assets(tmp_path):
@@ -2212,7 +2249,7 @@ def test_plan_release_assets_rejects_malformed_unexpected_and_duplicate_assets(t
         [exact, {"name": "unexpected.txt", "size": 1, "digest": "sha256:" + "0" * 64}],
     ):
         with pytest.raises(lane.ReleaseError):
-            lane.plan_release_assets("v0.12.0", artifacts, _release_payload("v0.12.0", artifacts, assets=assets))
+            lane.plan_release_assets("v0.12.0", artifacts, _release_payload("v0.12.0", artifacts, assets=assets), make_latest=True)
 
 
 def test_plan_release_assets_rejects_digest_or_size_mismatch(tmp_path):
@@ -2239,22 +2276,22 @@ def test_plan_release_assets_rejects_digest_or_size_mismatch(tmp_path):
     ]
     for asset in bad_assets:
         with pytest.raises(lane.ReleaseError):
-            lane.plan_release_assets("v0.12.0", artifacts, _release_payload("v0.12.0", artifacts, assets=[asset]))
+            lane.plan_release_assets("v0.12.0", artifacts, _release_payload("v0.12.0", artifacts, assets=[asset]), make_latest=True)
 
 
 def test_plan_release_assets_rejects_invalid_expected_artifacts_and_tag(tmp_path):
     artifacts = _pypi_artifacts(tmp_path)
     with pytest.raises(lane.ReleaseError):
-        lane.plan_release_assets("0.12.0", artifacts, None)
+        lane.plan_release_assets("0.12.0", artifacts, None, make_latest=True)
     with pytest.raises(lane.ReleaseError):
-        lane.plan_release_assets("v0.12.0", {}, None)
+        lane.plan_release_assets("v0.12.0", {}, None, make_latest=True)
     bad = dict(artifacts, **{"../evil.whl": next(iter(artifacts.values()))})
     with pytest.raises(lane.ReleaseError):
-        lane.plan_release_assets("v0.12.0", bad, None)
+        lane.plan_release_assets("v0.12.0", bad, None, make_latest=True)
     with pytest.raises(lane.ReleaseError):
-        lane.plan_release_assets("v0.12.0", {"mismatch.whl": next(iter(artifacts.values()))}, None)
+        lane.plan_release_assets("v0.12.0", {"mismatch.whl": next(iter(artifacts.values()))}, None, make_latest=True)
     with pytest.raises(lane.ReleaseError):
-        lane.plan_release_assets("v0.12.0", {"a.whl": "not-an-artifact"}, None)
+        lane.plan_release_assets("v0.12.0", {"a.whl": "not-an-artifact"}, None, make_latest=True)
 
 
 # ---------------------------------------------------------------------------
@@ -2562,6 +2599,15 @@ def test_cli_verify_head_and_ensure_tag_against_a_real_remote(tmp_path):
     assert _git(repo, "rev-parse", "refs/tags/v0.12.0").stdout.strip() == remote.object_sha
 
 
+def _fresh_release_tags(tmp_path: Path, *, older_recovery: bool = False) -> Path:
+    tags = tmp_path / ("tags.older.remote" if older_recovery else "tags.latest.remote")
+    listing = _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A)
+    if older_recovery:
+        listing += _tag_lines(f"v{NEXT_VERSION}", object_sha=TAG_OBJECT_2, peeled=SHA_B)
+    tags.write_text(listing, encoding="utf-8")
+    return tags
+
+
 def test_cli_release_plan_requires_a_github_token_before_network(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
@@ -2572,7 +2618,8 @@ def test_cli_release_plan_requires_a_github_token_before_network(tmp_path, monke
     dist.mkdir()
     _pypi_artifacts(dist)
     out = tmp_path / "plan"
-    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--repository", REPOSITORY, "--out-dir", str(out)]) == 2
+    tags = _fresh_release_tags(tmp_path)
+    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(out)]) == 2
     assert "GH_TOKEN" in capsys.readouterr().err
     assert not out.exists()
 
@@ -2583,6 +2630,7 @@ def test_cli_release_plan_absent_and_partial_fail_closed(tmp_path, monkeypatch, 
     artifacts = _pypi_artifacts(dist)
     names = sorted(artifacts)
     calls = []
+    tags = _fresh_release_tags(tmp_path)
     def absent(tag, *, token, repository, api_base):
         calls.append((tag, token, repository, api_base))
         return None
@@ -2591,10 +2639,10 @@ def test_cli_release_plan_absent_and_partial_fail_closed(tmp_path, monkeypatch, 
     monkeypatch.setattr(lane, "fetch_github_release", absent)
     out = tmp_path / "plan"
     gh = tmp_path / "gh-out.txt"
-    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--repository", REPOSITORY, "--out-dir", str(out), "--github-output", str(gh)]) == 0
+    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(out), "--github-output", str(gh)]) == 0
     assert calls == [("v0.12.0", FAKE_TOKEN, REPOSITORY, lane.GITHUB_API_BASE)]
     assert (out / "missing.txt").read_text(encoding="utf-8") == "".join(name + "\n" for name in names)
-    assert _github_outputs(gh) == {"state": "absent", "complete": "false", "missing_count": "2"}
+    assert _github_outputs(gh) == {"state": "absent", "complete": "false", "missing_count": "2", "make_latest": "true"}
     capsys.readouterr()
     first = names[0]
     partial_payload = _release_payload(
@@ -2604,13 +2652,13 @@ def test_cli_release_plan_absent_and_partial_fail_closed(tmp_path, monkeypatch, 
     monkeypatch.setattr(lane, "fetch_github_release", lambda *a, **k: partial_payload)
     partial_out = tmp_path / "plan-partial"
     partial_gh = tmp_path / "gh-partial.txt"
-    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--repository", REPOSITORY, "--out-dir", str(partial_out), "--github-output", str(partial_gh)]) == 0
+    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(partial_out), "--github-output", str(partial_gh)]) == 0
     assert (partial_out / "missing.txt").read_text(encoding="utf-8") == names[1] + "\n"
-    assert _github_outputs(partial_gh) == {"state": "exists", "complete": "false", "missing_count": "1"}
+    assert _github_outputs(partial_gh) == {"state": "exists", "complete": "false", "missing_count": "1", "make_latest": "true"}
     capsys.readouterr()
     required_out = tmp_path / "plan-required"
     required_gh = tmp_path / "gh-required.txt"
-    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--repository", REPOSITORY, "--out-dir", str(required_out), "--require-complete", "--github-output", str(required_gh)]) == 2
+    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(required_out), "--require-complete", "--github-output", str(required_gh)]) == 2
     assert "release_lane: error: " in capsys.readouterr().err
     assert not (required_out / "missing.txt").exists() and not required_gh.exists()
 
@@ -2620,6 +2668,7 @@ def test_cli_release_plan_complete_has_empty_missing_list_and_fallback_env(tmp_p
     dist.mkdir()
     artifacts = _pypi_artifacts(dist)
     seen_tokens = []
+    tags = _fresh_release_tags(tmp_path)
     def complete(tag, *, token, repository, api_base):
         seen_tokens.append(token)
         return _release_payload(tag, artifacts)
@@ -2628,10 +2677,10 @@ def test_cli_release_plan_complete_has_empty_missing_list_and_fallback_env(tmp_p
     monkeypatch.setattr(lane, "fetch_github_release", complete)
     out = tmp_path / "plan-final"
     gh = tmp_path / "gh-final.txt"
-    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--repository", REPOSITORY, "--out-dir", str(out), "--require-complete", "--github-output", str(gh)]) == 0
+    assert lane.main(["release-plan", "--tag", "v0.12.0", "--dist", str(dist), "--tags-file", str(tags), "--repository", REPOSITORY, "--out-dir", str(out), "--require-complete", "--github-output", str(gh)]) == 0
     assert seen_tokens == ["fallback-test-token"]
     assert (out / "missing.txt").read_text(encoding="utf-8") == ""
-    assert _github_outputs(gh) == {"state": "exists", "complete": "true", "missing_count": "0"}
+    assert _github_outputs(gh) == {"state": "exists", "complete": "true", "missing_count": "0", "make_latest": "true"}
     capsys.readouterr()
 
 
@@ -2876,6 +2925,11 @@ def test_release_workflow_triggers_every_main_merge_and_remains_serial():
     assert workflow["permissions"] == {"contents": "read"}
     assert workflow["concurrency"] == {"group": "release-lane", "cancel-in-progress": False, "queue": "max"}
     assert set(workflow["jobs"]) == {"release", "publish-pypi", "publish-npm"}
+    # Queue truth: FIFO retention up to 100 pending, with excess dropped.
+    assert "up to 100 pending runs in FIFO order" in raw
+    assert "shared across all refs and commits" not in raw and "drops older" in raw
+    assert "publishes the tag it creates in the same run" in raw
+    assert "not atomic with the registry" in raw and "Tags never move" in raw
 
 
 def test_release_job_verifies_builds_and_binds_outputs_before_tagging():
@@ -2969,17 +3023,22 @@ def test_release_job_publishes_only_missing_github_assets_without_clobbering():
     plan = by_name["Plan the GitHub release assets"]
     assert plan["id"] == "release-plan"
     assert plan["env"] == {"GH_TOKEN": "${{ github.token }}", "TAG": "${{ steps.decide.outputs.tag }}"}
-    assert "release-plan --tag \"$TAG\" --dist dist --repository \"$GITHUB_REPOSITORY\" --out-dir \"$RUNNER_TEMP/release-plan\" --github-output \"$GITHUB_OUTPUT\"" in plan["run"]
+    assert "git ls-remote --tags origin > \"$RUNNER_TEMP/tags.plan\"" in plan["run"]
+    assert "release-plan --tag \"$TAG\" --dist dist --tags-file \"$RUNNER_TEMP/tags.plan\" --repository \"$GITHUB_REPOSITORY\" --out-dir \"$RUNNER_TEMP/release-plan\" --github-output \"$GITHUB_OUTPUT\"" in plan["run"]
     assert "--require-complete" not in plan["run"]
     publish = by_name["Publish the GitHub release"]
     assert publish["env"] == {
         "GH_TOKEN": "${{ github.token }}",
         "TAG": "${{ steps.decide.outputs.tag }}",
         "RELEASE_STATE": "${{ steps.release-plan.outputs.state }}",
+        "RELEASE_MAKE_LATEST": "${{ steps.release-plan.outputs.make_latest }}",
     }
     for fragment in (
+        "case \"$RELEASE_MAKE_LATEST\" in",
+        "true|false) ;;",
+        "echo \"unexpected make_latest boolean: $RELEASE_MAKE_LATEST\" >&2; exit 1",
         "if [ \"$RELEASE_STATE\" = \"absent\" ]; then",
-        "gh release create \"$TAG\" --verify-tag --title \"$TAG\" --notes-file \"$RUNNER_TEMP/release-notes.md\"",
+        "gh release create \"$TAG\" --verify-tag --latest=\"$RELEASE_MAKE_LATEST\" --title \"$TAG\" --notes-file \"$RUNNER_TEMP/release-notes.md\"",
         "elif [ \"$RELEASE_STATE\" != \"exists\" ]; then",
         "echo \"unexpected release state: $RELEASE_STATE\" >&2",
         "gh release upload \"$TAG\" \"dist/$name\"",
@@ -2987,9 +3046,11 @@ def test_release_job_publishes_only_missing_github_assets_without_clobbering():
     ):
         assert fragment in publish["run"], fragment
     assert "--clobber" not in publish["run"]
+    assert publish["run"].count("--latest=\"$RELEASE_MAKE_LATEST\"") == 1
     final = by_name["Verify the GitHub release is complete"]
     assert final["env"] == {"GH_TOKEN": "${{ github.token }}", "TAG": "${{ steps.decide.outputs.tag }}"}
-    assert "release-plan --tag \"$TAG\" --dist dist --repository \"$GITHUB_REPOSITORY\" --out-dir \"$RUNNER_TEMP/release-plan-final\" --require-complete" in final["run"]
+    assert "git ls-remote --tags origin > \"$RUNNER_TEMP/tags.verify\"" in final["run"]
+    assert "release-plan --tag \"$TAG\" --dist dist --tags-file \"$RUNNER_TEMP/tags.verify\" --repository \"$GITHUB_REPOSITORY\" --out-dir \"$RUNNER_TEMP/release-plan-final\" --require-complete" in final["run"]
     artifact = by_name["Keep the distribution for the publish jobs"]
     assert artifact["uses"] == "actions/upload-artifact@v4"
     # A rerun of an already-published commit replaces its own artifact instead
@@ -3264,3 +3325,569 @@ def test_every_workflow_dsh_global_install_uses_the_exact_native_allowlist():
     raw = (ROOT / ".github" / "workflows" / "model-nightly.yml").read_text(encoding="utf-8")
     assert raw.count("--allow-scripts=" + allowlist) == 3
     assert raw.count("run: npm install --global pnpm@10") == 3
+
+
+# ---------------------------------------------------------------------------
+# PR #65 remediation: total deadlines, redirect confinement and truthful flags
+# ---------------------------------------------------------------------------
+
+
+def test_retry_passes_only_remaining_monotonic_budget_into_each_check() -> None:
+    virtual = _VirtualClock()
+    seen: list[float] = []
+
+    def recovering(remaining: float) -> lane.RegistryPlan:
+        seen.append(remaining)
+        if len(seen) == 1:
+            virtual.now += 3.0
+            raise lane.TransientRegistryError("first lookup had no files yet")
+        virtual.now += 1.5
+        return _verified_plan("PyPI")
+
+    result = lane.run_registry_preflight(
+        "PyPI", "pact-harness", recovering, require_present=True,
+        policy=lane.RetryPolicy(timeout=10.0, initial_delay=2.0, max_delay=60.0, max_attempts=5),
+        clock=virtual.clock, sleeper=virtual.sleep, logger=lambda _: None,
+    )
+    assert result.state == "verified"
+    assert seen == [10.0, 5.0]  # after 3 seconds of work and a 2 second sleep
+    assert virtual.sleeps == [2.0]
+    assert virtual.now == 6.5
+
+
+@pytest.mark.parametrize("returned_plan", [_verified_plan, _absent_plan])
+def test_retry_fails_closed_when_a_started_check_returns_after_the_deadline(returned_plan) -> None:
+    virtual = _VirtualClock()
+    seen: list[float] = []
+    logs: list[str] = []
+    is_absent = returned_plan is _absent_plan
+
+    def slow_check(remaining: float) -> lane.RegistryPlan:
+        seen.append(remaining)
+        virtual.now += 10.0
+        return returned_plan()
+
+    with pytest.raises(lane.TransientRegistryError, match=r"timed out after 1 attempt\(s\): the 10s total deadline was exceeded at 10\.0s elapsed \(check returned state=") as caught:
+        lane.run_registry_preflight(
+            "PyPI", "pact-harness", slow_check, require_present=not is_absent,
+            policy=lane.RetryPolicy(timeout=10.0, initial_delay=2.0, max_delay=5.0, max_attempts=5),
+            clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append,
+        )
+    assert isinstance(caught.value, lane.ReleaseError)
+    assert seen == [10.0]  # the first request receives the whole remaining budget
+    assert virtual.sleeps == []  # no success, no sleep and no second attempt at the boundary
+    assert logs == [f"PyPI pact-harness timed out after 1 attempt(s): the 10s total deadline was exceeded at 10.0s elapsed (check returned state={'absent' if is_absent else 'verified'})"]
+
+
+def test_retry_clips_backoff_to_remaining_deadline_and_starts_no_attempt_at_the_boundary() -> None:
+    virtual = _VirtualClock()
+    seen: list[float] = []
+    logs: list[str] = []
+
+    def timeout_after_four_seconds(remaining: float) -> lane.RegistryPlan:
+        seen.append(remaining)
+        virtual.now += 4.0
+        raise lane.TransientRegistryError("request timed out")
+
+    with pytest.raises(lane.TransientRegistryError, match=r"not verified after 1 attempt\(s\) and 10\.0s elapsed: request timed out"):
+        lane.run_registry_preflight(
+            "npm", lane.NPM_PACKAGE, timeout_after_four_seconds, require_present=True,
+            policy=lane.RetryPolicy(timeout=10.0, initial_delay=8.0, max_delay=60.0, max_attempts=5),
+            clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append,
+        )
+    assert seen == [10.0]
+    assert virtual.sleeps == [6.0]  # 8 second backoff clipped to the six seconds left
+    assert virtual.now == 10.0
+    assert len(logs) == 2 and "retrying in 6.0s" in logs[0]
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_http_get_enforces_one_deadline_while_a_real_server_drips_the_body(chunked: bool) -> None:
+    def slow_drip(handler, _requests) -> None:
+        handler.send_response(200)
+        if chunked:
+            handler.send_header("Transfer-Encoding", "chunked")
+        else:
+            handler.send_header("Content-Length", str(40 * 8))
+        handler.end_headers()
+        try:
+            for _ in range(40):
+                payload = b"x" * 8
+                if chunked:
+                    handler.wfile.write(b"8\r\n" + payload + b"\r\n")
+                else:
+                    handler.wfile.write(payload)
+                handler.wfile.flush()
+                time.sleep(0.04)  # a full body would take about 1.6 seconds
+            if chunked:
+                handler.wfile.write(b"0\r\n\r\n")
+                handler.wfile.flush()
+        except OSError:
+            pass  # the client correctly abandoned the slow body
+
+    with _http_server(slow_drip) as (base, requests):
+        started = time.monotonic()
+        with pytest.raises(lane.TransientRegistryError) as caught:
+            lane.http_get(base + "/slow-body", timeout=0.30)
+        elapsed = time.monotonic() - started
+    assert isinstance(caught.value, lane.ReleaseError)
+    assert [request["path"] for request in requests] == ["/slow-body"]
+    assert 0.20 <= elapsed < 1.05, elapsed  # bounded by the total budget, not by the whole body
+    assert "slow-body" in str(caught.value)
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_github_credentials_never_reach_a_redirect_target_on_another_origin(code: int) -> None:
+    destination_requests: list[dict[str, Any]] = []
+    with _http_server(lambda handler, _: _respond(handler, 200, b"{}")) as (destination, destination_requests):
+        def redirect(handler, _requests) -> None:
+            _respond(handler, code, headers={"Location": destination + "/collect-credentials"})
+        with _http_server(redirect) as (source, source_requests):
+            with pytest.raises(lane.ReleaseError, match=f"redirect refused.*HTTP {code}") as caught:
+                lane.fetch_github_release(
+                    f"v{VERSION}", token=FAKE_TOKEN, repository=REPOSITORY, api_base=source,
+                )
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert [request["path"] for request in source_requests] == [f"/repos/{REPOSITORY}/releases/tags/v{VERSION}"]
+    assert source_requests[0]["headers"]["authorization"] == "Bearer " + FAKE_TOKEN
+    assert destination_requests == []  # the other origin never received even a request
+    assert FAKE_TOKEN not in str(caught.value)
+
+
+def test_github_rejects_even_a_same_origin_redirect_without_requesting_its_target() -> None:
+    def responder(handler, _requests) -> None:
+        if handler.path.startswith("/repos/"):
+            _respond(handler, 302, headers={"Location": "/steal-token"})
+        else:
+            _respond(handler, 200, b"{}")
+    with _http_server(responder) as (base, requests):
+        with pytest.raises(lane.ReleaseError, match="redirect refused.*HTTP 302") as caught:
+            lane.fetch_github_release(f"v{VERSION}", token=FAKE_TOKEN, repository=REPOSITORY, api_base=base)
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert [request["path"] for request in requests] == [f"/repos/{REPOSITORY}/releases/tags/v{VERSION}"]
+    assert FAKE_TOKEN not in str(caught.value)
+
+
+@pytest.mark.parametrize("location", ["http://[invalid", "http://127.0.0.1:99999/overflow", "file:///etc/passwd", "//[bad"])
+def test_http_get_rejects_malformed_redirect_locations_without_following(location: str) -> None:
+    with _http_server(lambda handler, _: _respond(handler, 302, headers={"Location": location})) as (base, requests):
+        with pytest.raises(lane.ReleaseError, match="redirect refused.*HTTP 302") as caught:
+            lane.http_get(base + "/start")
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert [request["path"] for request in requests] == ["/start"]
+
+
+def test_unauthenticated_registry_redirect_is_a_permanent_failure_and_is_not_retried(tmp_path: Path) -> None:
+    artifacts = _pypi_artifacts(tmp_path)
+    virtual = _VirtualClock()
+    logs: list[str] = []
+    with _http_server(lambda handler, _: _respond(handler, 302, headers={"Location": "https://elsewhere.invalid/simple/"})) as (base, requests):
+        with pytest.raises(lane.ReleaseError, match="redirect refused.*HTTP 302") as caught:
+            lane.run_registry_preflight(
+                "PyPI", "pact-harness",
+                lambda: lane.plan_pypi(VERSION, artifacts, api_base=base),
+                require_present=True, clock=virtual.clock, sleeper=virtual.sleep, logger=logs.append,
+            )
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert [request["path"] for request in requests] == ["/simple/pact-harness/"]
+    assert virtual.sleeps == [] and virtual.now == 0.0 and logs == []
+
+
+# ---------------------------------------------------------------------------
+# PR #65 remediation: truthful workflow comments, dispatch and real CLI invocations
+# ---------------------------------------------------------------------------
+
+
+def test_model_nightly_npm_allowlist_comments_do_not_overclaim_enforcement() -> None:
+    raw = (ROOT / ".github" / "workflows" / "model-nightly.yml").read_text(encoding="utf-8")
+    assert raw.count("Forward-compatible allowlist: npm 12 gates dependency install scripts") == 3
+    assert raw.count("Node 24's bundled npm 11 only warns for uncovered") == 3
+    assert raw.count("On npm 11 this is advisory, not an enforced security boundary.") == 3
+    for overclaim in (
+        "npm v12 gates dependency install scripts by default.",
+        "Allow only the native packages DSH requires",
+    ):
+        assert overclaim not in raw
+
+
+def test_auto_bump_contract_dispatch_success_reports_opened_with_exact_arguments(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bump = _load_auto_bump()
+    branch = "auto-release-test-branch"
+    gh = tmp_path / "github-output"
+    calls: list[list[str]] = []
+
+    class DispatchOk:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def runner(argv: list[str]) -> DispatchOk:
+        calls.append(list(argv))
+        return DispatchOk()
+
+    rc = bump.dispatch_contract(branch, str(gh), runner=runner)
+    assert rc == 0
+    assert calls == [["gh", "workflow", "run", "contract.yml", "--ref", branch]]
+    assert gh.read_text(encoding="utf-8") == "opened=true\n"
+    assert _github_outputs(gh) == {"opened": "true"}
+    stdout = capsys.readouterr().out
+    assert '"opened": true' in stdout and "dispatched contract.yml" in stdout
+    # The publish path returns this helper's status instead of discarding it.
+    source = (TOOLS / "auto-bump.py").read_text(encoding="utf-8")
+    assert "    return dispatch_contract(branch, args.github_output)\n" in source
+
+
+@pytest.mark.parametrize(
+    "returncode,stdout,stderr,detail",
+    [
+        (1, "", "HTTP 503: no runner available\n", "HTTP 503: no runner available"),
+        (1, "first line\nlast queued error\n", "", "last queued error"),
+        (1, "", "", "unknown"),
+        (128, "ignored stdout", "first\nboom\n", "boom"),
+    ],
+)
+def test_auto_bump_contract_dispatch_failure_is_nonzero_and_never_reports_opened(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    returncode: int, stdout: str, stderr: str, detail: str,
+) -> None:
+    bump = _load_auto_bump()
+    branch = "auto-release-test-branch"
+    gh = tmp_path / "github-output"
+    calls: list[list[str]] = []
+
+    class DispatchFailed:
+        def __init__(self) -> None:
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = stderr
+
+    def runner(argv: list[str]) -> DispatchFailed:
+        calls.append(list(argv))
+        return DispatchFailed()
+
+    rc = bump.dispatch_contract(branch, str(gh), runner=runner)
+    assert rc == 1
+    assert calls == [["gh", "workflow", "run", "contract.yml", "--ref", branch]]
+    assert gh.read_text(encoding="utf-8") == "opened=false\n"
+    assert _github_outputs(gh) == {"opened": "false"}
+    stdout_captured = capsys.readouterr().out
+    reason = "opened pull request for " + branch + " but could not dispatch contract.yml: " + detail
+    assert '"opened": false' in stdout_captured and reason in stdout_captured
+    assert '"opened": true' not in stdout_captured and "opened=true" not in gh.read_text(encoding="utf-8")
+
+
+def test_auto_bump_contract_dispatch_oserror_is_visible_and_nonzero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bump = _load_auto_bump()
+    branch = "auto-release-test-branch"
+    gh = tmp_path / "github-output"
+    calls: list[list[str]] = []
+    failure = FileNotFoundError(2, "No such file or directory", "gh")
+
+    def runner(argv: list[str]) -> None:
+        calls.append(list(argv))
+        raise failure
+
+    rc = bump.dispatch_contract(branch, str(gh), runner=runner)
+    assert rc == 1
+    assert calls == [["gh", "workflow", "run", "contract.yml", "--ref", branch]]
+    assert gh.read_text(encoding="utf-8") == "opened=false\n"
+    reason = "opened pull request for " + branch + " but could not dispatch contract.yml: " + str(failure)
+    stdout = capsys.readouterr().out
+    assert '"opened": false' in stdout and reason in stdout and '"opened": true' not in stdout
+
+
+def _workflow_release_lane_invocations():
+    """Extract every actual python tools/release_lane.py command from workflow run steps."""
+    for filename, _job_id, _step_name, run in _workflow_run_commands():
+        for raw_line in run.replace("\\\n", " ").splitlines():
+            line = raw_line.strip()
+            if line == "python tools/release_lane.py" or line.startswith("python tools/release_lane.py "):
+                yield filename, shlex.split(line)
+
+
+def test_every_workflow_release_lane_invocation_parses_and_dispatches_with_its_explicit_shell_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(ROOT)  # GitHub Actions runs the steps from the checkout root.
+    invocations = list(_workflow_release_lane_invocations())
+    raw_counts = {}
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        count = path.read_text(encoding="utf-8").count("python tools/release_lane.py")
+        if count:
+            raw_counts[path.name] = count
+    assert raw_counts == {"contract.yml": 1, "release.yml": 20}
+    assert len(invocations) == 21
+
+    calls: list[tuple[str, Any]] = []
+    for handler_name in (
+        "_cmd_decide", "_cmd_check_pr", "_cmd_check_publish_order", "_cmd_verify_head", "_cmd_notes",
+        "_cmd_ensure_tag", "_cmd_compare_decisions", "_cmd_verify_decision",
+        "_cmd_preflight_pypi", "_cmd_preflight_npm", "_cmd_release_plan",
+    ):
+        def record(args: Any, handler_name: str = handler_name) -> None:
+            calls.append((handler_name, args))
+        monkeypatch.setattr(lane, handler_name, record)
+
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    github_output = tmp_path / "github-output"
+    shell = {
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_OUTPUT": str(github_output),
+        "GITHUB_REPOSITORY": REPOSITORY,
+        "VERSION": VERSION,
+        "TAG": f"v{VERSION}",
+        "EVENT_SHA": SHA_A,
+        "GH_TOKEN": FAKE_TOKEN,
+    }
+    placeholder = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
+
+    def expand(token: str) -> str:
+        names = placeholder.findall(token)
+        assert all(name in shell for name in names), (token, names)
+        expanded = placeholder.sub(lambda match: shell[match.group(1)], token)
+        assert "$" not in expanded, (token, expanded)  # literals such as --root stay as written
+        return expanded
+
+    for filename, tokens in invocations:
+        assert tokens[:2] == ["python", "tools/release_lane.py"], (filename, tokens)
+        command = tokens[2]
+        argv = [command] + [expand(token) for token in tokens[3:]]
+        before = len(calls)
+        assert lane.main(argv) == 0, (filename, command)
+        assert len(calls) == before + 1, (filename, command)
+        handler_name, args = calls[-1]
+        assert handler_name == "_cmd_" + command.replace("-", "_"), (filename, command)
+        assert args.command == command
+        # The previously broken --root . option now reaches the real PyPI dist resolver.
+        if hasattr(args, "root"):
+            assert Path(args.root).resolve() == ROOT, (filename, command, args.root)
+        if command == "decide":
+            assert args.event_sha == SHA_A and Path(args.tags_file).parent == runner_temp
+        elif command == "check-pr":
+            assert Path(args.tags_file).parent == runner_temp
+        elif command == "check-publish-order":
+            assert args.version == VERSION and args.event_sha == SHA_A
+            assert Path(args.tags_file) == runner_temp / "publish-tags.remote"
+        elif command == "verify-head":
+            assert args.event_sha == SHA_A
+        elif command == "notes":
+            assert args.version == VERSION and Path(args.out) == runner_temp / "release-notes.md"
+        elif command == "ensure-tag":
+            assert args.tag == f"v{VERSION}" and args.event_sha == SHA_A and args.remote == "origin"
+        elif command == "compare-decisions":
+            assert (args.first, args.second) == (str(runner_temp / "release-decision.json"), str(runner_temp / "release-decision.recheck.json"))
+        elif command == "verify-decision":
+            assert args.expect_decision == "recovery" and args.expect_version == VERSION
+            assert args.expect_tag == f"v{VERSION}" and args.expect_event_sha == SHA_A
+        elif command == "preflight-pypi":
+            assert args.version == VERSION and args.dist == "dist"
+            assert (args.wait_timeout, args.initial_delay, args.max_delay, args.max_attempts) == (600.0, 5.0, 60.0, 32)
+            assert args.project == "pact-harness"
+        elif command == "preflight-npm":
+            assert args.version == VERSION and args.package_dir == "adapters/dsh"
+            assert (args.wait_timeout, args.initial_delay, args.max_delay, args.max_attempts) == (600.0, 5.0, 60.0, 32)
+            assert args.package == "@pact-harness/dsh"
+        elif command == "release-plan":
+            assert args.tag == f"v{VERSION}" and args.dist == "dist" and args.repository == REPOSITORY
+            assert Path(args.dist).resolve() == ROOT / "dist"
+            assert Path(args.tags_file).parent == runner_temp
+            assert args.require_complete is False or args.require_complete is True
+        else:
+            raise AssertionError(command)
+
+    counts: dict[str, int] = {}
+    for _handler_name, args in calls:
+        counts[args.command] = counts.get(args.command, 0) + 1
+    assert counts == {
+        "decide": 3, "notes": 1, "verify-head": 3, "compare-decisions": 1,
+        "preflight-pypi": 3, "preflight-npm": 3, "ensure-tag": 1, "verify-decision": 1,
+        "release-plan": 2, "check-publish-order": 2, "check-pr": 1,
+    }
+    assert [args.require_present for _name, args in calls if args.command == "preflight-pypi"] == [False, False, True]
+    assert [args.require_present for _name, args in calls if args.command == "preflight-npm"] == [False, False, True]
+    assert [args.require_complete for _name, args in calls if args.command == "release-plan"] == [False, True]
+
+
+def test_cli_preflight_pypi_explicit_root_resolves_relative_dist_and_receives_remaining_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    dist = repo / "dist"
+    dist.mkdir(parents=True)
+    artifacts = _pypi_artifacts(dist)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)  # only --root points at the repository holding dist/
+    virtual = _VirtualClock()
+    seen_timeouts: list[float] = []
+
+    def fake_http(url: str, headers: Any = None, *, timeout: float = 30.0, clock: Any = None) -> lane.HttpResponse:
+        assert clock is None
+        seen_timeouts.append(timeout)
+        virtual.now += 7.0
+        return _json_response(_pypi_payload(VERSION, artifacts))
+
+    monkeypatch.setattr(lane, "http_get", fake_http)
+    monkeypatch.setattr(lane.time, "monotonic", virtual.clock)
+    monkeypatch.setattr(lane.time, "sleep", virtual.sleep)
+    out = tmp_path / "github-output"
+    rc = lane.main([
+        "preflight-pypi", "--root", str(repo), "--version", VERSION, "--dist", "dist",
+        "--require-present", "--wait-timeout", "10", "--max-attempts", "3",
+        "--initial-delay", "2", "--max-delay", "5", "--github-output", str(out),
+    ])
+    assert rc == 0
+    assert seen_timeouts == [10.0]  # the transport gets the remaining budget, not a fresh 30 seconds
+    assert virtual.sleeps == []
+    assert out.read_text(encoding="utf-8") == "state=verified\naction=skip\n"
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["state"] == "verified"
+    assert captured.err == ""
+
+
+def test_cli_preflight_pypi_fails_closed_when_http_returns_verified_at_the_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    artifacts = _pypi_artifacts(dist)
+    virtual = _VirtualClock()
+    seen_timeouts: list[float] = []
+
+    def late_http(url: str, headers: Any = None, *, timeout: float = 30.0, clock: Any = None) -> lane.HttpResponse:
+        seen_timeouts.append(timeout)
+        virtual.now += 10.0
+        return _json_response(_pypi_payload(VERSION, artifacts))
+
+    monkeypatch.setattr(lane, "http_get", late_http)
+    monkeypatch.setattr(lane.time, "monotonic", virtual.clock)
+    monkeypatch.setattr(lane.time, "sleep", virtual.sleep)
+    out = tmp_path / "github-output"
+    rc = lane.main([
+        "preflight-pypi", "--version", VERSION, "--dist", str(dist), "--require-present",
+        "--wait-timeout", "10", "--max-attempts", "3", "--initial-delay", "2", "--max-delay", "5",
+        "--github-output", str(out),
+    ])
+    assert rc == 2
+    assert seen_timeouts == [10.0]
+    assert virtual.sleeps == []
+    assert not out.exists()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "timed out after 1 attempt(s): the 10s total deadline was exceeded at 10.0s elapsed (check returned state=verified)" in captured.err
+    assert "retrying" not in captured.err
+
+
+@pytest.mark.parametrize(
+    "listing,expected",
+    [
+        (_tag_lines(f"v{VERSION}"), True),
+        (_tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A), True),
+        (_tag_lines("v0.0.0", object_sha=TAG_OBJECT, peeled=SHA_A) + _tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A), True),
+        (_tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A) + _tag_lines("v0.0.0", object_sha=TAG_OBJECT, peeled=SHA_B), True),
+        (_tag_lines(f"v{VERSION}", object_sha=TAG_OBJECT, peeled=SHA_A) + _tag_lines(f"v{NEXT_VERSION}", object_sha=TAG_OBJECT_2, peeled=SHA_B), False),
+        (_tag_lines(f"v{NEXT_VERSION}", object_sha=TAG_OBJECT_2, peeled=SHA_B) + _tag_lines(f"v{VERSION}"), False),
+    ],
+)
+def test_make_latest_is_true_only_for_the_highest_stable_remote_tag(listing: str, expected: bool) -> None:
+    result = lane.decide_make_latest(listing, f"v{VERSION}")
+    assert result is expected
+
+
+def test_make_latest_rejects_missing_target_empty_tags_and_malformed_state() -> None:
+    with pytest.raises(lane.ReleaseError, match="no stable release tags found when planning " + f"v{VERSION}"):
+        lane.decide_make_latest("", f"v{VERSION}")
+    higher_only = _tag_lines(f"v{NEXT_VERSION}", object_sha=TAG_OBJECT_2, peeled=SHA_B)
+    with pytest.raises(lane.ReleaseError, match=f"release tag v{VERSION} is missing from the fresh remote tag state"):
+        lane.decide_make_latest(higher_only, f"v{VERSION}")
+    malformed = _tag_lines(f"v{VERSION}") + _tag_lines(f"v{NEXT_VERSION}-rc.1")
+    with pytest.raises(lane.ReleaseError, match="malformed version-like release tag refs"):
+        lane.decide_make_latest(malformed, f"v{VERSION}")
+    for bad_tag in (VERSION, f"v{VERSION}-rc.1", "v01.0.0", "", None):
+        with pytest.raises(lane.ReleaseError):
+            lane.decide_make_latest(_tag_lines(f"v{VERSION}"), bad_tag)
+
+
+@pytest.mark.parametrize("bad", [None, 0, 1, "true", "false", [], {}])
+def test_plan_release_assets_requires_an_explicit_boolean_make_latest(tmp_path: Path, bad: Any) -> None:
+    artifacts = _pypi_artifacts(tmp_path)
+    release = _release_payload(f"v{VERSION}", artifacts)
+    for observed in (None, release):
+        with pytest.raises(lane.ReleaseError, match="make_latest must be a boolean"):
+            lane.plan_release_assets(f"v{VERSION}", artifacts, observed, make_latest=bad)
+
+
+def test_plan_release_assets_preserves_explicit_false_for_absent_and_complete_releases(tmp_path: Path) -> None:
+    artifacts = _pypi_artifacts(tmp_path)
+    tag = f"v{VERSION}"
+    absent = lane.plan_release_assets(tag, artifacts, None, make_latest=False)
+    assert absent.make_latest is False and absent.complete is False and absent.state == "absent"
+    assert absent.to_dict()["make_latest"] is False
+    complete = lane.plan_release_assets(tag, artifacts, _release_payload(tag, artifacts), make_latest=False, require_complete=True)
+    assert complete.make_latest is False and complete.complete is True and complete.missing == ()
+    assert complete.to_dict()["make_latest"] is False
+
+
+def test_cli_release_plan_marks_an_older_recovery_not_latest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    artifacts = _pypi_artifacts(dist)
+    tags = _fresh_release_tags(tmp_path, older_recovery=True)  # vVERSION plus a newer stable vNEXT
+    out = tmp_path / "release-plan"
+    gh = tmp_path / "github-output"
+    seen: list[str] = []
+    monkeypatch.setenv("GH_TOKEN", FAKE_TOKEN)
+
+    def fetch(tag: str, *, token: str, repository: str, api_base: str) -> None:
+        seen.append(tag)
+        return None
+
+    monkeypatch.setattr(lane, "fetch_github_release", fetch)
+    rc = lane.main([
+        "release-plan", "--tag", f"v{VERSION}", "--dist", str(dist), "--tags-file", str(tags),
+        "--repository", REPOSITORY, "--out-dir", str(out), "--github-output", str(gh),
+    ])
+    assert rc == 0
+    assert seen == [f"v{VERSION}"]
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["make_latest"] is False and payload["state"] == "absent"
+    assert _github_outputs(gh) == {"state": "absent", "complete": "false", "missing_count": "2", "make_latest": "false"}
+    assert (out / "missing.txt").read_text(encoding="utf-8").splitlines() == sorted(artifacts)
+
+
+@pytest.mark.parametrize(
+    "listing,error",
+    [
+        ("", "no stable release tags found when planning " + f"v{VERSION}"),
+        (_tag_lines(f"v{NEXT_VERSION}", object_sha=TAG_OBJECT_2, peeled=SHA_B), f"release tag v{VERSION} is missing from the fresh remote tag state"),
+        (_tag_lines(f"v{VERSION}") + _tag_lines(f"v{NEXT_VERSION}-rc.1"), "malformed version-like release tag refs"),
+    ],
+)
+def test_cli_release_plan_refuses_unusable_fresh_tags_before_network_or_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], listing: str, error: str
+) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    _pypi_artifacts(dist)
+    tags = tmp_path / "tags.remote"
+    tags.write_text(listing, encoding="utf-8")
+    out = tmp_path / "release-plan"
+    gh = tmp_path / "github-output"
+    monkeypatch.setenv("GH_TOKEN", FAKE_TOKEN)
+    monkeypatch.setattr(lane, "fetch_github_release", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network must not be reached")))
+    rc = lane.main([
+        "release-plan", "--tag", f"v{VERSION}", "--dist", str(dist), "--tags-file", str(tags),
+        "--repository", REPOSITORY, "--out-dir", str(out), "--github-output", str(gh),
+    ])
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and error in captured.err
+    assert "token" not in captured.err.lower() and "retrying" not in captured.err
+    assert not out.exists() and not gh.exists()

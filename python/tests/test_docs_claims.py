@@ -56,6 +56,9 @@ def _plain(text: str) -> str:
     return _normalise(text).replace("`", "")
 
 
+_PR65_PART_A_SCOPE_CLARIFICATION = "PR #65 Part A current-scope clarification appended to this gate-specific text: any affirmative merge_guard_pre static promotion eligibility wording above is superseded earlier-round narrative. merge_guard_pre retains its actual enforced/proven runtime behavior, but its current human-maintained static promotion declaration is eligible:false with the explicit archived-R38-receipt blocker: archived Round-38 F01 evidence binds an earlier frozen delivery source tree only and supplies no current-source promotion proof, and no current final official emitted-and-audited F01 receipt exists. Nothing in this note changes this entry's own-gate mode, parity, witnesses, blockers, evidence meaning or ineligibility; promotion eligibility is static governance bound by docs/tests, never verified by audit_receipts. Raw archived bytes must be pinned before trust: manifest 241612 bytes sha256 302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7; F01 404761 bytes sha256 9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625; D7 193620 bytes sha256 5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1; sidecar 416887 bytes sha256 47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0. Any byte change, including a coherent recomputed rewrite of these cited archived artifacts, is rejected before parsing."
+
+
 def _raw_native_agent_calls(path: Path) -> list[dict[str, str | None]]:
     calls: dict[str, dict] = {}
     order: list[str] = []
@@ -1278,7 +1281,14 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     for label, surface in [("merge witness", merge_w), ("merge side effects", merge_s), ("veto", veto)]:
         require(label + " canonical R24", surface, canonical)
         assert "Round-23" in surface, label
-        assert "newest final official emitted-and-audited EV-RUNTIME-F01-ARMS receipt" in surface, label
+        assert "no current final official emitted-and-audited F01 receipt exists" in surface, label
+        if label in ("merge witness", "merge side effects"):
+            active_prefix = surface.split("Round-33 is the controlling truth", 1)[0]
+            assert "eligible:true" not in active_prefix and "eligible: true" not in active_prefix, label
+        else:
+            # Non-D2 veto retains its gate-specific original wording; the
+            # append-only PR65 clarification scopes the referenced D2 fact.
+            assert surface.endswith(_PR65_PART_A_SCOPE_CLARIFICATION), label
     # The canonical matrix detail is asserted explicitly on each carrying surface, including its bounded scope.
     # This keeps the governing truth independently bound to merge witness, merge side effects and veto.
     assert "Round-24 records PR #64 peer-review truth remediation and its landed tracked corrections without changing any gate verdict, parity verdict or promotion." in merge_w, "merge witness canonical R24 detail"
@@ -1519,17 +1529,37 @@ def test_round1_review_corrections_are_documented_truthfully() -> None:
     assert "Revision 27 is the controlling Round-24" not in plan
     assert "Revision 26 recorded the earlier accepted Round-22 corrections" not in plan
 
-    # F-TR-01 remains human-maintained static governance; only final emitted and audited Round-24 evidence can justify it.
-    eligibility = "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts."
-    for label, surface in [("README", readme), ("DSH", dsh), ("veto", veto)]:
-        assert eligibility in surface, label
-        count = surface.count(eligibility)
+    # F-TR-01 remains human-maintained static governance; PR #65 demotes the
+    # stored declaration to eligible:false with an explicit archived-R38 blocker.
+    eligibility = "Promotion eligibility is human-maintained in the governance matrix, bound by owned docs and tests rather than enforced or verified by audit_receipts."
+    for label, surface, eligibility_text in [
+        ("README", readme, eligibility),
+        ("DSH", dsh, "Promotion eligibility is human-maintained in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts."),
+    ]:
+        assert eligibility_text in surface, label
+        count = surface.count(eligibility_text)
         assert count >= 1, label
         false_claim = "Promotion eligibility is verified by the evidence audit and tests."
-        changed = surface.replace(eligibility, false_claim, 1)
-        assert changed.count(eligibility) == count - 1 and false_claim in changed, label
+        changed = surface.replace(eligibility_text, false_claim, 1)
+        assert changed.count(eligibility_text) == count - 1 and false_claim in changed, label
         if count == 1:
-            assert _missing(changed, [eligibility]) == [eligibility], label
+            assert _missing(changed, [eligibility_text]) == [eligibility_text], label
+    # Veto retains its original gate-specific F-TR-01 wording; the appended
+    # PR65 clarification supplies the bounded D2 status without pasting D2 text.
+    veto_eligibility = "Promotion eligibility is a human-maintained static declaration in the governance matrix, bound by owned governance docs and tests rather than enforced or verified by audit_receipts."
+    veto_count = veto.count(veto_eligibility)
+    assert veto_count == 2
+    false_veto_eligibility = "Promotion eligibility is verified by the evidence audit and tests."
+    changed = veto.replace(veto_eligibility, false_veto_eligibility)
+    assert changed != veto and false_veto_eligibility in changed
+    assert changed.count(veto_eligibility) == 0 and changed.count(false_veto_eligibility) == veto_count
+    assert _missing(changed, [veto_eligibility]) == [veto_eligibility]
+    assert veto.endswith(_PR65_PART_A_SCOPE_CLARIFICATION)
+    assert "merge_guard_pre keeps its actual enforced/proven runtime contract" not in veto
+    for label, surface in [("README", readme), ("DSH", dsh), ("plan current", plan_current), ("veto", veto)]:
+        compact = surface.replace("eligible: false", "eligible:false")
+        assert "archived-R38-receipt" in compact and "eligible:false" in compact, label
+        assert "supplies no current-source promotion proof" in surface or "supplies no current-source" in surface, label
     require("plan current governance", plan_current, [
         "F-TR-01 remains controlling: promotion.eligible: true is human-maintained static governance metadata bound by owned docs and tests, not verified or enforced by audit_receipts; gates.py checks static parity and blockers only; generic audit structure checks never establish whether eligibility is justified.",
         "The declarative Round-24 eligibility condition is justified only when final emitted and audited Round-24 evidence on the exact frozen tree supplies the required schema and match predicates.",
@@ -1704,7 +1734,8 @@ def test_round26_active_truth_is_generic_operator_log_only_and_fails_closed():
         "generic audit checks receipt/schema/manifest/inventory/archive/closure structure only and never reads gate-matrix.json or certifies eligibility",
     ]:
         assert phrase in plan_current, phrase
-    assert "human-maintained static eligible:true declaration is justified only when the newest final official emitted-and-audited EV-RUNTIME-F01-ARMS receipt establishes that condition" in merge_w
+    assert "but its human-maintained static promotion declaration is eligible:false with the explicit archived-R38-receipt blocker" in merge_w
+    assert "eligible:true" not in merge_w.split("Round-33 is the controlling truth", 1)[0]
     stale_eligibility = "merge_guard_pre eligibility is verified dynamically by audit_receipts"
     governance_requirement = "not verified or enforced by audit_receipts or gates.py"
     corrupted = plan_current.replace(governance_requirement, stale_eligibility)
@@ -1852,24 +1883,26 @@ def test_round26_stage1_active_truth_rejects_dated_current_and_bounds_fingerprin
         r"Current Round-24 adapter-derived startup",
         r"the Round-24 F05 boundary receipt carries 18 emitted predicates",
     ]
-    # README active eligibility: present-tense newest-final policy, not a dated Round-24 grant.
-    el_start = readme.index("The matrix row keeps its actual enforced/proven mode.")
-    el_end = readme.index("never supply that eligibility.", el_start) + len("never supply that eligibility.")
+    # README active eligibility: PR #65 demotion is static archived-source truth, never a stale grant.
+    el_start = readme.index("The merge_guard_pre matrix row keeps its actual enforce/proven runtime mode.")
+    el_end = readme.index("never supply current eligibility.", el_start) + len("never supply current eligibility.")
     active_elig = readme[el_start:el_end]
-    generic_elig = "only while the newest final official emitted-and-audited evidence on the exact frozen delivery source tree and commit establishes, through the EV-RUNTIME-F01-ARMS schemaVersion 2 receipt"
+    generic_elig = "Its human-maintained static promotion declaration is demoted to eligible: false with the explicit archived-R38-receipt blocker"
     assert generic_elig in active_elig
-    assert "matching pinned-hook expectations and binding to that exact frozen delivery source" in active_elig
-    assert "static governance metadata" in active_elig and "bound by owned governance docs and tests rather than enforced or verified by audit_receipts" in active_elig
-    assert "stale evidence never rewrites live gate behavior" in active_elig
+    assert "the archived Round-38 official EV-RUNTIME-F01-ARMS receipt binds an earlier frozen delivery source tree and supplies no current-source promotion proof, and no current final official emitted-and-audited F01 receipt exists" in active_elig
+    assert "The stored declaration is static governance metadata, never a dynamically computed result; stale or archived evidence never rewrites the declaration or live gate behavior" in active_elig
+    assert "bound by owned docs and tests rather than enforced or verified by audit_receipts" in active_elig
+    assert "eligible:true" not in active_elig and "eligible: true" not in active_elig
     for pattern in stale_current:
         assert not re.search(pattern, active_elig, re.I), pattern
     corrupted_elig = active_elig.replace(
-        "only while the newest final official emitted-and-audited evidence on the exact frozen delivery source tree and commit establishes, through the EV-RUNTIME-F01-ARMS schemaVersion 2 receipt",
-        "only when the final official emitted and audited Round-24 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion 2",
+        generic_elig,
+        "Its human-maintained static promotion declaration is eligible: true only when the final official emitted and audited Round-24 EV-RUNTIME-F01-ARMS receipt establishes schemaVersion 2",
         1,
     )
     assert corrupted_elig != active_elig and _missing(corrupted_elig, [generic_elig]) == [generic_elig]
     assert re.search(stale_current[0], corrupted_elig)
+    assert "eligible: true" in corrupted_elig and "eligible: false" not in corrupted_elig
 
     # README Round-19 provenance: earlier counts are historical, never a current-status claim.
     p_start = readme.index("and other resolver paths are not refactored.")
@@ -2423,7 +2456,6 @@ def test_round29_inflight_disposal_and_malformed_custom_consent_truth_are_bounde
             "PB-2, the pre-existing Python warm SIGTERM SystemExit defect, remains unfixed and out of scope, neither closed nor upgraded",
             "D08 validate_handoff remains a product-scope documentation-only external limit with no runtime warning",
             "EV-L8-016 remains the sole honest raw divergence; AF03 through AF06 remain verified-not-defect without upgrades",
-            "merge_guard_pre keeps its actual enforced/proven mode and its human-maintained static eligible:true declaration is justified only by newest final official emitted-and-audited F01 schemaVersion 2 evidence with comparison.result match, all predicates true, the full emitted arm matrix matched and exact-source binding",
             "Generic audit is structural only and never certifies eligibility; stale evidence never rewrites live modes; F-TR-01 remains declarative",
             "The excluded supplementary sidecar is never proof, oracle, truth, closure or eligibility authority and requires separate post-emission authorization",
             "The Round-28 official receipts and supplementary sidecar are historical after these tracked Round-29 edits and supply no current proof or eligibility",
@@ -2433,6 +2465,17 @@ def test_round29_inflight_disposal_and_malformed_custom_consent_truth_are_bounde
             "No final Round-29 count, fingerprint or receipt hash is anticipated here",
         ]:
             assert phrase in surface, (label, phrase)
+        if label in ("merge witness", "merge side effects"):
+            assert "merge_guard_pre keeps its actual enforced/proven runtime contract, but its human-maintained static promotion declaration is eligible:false with the explicit archived-R38-receipt blocker" in surface, label
+            active_prefix = surface.split("Round-33 is the controlling truth", 1)[0]
+            assert "eligible:true" not in active_prefix and "eligible: true" not in active_prefix, label
+        else:
+            # D2-only demotion is never pasted into another row's gate-specific
+            # evidence/blocker text. This row keeps its own original meaning
+            # plus the clearly labeled append-only PR65 scope clarification.
+            assert "merge_guard_pre keeps its actual enforced/proven runtime contract" not in surface, label
+            assert surface.endswith(_PR65_PART_A_SCOPE_CLARIFICATION), label
+            assert surface.count(_PR65_PART_A_SCOPE_CLARIFICATION) == 1, label
 
     # The controlling plan uses its own precise wording for both corrections,
     # coverage honesty, every carried limit and the strict sidecar classifier.
@@ -4029,7 +4072,14 @@ def test_round35_archive_writer_two_phase_and_bounded_exceptions_truth_is_guarde
     assert _plain(raw_dsh).count(note) == 9 and _plain(raw_dsh).count(note_open) == 9
     assert raw_plan.count(note) == 2 and plan_active_raw.count(note) == 1 and plan_active.count(note_open) == 1
     for label, surface in fields:
-        assert surface.endswith(" " + note), label
+        if label in ("merge witness", "merge side effects"):
+            assert surface.endswith(" " + note), label
+        else:
+            # Historical Round-35 note stays verbatim; only the separately
+            # labeled PR65 gate-scoped clarification follows it.
+            assert surface.endswith(" " + note + " " + _PR65_PART_A_SCOPE_CLARIFICATION), label
+            historical_prefix = surface[: -len(" " + _PR65_PART_A_SCOPE_CLARIFICATION)]
+            assert historical_prefix.endswith(" " + note), label
         assert surface.count(note) == 1 and surface.count(note_open) == 1, label
     combined_matrices = _json.dumps(gate, ensure_ascii=False) + _json.dumps(claim, ensure_ascii=False)
     assert combined_matrices.count(note) == 12 and combined_matrices.count(note_open) == 12
@@ -4413,7 +4463,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("R36 historical plan", plan_r36_history)):
         missing = _missing(surface, note_facts + living_facts)
         assert missing == [], (label, missing)
-    assert "P8_COLLECTED = 2229" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2309" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
 
     # Current measured identities: only the two Round-37 candidate files changed; the other six retain R36 identities.
@@ -4528,7 +4578,7 @@ def test_round37_probe_fork_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2229" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2309" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Actual candidate file identities match only the two accepted tracked edits.
     expected_sources = {
@@ -4661,7 +4711,7 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2229" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2309" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1851" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Only the accepted test fixture changed; production adapters/tooling retain their measured identities.
     expected_sources = {
@@ -4725,3 +4775,181 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
         assert "is the controlling truth" not in surface and "is the maintenance-candidate truth and truth-test reconciliation for the Linux" not in surface, label
     assert "Round-37 is the maintenance-candidate truth and truth-test reconciliation for the Linux Python 3.12 probe-fork portability repair to the original-driver G58 scenario." in raw_readme
     assert "Round-38 is the maintenance-candidate truth and truth-test reconciliation for the test-only fixture portability repair" in raw_readme
+
+
+def test_pr65_part_a_d2_promotion_demotion_archived_raw_pins_and_scope_are_guarded() -> None:
+    """D2 is statically promotion-ineligible on archived-R38 evidence only;
+    its actual enforce/proven runtime contract is retained. Raw archived bytes
+    are pinned before parse; other gates keep their own meaning and wording."""
+    root = harness_root()
+    gate = json.loads(_page("docs/conformance/gate-matrix.json"))
+    claim = json.loads(_page("docs/conformance/claim-matrix.json"))
+    rows = gate["rows"]
+    d2 = rows[0]
+    assert d2["gate"] == "merge_guard_pre"
+    assert d2["mode"] == "enforce" and d2["parity"] == "proven"
+    blocker = (
+        "explicit archived-R38-receipt: EV-RUNTIME-F01-ARMS is archived Round-38 evidence "
+        "bound to an earlier frozen delivery source tree; it supplies no current-source "
+        "promotion proof and no current final official emitted-and-audited F01 receipt exists"
+    )
+    assert d2["promotion"] == {"eligible": False, "blockedBy": [blocker]}
+    assert [r["gate"] for r in rows if r["parity"] == "proven"] == ["merge_guard_pre", "git_commit_check"]
+    commit_guard = rows[1]
+    assert commit_guard["mode"] == "enforce" and commit_guard["parity"] == "proven"
+    assert commit_guard["promotion"] == {"eligible": True, "blockedBy": []}
+    for row in rows[2:]:
+        assert row["mode"] == "shadow" and row["parity"] != "proven", row["gate"]
+        assert row["promotion"]["eligible"] is False and row["promotion"]["blockedBy"], row["gate"]
+
+    # D2 is the only row whose own human-maintained promotion declaration is
+    # demoted with archived-R38 evidence while actual mode stays enforced/proven.
+    d2_fields = [("merge witness", d2["witness"][0]), ("merge side effects", d2["sideEffects"][1])]
+    for label, text in d2_fields:
+        active = text.split("Round-33 is the controlling truth", 1)[0]
+        assert "eligible:true" not in active and "eligible: true" not in active, label
+        assert "eligible:false with the explicit archived-R38-receipt blocker" in active, label
+        assert "supplies no current-source promotion proof" in active, label
+        assert "no current final official emitted-and-audited F01 receipt exists" in active, label
+        assert "Older round narratives retained below are dated historical records" in active, label
+        assert "raw archived identities must be pinned before trusting parsed bytes" in active.lower(), label
+        assert _PR65_PART_A_SCOPE_CLARIFICATION not in text, label
+    assert "Current promotion truth for PR65 remediation:" in d2_fields[0][1]
+    assert "Current promotion truth for PR65 remediation:" in d2_fields[1][1]
+
+    # The ten non-D2 fields retain their own original gate-specific evidence and
+    # blocker text verbatim, plus one append-only, explicitly labeled clarification.
+    other_fields = [
+        ("worktree", rows[5]["witness"][2]),
+        ("D08 handoff witness", rows[11]["witness"][0]),
+        ("D08 handoff blocker", rows[11]["promotion"]["blockedBy"][0]),
+        ("D7 acceptance witness", rows[12]["witness"][0]),
+        ("F05 acceptance witness", rows[12]["witness"][1]),
+        ("D08 acceptance blocker", rows[12]["promotion"]["blockedBy"][0]),
+        ("D08 acceptance blocker second", rows[12]["promotion"]["blockedBy"][1]),
+        ("veto", claim["capabilities"]["control.tool.veto"]["honestLimit"]),
+        ("turn block", claim["capabilities"]["control.turn.block"]["honestLimit"]),
+        ("agent stop", claim["capabilities"]["event.agent.stop"]["honestLimit"]),
+    ]
+    assert len(other_fields) == 10
+    for label, text in other_fields:
+        assert text.endswith(" " + _PR65_PART_A_SCOPE_CLARIFICATION), label
+        assert text.count(_PR65_PART_A_SCOPE_CLARIFICATION) == 1, label
+        assert "Current promotion truth for PR65 remediation:" not in text, label
+        assert "merge_guard_pre keeps its actual enforced/proven runtime contract" not in text, label
+        assert "Nothing in this note changes this entry's own-gate mode, parity, witnesses, blockers, evidence meaning or ineligibility" in text, label
+
+    # Measured immutable raw R38 artifact identities. They are length- and
+    # SHA-256-pinned before parsed bytes can supply archived provenance.
+    review = "docs/review/dsh-parity-remediation-2026-12-17"
+    pins = {
+        f"{review}/evidence/manifest.json": (241612, "302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7"),
+        f"{review}/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json": (404761, "9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625"),
+        f"{review}/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json": (193620, "5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1"),
+        f"{review}/claims/claim-corrections.json": (416887, "47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0"),
+    }
+    for relative, (size, digest) in pins.items():
+        raw = (root / relative).read_bytes()
+        assert len(raw) == size and hashlib.sha256(raw).hexdigest() == digest, relative
+    pins_hex = [digest for _, digest in pins.values()]
+
+    def demotion_truth(surface: str) -> bool:
+        compact = surface.replace("eligible: false", "eligible:false")
+        return (
+            "eligible:false with the explicit archived-R38-receipt blocker" in compact
+            and "supplies no current-source promotion proof" in compact
+            and "no current final official emitted-and-audited F01 receipt exists" in compact
+            and all(digest in compact for digest in pins_hex)
+            and "rewrite" in compact.lower()
+            and "fail closed" in compact.lower()
+        )
+
+    surfaces = {
+        "README": _plain(_page("README.md")),
+        "DSH manual/rendered": _plain(_page("docs/platforms/dsh.md")),
+        "plan": _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md")),
+    }
+    for label, surface in surfaces.items():
+        assert demotion_truth(surface), label
+        # Positive enforcement is retained, not described as rolled back.
+        assert "enforce" in surface and "proven" in surface, label
+        false_eligible = surface.replace("eligible: false", "eligible: true").replace("eligible:false", "eligible:true")
+        assert false_eligible != surface and not demotion_truth(false_eligible), label
+        stale_proof = surface.replace("supplies no current-source promotion proof", "supplies current-source promotion proof")
+        assert stale_proof != surface and not demotion_truth(stale_proof), label
+        changed_raw_pin = surface.replace(pins_hex[0], "0" * 64)
+        assert changed_raw_pin != surface and not demotion_truth(changed_raw_pin), label
+        missing_blocker = surface.replace("archived-R38-receipt", "archived-R38-evidence")
+        assert missing_blocker != surface and not demotion_truth(missing_blocker), label
+
+
+def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_limits() -> None:
+    """Accepted release implementation facts and their dated validation and
+    residual limits are documented without claiming live CI, publication or merge."""
+    surfaces = {
+        rel: _plain(_page(rel))
+        for rel in (
+            "README.md",
+            "docs/progress.md",
+            "CHANGELOG.md",
+            "docs/roadmap.md",
+            "docs/architecture/absorb-upstream-v4.9.5.md",
+        )
+    }
+    required = [
+        "make_latest",
+        "freshly fetched",
+        "highest stable tag",
+        "gh release create --latest",
+        "monotonic total deadline",
+        "same-origin",
+        "Authorization is never forwarded",
+        "preflight-pypi --root defaults to .",
+        "opened=false",
+        "opened=true",
+        "advisory",
+        "queue:max",
+        "100 pending",
+        "npm 11",
+        "actionlint",
+        "452 passed",
+        "one third-party anyio warning",
+        "23.85",
+        "non-atomic",
+        "no live",
+        "no fresh official",
+    ]
+
+    def accepted_release_truth(surface: str) -> bool:
+        low = surface.lower()
+        return (
+            all(phrase.lower() in low for phrase in required)
+            and ("uninterruptible" in low or "synchronous os" in low)
+            and ("not an enforced security boundary" in low or "rather than an enforced security boundary" in low)
+            and ("tests prove live github actions" not in low)
+            and ("authorization is forwarded" not in low)
+            and ("redirects are followed" not in low)
+        )
+
+    for label, surface in surfaces.items():
+        assert accepted_release_truth(surface), label
+        # Negative controls: weakening redirect refusal, the shared deadline,
+        # the local-candidate caveat or advisory status breaks the truth contract.
+        forwarded = surface.replace("Authorization is never forwarded", "Authorization is forwarded on same-origin redirects")
+        assert forwarded != surface and not accepted_release_truth(forwarded), label
+        per_request = surface.replace("monotonic total deadline", "per-request deadline")
+        assert per_request != surface and not accepted_release_truth(per_request), label
+        promoted_validation = surface.replace("no fresh official", "fresh official")
+        assert promoted_validation != surface and not accepted_release_truth(promoted_validation), label
+        enforced_allowlist = surface.replace("not an enforced security boundary", "is an enforced security boundary").replace("rather than an enforced security boundary", "and is an enforced security boundary")
+        assert enforced_allowlist != surface and not accepted_release_truth(enforced_allowlist), label
+
+    # Release status cites a stable heading rather than a brittle line number.
+    roadmap = surfaces["docs/roadmap.md"]
+    assert roadmap.count("see the v0.11.1 section of CHANGELOG.md") == 2
+    assert "CHANGELOG.md:3" not in roadmap
+    plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
+    assert "CHANGELOG.md:3" not in plan
+    changelog_lines = _page("CHANGELOG.md").splitlines()
+    assert changelog_lines[2].startswith("## v0.12.0") and not changelog_lines[2].startswith("## v0.11.1")
+    assert any(line.startswith("## v0.11.1") for line in changelog_lines)

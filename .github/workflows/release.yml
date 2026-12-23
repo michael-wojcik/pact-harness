@@ -30,8 +30,9 @@ on:
 permissions:
   contents: read
 
-# One lane at a time, and never cancel a queued or running release. GitHub's
-# queue setting keeps the latest pending run instead of dropping it.
+# One lane at a time, and never cancel a queued or running release.
+# `queue: max` retains up to 100 pending runs in FIFO order and drops older
+# excess requests once that bound is reached; it is not just one pending run.
 concurrency:
   group: release-lane
   cancel-in-progress: false
@@ -155,17 +156,23 @@ jobs:
           TAG: ${{ steps.decide.outputs.tag }}
         run: |
           set -euo pipefail
-          python tools/release_lane.py release-plan --tag "$TAG" --dist dist --repository "$GITHUB_REPOSITORY" --out-dir "$RUNNER_TEMP/release-plan" --github-output "$GITHUB_OUTPUT"
+          git ls-remote --tags origin > "$RUNNER_TEMP/tags.plan"
+          python tools/release_lane.py release-plan --tag "$TAG" --dist dist --tags-file "$RUNNER_TEMP/tags.plan" --repository "$GITHUB_REPOSITORY" --out-dir "$RUNNER_TEMP/release-plan" --github-output "$GITHUB_OUTPUT"
 
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.decide.outputs.tag }}
           RELEASE_STATE: ${{ steps.release-plan.outputs.state }}
+          RELEASE_MAKE_LATEST: ${{ steps.release-plan.outputs.make_latest }}
         run: |
           set -euo pipefail
+          case "$RELEASE_MAKE_LATEST" in
+            true|false) ;;
+            *) echo "unexpected make_latest boolean: $RELEASE_MAKE_LATEST" >&2; exit 1 ;;
+          esac
           if [ "$RELEASE_STATE" = "absent" ]; then
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release create "$TAG" --verify-tag --latest="$RELEASE_MAKE_LATEST" --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
           elif [ "$RELEASE_STATE" != "exists" ]; then
             echo "unexpected release state: $RELEASE_STATE" >&2
             exit 1
@@ -181,7 +188,8 @@ jobs:
           TAG: ${{ steps.decide.outputs.tag }}
         run: |
           set -euo pipefail
-          python tools/release_lane.py release-plan --tag "$TAG" --dist dist --repository "$GITHUB_REPOSITORY" --out-dir "$RUNNER_TEMP/release-plan-final" --require-complete
+          git ls-remote --tags origin > "$RUNNER_TEMP/tags.verify"
+          python tools/release_lane.py release-plan --tag "$TAG" --dist dist --tags-file "$RUNNER_TEMP/tags.verify" --repository "$GITHUB_REPOSITORY" --out-dir "$RUNNER_TEMP/release-plan-final" --require-complete
 
       - name: Keep the distribution for the publish jobs
         uses: actions/upload-artifact@v4

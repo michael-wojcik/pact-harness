@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
+import sys
 import tomllib
 from pathlib import Path
 
@@ -12,7 +14,46 @@ import pytest
 from pact_harness import CONTRACT_VERSION, __version__
 
 
-STABLE_SEMVER = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+def _load_release_lane():
+    """Reuse the release lane's canonical strict stable-semver parser."""
+    path = Path(__file__).resolve().parents[2] / "tools" / "release_lane.py"
+    spec = importlib.util.spec_from_file_location("release_lane_version_contract", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # Dataclass annotations under `from __future__ import annotations` resolve
+    # through sys.modules; register the loaded helper before executing it.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+RELEASE_LANE = _load_release_lane()
+
+
+def is_canonical_stable_semver(value: object) -> bool:
+    try:
+        RELEASE_LANE.parse_stable_semver(value)
+    except RELEASE_LANE.ReleaseError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("value", ["0.0.0", "0.12.0", "1.2.3", "10.20.30"])
+def test_canonical_stable_semver_parses_three_ascii_numbers(value: str) -> None:
+    major, minor, patch = (int(part) for part in value.split("."))
+    assert is_canonical_stable_semver(value) is True
+    assert tuple(map(int, value.split("."))) == (major, minor, patch)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None, True, 123, 1.23, [], {}, "", "v1.2.3", "1.2", "1.2.3.4", "01.2.3", "1.02.3", "1.2.03",
+        "1.2.3-rc.1", "1.2.3+build", "1.2.3 ", " 1.2.3", "1.2.3\n", "1.2.3\t", "１.２.３",
+    ],
+)
+def test_canonical_stable_semver_rejects_noncanonical_or_prerelease_versions(value: object) -> None:
+    assert is_canonical_stable_semver(value) is False
 
 
 def harness_root() -> Path:
@@ -28,7 +69,7 @@ def test_the_package_version_is_the_single_source() -> None:
     root = harness_root()
     project = tomllib.loads((root / "python" / "pyproject.toml").read_text(encoding="utf-8"))
     assert project["project"]["version"] == __version__
-    assert STABLE_SEMVER.fullmatch(__version__), (
+    assert is_canonical_stable_semver(__version__), (
         "the candidate must be one canonical stable X.Y.Z version; "
         f"__version__ is {__version__!r}"
     )
@@ -43,7 +84,7 @@ def test_the_bridge_package_tracks_the_harness_version() -> None:
     # Whatever the next stable version is, all three must agree and none may
     # carry a prerelease suffix, build metadata or a leading v.
     candidate = project["project"]["version"]
-    assert STABLE_SEMVER.fullmatch(candidate), (
+    assert is_canonical_stable_semver(candidate), (
         f"pyproject candidate is not canonical stable X.Y.Z: {candidate!r}"
     )
     assert __version__ == candidate, (

@@ -1029,8 +1029,43 @@ FROZEN_REPORT_MD = "docs/review/dsh-behavioral-parity-2026-12-16.md"
 FROZEN_REPORT_JSON = "docs/review/dsh-behavioral-parity-2026-12-16.json"
 
 
+# PR #65 Part A: immutable raw R38 identities. Every archived byte stream below
+# is length- and SHA-256-checked before json.loads or any other parsed trust.
+# A recomputed, internally coherent rewrite embedding new hashes is not trusted.
+_R38_REVIEW = "docs/review/dsh-parity-remediation-2026-12-17"
+_PINNED_ARCHIVED_R38_RAW: dict[str, tuple[int, str]] = {
+    f"{_R38_REVIEW}/evidence/manifest.json": (
+        241612, "302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7",
+    ),
+    f"{_R38_REVIEW}/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json": (
+        404761, "9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625",
+    ),
+    f"{_R38_REVIEW}/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json": (
+        193620, "5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1",
+    ),
+    CLAIM_CORRECTIONS_RELATIVE.as_posix(): (
+        416887, "47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0",
+    ),
+}
+
+
+def _verify_pinned_archived_r38_bytes(relative: str, raw: bytes) -> dict:
+    """Fail closed before parsing on any byte change, including coherent rewrites."""
+    assert relative in _PINNED_ARCHIVED_R38_RAW, f"not a pinned archived raw artifact: {relative}"
+    expected_bytes, expected_sha = _PINNED_ARCHIVED_R38_RAW[relative]
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    assert len(raw) == expected_bytes and actual_sha == expected_sha, (
+        f"archived R38 raw identity mismatch for {relative}: bytes={len(raw)} sha256={actual_sha}"
+    )
+    return json.loads(raw.decode("utf-8"))
+
+
+def _pinned_archived_r38_json(root: Path, relative: str) -> dict:
+    return _verify_pinned_archived_r38_bytes(relative, (root / relative).read_bytes())
+
+
 def _correction_payload(root: Path) -> dict:
-    return json.loads((root / CLAIM_CORRECTIONS_RELATIVE).read_text(encoding="utf-8"))
+    return _pinned_archived_r38_json(root, CLAIM_CORRECTIONS_RELATIVE.as_posix())
 
 
 def _frozen_worktree(root: Path) -> Path:
@@ -1098,15 +1133,15 @@ def _recorded_official_snapshot(root: Path) -> dict:
     the live tree is still measured independently. The revision and round are
     the recorded generation's labels, never a reservation of a live round.
     """
-    manifest = json.loads(
-        (root / "docs/review/dsh-parity-remediation-2026-12-17/evidence/manifest.json").read_text(encoding="utf-8")
-    )
-    receipt_path = root / "docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json"
+    manifest = _pinned_archived_r38_json(root, f"{_R38_REVIEW}/evidence/manifest.json")
+    receipt_rel = f"{_R38_REVIEW}/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json"
+    raw_receipt = (root / receipt_rel).read_bytes()
+    _verify_pinned_archived_r38_bytes(receipt_rel, raw_receipt)
     return {
         "sha256": manifest["baseline"]["sourceTreeSha256"],
         "fileCount": manifest["baseline"]["sourceTreeFileCount"],
         "head": manifest["baseline"]["head"],
-        "receipt_sha256": hashlib.sha256(receipt_path.read_bytes()).hexdigest(),
+        "receipt_sha256": hashlib.sha256(raw_receipt).hexdigest(),
         "plan_revision": 41,
         "audit_round": "round38",
     }
@@ -1282,7 +1317,9 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
     final_audit_run = payload["finalEvidenceAudit"]["run"]
     actual_f01_raw = (evidence / "runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json").read_bytes()
     actual_f01_sha = hashlib.sha256(actual_f01_raw).hexdigest()
-    runtime_receipt = json.loads(actual_f01_raw)
+    runtime_receipt = _verify_pinned_archived_r38_bytes(
+        f"{_R38_REVIEW}/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json", actual_f01_raw
+    )
     if final_bound:
         # Final post-emission rebind: the accepted final revision and audit
         # round, actual receipt digest and strict source binding must all agree.
@@ -1400,7 +1437,11 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
             assert receipt_ref["fresh"] is True and receipt_ref["finalCodeBound"] is True
             receipt_path = root / receipt_ref["path"]
             assert receipt_path.is_file(), str(receipt_path)
-            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            receipt_rel = receipt_path.relative_to(root).as_posix()
+            if receipt_rel in _PINNED_ARCHIVED_R38_RAW:
+                receipt = _verify_pinned_archived_r38_bytes(receipt_rel, receipt_path.read_bytes())
+            else:
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
             # Every cited receipt actually binds to the exact frozen source through
             # the strict validator once the official final sidecar is current.
             # A superseded historical receipt is structurally checked here but
@@ -1449,7 +1490,7 @@ def test_claim_corrections_sidecar_binds_frozen_truth_and_final_receipts() -> No
         else:
             assert len(raw) > 0, key
 
-    manifest = json.loads((evidence / "manifest.json").read_text(encoding="utf-8"))
+    manifest = _pinned_archived_r38_json(root, f"{_R38_REVIEW}/evidence/manifest.json")
     if final_bound:
         assert manifest["baseline"]["sourceTreeSha256"] == current["sha256"]
         assert manifest["baseline"]["sourceTreeFileCount"] == current["fileCount"]
@@ -1558,7 +1599,9 @@ def test_stale_receipt_or_code_hash_cannot_keep_eligibility() -> None:
     payload = _correction_payload(root)
     current = _final_fingerprint(root)
     receipt_path = root / "docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json"
-    real = json.loads(receipt_path.read_text(encoding="utf-8"))
+    real = _verify_pinned_archived_r38_bytes(
+        f"{_R38_REVIEW}/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json", receipt_path.read_bytes()
+    )
     binding = payload["codeBinding"]
     sidecar_bound_current = (binding["sourceTreeSha256"], binding["fileCount"]) == (current["sha256"], current["fileCount"])
     recorded_official = _recorded_official_snapshot(root)
@@ -1653,7 +1696,7 @@ def test_final_sidecar_rev15_metadata_is_accepted_in_memory_with_strict_bindings
     runtime_rel = Path("docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json")
     actual_raw = (root / runtime_rel).read_bytes()
     actual_sha = hashlib.sha256(actual_raw).hexdigest()
-    runtime_receipt = json.loads(actual_raw)
+    runtime_receipt = _verify_pinned_archived_r38_bytes(runtime_rel.as_posix(), actual_raw)
     current = {
         "sha256": runtime_receipt["baseline"]["sourceTreeSha256"],
         "fileCount": runtime_receipt["baseline"]["sourceTreeFileCount"],
@@ -1854,3 +1897,48 @@ def test_claimed_current_sidecar_mismatch_is_never_demoted_historical() -> None:
     assert _classify_sidecar_binding(exact, pinned) is True
     with pytest.raises(AssertionError):
         _assert_final_sidecar_binding(exact, pinned, "0" * 64, {"baseline": {"sourceTreeSha256": pinned["sha256"], "sourceTreeFileCount": pinned["fileCount"]}})
+
+
+def test_pr65_claim_pinned_archived_raw_identities_reject_mutated_and_coherent_rewrites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Manifest, F01, D7 and sidecar are raw-hash-pinned before any parse."""
+    root = harness_root()
+    assert set(_PINNED_ARCHIVED_R38_RAW) == {
+        f"{_R38_REVIEW}/evidence/manifest.json",
+        f"{_R38_REVIEW}/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json",
+        f"{_R38_REVIEW}/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json",
+        CLAIM_CORRECTIONS_RELATIVE.as_posix(),
+    }
+    for relative, (expected_bytes, expected_sha) in _PINNED_ARCHIVED_R38_RAW.items():
+        raw = (root / relative).read_bytes()
+        assert len(raw) == expected_bytes and hashlib.sha256(raw).hexdigest() == expected_sha
+        # Same-length valid JSON changes only the raw identity, never structure.
+        with pytest.raises(AssertionError, match="archived R38 raw identity mismatch"):
+            _verify_pinned_archived_r38_bytes(relative, raw[:-1] + b" ")
+        # Coherent rewrite: valid parsed JSON with recomputed embedded source
+        # identity or fresh hashes. It must be rejected before json.loads is
+        # reached, so an attacker-controlled self-consistent parse gains nothing.
+        parsed = json.loads(raw)
+        if relative == CLAIM_CORRECTIONS_RELATIVE.as_posix():
+            parsed["codeBinding"]["sourceTreeSha256"] = "b" * 64
+            parsed["finalEvidenceAudit"]["run"] = "final-round38-" + "b" * 8
+        else:
+            parsed["baseline"]["sourceTreeSha256"] = "b" * 64
+            parsed["baseline"]["sourceTreeFileCount"] = 661
+        rewritten = (json.dumps(parsed, ensure_ascii=False, separators=(",", ":")) + chr(10)).encode("utf-8")
+        assert rewritten != raw
+        calls = []
+        real_loads = json.loads
+        monkeypatch.setattr(json, "loads", lambda *a, **k: (calls.append(1), (_ for _ in ()).throw(AssertionError("parsed untrusted rewrite")))[1])
+        with pytest.raises(AssertionError, match="archived R38 raw identity mismatch"):
+            _verify_pinned_archived_r38_bytes(relative, rewritten)
+        assert calls == []
+        monkeypatch.undo()
+    # Positive control: the raw-pinned on-disk archive parses and still binds
+    # only to archived R38 codeBinding, never to the changed live fingerprint.
+    payload = _correction_payload(root)
+    assert payload["codeBinding"]["sourceTreeSha256"] == "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971"
+    snapshot = _recorded_official_snapshot(root)
+    assert snapshot["sha256"] == payload["codeBinding"]["sourceTreeSha256"] and snapshot["receipt_sha256"] == payload["codeBinding"]["receiptSha256"]
+    assert snapshot["head"] == payload["codeBinding"]["head"] and snapshot["fileCount"] == payload["codeBinding"]["fileCount"]
