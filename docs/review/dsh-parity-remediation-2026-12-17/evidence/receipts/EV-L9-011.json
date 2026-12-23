@@ -13,13 +13,13 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-22T07:38:38Z",
-  "endedAtUtc": "2026-12-22T07:38:38Z",
+  "startedAtUtc": "2026-12-23T10:42:39Z",
+  "endedAtUtc": "2026-12-23T10:42:39Z",
   "baseline": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
-    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
-    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
-    "pactVersion": "4.9.5",
+    "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
+    "head": "8ae220f4a3f669dd4ac28525344f09c622465565",
+    "vendorCommit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
+    "pactVersion": "4.9.9",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
     "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
     "frameworkVersion": "pact_harness 0.11.1",
@@ -43,14 +43,14 @@
       ],
       "contract": 1,
       "harness": "0.11.1",
-      "pact": "v4.9.5 (edfea49920a2)"
+      "pact": "v4.9.9 (c56c722b56cd)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 154,
-    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
-    "sourceTreeFileCount": 660,
+    "sourceTreeStatusEntryCount": 185,
+    "sourceTreeSha256": "22f60e0b0a49e3631ffd5733d8aadb6ac8a4df1d76df779523f5cd5be3d4a57a",
+    "sourceTreeFileCount": 669,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 661,
+      "trackedAndUntrackedNonIgnoredPaths": 670,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-sml5h0sf/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-z5hj8o1p/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -102,14 +102,14 @@
   "commands": [
     {
       "argv": [
-        "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
+        "/Users/mj/.pyenv/versions/3.14.6/bin/python",
         "-m",
         "pact_harness",
         "migrate-memory",
         "--help"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-sml5h0sf/project",
-      "durationMs": 116,
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-z5hj8o1p/project",
+      "durationMs": 132,
       "exitCode": 0
     }
   ],
@@ -120,7 +120,7 @@
   "observed": {
     "commandResult": "usage: pact migrate-memory [-h] [--to DIR] [--from FILE]\n                           [--rollback BACKUP_DIR] [--apply] [--dry-run]\n                           [--adapter ID] [--plugin-root DIR] [--python PATH]\n                           [--js",
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-sml5h0sf/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-z5hj8o1p/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -156,8 +156,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L9-011/runner-stdout.txt",
-      "bytes": 1977,
-      "sha256": "41854cbe8b080621b777e8d4ce9a2e17ddf83a58494c733081710883d476c1f6"
+      "bytes": 1976,
+      "sha256": "cb218bd8b4683d082e4ad19663e9f54f16bd841f7d9978eedc1b4c00b9326f0d"
     }
   ],
   "controls": {

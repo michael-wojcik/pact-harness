@@ -14,8 +14,8 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-22T07:48:36Z",
-  "endedAtUtc": "2026-12-22T07:48:36Z",
+  "startedAtUtc": "2026-12-23T10:43:18Z",
+  "endedAtUtc": "2026-12-23T10:43:19Z",
   "baseline": {
     "worktree": "committed-fixture://python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
     "head": "98959a6f2682f71ee35c705dddbdfed29d3964b3",
@@ -27,7 +27,7 @@
   },
   "environment": {
     "mode": "fresh scratch extraction of committed baseline fixture; controlled explicit-absence input; child env whitelist",
-    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -59,7 +59,7 @@
       },
       "fixture": {
         "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
-        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
         "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
         "archiveBytes": 1550908,
         "archiveMemberCount": 211,
@@ -80,7 +80,7 @@
     },
     "fixture": {
       "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
-      "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+      "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
       "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
       "archiveBytes": 1550908,
       "archiveMemberCount": 211,
@@ -144,7 +144,7 @@
     "snapshot": {
       "fixtureArchive": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
       "fixtureSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
-      "ephemeralScratch": "/tmp/pact-af01-original.ezxe87mj",
+      "ephemeralScratch": "/tmp/pact-af01-original.x1mqqtex",
       "treeFiles": {
         "scenarios_a.py": "dfe5e7b173613e129ca4acfb2fc0219cd6a4c121146bc24e976be37b2ea39bc9",
         "l1_core.py": "7c06df04ba92ee8bf9aee1135d846522f24f1c3dfb406e34e50c3d90e5358ef3",
@@ -155,7 +155,7 @@
   },
   "oracle": {
     "description": "Byte-identical frozen l1_core.py + scenarios_a.py layers from the committed baseline fixture 98959a6, materialized into fresh scratch; frozen probe_g58 invoked with controlled forge=None (no live host invocation).",
-    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-original.ezxe87mj/lane/scripts/driver_original.py /tmp/pact-af01-original.ezxe87mj/baseline",
+    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /tmp/pact-af01-original.x1mqqtex/lane/scripts/driver_original.py /tmp/pact-af01-original.x1mqqtex/baseline",
     "hookPaths": [
       "fixture:python/tests/fixtures/frozen-baseline-98959a6.tar.gz!/docs/review/dsh-behavioral-parity-2026-12-16/probes/l1-install-cli-doctor/scripts/scenarios_a.py"
     ]
@@ -164,12 +164,12 @@
     {
       "argv": [
         "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
-        "/tmp/pact-af01-original.ezxe87mj/lane/scripts/driver_original.py",
-        "/tmp/pact-af01-original.ezxe87mj/baseline"
+        "/tmp/pact-af01-original.x1mqqtex/lane/scripts/driver_original.py",
+        "/tmp/pact-af01-original.x1mqqtex/baseline"
       ],
-      "cwd": "/tmp/pact-af01-original.ezxe87mj",
+      "cwd": "/tmp/pact-af01-original.x1mqqtex",
       "exitCode": 4,
-      "durationMs": 584.007
+      "durationMs": 653.195
     }
   ],
   "expected": {
@@ -194,7 +194,7 @@
       },
       "fixture": {
         "archivePath": "python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
-        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
+        "absoluteArchivePath": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/python/tests/fixtures/frozen-baseline-98959a6.tar.gz",
         "archiveSha256": "b01e7bbdafa219dc57622971108769fe7a4bf1058555853a0fdb66976b8d9fad",
         "archiveBytes": 1550908,
         "archiveMemberCount": 211,
@@ -215,7 +215,7 @@
     },
     "observed_error": {
       "message": "'NoneType' object has no attribute 'get'",
-      "traceback": "Traceback (most recent call last):\n  File \"/tmp/pact-af01-original.ezxe87mj/lane/scripts/driver_original.py\", line 47, in <module>\n    a.probe_g58(ev)\n    ~~~~~~~~~~~^^^^\n  File \"/private/tmp/pact-af01-original.ezxe87mj/lane/scripts/scenarios_a.py\", line 313, in probe_g58\n    and str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(\"/private/tmp/\") or str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(str(ROOT)))\n                                                                                             ^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'get'\n",
+      "traceback": "Traceback (most recent call last):\n  File \"/tmp/pact-af01-original.x1mqqtex/lane/scripts/driver_original.py\", line 47, in <module>\n    a.probe_g58(ev)\n    ~~~~~~~~~~~^^^^\n  File \"/private/tmp/pact-af01-original.x1mqqtex/lane/scripts/scenarios_a.py\", line 313, in probe_g58\n    and str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(\"/private/tmp/\") or str((forge.get(\"session\") or {}).get(\"cwd\", \"\")).startswith(str(ROOT)))\n                                                                                             ^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'get'\n",
       "type": "AttributeError"
     },
     "frozenModuleInterpreter": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
@@ -275,7 +275,7 @@
       }
     },
     "environment": {
-      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+      "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -315,7 +315,7 @@
     {
       "path": "raw/EV-AF01-ORIGINAL/report.json",
       "bytes": 2678,
-      "sha256": "bd4df46a92c7d914a6c78081a28169db4dc79deafa193950243fd4262805b089"
+      "sha256": "4fcae6381ed9fc12bca70a530bfc1e3783cf64b08f1820106b3591d4b8feebe8"
     }
   ],
   "controls": {

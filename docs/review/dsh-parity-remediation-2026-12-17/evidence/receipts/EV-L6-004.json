@@ -13,13 +13,13 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-22T07:38:34Z",
-  "endedAtUtc": "2026-12-22T07:38:34Z",
+  "startedAtUtc": "2026-12-23T10:42:34Z",
+  "endedAtUtc": "2026-12-23T10:42:34Z",
   "baseline": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
-    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
-    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
-    "pactVersion": "4.9.5",
+    "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
+    "head": "8ae220f4a3f669dd4ac28525344f09c622465565",
+    "vendorCommit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
+    "pactVersion": "4.9.9",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
     "manifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
     "frameworkVersion": "pact_harness 0.11.1",
@@ -43,14 +43,14 @@
       ],
       "contract": 1,
       "harness": "0.11.1",
-      "pact": "v4.9.5 (edfea49920a2)"
+      "pact": "v4.9.9 (c56c722b56cd)"
     },
     "sourceTreeDirtyAtRun": true,
-    "sourceTreeStatusEntryCount": 154,
-    "sourceTreeSha256": "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971",
-    "sourceTreeFileCount": 660,
+    "sourceTreeStatusEntryCount": 185,
+    "sourceTreeSha256": "22f60e0b0a49e3631ffd5733d8aadb6ac8a4df1d76df779523f5cd5be3d4a57a",
+    "sourceTreeFileCount": 669,
     "sourceTreeScope": {
-      "trackedAndUntrackedNonIgnoredPaths": 661,
+      "trackedAndUntrackedNonIgnoredPaths": 670,
       "excludedPrefix": "docs/review/dsh-parity-remediation-2026-12-17/",
       "excludedPaths": [
         "docs/review/dsh-behavioral-parity-remediation-closure.md",
@@ -61,7 +61,7 @@
   },
   "environment": {
     "mode": "explicit minimal scratch environment (15 observed keys; non-L8 gh telemetry disabled)",
-    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-rkx8kexv/project",
+    "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-ymjmdkm7/project",
     "envWhitelist": [
       "CLAUDE_CONFIG_DIR",
       "DSH_HOME",
@@ -107,10 +107,10 @@
         "-e",
         "\nconst mods = process.argv.slice(1);\nconst out = {};\nfor (const spec of mods) {\n  try {\n    const m = await import(spec);\n    const vals = {};\n    for (const k of Object.keys(m).sort()) {\n      const v = m[k];\n      if (typeof v === \"function\") vals[k] = {\"type\":\"function\"};\n      else if (typeof v === \"string\" || typeof v === \"number\" || typeof v === \"boolean\" || v === null) vals[k] = {\"type\":typeof v,\"value\":v};\n      else if (Array.isArray(v)) vals[k] = {\"type\":\"array\",\"length\":v.length,\"sample\":v.slice(0,8).map(x => typeof x === \"object\" ? JSON.stringify(x).slice(0,160) : String(x))};\n      else if (typeof v === \"object\") vals[k] = {\"type\":\"object\",\"keys\":Object.keys(v).slice(0,64)};\n    }\n    out[spec.split(\"/\").pop()] = {\"loaded\":true,\"exports\":vals};\n  } catch (e) { out[spec.split(\"/\").pop()] = {\"loaded\":false,\"error\":String(e)}; }\n}\nconsole.log(JSON.stringify(out));\n",
         "--",
-        "file:///Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/adapters/dsh/lib/team.js"
+        "file:///Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/adapters/dsh/lib/team.js"
       ],
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-rkx8kexv/project",
-      "durationMs": 96,
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-ymjmdkm7/project",
+      "durationMs": 60,
       "exitCode": 0
     }
   ],
@@ -142,7 +142,7 @@
       }
     },
     "environment": {
-      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-rkx8kexv/project",
+      "cwd": "/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-parity-evidence-ymjmdkm7/project",
       "envKeys": [
         "CLAUDE_CONFIG_DIR",
         "DSH_HOME",
@@ -180,8 +180,8 @@
   "rawArtifacts": [
     {
       "path": "raw/EV-L6-004/runner-stdout.txt",
-      "bytes": 2600,
-      "sha256": "b3cf30e88733a36fc92cdcf8f5889582027e88bbc32d5a9467839a9967a6520a"
+      "bytes": 2603,
+      "sha256": "899f86a7dc1f4f6b69ce74947beb1cd8215c971a00bb5cfe202c32d7095e8d63"
     }
   ],
   "controls": {

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "kind": "dsh-parity-evidence-audit",
-  "generatedAtUtc": "2026-12-22T07:51:28Z",
-  "root": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
+  "generatedAtUtc": "2026-12-23T10:44:10Z",
+  "root": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
   "pass": true,
   "audit_pass": true,
   "schema_errors": 0,
@@ -29,8 +29,8 @@
   "archiveVerification": {
     "schemaVersion": 1,
     "kind": "parity-evidence-archive-verification",
-    "verifiedAtUtc": "2026-12-22T07:51:28Z",
-    "archiveRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
+    "verifiedAtUtc": "2026-12-23T10:44:10Z",
+    "archiveRoot": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/docs/review/dsh-parity-remediation-2026-12-17/evidence/runtime-witnesses",
     "archive_verify": true,
     "objectCount": 3,
     "receiptReferenceCount": 2,
@@ -45,10 +45,10 @@
         "readOnly": true
       },
       {
-        "path": "archive/scripts/56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
-        "name": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
-        "sha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
-        "bytes": 140493,
+        "path": "archive/scripts/dace483ad6ef60b23bb07cf4ff7e2147a69b9836bd3389a4d01e476098127d15",
+        "name": "dace483ad6ef60b23bb07cf4ff7e2147a69b9836bd3389a4d01e476098127d15",
+        "sha256": "dace483ad6ef60b23bb07cf4ff7e2147a69b9836bd3389a4d01e476098127d15",
+        "bytes": 142429,
         "mode": "0444",
         "hashMatchesName": true,
         "readOnly": true
@@ -66,17 +66,17 @@
     "receiptReferences": [
       {
         "receiptId": "EV-RUNTIME-D7-CALLS",
-        "sha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
-        "archivePath": "archive/scripts/56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
+        "sha256": "dace483ad6ef60b23bb07cf4ff7e2147a69b9836bd3389a4d01e476098127d15",
+        "archivePath": "archive/scripts/dace483ad6ef60b23bb07cf4ff7e2147a69b9836bd3389a4d01e476098127d15",
         "archivePresent": true,
-        "archiveSha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e"
+        "archiveSha256": "dace483ad6ef60b23bb07cf4ff7e2147a69b9836bd3389a4d01e476098127d15"
       },
       {
         "receiptId": "EV-RUNTIME-F01-ARMS",
-        "sha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
-        "archivePath": "archive/scripts/56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e",
+        "sha256": "dace483ad6ef60b23bb07cf4ff7e2147a69b9836bd3389a4d01e476098127d15",
+        "archivePath": "archive/scripts/dace483ad6ef60b23bb07cf4ff7e2147a69b9836bd3389a4d01e476098127d15",
         "archivePresent": true,
-        "archiveSha256": "56847a9c3a3e532af0d70fd71197546edf325a2670c92ead6005ca355c98d90e"
+        "archiveSha256": "dace483ad6ef60b23bb07cf4ff7e2147a69b9836bd3389a4d01e476098127d15"
       }
     ],
     "errors": []
