@@ -2667,6 +2667,8 @@ def _baseline(worktree: Path, *, fingerprint: dict | None = None) -> dict:
     cli = subprocess.run([sys.executable, "-m", "pact_harness", "version", "--json"], cwd=str(worktree), text=True, capture_output=True,
                          env={**os.environ, "PYTHONPATH": str(worktree / "python/src")})
     import pact_harness
+    from pact_harness.vendor import load_pin
+    pinned = load_pin(worktree)
     pkg_version = str(getattr(pact_harness, "__version__", "unknown"))
     version_data = None
     if cli.returncode == 0:
@@ -2682,7 +2684,7 @@ def _baseline(worktree: Path, *, fingerprint: dict | None = None) -> dict:
     return {
         "worktree": str(worktree.resolve()), "head": git("rev-parse", "HEAD"),
         "vendorCommit": git("-C", "vendor/pact-plugin", "rev-parse", "HEAD"),
-        "pactVersion": "4.9.5", "hooksManifestSha256": _sha_file(manifest),
+        "pactVersion": pinned.pact_version, "hooksManifestSha256": _sha_file(manifest),
         "manifestSha256": _sha_file(manifest), "frameworkVersion": "%s %s" % ("pact_harness", pkg_version),
         "hostVersion": host_info["version"], "hostArtifact": host_info,
         "versionCli": version_data, "sourceTreeDirtyAtRun": bool(status),

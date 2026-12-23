@@ -13,85 +13,160 @@
     }
   ],
   "evidenceClass": "fresh_deterministic_probe",
-  "startedAtUtc": "2026-12-22T07:48:58Z",
-  "endedAtUtc": "2026-12-22T07:49:05Z",
+  "startedAtUtc": "2026-12-23T12:05:56Z",
+  "endedAtUtc": "2026-12-23T12:05:59Z",
   "baseline": {
-    "head": "81b8c7e2e969258da0562605cf88e554f34aaab7",
-    "vendorCommit": "edfea49920a29789717c31c856e79e591fe76ab4",
-    "pactVersion": "4.9.5",
+    "head": "f72a58898b6908eefdf7f7346b34060e946cab91",
+    "vendorCommit": "c56c722b56cd37ea0517ef1e0ddc431a9ecfc8a9",
+    "pactVersion": "4.9.9",
     "hooksManifestSha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57",
     "frameworkVersion": "0.12.0",
     "hostVersion": "0.3.0-rc.4"
   },
   "environment": {
-    "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
     "envWhitelist": [
+      "AUTOJUMP_ERROR_PATH",
+      "AUTOJUMP_SOURCED",
+      "AWS_PROFILE",
+      "BILLION_CONTEXT_NATIVE",
+      "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING",
+      "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
       "CLAUDE_CONFIG_DIR",
+      "COMMAND_MODE",
+      "DEVBOX_PROFILE",
+      "DEVBOX_REGION",
+      "DEVELOPMENT_TEAM",
+      "DIRENV_DIFF",
+      "DIRENV_DIR",
+      "DIRENV_FILE",
+      "DIRENV_WATCHES",
       "DSH_HOME",
+      "DSH_INSTALL_DIR",
+      "DSH_NODE_EXECUTABLE",
+      "DSH_PROFILE",
+      "DSH_PROFILE_DIR",
+      "DSH_SESSION_ID",
+      "DSH_SHELL",
+      "DSH_WEB_URL",
+      "ELECTRON_RUN_AS_NODE",
+      "E_REL",
+      "FZF_BASE",
+      "FZF_DEFAULT_COMMAND",
+      "GIT_PAGER",
+      "GPG_TTY",
       "HOME",
+      "HOMEBREW_CELLAR",
+      "HOMEBREW_PREFIX",
+      "HOMEBREW_REPOSITORY",
+      "HOMEBREW_REQUIRE_TAP_TRUST",
+      "INFOPATH",
+      "KIMI_CODE_EXPERIMENTAL_FLAG",
+      "KIMI_DISABLE_TELEMETRY",
+      "KIMI_MODEL_ADAPTIVE_THINKING",
+      "KIMI_MODEL_CAPABILITIES",
+      "KIMI_MODEL_DEFAULT_THINKING",
+      "KIMI_MODEL_MAX_OUTPUT_SIZE",
+      "KIMI_MODEL_THINKING_EFFORT",
+      "KIMI_MODEL_THINKING_KEEP",
+      "KIMI_MODEL_THINKING_MODE",
       "LANG",
+      "LC_ALL",
+      "LESS",
+      "LOGNAME",
+      "LSCOLORS",
+      "LS_COLORS",
+      "LaunchInstanceID",
+      "MANPATH",
+      "MallocNanoZone",
+      "NO_COLOR",
+      "N_PREFIX",
+      "OLDPWD",
+      "OSLogRateLimit",
+      "PACT_AUTONOMOUS_SCOPE_DETECTION",
+      "PACT_DISPATCH_VARIETY_MODE",
+      "PACT_FROZEN_AUDIT_ROOT",
       "PACT_HOME",
       "PACT_PLUGIN_ROOT",
+      "PACT_PR_GREEDY_FIX",
+      "PAGER",
       "PATH",
+      "PWD",
+      "PYENV_ROOT",
+      "PYENV_SHELL",
+      "PYENV_VIRTUALENV_INIT",
       "PYTHONDONTWRITEBYTECODE",
       "PYTHONPATH",
+      "RBENV_SHELL",
+      "SECURITYSESSIONID",
+      "SHELL",
+      "SHLVL",
+      "SSH_AUTH_SOCK",
+      "TERM",
+      "TERMINFO",
       "TMPDIR",
+      "TREE_COLORS",
+      "USER",
       "XDG_CACHE_HOME",
       "XDG_CONFIG_HOME",
       "XDG_DATA_HOME",
       "XDG_STATE_HOME",
+      "XPC_FLAGS",
+      "XPC_SERVICE_NAME",
+      "_",
+      "__CFBundleIdentifier",
       "__CF_USER_TEXT_ENCODING"
     ],
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
     "scratchIsolation": "fresh /tmp scratch; live profiles and pact state untouched"
   },
   "inputs": {
-    "worktree": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+    "worktree": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
     "installedAsar": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar",
     "installedAsarSha256": "900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314",
     "pinnedHookSources": {
       "hooks.json": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/hooks.json",
         "bytes": 7523,
         "sha256": "de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57"
       },
       "track_files.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/track_files.py",
         "bytes": 23820,
         "sha256": "21688d133bf5301882c4788ff950b8c9aab3168e7aaab9f188f0f867f9854d73"
       },
       "file_tracker.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/file_tracker.py",
         "bytes": 9669,
         "sha256": "812a88ab7a78debe4fa22c78805267b9704d7cc3c3e0d6af09b8b9b08dbe02e9"
       },
       "validate_handoff.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/validate_handoff.py",
         "bytes": 17776,
         "sha256": "4b7cec368f5a6e7f514418cfe24c344ac7ece8e2e7ab25e5042faf0e5b25b3ca"
       },
       "acceptance_stall_gate.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_gate.py",
         "bytes": 110181,
         "sha256": "b225280036e7338b425a0e9bc68caa879340f4ef2801e229ebd481a86a6597bf"
       },
       "acceptance_stall_launcher.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/acceptance_stall_launcher.py",
         "bytes": 1118,
         "sha256": "6b89932342132c30a08dda1d8eac2a2f11b4d721a269a1150262885308cde252"
       },
       "stop_background_gate.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/stop_background_gate.py",
         "bytes": 2602,
         "sha256": "2b712bd9f62ce6aaae6715d1476f24a03bd71b7d71503ee8e05fa2c06d800080"
       },
       "shared/turn_end_jobs.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_jobs.py",
         "bytes": 2501,
         "sha256": "6df321817f913b0c08f8f58312401a0bf6103ab779ca4f472ce52766e2b24ef0"
       },
       "shared/turn_end_gate.py": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/vendor/pact-plugin/pact-plugin/hooks/shared/turn_end_gate.py",
         "bytes": 22388,
         "sha256": "017b66d0c688b73936d9ccec2b5ef92b12c956bc312fd5d279648b042a8fcf60"
       }
@@ -103,16 +178,16 @@
         "sha256": "ca23daee69cf185dd1264303ee9dbe16eaee82abd621653f0db4dff31ab05010"
       },
       "index.js": {
-        "bytes": 151289,
-        "sha256": "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"
+        "bytes": 154536,
+        "sha256": "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"
       },
       "lib/decisions.js": {
         "bytes": 29294,
         "sha256": "d7adcc4bc0dfafc28673412feb555dfd9841bd98f8ea269c1f41183f80c44f5e"
       },
       "lib/events.js": {
-        "bytes": 15611,
-        "sha256": "3a7be7c754585397f755155ecd6ec0931aa5ade62a0ea36226629593a9b9b513"
+        "bytes": 16295,
+        "sha256": "f9938fe49ea90e14b930c1040081d4876bd9d5835342ae8c28bf0edecb87c791"
       },
       "lib/forge_readiness.js": {
         "bytes": 23317,
@@ -159,8 +234,8 @@
     "liveLlmCalls": 0
   },
   "oracle": {
-    "provenance": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
-    "provenanceSha256": "e862a5cb93ffca4e9b1ac686867343b91207e45ef704bbf72e6fb3ed0774d038",
+    "provenance": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
+    "provenanceSha256": "b09dd2906aaee9e606d3f30d998f85a683c9e36b70d317bc16a822db1b845af0",
     "archiveVerifier": "tools.parity_evidence.archive.verify_archive",
     "frozenOldReceiptHashesRecomputed": true,
     "freshL8ReceiptSchema": "tools.parity_evidence.receipts.validate_receipt"
@@ -168,15 +243,15 @@
   "commands": [
     {
       "argv": [
-        "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
-        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_evidence/cli.py",
+        "/Users/mj/.pyenv/versions/3.14.6/bin/python",
+        "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/tools/parity_evidence/cli.py",
         "boundaries",
         "--out",
-        "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence"
+        "docs/review/dsh-parity-remediation-2026-12-17/evidence"
       ],
-      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+      "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
       "exitCode": 0,
-      "durationMs": 6065.5
+      "durationMs": 3659.3
     }
   ],
   "expected": {
@@ -206,34 +281,109 @@
   },
   "observed": {
     "environment": {
-      "cwd": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21",
+      "cwd": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9",
       "envKeys": [
+        "AUTOJUMP_ERROR_PATH",
+        "AUTOJUMP_SOURCED",
+        "AWS_PROFILE",
+        "BILLION_CONTEXT_NATIVE",
+        "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING",
+        "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
         "CLAUDE_CONFIG_DIR",
+        "COMMAND_MODE",
+        "DEVBOX_PROFILE",
+        "DEVBOX_REGION",
+        "DEVELOPMENT_TEAM",
+        "DIRENV_DIFF",
+        "DIRENV_DIR",
+        "DIRENV_FILE",
+        "DIRENV_WATCHES",
         "DSH_HOME",
+        "DSH_INSTALL_DIR",
+        "DSH_NODE_EXECUTABLE",
+        "DSH_PROFILE",
+        "DSH_PROFILE_DIR",
+        "DSH_SESSION_ID",
+        "DSH_SHELL",
+        "DSH_WEB_URL",
+        "ELECTRON_RUN_AS_NODE",
+        "E_REL",
+        "FZF_BASE",
+        "FZF_DEFAULT_COMMAND",
+        "GIT_PAGER",
+        "GPG_TTY",
         "HOME",
+        "HOMEBREW_CELLAR",
+        "HOMEBREW_PREFIX",
+        "HOMEBREW_REPOSITORY",
+        "HOMEBREW_REQUIRE_TAP_TRUST",
+        "INFOPATH",
+        "KIMI_CODE_EXPERIMENTAL_FLAG",
+        "KIMI_DISABLE_TELEMETRY",
+        "KIMI_MODEL_ADAPTIVE_THINKING",
+        "KIMI_MODEL_CAPABILITIES",
+        "KIMI_MODEL_DEFAULT_THINKING",
+        "KIMI_MODEL_MAX_OUTPUT_SIZE",
+        "KIMI_MODEL_THINKING_EFFORT",
+        "KIMI_MODEL_THINKING_KEEP",
+        "KIMI_MODEL_THINKING_MODE",
         "LANG",
+        "LC_ALL",
+        "LESS",
+        "LOGNAME",
+        "LSCOLORS",
+        "LS_COLORS",
+        "LaunchInstanceID",
+        "MANPATH",
+        "MallocNanoZone",
+        "NO_COLOR",
+        "N_PREFIX",
+        "OLDPWD",
+        "OSLogRateLimit",
+        "PACT_AUTONOMOUS_SCOPE_DETECTION",
+        "PACT_DISPATCH_VARIETY_MODE",
+        "PACT_FROZEN_AUDIT_ROOT",
         "PACT_HOME",
         "PACT_PLUGIN_ROOT",
+        "PACT_PR_GREEDY_FIX",
+        "PAGER",
         "PATH",
+        "PWD",
+        "PYENV_ROOT",
+        "PYENV_SHELL",
+        "PYENV_VIRTUALENV_INIT",
         "PYTHONDONTWRITEBYTECODE",
         "PYTHONPATH",
+        "RBENV_SHELL",
+        "SECURITYSESSIONID",
+        "SHELL",
+        "SHLVL",
+        "SSH_AUTH_SOCK",
+        "TERM",
+        "TERMINFO",
         "TMPDIR",
+        "TREE_COLORS",
+        "USER",
         "XDG_CACHE_HOME",
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
+        "XPC_FLAGS",
+        "XPC_SERVICE_NAME",
+        "_",
+        "__CFBundleIdentifier",
         "__CF_USER_TEXT_ENCODING"
       ]
     },
     "kind": "dsh-parity-a23-external-evidence-absence-provenance",
     "sourceHashes": {
       "provenance": {
-        "path": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
-        "sha256": "e862a5cb93ffca4e9b1ac686867343b91207e45ef704bbf72e6fb3ed0774d038"
+        "path": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
+        "sha256": "b09dd2906aaee9e606d3f30d998f85a683c9e36b70d317bc16a822db1b845af0"
       },
       "boundariesOrchestrator": {
         "path": "tools/parity_evidence/boundaries.py",
-        "sha256": "27442675885d5deebdfaa0c2965ee144aed0194f37cbe538b6fa18b5e70fdd52"
+        "sha256": "f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146"
       },
       "freshL8Receipts": [
         {
@@ -241,46 +391,46 @@
           "supersedes": "RCPT-L8-015",
           "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
           "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-          "receiptSha256": "ec0c908bb97fc51f5da25024e871bfededd770990ffbe25a159768f7e2501921"
+          "receiptSha256": "eb92b0fe70982338ce8a28be169837a2d30db3af319911ba7da8031b955aa960"
         },
         {
           "receiptId": "EV-L8-016",
           "supersedes": "RCPT-L8-016",
           "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
           "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-          "receiptSha256": "3a45f1b3aad33bc482078e84ca0715b5aa09e86b17d60707158374e4e2ca4ba1"
+          "receiptSha256": "a6a92e729e0d9f7afa1ef45ac34a24e2fc7792ed0a8eaeda16b1b88fdce28cff"
         },
         {
           "receiptId": "EV-L8-017",
           "supersedes": "RCPT-L8-017",
           "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
           "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-          "receiptSha256": "977500f734de4f9bc232964ecb9e6462eba7fc4d4babc2796e6367eafe967f48"
+          "receiptSha256": "3f5ca7d8581fb3f5138bcc26c8d7e8d179e5c6cafa85f07fdf42ecc1e0a0e0fe"
         },
         {
           "receiptId": "EV-L8-018",
           "supersedes": "RCPT-L8-018",
           "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
           "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-          "receiptSha256": "416af2ea5d7467443a19f874cd48a1c3e5c0d29d1c4b2f6b73646cdbfb44e4f9"
+          "receiptSha256": "33d1270d015ebf1cf0b4e7bb2cc50e667a7f5f7a11f0347bf65021a45d5b81bf"
         },
         {
           "receiptId": "EV-L8-019",
           "supersedes": "RCPT-L8-019",
           "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
           "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-          "receiptSha256": "29dc337b6947537d0fba0b2c6655f0ae88f8920d1292b658f0ea69e55dac0a77"
+          "receiptSha256": "ff357a5777bac4d4ac186b6cf83495a28376386bb81b40ea1662304ae04d2bb7"
         }
       ]
     },
-    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python3 /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/tools/parity_evidence/cli.py boundaries --out /Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence",
-    "timestamp": "2026-12-22T07:49:05Z",
+    "command": "/Users/mj/.pyenv/versions/3.14.6/bin/python /Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/tools/parity_evidence/cli.py boundaries --out docs/review/dsh-parity-remediation-2026-12-17/evidence",
+    "timestamp": "2026-12-23T12:05:59Z",
     "observation": {
       "provenance": {
-        "root": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence",
-        "provenancePath": "/Users/mj/Sites/pact-harness/.worktrees/dsh-pr64-ci-fix-2026-12-21/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
-        "provenanceSha256": "e862a5cb93ffca4e9b1ac686867343b91207e45ef704bbf72e6fb3ed0774d038",
-        "generatedAtUtc": "2026-12-22T07:38:52Z",
+        "root": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/docs/review/dsh-parity-remediation-2026-12-17/evidence",
+        "provenancePath": "/Users/mj/Sites/pact-harness/.agents/worktrees/absorb-upstream-v4-9-9/docs/review/dsh-parity-remediation-2026-12-17/evidence/provenance/ext-evidence.json",
+        "provenanceSha256": "b09dd2906aaee9e606d3f30d998f85a683c9e36b70d317bc16a822db1b845af0",
+        "generatedAtUtc": "2026-12-23T12:05:46Z",
         "frozenEvidenceRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16/docs/review/dsh-behavioral-parity-2026-12-16",
         "declaredProvenanceFrozenEvidenceRoot": "/Users/mj/Sites/pact-harness/.worktrees/dsh-behavioral-parity-analysis-2026-12-16/docs/review/dsh-behavioral-parity-2026-12-16",
         "fixtureRootIndependentlyMaterialized": false,
@@ -550,41 +700,41 @@
             "supersedes": "RCPT-L8-015",
             "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
             "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-            "receiptSha256": "ec0c908bb97fc51f5da25024e871bfededd770990ffbe25a159768f7e2501921"
+            "receiptSha256": "eb92b0fe70982338ce8a28be169837a2d30db3af319911ba7da8031b955aa960"
           },
           {
             "receiptId": "EV-L8-016",
             "supersedes": "RCPT-L8-016",
             "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
             "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-            "receiptSha256": "3a45f1b3aad33bc482078e84ca0715b5aa09e86b17d60707158374e4e2ca4ba1"
+            "receiptSha256": "a6a92e729e0d9f7afa1ef45ac34a24e2fc7792ed0a8eaeda16b1b88fdce28cff"
           },
           {
             "receiptId": "EV-L8-017",
             "supersedes": "RCPT-L8-017",
             "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
             "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-            "receiptSha256": "977500f734de4f9bc232964ecb9e6462eba7fc4d4babc2796e6367eafe967f48"
+            "receiptSha256": "3f5ca7d8581fb3f5138bcc26c8d7e8d179e5c6cafa85f07fdf42ecc1e0a0e0fe"
           },
           {
             "receiptId": "EV-L8-018",
             "supersedes": "RCPT-L8-018",
             "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
             "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-            "receiptSha256": "416af2ea5d7467443a19f874cd48a1c3e5c0d29d1c4b2f6b73646cdbfb44e4f9"
+            "receiptSha256": "33d1270d015ebf1cf0b4e7bb2cc50e667a7f5f7a11f0347bf65021a45d5b81bf"
           },
           {
             "receiptId": "EV-L8-019",
             "supersedes": "RCPT-L8-019",
             "scriptSha256": "72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
             "archivePath": "archive/scripts/72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975",
-            "receiptSha256": "29dc337b6947537d0fba0b2c6655f0ae88f8920d1292b658f0ea69e55dac0a77"
+            "receiptSha256": "ff357a5777bac4d4ac186b6cf83495a28376386bb81b40ea1662304ae04d2bb7"
           }
         ],
         "archiveVerification": {
           "archive_verify": true,
-          "objectCount": 46,
-          "receiptReferenceCount": 70,
+          "objectCount": 48,
+          "receiptReferenceCount": 68,
           "declaredHistoricalObjectsAbsent": true
         },
         "noFabricatedBytes": true
@@ -647,7 +797,7 @@
     {
       "path": "raw/EV-BOUND-EVIDENCE/provenance.ext-evidence.json",
       "bytes": 21968,
-      "sha256": "e862a5cb93ffca4e9b1ac686867343b91207e45ef704bbf72e6fb3ed0774d038"
+      "sha256": "b09dd2906aaee9e606d3f30d998f85a683c9e36b70d317bc16a822db1b845af0"
     }
   ],
   "controls": {
@@ -687,15 +837,15 @@
   "supersedes": null,
   "script": {
     "path": "tools/parity_evidence/boundaries.py",
-    "sha256": "27442675885d5deebdfaa0c2965ee144aed0194f37cbe538b6fa18b5e70fdd52",
-    "archivePath": "archive/scripts/27442675885d5deebdfaa0c2965ee144aed0194f37cbe538b6fa18b5e70fdd52",
-    "bytes": 153317,
+    "sha256": "f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146",
+    "archivePath": "archive/scripts/f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146",
+    "bytes": 153733,
     "mode": "0444"
   },
   "tool": {
     "name": "boundaries.py",
     "version": "3.14.6",
-    "executable": "/Users/mj/.pyenv/versions/3.14.6/bin/python3",
-    "sha256": "27442675885d5deebdfaa0c2965ee144aed0194f37cbe538b6fa18b5e70fdd52"
+    "executable": "/Users/mj/.pyenv/versions/3.14.6/bin/python",
+    "sha256": "f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146"
   }
 }

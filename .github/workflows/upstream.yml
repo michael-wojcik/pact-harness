@@ -127,8 +127,9 @@ jobs:
 
 
       # The mechanical part only, and only for L0/L1 changes: open a pull request
-      # with pin, manifest, baseline, version and changelog. It never merges and
-      # never tags; a human does both. Off unless AUTO_BUMP=true.
+      # with pin, manifest, baseline, version and changelog. It never merges or
+      # tags. A human reviews and merges; after merge, the release workflow
+      # automatically tags the release and publishes it. Off unless AUTO_BUMP=true.
       - name: Prepare an L0/L1 bump pull request
         id: bump
         if: always() && vars.AUTO_BUMP == 'true'

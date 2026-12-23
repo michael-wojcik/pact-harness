@@ -15,6 +15,7 @@ const PYTHON = pythonArg || process.execPath;
 const ASAR = '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar';
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const readText = (p) => fs.readFileSync(p, 'utf8');
+const PINNED_PACT_VERSION = String(JSON.parse(readText(path.join(WT, 'harness/pact-pin.json'))).pactVersion);
 const writeJson = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v, null, 2) + '\n'); };
 
 export function parseAsar(file) {
@@ -629,7 +630,7 @@ async function d08Control() {
       inputObjectNotMutatedByAdapter: JSON.stringify(richInfo) === inputSnapshot,
       installedTokenScanZeroForClaudeCodeChannelFields: Object.values(result.tokenScan.counts).every((n) => n === 0),
     };
-    return { boundary: 'installed-host API surface absence + pinned v4.9.5 source + real adapter handler and real worker', event: event, sentInputKeys: Object.keys(richInfo), forwardedPayloadKeys: Object.keys(payload), discardedFields: discarded, discardedValues: { transcript_path: transcriptSentinel, last_assistant_message: [messageSentinel], backgroundTasks: [tasksSentinel] }, evaluationEnvelope: evaluated?.envelope ?? null, warnings: logs.warn, checks, pass: Object.values(checks).every(Boolean), warningText: 'External DSH boundary (documented product limit): the installed host exposes no Claude-Code SubagentStop hook-control channel or hook_event_name/stop_hook_active/transcript/last_assistant_message/background_tasks inputs. DSH subagent/end is observe-only; PACT validates only the forwarded provider/stopReason declaration boundary and does not receive those inputs. validate_handoff cannot inspect the discarded transcript, last message or background jobs on DSH. Keep HANDOFF validation as an explicit adapter boundary; do not claim transcript, last-assistant-message, background-task or stop-loop inputs reach validate_handoff.', workerWarnings };
+    return { boundary: `installed-host API surface absence + pinned PACT v${PINNED_PACT_VERSION} source + real adapter handler and real worker`, event: event, sentInputKeys: Object.keys(richInfo), forwardedPayloadKeys: Object.keys(payload), discardedFields: discarded, discardedValues: { transcript_path: transcriptSentinel, last_assistant_message: [messageSentinel], backgroundTasks: [tasksSentinel] }, evaluationEnvelope: evaluated?.envelope ?? null, warnings: logs.warn, checks, pass: Object.values(checks).every(Boolean), warningText: 'External DSH boundary (documented product limit): the installed host exposes no Claude-Code SubagentStop hook-control channel or hook_event_name/stop_hook_active/transcript/last_assistant_message/background_tasks inputs. DSH subagent/end is observe-only; PACT validates only the forwarded provider/stopReason declaration boundary and does not receive those inputs. validate_handoff cannot inspect the discarded transcript, last message or background jobs on DSH. Keep HANDOFF validation as an explicit adapter boundary; do not claim transcript, last-assistant-message, background-task or stop-loop inputs reach validate_handoff.', workerWarnings };
   } finally { await worker.stop(); }
 }
 

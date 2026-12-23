@@ -897,6 +897,75 @@ def _build_http_request(url: str, headers: Mapping[str, str] | None) -> tuple[st
     return host, port, scheme == "https", ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
 
 
+def _validate_response_framing(response: Any, url: str, status: int) -> int | None:
+    """Reject malformed or ambiguous HTTP framing before using the response.
+
+    Return the validated Content-Length in bytes when that framing is used, or
+    None for exact chunked or connection-close framing. Multiple Content-Length
+    fields or list members are accepted only when every value is ASCII decimal
+    digits representing the same number. Transfer-Encoding is accepted only as
+    one exact case-insensitive chunked token with no Content-Length, and is
+    never allowed on an HTTP 204 response (RFC 9110 forbids content there).
+    """
+    headers = getattr(response, "msg", None)
+    if headers is None or not callable(getattr(headers, "get_all", None)):
+        raise ReleaseError(f"HTTP response for {url} has no parsed headers")
+    defects = getattr(headers, "defects", None)
+    if defects is None:
+        raise ReleaseError(f"HTTP response for {url} has no header defect list")
+    if defects:
+        detail = "; ".join(str(defect) for defect in defects)
+        raise ReleaseError(f"malformed HTTP response headers from {url}: {detail}")
+
+    transfer_encodings = headers.get_all("Transfer-Encoding")
+    content_lengths = headers.get_all("Content-Length")
+    if transfer_encodings is not None:
+        if status == 204:
+            raise ReleaseError(
+                f"invalid Transfer-Encoding for HTTP 204 from {url}: 204 responses cannot use a transfer coding"
+            )
+        if content_lengths is not None:
+            raise ReleaseError(
+                f"ambiguous HTTP response framing from {url}: both Transfer-Encoding and Content-Length"
+            )
+        if (
+            not isinstance(transfer_encodings, list)
+            or len(transfer_encodings) != 1
+            or not isinstance(transfer_encodings[0], str)
+            or transfer_encodings[0].strip(" \t").lower() != "chunked"
+        ):
+            raise ReleaseError(f"unsupported HTTP Transfer-Encoding from {url}: {transfer_encodings!r}")
+        if getattr(response, "chunked", None) is not True or getattr(response, "length", None) is not None:
+            raise ReleaseError(f"inconsistent chunked HTTP framing from {url}")
+        return None
+
+    if content_lengths is not None:
+        canonical_values: list[str] = []
+        for raw_value in content_lengths:
+            if not isinstance(raw_value, str):
+                raise ReleaseError(f"invalid Content-Length header from {url}: {raw_value!r}")
+            for item in raw_value.split(","):
+                digits = item.strip(" \t")
+                if not digits or re.fullmatch(r"[0-9]+", digits) is None:
+                    raise ReleaseError(f"invalid Content-Length header from {url}: {raw_value!r}")
+                canonical_values.append(digits.lstrip("0") or "0")
+        if not canonical_values:
+            raise ReleaseError(f"invalid Content-Length header from {url}: {content_lengths!r}")
+        if any(value != canonical_values[0] for value in canonical_values):
+            raise ReleaseError(f"conflicting Content-Length headers from {url}: {content_lengths!r}")
+        try:
+            length = int(canonical_values[0])
+        except ValueError as exc:
+            raise ReleaseError(f"invalid Content-Length header from {url}: {content_lengths!r}") from exc
+        if getattr(response, "chunked", None) is not False:
+            raise ReleaseError(f"inconsistent Content-Length HTTP framing from {url}")
+        return length
+
+    if getattr(response, "chunked", False) is not False:
+        raise ReleaseError(f"inconsistent HTTP framing from {url}")
+    return None
+
+
 def _read_bounded_body(
     response: Any,
     budget: _HttpBudget,
@@ -989,9 +1058,14 @@ def http_get(
     non-2xx or 3xx byte), or completes parsing at/after it, is a transient
     timeout instead. A backwards or non-finite monotonic clock never extends
     the budget: high-water observations are retained and non-finite readings
-    fail closed. Residual: DNS resolution and an OS call that ignores its socket
-    timeout cannot be preempted by synchronous Python. Connections are direct
-    origin connections (environment HTTP proxy variables are not used).
+    fail closed. Certificate verification failures are permanent errors, not
+    retryable transport failures. Malformed headers and ambiguous or
+    unsupported response framing are rejected before status classification so
+    the bounded reader always uses a validated framing. Transfer-Encoding on
+    an HTTP 204 response is permanently rejected before any body read. Residual: DNS
+    resolution and an OS call that ignores its socket timeout cannot be
+    preempted by synchronous Python. Connections are direct origin connections
+    (environment HTTP proxy variables are not used).
     """
     if (
         not isinstance(timeout, (int, float))
@@ -1032,15 +1106,26 @@ def http_get(
         # receipt at or after the deadline is never a final classification.
         budget.remaining("response status and headers")
         status = int(response.status)
+        framing_length = _validate_response_framing(response, url, status)
         if 300 <= status < 400:
             raise ReleaseError(f"redirect refused for {url}: HTTP {status}")
         if not 200 <= status < 300:
             return HttpResponse(status, b"")
+        if status == 204:
+            if framing_length not in (None, 0):
+                raise ReleaseError(f"invalid Content-Length for HTTP 204 from {url}")
+            response.length = 0
+        elif framing_length is not None:
+            # http.client does not combine a comma-list Content-Length itself.
+            # Install the already validated exact byte count before reading.
+            response.length = framing_length
         body = _read_bounded_body(response, budget, url, timeout)
         budget.remaining("response read")
         return HttpResponse(status, body)
     except ReleaseError:
         raise
+    except ssl.SSLCertVerificationError as exc:
+        raise ReleaseError(f"TLS certificate verification failed for {url}: {exc}") from exc
     except (TimeoutError, OSError, http.client.HTTPException) as exc:
         budget.remaining("response receipt or transport")
         raise TransientRegistryError(f"registry/API request failed for {url}: {exc}") from exc

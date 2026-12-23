@@ -100,7 +100,7 @@ P8_DELIVERED_COLLECTED = 914
 P8_DELIVERED_PASSED = 913
 P8_DELIVERED_SKIPPED = 1
 P8_DELIVERED_TEST_DELTA = P8_DELIVERED_COLLECTED - P8_PRE_SLICE_BASELINE
-P8_COLLECTED = 2332  # re-measured on the PR #65 automatic-release-on-merge candidate worktree after the PR #65 round-2 release-lane tests and truth-alignment edits (the declared default-firing skip inventory is unchanged): fresh `pytest --collect-only -q python/tests -p no:cacheprovider` reported 2332 tests collected
+P8_COLLECTED = 2406  # freshly re-measured after merging origin/main v4.9.9 into the PR #65 automatic-release-on-merge worktree (the declared skip inventory is unchanged): pytest --collect-only -q python/tests -p no:cacheprovider reported 2406 tests collected
 
 #: G-64: one counted default-firing skip (the opt-in live-store leg). The
 #: registry is resolved against the tree by the tests below; the counted set is

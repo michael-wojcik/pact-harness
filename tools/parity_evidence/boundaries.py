@@ -421,12 +421,12 @@ def _next_contains(lines: list[str], start: int, needle: str, label: str) -> int
 
 
 def validate_pinned_sources(hooks_root: Path, pinned: Any) -> dict[str, dict[str, Any]]:
-    """Bind every cited pinned hook source to its on-disk bytes and v4.9.5 hash."""
+    """Bind every cited pinned hook source to its on-disk bytes and pinned expected hash."""
     hooks_root = Path(hooks_root).resolve()
     _require(isinstance(pinned, dict) and isinstance(pinned.get("sources"), dict), "pinned source report missing")
     reported = pinned["sources"]
     _require(set(reported) == set(PINNED_EXPECTED_SHA256),
-             "pinned source inventory differs from the pinned v4.9.5 citation set")
+             "pinned source inventory differs from the pinned citation set")
     validated: dict[str, dict[str, Any]] = {}
     for name, expected in PINNED_EXPECTED_SHA256.items():
         meta = reported.get(name)
@@ -438,7 +438,7 @@ def validate_pinned_sources(hooks_root: Path, pinned: Any) -> dict[str, dict[str
         data = path.read_bytes()
         actual = hashlib.sha256(data).hexdigest()
         _require(meta.get("sha256") == actual, f"pinned source report hash mismatch: {name}")
-        _require(actual == expected, f"pinned source hash differs from pinned v4.9.5: {name}: {actual}")
+        _require(actual == expected, f"pinned source hash differs from pinned expected hash: {name}: {actual}")
         _require(meta.get("bytes") == len(data), f"pinned source byte count mismatch: {name}")
         validated[name] = {"path": str(path), "bytes": len(data), "sha256": actual}
     return validated
@@ -1445,10 +1445,12 @@ def _boundary_baseline(worktree: Path) -> dict[str, Any]:
     _require(version_proc.returncode == 0 and version_proc.stdout.strip(), "installed dsh --version failed")
     vendor_commit = pin.get("commit") or pin.get("pinnedCommit")
     _require(isinstance(vendor_commit, str) and vendor_commit, "pact pin vendor commit missing")
+    pact_version = pin.get("pactVersion")
+    _require(isinstance(pact_version, str) and pact_version, "pact pin version missing")
     return {
         "head": _git_head(worktree),
         "vendorCommit": vendor_commit,
-        "pactVersion": pin.get("pactVersion"),
+        "pactVersion": pact_version,
         "hooksManifestSha256": archive.sha256_file(hooks_manifest),
         "frameworkVersion": pkg.get("version"),
         "hostVersion": version_proc.stdout.strip().splitlines()[0],
@@ -1485,6 +1487,9 @@ def _write_mirror(root: Path, slug: str, receipt_id: str) -> str:
 def _receipt_common(root: Path, worktree: Path, baseline: dict[str, Any], started_at: str, ended_at: str,
                     *, script: dict[str, Any], commands: list[dict[str, Any]], state_diff: dict[str, Any],
                     raw_artifacts: list[dict[str, Any]], sanitization: dict[str, Any]) -> dict[str, Any]:
+    pinned_version = baseline.get("pactVersion")
+    pinned_hooks = (f"content-hashed vendored PACT {pinned_version} hooks"
+                    if isinstance(pinned_version, str) and pinned_version else "content-hashed vendored pinned PACT hooks")
     return {
         "lane": "BOUNDARIES",
         "started_at": started_at,
@@ -1494,7 +1499,7 @@ def _receipt_common(root: Path, worktree: Path, baseline: dict[str, Any], starte
                         "worktree": str(worktree), "scratchIsolation": "fresh /tmp scratch; no live profiles or pact state"},
         "inputs": {"worktree": str(worktree), "installedAsarPath": str(ASAR_PATH), "pinnedHooksRoot": str(worktree / "vendor/pact-plugin/pact-plugin/hooks"),
                    "readOnlyInstalledEvidence": True, "liveLlmCalls": 0},
-        "oracle": {"installedHost": "content-hashed installed ASAR sources read-only", "pinnedHooks": "content-hashed vendored v4.9.5 hooks",
+        "oracle": {"installedHost": "content-hashed installed ASAR sources read-only", "pinnedHooks": pinned_hooks,
                    "realWorker": "HarnessWorker real pinned launcher dispatch for adapter controls"},
         "commands": commands,
         "raw_artifacts": raw_artifacts,
@@ -1538,6 +1543,7 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
     # spawning the host probe, archiving scripts or writing raw artifacts.
     _require_official_real_provenance(root)
     baseline = _boundary_baseline(wt)
+    pinned_version = baseline["pactVersion"]
     script_host = arc.archive_script(HOST_PROBE, root, source_path="tools/parity_evidence/host_contract_probe.mjs")
     script_orch = arc.archive_script(Path(__file__).resolve(), root, source_path="tools/parity_evidence/boundaries.py")
     env = dict(os.environ)
@@ -1724,7 +1730,7 @@ def run_boundaries(out_dir: Path, worktree: Path | None = None) -> dict[str, Any
                           "Under separately controlled shadow and off modes, the same limited or hostile DTO is not refused: it reaches the real worker boundary with raw arguments untouched and no partial tracked path, and logs only an honest mode-labelled PATCH_TRACKING_LIMITED warning; no tracking or enforcement is claimed there. "
                           "Controls are synthetic canonical tool.pre events through the real adapter wire and real pinned worker, not a live installed-host tool invocation or filesystem edit. This is not an automatic multi-file tracker implementation.")
     emit("f07", "EV-BOUND-F07", ["EXT-F07"], [{"rowId": "EXT-F07", "aspect": "pinned-tracker-single-path-multi-target-boundary",
-          "statement": "Pinned v4.9.5 track_files.py/file_tracker.py accept only one hook-facing file_path per call. Controlled synthetic canonical installed rc.4 apply_patch DTO events are passed through the real adapter wire listener and real pinned Python worker; this is not a live installed-host invocation or file edit. The authoritative DTO input is input:string; optional non-addressing sandbox_permissions/justification strings are permitted. Single unambiguous Add/Update input is normalized to canonical Edit args.file_path for tracking and reaches the worker. Multi targets, delete, move/rename/copy, conflicting or extra own keys (including legacy patch, forged file_path and hostile dual-key input), missing/nonstring input and wrong-typed escalation are limited. Under worktree_guard enforce every limited installed DTO is refused before the worker/ask path with a strict host PreToolDecision {kind: deny, reason: PATCH_TRACKING_LIMITED + explicit split-into-single-Add/Update repair guidance}; no partial file_path, native raw args untouched, and one structured PATCH_TRACKING_LIMITED warning logged per case. Separately controlled shadow/off modes are NOT refused: limited DTOs reach the real worker boundary with only an honest mode-labelled warning, raw args unchanged, no partial tracked path and no enforcement claim. Native patch is not executed by this evidence."}],
+          "statement": "Pinned PACT v%s track_files.py/file_tracker.py accept only one hook-facing file_path per call. Controlled synthetic canonical installed rc.4 apply_patch DTO events are passed through the real adapter wire listener and real pinned Python worker; this is not a live installed-host invocation or file edit. The authoritative DTO input is input:string; optional non-addressing sandbox_permissions/justification strings are permitted. Single unambiguous Add/Update input is normalized to canonical Edit args.file_path for tracking and reaches the worker. Multi targets, delete, move/rename/copy, conflicting or extra own keys (including legacy patch, forged file_path and hostile dual-key input), missing/nonstring input and wrong-typed escalation are limited. Under worktree_guard enforce every limited installed DTO is refused before the worker/ask path with a strict host PreToolDecision {kind: deny, reason: PATCH_TRACKING_LIMITED + explicit split-into-single-Add/Update repair guidance}; no partial file_path, native raw args untouched, and one structured PATCH_TRACKING_LIMITED warning logged per case. Separately controlled shadow/off modes are NOT refused: limited DTOs reach the real worker boundary with only an honest mode-labelled warning, raw args unchanged, no partial tracked path and no enforcement claim. Native patch is not executed by this evidence." % pinned_version}],
          oracle={"installedPinnedHookSources": "hashed track_files.py + file_tracker.py + hooks.json + pinned stop_background_gate/turn_end guard sources", "realWorker": "real Python HarnessWorker tool.pre through adapter wire tools/pre-execute controlled synthetic canonical events in enforce, shadow and off modes", "checks": f07["checks"]},
          expected={"single-add": "installed {input} Add File single target -> normalized canonical Edit args.file_path src/only.txt; host allow; real worker observes tool.pre", "single-update": "installed {input} Update File single target -> normalized canonical Edit args.file_path src/existing.txt; host allow; real worker observes tool.pre",
                    "legitimateEscalation": "installed input DTO plus optional sandbox_permissions and justification strings -> host allow, worker input keeps raw DTO fields plus one file_path",

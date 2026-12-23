@@ -743,6 +743,46 @@ export function exportHarvestRoot(settings = {}, env = process.env, logger) {
   return { set: true, value: stateRoot };
 }
 
+/**
+ * Give the host process the lead session id PACT's watcher gate looks for.
+ *
+ * Hook children already receive CLAUDE_CODE_SESSION_ID from the worker, but an
+ * agent's own bash child inherits the host process environment, where the
+ * variable is absent. `pact_wait` names its watcher lock from that variable
+ * (`wait-<session>-<digest>.lock`), and `wait_filler_gate` scans for a lock
+ * under the lead frame's canonical `session_id`; without the variable the
+ * watcher writes `wait-<digest>.lock`, which the gate never opens, so END-W
+ * cannot fire (D-06 / C2).
+ *
+ * The value is the canonical id the hook frames carry -- the DSH
+ * `session-<uuid>` spelling stripped and sanitised exactly as
+ * `events.sessionIdOf()` does -- never the raw host id. The caller passes the
+ * env object so tests can use a copy. An explicit value is never overwritten:
+ * an operator- or host-provided value is authoritative, and a mismatch is
+ * logged loudly rather than silently corrected.
+ */
+export function exportSessionIdentity(leadSessionId, env = process.env, logger) {
+  if (!env || typeof env !== 'object') return { set: false, value: undefined };
+  const existing = env.CLAUDE_CODE_SESSION_ID;
+  const raw = typeof leadSessionId === 'string' ? leadSessionId.trim() : '';
+  const canonical = raw ? events.sanitizeId(events.stripSessionPrefix(raw), '') : '';
+  if (!canonical) {
+    logger?.warn?.('pact-dsh: no lead session id to export as CLAUDE_CODE_SESSION_ID');
+    return { set: false, value: existing };
+  }
+  if (existing) {
+    if (String(existing) !== canonical) {
+      logger?.warn?.(
+        'pact-dsh: CLAUDE_CODE_SESSION_ID is ' + String(existing) + ', not the lead session id ' + canonical + '; leaving it alone',
+      );
+    }
+    return { set: false, value: existing };
+  }
+  env.CLAUDE_CODE_SESSION_ID = canonical;
+  logger?.info?.('pact-dsh: exported CLAUDE_CODE_SESSION_ID=' + canonical);
+  return { set: true, value: canonical };
+}
+
 /** True when metadata carries a non-empty handoff object (the emitter's input). */
 function hasHandoff(metadata) {
   const handoff = metadata?.handoff;
@@ -2384,6 +2424,17 @@ export function wire(ctx, settings, deps) {
     const id = events.sanitizeId(events.stripSessionPrefix(session?.id));
     return Boolean(leadSessionId) && id === leadSessionId;
   };
+  // C2 (D-06): an agent-run bash child inherits the host process environment,
+  // so publish the canonical lead id hook frames carry as
+  // CLAUDE_CODE_SESSION_ID. `pact_wait` names its watcher lock from it and
+  // `wait_filler_gate` scans for that lead-session lock; both ends need the
+  // same canonical value. Only a lead's identity is published: a teammate's
+  // frame carries its own child session id and must not overwrite or seed it.
+  const publishLeadSessionIdentity = (agent) => {
+    if (!agent || events.roleOf(ctx, agent) !== 'lead') return;
+    const canonical = events.sessionIdOf(agent, '');
+    if (canonical) exportSessionIdentity(canonical, process.env, deps?.logger);
+  };
 
   // W-L2 ordering (lifecycle-lane finding): a waking delivery enters "running"
   // synchronously INSIDE the send that caused it, so the transition can land
@@ -2535,6 +2586,7 @@ export function wire(ctx, settings, deps) {
           // team/task appends land in the lead session only, so its teamId is a
           // second reliable lead capture (the first is the lead's agent/created).
           leadSessionId = events.sanitizeId(events.stripSessionPrefix(String(data.teamId)));
+          exportSessionIdentity(leadSessionId, process.env, deps?.logger);
         }
         const teamName = events.teamNameForSession(adminTeamId);
         observeTaskRevision(session, teamName, data.task);
@@ -2567,6 +2619,11 @@ export function wire(ctx, settings, deps) {
   });
 
   ctx.on('tools/pre-execute', async (exec, next) => {
+    // C2 fallback: if the lead was already created before this listener saw
+    // its agent/created (e.g. a resumed or reloaded bridge), its first tool
+    // call still publishes the identity before the tool -- or any bash child
+    // it launches -- runs.
+    publishLeadSessionIdentity(exec?.agent);
     const event = events.toolEvent('tool.pre', exec, ctx);
     // A07: a native patch is projected to the pinned single-path trackers only
     // when it unambiguously names one Add/Update File target. Every limited
@@ -2829,6 +2886,9 @@ export function wire(ctx, settings, deps) {
     // event carries a Session (no agent), so this is the reliable signal.
     if (payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
       leadSessionId = events.sessionIdOf(payload.agent);
+      // C2 (D-06): publish the canonical lead session id before the agent can
+      // run any tool, so a `pact_wait` watcher armed from its bash inherits it.
+      publishLeadSessionIdentity(payload.agent);
     }
     // The activation record is the doctor's live-state witness (F8): capture the
     // host's tool definitions when the LEAD agent is created so catalog drift and

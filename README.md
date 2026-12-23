@@ -375,7 +375,7 @@ An ordinary proven single-select click on an exact offered label, or an unambigu
 
 The `merge_guard_pre` matrix row keeps its actual `enforce`/`proven` runtime mode. Its human-maintained static promotion declaration is demoted to `eligible: false` with the explicit `archived-R38-receipt` blocker: the archived Round-38 official `EV-RUNTIME-F01-ARMS` receipt binds an earlier frozen delivery source tree and supplies no current-source promotion proof, and no current final official emitted-and-audited F01 receipt exists. The stored declaration is static governance metadata, never a dynamically computed result; stale or archived evidence never rewrites the declaration or live gate behavior. Promotion eligibility is human-maintained in the governance matrix, bound by owned docs and tests rather than enforced or verified by `audit_receipts`. The generic evidence audit validates receipt, schema, manifest, inventory, archive and closure structure only; it never reads `gate-matrix.json` or checks per-receipt gate coverage or promotion eligibility. `gates.py` checks static parity/blocker consistency only, not measured evidence coverage. Audit success therefore says nothing about whether promotion eligibility is declared or justified; missing, stale, unaudited, archived or mismatching evidence supplies no current proof, and owned tests, local candidate counts, superseded receipts or the archived Round-38 generation never supply current eligibility.
 
-Archived Round-38 artifacts are untrusted bytes until raw identity pins match: `evidence/manifest.json` is 241612 bytes with SHA-256 `302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7`; `evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json` is 404761 bytes with SHA-256 `9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625`; `evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json` is 193620 bytes with SHA-256 `5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1`; and `claims/claim-corrections.json` is 416887 bytes with SHA-256 `47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0` (all under `docs/review/dsh-parity-remediation-2026-12-17/`). The test-side freshness helper and its tests verify these exact raw hashes and sizes before parsing any archived artifact and fail closed on mismatch; this is a test trust guard, not a new production audit or gate check; a byte change, including a self-consistent rewrite that recomputes embedded hashes and labels so parsing succeeds, is rejected rather than trusted.
+Archived Round-38 artifacts are untrusted bytes until raw identity pins match: `evidence/manifest.json` is 243645 bytes with SHA-256 `f66703a9056fda1083cc254102d7e2223ccfde71e9c17a55cd240c018e645eb1`; `evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json` is 404634 bytes with SHA-256 `794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66`; `evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json` is 194850 bytes with SHA-256 `b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5`; and `claims/claim-corrections.json` is 436994 bytes with SHA-256 `3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905` (all under `docs/review/dsh-parity-remediation-2026-12-17/`). The test-side freshness helper and its tests verify these exact raw hashes and sizes before parsing any archived artifact and fail closed on mismatch; this is a test trust guard, not a new production audit or gate check; a byte change, including a self-consistent rewrite that recomputes embedded hashes and labels so parsing succeeds, is rejected rather than trusted.
 
 Every other refusing gate remains `shadow` and promotion-ineligible for the reasons recorded per row in the matrices; a matching deterministic runtime receipt does not promote a gate whose host control channel remains an external limit.
 
@@ -392,7 +392,7 @@ Python shim itself cannot start or exceeds the host deadline, Kimi fails open.
   2026-12-03**, a single file edit ran five hooks (six since the v4.9.4 absorb
   added `acceptance_stall_launcher`). Those first-run, steady-state and warm
   figures (4.1–4.8 s; 201–380 ms; 28–31 ms) are historical: they have not been
-  re-measured on PACT v4.9.5 and are not DSH runtime latency. See
+  re-measured on PACT v4.9.9 and are not DSH runtime latency. See
   [docs/latency.md](docs/latency.md).
 - **Counts.** Measured in an isolated hermetic `pact doctor` run on 2026-12-17
   (harness 0.11.1): 35 registrations on **13** manifest event names (PACT's
@@ -422,16 +422,17 @@ availability, because release publication does not rewrite these dated notes.
 The manifests and [CHANGELOG.md](CHANGELOG.md) in this tree prepare **v0.12.0**
 as the first automatic release candidate; when this release-lane snapshot was
 recorded on 2026-12-23, it had not yet been tagged, released or published.
-**PACT v4.9.5** (pin `edfea499`) remains the pinned, absorbed plugin: the
-absorption is not itself a PACT release and is not verified as a release, and
-v0.11.1's release evidence (or its upstream verification against the pinned
-tree) must never be read as PACT v4.9.5 release parity. See
+**PACT v4.9.9** (pin `c56c722b`) is absorbed as the pinned plugin, but it is
+**not released and not verified as a release**: the absorption is not itself a
+PACT release and is not verified as a release, and v0.11.1's release evidence
+(or its upstream verification against the pinned tree) must never be read as
+PACT v4.9.9 release parity or as evidence that v4.9.9 was released. See
 [CHANGELOG.md](CHANGELOG.md) and
-[docs/architecture/absorb-upstream-v4.9.5.md](docs/architecture/absorb-upstream-v4.9.5.md).
+[docs/architecture/absorb-upstream-v4.9.9.md](docs/architecture/absorb-upstream-v4.9.9.md).
 
-Four lanes guard it: contract (push, PR and branch dispatch: tests, pin
-invariant, early release-version and CHANGELOG-notes check on pull requests and
-branch dispatches, and upstream's own suite), release (every push to `main`:
+Four lanes guard it: contract (push, PR and non-main branch workflow_dispatch:
+tests, pin invariant, early release-version and CHANGELOG-notes check on pull
+requests and non-main branch dispatches, and upstream's own suite), release (every push to `main`:
 verify, build, create or verify the tag and GitHub release, then publish to
 PyPI and npm over OIDC when enabled), model-nightly (a real model-backed DSH
 session), and upstream (daily: upstream main still fits, plus the release loop
@@ -449,8 +450,8 @@ The upstream loop is automated as far as judgement allows:
   helper; a person merges it, and that merge into `main` triggers the automatic
   release lane — no manual tagging step is needed. If dispatching the auto-bump
   workflow fails, the helper writes opened=false with a visible reason and exits
-  nonzero; opened=true is reported only after a successful dispatch.
-- Release-lane configuration truth for this accepted change: npm allowlist comments are forward-compatible and advisory under bundled npm 11, not an enforced security boundary. The workflow queue:max setting allows up to 100 pending runs in the concurrency group. Once that limit is reached, additional runs are canceled. Pending runs are processed FIFO by when they started waiting, not by dispatch order, and the ordering of pending runs is not guaranteed. The installed actionlint schema lacks queue:max and emits only that known warning. Legacy interactive tools/publish-npm.sh is unchanged and outside CI. Pinned Python 3.14.6 release-lane validation for this change recorded 475 passed in 26.52 seconds for tools/release_lane.py plus python/tests/test_version.py, and adjacent test_cli_extra.py plus test_docs_claims.py recorded 69 passed in 25.98 seconds on 2026-12-23. These are dated local candidate observations only; they are not live GitHub Actions, npm 12, live HTTP registry or actual publication proof, and no fresh official Round-39 receipt is claimed. Publish-order checks remain non-atomic with registry writes, and an untagged failed first run after a higher stable release is not automatically recovered — ship forward.
+  nonzero; opened=true is reported only after a successful dispatch. Human review and merge remain mandatory: with `AUTO_BUMP=true`, auto-bump automation is mechanical preparation for L0/L1 only and at most opens a prepared pull request; it never merges that pull request or creates a tag. After a person reviews and merges it into `main`, the release lane automatically tags and publishes. The AUTO_BUMP change in `.github/workflows/upstream.yml` corrects only the explanatory comment; behavior is unchanged.
+- Release-lane configuration truth for this accepted change: npm allowlist comments are forward-compatible and advisory under bundled npm 11, not an enforced security boundary. The workflow queue:max setting allows up to 100 pending runs in the concurrency group. Once that limit is reached, additional runs are canceled. Pending runs are processed FIFO by when they started waiting, not by dispatch order, and the ordering of pending runs is not guaranteed. The installed actionlint schema lacks queue:max and emits only that known warning. Legacy interactive tools/publish-npm.sh is unchanged and outside CI. Final accepted release-devops implementation validation under pinned Python 3.14.6 on 2026-12-23 recorded 513 passed for `python/tests/test_release_lane.py` plus `python/tests/test_version.py` (485 release-lane tests including 37 new selected cases, plus 28 version tests), one third-party warning, with the independent audit recording 46.43 seconds. `tools/release_lane.py` is 93623 bytes and 2295 lines with SHA-256 `c44e88b71247e0d61d07a2d5af7100d888aaa9474ad570b4aa015e3b6cd74c7a`; `python/tests/test_release_lane.py` is 208495 bytes and 4484 lines with SHA-256 `e89d5537014d6b9c593a688bfdf6ebf111088bb4daf63ad7fb7c858161e24b6f`; `.github/workflows/upstream.yml` is 6804 bytes and 158 lines with SHA-256 `d7057c8de38a8a9faada1ba3b680fbc35e7670f8c54b0fe7d0a52086bb0e05c3`; `.github/workflows/contract.yml` is 7083 bytes and 151 lines with SHA-256 `3f61bb94d278496764dd4b275b453df3c8780dd202ee5b69d2d7beb081245a12`. Earlier 475 and 504 counts are historical, not final. These are dated local validation observations, not live GitHub Actions, npm 12, live HTTP registry calls or actual publication proof, and no fresh official Round-39 receipt is claimed. Publish-order checks remain non-atomic with registry writes, and an untagged failed first run after a higher stable release is not automatically recovered — ship forward.
 - The model-nightly workflow also runs the orchestration lane twice: a keyless
 run with a scripted provider, and a real-model run, both asserting the bootstrap
 skill, the shared task board, the secretary spawn, the team roster and the marker.
@@ -792,7 +793,7 @@ review requirements. Only a push to `main` triggers the `release` workflow. A
 `v*` tag push triggers nothing and selects no code, so an unmerged tag can never
 run the write and OIDC permissions reserved for merged `main`. A tag pushed with
 `GITHUB_TOKEN` does not trigger another workflow, so the trusted main run
-verifies, tags, creates the GitHub release and publishes in the same run.
+verifies, tags, creates the GitHub release and publishes in the same run. Human review and merge remain mandatory: with `AUTO_BUMP=true`, auto-bump automation is mechanical preparation for L0/L1 only and at most opens a prepared pull request; it never merges that pull request or creates a tag. After a person reviews and merges it into `main`, the release lane automatically tags and publishes. The AUTO_BUMP change in `.github/workflows/upstream.yml` corrects only the explanatory comment; behavior is unchanged.
 
 Every push to `main` runs the release lane. It creates a release only when the
 three manifests (`python/pyproject.toml`, `adapters/dsh/package.json` and
@@ -804,10 +805,8 @@ when there are no stable release tags yet. That run:
   notes, runs both test suites, the vendor-pin check and `python -m build`, then
   revalidates the checkout and tag state against the remote after the build;
 - preflights both registries before tagging. PyPI reads the upload-purged PEP 691
-  JSON simple index (`application/vnd.pypi.simple.v1+json`) and compares every
-  served filename and SHA-256 for the target version with the built wheel and
-  sdist; npm compares the registry's `dist.integrity` SHA-512 with the locally
-  packed tarball. An absent version is publish-ready, an exact complete version
+  JSON simple index (`application/vnd.pypi.simple.v1+json`); PyPI preflight validates every served project filename and rejects duplicate or malformed entries; exact SHA-256 is compared with the built wheel and sdist only for the target version, while historical versions are validated but not digest-compared. npm compares the registry's `dist.integrity` SHA-512 with the locally
+  packed tarball only for the target version. An absent version is publish-ready, an exact complete version
   is verified and skipped, and a partial, extra, malformed or digest-mismatched
   version fails closed;
 - creates and pushes a non-force annotated `vX.Y.Z` tag at the merged commit
@@ -850,7 +849,7 @@ header or body drip that passes the deadline raises `TransientRegistryError` as
 a timeout. A response arriving at or after the deadline is a timeout even if it
 is a complete 200, 404 or 302. A complete 3xx response arriving before the
 deadline remains a permanent `ReleaseError`: redirects are refused and never
-followed, same-origin or cross-origin, and `Authorization` is never forwarded.
+followed, same-origin or cross-origin, and `Authorization` is never forwarded. A TLS certificate verification failure (`ssl.SSLCertVerificationError`) becomes a permanent plain `ReleaseError` ('TLS certificate verification failed for …') and is never retried or masked as a transient timeout, even near the deadline; an incomplete handshake that exhausts the total budget remains a transient timeout. HTTP response framing is validated fail-closed after the response begins and the deadline is checked (the deadline check remains first), including for non-2xx responses: parser header defects (`msg.defects`), conflicting, signed, non-digit or empty `Content-Length` values, `Transfer-Encoding` combined with `Content-Length`, unsupported, list, repeated or empty `Transfer-Encoding` values, `Transfer-Encoding` on HTTP 204 and nonzero `Content-Length` on 204 are rejected permanently. `Content-Length` is accepted only when every header line and comma-separated element is nonempty ASCII digits with one numerically identical value, and the validated normalized byte count is enforced; `Transfer-Encoding` is accepted only as exactly one case-insensitive `chunked` token without `Content-Length`; HTTP 204 is valid only with no `Transfer-Encoding` and absent or zero `Content-Length`; a close-delimited response without either header is accepted. Response bodies remain time-bounded with no byte cap.
 A non-finite clock fails closed with `ReleaseError`; a backwards clock cannot
 restore budget because the high-water observation is retained, and retry
 preflight uses the same high-water rule. Synchronous DNS resolution and an OS
@@ -886,13 +885,7 @@ overwrite. The lane stores no registry token.
 Every pull request, including docs-only and automated upstream-bump PRs, must
 carry the next version: all three manifests must agree on one strict stable
 `X.Y.Z` version strictly ahead of every stable `vN.N.N` tag, and `CHANGELOG.md`
-must carry a nonempty `## vX.Y.Z` section for the release notes. The required
-early PR guard in the `contract-and-pin` lane checks both the manifest
-agreement and version ahead of tags and the nonempty CHANGELOG notes on pull
-requests and branch dispatches; the release lane revalidates all of them before
-it creates a tag or release. The PR check does not reserve a version: if two PRs
-prepare the same version, the first merge releases it and the second merge fails
-closed as stale and needs a fresh bump PR.
+must carry a nonempty `## vX.Y.Z` section for the release notes. Before merge, the required early PR guard in `contract-and-pin` checks every pull request and manual `workflow_dispatch` run on a non-main branch: all three manifests must agree on one strict stable candidate strictly ahead of every stable release tag and `CHANGELOG.md` must carry nonempty `## vX.Y.Z` release notes. Pushes to `main` and manual `workflow_dispatch` runs on `main` skip that strict-ahead guard because the release lane revalidates and tags at the commit; a manual main dispatch can rerun validation after a tag already exists, whereas applying the ahead guard there would reject normal release and same-commit recovery. The PR check does not reserve a version: if two PRs prepare the same version, the first merge releases it and the second merge fails closed as stale until a fresh bump PR.
 
 - **npm**: the bridge is published by the release lane with trusted publishing
   (OIDC), no stored token, under the `@pact-harness` scope. Register a trusted publisher on

@@ -1035,16 +1035,16 @@ FROZEN_REPORT_JSON = "docs/review/dsh-behavioral-parity-2026-12-16.json"
 _R38_REVIEW = "docs/review/dsh-parity-remediation-2026-12-17"
 _PINNED_ARCHIVED_R38_RAW: dict[str, tuple[int, str]] = {
     f"{_R38_REVIEW}/evidence/manifest.json": (
-        241612, "302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7",
+        243645, "f66703a9056fda1083cc254102d7e2223ccfde71e9c17a55cd240c018e645eb1",
     ),
     f"{_R38_REVIEW}/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json": (
-        404761, "9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625",
+        404634, "794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66",
     ),
     f"{_R38_REVIEW}/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json": (
-        193620, "5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1",
+        194850, "b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5",
     ),
     CLAIM_CORRECTIONS_RELATIVE.as_posix(): (
-        416887, "47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0",
+        436994, "3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905",
     ),
 }
 
@@ -1938,7 +1938,7 @@ def test_pr65_claim_pinned_archived_raw_identities_reject_mutated_and_coherent_r
     # Positive control: the raw-pinned on-disk archive parses and still binds
     # only to archived R38 codeBinding, never to the changed live fingerprint.
     payload = _correction_payload(root)
-    assert payload["codeBinding"]["sourceTreeSha256"] == "0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971"
+    assert payload["codeBinding"]["sourceTreeSha256"] == "a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b"
     snapshot = _recorded_official_snapshot(root)
     assert snapshot["sha256"] == payload["codeBinding"]["sourceTreeSha256"] and snapshot["receipt_sha256"] == payload["codeBinding"]["receiptSha256"]
     assert snapshot["head"] == payload["codeBinding"]["head"] and snapshot["fileCount"] == payload["codeBinding"]["fileCount"]

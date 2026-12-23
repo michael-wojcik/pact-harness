@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import socket
+import ssl
 import subprocess
 import sys
 import textwrap
@@ -3186,7 +3187,10 @@ def test_contract_workflow_keeps_pull_request_release_guard_early_and_complete()
     }
     assert expected_baseline <= set(names)
     guard = by_name["Release version and notes must be ready for the next stable tag"]
-    assert guard["if"] == ("github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch')")
+    assert guard["if"] == (
+        "github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' "
+        "&& github.ref_type == 'branch' && github.ref != 'refs/heads/main')"
+    )
     for fragment in (
         "set -euo pipefail",
         "git fetch --tags origin",
@@ -4102,3 +4106,379 @@ def test_retry_refuses_non_finite_clock_reading_after_a_check_returns_verified(b
         )
     assert not isinstance(caught.value, lane.TransientRegistryError)  # fail closed, never a verified result
     assert seen == [10.0]
+
+# ---------------------------------------------------------------------------
+# PR #65 minor nits: truthful workflow comments, scoped dispatch guard,
+# permanent certificate distrust, and strict HTTP response framing
+# ---------------------------------------------------------------------------
+
+
+def test_upstream_auto_bump_comment_separates_human_merge_from_automatic_release():
+    text = (ROOT / ".github" / "workflows" / "upstream.yml").read_text(encoding="utf-8")
+    assert (
+        "It never merges or\n"
+        "      # tags. A human reviews and merges; after merge, the release workflow\n"
+        "      # automatically tags the release and publishes it. Off unless AUTO_BUMP=true."
+    ) in text
+    assert "never merges and" not in text
+    assert "a human does both" not in text
+
+
+def test_contract_version_guard_runs_for_pr_and_non_main_branch_dispatch_only():
+    workflow = _load_workflow("contract.yml")
+    _steps, by_name, _names = _named_steps(workflow["jobs"]["contract"])
+    guard = by_name["Release version and notes must be ready for the next stable tag"]
+    assert guard["if"] == (
+        "github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' "
+        "&& github.ref_type == 'branch' && github.ref != 'refs/heads/main')"
+    )
+    # The first disjunct is the unconditional pull_request arm. The second is
+    # manual dispatch limited to branch refs other than refs/heads/main.
+    assert "github.event_name == 'pull_request' ||" in guard["if"]
+    assert (
+        "(github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' "
+        "&& github.ref != 'refs/heads/main')"
+    ) in guard["if"]
+    assert "github.event_name == 'push'" not in guard["if"]
+    text = (ROOT / ".github" / "workflows" / "contract.yml").read_text(encoding="utf-8")
+    assert (
+        "Pushes to main and manual\n"
+        "      # dispatches on main are not checked here"
+    ) in text
+    assert "Manual main dispatch is for re-running main\n      # validation after the tag already exists." in text
+    assert "not only release.yml after merges to main." in text
+    assert "release.yml on tag pushes" not in text
+
+    # Pushes to main are validated after merge by the automatic release lane,
+    # where the candidate may equal the just-created highest stable tag.
+    release = _load_workflow("release.yml")
+    assert release["on"]["push"] == {"branches": ["main"]}
+    commands = [run for filename, _job, _name, run in _workflow_run_commands() if filename == "release.yml"]
+    assert any("release_lane.py decide --root . --event-sha" in run for run in commands)
+    assert any("release_lane.py verify-decision" in run for run in commands)
+    assert all("--mode tag" not in run for run in commands)
+
+
+# Disposable self-signed certificate and private key generated only for the
+# loopback regression below. They are not credentials, are trusted nowhere,
+# and cannot authenticate anything outside the ephemeral test server.
+_TEST_SELF_SIGNED_KEY_PEM = """-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCi/05nFov06Yrc
+SfCVLBUQ1bNmco0kv59OONXvKapJx61+hut9YEMpL31g5nOEvi2yvl65PTSq35gQ
++9J3YTrSQ6XES0mNdmMsm0pipDVj1LnP8i506ZcYe8bezCb+GNLj68ZQNjYtXqKe
+GWjGkmB5oV120vyo1U8YKfHH/BRSZzmtfb2w/+PLSs3WgjejI21VAoXhzmBRN3Xj
+VY/04mgun4yiP+etUishJEbmyfg99gGK2Qvo4lqcrDFisXowULnxZpnauAqhxprp
+QD3cajWbtbjPkUbhFXPPQy68QPihP8eJny2BPj8jHMFZO/sIkYLfzOTiijDAcPz9
+kuDrbfjDAgMBAAECggEAPXcMEDjC30DAQfDJ/d6pNPd5Fs1kpzJxdvRczDrIgdj/
+9iIXpGhL+zhyzbspXam/ntNF8hGADl2RwPnNNIJgRZEH7h0759H4dQY8RzVIAtTh
+muZnGWRKu4tVg4e1voUK5bLvziibRoGUzgyj45moMsWkcp3+dAY4NNMAX1sSKL41
+PJLX12HTPWVJXlsWpcahv7eV2x3V0dHTU4UV38U0/aA1QdD1fCSB4dHMdmlQdSML
+GJHRti+G4/THPo1si7G+ZtIjyPisRsxCZvuG2aoMu2A+6ChLV7e7oN07toMwyWQS
+JHE156TS8IwAUDUvmDFH8CNSFyQ3ptesFnzoPbZ3SQKBgQDQbFC80wNbcHANjMcN
+36Y37tCe5AlyYtp/fNep6sVKxitmZ5FUnQFu/sTOr5quGlFcf+vVjo082RTrkLtx
+mweZhEV12xwOR6yfzp7qyaL6k1QYo4JB6HdcDwXJpjMePwYGO6B1Fy3CRRceuCNM
+hyYUkVO+T/+DSzkzq7s8uKVUmwKBgQDING23ExQLr37IpA3oko6Mfy6OQaiEIXyv
+PifoJ3gvmtYfjC/s/eh0GK40BvT2CD054XIvJfjPGvcC07MYMpsG3ZFRtdcXCUr1
+wFGIeHSIbGZt3wd6cFZq0lUuzyOuUnNlUwk5xoDPw6JBV+GMqjaq3Uk+lEIQrZzQ
+zV1mq+vq+QKBgDjhts8xz7K+5vXru8+fgB+3v5v9pE5hiDxO+BTZi+qyVtnl3hX3
+m5KNWW0HI/HsINRb3SM1enpmzHzVzTJeGx7cqJBXsjp7eTNMErcFPMOiPctTpJMU
+PK8VMoEsKLtSe/RrhYkvQD/K11p86rVSFSR73R0NfDB68SuW7MzPn9+NAoGARL1r
+pl5QlaqOF4nslJwtgaPxcjqtB6EP1IO85AMZSw8Y0gAqPG75r1MCDS8OUKOHkiYM
+NJAPG90gTsItTfOiMvtEeA+9aFVyfWqpE/h32peNm8/mG24S3d6WDNpmX+ZDZNjb
+5BB6DdwYC+OGt+uBla0hBvGUtXFG1JKOrT/+YtECgYAunhsHVKdjTVN+yQzzb0TY
+tpkZuu4ky9N+GnD03WrkOPRTqCQpnvLwGKrpbHNuiV5K3DL52TiZleH9cmayROmz
+cibpE+RtRKLky5oMentP4UMf2KBFJbEFG1JQAWph1HLr3wR1XXT2Tzn66+FP7bSG
+ugue5FC7BfuqiXi3oaf9AA==
+-----END PRIVATE KEY-----"""
+
+_TEST_SELF_SIGNED_CERT_PEM = """-----BEGIN CERTIFICATE-----
+MIIDBjCCAe6gAwIBAgIUBzwg5Th850NB33dSJHm38YvaTF8wDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyMzE0MTA1MVoYDzIxMjYx
+MTI5MTQxMDUxWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEB
+AQUAA4IBDwAwggEKAoIBAQCi/05nFov06YrcSfCVLBUQ1bNmco0kv59OONXvKapJ
+x61+hut9YEMpL31g5nOEvi2yvl65PTSq35gQ+9J3YTrSQ6XES0mNdmMsm0pipDVj
+1LnP8i506ZcYe8bezCb+GNLj68ZQNjYtXqKeGWjGkmB5oV120vyo1U8YKfHH/BRS
+Zzmtfb2w/+PLSs3WgjejI21VAoXhzmBRN3XjVY/04mgun4yiP+etUishJEbmyfg9
+9gGK2Qvo4lqcrDFisXowULnxZpnauAqhxprpQD3cajWbtbjPkUbhFXPPQy68QPih
+P8eJny2BPj8jHMFZO/sIkYLfzOTiijDAcPz9kuDrbfjDAgMBAAGjTjBMMB0GA1Ud
+DgQWBBQMp1d+PL/1IdAO3hYdQFS47AdepjAPBgNVHRMBAf8EBTADAQH/MBoGA1Ud
+EQQTMBGCCWxvY2FsaG9zdIcEfwAAATANBgkqhkiG9w0BAQsFAAOCAQEAKczsLXQD
+jGD1zPamODxssXysrJLFtODOtPPXbGb5Z8ORV3VDCM5FnCFsVWktEl87BTCmf+hW
+BLCketP9p+GkRXoaiuOSR7/aZ9xglvx4yJWEKlyWkRAhuAbLd5nL3M+UysuquSZ8
+0w2Bruo5c5CXnFUP4wGdw7jcTlC3HEGoGMMabuy5VesTFGP0f4i49oH9p5d+3fXx
+BFRiz5mLBaB7s4LxVpFFlIQsANM2GC5wf6w5KvRvpFCip0Q4S9cgUpKRmx5s13uw
+eaRzxHbT/C+Ug0p1tZ3hGcGMVvPuIHWotz6EtSk60AGe0Z25IUMi+0je040FFOYx
+tfwapD+ge+M/BQ==
+-----END CERTIFICATE-----"""
+
+
+@contextmanager
+def _self_signed_tls_server(tmp_path: Path):
+    key_path = tmp_path / "self-signed-test-key.pem"
+    cert_path = tmp_path / "self-signed-test-cert.pem"
+    key_path.write_text(_TEST_SELF_SIGNED_KEY_PEM + "\n", encoding="ascii")
+    cert_path.write_text(_TEST_SELF_SIGNED_CERT_PEM + "\n", encoding="ascii")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.settimeout(0.1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    handshakes: list[bool] = []
+    stopping = threading.Event()
+
+    def serve() -> None:
+        while not stopping.is_set():
+            try:
+                connection, _peer = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            handshakes.append(True)
+            try:
+                with context.wrap_socket(connection, server_side=True) as tls:
+                    tls.settimeout(1.0)
+                    try:
+                        if tls.recv(4096):
+                            tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    except OSError:
+                        pass
+            except (ssl.SSLError, OSError):
+                try:
+                    connection.close()
+                except OSError:
+                    pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield f"https://127.0.0.1:{listener.getsockname()[1]}", handshakes
+    finally:
+        stopping.set()
+        listener.close()
+        thread.join(timeout=5)
+
+
+def test_http_get_real_self_signed_certificate_is_permanent_and_never_retried(tmp_path: Path) -> None:
+    sleeps: list[float] = []
+    logs: list[str] = []
+    with _self_signed_tls_server(tmp_path) as (base, handshakes):
+        def check(remaining: float) -> lane.RegistryPlan:
+            lane.http_get(base + "/certificate", timeout=remaining)
+            raise AssertionError("the untrusted certificate must never produce a registry plan")
+
+        with pytest.raises(lane.ReleaseError, match="TLS certificate verification failed") as caught:
+            lane.run_registry_preflight(
+                "PyPI", "self-signed certificate", check, require_present=True,
+                policy=lane.RetryPolicy(timeout=5.0, initial_delay=2.0, max_delay=4.0, max_attempts=4),
+                sleeper=sleeps.append, logger=logs.append,
+            )
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert isinstance(caught.value.__cause__, ssl.SSLCertVerificationError)
+    assert sleeps == [] and logs == []
+    assert handshakes == [True]
+
+
+def _raw_http_response(payload: bytes, *, linger: float = 0.0):
+    """Write one chosen raw HTTP response on a real loopback socket."""
+    def responder(handler, _requests) -> None:
+        try:
+            handler.connection.sendall(payload)
+            if linger:
+                time.sleep(linger)
+        except OSError:
+            pass
+        finally:
+            handler.close_connection = True
+    return responder
+
+
+@pytest.mark.parametrize(
+    "framing,body",
+    [
+        (b"Content-Length: 5\r\n", b"hello"),
+        (b"Content-Length: 5\r\nContent-Length: 0005\r\n", b"hello"),
+        (b"Content-Length: 5, 005\r\n", b"hello"),
+        (b"Transfer-Encoding: Chunked\r\n", b"5\r\nhello\r\n0\r\n\r\n"),
+    ],
+    ids=["one-content-length", "consistent-duplicate-lengths", "consistent-comma-lengths", "chunked-case-insensitive"],
+)
+def test_http_get_accepts_validated_framing_and_uses_the_normalized_length(framing: bytes, body: bytes) -> None:
+    payload = b"HTTP/1.1 200 OK\r\n" + framing + b"Connection: keep-alive\r\n\r\n" + body
+    with _http_server(_raw_http_response(payload, linger=1.6)) as (base, requests):
+        started = time.monotonic()
+        response = lane.http_get(base + "/valid-framing", timeout=0.8)
+        elapsed = time.monotonic() - started
+    assert response == lane.HttpResponse(200, b"hello")
+    assert [request["path"] for request in requests] == ["/valid-framing"]
+    # EOF arrives only after 1.6 seconds. Returning before that proves the
+    # comma-list length was normalized for the bounded reader rather than
+    # falling back to read-until-close with http.client's length=None.
+    assert elapsed < 0.6, elapsed
+
+
+def test_http_get_accepts_close_delimited_body_without_content_length_or_transfer_encoding() -> None:
+    payload = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhello"
+    with _http_server(_raw_http_response(payload)) as (base, requests):
+        response = lane.http_get(base + "/until-close", timeout=2.0)
+    assert response == lane.HttpResponse(200, b"hello")
+    assert [request["path"] for request in requests] == ["/until-close"]
+
+
+def test_http_get_validates_empty_204_framing() -> None:
+    valid = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+    with _http_server(_raw_http_response(valid)) as (base, requests):
+        assert lane.http_get(base + "/empty", timeout=2.0) == lane.HttpResponse(204, b"")
+    assert [request["path"] for request in requests] == ["/empty"]
+    zero_length = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    with _http_server(_raw_http_response(zero_length)) as (base, requests):
+        assert lane.http_get(base + "/zero-length", timeout=2.0) == lane.HttpResponse(204, b"")
+    assert [request["path"] for request in requests] == ["/zero-length"]
+    invalid = b"HTTP/1.1 204 No Content\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+    with _http_server(_raw_http_response(invalid)) as (base, requests):
+        with pytest.raises(lane.ReleaseError, match="invalid Content-Length for HTTP 204") as caught:
+            lane.http_get(base + "/illegal-body", timeout=2.0)
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert [request["path"] for request in requests] == ["/illegal-body"]
+
+
+_FRAMING_ERROR_CASES = [
+    ("header-without-separator", b"BrokenHeader\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello", "malformed HTTP response headers"),
+    ("space-before-content-length-colon", b"Content-Length : 5\r\nConnection: close\r\n\r\nhello", "malformed HTTP response headers"),
+    ("empty-content-length", b"Content-Length: \r\nConnection: close\r\n\r\nhello", "invalid Content-Length header"),
+    ("non-digit-content-length", b"Content-Length: nope\r\nConnection: close\r\n\r\nhello", "invalid Content-Length header"),
+    ("signed-positive-content-length", b"Content-Length: +5\r\nConnection: close\r\n\r\nhello", "invalid Content-Length header"),
+    ("negative-content-length", b"Content-Length: -1\r\nConnection: close\r\n\r\nhello", "invalid Content-Length header"),
+    ("internal-space-content-length", b"Content-Length: 5 5\r\nConnection: close\r\n\r\nhello", "invalid Content-Length header"),
+    ("conflicting-duplicate-lengths", b"Content-Length: 5\r\nContent-Length: 6\r\nConnection: close\r\n\r\nhello", "conflicting Content-Length headers"),
+    ("conflicting-comma-lengths", b"Content-Length: 5, 6\r\nConnection: close\r\n\r\nhello", "conflicting Content-Length headers"),
+    ("conflicting-mixed-lengths", b"Content-Length: 5, 5\r\nContent-Length: 6\r\nConnection: close\r\n\r\nhello", "conflicting Content-Length headers"),
+    ("transfer-encoding-plus-length", b"Transfer-Encoding: chunked\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello", "ambiguous HTTP response framing"),
+    ("gzip-transfer-coding", b"Transfer-Encoding: gzip\r\nConnection: close\r\n\r\nhello", "unsupported HTTP Transfer-Encoding"),
+    ("stacked-transfer-codings", b"Transfer-Encoding: gzip, chunked\r\nConnection: close\r\n\r\nhello", "unsupported HTTP Transfer-Encoding"),
+    ("repeated-chunked-header", b"Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n", "unsupported HTTP Transfer-Encoding"),
+    ("comma-repeated-chunked", b"Transfer-Encoding: chunked, chunked\r\nConnection: close\r\n\r\n0\r\n\r\n", "unsupported HTTP Transfer-Encoding"),
+    ("empty-transfer-encoding", b"Transfer-Encoding: \r\nConnection: close\r\n\r\nhello", "unsupported HTTP Transfer-Encoding"),
+]
+
+
+@pytest.mark.parametrize(
+    "headers,error",
+    [(headers, error) for _name, headers, error in _FRAMING_ERROR_CASES],
+    ids=[name for name, _headers, _error in _FRAMING_ERROR_CASES],
+)
+def test_http_get_rejects_raw_malformed_or_ambiguous_framing(headers: bytes, error: str) -> None:
+    payload = b"HTTP/1.1 200 OK\r\n" + headers
+    with _http_server(_raw_http_response(payload)) as (base, requests):
+        with pytest.raises(lane.ReleaseError, match=error) as caught:
+            lane.http_get(base + "/malformed", timeout=2.0)
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert [request["path"] for request in requests] == ["/malformed"]
+
+
+@pytest.mark.parametrize(
+    "status,reason,headers,error",
+    [
+        ("302", "Found", b"Location: /must-not-be-requested\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\nConnection: close\r\n", "ambiguous HTTP response framing"),
+        ("404", "Not Found", b"Content-Length: 5\r\nContent-Length: 6\r\nConnection: close\r\n", "conflicting Content-Length headers"),
+        ("500", "Server Error", b"Content-Length: +7\r\nConnection: close\r\n", "invalid Content-Length header"),
+    ],
+    ids=["redirect-te-plus-cl", "not-found-conflicting-cl", "server-error-signed-cl"],
+)
+def test_http_get_validates_framing_before_non_success_status_classification(
+    status: str, reason: str, headers: bytes, error: str
+) -> None:
+    payload = f"HTTP/1.1 {status} {reason}\r\n".encode("ascii") + headers + b"\r\n"
+    with _http_server(_raw_http_response(payload)) as (base, requests):
+        with pytest.raises(lane.ReleaseError, match=error) as caught:
+            lane.http_get(base + "/non-success-malformed", timeout=2.0)
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert "redirect refused" not in str(caught.value)
+    assert [request["path"] for request in requests] == ["/non-success-malformed"]
+
+
+def test_http_framing_error_is_permanent_and_registry_preflight_never_retries_it() -> None:
+    sleeping: list[float] = []
+    logs: list[str] = []
+    payload = (
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n"
+        b"Connection: close\r\n\r\nhello"
+    )
+    with _http_server(_raw_http_response(payload)) as (base, requests):
+        def check(remaining: float) -> lane.RegistryPlan:
+            lane.http_get(base + "/permanent-error", timeout=remaining)
+            raise AssertionError("malformed framing must never produce a registry plan")
+
+        with pytest.raises(lane.ReleaseError, match="conflicting Content-Length headers") as caught:
+            lane.run_registry_preflight(
+                "PyPI", "malformed framing", check, require_present=True,
+                policy=lane.RetryPolicy(timeout=10.0, initial_delay=2.0, max_delay=4.0, max_attempts=4),
+                sleeper=sleeping.append, logger=logs.append,
+            )
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert sleeping == [] and logs == []
+    assert [request["path"] for request in requests] == ["/permanent-error"]
+
+@pytest.mark.parametrize(
+    "transfer_encoding",
+    [
+        b"Transfer-Encoding: chunked\r\n",
+        b"Transfer-Encoding: Chunked\r\n",
+        b"Transfer-Encoding: gzip\r\n",
+        b"Transfer-Encoding: gzip, chunked\r\n",
+        b"Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n",
+        b"Transfer-Encoding: chunked, chunked\r\n",
+        b"Transfer-Encoding: chunked\r\nContent-Length: 0\r\n",
+        b"Transfer-Encoding: \r\n",
+    ],
+    ids=[
+        "chunked", "chunked-mixed-case", "gzip", "stacked-codings", "repeated-header",
+        "comma-repeated", "chunked-plus-zero-length", "empty-transfer-encoding",
+    ],
+)
+def test_http_get_rejects_any_transfer_encoding_on_204_promptly_and_permanently(
+    transfer_encoding: bytes,
+) -> None:
+    # Keep the socket open after the header block. The old path left
+    # response.chunked=True and tried to read a nonexistent chunked body,
+    # blocking until timeout. A permanent framing rejection must happen before
+    # any body read and must not depend on the peer closing the connection.
+    payload = (
+        b"HTTP/1.1 204 No Content\r\n" + transfer_encoding
+        + b"Connection: keep-alive\r\n\r\n"
+    )
+    with _http_server(_raw_http_response(payload, linger=1.2)) as (base, requests):
+        started = time.monotonic()
+        with pytest.raises(lane.ReleaseError, match="invalid Transfer-Encoding for HTTP 204") as caught:
+            lane.http_get(base + "/forbidden-transfer-coding", timeout=0.7)
+        elapsed = time.monotonic() - started
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert elapsed < 0.45, elapsed
+    assert [request["path"] for request in requests] == ["/forbidden-transfer-coding"]
+
+
+def test_http_get_rejects_204_transfer_encoding_without_registry_preflight_retry() -> None:
+    sleeping: list[float] = []
+    logs: list[str] = []
+    payload = (
+        b"HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n"
+        b"Connection: keep-alive\r\n\r\n"
+    )
+    with _http_server(_raw_http_response(payload, linger=1.2)) as (base, requests):
+        def check(remaining: float) -> lane.RegistryPlan:
+            lane.http_get(base + "/forbidden-transfer-coding", timeout=remaining)
+            raise AssertionError("HTTP 204 with Transfer-Encoding must never produce a registry plan")
+
+        started = time.monotonic()
+        with pytest.raises(lane.ReleaseError, match="invalid Transfer-Encoding for HTTP 204") as caught:
+            lane.run_registry_preflight(
+                "npm", "HTTP 204 transfer coding", check, require_present=True,
+                policy=lane.RetryPolicy(timeout=5.0, initial_delay=1.0, max_delay=2.0, max_attempts=4),
+                sleeper=sleeping.append, logger=logs.append,
+            )
+        elapsed = time.monotonic() - started
+    assert not isinstance(caught.value, lane.TransientRegistryError)
+    assert sleeping == [] and logs == []
+    assert elapsed < 0.45, elapsed
+    assert [request["path"] for request in requests] == ["/forbidden-transfer-coding"]

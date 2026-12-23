@@ -56,7 +56,7 @@ def _plain(text: str) -> str:
     return _normalise(text).replace("`", "")
 
 
-_PR65_PART_A_SCOPE_CLARIFICATION = "PR #65 Part A current-scope clarification appended to this gate-specific text: any affirmative merge_guard_pre static promotion eligibility wording above is superseded earlier-round narrative. merge_guard_pre retains its actual enforced/proven runtime behavior, but its current human-maintained static promotion declaration is eligible:false with the explicit archived-R38-receipt blocker: archived Round-38 F01 evidence binds an earlier frozen delivery source tree only and supplies no current-source promotion proof, and no current final official emitted-and-audited F01 receipt exists. Nothing in this note changes this entry's own-gate mode, parity, witnesses, blockers, evidence meaning or ineligibility; promotion eligibility is static governance bound by docs/tests, never verified by audit_receipts. Raw archived bytes must be pinned before trust: manifest 241612 bytes sha256 302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7; F01 404761 bytes sha256 9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625; D7 193620 bytes sha256 5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1; sidecar 416887 bytes sha256 47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0. Any byte change, including a coherent recomputed rewrite of these cited archived artifacts, is rejected before parsing."
+_PR65_PART_A_SCOPE_CLARIFICATION = "PR #65 Part A current-scope clarification appended to this gate-specific text: any affirmative merge_guard_pre static promotion eligibility wording above is superseded earlier-round narrative. merge_guard_pre retains its actual enforced/proven runtime behavior, but its current human-maintained static promotion declaration is eligible:false with the explicit archived-R38-receipt blocker: archived Round-38 F01 evidence binds an earlier frozen delivery source tree only and supplies no current-source promotion proof, and no current final official emitted-and-audited F01 receipt exists. Nothing in this note changes this entry's own-gate mode, parity, witnesses, blockers, evidence meaning or ineligibility; promotion eligibility is static governance bound by docs/tests, never verified by audit_receipts. Raw archived bytes must be pinned before trust: manifest 243645 bytes sha256 f66703a9056fda1083cc254102d7e2223ccfde71e9c17a55cd240c018e645eb1; F01 404634 bytes sha256 794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66; D7 194850 bytes sha256 b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5; sidecar 436994 bytes sha256 3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905. Any byte change, including a coherent recomputed rewrite of these cited archived artifacts, is rejected before parsing."
 
 
 def _raw_native_agent_calls(path: Path) -> list[dict[str, str | None]]:
@@ -589,7 +589,9 @@ _RELEASE_REQUIRED = (
     "consult GitHub Releases, PyPI and npm for the current latest version and availability",
     "because release publication does not rewrite these dated notes",
     "the absorption is not itself a PACT release and is not verified as a release",
-    "must never be read as PACT v4.9.5 release parity",
+    "PACT v4.9.9",
+    "not released and not verified as a release",
+    "must never be read as PACT v4.9.9 release parity",
     "when this release-lane snapshot was recorded on 2026-12-23, it had not yet been tagged, released or published",
 )
 _RELEASE_FORBIDDEN = (
@@ -600,6 +602,10 @@ _RELEASE_FORBIDDEN = (
     "pact v4.9.5 was released",
     "pact v4.9.5 release parity is verified",
     "v4.9.5 is verified as a release",
+    "pact v4.9.9 is released",
+    "pact v4.9.9 was released",
+    "pact v4.9.9 release parity is verified",
+    "v4.9.9 is verified as a release",
     "v0.11.1 is verified on npm",
     "v0.11.1 npm availability is verified",
     "v0.11.1 is published on npm",
@@ -629,6 +635,13 @@ def _release_truth_violations(text: str) -> list[str]:
 
 def test_t01_t05_t08_release_truth_and_pending_npm_are_not_overclaimed() -> None:
     roadmap = _page("docs/roadmap.md")
+    # The pinned-PACT state is durable and independent of harness releases.
+    assert "Pinned PACT plugin: v4.9.9" in _plain(roadmap)
+    assert "absorbed but **not released and not verified as a release**" in roadmap
+    assert "PACT v4.9.9 is pinned/absorbed but not released" in roadmap
+    assert "PyPI verified" in roadmap
+    assert "registry propagation pending at close-out" in roadmap
+    assert "not claimed verified" in roadmap
     progress = _page("docs/progress.md")
     readme = _page("README.md")
     roadmap_plain = _plain(roadmap).replace("**", "")
@@ -638,9 +651,9 @@ def test_t01_t05_t08_release_truth_and_pending_npm_are_not_overclaimed() -> None
     assert _release_overclaims(roadmap) == []
     assert _release_overclaims(progress) == []
     # The pinned-PACT state is durable and independent of harness releases.
-    assert "Pinned PACT plugin: v4.9.5" in roadmap_plain
+    assert "Pinned PACT plugin: v4.9.9" in roadmap_plain
     assert "not itself a release and not verified as a release" in roadmap_plain
-    assert "v0.11.1 evidence is not PACT v4.9.5 release parity" in roadmap_plain
+    assert "v0.11.1 evidence is not PACT v4.9.9 release parity" in roadmap_plain
     # Each maintained page labels the v0.11.1 facts as a dated snapshot and
     # defers live latest/availability to the authoritative external services.
     assert "v0.11.1 was the last verified release at the 2026-12-13 close-out" in roadmap_plain
@@ -666,9 +679,12 @@ def test_t01_t05_t08_release_truth_and_pending_npm_are_not_overclaimed() -> None
         "4.9.1": "v0.8.0",
         "4.9.4": "v0.10.1",
     }
-    # Negative controls: parity inflation, pending npm as verified, and loss of
-    # the dated/live-status qualifications must each fail the same page check.
-    parity = readme + "\nPACT v4.9.5 is released and verified as a release.\n"
+    # Negative controls: parity inflation for either absorbed pin, pending npm
+    # as verified, and loss of the dated/live-status qualifications must each
+    # fail the same page check.
+    parity = readme + "\nPACT v4.9.9 is released and verified as a release.\n"
+    parity_old = readme + "\nPACT v4.9.5 is released and verified as a release.\n"
+    assert any("forbidden release overclaim" in item for item in _release_truth_violations(parity_old))
     assert any("forbidden release overclaim" in item for item in _release_truth_violations(parity))
     npm = readme + "\nv0.11.1 is verified on npm.\n"
     assert any("forbidden release overclaim" in item for item in _release_truth_violations(npm))
@@ -713,8 +729,9 @@ _RELEASE_AUTOMATION_REQUIRED = (
     "three manifests (python/pyproject.toml, adapters/dsh/package.json and python/src/pact_harness/__init__.py) all equal one strict stable X.Y.Z version that is strictly greater than every existing stable vN.N.N tag, or when there are no stable release tags yet",
     "requires a nonempty ## vX.Y.Z section in CHANGELOG.md for the release notes, runs both test suites, the vendor-pin check and python -m build, then revalidates the checkout and tag state against the remote after the build",
     "preflights both registries before tagging",
-    "reads the upload-purged PEP 691 JSON simple index (application/vnd.pypi.simple.v1+json) and compares every served filename and SHA-256 for the target version with the built wheel and sdist",
-    "npm compares the registry's dist.integrity SHA-512 with the locally packed tarball",
+    "reads the upload-purged PEP 691 JSON simple index (application/vnd.pypi.simple.v1+json)",
+    "PyPI preflight validates every served project filename and rejects duplicate or malformed entries; exact SHA-256 is compared with the built wheel and sdist only for the target version, while historical versions are validated but not digest-compared.",
+    "npm compares the registry's dist.integrity SHA-512 with the locally packed tarball only for the target version",
     "An absent version is publish-ready, an exact complete version is verified and skipped, and a partial, extra, malformed or digest-mismatched version fails closed",
     "creates and pushes a non-force annotated vX.Y.Z tag at the merged commit and confirms the final tag decision against the remote before publishing",
     "creates or verifies the GitHub release with the nonempty ## vX.Y.Z section from CHANGELOG.md as its notes, and attaches the exact built artifacts; only byte-identical existing assets are skipped",
@@ -736,8 +753,18 @@ _RELEASE_AUTOMATION_REQUIRED = (
     "The lane stores no registry token",
     "Every pull request, including docs-only and automated upstream-bump PRs, must carry the next version",
     "all three manifests must agree on one strict stable X.Y.Z version strictly ahead of every stable vN.N.N tag, and CHANGELOG.md must carry a nonempty ## vX.Y.Z section for the release notes",
-    "The required early PR guard in the contract-and-pin lane checks both the manifest agreement and version ahead of tags and the nonempty CHANGELOG notes on pull requests and branch dispatches; the release lane revalidates all of them before it creates a tag or release",
-    "The PR check does not reserve a version: if two PRs prepare the same version, the first merge releases it and the second merge fails closed as stale and needs a fresh bump PR",
+    "Before merge, the required early PR guard in contract-and-pin checks every pull request and manual workflow_dispatch run on a non-main branch: all three manifests must agree on one strict stable candidate strictly ahead of every stable release tag and CHANGELOG.md must carry nonempty ## vX.Y.Z release notes. Pushes to main and manual workflow_dispatch runs on main skip that strict-ahead guard because the release lane revalidates and tags at the commit; a manual main dispatch can rerun validation after a tag already exists, whereas applying the ahead guard there would reject normal release and same-commit recovery. The PR check does not reserve a version: if two PRs prepare the same version, the first merge releases it and the second merge fails closed as stale until a fresh bump PR.",
+    "Human review and merge remain mandatory: with AUTO_BUMP=true, auto-bump automation is mechanical preparation for L0/L1 only and at most opens a prepared pull request; it never merges that pull request or creates a tag. After a person reviews and merges it into main, the release lane automatically tags and publishes. The AUTO_BUMP change in .github/workflows/upstream.yml corrects only the explanatory comment; behavior is unchanged.",
+    "A TLS certificate verification failure (ssl.SSLCertVerificationError) becomes a permanent plain ReleaseError ('TLS certificate verification failed for …') and is never retried or masked as a transient timeout, even near the deadline; an incomplete handshake that exhausts the total budget remains a transient timeout. HTTP response framing is validated fail-closed after the response begins and the deadline is checked (the deadline check remains first), including for non-2xx responses: parser header defects (msg.defects), conflicting, signed, non-digit or empty Content-Length values, Transfer-Encoding combined with Content-Length, unsupported, list, repeated or empty Transfer-Encoding values, Transfer-Encoding on HTTP 204 and nonzero Content-Length on 204 are rejected permanently. Content-Length is accepted only when every header line and comma-separated element is nonempty ASCII digits with one numerically identical value, and the validated normalized byte count is enforced; Transfer-Encoding is accepted only as exactly one case-insensitive chunked token without Content-Length; HTTP 204 is valid only with no Transfer-Encoding and absent or zero Content-Length; a close-delimited response without either header is accepted. Response bodies remain time-bounded with no byte cap.",
+    "Final accepted release-devops implementation validation under pinned Python 3.14.6 on 2026-12-23 recorded 513 passed for python/tests/test_release_lane.py plus python/tests/test_version.py (485 release-lane tests including 37 new selected cases, plus 28 version tests), one third-party warning, with the independent audit recording 46.43 seconds.",
+    "tools/release_lane.py is 93623 bytes and 2295 lines with SHA-256 c44e88b71247e0d61d07a2d5af7100d888aaa9474ad570b4aa015e3b6cd74c7a",
+    "python/tests/test_release_lane.py is 208495 bytes and 4484 lines with SHA-256 e89d5537014d6b9c593a688bfdf6ebf111088bb4daf63ad7fb7c858161e24b6f",
+    ".github/workflows/upstream.yml is 6804 bytes and 158 lines with SHA-256 d7057c8de38a8a9faada1ba3b680fbc35e7670f8c54b0fe7d0a52086bb0e05c3",
+    ".github/workflows/contract.yml is 7083 bytes and 151 lines with SHA-256 3f61bb94d278496764dd4b275b453df3c8780dd202ee5b69d2d7beb081245a12",
+    "Earlier 475 and 504 counts are historical, not final.",
+    "These are dated local validation observations, not live GitHub Actions, npm 12, live HTTP registry calls or actual publication proof, and no fresh official Round-39 receipt is claimed.",
+    "tools/release_lane.py is 93623 bytes and 2295 lines with SHA-256 c44e88b71247e0d61d07a2d5af7100d888aaa9474ad570b4aa015e3b6cd74c7a; python/tests/test_release_lane.py is 208495 bytes and 4484 lines with SHA-256 e89d5537014d6b9c593a688bfdf6ebf111088bb4daf63ad7fb7c858161e24b6f",
+    ".github/workflows/upstream.yml is 6804 bytes and 158 lines with SHA-256 d7057c8de38a8a9faada1ba3b680fbc35e7670f8c54b0fe7d0a52086bb0e05c3; .github/workflows/contract.yml is 7083 bytes and 151 lines with SHA-256 3f61bb94d278496764dd4b275b453df3c8780dd202ee5b69d2d7beb081245a12",
 )
 
 
@@ -801,6 +828,38 @@ def test_release_automation_contract_is_documented_and_pinned() -> None:
             "Recovery is manual and stays on the original trusted main run",
             "A partial failure is ignored and a new tag is created",
         ),
+        "historical PyPI digest overclaim": (
+            "only for the target version, while historical versions are validated but not digest-compared",
+            "against every served historical version too",
+        ),
+        "main manual dispatch requires ahead guard": (
+            "Pushes to main and manual workflow_dispatch runs on main skip that strict-ahead guard",
+            "Manual workflow_dispatch runs on main require that strict-ahead guard",
+        ),
+        "TLS failure treated as transient": (
+            "is never retried or masked as a transient timeout, even near the deadline",
+            "is retried as a transient timeout before the deadline",
+        ),
+        "204 framing accepted": (
+            "Transfer-Encoding on HTTP 204 and nonzero Content-Length on 204 are rejected permanently",
+            "Transfer-Encoding and Content-Length on HTTP 204 are accepted normally",
+        ),
+        "stale final validation count": (
+            "513 passed",
+            "475 passed",
+        ),
+        "misattributed final test module pin": (
+            "python/tests/test_release_lane.py is 208495 bytes",
+            "python/tests/test_version.py is 208495 bytes",
+        ),
+        "auto bump merges its own PR": (
+            "it never merges that pull request or creates a tag",
+            "it may merge that pull request and create the tag",
+        ),
+        "historical counts presented final": (
+            "Earlier 475 and 504 counts are historical, not final.",
+            "Earlier 475 and 504 counts are the final validation.",
+        ),
     }
     for name, (old_claim, rejected) in mutations.items():
         mutated = flat.replace(old_claim, rejected)
@@ -820,9 +879,9 @@ def test_roadmap_and_progress_state_automatic_release_without_manual_tagging() -
         "every such push runs the lane, which verifies the merged commit, creates a non-force annotated tag and GitHub release, and publishes to enabled registries in the same run because a tag pushed with GITHUB_TOKEN does not trigger another workflow.",
         "A v* tag push triggers nothing and selects no code; there is no tag-push recovery.",
         "The lane releases only when all three manifests equal one strict stable version strictly ahead of every existing stable release tag, with a nonempty ## vX.Y.Z CHANGELOG section, after the test suites, vendor-pin check and build.",
-        "Preflight checks PyPI and npm exactly; absence publishes, an exact complete copy is skipped, and partial, extra or mismatched contents fail closed; verification after publication retries absence or bounded transients and fails immediately on permanent errors.",
+        "Preflight checks both registries before tagging: PyPI preflight validates every served project filename and rejects duplicate or malformed entries; exact SHA-256 is compared with the built wheel and sdist only for the target version, while historical versions are validated but not digest-compared. npm checks target-version dist.integrity SHA-512 against the locally packed tarball; absence publishes, an exact complete copy is skipped, and partial, extra or mismatched contents fail closed; verification after publication retries absence or bounded transients and fails immediately on permanent errors.",
         "Re-running a failed trusted main run on the original commit may reuse its existing candidate tag there to repair GitHub assets even after a higher stable release exists, but registry jobs independently refuse to publish an older version using the remote tags; stale versions without an existing tag and conflicting tags fail closed, tags never move, and a failed first release after a newer merge is not auto-recovered — ship a forward fix.",
-        "Before merge, the required early PR guard in contract-and-pin checks on pull requests and branch dispatches that all three manifests agree on one strict stable version strictly ahead of every stable release tag and that CHANGELOG.md has the nonempty ## vX.Y.Z release notes; the release lane revalidates both before tagging or publishing.",
+        "Before merge, the required early PR guard in contract-and-pin checks every pull request and manual workflow_dispatch run on a non-main branch: all three manifests must agree on one strict stable candidate strictly ahead of every stable release tag and CHANGELOG.md must carry nonempty ## vX.Y.Z release notes. Pushes to main and manual workflow_dispatch runs on main skip that strict-ahead guard because the release lane revalidates and tags at the commit; a manual main dispatch can rerun validation after a tag already exists, whereas applying the ahead guard there would reject normal release and same-commit recovery. The PR check does not reserve a version: if two PRs prepare the same version, the first merge releases it and the second merge fails closed as stale until a fresh bump PR.",
         "At the 2026-12-23 snapshot recording",
         "had not yet been tagged, released or published.",
     ]) == []
@@ -831,6 +890,7 @@ def test_roadmap_and_progress_state_automatic_release_without_manual_tagging() -
         "PyPI verified; the npm publish job succeeded, registry propagation pending at close-out, so v0.11.1 npm availability was not claimed verified then",
         "Release status is live external state: this maintained page is not a live release-status feed and publishing does not rewrite it, so consult GitHub Releases, PyPI and npm for the current latest version and availability.",
         "The PACT 4.9.5 pin absorption is not itself a release and establishes no PACT v4.9.5 release parity; there is no separate manual tag or release-close step",
+        "The PACT v4.9.9 absorption (PR #66, pin c56c722b) is not itself a release and establishes no PACT v4.9.9 release parity; it is not released and not verified as a release, and v0.11.1 release evidence is not v4.9.9 release parity. There is no separate manual tag or release-close step: merging a pull request that carries the next version in all three manifests and CHANGELOG notes triggers the release lane automatically.",
         "merging a pull request that carries the next version in all three manifests and CHANGELOG notes triggers the release lane automatically.",
         "the merge triggers the automatic release lane, and the PR body names the next tag and the merge-triggered release",
         "Merging a pull request into the protected main branch is the normal release trigger and the publish authority; the lane changes no branch-protection or review requirements.",
@@ -838,7 +898,7 @@ def test_roadmap_and_progress_state_automatic_release_without_manual_tagging() -
         "Every push to main runs the release lane, whose trusted main run verifies and builds the merged commit, checks both registries, tags without force and creates the GitHub release, then publishes to enabled PyPI/npm jobs in the same run because a tag pushed with GITHUB_TOKEN does not trigger another workflow.",
         "The lane releases only when all three manifests equal one strict stable version strictly ahead of every existing stable release tag, or when there are no stable tags yet, and CHANGELOG.md has a nonempty ## vX.Y.Z release-notes section",
         "it runs both test suites, the vendor-pin check and python -m build, then revalidates the checkout and remote tags after building.",
-        "Pre-tag preflight checks the PyPI upload-purged PEP 691 JSON simple index (application/vnd.pypi.simple.v1+json) for exact target filenames and SHA-256 against the built wheel and sdist, and npm for dist.integrity SHA-512 matching the locally packed tarball.",
+        "Pre-tag preflight reads the PyPI upload-purged PEP 691 JSON simple index (application/vnd.pypi.simple.v1+json): PyPI preflight validates every served project filename and rejects duplicate or malformed entries; exact SHA-256 is compared with the built wheel and sdist only for the target version, while historical versions are validated but not digest-compared. npm checks dist.integrity SHA-512 against the locally packed tarball only for the target version.",
         "Absence means publish-ready; an exact complete copy is verified and skipped; partial, extra, malformed or digest-mismatched contents fail closed.",
         "The separate PyPI and npm publish jobs are gated at job level only by the repository variables PYPI_PUBLISH and NPM_PUBLISH being true.",
         "Within an enabled job, publish-order checking, artifact preparation, preflight, readback and the other job steps still run when the version is already present; only the actual registry publish step is gated on that job's preflight reporting the version absent.",
@@ -852,12 +912,13 @@ def test_roadmap_and_progress_state_automatic_release_without_manual_tagging() -
         "A lower stale version with no existing tag, or a candidate tag at another commit, fails closed; there is no tag-push recovery.",
         "If the original run failed before creating any tag and a newer stable release has since merged, that commit is not automatically recovered — ship a forward fix with a new version.",
         "A rerun may re-upload its workflow dist artifact with overwrite: true; that is not a release asset or registry overwrite.",
-        "Before merge, the required early PR guard in contract-and-pin checks on pull requests and branch dispatches that all three manifests agree on one strict stable version strictly ahead of every stable release tag and that CHANGELOG.md has nonempty ## vX.Y.Z release notes; the release lane revalidates both before tagging or publishing.",
-        "The PR check does not reserve a version: if two PRs carry the same version, the first merge releases it and the second merge is stale and fails closed until a fresh bump PR.",
+        "Before merge, the required early PR guard in contract-and-pin checks every pull request and manual workflow_dispatch run on a non-main branch: all three manifests must agree on one strict stable candidate strictly ahead of every stable release tag and CHANGELOG.md must carry nonempty ## vX.Y.Z release notes. Pushes to main and manual workflow_dispatch runs on main skip that strict-ahead guard because the release lane revalidates and tags at the commit; a manual main dispatch can rerun validation after a tag already exists, whereas applying the ahead guard there would reject normal release and same-commit recovery. The PR check does not reserve a version: if two PRs prepare the same version, the first merge releases it and the second merge fails closed as stale until a fresh bump PR.",
         "At the 2026-12-23 snapshot recording",
         "had not yet been tagged, released or published; status after that is live in GitHub Releases, PyPI and npm, and publishing does not rewrite this dated page.",
         "No registry token is stored; both registries use OIDC.",
     ]) == []
+    assert "the tag and release-close remain a separate user decision" not in progress
+    assert "the tag and release-close remain a separate user decision" not in roadmap
     # Negative controls: manual tagging, tag-push recovery, and resurrecting a
     # timeless current-release claim must all fail the page checks.
     old_cadence = roadmap.replace(
@@ -895,6 +956,7 @@ def test_architecture_release_status_is_automatic_not_a_separate_manual_close() 
         "A v* tag push triggers nothing and selects no code.",
         "Tags never move: manual rerun of the original main workflow may repair GitHub assets through an existing candidate tag at that commit even if a higher stable tag exists, but registry jobs check remote tags and refuse older versions; stale untagged or conflicting tags fail closed, and a failed first release after a newer merge needs a forward fix.",
         "Release status: the PACT 4.9.5 pin absorption is not itself a release and does not establish PACT v4.9.5 release parity; RELEASED_PIN_VERSIONS and existing release claims are untouched.",
+        "It names the pinned PACT plugin v4.9.9 (c56c722b), absorbed but not released and not verified as a release; the earlier v4.9.5 absorption (PR #61) remains historical and v0.11.1 release evidence is not v4.9.9 release parity.",
         "There is no separate manual tag or release-close step: preparing a release requires one strict stable version in all three manifests and a nonempty ## vX.Y.Z CHANGELOG section, and merging the pull request into the protected main branch is the normal automatic release trigger and publish authority (the lane changes no protection or review requirements; only main pushes trigger; a v* tag push triggers nothing and selects no code).",
         "Release status is live external state: corrected documentation keeps dated snapshots (v0.11.1 was verified on PyPI at the 2026-12-13 close-out; npm propagation was pending then, not verified) and points to GitHub Releases, PyPI and npm for current latest/availability because publication does not rewrite these pages.",
         "Tags never move; re-running the original main workflow can repair GitHub release assets through its existing candidate tag at that commit, but registry jobs independently refuse an older version while a higher stable tag exists.",
@@ -958,7 +1020,7 @@ def _latency_scope_violations(text: str) -> list[str]:
     required = (
         "Hook latency, measured (historical PACT v4.8.36, 2026-12-03)",
         "PACT v4.8.36 on 2026-12-03",
-        "not current PACT v4.9.5 or DSH runtime latency",
+        "not current PACT v4.9.9 or DSH runtime latency",
         "five hooks ran on every PreToolUse Edit frame; since the v4.9.4 absorb there are six",
         "acceptance_stall_launcher",
         "have not been re-measured on later pins",
@@ -981,7 +1043,7 @@ def test_t02_latency_is_dated_historical_and_not_current_runtime_latency() -> No
     # does a README sentence presenting the numbers as current.
     mutated = latency.replace(
         "# Hook latency, measured (historical PACT v4.8.36, 2026-12-03)",
-        "# Hook latency, measured: current PACT v4.9.5 DSH runtime latency",
+        "# Hook latency, measured: current PACT v4.9.9 DSH runtime latency",
     ).replace("PACT v4.8.36 on 2026-12-03", "today's runtime")
     assert _latency_scope_violations(mutated)
     plain_readme = _plain(_normalise(_page("README.md"))).replace("**", "")
@@ -989,7 +1051,7 @@ def test_t02_latency_is_dated_historical_and_not_current_runtime_latency() -> No
     assert "PACT v4.8.36 on 2026-12-03" in plain_readme
     mutated_readme = (plain_readme
         .replace("Latency (historical measurement)", "Latency (current runtime)")
-        .replace("PACT v4.8.36 on 2026-12-03", "PACT v4.9.5 today"))
+        .replace("PACT v4.8.36 on 2026-12-03", "PACT v4.9.9 today"))
     assert "Latency (historical measurement)" not in mutated_readme
     assert "PACT v4.8.36 on 2026-12-03" not in mutated_readme
 
@@ -3884,8 +3946,9 @@ def test_round34_docstring_only_archive_writer_truth_is_bounded():
     assert hashlib.sha256(archive_bytes).hexdigest() == "0dc65b68288854d800d3e9d13ca0c3e7a421e1a3da56cf55a1a11f86d75da6ce"
     receipts_source = _page("tools/parity_evidence/receipts.py")
     receipts_bytes = receipts_source.encode("utf-8")
-    assert len(receipts_bytes) == 213392 and len(receipts_source.splitlines()) == 3454
-    assert hashlib.sha256(receipts_bytes).hexdigest() == "abbdddd2fe4bb44f1c1b2af4c02689aa69751ae9ff6d854df8411396e0f97e33"
+    # This real-source identity is deliberately current: the landed evidence version-label derivation fix is in force.
+    assert len(receipts_bytes) == 213481 and len(receipts_source.splitlines()) == 3456
+    assert hashlib.sha256(receipts_bytes).hexdigest() == "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"
 
     # Active-code prose guard: only docstrings and real tokenized comments count; withdrawn or missing bounds are violations.
     banned = "nothing writable is left behind"
@@ -4249,12 +4312,12 @@ def test_round35_archive_writer_two_phase_and_bounded_exceptions_truth_is_guarde
     assert hashlib.sha256(archive_bytes).hexdigest() == '0dc65b68288854d800d3e9d13ca0c3e7a421e1a3da56cf55a1a11f86d75da6ce'
     receipts_source = _page('tools/parity_evidence/receipts.py')
     receipts_bytes = receipts_source.encode('utf-8')
-    assert len(receipts_bytes) == 213392 and len(receipts_source.splitlines()) == 3454
-    assert hashlib.sha256(receipts_bytes).hexdigest() == 'abbdddd2fe4bb44f1c1b2af4c02689aa69751ae9ff6d854df8411396e0f97e33'
+    assert len(receipts_bytes) == 213481 and len(receipts_source.splitlines()) == 3456
+    assert hashlib.sha256(receipts_bytes).hexdigest() == '637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f'
     evidence_tests_source = _page('python/tests/test_parity_evidence.py')
     evidence_tests_bytes = evidence_tests_source.encode('utf-8')
-    assert len(evidence_tests_bytes) == 312557 and len(evidence_tests_source.splitlines()) == 5406
-    assert hashlib.sha256(evidence_tests_bytes).hexdigest() == 'ee627e65cf5187761e208d9ba47d01a573af00f1e35482ec109f79c44372c9c7'
+    assert len(evidence_tests_bytes) == 314252 and len(evidence_tests_source.splitlines()) == 5445
+    assert hashlib.sha256(evidence_tests_bytes).hexdigest() == '8b73d9c27820dd05f39dff0eb4b53e5fa6a13438bcc125da57410ce0c6b9019a'
     assert 'def test_generator_archive_normalization_second_pass_open_permission_error_is_wrapped' in evidence_tests_source
     assert 'def test_generator_archive_normalization_direct_fchmod_permission_error_escapes_raw' in evidence_tests_source
 
@@ -4473,18 +4536,18 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("R36 historical plan", plan_r36_history)):
         missing = _missing(surface, note_facts + living_facts)
         assert missing == [], (label, missing)
-    assert "P8_COLLECTED = 2332" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2406" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
 
-    # Current measured identities: only the two Round-37 candidate files changed; the other six retain R36 identities.
+    # Current measured identities: the landed evidence version-label derivation fix changed receipts.py, boundaries.py and test_parity_evidence.py; the other five retain their prior pinned identities.
     expected_sources = {
         "tools/parity_evidence/archive.py": (27486, 549, "0dc65b68288854d800d3e9d13ca0c3e7a421e1a3da56cf55a1a11f86d75da6ce"),
-        "tools/parity_evidence/receipts.py": (213392, 3454, "abbdddd2fe4bb44f1c1b2af4c02689aa69751ae9ff6d854df8411396e0f97e33"),
+        "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
-        "tools/parity_evidence/boundaries.py": (153317, 1810, "27442675885d5deebdfaa0c2965ee144aed0194f37cbe538b6fa18b5e70fdd52"),
-        "adapters/dsh/index.js": (151289, 3432, "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"),
+        "tools/parity_evidence/boundaries.py": (153733, 1816, "f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146"),
+        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
         "adapters/dsh/lib/state_paths.js": (31449, 693, "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"),
-        "python/tests/test_parity_evidence.py": (312557, 5406, "ee627e65cf5187761e208d9ba47d01a573af00f1e35482ec109f79c44372c9c7"),
+        "python/tests/test_parity_evidence.py": (314252, 5445, "8b73d9c27820dd05f39dff0eb4b53e5fa6a13438bcc125da57410ce0c6b9019a"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
     }
     for path, (size, lines, digest) in expected_sources.items():
@@ -4588,14 +4651,14 @@ def test_round37_probe_fork_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2332" in _page("python/tests/test_docs_evidence_ledger.py")
-    assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
-    # Actual candidate file identities match only the two accepted tracked edits.
+    assert "P8_COLLECTED = 2406" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
+    # Actual candidate file identities: the two accepted Round-37 candidate files retain their identities, receipts.py reflects the later accepted evidence version-label derivation fix, and index.js retains its current landed identity.
     expected_sources = {
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
-        "tools/parity_evidence/receipts.py": (213392, 3454, "abbdddd2fe4bb44f1c1b2af4c02689aa69751ae9ff6d854df8411396e0f97e33"),
-        "adapters/dsh/index.js": (151289, 3432, "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"),
+        "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
+        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
     }
     for path, (size, lines, digest) in expected_sources.items():
         source = _page(path)
@@ -4721,15 +4784,15 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2332" in _page("python/tests/test_docs_evidence_ledger.py")
-    assert "P8_COLLECTED = 1851" not in _page("python/tests/test_docs_evidence_ledger.py")
-    # Only the accepted test fixture changed; production adapters/tooling retain their measured identities.
+    assert "P8_COLLECTED = 2406" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
+    # Only the accepted test fixture changed in Round-38; the later accepted evidence version-label derivation fix updated receipts.py, while the production adapters/guard and probe_fork.py retain their measured identities.
     expected_sources = {
         "adapters/dsh/test/project_memory_guard.test.js": (192773, 2980, "2377bcbac9dfb8196589d8278f3a04e709e1da2f978afe2e6c90ae1cf6bde659"),
         "adapters/dsh/lib/project-memory-guard.js": (103699, 2012, "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"),
-        "adapters/dsh/index.js": (151289, 3432, "b0e54c0523cd9d66c9e486a842defa9b6b0a053c5835c016cdf1f470cbf6462b"),
+        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
-        "tools/parity_evidence/receipts.py": (213392, 3454, "abbdddd2fe4bb44f1c1b2af4c02689aa69751ae9ff6d854df8411396e0f97e33"),
+        "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
     }
     for path, (size, lines, digest) in expected_sources.items():
         source = _page(path)
@@ -4853,10 +4916,10 @@ def test_pr65_part_a_d2_promotion_demotion_archived_raw_pins_and_scope_are_guard
     # SHA-256-pinned before parsed bytes can supply archived provenance.
     review = "docs/review/dsh-parity-remediation-2026-12-17"
     pins = {
-        f"{review}/evidence/manifest.json": (241612, "302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7"),
-        f"{review}/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json": (404761, "9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625"),
-        f"{review}/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json": (193620, "5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1"),
-        f"{review}/claims/claim-corrections.json": (416887, "47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0"),
+        f"{review}/evidence/manifest.json": (243645, "f66703a9056fda1083cc254102d7e2223ccfde71e9c17a55cd240c018e645eb1"),
+        f"{review}/evidence/runtime-witnesses/receipts/EV-RUNTIME-F01-ARMS.json": (404634, "794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66"),
+        f"{review}/evidence/runtime-witnesses/receipts/EV-RUNTIME-D7-CALLS.json": (194850, "b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5"),
+        f"{review}/claims/claim-corrections.json": (436994, "3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905"),
     }
     for relative, (size, digest) in pins.items():
         raw = (root / relative).read_bytes()
@@ -4954,11 +5017,31 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
         "ordering of pending runs is not guaranteed",
         "npm 11",
         "actionlint",
-        "475 passed",
-        "26.52",
-        "69 passed",
-        "25.98",
         "2026-12-23",
+        "513 passed",
+        "485 release-lane tests including 37 new selected cases, plus 28 version tests",
+        "46.43 seconds",
+        "one third-party warning",
+        "93623 bytes and 2295 lines",
+        "c44e88b71247e0d61d07a2d5af7100d888aaa9474ad570b4aa015e3b6cd74c7a",
+        "208495 bytes and 4484 lines",
+        "e89d5537014d6b9c593a688bfdf6ebf111088bb4daf63ad7fb7c858161e24b6f",
+        "6804 bytes and 158 lines",
+        "d7057c8de38a8a9faada1ba3b680fbc35e7670f8c54b0fe7d0a52086bb0e05c3",
+        "7083 bytes and 151 lines",
+        "3f61bb94d278496764dd4b275b453df3c8780dd202ee5b69d2d7beb081245a12",
+        "tools/release_lane.py is 93623 bytes and 2295 lines with SHA-256 c44e88b71247e0d61d07a2d5af7100d888aaa9474ad570b4aa015e3b6cd74c7a; python/tests/test_release_lane.py is 208495 bytes and 4484 lines with SHA-256 e89d5537014d6b9c593a688bfdf6ebf111088bb4daf63ad7fb7c858161e24b6f",
+        ".github/workflows/upstream.yml is 6804 bytes and 158 lines with SHA-256 d7057c8de38a8a9faada1ba3b680fbc35e7670f8c54b0fe7d0a52086bb0e05c3; .github/workflows/contract.yml is 7083 bytes and 151 lines with SHA-256 3f61bb94d278496764dd4b275b453df3c8780dd202ee5b69d2d7beb081245a12",
+        "Earlier 475 and 504 counts are historical, not final.",
+        "not live GitHub Actions, npm 12, live HTTP registry calls or actual publication proof",
+        "PyPI preflight validates every served project filename and rejects duplicate or malformed entries; exact SHA-256 is compared with the built wheel and sdist only for the target version, while historical versions are validated but not digest-compared.",
+        "Human review and merge remain mandatory: with AUTO_BUMP=true, auto-bump automation is mechanical preparation for L0/L1 only and at most opens a prepared pull request; it never merges that pull request or creates a tag. After a person reviews and merges it into main, the release lane automatically tags and publishes. The AUTO_BUMP change in .github/workflows/upstream.yml corrects only the explanatory comment; behavior is unchanged.",
+        "Before merge, the required early PR guard in contract-and-pin checks every pull request and manual workflow_dispatch run on a non-main branch: all three manifests must agree on one strict stable candidate strictly ahead of every stable release tag and CHANGELOG.md must carry nonempty ## vX.Y.Z release notes. Pushes to main and manual workflow_dispatch runs on main skip that strict-ahead guard because the release lane revalidates and tags at the commit; a manual main dispatch can rerun validation after a tag already exists, whereas applying the ahead guard there would reject normal release and same-commit recovery. The PR check does not reserve a version: if two PRs prepare the same version, the first merge releases it and the second merge fails closed as stale until a fresh bump PR.",
+        "PyPI preflight validates every served project filename and rejects duplicate or malformed entries; exact SHA-256 is compared with the built wheel and sdist only for the target version, while historical versions are validated but not digest-compared.",
+        "A TLS certificate verification failure (ssl.SSLCertVerificationError) becomes a permanent plain ReleaseError ('TLS certificate verification failed for …') and is never retried or masked as a transient timeout, even near the deadline; an incomplete handshake that exhausts the total budget remains a transient timeout. HTTP response framing is validated fail-closed after the response begins and the deadline is checked (the deadline check remains first), including for non-2xx responses: parser header defects (msg.defects), conflicting, signed, non-digit or empty Content-Length values, Transfer-Encoding combined with Content-Length, unsupported, list, repeated or empty Transfer-Encoding values, Transfer-Encoding on HTTP 204 and nonzero Content-Length on 204 are rejected permanently. Content-Length is accepted only when every header line and comma-separated element is nonempty ASCII digits with one numerically identical value, and the validated normalized byte count is enforced; Transfer-Encoding is accepted only as exactly one case-insensitive chunked token without Content-Length; HTTP 204 is valid only with no Transfer-Encoding and absent or zero Content-Length; a close-delimited response without either header is accepted. Response bodies remain time-bounded with no byte cap.",
+        "PACT v4.9.9",
+        "c56c722b",
+        "not released and not verified as a release",
         "non-atomic",
         "no live",
         "no fresh official",
@@ -4997,7 +5080,7 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
         assert restored_clock_budget != surface and not accepted_release_truth(restored_clock_budget), label
         sync_preemptable = surface.replace("cannot be synchronously preempted", "can be synchronously preempted at any OS call")
         assert sync_preemptable != surface and not accepted_release_truth(sync_preemptable), label
-        stale_validation = surface.replace("475 passed", "452 passed")
+        stale_validation = surface.replace("513 passed", "452 passed")
         assert stale_validation != surface and not accepted_release_truth(stale_validation), label
         promoted_validation = surface.replace("no fresh official", "fresh official")
         assert promoted_validation != surface and not accepted_release_truth(promoted_validation), label
@@ -5012,6 +5095,20 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
         assert dispatch_order != surface and not accepted_release_truth(dispatch_order), label
         guaranteed_order = surface.replace("ordering of pending runs is not guaranteed", "ordering of pending runs is guaranteed")
         assert guaranteed_order != surface and not accepted_release_truth(guaranteed_order), label
+        historical_digest = surface.replace("only for the target version, while historical versions are validated but not digest-compared", "against every served historical version too")
+        assert historical_digest != surface and not accepted_release_truth(historical_digest), label
+        main_manual_guard = surface.replace("Pushes to main and manual workflow_dispatch runs on main skip that strict-ahead guard", "Manual workflow_dispatch runs on main require that strict-ahead guard")
+        assert main_manual_guard != surface and not accepted_release_truth(main_manual_guard), label
+        tls_transient = surface.replace("is never retried or masked as a transient timeout, even near the deadline", "is retried as a transient timeout before the deadline")
+        assert tls_transient != surface and not accepted_release_truth(tls_transient), label
+        framing_204 = surface.replace("Transfer-Encoding on HTTP 204 and nonzero Content-Length on 204 are rejected permanently", "Transfer-Encoding and Content-Length on HTTP 204 are accepted normally")
+        assert framing_204 != surface and not accepted_release_truth(framing_204), label
+        wrong_module = surface.replace("python/tests/test_release_lane.py is 208495 bytes", "python/tests/test_version.py is 208495 bytes")
+        assert wrong_module != surface and not accepted_release_truth(wrong_module), label
+        auto_bump_tag = surface.replace("it never merges that pull request or creates a tag", "it may merge that pull request and create the tag")
+        assert auto_bump_tag != surface and not accepted_release_truth(auto_bump_tag), label
+        historical_final = surface.replace("Earlier 475 and 504 counts are historical, not final.", "Earlier 475 and 504 counts are the final validation.")
+        assert historical_final != surface and not accepted_release_truth(historical_final), label
 
     # P2: job-level variable gating is distinct from the absence-gated publish
     # step. An enabled job still checks order, prepares, runs preflight/readback

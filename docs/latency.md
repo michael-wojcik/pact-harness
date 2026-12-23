@@ -1,8 +1,8 @@
 # Hook latency, measured (historical PACT v4.8.36, 2026-12-03)
 
 > **Historical measurement.** Every number on this page was measured against
-> **PACT v4.8.36 on 2026-12-03**. It has not been re-measured on PACT v4.9.5,
-> and it is **not current PACT v4.9.5 or DSH runtime latency**. Read the figures
+> **PACT v4.8.36 on 2026-12-03**. It has not been re-measured on PACT v4.9.9,
+> and it is **not current PACT v4.9.9 or DSH runtime latency**. Read the figures
 > as a dated transport study, not as a claim about today's runtime.
 
 The harness runs PACT's hooks as processes. That is correct — each hook reads
@@ -98,7 +98,7 @@ dramatic one.
 ## Scope and declarations (2026-12-03)
 
 - These measurements were taken against **PACT v4.8.36 on 2026-12-03**. They
-  were not taken on PACT v4.9.5 or through the DSH bridge, have not been
+  were not taken on PACT v4.9.9 or through the DSH bridge, have not been
   re-measured on later pins, and are not current runtime latency claims; the
   three regimes are a property of the transport, not of a release. The
   PreToolUse `Edit` set was five hooks then and is six since the v4.9.4 absorb

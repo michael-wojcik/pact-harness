@@ -1,8 +1,8 @@
 {
   "closureReportSchemaVersion": 1,
   "kind": "dsh-parity-remediation-closure-report",
-  "generatedAtUtc": "2026-12-22T08:32:33Z",
-  "evidenceAuditSha256": "dc9be2f59ffd45c83fad2b4f5f82aa713e3215ff75a990da7f357d6ae656c36e",
+  "generatedAtUtc": "2026-12-23T12:34:05Z",
+  "evidenceAuditSha256": "aa92f568f30a60303631d10ed18bfe410e2dc632e37ba15a206d3ffa94d5299f",
   "closure_open_items": 0,
   "closure_rows_total": 41,
   "closure_rows": [
@@ -16,7 +16,7 @@
         "A29"
       ],
       "scope": "Before: installed Bash foreground success and structured tool failure did not reach pinned hooks with pinned SDK-compatible flat frames, and merge_guard lifecycle state depended on ambiguous success interpretation. Fix: strict descriptor-only admission, affirmative normalized foreground success, conservative uncertainty, typed tool.error/is_interrupt fail-closed projection and separate raw contract; D2 eligibility is pinned to the newest fully matching official arm matrix.",
-      "closureEvidence": "Official EV-RUNTIME-F01-ARMS SHA-256 9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625, schemaVersion2, comparison match, 801/801 predicates true across 27 arms (retireAfterPost 4, keepActiveAfterPostUntilNextAllowedCall 22, neverMintedAskCancel 1). Negative controls include non-affirmative terminal states, malformed/custom inputs, background launches, conflicting/unrelated/typed failures and known/unknown interruption. Real pinned merge_guard_pre/post and real Python worker: 4 immediate retirements, 22 retained active tokens with correct later allow/consume, 1 cancel/non-mint arm; legacy pre-fix normalizer discriminator retains token. Controlled rc.4-shaped fixtures only, not live GUI/tool/GitHub merge. Fresh author Round-38 contract204 passed, runtime69 passed, complete Node557 passed. D2 documentation/test alignment included A29."
+      "closureEvidence": "Official EV-RUNTIME-F01-ARMS SHA-256 794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66, schemaVersion2, comparison match, 801/801 predicates true across 27 arms (retireAfterPost 4, keepActiveAfterPostUntilNextAllowedCall 22, neverMintedAskCancel 1). Negative controls include non-affirmative terminal states, malformed/custom inputs, background launches, conflicting/unrelated/typed failures and known/unknown interruption. Real pinned merge_guard_pre/post and real Python worker: 4 immediate retirements, 22 retained active tokens with correct later allow/consume, 1 cancel/non-mint arm; legacy pre-fix normalizer discriminator retains token. Controlled rc.4-shaped fixtures only, not live GUI/tool/GitHub merge. Fresh Round-38 post-absorption contract204 passed, runtime101 passed, complete Node 581 passed. D2 documentation/test alignment included A29."
     },
     {
       "closureId": "F-02",
@@ -27,7 +27,7 @@
         "A29"
       ],
       "scope": "Before: DSH pre-execute could compute inject/notify directives without rendering them to the installed host, while normalized team_task_update could not express the pinned composite owner+dependency update. Fix: pure origin-aware decisions plus host delivery of admitted inject via exec.agent.inject and bounded notify warnings; refusal suppresses advisories; deny remains strict host deny, never deferContext; unsupported composite update is visibly refused without mutation; normalized service failures emit structured diagnostics.",
-      "closureEvidence": "A11/A12/A29 pure and real-wire tests plus fresh complete Node557 pass, including pre_advisories, lifecycle, approval, tool_catalog and turn_stop tests. Official D7 runtime fixture exercises attributed shadow/guidance diagnostics through real adapter wire/HarnessWorker/Python worker/pinned launcher. Inject delivery is advisory model-facing context only; notify is operator/developer warning, not a fabricated UI message or deferContext. All tracked claims/matrix rows aligned; no new host API or unsupported field is injected."
+      "closureEvidence": "A11/A12/A29 pure and real-wire tests plus fresh complete Node 581 pass, including pre_advisories, lifecycle, approval, tool_catalog and turn_stop tests. Official D7 runtime fixture exercises attributed shadow/guidance diagnostics through real adapter wire/HarnessWorker/Python worker/pinned launcher. Inject delivery is advisory model-facing context only; notify is operator/developer warning, not a fabricated UI message or deferContext. All tracked claims/matrix rows aligned; no new host API or unsupported field is injected."
     },
     {
       "closureId": "F-03",
@@ -36,7 +36,7 @@
         "A06"
       ],
       "scope": "Before: native skill calls with PACT pin/prune names did not reach pinned hook vocabulary. Fix: map only own native args.name pact-pin-memory/pact-prune-memory to PACT:pin-memory/PACT:prune-memory; strip client-forged args.skill; preserve unrelated names and types.",
-      "closureEvidence": "Fresh complete Node557 passed including tool_normalization/harvest_root; receipt EV-L5-005 real pinned writer oracle corroborates alias semantics and forged/absent/unrelated controls. Fresh contract204 passed for preserved adapter boundaries. No upstream hook edit."
+      "closureEvidence": "Fresh complete Node 581 passed including tool_normalization/harvest_root; receipt EV-L5-005 real pinned writer oracle corroborates alias semantics and forged/absent/unrelated controls. Fresh contract204 passed for preserved adapter boundaries. No upstream hook edit."
     },
     {
       "closureId": "F-04",
@@ -46,7 +46,7 @@
         "A28"
       ],
       "scope": "Before: turn-stopping service lookup assumed optional jobs availability and did not fully bound invalid service results; background task projection could misreport stopping/ownership or silently hide absence. Fix: fail-safe ctx.get/try-catch resolution, bounded shape validation, caller-owned active filtering, installed kind/status mapping only for hook projection (stopping→running without mutating raw JobView), one-steer-per-turn guard, disposal cancellation and explicit structured JOBS_SERVICE_UNAVAILABLE on absent/throwing/rejecting/invalid/hanging service.",
-      "closureEvidence": "Fresh official EV-BOUND-F04 SHA-256 a1708006016ee58a8c809045ca321c931db68f338039f26f6fc27a9b7802776c, 63361 bytes, schemaVersion2 match, 32/32 predicates; real adapter wire plus real pinned worker controls installed-shaped optional service, absence, rejection, malformed list, hanging bounded list and caller filtering. Fresh author complete Node557 passed, boundaries 20 passed, runtime69 passed. Evidence is controlled fixture, not live PACT ctx reachability or live LLM steering; delivered warning is operator/developer logger.warn only, stronger user/model-visible warning F-ARCH-02 remains unmet external scope and is not promoted as delivered."
+      "closureEvidence": "Fresh official EV-BOUND-F04 SHA-256 0d67bb73e9ee8f339c2f1655c9551bdad8bf983b5d586f705d6cfd083f41391f, 67271 bytes, schemaVersion2 match, 32/32 predicates; real adapter wire plus real pinned worker controls installed-shaped optional service, absence, rejection, malformed list, hanging bounded list and caller filtering. Fresh Round-38 complete Node 581 passed, boundaries 20 passed, runtime101 passed. Evidence is controlled fixture, not live PACT ctx reachability or live LLM steering; delivered warning is operator/developer logger.warn only, stronger user/model-visible warning F-ARCH-02 remains unmet external scope and is not promoted as delivered."
     },
     {
       "closureId": "EXT-F04",
@@ -70,8 +70,8 @@
         "A14",
         "A29"
       ],
-      "scope": "Before: pinned acceptance_stall_launcher emitted top-level continue:false/stopReason intent that v1 directives ignored. Fix: explicit strict envelope v2 with typed turn_stop, decoder recognizes top-level boolean continue=false plus bounded sanitized reason only, additive fold after refusals, capability negotiation fail-closed. Where a strict enforced deny already exists, emit visible PACT_TURN_STOP_GUIDANCE alongside it; never inject unsupported host fields or claim forced graceful end.",
-      "closureEvidence": "Official EV-RUNTIME-D7-CALLS SHA-256 5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1, schemaVersion2 match, 209/209 predicates true. Enforce calls1-2 next, calls3-4 strict deny without turn_stop, calls5-6 strict deny + v2 attributed turn_stop continue:false and guidance; shadow all six next with attributed intent shadowed only. Real adapter wire/HarnessWorker/Python worker/pinned launcher in controlled rc.4-shaped fixtures. Fresh author contract204 passed, runtime69 passed, Node557 passed, P_DOCS group 155 passed. EXT-F05 records the installed host's lack of graceful termination sink."
+      "scope": "Before: pinned acceptance_stall_launcher emitted top-level continue:false/stopReason intent that v1 directives ignored. Fix: explicit strict envelope v2 with typed turn_stop, decoder recognizes top-level boolean continue=false plus bounded sanitized reason only, additive fold after refusals, capability negotiation fail-closed. Where a strict enforced deny already exists, emit visible PACT_TURN_STOP_GUIDANCE alongside it; never inject unsupported host fields or claim forced graceful end. The one-time C2 session-identity export is an intentional probe-environment allowance on enforce call1 only, never enforcement.",
+      "closureEvidence": "Official EV-RUNTIME-D7-CALLS SHA-256 b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5, schemaVersion2 match, 209/209 predicates true. Enforce calls1-2 next, calls3-4 strict deny without turn_stop, calls5-6 strict deny + v2 attributed turn_stop continue:false and guidance; shadow all six next with attributed intent shadowed only. Measured log expectations: enforce call1 is the only call permitted the single one-time structured info C2 session-identity export (exported CLAUDE_CODE_SESSION_ID), alongside an unrelated bootstrap shadow warning; enforce call2 only that bootstrap warning; enforce calls3-4 no logs; enforce calls5-6 one attributed turn_stop_requested warning each. Shadow calls are warn-only: one bootstrap warning each on calls1-2; one acceptance-stall advisory each on calls3-6; and each of calls5-6 also carries an attributed turn_stop_requested warning in addition to its advisory (two warn entries each). Any info entry on another call, or missing/duplicate/retitled/wrong-session/wrong-level/extra info on enforce call1, is rejected. Real adapter wire/HarnessWorker/Python worker/pinned launcher in controlled rc.4-shaped fixtures. Fresh Round-38 contract204 passed, runtime101 passed, Node 581 passed, P_DOCS group 155 passed. EXT-F05 records the installed host's lack of graceful termination sink."
     },
     {
       "closureId": "EXT-F05",
@@ -81,7 +81,7 @@
         "A28"
       ],
       "scope": "Installed DSH PreToolDecision supports only allow/deny/cancel/ask; deny materializes a failed canonical result and concludeTurn is only for successful terminal results. The adapter therefore cannot turn a denied pre-execute call into a host-graceful end. Adapter fix is closed under F-05; this host API boundary is closed_documented_external_limit and explicitly warns the model/user through strict deny guidance.",
-      "closureEvidence": "EV-BOUND-F05 SHA-256 85524ce6aaa57482ee2cf3109cf4221bc3cf38b80e3bf42fcaee7583877e9485, schemaVersion2 match, 18/18 predicates; controlled canonical tool.pre through real adapter listener and real pinned worker validates strict deny reason/guidance, v2 attributed intent and structured warning, with negative controls on unsupported fields. D7 receipt independently confirms calls1-6. D7 gate remains shadow/blocked/ineligible, never upgraded to graceful-end enforcement. No live LLM/human obedience claimed."
+      "closureEvidence": "EV-BOUND-F05 SHA-256 1bd93bdc8312896bab12048e435a7198e5104380847942a49471d67932f0a7ad, schemaVersion2 match, 18/18 predicates; controlled canonical tool.pre through real adapter listener and real pinned worker validates strict deny reason/guidance, v2 attributed intent and structured warning, with negative controls on unsupported fields. D7 receipt independently confirms calls1-6. D7 gate remains shadow/blocked/ineligible, never upgraded to graceful-end enforcement. No live LLM/human obedience claimed."
     },
     {
       "closureId": "F-06",
@@ -91,7 +91,7 @@
         "A09"
       ],
       "scope": "Before: ralph/workflow were wrongly treated as canonical Agent subagent dispatch. Fix: preserve them as own raw tool names in their own catalog channel gated native_dispatch, emit matching event identities, keep Agent spawn policy separate, and bind alias/runtime/catalog conformance to a dated observed snapshot.",
-      "closureEvidence": "Fresh complete Node557 passed including tool_catalog/catalog_alias/event normalization; fresh catalog/evidence group251 passed including test_tool_catalog conformance. EV-L5-003 corroborates raw identity policy. ralph/workflow are catalog-declared raw dispatch channels, not fabricated canonical Agent calls."
+      "closureEvidence": "Fresh complete Node 581 passed including tool_catalog/catalog_alias/event normalization; fresh catalog/evidence group255 passed including test_tool_catalog conformance. EV-L5-003 corroborates raw identity policy. ralph/workflow are catalog-declared raw dispatch channels, not fabricated canonical Agent calls."
     },
     {
       "closureId": "F-07",
@@ -102,7 +102,7 @@
         "A28"
       ],
       "scope": "Before: apply_patch could bypass file-tracking because pinned hooks consume one canonical file_path while native apply_patch DTO offers one input string and may address multiple files. Fix: strict installed DTO admission and conservative single unambiguous Add/Update target reporting; refuse in enforce every multi-target, delete/move/copy/conflicting/malformed case before tracking with PATCH_TRACKING_LIMITED + split-file repair guidance and zero partial targets. Shadow/off receive honest mode-labelled warning only and never fake enforcement.",
-      "closureEvidence": "EV-BOUND-F07 SHA-256 60acbe77655cb41b973f2cca0304b2977e21a99349e14298cef4c43e44bc0f03 schemaVersion2 match, 25/25 predicates across single-target positive controls, multi-target/delete/move/rename/copy, conflicting/dual-key/forged path, wrong-type and shadow/off controls. Fresh author complete Node557 passed; boundaries 20 passed; catalog/evidence251 passed including alias contract. Controlled DTOs through real wire/worker only; no live patch executed. EXT-F07 documents pinned single-path limitation."
+      "closureEvidence": "EV-BOUND-F07 SHA-256 2dac303c99f7c34b05dfcc6ef0d84853ef33eaecce9529fcfad2522d8b3388c4 schemaVersion2 match, 25/25 predicates across single-target positive controls, multi-target/delete/move/rename/copy, conflicting/dual-key/forged path, wrong-type and shadow/off controls. Fresh Round-38 complete Node 581 passed; boundaries 20 passed; catalog/evidence255 passed including alias contract. Controlled DTOs through real wire/worker only; no live patch executed. EXT-F07 documents pinned single-path limitation."
     },
     {
       "closureId": "EXT-F07",
@@ -111,8 +111,8 @@
         "A07",
         "A28"
       ],
-      "scope": "Pinned PACT v4.9.5 track_files.py/file_tracker.py accept only one hook-facing file_path per call. Native installed DSH apply_patch is multi-target and this upstream contract does not admit an incremental target set. Closed as documented external boundary: enforce refuses untrackable forms visibly before execution, while shadow/off are honestly warning-only and may execute natively without tracking; no partial path or universal multi-target tracking is claimed.",
-      "closureEvidence": "EV-BOUND-F07 schemaVersion2 match25/25 records installed rc.4 apply_patch DTO shape and pinned tracker single-path sources read-only; controlled synthetic DTO execution through adapter wire + real Python worker confirms enforce strict deny guidance vs shadow/off honest pass-through warning. Fresh Node557/boundaries 20. External limit is the unchanged pinned tracker contract/host shape, not an unfixed closure item; enforce is default offered policy and shadow mode limitation is disclosed."
+      "scope": "Pinned PACT v4.9.9 track_files.py/file_tracker.py accept only one hook-facing file_path per call. Native installed DSH apply_patch is multi-target and this upstream contract does not admit an incremental target set. Closed as documented external boundary: enforce refuses untrackable forms visibly before execution, while shadow/off are honestly warning-only and may execute natively without tracking; no partial path or universal multi-target tracking is claimed.",
+      "closureEvidence": "EV-BOUND-F07 schemaVersion2 match25/25 records installed rc.4 apply_patch DTO shape and pinned tracker single-path sources read-only; controlled synthetic DTO execution through adapter wire + real Python worker confirms enforce strict deny guidance vs shadow/off honest pass-through warning. Fresh Node 581/boundaries 20. External limit is the unchanged pinned tracker contract/host shape, not an unfixed closure item; enforce is default offered policy and shadow mode limitation is disclosed."
     },
     {
       "closureId": "F-08",
@@ -123,7 +123,7 @@
         "A18"
       ],
       "scope": "Before: a foreign PACT session starting with cwd in a shared checkout could overwrite another session's managed project-memory block in .claude/CLAUDE.md. Fix: pinned resolver/baseline RPC confirms exact managed document and project baseline; pure guard independently validates canonical paths, slug, baseline and managed ownership; private per-state-root lock serializes cooperative PACT lead initialization; live/unknown foreign owner block is preserved byte-exact while latest bytes outside are retained, atomic same-dir mode-preserving write plus readback/baseline coherence. Resolver/lock/safety failure skips ownership-mutating upstream hook with visible guard-unavailable while retaining fail-closed code/reason; restoration errors are explicit.",
-      "closureEvidence": "Official final namespace receipts EV-L7-001, EV-L7-003..008 etc (owned68, fresh deterministic probes) exercise pinned upstream resolver and real separate-process integration including foreign block preservation, user-content retention, symlink/cyclic/baseline confinement, forged-claim rejection, orphan lock manual recovery and unavailable fail-safe. Fresh author complete Node557 passed including project_memory_guard/project_memory_integration; state138 passed including project_memory_resolver. Cooperative PACT startups are serialized. Caveat inside closed fix: in-flight observers may transiently see upstream pre-guard write until exact restoration, and uncooperative external writers can race merge/write; no cross-process atomicity against arbitrary non-PACT writers is claimed. Persistent clobber defect is closed_fixed."
+      "closureEvidence": "Official final namespace receipts EV-L7-001, EV-L7-003..008 etc (owned68, fresh deterministic probes) exercise pinned upstream resolver and real separate-process integration including foreign block preservation, user-content retention, symlink/cyclic/baseline confinement, forged-claim rejection, orphan lock manual recovery and unavailable fail-safe. Fresh Round-38 complete Node 581 passed including project_memory_guard/project_memory_integration; state138 passed including project_memory_resolver. Cooperative PACT startups are serialized. Caveat inside closed fix: in-flight observers may transiently see upstream pre-guard write until exact restoration, and uncooperative external writers can race merge/write; no cross-process atomicity against arbitrary non-PACT writers is claimed. Persistent clobber defect is closed_fixed."
     },
     {
       "closureId": "F-09",
@@ -132,7 +132,7 @@
         "A19"
       ],
       "scope": "Before: task state operations and derived blocks could follow symlinks or escape confined task roots, enabling outside-path writes/removals. Fix: shared state_paths confinement and no-follow owned-regular-file checks on reads/writes/removals/locks; derived block confinement, root-alias restricted to actual root, canonical bounded ids, safe metadata names and astral-Unicode truncation.",
-      "closureEvidence": "Fresh author complete Node557 passed including state_confinement/state_paths/tasks; official EV-L10-002/003 supporting evidence; negative controls cover leaf/parent/dangling symlinks, non-regular nodes, escaped derivedBlocks and hostile metadata names with outside victim bytes unchanged. Scope is DSH adapter task state under its state root, not OS sandbox against same-user malicious concurrent rename races."
+      "closureEvidence": "Fresh Round-38 complete Node 581 passed including state_confinement/state_paths/tasks; official EV-L10-002/003 supporting evidence; negative controls cover leaf/parent/dangling symlinks, non-regular nodes, escaped derivedBlocks and hostile metadata names with outside victim bytes unchanged. Scope is DSH adapter task state under its state root, not OS sandbox against same-user malicious concurrent rename races."
     },
     {
       "closureId": "F-10",
@@ -141,7 +141,7 @@
         "A21"
       ],
       "scope": "Before: worker socket parents/sockets and identity records were created under ambient umask/default file modes, allowing group/other access. Fix: private mode0700 adapter-owned socket parents, mode0600 AF_UNIX socket after bind, private identity parent and exclusive no-follow mode0600 identity temp fd write/fsync/fchmod then atomic replace/readback; strict configured paths fail typed without repair/relocation, overlong socket paths refused non-retryably before filesystem mutation.",
-      "closureEvidence": "Fresh author complete Node557 passed including worker_private_state, worker_socket_path and worker_identity; state138 passed including worker_private_state/worker_identity_private/worker_identity; official EV-L10-001 supporting evidence. Negative controls cover ambient umask0022/0777, pre-existing permissive operator paths not silently repaired, symlink/FIFO/hardlink victims untouched, path length including UTF-8+NUL and real AF_UNIX bind limit. Cross-user hostile parent tampering is outside ownership scope."
+      "closureEvidence": "Fresh Round-38 complete Node 581 passed including worker_private_state, worker_socket_path and worker_identity; state138 passed including worker_private_state/worker_identity_private/worker_identity; official EV-L10-001 supporting evidence. Negative controls cover ambient umask0022/0777, pre-existing permissive operator paths not silently repaired, symlink/FIFO/hardlink victims untouched, path length including UTF-8+NUL and real AF_UNIX bind limit. Cross-user hostile parent tampering is outside ownership scope."
     },
     {
       "closureId": "L10-ADJ-01",
@@ -150,7 +150,7 @@
         "A20"
       ],
       "scope": "Adjacent hardening, not an established runtime-parity defect: team roster/inbox/removal state now validates member names via [A-Za-z0-9_-]+, caps identifiers at255 and extension-adjusted member names at250, enforces private/no-follow confinement and temporary-file private modes, rejecting traversal/symlink attacks without touching victims.",
-      "closureEvidence": "Fresh author complete Node557 passed including team_confinement/state_confinement; boundary round-trip names and oversized/astral controls. This is requested defense-in-depth for team state ownership/permissions; no parity verdict is upgraded and no reachability as an exploitable PACT runtime path is claimed."
+      "closureEvidence": "Fresh Round-38 complete Node 581 passed including team_confinement/state_confinement; boundary round-trip names and oversized/astral controls. This is requested defense-in-depth for team state ownership/permissions; no parity verdict is upgraded and no reachability as an exploitable PACT runtime path is claimed."
     },
     {
       "closureId": "FCA-SCHEMA-01 / AF-02",
@@ -159,7 +159,7 @@
         "A22"
       ],
       "scope": "Before: frozen v1 receipts omitted required supersedes fields for four L7 receipts, used incomplete/imprecise environment/scope metadata, and audit pass was false. Fix: new versioned schema-v2 generator/auditor in new remediation namespace with explicit supersedes null/predecessors, factual child cwd, full forwarded whitelist and literal scope statements; archive lineage retained and frozen namespace never rewritten.",
-      "closureEvidence": "Official manifest SHA-256 302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7/241612 bytes, generated2026-12-22T07:38:52Z inventoryUpdated 2026-12-22T08:01:16Z, inventory digest 0b6fea1c508b2e42f03050a9fc4c5c28595b2527d4880693b89cdd5c818d7649 count75. Audit SHA-256 dc9be2f59ffd45c83fad2b4f5f82aa713e3215ff75a990da7f357d6ae656c36e/49668 bytes pass=true audit_pass=true schema_errors0 errors[] warnings[] warningCount0 warningsDispositioned=true receiptsAudited75 manifestErrors[]; archive verification 46 objects/75 refs/errors[]. Fresh author catalog/evidence group exited 0: 251 passed, 1 warning in 147.47s (0:02:27); boundaries exited 0: 20 passed, 1 warning in 53.58s."
+      "closureEvidence": "Official manifest SHA-256 f66703a9056fda1083cc254102d7e2223ccfde71e9c17a55cd240c018e645eb1/243645 bytes, generated2026-12-23T12:05:46Z inventoryUpdated 2026-12-23T12:06:24Z, inventory digest 87b6246b74f6c7000881f3e74b465110bf41457c512bf1ef9515e03507c7d09c count75. Audit SHA-256 aa92f568f30a60303631d10ed18bfe410e2dc632e37ba15a206d3ffa94d5299f/50461 bytes pass=true audit_pass=true schema_errors0 errors[] warnings[] warningCount0 warningsDispositioned=true receiptsAudited75 manifestErrors[]; archive verification 48 objects/75 refs/errors[]. Fresh Round-38 catalog/evidence group exited 0: 255 passed, 1 warning in 103.08s (0:01:43); boundaries exited 0: 20 passed, 1 warning in 31.06s."
     },
     {
       "closureId": "AF-01",
@@ -169,7 +169,7 @@
         "A24"
       ],
       "scope": "Before: evidence tooling had two independent defects: adapter forge readiness timer was invoked unawaited and could leak/unhandled-reject; frozen probe record_ok precedence raised AttributeError on controlled explicit forge absence. Fix: A15 awaited bounded typed readiness recording clearing timers/catching failures; A24 corrected versioned fork records explicit absent/timeout observation without changing frozen original bytes.",
-      "closureEvidence": "EV-AF01-ORIGINAL SHA-256 c7915e6b274fbdbe67e5cabf747dc4562d83a163ee88b093e89f85614412a5fc/18013 bytes match10 records the original immutable probe raising AttributeError at scenarios_a.py:313 under controlled forge=None, with frozen module interpreter binding to the executing driver runtime and frozen bytes unchanged. EV-AF01-RETRY SHA-256 70b008b43fe0f13572937bb83a9af95c0fa267ce4e28b9b9db9ae2dddb92de97/18461 bytes match12 supersedes original, explicit forge_absent/not_applicable typed bounded timeout. Controlled explicit forge=None evidence only, not live host timing. Fresh author complete Node 557 passed including forge_readiness; boundaries exited 0: 20 passed, 1 warning in 53.58s including probe regression and both AF01 receipts. This was evidence/probe tooling, not a DSH parity defect."
+      "closureEvidence": "EV-AF01-ORIGINAL SHA-256 c71525159e5d607f49c8c37ea5778809565bd55788f9bc19bd1da50cab20189a/21862 bytes match10 records the original immutable probe raising AttributeError at scenarios_a.py:313 under controlled forge=None, with frozen module interpreter binding to the executing driver runtime and frozen bytes unchanged. EV-AF01-RETRY SHA-256 473651fd06190b6fb1743b96995b1dbfd57a249a6912f069771be1e2f36cf44a/22310 bytes match12 supersedes original, explicit forge_absent/not_applicable typed bounded timeout. Controlled explicit forge=None evidence only, not live host timing. Fresh Round-38 complete Node 581 passed including forge_readiness; boundaries exited 0: 20 passed, 1 warning in 31.06s including probe regression and both AF01 receipts. This was evidence/probe tooling, not a DSH parity defect."
     },
     {
       "closureId": "AF-03",
@@ -178,7 +178,7 @@
         "A27"
       ],
       "scope": "Audit question whether existing_test_result receipts improperly support accepted parity. Verified not a defect: IVR-L6-007 is corroboration only; 62 fresh deterministic results support its context and zero accepted non-UNKNOWN verdicts depend on existing test evidence.",
-      "closureEvidence": "Round-38 dispositions SHA-256 80bff55ae63b56d5ee53379e6185a4905ce41af3185c8778f515bccc182adbfe/23765 bytes, generated 2026-12-22T08:01:21Z: evidenceClassCounts existing_test_result1 fresh_deterministic_probe62, verdict_dependency_count0, flaggedDependencies[], verdictChanged false, closureStatus closed_verified_not_a_defect. Fresh author catalog/evidence group exited 0: 251 passed, 1 warning in 147.47s (0:02:27), including audit/dispositions guards. No frozen verdict upgraded."
+      "closureEvidence": "post-absorption dispositions SHA-256 775a36ef470f836685624b2e5518478f2c2f65ad9d596512b7fc4026af7a3341/23765 bytes, generated 2026-12-23T12:06:28Z: evidenceClassCounts existing_test_result1 fresh_deterministic_probe62, verdict_dependency_count0, flaggedDependencies[], verdictChanged false, closureStatus closed_verified_not_a_defect. Fresh Round-38 catalog/evidence group exited 0: 255 passed, 1 warning in 103.08s (0:01:43), including audit/dispositions guards. No frozen verdict upgraded."
     },
     {
       "closureId": "AF-04",
@@ -187,7 +187,7 @@
         "A27"
       ],
       "scope": "Catalog counts audited: 60 EQUIVALENT tool rows consist of 26 canonical-mapped and 34 raw-passthrough results; remaining raw categories are honestly separated rather than inflating parity. Verified not a defect in accounting or frozen verdicts.",
-      "closureEvidence": "Round-38 dispositions: rawCatalogRowCount64, equivalentToolRowCount60, canonicalMappedEquivalentCount26, rawPassthroughEquivalentCount34, unknownRawPassthroughCount2, actionableMismatchCount2; closure verified_not_a_defect and verdicts unchanged. Fresh author catalog/evidence group exited 0: 251 passed, 1 warning in 147.47s (0:02:27) including conformance/tool catalog tests."
+      "closureEvidence": "post-absorption dispositions: rawCatalogRowCount64, equivalentToolRowCount60, canonicalMappedEquivalentCount26, rawPassthroughEquivalentCount34, unknownRawPassthroughCount2, actionableMismatchCount2; closure verified_not_a_defect and verdicts unchanged. Fresh Round-38 catalog/evidence group exited 0: 255 passed, 1 warning in 103.08s (0:01:43) including conformance/tool catalog tests."
     },
     {
       "closureId": "AF-05",
@@ -196,7 +196,7 @@
         "A27"
       ],
       "scope": "Audit of intentionally divergent receipts confirmed they are recorded as scope-limited intentional divergences with explicit rationale, not silently normalized or counted as EQUIVALENT. Verified not a defect.",
-      "closureEvidence": "Round-38 dispositions inventories intentionalDivergenceReceiptCount8 and preserves rationale per receipt; frozen verdicts and raw outputs unchanged. Fresh author catalog/evidence group exited 0: 251 passed, 1 warning in 147.47s (0:02:27) including dispositions consistency checks."
+      "closureEvidence": "post-absorption dispositions inventories intentionalDivergenceReceiptCount8 and preserves rationale per receipt; frozen verdicts and raw outputs unchanged. Fresh Round-38 catalog/evidence group exited 0: 255 passed, 1 warning in 103.08s (0:01:43) including dispositions consistency checks."
     },
     {
       "closureId": "AF-06",
@@ -205,7 +205,7 @@
         "A27"
       ],
       "scope": "Audit of nonzero-exit receipts confirmed the four are expected negative/keyless controls (for example doctor missing credentials), not unreported infrastructure failures. Verified not a defect.",
-      "closureEvidence": "Round-38 dispositions records nonzeroExitCount4, nonzeroReceiptCount4 and expected nonzero disposition; raw expected exit codes preserved without normalization. Fresh author catalog/evidence group exited 0: 251 passed, 1 warning in 147.47s (0:02:27)."
+      "closureEvidence": "post-absorption dispositions records nonzeroExitCount4, nonzeroReceiptCount4 and expected nonzero disposition; raw expected exit codes preserved without normalization. Fresh Round-38 catalog/evidence group exited 0: 255 passed, 1 warning in 103.08s (0:01:43)."
     },
     {
       "closureId": "VERIFY-B-L8-PROVENANCE-01",
@@ -214,7 +214,7 @@
         "A23"
       ],
       "scope": "Before: nine receipts referenced earlier record.mjs revisions whose bytes were not archived, so provenance could not be reproduced. Fix: content-addressed execution-script archive stores every newly executed revision before run read-only; receipts bind retained bytes and final recorder. New tooling closed_fixed; unrecoverable external historical bytes are separately EXT-EVIDENCE.",
-      "closureEvidence": "Final audit archiveVerification verifiedAt2026-12-22T08:01:16Z: archive_verify true, 46 content-addressed objects all mode0444/readOnly/hashMatchesName true totalling2,168,768 bytes, receiptReferenceCount75, errors[]. Audit object total collection above. Final retained L8 recorder SHA-256 72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975; fresh EV-L8-015..019 bind archived recorder revisions. Provenance file SHA-256 e862a5cb93ffca4e9b1ac686867343b91207e45ef704bbf72e6fb3ed0774d038/21968 bytes. R34 archive docstring correction does not change executable behavior. Fresh catalog/evidence group exited 0: 251 passed, 1 warning in 147.47s (0:02:27); boundaries exited 0: 20 passed, 1 warning in 53.58s, including EV-BOUND-EVIDENCE."
+      "closureEvidence": "Final audit archiveVerification verifiedAt2026-12-23T12:06:24Z: archive_verify true, 48 content-addressed objects all mode0444/readOnly/hashMatchesName true totalling2,386,759 bytes, receiptReferenceCount75, errors[]. Audit object total collection above. Final retained L8 recorder SHA-256 72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975; fresh EV-L8-015..019 bind archived recorder revisions. Provenance file SHA-256 b09dd2906aaee9e606d3f30d998f85a683c9e36b70d317bc16a822db1b845af0/21968 bytes. R34 archive docstring correction does not change executable behavior. Fresh catalog/evidence group exited 0: 255 passed, 1 warning in 103.08s (0:01:43); boundaries exited 0: 20 passed, 1 warning in 31.06s, including EV-BOUND-EVIDENCE."
     },
     {
       "closureId": "EXT-EVIDENCE",
@@ -224,7 +224,7 @@
         "A28"
       ],
       "scope": "Nine old frozen L8 receipts referenced declared script hashes absent from the new content-addressed archive. Six historical receipt/reference byte sets survive only as separately preserved frozen historical references outside the archive; three are not retained. Missing bytes cannot be fabricated or retroactively archived; old verdicts are never upgraded. Proven with new tooling and recorded as closed_documented_external_limit.",
-      "closureEvidence": "provenance/ext-evidence.json SHA-256 e862a5cb93ffca4e9b1ac686867343b91207e45ef704bbf72e6fb3ed0774d038/21968 bytes, generated2026-12-22T07:38:52Z: frozenCommit98959a6f2682f71ee35c705dddbdfed29d3964b3, frozen_unchanged true, oldReceiptCount9, affectedOldRowCount5 (TASK-01-mirror-write-through,TASK-02-metadata-merge,LIF-01-stop-agent-taskstop,LIF-02-wake-ledger,LIF-03-adoption-reconcile), oldVerdictsUpgraded0, externalEvidenceClosure closed_documented_external_limit. EV-BOUND-EVIDENCE SHA-256 8c6bd62b3e9f324e3a7e48aab9128a0103970cead93a7f4f046280f908030f6e/34455 bytes match10 includes negative controls for nonexistent/fabricated old bytes and retained references not mislabeled as old receipt bytes. This is a transparent proven evidence limit, not an unfixed remediation action."
+      "closureEvidence": "provenance/ext-evidence.json SHA-256 b09dd2906aaee9e606d3f30d998f85a683c9e36b70d317bc16a822db1b845af0/21968 bytes, generated2026-12-23T12:05:46Z: frozenCommit98959a6f2682f71ee35c705dddbdfed29d3964b3, frozen_unchanged true, oldReceiptCount9, affectedOldRowCount5 (TASK-01-mirror-write-through,TASK-02-metadata-merge,LIF-01-stop-agent-taskstop,LIF-02-wake-ledger,LIF-03-adoption-reconcile), oldVerdictsUpgraded0, externalEvidenceClosure closed_documented_external_limit. EV-BOUND-EVIDENCE SHA-256 112bb68f17ce2583635a0fbe0058d0429938517e1b28fca52eca04bf65b2ff01/38212 bytes match10 includes negative controls for nonexistent/fabricated old bytes and retained references not mislabeled as old receipt bytes. This is a transparent proven evidence limit, not an unfixed remediation action."
     },
     {
       "closureId": "D1",
@@ -233,7 +233,7 @@
         "A29"
       ],
       "scope": "Claim drift: event.tool.fail honestLimit said only host isError reached the hook. Corrected claim-matrix to the actual typed frame tool.error={message,is_interrupt}, with bounded message and fail-closed interruption classification. Verdict stays DIFFERENT_ACTIONABLE with runtime-backed documented closure.",
-      "closureEvidence": "Tracked docs/conformance/claim-matrix.json and witness bindings updated. The working-tree Round-38 supplemental snapshot claims/claim-corrections.json has SHA-256 47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0, 416887 bytes, generated 2026-12-22T08:10:17.997Z, Plan Revision 41, run final-round38-0aba5be1, completeness complete, codeBinding verifiedAgainstCurrentFingerprint true at HEAD 81b8c7e2e969258da0562605cf88e554f34aaab7 and canonical fingerprint 0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971/660, and records D1–D8 closed_fixed with verdictChanged false. It is supplementary provenance only, never an oracle, evidenceRef authority, eligibility certificate or closure authority; tracked docs/governance/tests are authoritative and the author did not edit the sidecar. Fresh author hermetic P_DOCS six-module group on the frozen R38 tree exited 0: 155 passed, 1 warning in 48.38s, including test_claim_matrix/test_docs_claims."
+      "closureEvidence": "Tracked docs/conformance/claim-matrix.json and witness bindings updated. The tracked post-absorption supplemental snapshot claims/claim-corrections.json, committed in evidence commit dab9d3710bc630e46354a7decf198d3a8ea3b6b6, has SHA-256 3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905, 436994 bytes, generated 2026-12-23T12:10:18.000Z, Plan Revision 41, run final-round38-a1bf7105, completeness complete, codeBinding verifiedAgainstCurrentFingerprint true at HEAD f72a58898b6908eefdf7f7346b34060e946cab91 and canonical fingerprint a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b/670, and records D1–D8 closed_fixed with verdictChanged false. It is supplementary provenance only, never an oracle, evidenceRef authority, eligibility certificate or closure authority; tracked docs/governance/tests are authoritative and the closure author did not edit the sidecar; evidence-seal-2 rebound it before the evidence commit. Fresh Round-38 hermetic P_DOCS six-module group on the frozen post-absorption tree exited 0: 155 passed, 1 warning in 34.12s, including test_claim_matrix/test_docs_claims."
     },
     {
       "closureId": "D2",
@@ -241,8 +241,8 @@
       "actionIds": [
         "A29"
       ],
-      "scope": "Claim drift/eligibility governance: merge_guard_pre actual enforced/proven mode persists, but promotion eligibility is a static human-maintained declaration justified only by exact current official F01 arm match on frozen source. Matrix/README/tests updated to current Round-38 receipt; old evidence confers no eligibility. Other modes unchanged.",
-      "closureEvidence": "Round-38 EV-RUNTIME-F01-ARMS SHA-256 9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625, schemaVersion2, comparison match, 801/801 predicates true across 27 arms on exact canonical fingerprint 0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971/660 at HEAD 81b8c7e2e969258da0562605cf88e554f34aaab7. gate-matrix and render-tested tables, witness bindings/current supplemental provenance/tests updated. Fresh author docs-truth group exited0: 155 passed, 1 warning in 48.38s. No automatic certification or policy mode changed."
+      "scope": "Claim drift/eligibility governance: merge_guard_pre actual enforced/proven mode persists, but promotion eligibility is a static human-maintained declaration justified only by exact current official F01 arm match on frozen source. Matrix/README/tests updated to current post-absorption receipt; old evidence confers no eligibility. Other modes unchanged.",
+      "closureEvidence": "post-absorption EV-RUNTIME-F01-ARMS SHA-256 794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66, schemaVersion2, comparison match, 801/801 predicates true across 27 arms on exact canonical fingerprint a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b/670 at HEAD f72a58898b6908eefdf7f7346b34060e946cab91. gate-matrix and render-tested tables, witness bindings/current supplemental provenance/tests updated. Fresh Round-38 docs-truth group exited0: 155 passed, 1 warning in 34.12s. No automatic certification or policy mode changed."
     },
     {
       "closureId": "D3",
@@ -251,7 +251,7 @@
         "A29"
       ],
       "scope": "Claim drift: wait_filler_gate description was narrowed to deterministic-core parity actually probed, explicit host/policy/fault/doctor evidence blockers and low-priority rationale; remains shadow/blocked/ineligible rather than implying general parity.",
-      "closureEvidence": "gate-matrix.json and rendered DSH documentation updated consistently; fresh author P_DOCS group 155 passed including test_gate_matrix and docs evidence ledger. Frozen verdict/mode/eligibility not upgraded."
+      "closureEvidence": "gate-matrix.json and rendered DSH documentation updated consistently; fresh Round-38 P_DOCS group 155 passed including test_gate_matrix and docs evidence ledger. Frozen verdict/mode/eligibility not upgraded."
     },
     {
       "closureId": "D4",
@@ -260,7 +260,7 @@
         "A29"
       ],
       "scope": "Claim drift: worktree_guard separates conditional deterministic hook parity when PACT_WORKTREE_PATH is present from installed-host activation reachability, which remains UNKNOWN; retains shadow/ineligible and UNVERIFIED-1 rather than claiming active host coverage.",
-      "closureEvidence": "gate-matrix.json and rendered table/docs updated; fresh author P_DOCS group 155 passed. This is closure of a docs overclaim, not a product runtime change or upgrade of frozen UNKNOWN."
+      "closureEvidence": "gate-matrix.json and rendered table/docs updated; fresh Round-38 P_DOCS group 155 passed. This is closure of a docs overclaim, not a product runtime change or upgrade of frozen UNKNOWN."
     },
     {
       "closureId": "D5",
@@ -269,7 +269,7 @@
         "A29"
       ],
       "scope": "Claim drift: dispatch_gate raw read list no longer claims team_name exists on agent.spawn.pre; actual pinned gate reads subagent_type/name/prompt and resolves session team/registered names/assigned tasks from scratch context and team config. Documentation/matrix aligned to that payload/resolver split.",
-      "closureEvidence": "gate-matrix.json, rendered docs and tests aligned; the current working-tree Round-38 supplemental sidecar (SHA-256 47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0, 416887 bytes, generated 2026-12-22T08:10:17.997Z, Plan Revision 41, run final-round38-0aba5be1) records D5 closed_fixed with verdictChanged false, but is supplementary provenance only and confers no authority; tracked docs/tests are authoritative. Fresh author P_DOCS six-module group exited 0: 155 passed, 1 warning in 48.38s, including tests pinning matrix rendering. No new host fields fabricated."
+      "closureEvidence": "gate-matrix.json, rendered docs and tests aligned; the tracked post-absorption supplemental sidecar committed in evidence commit dab9d3710bc630e46354a7decf198d3a8ea3b6b6 (SHA-256 3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905, 436994 bytes, generated 2026-12-23T12:10:18.000Z, Plan Revision 41, run final-round38-a1bf7105) records D5 closed_fixed with verdictChanged false, but is supplementary provenance only and confers no authority; tracked docs/tests are authoritative. Fresh Round-38 P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s, including tests pinning matrix rendering. No new host fields fabricated."
     },
     {
       "closureId": "D6",
@@ -278,7 +278,7 @@
         "A29"
       ],
       "scope": "Claim drift: handoff_ordering_gate raw composite owner+addBlockedBy is not expressible through normalized DSH team_task_update; raw variety-deny branch cannot fire from normalized frames. Docs now record this honestly; independent F-02 host fix visibly refuses unsupported composite update without mutation and renders inject diagnostics where supported.",
-      "closureEvidence": "gate-matrix.json/docs and tests aligned; the current working-tree Round-38 supplemental sidecar (SHA-256 47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0, 416887 bytes, generated 2026-12-22T08:10:17.997Z, Plan Revision 41, run final-round38-0aba5be1) records D6 closed_fixed with verdictChanged false, but is supplementary provenance only and not authoritative; tracked docs/tests govern. Fresh author P_DOCS six-module group exited 0: 155 passed, 1 warning in 48.38s, and real-wire F-02 verification is covered by the fresh author Node suite including turn_stop/turn_stopping/pre_advisories. Frozen gate mode/verdict unchanged; no false claim raw hook parity."
+      "closureEvidence": "gate-matrix.json/docs and tests aligned; the tracked post-absorption supplemental sidecar committed in evidence commit dab9d3710bc630e46354a7decf198d3a8ea3b6b6 (SHA-256 3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905, 436994 bytes, generated 2026-12-23T12:10:18.000Z, Plan Revision 41, run final-round38-a1bf7105) records D6 closed_fixed with verdictChanged false, but is supplementary provenance only and not authoritative; tracked docs/tests govern. Fresh Round-38 P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s, and real-wire F-02 verification is covered by the fresh Round-38 Node suite including turn_stop/turn_stopping/pre_advisories. Frozen gate mode/verdict unchanged; no false claim raw hook parity."
     },
     {
       "closureId": "D7",
@@ -286,8 +286,8 @@
       "actionIds": [
         "A29"
       ],
-      "scope": "Claim drift: acceptance_stall_launcher witness refreshed from stale Claude-only evidence to fresh deterministic real adapter bridge calls1-6 with pinned v4.9.5 launcher. Documentation records enforce thresholds and v2 attributed intent/guidance, shadow all-next diagnostics only, installed host graceful end external, gate shadow/ineligible.",
-      "closureEvidence": "Official Round-38 EV-RUNTIME-D7-CALLS SHA-256 5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1 schemaVersion 2 match 209/209 predicates. Matrix/README/plan synchronized; the current working-tree Round-38 supplemental sidecar (SHA-256 47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0, generated 2026-12-22T08:10:17.997Z, Plan Revision 41) is supplementary provenance only, records D7 closed_fixed with verdictChanged false and confers no authority beyond tracked docs/tests. Fresh author P_DOCS six-module group exited 0: 155 passed, 1 warning in 48.38s; official boundary receipt EV-BOUND-F05 is retained. No frozen verdict promoted and no claim shadow enforces."
+      "scope": "Claim drift: acceptance_stall_launcher witness refreshed from stale Claude-only evidence to fresh deterministic real adapter bridge calls1-6 with pinned v4.9.9 launcher. Documentation records enforce thresholds and v2 attributed intent/guidance, shadow all-next diagnostics only, installed host graceful end external, gate shadow/ineligible. Measured logs permit one one-time structured info C2 session-identity export only on enforce call1; every other call expects warn-level/turn diagnostics with no info entry.",
+      "closureEvidence": "Official post-absorption EV-RUNTIME-D7-CALLS SHA-256 b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5 schemaVersion 2 match 209/209 predicates. Measured log expectations: only enforce call1 may carry the single structured info C2 session-identity export (exported CLAUDE_CODE_SESSION_ID), alongside an unrelated bootstrap shadow warning; enforce call2 only that warning; enforce calls3-4 no logs; enforce calls5-6 one attributed turn_stop_requested warning each. Shadow emits warn-only diagnostics: one bootstrap warning each on calls1-2; one acceptance-stall advisory each on calls3-6; and calls5-6 each carry both that advisory and an attributed turn_stop_requested warning (two entries each); all info entries outside the one enforce-call1 C2 allowance are rejected as unexpected. acceptance_stall_launcher remains shadow/blocked/ineligible diagnostic guidance only, never steering or forced graceful end. Matrix/README/plan synchronized; the tracked post-absorption supplemental sidecar committed in evidence commit dab9d3710bc630e46354a7decf198d3a8ea3b6b6 (SHA-256 3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905, generated 2026-12-23T12:10:18.000Z, Plan Revision 41) is supplementary provenance only, records D7 closed_fixed with verdictChanged false and confers no authority beyond tracked docs/tests. Fresh Round-38 P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s; official boundary receipt EV-BOUND-F05 is retained. No frozen verdict promoted and no claim shadow enforces."
     },
     {
       "closureId": "D8",
@@ -296,7 +296,7 @@
         "A29"
       ],
       "scope": "Claim drift/docs accuracy: validate_handoff unsupported DSH inputs/capability declared as explicit product-scope row citing docs, while keeping bounded verdict shadow/ineligible; no DSH SubagentStop control channel exists and observe-only subagent/end forwards no required transcript/final-message/job fields. Runtime warning is not claimed; external boundary in EXT-D08.",
-      "closureEvidence": "docs/platforms/unsupported.md product-scope row, docs/platforms/dsh.md matrix and test_docs_unsupported/test_claim_matrix updated; the current working-tree Round-38 supplemental sidecar (SHA-256 47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0, 416887 bytes, generated 2026-12-22T08:10:17.997Z, Plan Revision 41, run final-round38-0aba5be1) notes D8 closed_fixed with verdictChanged false but is supplementary provenance only and not authoritative; tracked docs/tests govern. Fresh author P_DOCS six-module group exited 0: 155 passed, 1 warning in 48.38s, including exact availability/literal citation guards. EV-BOUND-D08 receipt confirms docs-only visibility and discarded inputs; verdict unchanged."
+      "closureEvidence": "docs/platforms/unsupported.md product-scope row, docs/platforms/dsh.md matrix and test_docs_unsupported/test_claim_matrix updated; the tracked post-absorption supplemental sidecar committed in evidence commit dab9d3710bc630e46354a7decf198d3a8ea3b6b6 (SHA-256 3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905, 436994 bytes, generated 2026-12-23T12:10:18.000Z, Plan Revision 41, run final-round38-a1bf7105) notes D8 closed_fixed with verdictChanged false but is supplementary provenance only and not authoritative; tracked docs/tests govern. Fresh Round-38 P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s, including exact availability/literal citation guards. EV-BOUND-D08 receipt confirms docs-only visibility and discarded inputs; verdict unchanged."
     },
     {
       "closureId": "T-01",
@@ -304,8 +304,8 @@
       "actionIds": [
         "A30"
       ],
-      "scope": "README release status corrected: v0.11.1 is current released version with GitHub release artifacts and PyPI verified. Absorbed pinned PACT v4.9.5 is not released and not claimed verified as a release; prior README broad published/M0-M6 wording superseded while historical release evidence remains accurately scoped.",
-      "closureEvidence": "README/docs roadmap/absorb architecture/CHANGELOG history aligned; fresh author author P_DOCS group 155 passed including test_docs_claims/test_docs_evidence_ledger."
+      "scope": "README release status corrected and refreshed for the post-absorption source: v0.11.1 is the current released version with GitHub release artifacts and PyPI verified. Absorbed pinned PACT v4.9.9 (vendor c56c722b) is not released and not claimed verified as a release; v0.11.1 release evidence is never cited as PACT v4.9.9 release parity. Prior README broad published/M0-M6 wording remains superseded while historical release evidence stays accurately scoped.",
+      "closureEvidence": "README, docs/roadmap.md, docs/latency.md and docs/architecture/absorb-upstream-v4.9.9.md aligned; fresh Round-38 post-absorption frozen-source hermetic P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s, including test_docs_claims/test_docs_evidence_ledger."
     },
     {
       "closureId": "T-02",
@@ -313,8 +313,8 @@
       "actionIds": [
         "A30"
       ],
-      "scope": "Latency figures labeled prominently historical PACT v4.8.36 measurements (4.1-4.8s first run, 201-380ms steady, 28-31ms warm, recorded2026-12-03 when five PreToolUse hooks existed; six since v4.9.4 acceptance_stall_launcher). Not presented as current v4.9.5 or DSH0.3.0-rc.4 performance.",
-      "closureEvidence": "README inline historical label and docs/latency.md prominent qualification; fresh author P_DOCS group 155 passed including docs claims/ledger checks. No new latency measurement invented."
+      "scope": "Latency figures labeled prominently historical PACT v4.8.36 measurements (4.1-4.8s first run, 201-380ms steady, 28-31ms warm, recorded 2026-12-03 when five PreToolUse hooks existed; six since v4.9.4 acceptance_stall_launcher). Not presented as current PACT v4.9.9 or DSH 0.3.0-rc.4 performance; docs/latency.md and README state the figures have not been re-measured on PACT v4.9.9.",
+      "closureEvidence": "README inline historical label and docs/latency.md prominent qualification aligned; fresh Round-38 post-absorption frozen-source hermetic P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s including docs claims/ledger checks. No new latency measurement invented."
     },
     {
       "closureId": "T-03",
@@ -322,8 +322,8 @@
       "actionIds": [
         "A30"
       ],
-      "scope": "Catalog evidence profile preserved as dated observed snapshot dshVersion0.2.2-rc.5/profile pact/agentPreset null/captureScope sdk-bindings at2026-12-02. Veto-capable count scoped to that capture (2 of14 historical gate/policy rows) rather than falsely claiming current15-row coverage; doctor old-version wording visibly dated.",
-      "closureEvidence": "claim-matrix/profile/catalog-tests aligned to committed observed snapshot without fake restamp; fresh author P_DOCS group 155 passed and catalog conformance tests251 passed. Current independent runtime source/fingerprint is separately stated."
+      "scope": "Catalog evidence profile preserved as dated observed snapshot dshVersion 0.2.2-rc.5 / profile pact / agentPreset null / captureScope sdk-bindings at 2026-12-02. Veto-capable count scoped to that capture (2 of 14 historical gate/policy rows) rather than falsely claiming current 15-row coverage; doctor old-version wording visibly dated. Current independent runtime source/fingerprint is separately stated.",
+      "closureEvidence": "claim-matrix/profile/catalog tests aligned to the dated observed snapshot without fake restamp; fresh Round-38 post-absorption frozen-source hermetic P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s and fresh P_CATALOG_EVIDENCE group exited 0: 255 passed, 1 warning in 103.08s including test_tool_catalog conformance."
     },
     {
       "closureId": "T-04",
@@ -332,7 +332,7 @@
         "A30"
       ],
       "scope": "UNASSESSED raw catalog observations kept explicitly scoped as warning, not parity or release guarantees; roadmap catalog caveat retained.",
-      "closureEvidence": "docs/platforms/dsh.md and roadmap text reconciled; fresh author P_DOCS group 155 passed. No verdict silently upgraded."
+      "closureEvidence": "docs/platforms/dsh.md and roadmap text reconciled; fresh Round-38 post-absorption frozen-source hermetic P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s. No verdict silently upgraded."
     },
     {
       "closureId": "T-05",
@@ -340,8 +340,8 @@
       "actionIds": [
         "A30"
       ],
-      "scope": "Release evidence scope corrected: CHANGELOG v0.11.1 evidence verified on upstream PACT v4.9.4; pinned v4.9.5 absorbed but unreleased, so v0.11.1 is never cited as v4.9.5 release-parity proof. RELEASED_PIN_VERSIONS history remains accurate.",
-      "closureEvidence": "CHANGELOG/roadmap/absorb-upstream-v4.9.5 docs/harness pin aligned; fresh author P_DOCS group 155 passed including truth ledger guards."
+      "scope": "Release evidence scope corrected and refreshed: CHANGELOG v0.11.1 evidence was verified on upstream PACT v4.9.4; absorbed pinned PACT v4.9.9 (vendor c56c722b) is unreleased, so v0.11.1 is never cited as v4.9.9 release-parity proof. RELEASED_PIN_VERSIONS history remains accurate.",
+      "closureEvidence": "CHANGELOG, docs/roadmap.md, README, docs/latency.md and docs/architecture/absorb-upstream-v4.9.9.md pinned v4.9.9 source/evidence labels aligned; fresh Round-38 post-absorption frozen-source hermetic P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s including truth ledger guards."
     },
     {
       "closureId": "T-06",
@@ -350,7 +350,7 @@
         "A30"
       ],
       "scope": "Roadmap generic/MCP tier row corrected to agree with Tier0 implemented / Tier1 planned truth, matching G-17/plan; no T1 implementation implied.",
-      "closureEvidence": "docs/roadmap.md amended and tier tests reconciled; fresh author P_DOCS group 155 passed including test_tier_declarations."
+      "closureEvidence": "docs/roadmap.md amended and tier tests reconciled; fresh Round-38 post-absorption frozen-source hermetic P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s including test_tier_declarations."
     },
     {
       "closureId": "T-07",
@@ -358,8 +358,8 @@
       "actionIds": [
         "A30"
       ],
-      "scope": "Count claims scoped and dated: current matrix has15 rows (13 gates+2 policies;14 historical); G-03 fresh test enumerates35 registrations with doctor reporting34 reachable/1 declared unsupported on13 manifest event names (earlier34/33 historical); v0.10.0 recorded36 lifecycle checks/0 failures is historical, not fresh v4.9.5 tree count; G-41 historical35 lane checks retained as history.",
-      "closureEvidence": "README/roadmap/dsh docs updated with measured/dated labels; CHANGELOG historical entries preserved. Fresh author P_DOCS group 155 passed including docs claims/evidence ledger. No new counts invented."
+      "scope": "Count claims scoped and dated: current matrix has 15 rows (13 gates + 2 policies; 14 historical); G-03 enumerates 35 registrations with doctor reporting 34 reachable / 1 declared unsupported on 13 manifest event names (earlier 34/33 historical); README/roadmap current harness 0.11.1 pinned to PACT v4.9.9 records 35 hook registrations on 13 manifest event names across 29 PACT modules; python/tests/test_docs_evidence_ledger.py pins P8_COLLECTED = 1888 freshly collected tests at the current source pin (collected count, not passed count; skip inventory unchanged); v0.10.0 recorded 36 lifecycle checks / 0 failures is historical, not a fresh v4.9.9 tree count; G-41 historical 35 lane checks retained as history.",
+      "closureEvidence": "README/docs roadmap/latency/absorb-upstream-v4.9.9/CHANGELOG current labels reconciled; fresh Round-38 post-absorption frozen-source hermetic P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s including test_docs_claims and test_docs_evidence_ledger. No new counts invented."
     },
     {
       "closureId": "T-08",
@@ -368,7 +368,7 @@
         "A30"
       ],
       "scope": "Release publication wording made exact: v0.11.1 PyPI verified and GitHub release artifacts present; npm publish job succeeded but registry propagation recorded as awaiting confirmation at close-out, not claimed independently verified.",
-      "closureEvidence": "README/CHANGELOG release wording reconciled without upgrading registry state; fresh author P_DOCS group 155 passed including test_docs_claims. Fresh authorized registry check is not fabricated."
+      "closureEvidence": "README/CHANGELOG release wording reconciled without upgrading registry state; fresh Round-38 post-absorption frozen-source hermetic P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s including test_docs_claims. Fresh authorized registry check is not fabricated."
     },
     {
       "closureId": "F1",
@@ -377,7 +377,7 @@
         "A25"
       ],
       "scope": "Before: test_doctor_github test_a_post_auth_timeout_is_unreachable relied on0.2s timeout against cold gh exec around0.28s, so correct product behavior could be flaky. Test now controls clock/subprocess boundary deterministically, keeps production timeout unchanged and separately asserts fast-success plus timeout returns typed unreachable rather than raising.",
-      "closureEvidence": "Fresh author Round-38 state group observed exit0 138 passed, 1 warning in 31.31s including test_doctor_github.py. Positive/negative branches retained; no production timeout weakened."
+      "closureEvidence": "Fresh Round-38 post-absorption state group observed exit0 138 passed, 1 warning in 18.33s including test_doctor_github.py. Positive/negative branches retained; no production timeout weakened."
     },
     {
       "closureId": "F2",
@@ -386,7 +386,7 @@
         "A26"
       ],
       "scope": "Before: test_the_unsupported_warning_reaches_the_doctor patched DSH_HOME but read live PACT activation state under real home, so host state could leak into assertions. Test now isolates all relevant HOME/PACT_HOME/CLAUDE_CONFIG_DIR/DSH_HOME/TMPDIR roots and seeds a hostile decoy live record proving isolation.",
-      "closureEvidence": "Fresh author Round-38 state group observed exit0 138 passed, 1 warning in 31.31s including test_event_coverage.py. Hostile decoy cannot affect measured T2/registration/warning counts."
+      "closureEvidence": "Fresh Round-38 post-absorption state group observed exit0 138 passed, 1 warning in 18.33s including test_event_coverage.py. Hostile decoy cannot affect measured T2/registration/warning counts."
     },
     {
       "closureId": "EXT-D08",
@@ -396,7 +396,7 @@
         "A29"
       ],
       "scope": "Installed DSH has no Claude-Code SubagentStop hook-control channel exposing transcript/last_assistant_message/background_tasks/stop_hook_active/hook_event_name. Observe-only Cordis subagent/end carries a distinct provider payload; validate_handoff cannot receive these inputs and adapter forwards only provider/stopReason, discarding the rest. Docs visibility only, no runtime warning. Closed as documented external product boundary; reporting defect D8 is separately fixed.",
-      "closureEvidence": "EV-BOUND-D08 SHA-256 672e8a4b4fb70a04a0845fb3c3e015e8e64f40044155b33576b1f04602ab184c/29203 bytes schemaVersion2 match11/11 predicates validates installed rc.4 ASAR absence/observe-only shape and real-worker discarded inputs, with negative controls type mutation/token scan. Fresh boundaries exited 0: 20 passed, 1 warning in 53.58s; fresh P_DOCS group exited 0: 155 passed, 1 warning in 48.38s. Docs-only visibility limitation disclosed; no fake Capability enum or runtime diagnostic claimed."
+      "closureEvidence": "EV-BOUND-D08 SHA-256 3aa586f841d7d05ed4420e09fdeb950b916211598e3970ec56d0a5577c92557a/33121 bytes schemaVersion2 match11/11 predicates validates installed rc.4 ASAR absence/observe-only shape and real-worker discarded inputs, with negative controls type mutation/token scan. Fresh boundaries exited 0: 20 passed, 1 warning in 31.06s; fresh P_DOCS group exited 0: 155 passed, 1 warning in 34.12s. Docs-only visibility limitation disclosed; no fake Capability enum or runtime diagnostic claimed."
     }
   ],
   "actions": [
@@ -445,7 +445,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 3.23s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 1.58s."
         },
         {
           "argv": [
@@ -460,7 +460,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_RUNTIME pytest group exited 0: 69 passed, 1 warning in 47.09s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_RUNTIME pytest group exited 0: 101 passed, 1 warning in 32.14s."
         }
       ]
     },
@@ -505,7 +505,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 3.23s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 1.58s."
         }
       ]
     },
@@ -550,7 +550,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 3.23s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 1.58s."
         },
         {
           "argv": [
@@ -565,7 +565,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_RUNTIME pytest group exited 0: 69 passed, 1 warning in 47.09s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_RUNTIME pytest group exited 0: 101 passed, 1 warning in 32.14s."
         }
       ]
     },
@@ -618,7 +618,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 3.23s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 1.58s."
         },
         {
           "argv": [
@@ -656,14 +656,14 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         }
       ]
     },
     {
       "actionId": "A05",
       "status": "verified",
-      "summary": "DSH foreground/result normalization now uses descriptor-only raw admission: only original ordinary plain records with own enumerable string-key data descriptors (and dense ordinary arrays where consumed) are traversed; getters are never invoked and custom prototypes, symbols, non-enumerable fields, proxies and exotics are refused. Affirmative plain foreground success normalizes to flat Bash stdout/stderr/interrupted=false while uncertain terminal states remain conservatively wrapped; failure of raw admission cannot impersonate omitted input or mint/consume a merge token. Fresh official Round-38 EV-RUNTIME-F01-ARMS is schemaVersion 2, comparison match, SHA-256 9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625, 404761 bytes / 9447 lines, 801/801 predicates true across 27 arms: retireAfterPost=4, keepActiveAfterPostUntilNextAllowedCall=22, neverMintedAskCancelDoNotMint=1. Controls are five positive and twenty-four negative narrative notes, not extra arms; 801 predicates comprise 774 arm-scoped plus 25 legacy-control and 2 structure predicates. The receipt is controlled rc.4-shaped fixtures through real adapter wire/worker/pinned hooks, not a live GUI or live host tool invocation. Fresh author Round-38 contract group: 204 passed; runtime group: 69 passed; complete Node557 passed, zero fail/cancelled/skipped/todo.",
+      "summary": "DSH foreground/result normalization now uses descriptor-only raw admission: only original ordinary plain records with own enumerable string-key data descriptors (and dense ordinary arrays where consumed) are traversed; getters are never invoked and custom prototypes, symbols, non-enumerable fields, proxies and exotics are refused. Affirmative plain foreground success normalizes to flat Bash stdout/stderr/interrupted=false while uncertain terminal states remain conservatively wrapped; failure of raw admission cannot impersonate omitted input or mint/consume a merge token. Fresh official post-absorption EV-RUNTIME-F01-ARMS is schemaVersion 2, comparison match, SHA-256 794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66, 404634 bytes / 9439 lines, 801/801 predicates true across 27 arms: retireAfterPost=4, keepActiveAfterPostUntilNextAllowedCall=22, neverMintedAskCancelDoNotMint=1. Controls are five positive and twenty-four negative narrative notes, not extra arms; 801 predicates comprise 774 arm-scoped plus 25 legacy-control and 2 structure predicates. The receipt is controlled rc.4-shaped fixtures through real adapter wire/worker/pinned hooks, not a live GUI or live host tool invocation. Fresh Round-38 post-absorption contract group: 204 passed; runtime group: 101 passed; complete Node 581 passed, zero fail/cancelled/skipped/todo.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -719,7 +719,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         },
         {
           "argv": [
@@ -743,7 +743,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 3.23s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 1.58s."
         },
         {
           "argv": [
@@ -758,7 +758,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_RUNTIME pytest group exited 0: 69 passed, 1 warning in 47.09s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_RUNTIME pytest group exited 0: 101 passed, 1 warning in 32.14s."
         }
       ]
     },
@@ -817,7 +817,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         },
         {
           "argv": [
@@ -841,14 +841,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 3.23s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 1.58s."
         }
       ]
     },
     {
       "actionId": "A07",
       "status": "verified",
-      "summary": "apply_patch reporting is closed as a truthful single-target tracking fix over the pinned single-path hook contract. Descriptor-only raw admission and a strict installed-only native DTO own-key gate accept input:string plus optional non-addressing sandbox_permissions/justification strings; conflicts, legacy/forged addressing keys or extra own keys fail visibly. A conservative canonical recognizer maps only one unambiguous Add File or Update File target to args.file_path. In enforce mode every limited or malformed installed DTO returns strict deny PATCH_TRACKING_LIMITED with explicit split-into-single-Add/Update guidance before worker/ask and logs one structured warning, with raw native args untouched and zero partial tracked targets. In shadow/off no refusal is fabricated: raw args remain unchanged, zero partial tracking occurs and an honest mode-labelled warning is logged. Fresh EV-BOUND-F07 is match, SHA-256 60acbe77655cb41b973f2cca0304b2977e21a99349e14298cef4c43e44bc0f03, 97762 bytes, 25/25 predicates, with positive and negative controls over installed-shaped synthetic DTOs; this evidence does not execute a patch.",
+      "summary": "apply_patch reporting is closed as a truthful single-target tracking fix over the pinned single-path hook contract. Descriptor-only raw admission and a strict installed-only native DTO own-key gate accept input:string plus optional non-addressing sandbox_permissions/justification strings; conflicts, legacy/forged addressing keys or extra own keys fail visibly. A conservative canonical recognizer maps only one unambiguous Add File or Update File target to args.file_path. In enforce mode every limited or malformed installed DTO returns strict deny PATCH_TRACKING_LIMITED with explicit split-into-single-Add/Update guidance before worker/ask and logs one structured warning, with raw native args untouched and zero partial tracked targets. In shadow/off no refusal is fabricated: raw args remain unchanged, zero partial tracking occurs and an honest mode-labelled warning is logged. Fresh EV-BOUND-F07 is match, SHA-256 2dac303c99f7c34b05dfcc6ef0d84853ef33eaecce9529fcfad2522d8b3388c4, 101736 bytes, 25/25 predicates, with positive and negative controls over installed-shaped synthetic DTOs; this evidence does not execute a patch.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -908,7 +908,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         },
         {
           "argv": [
@@ -923,14 +923,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 53.58s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 31.06s."
         }
       ]
     },
     {
       "actionId": "A08",
       "status": "verified",
-      "summary": "Installed-authoritative event projections preserve ralph and workflow as their own raw tool/event identities in their dispatch channel and keep canonical Agent spawn semantics separate. tool.fail maps to typed tool.error {message,is_interrupt}. The structured adapter classification is tri-state: is_interrupt is true when exec.signal.aborted === true, when error.info.name is 'AbortError', or when error.info.code is the installed code 'ABORTED' or 'ABORTED_BEFORE_DISPATCH' (the installed constants are ABORTED and ABORTED_BEFORE_DISPATCH, without a TOOL_ prefix); it is false when exec.signal is explicitly non-null with aborted === false or when error.info is an object with a non-empty string name or code that did not match; otherwise unknown or malformed evidence yields is_interrupt: null in the structured event. The Python legacy frame preserves a boolean is_interrupt and fails closed to true for a missing or non-boolean (including structured null) value, so an unknown failure does not retire a possibly-interrupted merge token. The canonical raw error contract remains untouched. Fresh official Round-38 EV-RUNTIME-F01-ARMS (SHA-256 9394fb8c9f3d006af5650fe16999db61bd6f6cfbe9b59bd2a4bd4fd5c346c625) is schemaVersion 2 match with all 27 arms, 801/801 predicates true, bound to frozen fingerprint 0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971 over 660 files at tracked HEAD 81b8c7e2e969258da0562605cf88e554f34aaab7. Fresh author contract: 204 passed; runtime: 69 passed; complete Node557 passed.",
+      "summary": "Installed-authoritative event projections preserve ralph and workflow as their own raw tool/event identities in their dispatch channel and keep canonical Agent spawn semantics separate. tool.fail maps to typed tool.error {message,is_interrupt}. The structured adapter classification is tri-state: is_interrupt is true when exec.signal.aborted === true, when error.info.name is 'AbortError', or when error.info.code is the installed code 'ABORTED' or 'ABORTED_BEFORE_DISPATCH' (the installed constants are ABORTED and ABORTED_BEFORE_DISPATCH, without a TOOL_ prefix); it is false when exec.signal is explicitly non-null with aborted === false or when error.info is an object with a non-empty string name or code that did not match; otherwise unknown or malformed evidence yields is_interrupt: null in the structured event. The Python legacy frame preserves a boolean is_interrupt and fails closed to true for a missing or non-boolean (including structured null) value, so an unknown failure does not retire a possibly-interrupted merge token. The canonical raw error contract remains untouched. Fresh official post-absorption EV-RUNTIME-F01-ARMS (SHA-256 794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66) is schemaVersion 2 match with all 27 arms, 801/801 predicates true, bound to frozen fingerprint a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b over 670 files at tracked HEAD f72a58898b6908eefdf7f7346b34060e946cab91. Fresh Round-38 contract: 204 passed; runtime: 101 passed; complete Node 581 passed.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -986,7 +986,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         },
         {
           "argv": [
@@ -1010,7 +1010,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 3.23s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 1.58s."
         },
         {
           "argv": [
@@ -1025,14 +1025,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_RUNTIME pytest group exited 0: 69 passed, 1 warning in 47.09s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_RUNTIME pytest group exited 0: 101 passed, 1 warning in 32.14s."
         }
       ]
     },
     {
       "actionId": "A09",
       "status": "verified",
-      "summary": "The tool catalog explicitly declares runtime-validated aliases (apply_patch, pwsh, str_replace_editor) and records ralph/workflow as own raw names in the tool channel gated native_dispatch rather than pretending they are canonical Agent dispatch. Conformance checks runtime/event/catalog equality, alias admission and the dated observed SDK-binding snapshot. Fresh author complete Node557 passed; catalog/evidence pytest: 251 passed.",
+      "summary": "The tool catalog explicitly declares runtime-validated aliases (apply_patch, pwsh, str_replace_editor) and records ralph/workflow as own raw names in the tool channel gated native_dispatch rather than pretending they are canonical Agent dispatch. Conformance checks runtime/event/catalog equality, alias admission and the dated observed SDK-binding snapshot. Fresh Round-38 complete Node 581 passed; catalog/evidence pytest: 255 passed.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1092,7 +1092,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         },
         {
           "argv": [
@@ -1108,14 +1108,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CATALOG_EVIDENCE pytest group exited 0: 251 passed, 1 warning in 147.47s (0:02:27)."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CATALOG_EVIDENCE pytest group exited 0: 255 passed, 1 warning in 103.08s (0:01:43)."
         }
       ]
     },
     {
       "actionId": "A10",
       "status": "verified",
-      "summary": "The Python DSH legacy hook frame flattens a structured error to its message string for pinned hook consumption and carries typed is_interrupt fail-closed when unknown, while the structured event contract remains separately typed. Fresh author contract group: 204 passed; runtime group: 69 passed.",
+      "summary": "The Python DSH legacy hook frame flattens a structured error to its message string for pinned hook consumption and carries typed is_interrupt fail-closed when unknown, while the structured event contract remains separately typed. Fresh Round-38 contract group: 204 passed; runtime group: 101 passed.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1157,7 +1157,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 3.23s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 1.58s."
         },
         {
           "argv": [
@@ -1172,14 +1172,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_RUNTIME pytest group exited 0: 69 passed, 1 warning in 47.09s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_RUNTIME pytest group exited 0: 101 passed, 1 warning in 32.14s."
         }
       ]
     },
     {
       "actionId": "A11",
       "status": "verified",
-      "summary": "The pure decisions projection evaluates independent per-origin enforce/shadow/off/unattributed turn_stop intent ahead of block policy. Only a validated raw origin gate is authority; rendered hook/gate/reason diagnostics are sanitized and bounded. Enforced origin contributes stop guidance only alongside an existing enforced strict deny; shadow/off never fabricate or enforce, and missing/unattributed origin never suppresses an enforced block. Fresh official Round-38 EV-RUNTIME-D7-CALLS SHA-256 5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1, 193620 bytes / 2554 lines, schemaVersion 2 match, 209/209 predicates true, calls 1-6 in enforce and shadow through real adapter wire/HarnessWorker/Python worker/pinned launcher. Enforce: next,next,deny,deny,deny with guidance,deny with guidance; shadow: next for all six with attributed shadows only. The receipt asserts validated structured diagnostics/guidance, never host graceful ending. Fresh author complete Node557 passed; runtime: 69 passed.",
+      "summary": "The pure decisions projection evaluates independent per-origin enforce/shadow/off/unattributed turn_stop intent ahead of block policy. Only a validated raw origin gate is authority; rendered hook/gate/reason diagnostics are sanitized and bounded. Enforced origin contributes stop guidance only alongside an existing enforced strict deny; shadow/off never fabricate or enforce, and missing/unattributed origin never suppresses an enforced block. Fresh official post-absorption EV-RUNTIME-D7-CALLS SHA-256 b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5, 194850 bytes / 2565 lines, schemaVersion 2 match, 209/209 predicates true, calls 1-6 in enforce and shadow through real adapter wire/HarnessWorker/Python worker/pinned launcher. Enforce returns next,next,deny,deny,deny,deny: calls1-2 next; calls3-4 strict deny without turn_stop; calls5-6 strict deny plus structured v2 turn_stop and PACT_TURN_STOP_GUIDANCE. Shadow returns next for all six with attributed shadow intent only, never enforcement. Measured log expectations: enforce call1 contains exactly the one-time structured info C2 session-identity export (exported CLAUDE_CODE_SESSION_ID for the lead session) plus an unrelated bootstrap shadow warning; enforce call2 only that bootstrap warning; enforce calls3-4 have no logs; enforce calls5-6 each have one attributed turn_stop_requested warning. Shadow emits warn-level diagnostics only: one bootstrap warning each on calls1-2; one acceptance-stall advisory warning each on calls3-6; and calls5-6 each additionally carry one attributed turn_stop_requested warning alongside that advisory (two warn entries on each of shadow calls5-6). The single info-level session-export entry is allowed only on enforce call1; any info entry on any other call, or missing/duplicate/retitled/wrong-session/wrong-level/extra info on enforce call1, is rejected. Remaining entries must be warn-level structured diagnostics. The receipt asserts validated structured diagnostics/guidance, never host graceful ending. Fresh Round-38 complete Node 581 passed; runtime: 101 passed.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1231,7 +1231,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         },
         {
           "argv": [
@@ -1246,14 +1246,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_RUNTIME pytest group exited 0: 69 passed, 1 warning in 47.09s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_RUNTIME pytest group exited 0: 101 passed, 1 warning in 32.14s."
         }
       ]
     },
     {
       "actionId": "A12",
       "status": "verified",
-      "summary": "Pre-execute admitted inject directives render once in order through exec.agent.inject; notify remains a bounded operator/developer warning rather than fabricated model injection. Refusal suppresses advisories. Absent/failing sinks produce structured not-delivered diagnostics, deny is never converted to deferContext, and unsupported composite owner+dependency team_task_update is visibly refused without mutation. EV-L5-008 and fresh complete Node557 passed corroborate this action; runtime receipt is in A11/A14.",
+      "summary": "Pre-execute admitted inject directives render once in order through exec.agent.inject; notify remains a bounded operator/developer warning rather than fabricated model injection. Refusal suppresses advisories. Absent/failing sinks produce structured not-delivered diagnostics, deny is never converted to deferContext, and unsupported composite owner+dependency team_task_update is visibly refused without mutation. EV-L5-008 and fresh complete Node 581 passed corroborate this action; runtime receipt is in A11/A14.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1305,14 +1305,14 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         }
       ]
     },
     {
       "actionId": "A13",
       "status": "verified",
-      "summary": "F-04 turn-stopping derivation and guarded delivery are adapter-owned. Optional Cordis services are read fail-safe through ctx.get inside try/catch (plain-object ctx.jobs only for tests), never by an unguarded undeclared property read. The jobs list is shape-validated and bounded with a timeout; only active caller-owned jobs map to canonical background_tasks. For the hook-facing projection installed stopping normalizes to running without mutating raw host JobView, and the pinned lead guard may steer at most once per turn; enforce may steer, shadow never steers. Absent, throwing, rejecting, invalid or hanging service logs visible structured JOBS_SERVICE_UNAVAILABLE and never invents an empty success; no session_crons schema is fabricated. Pending turn-stop handlers are disposed/cancelled with their retained turn-steer removed, avoiding stale cleanup or disposal leaks. Round-38 EV-BOUND-F04 SHA-256 a1708006016ee58a8c809045ca321c931db68f338039f26f6fc27a9b7802776c, 63361 bytes, match, 32/32 predicates, controls include absent service warning/no empty list, rejecting list, invalid shape and hanging timeout through real adapter worker with installed-shaped optional service. Live PACT plugin-context reachability and live LLM steering were not measured; the delivered warning is operator/developer logger.warn only, so the stronger user/model-visible warning criterion F-ARCH-02 remains unmet external scope. Fresh author complete Node557 passed; boundaries 20 passed; runtime 69 passed.",
+      "summary": "F-04 turn-stopping derivation and guarded delivery are adapter-owned. Optional Cordis services are read fail-safe through ctx.get inside try/catch (plain-object ctx.jobs only for tests), never by an unguarded undeclared property read. The jobs list is shape-validated and bounded with a timeout; only active caller-owned jobs map to canonical background_tasks. For the hook-facing projection installed stopping normalizes to running without mutating raw host JobView, and the pinned lead guard may steer at most once per turn; enforce may steer, shadow never steers. Absent, throwing, rejecting, invalid or hanging service logs visible structured JOBS_SERVICE_UNAVAILABLE and never invents an empty success; no session_crons schema is fabricated. Pending turn-stop handlers are disposed/cancelled with their retained turn-steer removed, avoiding stale cleanup or disposal leaks. post-absorption EV-BOUND-F04 SHA-256 0d67bb73e9ee8f339c2f1655c9551bdad8bf983b5d586f705d6cfd083f41391f, 67271 bytes, match, 32/32 predicates, controls include absent service warning/no empty list, rejecting list, invalid shape and hanging timeout through real adapter worker with installed-shaped optional service. Live PACT plugin-context reachability and live LLM steering were not measured; the delivered warning is operator/developer logger.warn only, so the stronger user/model-visible warning criterion F-ARCH-02 remains unmet external scope. Fresh Round-38 complete Node 581 passed; boundaries 20 passed; runtime 101 passed.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1368,7 +1368,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         },
         {
           "argv": [
@@ -1383,7 +1383,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 53.58s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 31.06s."
         },
         {
           "argv": [
@@ -1398,14 +1398,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_RUNTIME pytest group exited 0: 69 passed, 1 warning in 47.09s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_RUNTIME pytest group exited 0: 101 passed, 1 warning in 32.14s."
         }
       ]
     },
     {
       "actionId": "A14",
       "status": "verified",
-      "summary": "Enforced-origin turn_stop contributes explicit PACT_TURN_STOP_GUIDANCE only to an existing enforced strict deny; shadow/off/unattributed never produce guidance or host effects. Pre-execute attaches bounded sanitized rendered diagnostics to an enforced deny and logs attributed delivery; shadow emits attributed shadow warnings and does not steer. Turn-stopping origin is independently evaluated. Fresh official Round-38 EV-RUNTIME-D7-CALLS SHA-256 5db5f876cd704eb1085bf9701fdca8de8c1b1dc1a9b5d2193e9f290d3652b3a1, 193620 bytes, match 209/209 predicates: enforce calls 5-6 include strict deny plus structured v2 turn_stop gate acceptance_stall_launcher and guidance; shadow returns next and never enforces. The raw F trace has zero literal turn_stop_requested occurrences; the raw D trace contains sixteen literal turn_stop_requested occurrences across eight raw log entries, corresponding to four distinct (scenario, call) warning deliveries (enforce calls 5-6 and shadow calls 5-6) and two unique message texts (shadowed false/true). Fresh EV-BOUND-F05 SHA-256 85524ce6aaa57482ee2cf3109cf4221bc3cf38b80e3bf42fcaee7583877e9485, 37930 bytes, match 18/18 predicates validates strict host PreToolDecision shape and explicit guidance only. Neither receipt claims an installed-host graceful turn end; EXT-F05 retains that boundary. Fresh author complete Node557 passed; runtime 69 passed; boundaries 20 passed.",
+      "summary": "Enforced-origin turn_stop contributes explicit PACT_TURN_STOP_GUIDANCE only to an existing enforced strict deny; shadow/off/unattributed never produce guidance or host effects. Pre-execute attaches bounded sanitized rendered diagnostics to an enforced deny and logs attributed delivery; shadow emits attributed shadow warnings and does not steer. Turn-stopping origin is independently evaluated. Fresh official post-absorption EV-RUNTIME-D7-CALLS SHA-256 b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5, 194850 bytes, match 209/209 predicates: enforce calls 5-6 include strict deny plus structured v2 turn_stop gate acceptance_stall_launcher and guidance; shadow returns next and never enforces. The raw F trace has zero literal turn_stop_requested occurrences; the raw D trace contains sixteen literal turn_stop_requested occurrences across eight raw log entries, corresponding to four distinct (scenario, call) warning deliveries (enforce calls 5-6 and shadow calls 5-6) and two unique message texts (shadowed false/true). Measured D7 logs allow exactly one info-level entry: the intentional one-time structured C2 session-identity export (CLAUDE_CODE_SESSION_ID) on enforce call1 only, alongside an unrelated bootstrap shadow warning. Enforce call2 logs only that bootstrap warning, enforce calls3-4 emit no logs, and enforce calls5-6 emit one attributed turn_stop_requested warning each. Shadow calls are warn-only: one bootstrap warning each on calls1-2; one acceptance-stall advisory each on calls3-6; and calls5-6 each carry both that advisory and one attributed turn_stop_requested warning (two warn entries each). Any info entry on another call, or missing/duplicate/retitled/wrong-session/wrong-level/extra info on enforce call1, is rejected; all remaining entries must be warn-level/turn as measured. Fresh EV-BOUND-F05 SHA-256 1bd93bdc8312896bab12048e435a7198e5104380847942a49471d67932f0a7ad, 41845 bytes, match 18/18 predicates validates strict host PreToolDecision shape and explicit guidance only. Neither receipt claims an installed-host graceful turn end; EXT-F05 retains that boundary. Fresh Round-38 complete Node 581 passed; runtime 101 passed; boundaries 20 passed.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1465,7 +1465,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         },
         {
           "argv": [
@@ -1480,7 +1480,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_RUNTIME pytest group exited 0: 69 passed, 1 warning in 47.09s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_RUNTIME pytest group exited 0: 101 passed, 1 warning in 32.14s."
         },
         {
           "argv": [
@@ -1495,14 +1495,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 53.58s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 31.06s."
         }
       ]
     },
     {
       "actionId": "A15",
       "status": "verified",
-      "summary": "Forge-readiness recording is awaited with a bounded typed outcome, clears timers of every kind (including an unref'd timer), catches/logs failures and never allows an unhandled readiness rejection or invents a record. Fresh EV-AF01-ORIGINAL retains the frozen probe baseline failure as predecessor evidence; corrected EV-AF01-RETRY records explicit typed forge_absent/not_applicable observation and typed bounded timeout separately. Fresh author complete Node557 passed; boundaries 20 passed.",
+      "summary": "Forge-readiness recording is awaited with a bounded typed outcome, clears timers of every kind (including an unref'd timer), catches/logs failures and never allows an unhandled readiness rejection or invents a record. Fresh EV-AF01-ORIGINAL retains the frozen probe baseline failure as predecessor evidence; corrected EV-AF01-RETRY records explicit typed forge_absent/not_applicable observation and typed bounded timeout separately. Fresh Round-38 complete Node 581 passed; boundaries 20 passed.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1562,7 +1562,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         },
         {
           "argv": [
@@ -1577,14 +1577,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 53.58s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 31.06s."
         }
       ]
     },
     {
       "actionId": "A16",
       "status": "verified",
-      "summary": "The Python project-memory RPC loads pinned upstream resolve_managed_document and claude_md_drift logic under plugin_root, validates the pinned baseline filename and enforces lexical then canonical strict-descendant confinement with OS symlink-loop detection for state root and baseline. It resolves the exact managed project document (including enclosing checkout or canonical root candidate) and the project baseline path rather than guessing user-global state; cyclic pinned session leaf yields typed pathless ERROR_MISMATCH resolver_mismatch before baselinePath, while generic non-loop RuntimeErrors retain distinct handling. Resolver validation is point-in-time and its returned assertions are revalidated by JS guard. Fresh EV-L7-005 and other L7 evidence; author state group included project_memory_resolver tests and observed 138 passed; complete Node557 passed.",
+      "summary": "The Python project-memory RPC loads pinned upstream resolve_managed_document and claude_md_drift logic under plugin_root, validates the pinned baseline filename and enforces lexical then canonical strict-descendant confinement with OS symlink-loop detection for state root and baseline. It resolves the exact managed project document (including enclosing checkout or canonical root candidate) and the project baseline path rather than guessing user-global state; cyclic pinned session leaf yields typed pathless ERROR_MISMATCH resolver_mismatch before baselinePath, while generic non-loop RuntimeErrors retain distinct handling. Resolver validation is point-in-time and its returned assertions are revalidated by JS guard. Fresh EV-L7-005 and other L7 evidence; fresh Round-38 P_STATE group included project_memory_resolver tests and observed 138 passed; complete Node 581 passed.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1626,7 +1626,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 31.31s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 18.33s."
         },
         {
           "argv": [
@@ -1664,14 +1664,14 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         }
       ]
     },
     {
       "actionId": "A17",
       "status": "verified",
-      "summary": "The pure project-memory guard confines target/owner discovery, independently derives pinned project-slug and baseline identity instead of trusting RPC claims, and provides exact-byte managed ownership parsing, conservative live/unknown foreign-owner decisions, atomic readback and a manual-only orphan-guard error. Forged claims cannot redirect targets or overwrite docs/artifacts/baselines. Its conservative Markdown ownership rules avoid deleting or attributing unproven user content; cooperative merge preserves foreign managed blocks exactly while retaining latest bytes outside the block. Fresh author complete Node557 passed.",
+      "summary": "The pure project-memory guard confines target/owner discovery, independently derives pinned project-slug and baseline identity instead of trusting RPC claims, and provides exact-byte managed ownership parsing, conservative live/unknown foreign-owner decisions, atomic readback and a manual-only orphan-guard error. Forged claims cannot redirect targets or overwrite docs/artifacts/baselines. Its conservative Markdown ownership rules avoid deleting or attributing unproven user content; cooperative merge preserves foreign managed blocks exactly while retaining latest bytes outside the block. Fresh Round-38 complete Node 581 passed.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1719,14 +1719,14 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         }
       ]
     },
     {
       "actionId": "A18",
       "status": "verified",
-      "summary": "Lead session.start initialization is guarded before the ownership-mutating upstream hook. If verified resolution, locking or safe-target checks fail, the adapter skips that mutating upstream hook with visible PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE while preserving the original fail-closed code/reason. Under a private per-state-root lock a live or unknown foreign owner's managed block is preserved byte-exact while latest host bytes outside it are retained, atomically written with mode preservation and readback, with coherent project baseline; verified own/reclaimable blocks are handled and restore errors are visible PACT_PROJECT_MEMORY_RESTORE_FAILED. In-flight teammates can transiently observe the upstream pre-guard write before restoration; cooperative PACT startups are serialized, but uncooperative external writers can race merge/write. That visibility race is disclosed inside this closed fix and is not claimed as cross-process atomic exclusion of uncooperative writers. Fresh author complete Node557 passed; state group 138 passed including real separate-process project-memory integration controls. EV-L7-001 etc.",
+      "summary": "Lead session.start initialization is guarded before the ownership-mutating upstream hook. If verified resolution, locking or safe-target checks fail, the adapter skips that mutating upstream hook with visible PACT_PROJECT_MEMORY_GUARD_UNAVAILABLE while preserving the original fail-closed code/reason. Under a private per-state-root lock a live or unknown foreign owner's managed block is preserved byte-exact while latest host bytes outside it are retained, atomically written with mode preservation and readback, with coherent project baseline; verified own/reclaimable blocks are handled and restore errors are visible PACT_PROJECT_MEMORY_RESTORE_FAILED. In-flight teammates can transiently observe the upstream pre-guard write before restoration; cooperative PACT startups are serialized, but uncooperative external writers can race merge/write. That visibility race is disclosed inside this closed fix and is not claimed as cross-process atomic exclusion of uncooperative writers. Fresh Round-38 complete Node 581 passed; state group 138 passed including real separate-process project-memory integration controls. EV-L7-001 etc.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1786,7 +1786,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         },
         {
           "argv": [
@@ -1806,14 +1806,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 31.31s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 18.33s."
         }
       ]
     },
     {
       "actionId": "A19",
       "status": "verified",
-      "summary": "Task state accesses use shared confinement and no-follow owned-regular-file checks: leaf or parent symlinks, dangling/non-regular nodes and escaped derivedBlocks are refused while writes/removals leave outside victim bytes unchanged. Root aliases are permitted only for the root itself, public task-id boundaries are canonicalized and bounded, metadata merge handles hostile names such as __proto__ as data, and task IDs with astral Unicode are truncated safely without splitting encoding. Fresh author complete Node557 passed; official EV-L10-002/003 remain supporting evidence.",
+      "summary": "Task state accesses use shared confinement and no-follow owned-regular-file checks: leaf or parent symlinks, dangling/non-regular nodes and escaped derivedBlocks are refused while writes/removals leave outside victim bytes unchanged. Root aliases are permitted only for the root itself, public task-id boundaries are canonicalized and bounded, metadata merge handles hostile names such as __proto__ as data, and task IDs with astral Unicode are truncated safely without splitting encoding. Fresh Round-38 complete Node 581 passed; official EV-L10-002/003 remain supporting evidence.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1873,14 +1873,14 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         }
       ]
     },
     {
       "actionId": "A20",
       "status": "verified",
-      "summary": "Adjacent team-state hardening only, not an established runtime-parity defect: team roster/inbox/removal paths enforce name allowlist [A-Za-z0-9_-]+, MAX_IDENTIFIER_LENGTH=255, INBOX_LEAF_EXTENSION='.json' and MAX_MEMBER_NAME_LENGTH=250; no-follow private checks refuse symlink/traversal and leave victims unchanged; safe temporary writes use private modes and round-trip boundary names. Fresh author complete Node557 passed, including team_confinement and state confinement tests.",
+      "summary": "Adjacent team-state hardening only, not an established runtime-parity defect: team roster/inbox/removal paths enforce name allowlist [A-Za-z0-9_-]+, MAX_IDENTIFIER_LENGTH=255, INBOX_LEAF_EXTENSION='.json' and MAX_MEMBER_NAME_LENGTH=250; no-follow private checks refuse symlink/traversal and leave victims unchanged; safe temporary writes use private modes and round-trip boundary names. Fresh Round-38 complete Node 581 passed, including team_confinement and state confinement tests.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -1928,14 +1928,14 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         }
       ]
     },
     {
       "actionId": "A21",
       "status": "verified",
-      "summary": "Private worker state is hardened end to end: adapter-owned socket parents mode 0700, AF_UNIX sockets mode 0600 after bind, identity directories private and identity records written through an exclusive no-follow mode-0600 fd, fsynced and atomically replaced. Strict operator-configured paths are not silently repaired or relocated; bounded adapter-derived paths validate ownership. Typed non-retryable WORKER_SOCKET_PATH_TOO_LONG and HarnessWorker typed startup errors fail before unsafe filesystem changes. Fresh author complete Node557 passed including worker_private_state and worker_socket_path; state Python group 138 passed including worker_private_state/worker_identity_private/worker_identity; official EV-L10-001 remains supporting.",
+      "summary": "Private worker state is hardened end to end: adapter-owned socket parents mode 0700, AF_UNIX sockets mode 0600 after bind, identity directories private and identity records written through an exclusive no-follow mode-0600 fd, fsynced and atomically replaced. Strict operator-configured paths are not silently repaired or relocated; bounded adapter-derived paths validate ownership. Typed non-retryable WORKER_SOCKET_PATH_TOO_LONG and HarnessWorker typed startup errors fail before unsafe filesystem changes. Fresh Round-38 complete Node 581 passed including worker_private_state and worker_socket_path; state Python group 138 passed including worker_private_state/worker_identity_private/worker_identity; official EV-L10-001 remains supporting.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2003,7 +2003,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         },
         {
           "argv": [
@@ -2023,14 +2023,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 31.31s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 18.33s."
         }
       ]
     },
     {
       "actionId": "A22",
       "status": "verified",
-      "summary": "The versioned evidence schema-v2 generator/auditor emits only into the new remediation namespace, preserves the frozen audit namespace read-only, and corrects FCA-SCHEMA-01/AF-02: explicit supersedes (null or predecessor), factual cwd, full forwarded environment whitelist and literal scope statements. Final official Round-38 evidence measured on disk: manifest SHA-256 302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7, 241612 bytes/7238 lines, generated 2026-12-22T07:38:52Z, inventoryUpdated 2026-12-22T08:01:16Z, schemaVersion 2, namespace docs/review/dsh-parity-remediation-2026-12-17/evidence, 68 owned receipts (63 freshEquivalent + 5 freshL8) plus 7 additive = 75, omittedReceipts []. Canonical receipt inventory digest 0b6fea1c508b2e42f03050a9fc4c5c28595b2527d4880693b89cdd5c818d7649/75. Independent audit SHA-256 dc9be2f59ffd45c83fad2b4f5f82aa713e3215ff75a990da7f357d6ae656c36e, 49668 bytes/1132 lines, generated 2026-12-22T08:01:16Z: pass/audit_pass true, schema_errors 0, errors [], warnings [], warningCount 0, warningsDispositioned true, receiptsAudited 75 = owned68 + additive7, comparison match74/divergence1 with EV-L8-016 raw divergence preserved, manifestErrors []. Archive verification at audit time: 46 content-addressed objects, sumBytes 2168768, errors [], all verified read-only mode 0444, hashMatchesName true, receiptReferenceCount75, errors []. Official evidence on disk is 228 regular files / 17,057,540 bytes and no symlinks. The frozen namespace was not edited. Fresh author catalog/evidence group exited 0: 251 passed, 1 warning in 147.47s (0:02:27); boundaries exited 0: 20 passed, 1 warning in 53.58s.",
+      "summary": "The versioned evidence schema-v2 generator/auditor emits only into the new remediation namespace, preserves the frozen audit namespace read-only, and corrects FCA-SCHEMA-01/AF-02: explicit supersedes (null or predecessor), factual cwd, full forwarded environment whitelist and literal scope statements. Final official post-absorption evidence measured on disk: manifest SHA-256 f66703a9056fda1083cc254102d7e2223ccfde71e9c17a55cd240c018e645eb1, 243645 bytes/7298 lines, generated 2026-12-23T12:05:46Z, inventoryUpdated 2026-12-23T12:06:24Z, schemaVersion 2, namespace docs/review/dsh-parity-remediation-2026-12-17/evidence, 68 owned receipts (63 freshEquivalent + 5 freshL8) plus 7 additive = 75, omittedReceipts []. Canonical receipt inventory digest 87b6246b74f6c7000881f3e74b465110bf41457c512bf1ef9515e03507c7d09c/75. Independent audit SHA-256 aa92f568f30a60303631d10ed18bfe410e2dc632e37ba15a206d3ffa94d5299f, 50461 bytes/1150 lines, generated 2026-12-23T12:06:24Z: pass/audit_pass true, schema_errors 0, errors [], warnings [], warningCount 0, warningsDispositioned true, receiptsAudited 75 = owned68 + additive7, comparison match74/divergence1 with EV-L8-016 raw divergence preserved, manifestErrors []. Archive verification at audit time: 48 content-addressed objects, sumBytes 2386759, errors [], all verified read-only mode 0444, hashMatchesName true, receiptReferenceCount75, errors []. Official evidence on disk is 230 regular files / 17,320,751 bytes and no symlinks. The frozen namespace was not edited. Fresh Round-38 catalog/evidence group exited 0: 255 passed, 1 warning in 103.08s (0:01:43); boundaries exited 0: 20 passed, 1 warning in 31.06s.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2068,7 +2068,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CATALOG_EVIDENCE pytest group exited 0: 251 passed, 1 warning in 147.47s (0:02:27)."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CATALOG_EVIDENCE pytest group exited 0: 255 passed, 1 warning in 103.08s (0:01:43)."
         },
         {
           "argv": [
@@ -2083,14 +2083,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 53.58s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 31.06s."
         }
       ]
     },
     {
       "actionId": "A23",
       "status": "verified",
-      "summary": "Every executed tool script revision is archived content-addressed before execution in mode 0444 by anchored point-in-time POSIX directory-descriptor operations below the intentionally resolved archive-root prefix. New objects use a same-directory exclusive random temporary, O_NOFOLLOW/O_CLOEXEC, full write/fsync, fchmod on the verified descriptor, anchored replace and postchecks; only an unpublished temporary is unlinked on failure. Symlinked, corrupt, hard-linked (st_nlink != 1) or wrongly identified existing objects are refused without replacement. The first generator normalization pass validates the whole sorted scripts set read-only before any chmod: regular file, st_nlink==1, expected device/inode identity and full digest matching the lowercase SHA-256 name; invalid, corrupt or changed entries raise before any chmod. Only after whole-set success does the sequential second pass freshly reopen and revalidate each entry whose initial observed mode is not exactly 0444, including regular/single-link/identity/digest checks. That prevalidation does NOT inspect or require initial mode 0444. Only after those checks does _archive_existing_object call os.fchmod(fd, 0444) on the checked descriptor rather than by pathname; postcheck verifies regularity, expected identity, nonzero single link, exact mode 0444, content digest and anchored pathname identity/regularity/link count/exact mode. Already-0444 entries are skipped untouched without a second-pass reopen or chmod. The active archive-writer contract corrects an earlier overbroad claim that exact mode was checked before fchmod. The exception contract is bounded and non-exhaustive: checked stat/open wrappers translate OSError into cause-chained ValueError (second-pass os.stat or os.open object-changed/symlink/nonregular/unsafe-open and _assert_anchored_object os.stat), preserving the original exception as cause; explicit validation/postcheck mismatches raise ValueError or IOError. Direct descriptor operations such as os.fchmod, os.fstat, reads, seeks and os.close may surface raw OSError such as PermissionError. Neither universal raw OSError nor always-wrapped ValueError is claimed; both paths fail closed. Normalization is generator-only and explicitly not a cross-file transaction and has no rollback: a later failure can leave earlier normalized entries at 0444, leave not-yet-processed entries unmodified by that pass, and the failing entry may already have been chmodded when a later postcheck raises. A same-user rename of the originally opened inode is not prevented. Read-only verify/audit are path-based, may report archive_object_writable or mismatch without chmod/replacement/repair, never invoke the anchored writer, and are not a concurrency-safe boundary. The caller-resolved root prefix is intentionally followed; only macOS Python 3.14.6 was exercised and Windows/concurrency/same-user-rename guarantees are unclaimed. Executable AST after stripping docstrings equals the established Round-34 baseline eb3e3378fa84e54528e7988c5f54ee7328fbff72c21be8ea8352ca59ad787544. Round-38 authoritative archive.py SHA-256 0dc65b68288854d800d3e9d13ca0c3e7a421e1a3da56cf55a1a11f86d75da6ce, 27486 bytes/549 lines; receipts.py SHA-256 abbdddd2fe4bb44f1c1b2af4c02689aa69751ae9ff6d854df8411396e0f97e33, 213392 bytes/3454 lines; python/tests/test_parity_evidence.py SHA-256 ee627e65cf5187761e208d9ba47d01a573af00f1e35482ec109f79c44372c9c7, 312557 bytes/5406 lines. Focused owned regressions include test_generator_archive_normalization_second_pass_open_permission_error_is_wrapped and test_generator_archive_normalization_direct_fchmod_permission_error_escapes_raw. Final official archiveVerification at 2026-12-22T08:01:16Z reports archive_verify true, 46 objects all read-only/hashMatchesName, 75 refs, errors []; provenance SHA-256 e862a5cb93ffca4e9b1ac686867343b91207e45ef704bbf72e6fb3ed0774d038/21968 bytes binds fresh L8 receipts to retained final recorder SHA-256 72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975. EXT-EVIDENCE separately records the unrecoverable historical bytes. Fresh author catalog/evidence group exited 0: 251 passed, 1 warning in 147.47s (0:02:27); boundaries exited 0: 20 passed, 1 warning in 53.58s.",
+      "summary": "Every executed tool script revision is archived content-addressed before execution in mode 0444 by anchored point-in-time POSIX directory-descriptor operations below the intentionally resolved archive-root prefix. New objects use a same-directory exclusive random temporary, O_NOFOLLOW/O_CLOEXEC, full write/fsync, fchmod on the verified descriptor, anchored replace and postchecks; only an unpublished temporary is unlinked on failure. Symlinked, corrupt, hard-linked (st_nlink != 1) or wrongly identified existing objects are refused without replacement. The first generator normalization pass validates the whole sorted scripts set read-only before any chmod: regular file, st_nlink==1, expected device/inode identity and full digest matching the lowercase SHA-256 name; invalid, corrupt or changed entries raise before any chmod. Only after whole-set success does the sequential second pass freshly reopen and revalidate each entry whose initial observed mode is not exactly 0444, including regular/single-link/identity/digest checks. That prevalidation does NOT inspect or require initial mode 0444. Only after those checks does _archive_existing_object call os.fchmod(fd, 0444) on the checked descriptor rather than by pathname; postcheck verifies regularity, expected identity, nonzero single link, exact mode 0444, content digest and anchored pathname identity/regularity/link count/exact mode. Already-0444 entries are skipped untouched without a second-pass reopen or chmod. The active archive-writer contract corrects an earlier overbroad claim that exact mode was checked before fchmod. The exception contract is bounded and non-exhaustive: checked stat/open wrappers translate OSError into cause-chained ValueError (second-pass os.stat or os.open object-changed/symlink/nonregular/unsafe-open and _assert_anchored_object os.stat), preserving the original exception as cause; explicit validation/postcheck mismatches raise ValueError or IOError. Direct descriptor operations such as os.fchmod, os.fstat, reads, seeks and os.close may surface raw OSError such as PermissionError. Neither universal raw OSError nor always-wrapped ValueError is claimed; both paths fail closed. Normalization is generator-only and explicitly not a cross-file transaction and has no rollback: a later failure can leave earlier normalized entries at 0444, leave not-yet-processed entries unmodified by that pass, and the failing entry may already have been chmodded when a later postcheck raises. A same-user rename of the originally opened inode is not prevented. Read-only verify/audit are path-based, may report archive_object_writable or mismatch without chmod/replacement/repair, never invoke the anchored writer, and are not a concurrency-safe boundary. The caller-resolved root prefix is intentionally followed; only macOS Python 3.14.6 was exercised and Windows/concurrency/same-user-rename guarantees are unclaimed. Executable AST after stripping docstrings equals the established Round-34 baseline eb3e3378fa84e54528e7988c5f54ee7328fbff72c21be8ea8352ca59ad787544. post-absorption authoritative archive.py SHA-256 0dc65b68288854d800d3e9d13ca0c3e7a421e1a3da56cf55a1a11f86d75da6ce, 27486 bytes/549 lines; receipts.py SHA-256 637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f, 213481 bytes/3456 lines; python/tests/test_parity_evidence.py SHA-256 8b73d9c27820dd05f39dff0eb4b53e5fa6a13438bcc125da57410ce0c6b9019a, 314252 bytes/5445 lines. Focused owned regressions include test_generator_archive_normalization_second_pass_open_permission_error_is_wrapped and test_generator_archive_normalization_direct_fchmod_permission_error_escapes_raw. Final official archiveVerification at 2026-12-23T12:06:24Z reports archive_verify true, 48 objects all read-only/hashMatchesName, 75 refs, errors []; provenance SHA-256 b09dd2906aaee9e606d3f30d998f85a683c9e36b70d317bc16a822db1b845af0/21968 bytes binds fresh L8 receipts to retained final recorder SHA-256 72ba13720d7aa1a827af9a6d900ee3c72851903e171e78690e9dc6457048f975. EXT-EVIDENCE separately records the unrecoverable historical bytes. Fresh Round-38 catalog/evidence group exited 0: 255 passed, 1 warning in 103.08s (0:01:43); boundaries exited 0: 20 passed, 1 warning in 31.06s.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2144,7 +2144,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CATALOG_EVIDENCE pytest group exited 0: 251 passed, 1 warning in 147.47s (0:02:27)."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CATALOG_EVIDENCE pytest group exited 0: 255 passed, 1 warning in 103.08s (0:01:43)."
         },
         {
           "argv": [
@@ -2159,14 +2159,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 53.58s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 31.06s."
         }
       ]
     },
     {
       "actionId": "A24",
       "status": "verified",
-      "summary": "The versioned probe fork preserves frozen l1_core.py/scenarios_a.py bytes. On the Round-38 frozen tree the executing driver binds the loaded frozen module interpreter attribute to the driver runtime only; on-disk frozen bytes remain unchanged, and the receipt predicate frozenModuleInterpreterMatchesDriverRuntime records that binding. EV-AF01-ORIGINAL, SHA-256 c7915e6b274fbdbe67e5cabf747dc4562d83a163ee88b093e89f85614412a5fc/18013 bytes/368 lines, comparison match with 10/10 predicates true: the original immutable probe under controlled forge=None reproduces the AttributeError about NoneType.get at scenarios_a.py:313, with activation present and fixture/frozen hashes pinned. EV-AF01-RETRY, SHA-256 70b008b43fe0f13572937bb83a9af95c0fa267ce4e28b9b9db9ae2dddb92de97/18461 bytes/411 lines, comparison match 12/12, explicitly supersedes ORIGINAL: the corrected fork emits typed forge_absent/not_applicable with reason forge-service-absent, recordOk=false, and a bounded readiness wait that times out in a typed way without a live forge, unhandled rejection or observed error. Both receipts are retained with lineage. This is controlled explicit-absence evidence only; no live host readiness timing or live model behavior is claimed. Fresh author boundaries group exited 0: 20 passed, 1 warning in 53.58s.",
+      "summary": "The versioned probe fork preserves frozen l1_core.py/scenarios_a.py bytes. On the post-absorption frozen tree the executing driver binds the loaded frozen module interpreter attribute to the driver runtime only; on-disk frozen bytes remain unchanged, and the receipt predicate frozenModuleInterpreterMatchesDriverRuntime records that binding. EV-AF01-ORIGINAL, SHA-256 c71525159e5d607f49c8c37ea5778809565bd55788f9bc19bd1da50cab20189a/21862 bytes/368 lines, comparison match with 10/10 predicates true: the original immutable probe under controlled forge=None reproduces the AttributeError about NoneType.get at scenarios_a.py:313, with activation present and fixture/frozen hashes pinned. EV-AF01-RETRY, SHA-256 473651fd06190b6fb1743b96995b1dbfd57a249a6912f069771be1e2f36cf44a/22310 bytes/411 lines, comparison match 12/12, explicitly supersedes ORIGINAL: the corrected fork emits typed forge_absent/not_applicable with reason forge-service-absent, recordOk=false, and a bounded readiness wait that times out in a typed way without a live forge, unhandled rejection or observed error. Both receipts are retained with lineage. This is controlled explicit-absence evidence only; no live host readiness timing or live model behavior is claimed. Fresh Round-38 boundaries group exited 0: 20 passed, 1 warning in 31.06s.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2195,14 +2195,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 53.58s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 31.06s."
         }
       ]
     },
     {
       "actionId": "A25",
       "status": "verified",
-      "summary": "F1 hazard test fix: the doctor-GitHub timeout regression now controls the clock/subprocess wait boundary deterministically, distinguishes cold process-start delay from post-auth timeout, and retains the production timeout. It asserts the post-auth timeout returns typed unreachable, not an exception; fast-success and timeout branches both pass. Fresh author Round-38 state group observed exit0 138 passed, 1 warning in 31.31s, including test_doctor_github.py.",
+      "summary": "F1 hazard test fix: the doctor-GitHub timeout regression now controls the clock/subprocess wait boundary deterministically, distinguishes cold process-start delay from post-auth timeout, and retains the production timeout. It asserts the post-auth timeout returns typed unreachable, not an exception; fast-success and timeout branches both pass. Fresh Round-38 post-absorption state group observed exit0 138 passed, 1 warning in 18.33s, including test_doctor_github.py.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2228,14 +2228,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 31.31s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 18.33s."
         }
       ]
     },
     {
       "actionId": "A26",
       "status": "verified",
-      "summary": "F2 hazard test fix: test_the_unsupported_warning_reaches_the_doctor now isolates HOME/PACT_HOME/CLAUDE_CONFIG_DIR/DSH_HOME/TMPDIR and seeds a hostile decoy live activation record, proving measured coverage counts derive only from the test fixture. Fresh author Round-38 state group observed exit0 138 passed, 1 warning in 31.31s, including test_event_coverage.py.",
+      "summary": "F2 hazard test fix: test_the_unsupported_warning_reaches_the_doctor now isolates HOME/PACT_HOME/CLAUDE_CONFIG_DIR/DSH_HOME/TMPDIR and seeds a hostile decoy live activation record, proving measured coverage counts derive only from the test fixture. Fresh Round-38 post-absorption state group observed exit0 138 passed, 1 warning in 18.33s, including test_event_coverage.py.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2261,14 +2261,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 31.31s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 18.33s."
         }
       ]
     },
     {
       "actionId": "A27",
       "status": "verified",
-      "summary": "Final Round-38 official dispositions SHA-256 80bff55ae63b56d5ee53379e6185a4905ce41af3185c8778f515bccc182adbfe, 23765 bytes/524 lines, generated 2026-12-22T08:01:21Z, retain all frozen verbatim verdicts (verdictsChanged false, verdict_change/upgrade count 0; frozen counts DIFFERENT_ACTIONABLE 7, EQUIVALENT 88, EBDM 9, UNKNOWN 44) and close four non-defect findings closed_verified_not_a_defect with zero verdict dependency. AF-03: IVR-L6-007 is existing_test_result corroboration only alongside 62 fresh deterministic results; existingTestResultDependencyCount 0 and flaggedDependencies []. AF-04: 64 raw tool rows, 60 EQUIVALENT = 26 canonical-mapped + 34 raw passthrough; 2 unknown raw passthrough and 2 actionable mismatches remain honestly separated. AF-05: eight receipts carrying intentional divergence are inventoried with rationale, not converted into parity. AF-06: four nonzero-exit receipts are expected keyless/negative controls; unexpectedNonzeroExitCount 0 and 59 other receipts exit zero. Fresh author catalog/evidence group exited 0: 251 passed, 1 warning in 147.47s (0:02:27). No frozen verdict was rewritten or upgraded.",
+      "summary": "Final post-absorption official dispositions SHA-256 775a36ef470f836685624b2e5518478f2c2f65ad9d596512b7fc4026af7a3341, 23765 bytes/524 lines, generated 2026-12-23T12:06:28Z, retain all frozen verbatim verdicts (verdictsChanged false, verdict_change/upgrade count 0; frozen counts DIFFERENT_ACTIONABLE 7, EQUIVALENT 88, EBDM 9, UNKNOWN 44) and close four non-defect findings closed_verified_not_a_defect with zero verdict dependency. AF-03: IVR-L6-007 is existing_test_result corroboration only alongside 62 fresh deterministic results; existingTestResultDependencyCount 0 and flaggedDependencies []. AF-04: 64 raw tool rows, 60 EQUIVALENT = 26 canonical-mapped + 34 raw passthrough; 2 unknown raw passthrough and 2 actionable mismatches remain honestly separated. AF-05: eight receipts carrying intentional divergence are inventoried with rationale, not converted into parity. AF-06: four nonzero-exit receipts are expected keyless/negative controls; unexpectedNonzeroExitCount 0 and 59 other receipts exit zero. Fresh Round-38 catalog/evidence group exited 0: 255 passed, 1 warning in 103.08s (0:01:43). No frozen verdict was rewritten or upgraded.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2298,14 +2298,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CATALOG_EVIDENCE pytest group exited 0: 251 passed, 1 warning in 147.47s (0:02:27)."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CATALOG_EVIDENCE pytest group exited 0: 255 passed, 1 warning in 103.08s (0:01:43)."
         }
       ]
     },
     {
       "actionId": "A28",
       "status": "verified",
-      "summary": "Fresh final Round-38 boundary receipts are accepted official evidence. Host contract report SHA-256 eae18981f870b2928bbcf538b9d141b7f8d1e37bf7cbbd6195793b92ccff9a85, 308132 bytes/2416 lines, schemaVersion 1, timestampUtc 2026-12-22T07:49:00.531Z, records in installedHost the installed rc.4 ASAR SHA-256 900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314/246219346 bytes, pinned PACT v4.9.5 hooks manifest de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57 and the 70 recorded host-contract checks/booleans (f04 26, f05 14, f07 22, d08 8; each section pass true). The host report does not record the CLI digest. The official evidence manifest baseline.hostArtifact separately records the installed CLI command /usr/local/bin/dsh, executable /Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh, version 0.3.0-rc.4, CLI SHA-256 40b68f325593278f02a6e8192a2426636fe71123e4baf531daa6cedcfc5979cb/699 bytes, and the ASAR fields above. Additive receipts: EV-BOUND-F04 SHA-256 a1708006016ee58a8c809045ca321c931db68f338039f26f6fc27a9b7802776c/63361 bytes/1443 lines match32; EV-BOUND-F05 SHA-256 85524ce6aaa57482ee2cf3109cf4221bc3cf38b80e3bf42fcaee7583877e9485/37930 bytes/625 lines match18; EV-BOUND-F07 SHA-256 60acbe77655cb41b973f2cca0304b2977e21a99349e14298cef4c43e44bc0f03/97762 bytes/1770 lines match25; EV-BOUND-D08 SHA-256 672e8a4b4fb70a04a0845fb3c3e015e8e64f40044155b33576b1f04602ab184c/29203 bytes/672 lines match11; EV-BOUND-EVIDENCE SHA-256 8c6bd62b3e9f324e3a7e48aab9128a0103970cead93a7f4f046280f908030f6e/34455 bytes/701 lines match10. The five additive controlled boundary receipts ran 2026-12-22T07:48:58Z through 07:49:05Z. Nested runtime audit SHA-256 73b881b531b5b41c5cfcba9675b15017d569cdd61bb6a1e96fb52ec4e3e09e92/3370 bytes/86 lines generated 2026-12-22T07:51:28Z is pass true, schema_errors 0, errors [], auditedAdditiveCount 2/match 2, archive_verify true with 3 objects and 2 refs, errors []; nested inventory is 10 files/1,397,227 bytes, digest 8c92366eb65acb046c4b12d6f1770877f603cc5c20e97bd673098907b7fb57fb, kept outside the outer 75-receipt inventory. EV-RUNTIME-F01-ARMS comparison match proves 801/801 predicates true across 27 arms matching pinned-hook expectations (started 07:48:59Z, ended 07:49:15Z); EV-RUNTIME-D7-CALLS comparison match proves 209/209 predicates true for calls 1–6 on the real bridge (started 07:49:15Z, ended 07:49:16Z), with no host graceful-end claim. These controlled synthetic/adapter-wire fixtures are not a live GUI/LLM/PTY/patch execution or live jobs-service reachability; external limits EXT-F04/F05/F07/D08/EVIDENCE are recorded separately. Fresh author boundaries group exited 0: 20 passed, 1 warning in 53.58s; runtime group exited 0: 69 passed, 1 warning in 47.09s.",
+      "summary": "Fresh final post-absorption boundary receipts are accepted official evidence emitted on frozen source baseline HEAD f72a58898b6908eefdf7f7346b34060e946cab91 (vendor c56c722b, pinned PACT v4.9.9) and committed in evidence commit dab9d3710bc630e46354a7decf198d3a8ea3b6b6. Their emission manifest records sourceTreeDirtyAtRun true with statusEntryCount 181 and canonical source fingerprint a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b/670; the receipts and manifest bind that measured state without substituting a clean-tree claim. The five additive controlled boundary receipts EV-BOUND-F04/F05/F07/D08/EVIDENCE were freshly re-emitted on the post-absorption source. Their recorded oracle checks are 26 (F04), 14 (F05), 22 (F07) and 8 (D08), all true, totalling 70; EV-BOUND-EVIDENCE oracle records provenance SHA-256 b09dd2906aaee9e606d3f30d998f85a683c9e36b70d317bc16a822db1b845af0. EV-BOUND-F04 SHA-256 0d67bb73e9ee8f339c2f1655c9551bdad8bf983b5d586f705d6cfd083f41391f, 67271 bytes, schemaVersion 2 comparison match, 32/32 predicates. EV-BOUND-F05 SHA-256 1bd93bdc8312896bab12048e435a7198e5104380847942a49471d67932f0a7ad, 41845 bytes, schemaVersion 2 match, 18/18 predicates. EV-BOUND-F07 SHA-256 2dac303c99f7c34b05dfcc6ef0d84853ef33eaecce9529fcfad2522d8b3388c4, 101736 bytes, schemaVersion 2 match, 25/25 predicates. EV-BOUND-D08 SHA-256 3aa586f841d7d05ed4420e09fdeb950b916211598e3970ec56d0a5577c92557a, 33121 bytes, schemaVersion 2 match, 11/11 predicates. EV-BOUND-EVIDENCE SHA-256 112bb68f17ce2583635a0fbe0058d0429938517e1b28fca52eca04bf65b2ff01, 38212 bytes, schemaVersion 2 match, 10 predicates, retains provenance and archive-verifier controls. Their receipt baselines record installed host 0.3.0-rc.4, installedHost ASAR SHA-256 900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314/246219346 bytes, pinned hooks manifest de07243a95790ed87bcb5a8d71532bd9126c3bee4a07db297dcf439405ce8b57 and the official manifest separately records CLI SHA-256 40b68f325593278f02a6e8192a2426636fe71123e4baf531daa6cedcfc5979cb/699 bytes. Fresh host-contract report bytes are recorded by receipt rawArtifacts with SHA-256 b1d00fddc606220ff771d89dd01e5fc2e173a8e2cf13e4b8a029a48f1249ab05 and are preserved on disk at boundaries/host-contract-report.json (308174 bytes, 2416 lines, timestampUtc 2026-12-23T12:05:56.808Z); the report bytes are evidence only, not an independent oracle or closure authority. Fresh nested runtime audit SHA-256 5235a3ae2ddd5914719d8be7e6908206ca6ec10f6c17b42d96dfa7ff780a366d, 3376 bytes/86 lines, reports pass true, schema_errors 0, errors [], auditedAdditiveCount 2/match 2, archive_verify true with 3 objects and 2 refs, errors []; nested inventory is 10 files / 1,400,363 bytes, digest 87f8caff722aaf4fb5d0e7324d13078902c35d1f80d42efff341ea2c35fc7824, kept outside the outer 75-receipt inventory. EV-RUNTIME-F01-ARMS SHA-256 794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66 comparison match proves 801/801 predicates true across 27 arms against pinned-hook expectations; EV-RUNTIME-D7-CALLS SHA-256 b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5 comparison match proves 209/209 predicates true for calls 1-6 on the real bridge, with no host graceful-end claim. These controlled synthetic/adapter-wire fixtures are not a live GUI/LLM/PTY/patch execution or live jobs-service reachability; external limits EXT-F04/F05/F07/D08/EVIDENCE are recorded separately. Fresh Round-38 post-absorption frozen-source hermetic P_BOUNDARIES group exited 0: 20 passed, 1 warning in 31.06s; P_RUNTIME group exited 0: 101 passed, 1 warning in 32.14s.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2350,7 +2350,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 53.58s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 31.06s."
         },
         {
           "argv": [
@@ -2365,14 +2365,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_RUNTIME pytest group exited 0: 69 passed, 1 warning in 47.09s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_RUNTIME pytest group exited 0: 101 passed, 1 warning in 32.14s."
         }
       ]
     },
     {
       "actionId": "A29",
       "status": "verified",
-      "summary": "Tracked governance docs, matrices, witness bindings and their guides/tests remain synchronized to bounded truth; the Round-38 source change is a test-only project-memory fixture portability repair and bounded truth reconciliation, with production behavior unchanged. D1 claim-matrix event.tool.fail records typed tool.error {message,is_interrupt}; D2 merge_guard_pre actual enforced/proven eligible:true is justified only by newest official Round-38 EV-RUNTIME-F01-ARMS schemaVersion 2 match 801/801 predicates over all 27 arms on exact canonical fingerprint 0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971/660 and frozen HEAD 81b8c7e2e969258da0562605cf88e554f34aaab7; older evidence confers no eligibility and other gates keep recorded modes/eligibility. D3 wait_filler_gate scopes deterministic core parity and records real P1/P4–P6 blockers with shadow/ineligible; D4 worktree_guard separates conditional deterministic hook parity from UNKNOWN installed-host activation reachability; D5 dispatch_gate raw fields versus resolver-derived session team is corrected; D6 composite owner+addBlockedBy is not expressible in normalized DSH team_task_update and raw variety-deny cannot fire from normalized frames; D7 acceptance_stall_launcher is measured by fresh official real-bridge calls 1–6 (209/209 predicates), host graceful end external, gate stays shadow/ineligible; D8 validate_handoff lack of DSH SubagentStop is declared product-scope unsupported with discarded-input disclosure while its bounded shadow/ineligible verdict stays. D1–D8 remain closed_fixed with zero frozen verdict upgrades. Truth reconciliation records bounded archive-writer-contract limits: prevalidation before fchmod does not inspect initial mode 0444; only post-fchmod verification checks exact 0444; normalization exceptions mix cause-chained ValueError and raw OSError from direct descriptor operations, both fail closed, with no universal raw-exception guarantee, whole-set read-only first pass, sequential non-transactional partial progress, no rollback, path-based read-only verifier and no cross-file-transaction/concurrency/same-user-rename guarantee. The current working-tree Round-38 supplemental snapshot claims/claim-corrections.json is supplementary provenance, not an oracle, evidenceRef authority, eligibility certificate, tracked truth or closure authority: SHA-256 47928da84e17290d69b635040095c7681342342c635aa310df93b4b3457f39b0, 416887 bytes, 870 lines, generated 2026-12-22T08:10:17.997Z, Plan Revision 41, run final-round38-0aba5be1, completeness complete, codeBinding verifiedAgainstCurrentFingerprint true at HEAD 81b8c7e2e969258da0562605cf88e554f34aaab7 and canonical fingerprint 0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971/660, D1–D8 closed_fixed with verdictChanged false. It is modified in the working tree and the author did not edit it; tracked docs/governance/tests are authoritative and this closure binds official Round-38 evidence, not the sidecar. Fresh author hermetic P_DOCS six-module group on the frozen R38 tree exited 0: 155 passed, 1 warning in 48.38s.",
+      "summary": "Tracked governance docs, matrices, witness bindings and their guides/tests remain synchronized to bounded truth on the post-absorption source. The current delivery absorbs upstream PACT v4.9.9 (vendor c56c722b) with README, roadmap, latency, CHANGELOG and docs/architecture/absorb-upstream-v4.9.9.md reconciled to that pin; no production behavior is upgraded by documentation. D1 claim-matrix event.tool.fail records typed tool.error {message,is_interrupt}; D2 merge_guard_pre actual enforced/proven eligible:true is justified only by the newest official post-absorption EV-RUNTIME-F01-ARMS schemaVersion 2 match 801/801 predicates over all 27 arms on exact canonical fingerprint a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b/670 and frozen source baseline HEAD f72a58898b6908eefdf7f7346b34060e946cab91; older evidence confers no eligibility and other gates keep recorded modes/eligibility. D3 wait_filler_gate scopes deterministic core parity and records real P1/P4-P6 blockers with shadow/ineligible; D4 worktree_guard separates conditional deterministic hook parity from UNKNOWN installed-host activation reachability; D5 dispatch_gate raw fields versus resolver-derived session team is corrected; D6 composite owner+addBlockedBy is not expressible in normalized DSH team_task_update and raw variety-deny cannot fire from normalized frames; D7 acceptance_stall_launcher is measured by fresh official real-bridge calls 1-6 (209/209 predicates) with pinned v4.9.9 launcher, host graceful end external, gate stays shadow/ineligible; measured logs permit the single structured info C2 session-identity export only on enforce call1 and require warn-level/turn expectations with no info entry on every other call; D8 validate_handoff lack of DSH SubagentStop is declared product-scope unsupported with discarded-input disclosure while its bounded shadow/ineligible verdict stays. D1-D8 remain closed_fixed with zero frozen verdict upgrades. Truth reconciliation records bounded archive-writer-contract limits: prevalidation before fchmod does not inspect initial mode 0444; only post-fchmod verification checks exact 0444; normalization exceptions mix cause-chained ValueError and raw OSError from direct descriptor operations, both fail closed, with no universal raw-exception guarantee, whole-set read-only first pass, sequential non-transactional partial progress, no rollback, path-based read-only verifier and no cross-file-transaction/concurrency/same-user-rename guarantee. The current tracked post-absorption supplemental snapshot claims/claim-corrections.json, committed in evidence commit dab9d3710bc630e46354a7decf198d3a8ea3b6b6, is supplementary provenance, not an oracle, evidenceRef authority, eligibility certificate, tracked truth or closure authority: SHA-256 3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905, 436994 bytes, 901 lines, generated 2026-12-23T12:10:18.000Z, Plan Revision 41, run final-round38-a1bf7105, completeness complete, codeBinding verifiedAgainstCurrentFingerprint true at HEAD f72a58898b6908eefdf7f7346b34060e946cab91 and canonical fingerprint a1bf7105b4c53a9d261cc0ef801e1abfbdbb90a6d98919578778e2cd1db91c7b/670, D1-D8 closed_fixed with verdictChanged false. It was rebound by evidence-seal-2 on the frozen source and committed in evidence commit dab9d3710bc630e46354a7decf198d3a8ea3b6b6; the closure author did not edit it; tracked docs/governance/tests are authoritative and this closure binds fresh official post-absorption evidence, not the sidecar. Fresh Round-38 post-absorption frozen-source hermetic P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s (test_docs_claims, test_claim_matrix, test_gate_matrix, test_docs_unsupported, test_tier_declarations, test_docs_evidence_ledger).",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2430,14 +2430,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_DOCS pytest group exited 0: 155 passed, 1 warning in 48.38s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_DOCS pytest group exited 0: 155 passed, 1 warning in 34.12s."
         }
       ]
     },
     {
       "actionId": "A30",
       "status": "verified",
-      "summary": "T-01..T-08 documentation truth corrections remain in force: v0.11.1 is the current released package with GitHub release artifacts and PyPI verified, while absorbed PACT v4.9.5 pin is unreleased and not claimed verified as a release; PACT v4.8.36 latency figures are prominently historical (recorded 2026-12-03 when five PreToolUse hooks existed, six since v4.9.4 acceptance_stall_launcher) and not remeasured for v4.9.5/DSH; the catalog observed profile remains a dated snapshot and the veto-capable count is scoped accordingly; UNASSESSED raw-parity areas retain warning scope; release/pin evidence distinguishes v0.11.1 verified on upstream v4.9.4 from unreleased absorption v4.9.5; generic/MCP roadmap tier row agrees with T0 implementation truth; current matrix/lifecycle/coverage counts are qualified against dated historical counts; npm publish job succeeded with registry propagation recorded as awaiting confirmation at close-out and never upgraded to verified without fresh authorized registry evidence. Historical CHANGELOG entries are preserved as dated history. T-01–T-08 statements remain the documentation authority in the frozen R38 tree. The Round-38 truth reconciliation updates the maintenance-candidate status, test-only fixture portability facts, dated counts and closure evidence references without adding a product runtime feature or upgrading any frozen verdict. The controlling tracked Plan Revision 41 Section 50 records, as reported prior failure context and not an author-read CI log, that an earlier GitHub contract-and-pin Linux Node bridge run failed at the project-memory ownership-guard fixture sec_r2_01_alias_and_canonical_spellings_share_one_canonical_lock with a native-existing fixture assumption. The fixture creates root with the raw /tmp mkdtemp spelling and compared it with fs.realpathSync(root); on macOS that raw spelling is a lexical alias because /tmp is a symlink, while on Linux /tmp is already physical so raw root equals physicalRoot and only symlink variants are actual aliases. Lead-observed verified GitHub provenance for that prior Round-37 run: gh run 50993998394, job contract-and-pin on prior R37 head 8989bcb, Node summary tests 557, pass 554, fail 1, skipped 2; sole failure was test sec_r2_01_alias_and_canonical_spellings_share_one_canonical_lock, native-existing fixture must actually use an alias spelling (actual == expected /tmp/... existing-real/.claude/CLAUDE.md). These are Lead-observed prior-R37 GitHub facts, not author-read logs, not a Round-38 CI result and not an author-run suite. The controlling plan records the accepted candidate test as computing rawRootIsAlias = root !== physicalRoot, running the native-existing/native-absent assertions only in that branch, keeping symlink alias assertions unconditional, and leaving production adapters/dsh/lib/project-memory-guard.js and index.js unchanged. Controlling Section 50 also records dated scoped coder candidate observations, not fresh official evidence or GitHub CI of record: Linux Node v22.23.2 arm64 reproduced the original fixture failure then passed the targeted corrected test; macOS passed the targeted test and its full hermetic Node run recorded 557 of 557 passing; a richer unprivileged Linux run encountered unrelated missing-ps failures so no full Linux green is claimed. Plan Revision 41 Section 50 controls; P8_COLLECTED is 1852 versus R37 1851. Lead-observed final Round-38 results on this same frozen tracked HEAD, not author-run and not GitHub CI: Lead Node exited 0 with 557 tests, 557 passed, 0 failed/cancelled/skipped/todo, duration_ms 17178.340875; Lead Python exited 0/rc 0 with pytest summary 1851 passed, 1 skipped, 1 warning in 465.87s (wrapper elapsed 467s), physical log SHA-256 5d63b61dd2f5c406a998fa7c9a9f8abae7357755ae3c70d6dd05afb78575533e, 3413 bytes/40 lines; measured census 1852 collected = 1851 passed + 1 skipped; the pass count is 1851, not 1852. The counted warning is third-party anyio PytestRemovedIn10Warning, with one additional uncounted raw-startup pytest_asyncio PytestDeprecationWarning. Earlier no-node Python and malformed Node scratch setups were invalid setup and discarded, not results. Durable evidence-binding posture: at frozen tracked HEAD 81b8c7e2e969258da0562605cf88e554f34aaab7 the tracked README.md, docs/platforms/dsh.md and plan prose self-describe Round-38 as a maintenance-candidate test-only fixture-portability and truth-reconciliation delivery because tracked docs/matrix/test edits after official evidence emission would change the canonical source fingerprint and invalidate the emitted binding; the frozen tracked prose is deliberately not rewritten after emission and does not claim post-emission final status. Excluded official evidence and the Lead-attested closure are not canonical product-fingerprint inputs; the official Round-38 evidence is truthful for its emitted binding. This report asserts no independent reviewer verdict, actual Round-38 GitHub CI result or merge authorization. Fresh author hermetic P_DOCS six-module group on the frozen R38 tree exited 0: 155 passed, 1 warning in 48.38s.",
+      "summary": "Authoritative tracked documentation was reconciled to bounded measured truth and then refreshed for the post-absorption source; no documentation claim is upgraded into a runtime capability or frozen verdict change. T-01/T-05/T-08 release and release-evidence wording: v0.11.1 is the current released package with GitHub release artifacts and PyPI verified; the npm publish job succeeded but registry propagation was recorded as awaiting confirmation at close-out and is not claimed independently verified. Absorbed pinned PACT v4.9.9 (vendor c56c722b) is unreleased and not claimed verified as a release; v0.11.1 release evidence was verified on upstream PACT v4.9.4 and is never cited as v4.9.9 release parity. CHANGELOG history and RELEASED_PIN_VERSIONS remain accurately scoped. T-02 latency figures are labeled prominently historical PACT v4.8.36 measurements on 2026-12-03 when five PreToolUse hooks existed (six since v4.9.4 acceptance_stall_launcher); README and docs/latency.md state they have not been re-measured on PACT v4.9.9 and are not current PACT v4.9.9 or DSH 0.3.0-rc.4 latency. No new latency number is invented. T-03 catalog evidence profile remains a dated observed snapshot dshVersion 0.2.2-rc.5 / profile pact / agentPreset null / captureScope sdk-bindings at 2026-12-02; its veto-capable count is scoped to that capture (2 of 14 historical gate/policy rows), not falsely current 15-row coverage. T-04 raw catalog observations remain UNASSESSED warnings, not parity or release guarantees. T-06 roadmap generic/MCP tier agrees Tier0 implemented / Tier1 planned; no T1 implementation is implied. T-07 count claims are scoped and dated: matrix has 15 rows (13 gates + 2 policies; 14 historical); G-03 enumerates 35 registrations on 13 manifest event names with doctor reporting 34 reachable / 1 declared unsupported; README/roadmap current harness 0.11.1 pinned PACT v4.9.9 records 35 hook registrations on 13 manifest event names across 29 PACT modules; python/tests/test_docs_evidence_ledger.py pins P8_COLLECTED = 1888 freshly collected tests at the current pin (collected count, not passed count; declared skip inventory unchanged); v0.10.0's 36 lifecycle checks / 0 failures and G-41's 35 lane checks are dated history. Current docs also reconcile PACT v4.9.9 identity pins, vendor source summaries and the test ledger without inventing release, registry, latency or full-suite results. Evidence: fresh Round-38 post-absorption frozen-source hermetic P_DOCS six-module group exited 0: 155 passed, 1 warning in 34.12s (test_docs_claims, test_claim_matrix, test_gate_matrix, test_docs_unsupported, test_tier_declarations, test_docs_evidence_ledger). These logged measurements are the hermetic Round-38 evidence-owner runs only and are not attributed to the closure author, whose post-refresh local P_DOCS validation is disclosed separately; no single-command full Python suite, GitHub CI, release, npm verification or merge is claimed.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2483,14 +2483,14 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_DOCS pytest group exited 0: 155 passed, 1 warning in 48.38s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_DOCS pytest group exited 0: 155 passed, 1 warning in 34.12s."
         }
       ]
     },
     {
       "actionId": "A31",
       "status": "verified",
-      "summary": "ROUND-38 LEAD-ATTESTED SIGNED CLOSURE REPORT. This report was authored as an unsigned draft by remediation-architect and then reviewed, corrected, and signed by the Lead on 2026-12-22 under the Round-38 authorization on frozen tracked HEAD 81b8c7e2e969258da0562605cf88e554f34aaab7, canonical source fingerprint 0aba5be18836686ea76d82fea1349a10d51b7b2ec8c505c42eb2bfc3ff47a971/660, Plan Revision 41 Section 50. The Lead's signing changes were confined to the two excluded root closure files docs/review/dsh-behavioral-parity-remediation-closure.json and docs/review/dsh-behavioral-parity-remediation-closure.md, mode 0600. No tracked source, test, vendor, official evidence aggregate or receipt, supplemental sidecar, frozen audit or verifier file was edited during review and signing. The fresh official Round-38 evidence remains as emitted: manifest SHA-256 302e36cca110473ef4d909c458e5a4a526112365e5a7dec9cf999343d28eb8b7/241612 bytes generated 2026-12-22T07:38:52Z inventoryUpdated 2026-12-22T08:01:16Z; audit SHA-256 dc9be2f59ffd45c83fad2b4f5f82aa713e3215ff75a990da7f357d6ae656c36e/49668 bytes pass true audit_pass true schema_errors 0 errors [] warnings [] audited 75 owned 68 additive 7 archive_verify true objectCount 46 receiptReferenceCount 75 errors [], comparison match 74 with the single honest divergence EV-L8-016 preserved; dispositions SHA-256 80bff55ae63b56d5ee53379e6185a4905ce41af3185c8778f515bccc182adbfe/23765 bytes with all four findings closed_verified_not_a_defect and verdictsChanged false; provenance SHA-256 e862a5cb93ffca4e9b1ac686867343b91207e45ef704bbf72e6fb3ed0774d038/21968 bytes real read-only oracle frozen_unchanged true with no old verdict upgraded; nested runtime audit SHA-256 73b881b531b5b41c5cfcba9675b15017d569cdd61bb6a1e96fb52ec4e3e09e92 pass true. The Lead reviewed the unsigned author candidate, whose original bytes SHA-256 7c8afd226202d49bd56f454dc8d60f2a382f12fa8089c33f379f67309ca0053b/153879 bytes were verified read-only at 2026-12-22T08:37:49Z with exit code 0, pass true and closure_open_items 0. That unsigned candidate is superseded and withdrawn. Before signing, the Lead corrected excluded-report accuracy only: A08 now states the installed tri-state structured interruption classification and Python legacy fail-closed boolean mapping accurately; A14 now states the raw warning occurrence, delivery and unique-text counts accurately; and the author-draft A31 attestation is replaced by this Lead-signed attestation. The remaining factual conclusions and all official evidence were unchanged. Earlier report bytes and all Round-37 evidence are historical only and are not current proof. Lead-observed final hermetic suites on this frozen tracked HEAD: Node exited 0 with tests 557, pass 557, fail 0, cancelled 0, skipped 0, todo 0, duration_ms 17178.340875, elapsed about 18s, Node v26.13.1, physical log /tmp/pact-lead-r38-final-node.log 114667 bytes/3377 lines SHA-256 4d6fadd029844f2458cdc0b105bd72917c42ed1bb71e0197df7269ad9103875d. Python exited 0/rc 0 with pytest summary 1851 passed, 1 skipped, 1 warning in 465.87s (0:07:45), wrapper elapsed 467s; measured census 1852 collected = 1851 passed + 1 skipped, so the pass count is 1851 and not 1852. Physical log /tmp/pact-lead-r38-final-python.log 3413 bytes/40 lines SHA-256 5d63b61dd2f5c406a998fa7c9a9f8abae7357755ae3c70d6dd05afb78575533e. The counted warning is third-party anyio PytestRemovedIn10Warning; raw startup also emits one uncounted pytest_asyncio PytestDeprecationWarning at lines 1-2/4 of the log. Earlier malformed scratch and missing-node attempts were invalid setup and are discarded, not results. The seven author-run targeted groups and author observations recorded in §3 of the Markdown report are attributed to remediation-architect as author-observed; the Lead did not rerun those seven targeted groups as part of signing and does not present them as Lead runs. The prior Round-37 GitHub contract-and-pin failure provenance (run 50993998394 on head 8989bcb) is historical and attributed only to Lead observation; no Round-38 GitHub CI result, independent reviewer verdict, merge authorization or release approval is asserted by this report. Fresh independent technical certification, adversarial signed-byte accuracy review and source-diff review are commissioned separately on the exact final signed bytes; their verdicts are recorded outside this report and are not self-asserted here. The report carries 41 closure rows (32 closed_fixed, 4 closed_verified_not_a_defect, 5 closed_documented_external_limit), closure_open_items 0, 15 frozen verdict mappings and 31 verified actions bound to official receipts, artifacts and observed commands. No frozen verdict is upgraded. EXT-F04, EXT-F05, EXT-F07, EXT-D08 and EXT-EVIDENCE remain documented external limits, not fixed-behavior claims; turn_stop guidance is structured diagnostic/guidance intent and is not an installed-host graceful turn end; the jobs warning is an operator/developer logger diagnostic rather than a model-visible injection; runtime witnesses use bounded controlled fixtures and do not certify a live GUI, LLM, PTY, patch execution or every future host version. Carried documentation posture: at frozen tracked HEAD the tracked README.md, docs/platforms/dsh.md and plan prose self-describe Round-38 as a maintenance-candidate test-only fixture-portability and truth-reconciliation delivery because tracked docs/matrix/test edits after official evidence emission would change the canonical fingerprint and invalidate the emitted binding; that frozen tracked prose is deliberately not rewritten after emission and does not claim post-emission final status. Excluded official evidence and this Lead-attested closure report are not canonical product-fingerprint inputs, and the official Round-38 evidence is truthful for its emitted binding. This bounded Lead attestation is not independent certification, an independent review verdict, a Round-38 CI pass or merge authorization.",
+      "summary": "LEAD-REVIEWED FINAL CLOSURE STATEMENT — authored by closure-seal-2 under team-lead task-41 and reviewed and accepted by the team-lead on 2026-12-23T12:36:55Z. Fresh Round-38 closure evidence audit completed by closure-seal-2 under lead task-41 on frozen source baseline HEAD f72a58898b6908eefdf7f7346b34060e946cab91 and committed evidence in dab9d3710bc630e46354a7decf198d3a8ea3b6b6 (vendor c56c722b, pinned PACT v4.9.9). The exact read-only CLI `python3 -m tools.parity_evidence.cli verify-closure --evidence docs/review/dsh-parity-remediation-2026-12-17/evidence --report docs/review/dsh-behavioral-parity-remediation-closure.json --out /tmp/closure-seal2-final-verify.json` (dispatching to tools/parity_evidence/verify_closure.py) exited 0 with report_schema_pass true (the requested reportSchemaPass check) and zero errors against evidence audit aa92f568f30a60303631d10ed18bfe410e2dc632e37ba15a206d3ffa94d5299f (50461 bytes, 1150 lines). That fresh audit binds generated evidence manifest f66703a9056fda1083cc254102d7e2223ccfde71e9c17a55cd240c018e645eb1 (243645 bytes, 7298 lines), schema-validates all 230 files totalling 17320751 bytes, completes archive verification (48 objects, 75 references, errors []), and reports comparison match on 74 receipts with the single recorded expected divergence. Older audit and source-fingerprint values are superseded historical measurements, not active bindings or current proof. Authoritative review remediation landed in code commits 7489d8b and f72a58898b6908eefdf7f7346b34060e946cab91; evidence emission, tracked supplemental sidecar rebinding, and the evidence commit landed in dab9d3710bc630e46354a7decf198d3a8ea3b6b6. Fresh measured evidence-owner results are Python 873 passed across the six separately executed hermetic groups (204+101+138+255+20+155) plus Node 581 passed, 0 failed/cancelled/skipped/todo; this is not a single full-suite invocation and not GitHub CI. Separately from the evidence-owner logs, closure-seal-2 ran only the six-module P_DOCS group as a post-refresh local validation: exit 0, 155 passed, 1 warning in 33.47s (log /tmp/closure-seal2-docs-tests-final.log); it did not rerun the other five Python groups or Node. The closure author edited only the two excluded root closure report files and did not commit. Team-lead review and acceptance were completed on 2026-12-23T12:36:55Z: the team-lead inspected the closure diff against the measured fresh evidence, independently reran strict read-only verify-closure on the accepted JSON bytes (exit 0, pass true, report_schema_pass true; 41/41 closure rows, 31/31 actions, 0 open items, 0 errors; log /tmp/lead-closure-accept-verify.log), independently reran the six-module P_DOCS group on the accepted bytes (exit 0, 155 passed, 1 warning; log /tmp/lead-closure-accept-docs.log), and committed the two accepted files. The team-lead did not rerun the other five Python groups or Node during acceptance; those remain transcribed evidence-owner observations. No independent external reviewer verdict, GitHub CI result, merge authorization or release authorization is asserted.",
       "evidenceRefs": [
         {
           "kind": "artifact",
@@ -2540,7 +2540,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 3.23s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CONTRACT pytest group exited 0: 204 passed, 1 warning in 1.58s."
         },
         {
           "argv": [
@@ -2560,7 +2560,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 31.31s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_STATE pytest group exited 0: 138 passed, 1 warning in 18.33s."
         },
         {
           "argv": [
@@ -2576,7 +2576,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_CATALOG_EVIDENCE pytest group exited 0: 251 passed, 1 warning in 147.47s (0:02:27)."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_CATALOG_EVIDENCE pytest group exited 0: 255 passed, 1 warning in 103.08s (0:01:43)."
         },
         {
           "argv": [
@@ -2591,7 +2591,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 53.58s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_BOUNDARIES pytest group exited 0: 20 passed, 1 warning in 31.06s."
         },
         {
           "argv": [
@@ -2606,7 +2606,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_RUNTIME pytest group exited 0: 69 passed, 1 warning in 47.09s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_RUNTIME pytest group exited 0: 101 passed, 1 warning in 32.14s."
         },
         {
           "argv": [
@@ -2626,7 +2626,7 @@
           ],
           "cwd": ".",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic P_DOCS pytest group exited 0: 155 passed, 1 warning in 48.38s."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic P_DOCS pytest group exited 0: 155 passed, 1 warning in 34.12s."
         },
         {
           "argv": [
@@ -2664,7 +2664,7 @@
           ],
           "cwd": "adapters/dsh",
           "exitCode": 0,
-          "summary": "Author fresh Round-38 frozen-tree hermetic tracked Node suite over all 29 files: 557 passed, 0 failed/cancelled/skipped/todo; duration_ms 24637.905625."
+          "summary": "Fresh Round-38 post-absorption frozen-source hermetic tracked Node suite over all 34 files: 581 passed, 0 failed/cancelled/skipped/todo; duration_ms 15795.761209."
         }
       ]
     }
