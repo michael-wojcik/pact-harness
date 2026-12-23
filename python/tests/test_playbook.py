@@ -171,6 +171,8 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
     assert antigravity_platform_notes(include_mcp=True) == notes
     assert "call_mcp_tool" in notes
     assert "pact_pact" in notes
+    # COLD-R87-N2: compiled Antigravity platform notes mention references/full-skill.md fallback
+    assert notes.count("references/full-skill.md") == 2
 
     no_mcp_notes = antigravity_platform_notes(include_mcp=False)
     assert "--no-mcp" in no_mcp_notes
@@ -198,6 +200,7 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
         assert "protocol/skill/agent" not in no_skills_notes
         for forbidden_sk in (
             "skills/<skill-name>/SKILL.md",
+            "references/full-skill.md",
             "/<skill-name> slash command",
             "`/pact-<name>`",
             "into the plugin's skills/ directory",

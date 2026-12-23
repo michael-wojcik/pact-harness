@@ -55,7 +55,7 @@ from typing import Any, Mapping
 from ..contract import DIRECTIVE_CAPABILITIES, ENVELOPE_VERSIONS, TURN_STOP_CAPABILITY
 from ..errors import PactHarnessError
 from ..paths import expand_tilde_path_strict, is_cwd_or_home, resolve_safe_home
-from .launch import HookResult, validate_launch_inputs
+from .launch import HookResult, hook_name_for, validate_launch_inputs
 from .transport import warm_supported
 from .worker_identity import (
     PrivateDirError,
@@ -200,7 +200,10 @@ def run_forked(
             "launch_error": str(exc).strip() or "hook launch failed",
         }
 
-    script_label = script.name if isinstance(script, Path) else str(script)
+    script_fs = os.fspath(script)
+    script_path_str = os.fsdecode(script_fs)
+    script_label = Path(script_path_str).name
+    cwd_fs = os.fspath(cwd) if cwd is not None else None
     pipes: list[int] = []
     try:
         in_r, in_w = os.pipe()
@@ -244,8 +247,8 @@ def run_forked(
                 os.close(err_w)
                 os.environ.clear()
                 os.environ.update(env)
-                if cwd:
-                    os.chdir(cwd)
+                if cwd_fs:
+                    os.chdir(cwd_fs)
                 # Rebind the Python-level streams to the descriptors this child just
                 # received. Inheriting the parent's stream objects is wrong whenever
                 # the parent replaced them -- a test harness, an embedder, a host
@@ -282,7 +285,7 @@ def run_forked(
                 pass
             launch_w_open = False
             try:
-                runpy.run_path(os.fsdecode(script), run_name="__main__")
+                runpy.run_path(script_path_str, run_name="__main__")
                 code = 0
             except SystemExit as exc:
                 value = exc.code
@@ -416,7 +419,7 @@ class ForkTransport:
             registration_script, stdin, env=env, cwd=cwd, timeout_s=timeout_s
         )
         return HookResult(
-            hook=registration_script.stem,
+            hook=hook_name_for(registration_script),
             script=registration_script,
             exit=result["exit"],
             stdout=result["stdout"],
@@ -574,18 +577,37 @@ class WarmTransport:
         timeout_s: float | None = None,
         cwd: str | None = None,
     ) -> HookResult:
+        hook_name = hook_name_for(registration_script)
+        try:
+            script_fs = os.fspath(registration_script)
+            script_wire = (
+                os.fsdecode(script_fs)
+                if isinstance(script_fs, (str, bytes))
+                else str(registration_script)
+            )
+        except (TypeError, ValueError):
+            script_wire = str(registration_script)
+        cwd_wire: Any = cwd
+        if cwd is not None:
+            try:
+                cwd_fs = os.fspath(cwd)
+            except (TypeError, ValueError):
+                cwd_wire = cwd
+            else:
+                if isinstance(cwd_fs, (str, bytes)):
+                    cwd_wire = os.fsdecode(cwd_fs) if cwd_fs else None
         request = {
-            "script": str(registration_script),
+            "script": script_wire,
             "stdin": _b64encode(stdin),
             "env": dict(env),
-            "cwd": cwd,
+            "cwd": cwd_wire,
             "timeout_s": timeout_s,
         }
         try:
             response = self._roundtrip(request, timeout_s)
         except WarmTransportError as exc:
             return HookResult(
-                hook=registration_script.stem,
+                hook=hook_name,
                 script=registration_script,
                 exit=None,
                 stdout=b"",
@@ -595,7 +617,7 @@ class WarmTransport:
             )
         except (OSError, socket.timeout, json.JSONDecodeError, RecursionError) as exc:
             return HookResult(
-                hook=registration_script.stem,
+                hook=hook_name,
                 script=registration_script,
                 exit=None,
                 stdout=b"",
@@ -611,7 +633,7 @@ class WarmTransport:
                 else "warm worker outlived its plugin tree; start a new worker"
             )
             return HookResult(
-                hook=registration_script.stem,
+                hook=hook_name,
                 script=registration_script,
                 exit=None,
                 stdout=b"",
@@ -620,7 +642,7 @@ class WarmTransport:
                 launch_error=launch_err,
             )
         return HookResult(
-            hook=registration_script.stem,
+            hook=hook_name,
             script=registration_script,
             exit=response.get("exit"),
             stdout=_b64decode(response.get("stdout", "")),

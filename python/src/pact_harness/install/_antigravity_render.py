@@ -139,7 +139,9 @@ def _default_orchestrator_notes(
     """Fallback Antigravity orchestrator notes when compiled platform_notes is empty (R69-Cold-N1, R70-Cold-N1, R82-Cold-N2)."""
     if include_skills:
         skill_map = (
-            "Skill->/<skill> or read_file on skills/<skill>/SKILL.md (and references/full.md when split).\n"
+            "Skill->/<skill> or read_file on skills/<skill>/SKILL.md "
+            "(and references/full.md, or references/full-skill.md when a vendored skill already "
+            "ships references/full.md, when split).\n"
         )
     elif has_bundled_protocols:
         skill_map = "Skill->omitted via --no-skills (read bundled protocols/ directly).\n"

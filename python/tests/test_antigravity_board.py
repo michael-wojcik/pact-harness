@@ -819,10 +819,13 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     assert bridge_cfg.read_bytes() == bridge_before
     assert not (state_kimi_refuse / "kimi-code" / "legacy-project.json").exists()
 
-    # (H) COLD-R86-S1: refusing a foreign legacy_root containing a pre-existing 0o755
-    # pact-harness/ must perform ZERO mutations (preserve 0o755, create no lock files/dirs),
-    # and a concurrent race where _bind_marker() raises after lock creation must roll back
+    # (H) COLD-R86-S1 / R87-TST-N1: refusing a foreign legacy_root containing a pre-existing
+    # 0o755 pact-harness/ must perform ZERO mutations (preserve 0o755, never call
+    # _open_shared_lock_directory, create no lock files/dirs), a 0o500 read-only foreign
+    # root must still return legacy_root_unowned (independently killing R87-M2a), and a
+    # concurrent race where _bind_marker() raises after lock creation must roll back
     # ONLY newly created lock artifacts without touching pre-existing dirs/modes/lock files.
+    import fcntl
     from pact_harness.mcp.board_legacy import LegacyTransaction
 
     own_state = tmp_path / "state-own-r86"
@@ -835,24 +838,58 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
     foreign_shared.mkdir(parents=True)
     foreign_shared.chmod(0o755)
     assert stat.S_IMODE(foreign_shared.stat().st_mode) == 0o755
-    _error(
-        call_board_tool(
-            "pact_team_create",
-            {
-                "project_dir": str(project),
-                "session_id": "s1",
-                "team": "pact-ag",
-                "legacy_root": str(foreign_root),
-            },
-            ToolOptions(adapter_id="antigravity", state_root=own_state),
-        ),
-        "legacy_root_unowned",
-    )
+    open_shared_calls = 0
+    real_open_shared = LegacyTransaction._open_shared_lock_directory
+
+    def _spy_open_shared(tx: LegacyTransaction) -> int:
+        nonlocal open_shared_calls
+        open_shared_calls += 1
+        return real_open_shared(tx)
+
+    with monkeypatch.context() as mp_spy_shared:
+        mp_spy_shared.setattr(LegacyTransaction, "_open_shared_lock_directory", _spy_open_shared)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s1",
+                    "team": "pact-ag",
+                    "legacy_root": str(foreign_root),
+                },
+                ToolOptions(adapter_id="antigravity", state_root=own_state),
+            ),
+            "legacy_root_unowned",
+        )
+    assert open_shared_calls == 0
     assert stat.S_IMODE(foreign_shared.stat().st_mode) == 0o755
     assert not (foreign_shared / ".legacy-projection.lock").exists()
     assert not (foreign_root / "antigravity").exists()
     assert not (foreign_root / "antigravity" / "legacy.lock").exists()
     assert foreign_team_cfg.read_bytes() == foreign_team_before
+
+    # (H-ro) R87-TST-N1: a 0o500 read-only foreign root still fails with legacy_root_unowned
+    # (never unsafe_state from EACCES on mkdir), proving read-only preflight ran before locking.
+    ro_state = tmp_path / "state-own-ro"
+    ro_foreign = tmp_path / "foreign-legacy-ro"
+    _write_bridge_team(ro_foreign, "foreign-ro-team", mirrored_by=None, extra_entries=False)
+    ro_foreign.chmod(0o500)
+    try:
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s1",
+                    "team": "pact-ag",
+                    "legacy_root": str(ro_foreign),
+                },
+                ToolOptions(adapter_id="antigravity", state_root=ro_state),
+            ),
+            "legacy_root_unowned",
+        )
+    finally:
+        ro_foreign.chmod(0o700)
 
     # (H2a) Concurrent race: all 4 lock artifacts newly created before _bind_marker() fails -> all rolled back.
     race_state_a = tmp_path / "state-race-a"
@@ -945,6 +982,251 @@ def test_antigravity_refuses_foreign_teams_or_tasks_and_kimi_refuses_bridge_mirr
         )
     assert pre_lock.is_file() and pre_lock.stat().st_ino == pre_lock_ino
     assert not (race_root_c / "antigravity").exists()
+
+    # (I1) R87-SEC-B1: post-flock unlinked/replaced inode revalidation retries and acquires
+    # the live inode for BOTH .legacy-projection.lock and legacy.lock.
+    reval_state = tmp_path / "state-reval"
+    reval_root = tmp_path / "legacy-reval"
+    reval_root.mkdir()
+    real_flock = fcntl.flock
+    shared_lock_path = reval_root / "pact-harness" / ".legacy-projection.lock"
+    ns_lock_path = reval_root / "antigravity" / "legacy.lock"
+    reval_counts = {"shared": 0, "ns": 0}
+    replaced_shared_ino: list[int] = []
+
+    def _flock_with_inode_swap(fd: int, op: int) -> None:
+        real_flock(fd, op)
+        if not (op & fcntl.LOCK_EX):
+            return
+        fd_st = os.fstat(fd)
+        if shared_lock_path.exists():
+            cur_st = os.lstat(shared_lock_path)
+            if (cur_st.st_dev, cur_st.st_ino) == (fd_st.st_dev, fd_st.st_ino):
+                reval_counts["shared"] += 1
+                if reval_counts["shared"] == 1:
+                    shared_lock_path.unlink()
+                    new_fd = os.open(
+                        str(shared_lock_path),
+                        os.O_RDWR | os.O_CREAT | os.O_EXCL,
+                        0o600,
+                    )
+                    try:
+                        replaced_shared_ino.append(os.fstat(new_fd).st_ino)
+                    finally:
+                        os.close(new_fd)
+        if ns_lock_path.exists():
+            cur_ns_st = os.lstat(ns_lock_path)
+            if (cur_ns_st.st_dev, cur_ns_st.st_ino) == (fd_st.st_dev, fd_st.st_ino):
+                reval_counts["ns"] += 1
+                if reval_counts["ns"] == 1:
+                    ns_lock_path.unlink()
+
+    with monkeypatch.context() as mp_reval:
+        mp_reval.setattr("pact_harness.mcp.board_legacy.fcntl.flock", _flock_with_inode_swap)
+        _ok(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-reval",
+                    "team": "pact-reval",
+                    "legacy_root": str(reval_root),
+                },
+                ToolOptions(adapter_id="antigravity", state_root=reval_state),
+            )
+        )
+    assert reval_counts["shared"] >= 2
+    assert reval_counts["ns"] >= 2
+    assert replaced_shared_ino and shared_lock_path.stat().st_ino == replaced_shared_ino[0]
+    assert ns_lock_path.is_file()
+
+    # (I2) R87-SEC-B1: bounded retry exhaustion on perpetual post-flock unlink fails closed
+    # with BoardError("unsafe_state", ...).
+    exhaust_state = tmp_path / "state-exhaust"
+    exhaust_root = tmp_path / "legacy-exhaust"
+    exhaust_root.mkdir()
+    exhaust_lock_path = exhaust_root / "pact-harness" / ".legacy-projection.lock"
+
+    def _flock_always_unlink(fd: int, op: int) -> None:
+        real_flock(fd, op)
+        if (op & fcntl.LOCK_EX) and exhaust_lock_path.exists():
+            fd_st = os.fstat(fd)
+            cur_st = os.lstat(exhaust_lock_path)
+            if (cur_st.st_dev, cur_st.st_ino) == (fd_st.st_dev, fd_st.st_ino):
+                exhaust_lock_path.unlink()
+
+    with monkeypatch.context() as mp_exhaust:
+        mp_exhaust.setattr("pact_harness.mcp.board_legacy.fcntl.flock", _flock_always_unlink)
+        exhaust_err = _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-exhaust",
+                    "team": "pact-exhaust",
+                    "legacy_root": str(exhaust_root),
+                },
+                ToolOptions(adapter_id="antigravity", state_root=exhaust_state),
+            ),
+            "unsafe_state",
+        )
+    assert "stable lock inode" in exhaust_err["message"]
+
+    # (I3) R87-SEC-B1: pre-flock failure (_locked_* == False) must NOT unlink a lock file.
+    preflock_state = tmp_path / "state-preflock"
+    preflock_root = tmp_path / "legacy-preflock"
+    preflock_shared = preflock_root / "pact-harness"
+    preflock_shared.mkdir(parents=True)
+    preflock_shared.chmod(0o700)
+    peer_lock = preflock_shared / ".legacy-projection.lock"
+    peer_lock.write_bytes(b"")
+    peer_lock.chmod(0o600)
+    peer_lock_ino = peer_lock.stat().st_ino
+
+    def _flock_fail_on_shared(fd: int, op: int) -> None:
+        if op & fcntl.LOCK_EX:
+            fd_st = os.fstat(fd)
+            cur_st = os.lstat(peer_lock)
+            if (cur_st.st_dev, cur_st.st_ino) == (fd_st.st_dev, fd_st.st_ino):
+                raise BoardError("unsafe_state", "simulated pre-flock failure")
+        real_flock(fd, op)
+
+    with monkeypatch.context() as mp_preflock:
+        mp_preflock.setattr("pact_harness.mcp.board_legacy.fcntl.flock", _flock_fail_on_shared)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-preflock",
+                    "team": "pact-preflock",
+                    "legacy_root": str(preflock_root),
+                },
+                ToolOptions(adapter_id="antigravity", state_root=preflock_state),
+            ),
+            "unsafe_state",
+        )
+    assert peer_lock.is_file() and peer_lock.stat().st_ino == peer_lock_ino
+
+    # (I3b) R87-SEC-B1: _rollback_enter() also refuses unlink when _created_*_lock is True
+    # and lock fds are open, if _locked_* is False (explicit lock-held guard).
+    unlocked_state = tmp_path / "state-unlocked"
+    unlocked_root = tmp_path / "legacy-unlocked"
+    unlocked_root.mkdir()
+
+    def _clear_locked_and_fail(tx: LegacyTransaction) -> None:
+        assert tx._created_shared_lock is True and tx._created_ns_lock is True
+        tx._locked_shared = False
+        tx._locked_ns = False
+        raise BoardError("legacy_root_unowned", "simulated unlocked rollback")
+
+    with monkeypatch.context() as mp_unlocked:
+        mp_unlocked.setattr(LegacyTransaction, "_bind_marker", _clear_locked_and_fail)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-unlocked",
+                    "team": "pact-unlocked",
+                    "legacy_root": str(unlocked_root),
+                },
+                ToolOptions(adapter_id="antigravity", state_root=unlocked_state),
+            ),
+            "legacy_root_unowned",
+        )
+    assert (unlocked_root / "pact-harness" / ".legacy-projection.lock").is_file()
+    assert (unlocked_root / "antigravity" / "legacy.lock").is_file()
+
+    # (I4a) R87-SEC-B1: _rollback_enter() refuses to unlink when directory entry inode differs
+    # from fstat(lock_fd).
+    mismatch_state = tmp_path / "state-mismatch"
+    mismatch_root = tmp_path / "legacy-mismatch"
+    mismatch_root.mkdir()
+    mismatch_shared_lock = mismatch_root / "pact-harness" / ".legacy-projection.lock"
+    mismatch_new_ino: list[int] = []
+
+    def _swap_lock_then_fail_bind(_tx: LegacyTransaction) -> None:
+        mismatch_shared_lock.unlink()
+        new_fd = os.open(
+            str(mismatch_shared_lock),
+            os.O_RDWR | os.O_CREAT | os.O_EXCL,
+            0o600,
+        )
+        try:
+            mismatch_new_ino.append(os.fstat(new_fd).st_ino)
+        finally:
+            os.close(new_fd)
+        raise BoardError("legacy_root_unowned", "simulated inode swap before rollback")
+
+    with monkeypatch.context() as mp_mismatch:
+        mp_mismatch.setattr(LegacyTransaction, "_bind_marker", _swap_lock_then_fail_bind)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-mismatch",
+                    "team": "pact-mismatch",
+                    "legacy_root": str(mismatch_root),
+                },
+                ToolOptions(adapter_id="antigravity", state_root=mismatch_state),
+            ),
+            "legacy_root_unowned",
+        )
+    assert mismatch_new_ino
+    assert mismatch_shared_lock.is_file()
+    assert mismatch_shared_lock.stat().st_ino == mismatch_new_ino[0]
+
+    # (I4b) R87-SEC-B1: normal post-flock rollback unlinks created lock files while still
+    # holding flock and closes lock_fd strictly AFTER unlink.
+    order_state = tmp_path / "state-order"
+    order_root = tmp_path / "legacy-order"
+    order_root.mkdir()
+    events: list[tuple[str, object]] = []
+    captured_fds: dict[str, int] = {}
+    real_unlink = os.unlink
+    real_close = os.close
+
+    def _capture_and_fail_bind(tx: LegacyTransaction) -> None:
+        assert tx._locked_shared is True and tx._locked_ns is True
+        captured_fds["shared"] = tx.shared_lock_fd
+        captured_fds["ns"] = tx.lock_fd
+        raise BoardError("legacy_root_unowned", "verify unlink-before-close order")
+
+    def _spy_unlink(path_arg: Any, *args: Any, **kwargs: Any) -> None:
+        if path_arg in ("legacy.lock", ".legacy-projection.lock"):
+            events.append(("unlink", path_arg))
+        real_unlink(path_arg, *args, **kwargs)
+
+    def _spy_close(fd_arg: int) -> None:
+        if fd_arg == captured_fds.get("ns"):
+            events.append(("close", "ns"))
+        elif fd_arg == captured_fds.get("shared"):
+            events.append(("close", "shared"))
+        real_close(fd_arg)
+
+    with monkeypatch.context() as mp_order:
+        mp_order.setattr(LegacyTransaction, "_bind_marker", _capture_and_fail_bind)
+        mp_order.setattr("pact_harness.mcp.board_legacy.os.unlink", _spy_unlink)
+        mp_order.setattr("pact_harness.mcp.board_legacy.os.close", _spy_close)
+        _error(
+            call_board_tool(
+                "pact_team_create",
+                {
+                    "project_dir": str(project),
+                    "session_id": "s-order",
+                    "team": "pact-order",
+                    "legacy_root": str(order_root),
+                },
+                ToolOptions(adapter_id="antigravity", state_root=order_state),
+            ),
+            "legacy_root_unowned",
+        )
+    assert events.index(("unlink", "legacy.lock")) < events.index(("close", "ns")), events
+    assert events.index(("unlink", ".legacy-projection.lock")) < events.index(("close", "shared")), events
+    assert not (order_root / "pact-harness").exists()
+    assert not (order_root / "antigravity").exists()
 
 
 def test_bridge_adoption_hardening_rejects_cross_project_missing_cwd_and_foreign_artifacts(

@@ -76,6 +76,17 @@ def validate_launch_inputs(
         _check_launch_text(python, field="python", allow_pathlike=True, allow_bytes=True)
 
 
+def hook_name_for(script: Any) -> str:
+    """Return the hook stem for ``Path``, ``str``, ``bytes``, or ``PathLike`` scripts."""
+    try:
+        raw = os.fspath(script)
+    except (TypeError, ValueError):
+        return str(script)
+    if isinstance(raw, (str, bytes)):
+        return Path(os.fsdecode(raw)).stem
+    return str(script)
+
+
 @dataclass(frozen=True, slots=True)
 class HookResult:
     """The complete outcome of one hook process."""
@@ -111,15 +122,19 @@ def launch_hook(
 ) -> HookResult:
     """Execute one hook and capture everything it produced."""
     started = time.monotonic()
-    hook_name = script.stem if isinstance(script, Path) else str(script)
+    hook_name = hook_name_for(script)
     try:
         validate_launch_inputs(script, env=env, cwd=cwd, python=python)
+        script_fs = os.fspath(script)
+        python_fs = os.fspath(python)
+        cwd_fs = os.fspath(cwd) if cwd is not None else None
+        cwd_arg = cwd_fs if cwd_fs else None
         completed = subprocess.run(
-            [python, str(script)],
+            [python_fs, script_fs],
             input=stdin,
             capture_output=True,
             env=dict(env),
-            cwd=cwd,
+            cwd=cwd_arg,
             timeout=timeout_s,
             check=False,
         )

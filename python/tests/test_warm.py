@@ -2353,10 +2353,54 @@ def test_cross_python_nul_launch_validation_parity(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="^embedded null byte in cwd$"):
         validate_launch_inputs(ok_script, env={}, cwd=b"/tmp\x00x")
 
-    # 8) COD-S2: run_forked accepts str (and bytes) script paths without AttributeError.
-    str_res = warm.run_forked(str(ok_script), b"", env={})  # type: ignore[arg-type]
-    assert str_res["exit"] == 0 and str_res["timed_out"] is False
-    assert str_res["launch_error"] is None and str_res["stdout"].strip() == b"ok"
-    bytes_res = warm.run_forked(os.fsencode(ok_script), b"", env={})  # type: ignore[arg-type]
-    assert bytes_res["exit"] == 0 and bytes_res["timed_out"] is False
-    assert bytes_res["launch_error"] is None and bytes_res["stdout"].strip() == b"ok"
+    # 8) COD-S2 / COLD-R87-S1: cross-transport parity for str, bytes, custom os.PathLike
+    #    scripts/python executables, and empty cwd ("" / b"" / empty PathLike) across
+    #    launch_hook(), run_forked(), and ForkTransport.run().
+    class _CustomPath:
+        def __init__(self, target: str | bytes) -> None:
+            self._target = target
+
+        def __fspath__(self) -> str | bytes:
+            return self._target
+
+        def __str__(self) -> str:
+            return "<CustomPathLike-must-not-be-used>"
+
+    fork_tx = warm.ForkTransport()
+    py_bytes = os.fsencode(sys.executable)
+    script_bytes = os.fsencode(ok_script)
+
+    for script_arg, py_arg in (
+        (str(ok_script), sys.executable),
+        (script_bytes, py_bytes),
+        (_CustomPath(str(ok_script)), _CustomPath(sys.executable)),
+        (_CustomPath(script_bytes), _CustomPath(py_bytes)),
+    ):
+        cold_r = launch_hook(script_arg, b"", env={}, python=py_arg)  # type: ignore[arg-type]
+        fork_raw = warm.run_forked(script_arg, b"", env={})  # type: ignore[arg-type]
+        fork_r = fork_tx.run(script_arg, b"", env={}, python=py_arg)  # type: ignore[arg-type]
+        assert cold_r.exit == 0 and cold_r.launch_error is None, cold_r
+        assert cold_r.hook == ok_script.stem and cold_r.stdout.strip() == b"ok"
+        assert fork_raw["exit"] == 0 and fork_raw["timed_out"] is False
+        assert fork_raw["launch_error"] is None and fork_raw["stdout"].strip() == b"ok"
+        assert fork_r.exit == 0 and fork_r.launch_error is None, fork_r
+        assert fork_r.hook == ok_script.stem and fork_r.stdout.strip() == b"ok"
+
+    for empty_cwd in ("", b"", _CustomPath(""), _CustomPath(b"")):
+        cold_empty = launch_hook(ok_script, b"", env={}, python=sys.executable, cwd=empty_cwd)  # type: ignore[arg-type]
+        fork_raw_empty = warm.run_forked(ok_script, b"", env={}, cwd=empty_cwd)  # type: ignore[arg-type]
+        fork_empty = fork_tx.run(ok_script, b"", env={}, python=sys.executable, cwd=empty_cwd)  # type: ignore[arg-type]
+        assert cold_empty.exit == 0 and cold_empty.launch_error is None, (empty_cwd, cold_empty)
+        assert cold_empty.stdout.strip() == b"ok"
+        assert fork_raw_empty["exit"] == 0 and fork_raw_empty["launch_error"] is None
+        assert fork_raw_empty["stdout"].strip() == b"ok"
+        assert fork_empty.exit == 0 and fork_empty.launch_error is None, (empty_cwd, fork_empty)
+        assert fork_empty.stdout.strip() == b"ok"
+
+    # Invalid scripts still return structured launch_error (never uncaught TypeError/AttributeError).
+    for bad_script in (42, _BadPathLike()):
+        cold_bad_s = launch_hook(bad_script, b"", env={}, python=sys.executable)  # type: ignore[arg-type]
+        fork_bad_s = fork_tx.run(bad_script, b"", env={}, python=sys.executable)  # type: ignore[arg-type]
+        assert cold_bad_s.exit is None and cold_bad_s.launch_error is not None
+        assert fork_bad_s.exit is None and fork_bad_s.launch_error is not None
+        assert cold_bad_s.launch_error == fork_bad_s.launch_error

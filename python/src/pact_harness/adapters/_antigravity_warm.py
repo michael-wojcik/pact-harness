@@ -1379,9 +1379,13 @@ def _evaluate_event(
                     "pact-antigravity: warm worker unreachable; falling back to cold engine",
                 )
             elif _is_pre_dispatch_worker_exit(response, error_msg):
-                _wait_for_socket_release(
+                _resolve_override(
+                    "_wait_for_socket_release",
+                    _wait_for_socket_release,
+                    _ORIG_WAIT_FOR_SOCKET_RELEASE,
+                )(
                     connect_socket,
-                    max_wait_s=WARM_STALE_WAIT_S,
+                    max_wait_s=min(WARM_STALE_WAIT_S, timeout_s),
                     previous_inode=prev_inode,
                 )
                 if auto_spawn and resolved_plugin is not None:

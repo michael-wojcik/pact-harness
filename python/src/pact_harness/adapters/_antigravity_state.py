@@ -438,46 +438,94 @@ def _ensure_safe_dir(directory: Path, *, anchor: Path | None = None) -> Path:
         return Path(directory)
 
 
+_MAX_LOCK_ATTEMPTS = 32
+
+
 @contextlib.contextmanager
 def _exclusive_file_lock(
     lock_path: Path, *, dir_fd: int | None = None
 ) -> Iterator[None]:
-    """Hold an advisory exclusive lock on a symlink-checked 0600 regular file."""
-    if dir_fd is None and lock_path.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked lock file: {lock_path}")
+    """Hold an advisory exclusive lock on a symlink-checked 0600 regular file.
+
+    Revalidates ``(st_dev, st_ino)`` against the live directory entry after
+    ``fcntl.flock()`` so concurrent unlink-and-recreate (such as rollback of a
+    newly created ``.legacy-projection.lock``) never leaves a waiter holding an
+    advisory lock on an unlinked inode.
+    """
     flags = (
         os.O_CREAT
         | os.O_RDWR
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
     )
     open_target = lock_path.name if dir_fd is not None else str(lock_path)
-    try:
-        fd = os.open(open_target, flags, 0o600, dir_fd=dir_fd)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise UnsafeStatePathError(f"refusing symlinked lock file: {lock_path}") from exc
-        if exc.errno in (errno.ENXIO, errno.EISDIR):
-            raise UnsafeStatePathError(f"refusing non-regular lock file: {lock_path}") from exc
-        raise
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise UnsafeStatePathError(f"refusing non-regular lock file: {lock_path}")
-        os.fchmod(fd, 0o600)
-        if fcntl is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+    locked_fd: int | None = None
+    for _attempt in range(_MAX_LOCK_ATTEMPTS):
+        if dir_fd is None and lock_path.is_symlink():
+            raise UnsafeStatePathError(f"refusing symlinked lock file: {lock_path}")
         try:
-            yield
-        finally:
+            fd = os.open(open_target, flags, 0o600, dir_fd=dir_fd)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise UnsafeStatePathError(f"refusing symlinked lock file: {lock_path}") from exc
+            if exc.errno in (errno.ENXIO, errno.EISDIR):
+                raise UnsafeStatePathError(f"refusing non-regular lock file: {lock_path}") from exc
+            raise
+        keep_fd = False
+        try:
+            fd_stat = os.fstat(fd)
+            _assert_safe_regular_state_file(fd_stat, "lock file", lock_path)
+            if stat.S_IMODE(fd_stat.st_mode) != 0o600:
+                os.fchmod(fd, 0o600)
             if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                entry_stat = (
+                    os.stat(lock_path.name, dir_fd=dir_fd, follow_symlinks=False)
+                    if dir_fd is not None
+                    else os.stat(lock_path, follow_symlinks=False)
+                )
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise UnsafeStatePathError(
+                    f"unable to verify lock file {lock_path}: {exc}"
+                ) from exc
+            if stat.S_ISLNK(entry_stat.st_mode):
+                raise UnsafeStatePathError(f"refusing symlinked lock file: {lock_path}")
+            if not stat.S_ISREG(entry_stat.st_mode):
+                raise UnsafeStatePathError(f"refusing non-regular lock file: {lock_path}")
+            if (entry_stat.st_dev, entry_stat.st_ino) != (fd_stat.st_dev, fd_stat.st_ino):
+                continue
+            locked_fd = fd
+            keep_fd = True
+            break
+        finally:
+            if not keep_fd:
+                if fcntl is not None:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
                 try:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    os.close(fd)
                 except OSError:
                     pass
+    if locked_fd is None:
+        raise UnsafeStatePathError(
+            f"lock file replaced repeatedly during acquisition: {lock_path}"
+        )
+    try:
+        yield
     finally:
+        if fcntl is not None:
+            try:
+                fcntl.flock(locked_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
         try:
-            os.close(fd)
+            os.close(locked_fd)
         except OSError:
             pass
 

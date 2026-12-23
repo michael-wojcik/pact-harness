@@ -222,13 +222,15 @@ def antigravity_platform_notes(
         )
         skill_mapping_clause = (
             "Skill -> /<skill-name> slash command or read_file on skills/<skill-name>/SKILL.md "
-            "(and references/full.md when split for the 24,000-byte body cap).\n"
+            "(and references/full.md, or references/full-skill.md when a vendored skill already "
+            "ships references/full.md, when split for the 24,000-byte body cap).\n"
         )
         skills_commands_bullet = (
             "- Skills and commands: vendored PACT skills are copied as real directories (no symlinks) "
             "into the plugin's skills/ directory alongside the compiled `/pact-<name>` command skills. "
             "Oversized skills (>24,000 bytes) keep a concise <=24,000-byte SKILL.md wrapper pointing "
-            "to relative `references/full.md`.\n"
+            "to relative `references/full.md` (or `references/full-skill.md` when a vendored skill "
+            "already ships `references/full.md`).\n"
         )
     else:
         bundled_dirs_clause = (

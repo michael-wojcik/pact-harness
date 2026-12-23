@@ -426,6 +426,7 @@ def test_global_install_creates_complete_valid_plugin_tree(tmp_path: Path) -> No
             assert "manage_subagents" not in tools
             assert "schedule" not in tools
             assert "Antigravity" in body[:1500] or "Platform notes" in body[:1500]
+            assert "references/full-skill.md" in body
         elif agent_file.stem in read_only_roles:
             assert front["mainAgent"] == "false"
             assert front["subagent"] == "true"
@@ -725,6 +726,7 @@ def test_reinstall_without_mcp_removes_stale_mcp_config(tmp_path: Path) -> None:
     forbidden_skills_tokens = (
         "skills/<skill>/SKILL.md",
         "skills/<skill-name>/SKILL.md",
+        "references/full-skill.md",
         "/<skill>` slash command",
         "/<skill-name> slash command",
         "/pact-refresh",
@@ -779,8 +781,15 @@ def test_reinstall_without_mcp_removes_stale_mcp_config(tmp_path: Path) -> None:
                 assert "inheritMcp: true" in orch_ns
                 assert "call_mcp_tool" in rules_ns
 
-    # Fallback _default_orchestrator_notes handles include_skills=False across both MCP modes
+    # Fallback _default_orchestrator_notes handles include_skills=True/False across both MCP modes
     for inc_mcp in (True, False):
+        fb_ws = _render_agent_md(
+            Persona(name="pact-orchestrator", description="Orchestrator", body="Body.", source="a.md"),
+            platform_notes="",
+            include_mcp=inc_mcp,
+            include_skills=True,
+        )
+        assert "references/full-skill.md" in fb_ws
         fb_ns = _render_agent_md(
             Persona(name="pact-orchestrator", description="Orchestrator", body="Body.", source="a.md"),
             platform_notes="",
@@ -789,6 +798,7 @@ def test_reinstall_without_mcp_removes_stale_mcp_config(tmp_path: Path) -> None:
         )
         assert "--no-skills" in fb_ns
         assert "skills/<skill>/SKILL.md" not in fb_ns
+        assert "references/full-skill.md" not in fb_ns
         assert "/pact-bootstrap" not in fb_ns
         assert (f"inheritMcp: {'true' if inc_mcp else 'false'}") in fb_ns
 

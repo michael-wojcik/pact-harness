@@ -636,7 +636,14 @@ def _drain_board_messages(
                 namespace="antigravity",
             )
             effective_project_dir = cand_dir
-            effective_member_name = attempt_member
+            resolved_member = (
+                drained.get("member_name") if isinstance(drained, Mapping) else None
+            )
+            effective_member_name = (
+                resolved_member.strip()
+                if isinstance(resolved_member, str) and resolved_member.strip()
+                else attempt_member
+            )
             break
         except BoardError as exc:
             exc_code = getattr(exc, "code", "")
@@ -655,7 +662,14 @@ def _drain_board_messages(
                         namespace="antigravity",
                     )
                     effective_project_dir = cand_dir
-                    effective_member_name = None
+                    resolved_member = (
+                        drained.get("member_name") if isinstance(drained, Mapping) else None
+                    )
+                    effective_member_name = (
+                        resolved_member.strip()
+                        if isinstance(resolved_member, str) and resolved_member.strip()
+                        else None
+                    )
                     break
                 except BoardError as retry_exc:
                     retry_code = getattr(retry_exc, "code", "")

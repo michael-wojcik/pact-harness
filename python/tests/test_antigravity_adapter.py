@@ -8652,6 +8652,87 @@ def test_ws1_f06_warm_worker_autospawn_stale_tree_respawn_and_cold_fallback(
             k11_thread.join(timeout=5.0)
             k11_sock.unlink(missing_ok=True)
 
+        # 10. COLD-R87-N1: _evaluate_event() pre-dispatch worker-exit retry routes
+        #     _wait_for_socket_release through _resolve_override and clamps max_wait_s to timeout_s.
+        r87_n1_sock = short_root / "r87-n1-exit.sock"
+        r87_n1_dummy = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        r87_n1_dummy.bind(str(r87_n1_sock))
+        os.chmod(r87_n1_sock, 0o600)
+        r87_n1_dummy.close()
+        r87_n1_ident = Path(str(r87_n1_sock) + ".identity.json")
+        r87_n1_ident.write_text(
+            json.dumps({"pid": os.getpid(), "plugin_root": str(plugin_root().resolve())}),
+            encoding="utf-8",
+        )
+        os.chmod(r87_n1_ident, 0o600)
+        r87_n1_st = os.lstat(str(r87_n1_sock))
+        r87_n1_expected_inode = (r87_n1_st.st_dev, r87_n1_st.st_ino)
+        r87_n1_waits: list[tuple[Path, float, tuple[int, int] | None]] = []
+
+        def _fake_pre_dispatch_exit(self: WarmTransport, *a: Any, **kw: Any) -> dict[str, Any]:
+            return {
+                "type": "evaluate",
+                "status": "error",
+                "pre_dispatch": True,
+                "error": "warm worker exiting (idle-timeout) before dispatch",
+            }
+
+        def _spy_wait_release(
+            sock: Path,
+            *,
+            max_wait_s: float = bridge_mod.WARM_STALE_WAIT_S,
+            previous_inode: tuple[int, int] | None = None,
+        ) -> bool:
+            r87_n1_waits.append((sock, max_wait_s, previous_inode))
+            return True
+
+        try:
+            r87_n1_cfg = BridgeConfig(
+                mode="shadow",
+                enforce_gates=("git_commit_check",),
+                default_role="lead",
+                plugin_root=plugin_root(),
+                state_root=short_root / "st-r87-n1",
+                python=sys.executable,
+                warm_socket=r87_n1_sock,
+                warm_worker=True,
+            )
+            r87_n1_adapter = AntigravityAdapter()
+            r87_n1_event = r87_n1_adapter.normalize(benign_frame)
+            with monkeypatch.context() as mp_r87_n1:
+                mp_r87_n1.setattr(WarmTransport, "evaluate", _fake_pre_dispatch_exit)
+                mp_r87_n1.setattr(bridge_mod, "_wait_for_socket_release", _spy_wait_release)
+                mp_r87_n1.setattr(bridge_mod, "_ensure_warm_worker", lambda *a, **kw: False)
+                mp_r87_n1.setattr(
+                    bridge_mod,
+                    "engine_evaluate",
+                    lambda *a, **kw: type("_EmptyEnv", (), {"directives": ()})(),
+                )
+                bridge_mod._evaluate_event(
+                    r87_n1_event,
+                    r87_n1_cfg,
+                    state_root=short_root / "st-r87-n1",
+                    adapter=r87_n1_adapter,
+                    timeout_s=0.17,
+                    stderr=io.StringIO(),
+                )
+                bridge_mod._evaluate_event(
+                    r87_n1_event,
+                    r87_n1_cfg,
+                    state_root=short_root / "st-r87-n1",
+                    adapter=r87_n1_adapter,
+                    timeout_s=2.0,
+                    stderr=io.StringIO(),
+                )
+            assert len(r87_n1_waits) == 2, r87_n1_waits
+            assert r87_n1_waits[0][1] == pytest.approx(0.17)
+            assert r87_n1_waits[0][2] == r87_n1_expected_inode
+            assert r87_n1_waits[1][1] == pytest.approx(bridge_mod.WARM_STALE_WAIT_S)
+            assert r87_n1_waits[1][2] == r87_n1_expected_inode
+        finally:
+            r87_n1_sock.unlink(missing_ok=True)
+            r87_n1_ident.unlink(missing_ok=True)
+
 
 # ─── Track B Round r01 Remediation Regressions (REM-07..REM-13) ──────────────
 
@@ -14922,6 +15003,104 @@ def test_cycle18_track1_regressions(
         finally:
             _stop_worker_from_identity(ok_755_sock)
 
+        # R87-SEC-B1 (Part 2): _exclusive_file_lock() revalidates (st_dev, st_ino) after
+        # fcntl.flock() so concurrent unlink/recreate cannot leave a waiter locking an unlinked inode.
+        import fcntl as r87_fcntl
+        from pact_harness.adapters import _antigravity_state as r87_state_mod
+
+        r87_lock_dir = short_root / "r87-lock-reval"
+        r87_lock_dir.mkdir(mode=0o700)
+        os.chmod(r87_lock_dir, 0o700)
+        r87_lock_path = r87_lock_dir / "reval.lock"
+        r87_lock_path.write_bytes(b"")
+        os.chmod(r87_lock_path, 0o600)
+        orig_flock = r87_fcntl.flock
+
+        # (a) First LOCK_EX unlinks and recreates lock_path -> must retry and hold LOCK_EX on live inode
+        replaced_once = False
+        locked_inos: list[int] = []
+
+        def _flock_replace_once(fd: int, op: int) -> None:
+            nonlocal replaced_once
+            orig_flock(fd, op)
+            if op == r87_fcntl.LOCK_EX:
+                locked_inos.append(os.fstat(fd).st_ino)
+                if not replaced_once:
+                    replaced_once = True
+                    r87_lock_path.unlink()
+                    new_fd = os.open(
+                        str(r87_lock_path),
+                        os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC,
+                        0o600,
+                    )
+                    os.close(new_fd)
+
+        with monkeypatch.context() as mp_r87_a:
+            mp_r87_a.setattr(r87_fcntl, "flock", _flock_replace_once)
+            with r87_state_mod._exclusive_file_lock(r87_lock_path):
+                live_ino = os.lstat(r87_lock_path).st_ino
+                assert len(locked_inos) == 2, locked_inos
+                assert locked_inos[0] != live_ino
+                assert locked_inos[-1] == live_ino
+                probe_fd = os.open(str(r87_lock_path), os.O_RDWR | os.O_CLOEXEC)
+                try:
+                    with pytest.raises(BlockingIOError):
+                        orig_flock(probe_fd, r87_fcntl.LOCK_EX | r87_fcntl.LOCK_NB)
+                finally:
+                    os.close(probe_fd)
+        # Lock released cleanly on exit
+        probe_after_fd = os.open(str(r87_lock_path), os.O_RDWR | os.O_CLOEXEC)
+        try:
+            orig_flock(probe_after_fd, r87_fcntl.LOCK_EX | r87_fcntl.LOCK_NB)
+            orig_flock(probe_after_fd, r87_fcntl.LOCK_UN)
+        finally:
+            os.close(probe_after_fd)
+
+        # (b) dir_fd mode with unlink (FileNotFoundError) on first LOCK_EX retries & locks live recreated inode
+        r87_dir_lock = r87_lock_dir / "reval-dirfd.lock"
+        r87_dir_lock.write_bytes(b"")
+        os.chmod(r87_dir_lock, 0o600)
+        unlinked_once = False
+        dirfd_inos: list[int] = []
+
+        def _flock_unlink_once(fd: int, op: int) -> None:
+            nonlocal unlinked_once
+            orig_flock(fd, op)
+            if op == r87_fcntl.LOCK_EX:
+                dirfd_inos.append(os.fstat(fd).st_ino)
+                if not unlinked_once:
+                    unlinked_once = True
+                    r87_dir_lock.unlink()
+
+        dir_fd_r87 = os.open(str(r87_lock_dir), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            with monkeypatch.context() as mp_r87_b:
+                mp_r87_b.setattr(r87_fcntl, "flock", _flock_unlink_once)
+                with r87_state_mod._exclusive_file_lock(r87_dir_lock, dir_fd=dir_fd_r87):
+                    live_dir_ino = os.lstat(r87_dir_lock).st_ino
+                    assert len(dirfd_inos) == 2, dirfd_inos
+                    assert dirfd_inos[-1] == live_dir_ino
+        finally:
+            os.close(dir_fd_r87)
+
+        # (c) Persistent unlink exhausting retry bound fails closed with UnsafeStatePathError
+        r87_exhaust_lock = r87_lock_dir / "exhaust.lock"
+        exhaust_attempts = 0
+
+        def _flock_always_unlink(fd: int, op: int) -> None:
+            nonlocal exhaust_attempts
+            orig_flock(fd, op)
+            if op == r87_fcntl.LOCK_EX:
+                exhaust_attempts += 1
+                r87_exhaust_lock.unlink(missing_ok=True)
+
+        with monkeypatch.context() as mp_r87_c:
+            mp_r87_c.setattr(r87_fcntl, "flock", _flock_always_unlink)
+            with pytest.raises(UnsafeStatePathError, match="replaced repeatedly"):
+                with r87_state_mod._exclusive_file_lock(r87_exhaust_lock):
+                    pass
+        assert exhaust_attempts == r87_state_mod._MAX_LOCK_ATTEMPTS
+
         # ── 2. R18-S1: warm.serve() refuses existing destinations in 0o755 dir WITHOUT mutating dir mode ──
         from pact_harness.runtime.worker_identity import PrivateDirError
 
@@ -17452,11 +17631,15 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
             with pytest.raises(UnsafeStatePathError, match="owned by uid"):
                 bridge_mod._load_roles_state_locked(r_ok)
 
-        # COLD-R86-S3: Under euid != uid, both _antigravity_state and _antigravity_warm
-        # accept euid-owned dirs/files/sockets (ignoring real uid) and reject non-euid ownership.
+        # COLD-R86-S3 + R87-TST-N2: Under euid != uid, both _antigravity_state and _antigravity_warm
+        # accept euid-owned dirs/files/sockets (ignoring real uid) and reject non-euid ownership
+        # across all 8 os.geteuid() sites (including _is_missing_or_legacy_private_socket and _ensure_warm_worker).
         import tempfile
+        from pact_harness.adapters import _antigravity_warm as warm_euid_mod
         from pact_harness.adapters._antigravity_warm import (
             _canonical_existing_warm_socket,
+            _ensure_warm_worker,
+            _is_missing_or_legacy_private_socket,
             _validate_warm_socket,
         )
 
@@ -17464,6 +17647,14 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
             euid_sock_dir = Path(euid_tmp) / "p"
             euid_sock_dir.mkdir(mode=0o700)
             os.chmod(euid_sock_dir, 0o700)
+            euid_state_root = Path(euid_tmp) / "st"
+            euid_state_root.mkdir(mode=0o700)
+            os.chmod(euid_state_root, 0o700)
+            euid_state_dir = euid_state_root / "pact-harness"
+            euid_state_dir.mkdir(mode=0o700)
+            os.chmod(euid_state_dir, 0o700)
+            euid_plugin = Path(euid_tmp) / "plug"
+            euid_plugin.mkdir(mode=0o700)
             euid_sock = euid_sock_dir / "w.sock"
             e_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
@@ -17472,21 +17663,68 @@ def test_cycle29_state_hardening_hashed_queues_and_lead_pinning(
             finally:
                 e_sock.close()
 
-            with monkeypatch.context() as mp_diff_uid:
-                mp_diff_uid.setattr(os, "getuid", lambda: real_euid + 54321)
-                with bridge_mod._safe_dir_fd(ph_uid, anchor=st_uid, create=False) as ok_fd:
-                    assert ok_fd is not None
-                assert bridge_mod._load_roles_state_locked(r_ok)["sessions"]["s-leg-ok"]["role"] == "lead"
-                assert _validate_warm_socket(euid_sock) is True
-                canon_ok, reason_ok = _canonical_existing_warm_socket(euid_sock)
-                assert canon_ok is not None and reason_ok is None
+            euid_cfg = BridgeConfig(
+                plugin_root=euid_plugin,
+                state_root=euid_state_root,
+                python=sys.executable,
+                warm_worker=True,
+            )
+            euid_sock_dir_fd = os.open(
+                str(euid_sock_dir), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+            )
+            try:
+                with monkeypatch.context() as mp_diff_uid:
+                    mp_diff_uid.setattr(os, "getuid", lambda: real_euid + 54321)
+                    mp_diff_uid.setattr(
+                        warm_euid_mod,
+                        "_ping_warm_socket_info",
+                        lambda _s, **kw: (
+                            "ok",
+                            {"status": "ok", "plugin_root": str(euid_plugin.resolve())},
+                        ),
+                    )
+                    with bridge_mod._safe_dir_fd(ph_uid, anchor=st_uid, create=False) as ok_fd:
+                        assert ok_fd is not None
+                    assert (
+                        bridge_mod._load_roles_state_locked(r_ok)["sessions"]["s-leg-ok"]["role"]
+                        == "lead"
+                    )
+                    assert _validate_warm_socket(euid_sock) is True
+                    canon_ok, reason_ok = _canonical_existing_warm_socket(euid_sock)
+                    assert canon_ok is not None and reason_ok is None
+                    assert _is_missing_or_legacy_private_socket(euid_sock_dir_fd, euid_sock.name) is True
+                    # same_parent=False with pre-existing state_dir + sock_parent exercises both :991 and :1054
+                    assert (
+                        _ensure_warm_worker(
+                            euid_sock,
+                            config=euid_cfg,
+                            plugin_root=euid_plugin,
+                            state_root=euid_state_root,
+                            budget_s=2.0,
+                        )
+                        is True
+                    )
 
-            with monkeypatch.context() as mp_bad_euid:
-                mp_bad_euid.setattr(os, "geteuid", lambda: real_euid + 99999)
-                with pytest.raises(UnsafeStatePathError, match="owned by uid"):
-                    _validate_warm_socket(euid_sock)
-                with pytest.raises(UnsafeStatePathError, match="owned by uid"):
-                    _canonical_existing_warm_socket(euid_sock)
+                with monkeypatch.context() as mp_bad_euid:
+                    mp_bad_euid.setattr(os, "geteuid", lambda: real_euid + 99999)
+                    with pytest.raises(UnsafeStatePathError, match="owned by uid"):
+                        _validate_warm_socket(euid_sock)
+                    with pytest.raises(UnsafeStatePathError, match="owned by uid"):
+                        _canonical_existing_warm_socket(euid_sock)
+                    assert (
+                        _is_missing_or_legacy_private_socket(euid_sock_dir_fd, euid_sock.name)
+                        is False
+                    )
+                    with pytest.raises(UnsafeStatePathError, match="owned by uid"):
+                        _ensure_warm_worker(
+                            euid_sock,
+                            config=euid_cfg,
+                            plugin_root=euid_plugin,
+                            state_root=euid_state_root,
+                            budget_s=2.0,
+                        )
+            finally:
+                os.close(euid_sock_dir_fd)
     finally:
         os.chmod(ph_leg_files, 0o700)
 
@@ -19425,6 +19663,87 @@ def test_cycle36_worktree_board_drain_roundtrip_and_missing_board(tmp_path: Path
     )
     assert fb_steps == [] and fb_ack is None
     assert "board drain skipped" in err_fb_corrupt.getvalue()
+
+    # ── 18b. COLD-R87-S2: Pin resolved member_name from drain_session() for post-stdout ack ──
+    # Concurrent pact_member_add of a second same-profile teammate between drain and ack must not
+    # trigger hook_binding_ambiguous / skipped ack / duplicate redelivery (both primary & fallback).
+    st_r87_s2 = r29_root / "st-r87-s2"
+    proj_r87_s2 = r29_root / "proj-r87-s2"
+    proj_r87_s2.mkdir()
+    board_s2 = board_r36_mod.Board(st_r87_s2, namespace="antigravity")
+    team_s2 = board_s2.create_team(
+        project_dir=str(proj_r87_s2), session_id="sess-r87-s2", team="team-r87-s2"
+    )
+    lead_ctx_s2 = {
+        "project_dir": str(proj_r87_s2),
+        "session_id": "sess-r87-s2",
+        "team": team_s2["team"]["name"],
+        "actor": {"role": "lead", "name": "team-lead", "token": team_s2["token"]},
+    }
+    # (a) Primary nameless single-member profile drain
+    board_s2.add_member(lead_ctx_s2, name="coder-a", agent_type="pact-backend-coder")
+    board_s2.send_message(lead_ctx_s2, to="coder-a", message="Profile drain msg 1")
+    err_s2_a = io.StringIO()
+    steps_s2_a, ack_s2_a = bridge_mod._drain_board_messages(
+        st_r87_s2,
+        project_dir=str(proj_r87_s2),
+        board_session_id="sess-r87-s2",
+        role="teammate",
+        agent_type="pact-backend-coder",
+        agent_name=None,
+        stderr=err_s2_a,
+    )
+    assert len(steps_s2_a) == 1
+    assert "Profile drain msg 1" in steps_s2_a[0]["systemMessage"]["systemMessage"]
+    assert ack_s2_a is not None
+    assert err_s2_a.getvalue() == ""
+    board_s2.add_member(lead_ctx_s2, name="coder-b", agent_type="pact-backend-coder")
+    ack_s2_a()
+    assert err_s2_a.getvalue() == ""
+    assert (
+        board_r36_mod.drain_session(
+            st_r87_s2,
+            str(proj_r87_s2),
+            "sess-r87-s2",
+            "pact-backend-coder",
+            member_name="coder-a",
+            namespace="antigravity",
+        )["messages"]
+        == []
+    )
+
+    # (b) fallback_to_profile retry drain
+    board_s2.add_member(lead_ctx_s2, name="coder-c", agent_type="pact-frontend-coder")
+    board_s2.send_message(lead_ctx_s2, to="coder-c", message="Fallback profile msg 1")
+    err_s2_c = io.StringIO()
+    steps_s2_c, ack_s2_c = bridge_mod._drain_board_messages(
+        st_r87_s2,
+        project_dir=str(proj_r87_s2),
+        board_session_id="sess-r87-s2",
+        role="teammate",
+        agent_type="pact-frontend-coder",
+        agent_name="unregistered-alias",
+        agent_name_source="role",
+        stderr=err_s2_c,
+    )
+    assert len(steps_s2_c) == 1
+    assert "Fallback profile msg 1" in steps_s2_c[0]["systemMessage"]["systemMessage"]
+    assert ack_s2_c is not None
+    assert err_s2_c.getvalue() == ""
+    board_s2.add_member(lead_ctx_s2, name="coder-d", agent_type="pact-frontend-coder")
+    ack_s2_c()
+    assert err_s2_c.getvalue() == ""
+    assert (
+        board_r36_mod.drain_session(
+            st_r87_s2,
+            str(proj_r87_s2),
+            "sess-r87-s2",
+            "pact-frontend-coder",
+            member_name="coder-c",
+            namespace="antigravity",
+        )["messages"]
+        == []
+    )
 
 
 def test_cycle37_spawn_extraction_wrapper_suppression_and_spec_normalization() -> None:

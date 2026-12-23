@@ -34,6 +34,7 @@ BINDING_VERSION = 1
 ANTIGRAVITY_BRIDGE_MARKER = "antigravity-bridge"
 SHARED_LOCK_DIR = "pact-harness"
 SHARED_LOCK_FILE = ".legacy-projection.lock"
+_LOCK_ACQUIRE_MAX_ATTEMPTS = 16
 _BRIDGE_TEAM_ALLOWED_ENTRIES: frozenset[str] = frozenset(
     {"config.json", ".config.lock", "inboxes"}
 )
@@ -259,6 +260,8 @@ class LegacyTransaction:
         self.created_directories: set[str] = set()
         self._created_shared_lock = False
         self._created_ns_lock = False
+        self._locked_shared = False
+        self._locked_ns = False
         self._shared_dir_needs_tighten = False
         self._had_legacy_root = "legacy_root" in state["project"]
         self._previous_legacy_root: Any = state["project"].get("legacy_root")
@@ -279,29 +282,24 @@ class LegacyTransaction:
             try:
                 # Acquire cross-adapter/bridge shared lock BEFORE namespace lock.
                 self.shared_control_fd = self._open_shared_lock_directory()
-                self.shared_lock_fd, self._created_shared_lock = self._open_lock_file(
-                    self.shared_control_fd,
-                    SHARED_LOCK_FILE,
-                )
             except OSError as exc:
                 raise BoardError("unsafe_state", "legacy root and lock must be real non-symlink paths") from exc
-            self._check_regular(
-                self.shared_lock_fd,
+            self.shared_lock_fd, self._created_shared_lock = self._acquire_verified_lock(
+                self.shared_control_fd,
                 SHARED_LOCK_FILE,
                 strict_mode=True,
                 check_owner=True,
             )
-            fcntl.flock(self.shared_lock_fd, fcntl.LOCK_EX)
+            self._locked_shared = True
             try:
                 self.control_fd = self._open_directory((self.namespace,), create=True)
-                self.lock_fd, self._created_ns_lock = self._open_lock_file(
-                    self.control_fd,
-                    "legacy.lock",
-                )
             except OSError as exc:
                 raise BoardError("unsafe_state", "legacy root and lock must be real non-symlink paths") from exc
-            self._check_regular(self.lock_fd, "legacy.lock")
-            fcntl.flock(self.lock_fd, fcntl.LOCK_EX)
+            self.lock_fd, self._created_ns_lock = self._acquire_verified_lock(
+                self.control_fd,
+                "legacy.lock",
+            )
+            self._locked_ns = True
             self.marker = self._read_marker()
             self._bind_marker()
             # Tighten a pre-existing owner-owned 0755 pact-harness/ only AFTER
@@ -334,6 +332,8 @@ class LegacyTransaction:
         self.lock_fd = self.control_fd = -1
         self.shared_lock_fd = self.shared_control_fd = -1
         self.root_fd = -1
+        self._locked_ns = False
+        self._locked_shared = False
         for descriptor in fds:
             if descriptor >= 0:
                 try:
@@ -341,20 +341,40 @@ class LegacyTransaction:
                 except OSError:
                     pass
 
+    def _unlink_locked_if_same_inode(self, dir_fd: int, lock_fd: int, name: str) -> None:
+        """Unlink ``name`` only while ``lock_fd`` is held and matches the live directory inode."""
+        try:
+            fd_stat = os.fstat(lock_fd)
+            entry_stat = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except OSError:
+            return
+        if not stat.S_ISREG(entry_stat.st_mode):
+            return
+        if (entry_stat.st_dev, entry_stat.st_ino) != (fd_stat.st_dev, fd_stat.st_ino):
+            return
+        try:
+            os.unlink(name, dir_fd=dir_fd)
+        except OSError:
+            pass
+
     def _rollback_enter(self) -> None:
         """Roll back ONLY lock files and empty lock dirs created by this __enter__ call."""
         try:
-            if self._created_ns_lock and self.control_fd >= 0:
-                try:
-                    os.unlink("legacy.lock", dir_fd=self.control_fd)
-                except OSError:
-                    pass
+            if (
+                self._created_ns_lock
+                and self._locked_ns
+                and self.lock_fd >= 0
+                and self.control_fd >= 0
+            ):
+                self._unlink_locked_if_same_inode(self.control_fd, self.lock_fd, "legacy.lock")
             if self.lock_fd >= 0:
                 try:
                     os.close(self.lock_fd)
                 except OSError:
                     pass
                 self.lock_fd = -1
+            self._locked_ns = False
+            self._created_ns_lock = False
             if self.control_fd >= 0:
                 try:
                     os.close(self.control_fd)
@@ -367,17 +387,23 @@ class LegacyTransaction:
                 except OSError:
                     pass
                 self.created_directories.discard(self.namespace)
-            if self._created_shared_lock and self.shared_control_fd >= 0:
-                try:
-                    os.unlink(SHARED_LOCK_FILE, dir_fd=self.shared_control_fd)
-                except OSError:
-                    pass
+            if (
+                self._created_shared_lock
+                and self._locked_shared
+                and self.shared_lock_fd >= 0
+                and self.shared_control_fd >= 0
+            ):
+                self._unlink_locked_if_same_inode(
+                    self.shared_control_fd, self.shared_lock_fd, SHARED_LOCK_FILE
+                )
             if self.shared_lock_fd >= 0:
                 try:
                     os.close(self.shared_lock_fd)
                 except OSError:
                     pass
                 self.shared_lock_fd = -1
+            self._locked_shared = False
+            self._created_shared_lock = False
             if self.shared_control_fd >= 0:
                 try:
                     os.close(self.shared_control_fd)
@@ -397,8 +423,73 @@ class LegacyTransaction:
         finally:
             self._created_ns_lock = False
             self._created_shared_lock = False
+            self._locked_ns = False
+            self._locked_shared = False
             self._shared_dir_needs_tighten = False
             self._close()
+
+    def _acquire_verified_lock(
+        self,
+        dir_fd: int,
+        name: str,
+        *,
+        strict_mode: bool = False,
+        check_owner: bool = False,
+    ) -> tuple[int, bool]:
+        """Acquire LOCK_EX on ``name`` and verify the locked fd matches the live directory inode.
+
+        Closes the POSIX flock+unlink split-brain race: if a blocked waiter wakes
+        up on an unlinked/replaced inode, it closes that stale fd and retries up
+        to ``_LOCK_ACQUIRE_MAX_ATTEMPTS`` times. Returns ``(fd, created)`` where
+        ``created`` reflects strictly whether the final winning lock inode was
+        newly created via ``O_CREAT | O_EXCL``.
+        """
+        for _attempt in range(_LOCK_ACQUIRE_MAX_ATTEMPTS):
+            try:
+                descriptor, created = self._open_lock_file(dir_fd, name)
+            except OSError as exc:
+                raise BoardError(
+                    "unsafe_state",
+                    "legacy root and lock must be real non-symlink paths",
+                ) from exc
+            keep_open = False
+            try:
+                self._check_regular(
+                    descriptor,
+                    name,
+                    strict_mode=strict_mode,
+                    check_owner=check_owner,
+                )
+                fd_stat = os.fstat(descriptor)
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+                try:
+                    entry_stat = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise BoardError(
+                        "unsafe_state",
+                        "legacy root and lock must be real non-symlink paths",
+                    ) from exc
+                if not stat.S_ISREG(entry_stat.st_mode):
+                    raise BoardError(
+                        "unsafe_state",
+                        f"{name} must be a regular non-symlink file",
+                    )
+                if (entry_stat.st_dev, entry_stat.st_ino) != (fd_stat.st_dev, fd_stat.st_ino):
+                    continue
+                keep_open = True
+                return descriptor, created
+            finally:
+                if not keep_open:
+                    try:
+                        os.close(descriptor)
+                    except OSError:
+                        pass
+        raise BoardError(
+            "unsafe_state",
+            f"could not acquire stable lock inode after {_LOCK_ACQUIRE_MAX_ATTEMPTS} attempts: {name}",
+        )
 
     def _open_lock_file(self, dir_fd: int, name: str) -> tuple[int, bool]:
         """Open a lock file via dir_fd and report whether this call newly created it."""
