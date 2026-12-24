@@ -1713,6 +1713,59 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
             )
             assert res_ds_py is None
             assert err_ds_py is not None and "My  Work" in err_ds_py, err_ds_py
+
+            # R95-COD-S1 / R95-SEC-S1: _validate_antigravity_mcp_command() rejects pure NBSP,
+            # embedded NBSP, and shutil.which() NBSP located paths with non-ASCII whitespace error.
+            import shutil as _shutil_r96
+
+            for nbsp_cmd_lbl, nbsp_cmd_val in (
+                ("pure_nbsp", "\u00a0"),
+                ("embedded_nbsp", f"{tmp_path}/my\u00a0venv/python3"),
+            ):
+                res_nc, err_nc = _validate_antigravity_mcp_command(
+                    nbsp_cmd_val,
+                    host_path=os.environ.get("PATH"),
+                    plugin_dir=r88_plugin_dir,
+                    state_root=r88_state,
+                    command_label="MCP command",
+                )
+                assert res_nc is None, (nbsp_cmd_lbl, res_nc)
+                assert err_nc is not None and "non-ASCII-space whitespace" in err_nc, (
+                    nbsp_cmd_lbl,
+                    err_nc,
+                )
+            with monkeypatch.context() as mp_which_nbsp:
+                mp_which_nbsp.setattr(
+                    _shutil_r96,
+                    "which",
+                    lambda _cmd, path=None: f"{tmp_path}/my\u00a0bin/python3",
+                )
+                res_wn, err_wn = _validate_antigravity_mcp_command(
+                    "python3",
+                    host_path=os.environ.get("PATH"),
+                    plugin_dir=r88_plugin_dir,
+                    state_root=r88_state,
+                    command_label="MCP command",
+                )
+                assert res_wn is None, res_wn
+                assert err_wn is not None and "non-ASCII-space whitespace" in err_wn, err_wn
+
+            # COLD-R95-N2: install exception display preserves leading/trailing/consecutive spaces verbatim.
+            rc_py_spaces = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(r88_agy),
+                    "--python",
+                    "  /tmp/My  Work/python3  ",
+                    "--no-skills",
+                    "--json",
+                ]
+            )
+            cap_py_spaces = capsys.readouterr()
+            assert rc_py_spaces == cli.EXIT_PROBLEM, cap_py_spaces
+            assert "'  /tmp/My  Work/python3  '" in cap_py_spaces.err, cap_py_spaces.err
         finally:
             r88_cfg_path.write_text(
                 json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8"
@@ -1860,9 +1913,61 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
             assert rc_bad_pr_inst == cli.EXIT_PROBLEM, (bad_pr_env, capsys.readouterr())
             capsys.readouterr()
             rc_bad_pr_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
-            assert rc_bad_pr_doc == cli.EXIT_PROBLEM, (bad_pr_env, capsys.readouterr())
-            capsys.readouterr()
+            cap_bad_pr_doc = capsys.readouterr()
+            assert rc_bad_pr_doc == cli.EXIT_PROBLEM, (bad_pr_env, cap_bad_pr_doc)
+            # R95-TST-N1: doctor reports plugin_source == "env" even when PACT_PLUGIN_ROOT is pure NBSP.
+            doc_bad_pr = json.loads(cap_bad_pr_doc.out)
+            assert doc_bad_pr["plugin_source"] == "env", (bad_pr_env, doc_bad_pr)
         mp_r95.delenv("PACT_PLUGIN_ROOT", raising=False)
+
+        # COLD-R95-B1 / R95-COD-B1 / R95-SEC-B2: _resolve_validated_env_plugin_root except-path
+        # never raises NameError on unreadable chmod-000 PACT_PLUGIN_ROOT, ASCII-blank PACT_PLUGIN_ROOT,
+        # or unset PACT_PLUGIN_ROOT when resolve_plugin_root raises OSError.
+        unreadable_pr = tmp_path / "r96-unreadable-plugin"
+        unreadable_pr.mkdir()
+        os.chmod(unreadable_pr, 0o000)
+        try:
+            mp_r95.setenv("PACT_PLUGIN_ROOT", str(unreadable_pr))
+            rc_chmod_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_chmod_doc = capsys.readouterr()
+            assert rc_chmod_doc == cli.EXIT_PROBLEM, cap_chmod_doc
+            doc_chmod = json.loads(cap_chmod_doc.out)
+            assert doc_chmod["errors"], doc_chmod
+        finally:
+            os.chmod(unreadable_pr, 0o700)
+            mp_r95.delenv("PACT_PLUGIN_ROOT", raising=False)
+
+        def _raise_oserror(*_a: object, **_kw: object) -> Path:
+            raise OSError("simulated unreadable plugin root")
+
+        with monkeypatch.context() as mp_r96_exc:
+            mp_r96_exc.setattr(cli, "resolve_plugin_root", _raise_oserror)
+            # (a) explicit PACT_PLUGIN_ROOT + resolve_plugin_root OSError -> valid JSON, no NameError
+            mp_r96_exc.setenv("PACT_PLUGIN_ROOT", str(tmp_path / "r96-missing-pr"))
+            rc_exc_set = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_exc_set = capsys.readouterr()
+            assert rc_exc_set == cli.EXIT_PROBLEM, cap_exc_set
+            assert json.loads(cap_exc_set.out)["errors"]
+            # (b) ASCII-space-only PACT_PLUGIN_ROOT="   " -> falls back cleanly to vendor_dir
+            mp_r96_exc.setenv("PACT_PLUGIN_ROOT", "   ")
+            res_blank_pr, err_blank_pr, inv_blank_pr = cli._resolve_validated_env_plugin_root(
+                env={"PACT_PLUGIN_ROOT": "   "}, harness_root=cli.find_harness_root()
+            )
+            assert res_blank_pr is not None and err_blank_pr is None and inv_blank_pr is False, (
+                res_blank_pr,
+                err_blank_pr,
+                inv_blank_pr,
+            )
+            # (c) unset PACT_PLUGIN_ROOT -> falls back cleanly to vendor_dir
+            mp_r96_exc.delenv("PACT_PLUGIN_ROOT", raising=False)
+            res_unset_pr, err_unset_pr, inv_unset_pr = cli._resolve_validated_env_plugin_root(
+                env={}, harness_root=cli.find_harness_root()
+            )
+            assert res_unset_pr is not None and err_unset_pr is None and inv_unset_pr is False, (
+                res_unset_pr,
+                err_unset_pr,
+                inv_unset_pr,
+            )
 
         # Global install/doctor/uninstall on trailing-space --antigravity-home (sibling untouched)
         rc_r95_g_inst = cli.main(
@@ -2076,6 +2181,8 @@ def test_cli_serve_idle_timeout_validation_and_forwarding(
             f" {serve_home / 'state'}",
             "\u00a0",
             f"{serve_home / 'state'}\u00a0",
+            f"{serve_home / 'state'}\t",
+            f"{serve_home / 'state'}\n",
         ):
             capsys.readouterr()
             rc_bad_asr = cli.main(
@@ -2085,6 +2192,8 @@ def test_cli_serve_idle_timeout_validation_and_forwarding(
             assert rc_bad_asr == cli.EXIT_USAGE, (bad_asr, err_asr)
             if bad_asr.startswith(" ") and bad_asr.strip():
                 assert f"' {serve_home / 'state'}'" in err_asr, err_asr
+            elif "\t" in bad_asr or "\n" in bad_asr:
+                assert "control" in err_asr.lower(), err_asr
             elif "\u00a0" in bad_asr:
                 assert "\\xa0" in err_asr, err_asr
 

@@ -26,6 +26,9 @@ export const PROBE_TIMEOUT_MS = 5000;
 export const NOT_APPLICABLE_DELAY_MS = 500;
 
 const PROVIDER_STATES = new Set(['ready', 'unauthenticated', 'unavailable']);
+// Matches Python's `ch != " " and ch.isspace()` (including C0 FS/GS/RS/US \x1c-\x1f and NEL \x85).
+const NON_ASCII_SPACE_WS = /[^\S ]|[\x1c-\x1f\x85]/;
+const UNSAFE_HOME_CONTROLS = /[\x00-\x1f\x7f]/;
 
 /**
  * The bridge-side twin of pact_harness.paths.resolve_state_root (adapter dsh).
@@ -43,8 +46,30 @@ const PROVIDER_STATES = new Set(['ready', 'unauthenticated', 'unavailable']);
  * doctor (which opens the literal path) can disagree on the target. Refusing is
  * the honest choice: the record is never written where the doctor will not read.
  */
-export function resolveStateRoot({ configStateRoot, env = process.env, home = os.homedir() } = {}) {
+export function resolveStateRoot({ configStateRoot, env = process.env, home } = {}) {
   const hasParentSegment = (value) => String(value).split(/[\\/]+/).includes('..');
+  const resolveSafeHome = () => {
+    const candidate = home === undefined ? os.homedir() : home;
+    if (typeof candidate !== 'string') {
+      throw new TypeError('pact-dsh: home must be a string');
+    }
+    if (UNSAFE_HOME_CONTROLS.test(candidate)) {
+      throw new TypeError('pact-dsh: home must not contain control characters');
+    }
+    if (NON_ASCII_SPACE_WS.test(candidate)) {
+      throw new TypeError('pact-dsh: home must not contain non-ASCII-space whitespace');
+    }
+    if (/^ *$/.test(candidate)) {
+      throw new TypeError('pact-dsh: home must not be empty');
+    }
+    if (candidate.startsWith(' ')) {
+      throw new TypeError('pact-dsh: home must not have leading whitespace');
+    }
+    if (!path.isAbsolute(candidate)) {
+      throw new TypeError('pact-dsh: home must be an absolute path');
+    }
+    return candidate;
+  };
   if (configStateRoot !== undefined && configStateRoot !== null) {
     if (typeof configStateRoot !== 'string' || !configStateRoot.trim()) {
       throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
@@ -55,7 +80,7 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home = os
     return configStateRoot;
   }
   const rawEnv = typeof env.PACT_HOME === 'string' ? env.PACT_HOME : '';
-  if (/[^\S ]/.test(rawEnv)) {
+  if (NON_ASCII_SPACE_WS.test(rawEnv)) {
     throw new TypeError('pact-dsh: PACT_HOME must not contain non-ASCII-space whitespace');
   }
   const raw = /^ *$/.test(rawEnv) ? '' : rawEnv;
@@ -66,28 +91,20 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home = os
     throw new TypeError('pact-dsh: PACT_HOME must not contain ".." segments');
   }
   if (!raw) {
-    const homeText = String(home);
-    if (/[^\S ]/.test(homeText)) {
-      throw new TypeError('pact-dsh: home must not contain non-ASCII-space whitespace');
-    }
-    return path.join(homeText, '.pact');
+    return path.join(resolveSafeHome(), '.pact');
   }
   if (raw === '~') {
-    const homeText = String(home);
-    if (/[^\S ]/.test(homeText)) {
-      throw new TypeError('pact-dsh: home must not contain non-ASCII-space whitespace');
-    }
-    return homeText;
+    return resolveSafeHome();
   }
   if (raw.startsWith('~/') || raw.startsWith('~\\')) {
-    const homeText = String(home);
-    if (/[^\S ]/.test(homeText)) {
-      throw new TypeError('pact-dsh: home must not contain non-ASCII-space whitespace');
-    }
+    const homeText = resolveSafeHome();
     const tail = raw.slice(2).replace(/^[/\\]+/, '');
     // Match pact_harness.paths._expanded (and POSIX expanduser): strip leading
     // separators after `~/` so `~//x` stays strictly contained inside home.
     return tail ? path.join(homeText, tail) : homeText;
+  }
+  if (raw.startsWith('~')) {
+    throw new TypeError('pact-dsh: PACT_HOME has unsupported tilde prefix');
   }
   return raw;
 }

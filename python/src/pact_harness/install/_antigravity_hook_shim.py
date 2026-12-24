@@ -101,9 +101,16 @@ def _extract_event_hint(argv: list[str]) -> str | None:
     return event_hint
 
 
+def _has_non_ascii_whitespace(text: str) -> bool:
+    """Return True if ``text`` contains any Unicode whitespace other than ASCII space."""
+    return any(ch != " " and ch.isspace() for ch in text)
+
+
 def _resolve_safe_home() -> Path:
     os_home = os.environ.get("HOME")
     if os_home is not None:
+        if _has_non_ascii_whitespace(os_home):
+            raise ValueError("HOME contains non-ASCII-space whitespace")
         if not os_home.strip():
             raise ValueError("HOME is empty or whitespace")
         if "\x00" in os_home or _UNSAFE_PATH_CONTROL_RE.search(os_home):
@@ -114,6 +121,8 @@ def _resolve_safe_home() -> Path:
     resolved_str = str(resolved)
     if "\x00" in resolved_str or _UNSAFE_PATH_CONTROL_RE.search(resolved_str):
         raise ValueError("home directory contains unsafe control characters")
+    if _has_non_ascii_whitespace(resolved_str):
+        raise ValueError("home directory contains non-ASCII-space whitespace")
     if not resolved.is_absolute():
         raise ValueError(f"home directory {resolved_str!r} is not absolute")
     return resolved
@@ -122,6 +131,8 @@ def _resolve_safe_home() -> Path:
 def _expand_tilde_strict(raw_val: str) -> Path:
     if "\x00" in raw_val or _UNSAFE_PATH_CONTROL_RE.search(raw_val):
         raise ValueError("path contains unsafe control characters")
+    if _has_non_ascii_whitespace(raw_val):
+        raise ValueError("path contains non-ASCII-space whitespace")
     if raw_val == "~":
         return _resolve_safe_home()
     if raw_val.startswith(("~/", "~\\")):
@@ -134,6 +145,7 @@ def _expand_tilde_strict(raw_val: str) -> Path:
         if (
             "\x00" in expanded_str
             or _UNSAFE_PATH_CONTROL_RE.search(expanded_str)
+            or _has_non_ascii_whitespace(expanded_str)
             or expanded_str.startswith("~")
             or not expanded.is_absolute()
         ):
@@ -143,13 +155,25 @@ def _expand_tilde_strict(raw_val: str) -> Path:
 
 
 def _safe_expand_config_path(raw_val: str) -> Path | None:
+    if _has_non_ascii_whitespace(raw_val):
+        return None
     try:
         expanded = _expand_tilde_strict(raw_val)
         expanded_str = str(expanded)
     except (OSError, RuntimeError, ValueError):
         return None
-    if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):
+    if _UNSAFE_PATH_CONTROL_RE.search(expanded_str) or _has_non_ascii_whitespace(expanded_str):
         return None
+    try:
+        resolved_parent = (
+            None if expanded.parent.is_symlink() else expanded.resolve().parent
+        )
+    except (OSError, RuntimeError, ValueError):
+        resolved_parent = expanded.parent
+    if resolved_parent is not None:
+        parent_str = str(resolved_parent)
+        if _UNSAFE_PATH_CONTROL_RE.search(parent_str) or _has_non_ascii_whitespace(parent_str):
+            return None
     return expanded
 
 
@@ -462,6 +486,22 @@ def _valid_optional_path(
 def _stdlib_pretooluse_enforced(config_path: Path) -> bool:
     """Fail-closed stdlib check of pact-config.json mirroring load_bridge_config()."""
     try:
+        cfg_str = str(config_path)
+        parent_str = str(config_path.parent)
+        if (
+            _UNSAFE_PATH_CONTROL_RE.search(cfg_str)
+            or _has_non_ascii_whitespace(cfg_str)
+            or _UNSAFE_PATH_CONTROL_RE.search(parent_str)
+            or _has_non_ascii_whitespace(parent_str)
+        ):
+            return True
+        if not config_path.parent.is_symlink():
+            resolved_parent_str = str(config_path.resolve().parent)
+            if (
+                _UNSAFE_PATH_CONTROL_RE.search(resolved_parent_str)
+                or _has_non_ascii_whitespace(resolved_parent_str)
+            ):
+                return True
         if config_path.is_symlink():
             return True
         flags = (

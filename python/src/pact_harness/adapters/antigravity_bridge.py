@@ -2162,13 +2162,29 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
 
 
 def _validate_cli_config_value(raw_val: str) -> str | None:
-    """Validate one CLI ``--config`` path identically to ``load_bridge_config`` (R22-B1 / R50-C-S2)."""
+    """Validate one CLI ``--config`` path identically to ``load_bridge_config`` (R22-B1 / R50-C-S2 / COLD-R95-B2)."""
+    if any(ch != " " and ch.isspace() for ch in raw_val):
+        return (
+            f"invalid --config path: config must not contain non-ASCII-space whitespace: {raw_val!r}"
+        )
     if not raw_val.strip():
         return "missing or empty --config path"
     try:
         _assert_no_control_chars_in_path(raw_val, "config")
         expanded = _expand_path_strict(raw_val, label="config")
-        _assert_no_control_chars_in_path(str(expanded), "config")
+        expanded_str = str(expanded)
+        _assert_no_control_chars_in_path(expanded_str, "config")
+        if any(ch != " " and ch.isspace() for ch in expanded_str):
+            return (
+                f"invalid --config path: config must not contain non-ASCII-space whitespace: {raw_val!r}"
+            )
+        if not expanded.parent.is_symlink():
+            resolved_parent_str = str(expanded.resolve().parent)
+            _assert_no_control_chars_in_path(resolved_parent_str, "config")
+            if any(ch != " " and ch.isspace() for ch in resolved_parent_str):
+                return (
+                    f"invalid --config path: config parent must not contain non-ASCII-space whitespace: {resolved_parent_str!r}"
+                )
     except (OSError, ValueError, RuntimeError) as exc:
         return f"invalid --config path: {exc}"
     return None

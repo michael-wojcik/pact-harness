@@ -107,6 +107,22 @@ def _format_whitespace_display(raw: object, *, bound: int = 240) -> str:
     return repr(_sanitize_path_display(raw, bound=bound))
 
 
+def _sanitize_diagnostic_text(raw: object, *, bound: int = 240) -> str:
+    """Sanitize exception/diagnostic text while preserving consecutive ASCII spaces (COLD-R95-N2)."""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = _forge_scrub_surrogates(raw)
+    cleaned = _PATH_ANSI_ESCAPE_RE.sub("", cleaned)
+    cleaned = re.sub(r"[\r\n\t]+", " ", cleaned)
+    cleaned = _UNSAFE_PATH_CONTROL_RE.sub("", cleaned)
+    if len(cleaned) <= bound:
+        return cleaned
+    suffix = " [truncated]"
+    if bound <= len(suffix):
+        return cleaned[:bound]
+    return cleaned[: bound - len(suffix)] + suffix
+
+
 def _forge_display_text(raw: object, *, bound: int = 240) -> str:
     """One sanitized, bounded display line of unparseable record text."""
     if not isinstance(raw, str):
@@ -621,7 +637,7 @@ def _validate_antigravity_mcp_command(
     from .install.antigravity import ANTIGRAVITY_PYTHON_BASENAME_RE
 
     is_mcp = command_label == "MCP command"
-    if not isinstance(command, str) or not command.strip():
+    if not isinstance(command, str):
         return None, (
             "mcp_config.json pact server missing command"
             if is_mcp
@@ -633,6 +649,19 @@ def _validate_antigravity_mcp_command(
             None,
             f"{prefix} contains unsafe control characters: "
             f"{_forge_display_text(command)}",
+        )
+    if any(ch != " " and ch.isspace() for ch in command):
+        prefix = "mcp_config.json pact server command" if is_mcp else command_label
+        return (
+            None,
+            f"{prefix} must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(command)}",
+        )
+    if not command.strip():
+        return None, (
+            "mcp_config.json pact server missing command"
+            if is_mcp
+            else f"missing {command_label}"
         )
     if command != command.strip():
         prefix = "mcp_config.json pact server command" if is_mcp else command_label
@@ -677,6 +706,12 @@ def _validate_antigravity_mcp_command(
                 None,
                 f"PATH-resolved {command_label} contains unsafe control characters: "
                 f"{_forge_display_text(located)}",
+            )
+        if any(ch != " " and ch.isspace() for ch in located):
+            return (
+                None,
+                f"PATH-resolved {command_label} must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(located)}",
             )
         located_segments = re.split(r"[/\\]", located)
         if "." in located_segments or ".." in located_segments:
@@ -915,7 +950,7 @@ def _validate_antigravity_mcp_env_state_path(
             env=env,
         )
     except (_AgEnvInstallErr, ValueError, OSError) as exc:
-        return None, _forge_display_text(str(exc))
+        return None, _sanitize_diagnostic_text(str(exc))
     if any(ch != " " and ch.isspace() for ch in str(expanded_raw)):
         return (
             None,
@@ -1956,7 +1991,7 @@ def _doctor_antigravity_plugin_with_paths(
     except AntigravityInstallError as exc:
         payload["plugin_dir"] = _sanitize_path_display(raw_env_agy, bound=512)
         errors.append(
-            f"antigravity_home_invalid: {_forge_display_text(str(exc))}"
+            f"antigravity_home_invalid: {_sanitize_diagnostic_text(str(exc))}"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
@@ -2163,7 +2198,7 @@ def _doctor_antigravity_plugin_with_paths(
             except (ValueError, OSError, PactHarnessError) as exc:
                 parse_cfg_err = str(exc)
                 errors.append(
-                    f"antigravity_config_invalid: {_forge_display_text(parse_cfg_err)}"
+                    f"antigravity_config_invalid: {_sanitize_diagnostic_text(parse_cfg_err)}"
                 )
                 config_valid = False
 
@@ -2225,7 +2260,7 @@ def _doctor_antigravity_plugin_with_paths(
                     except (AntigravityInstallError, ValueError, OSError) as exc:
                         if not any("state_root" in err or "stateRoot" in err for err in errors):
                             errors.append(
-                                f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
+                                f"antigravity_config_invalid: {_sanitize_diagnostic_text(str(exc))}"
                             )
                         config_valid = False
                         config_state_root_invalid = True
@@ -2261,7 +2296,7 @@ def _doctor_antigravity_plugin_with_paths(
                     except (AntigravityInstallError, ValueError, OSError) as exc:
                         if not any("warm_socket" in err or "warmSocket" in err for err in errors):
                             errors.append(
-                                f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
+                                f"antigravity_config_invalid: {_sanitize_diagnostic_text(str(exc))}"
                             )
                         config_valid = False
 
@@ -2295,7 +2330,7 @@ def _doctor_antigravity_plugin_with_paths(
                     except (AntigravityInstallError, ValueError, OSError) as exc:
                         if not any("plugin_root" in err or "pluginRoot" in err for err in errors):
                             errors.append(
-                                f"antigravity_config_invalid: {_forge_display_text(str(exc))}"
+                                f"antigravity_config_invalid: {_sanitize_diagnostic_text(str(exc))}"
                             )
                         config_valid = False
                     else:
@@ -3657,9 +3692,9 @@ def _resolve_validated_env_plugin_root(
             harness_root=harness_root,
         )
     except (OSError, RuntimeError, ValueError) as exc:
-        if raw_plugin_env:
+        if raw_plugin_raw.strip():
             expanded_plugin_env, plugin_tilde_err = _expand_cli_tilde_path(
-                raw_plugin_env, env=environ
+                raw_plugin_raw, env=environ
             )
             if plugin_tilde_err is not None or expanded_plugin_env is None:
                 return (
@@ -3668,11 +3703,19 @@ def _resolve_validated_env_plugin_root(
                     f"{plugin_tilde_err or _forge_display_text(str(exc))}",
                     True,
                 )
-            if _has_unsafe_path_controls(str(expanded_plugin_env)):
+            expanded_plugin_env_str = str(expanded_plugin_env)
+            if _has_unsafe_path_controls(expanded_plugin_env_str):
                 return (
                     None,
                     "plugin root invalid: PACT_PLUGIN_ROOT expands to unsafe control characters: "
-                    f"{_forge_display_text(str(expanded_plugin_env))}",
+                    f"{_forge_display_text(expanded_plugin_env_str)}",
+                    True,
+                )
+            if any(ch != " " and ch.isspace() for ch in expanded_plugin_env_str):
+                return (
+                    None,
+                    "plugin root invalid: expanded PACT_PLUGIN_ROOT must not contain non-ASCII-space whitespace: "
+                    f"{_format_whitespace_display(expanded_plugin_env_str)}",
                     True,
                 )
             try:
@@ -3692,31 +3735,6 @@ def _resolve_validated_env_plugin_root(
                 return None, None, False
         return None, None, False
     return resolved, None, False
-
-
-def _check_padded_raw_path_not_symlink(
-    raw_text: str,
-    stripped: str,
-    *,
-    label: str,
-    env: Mapping[str, str] | None = None,
-    inspect_bound: int = 240,
-) -> str | None:
-    """Guard raw whitespace-padded paths against symlink/tilde smuggling before stripping."""
-    if raw_text == stripped:
-        return None
-    raw_expanded, raw_err = _expand_cli_tilde_path(raw_text, env=env)
-    if raw_err is None and stripped.startswith("~"):
-        _, raw_err = _expand_cli_tilde_path(stripped, env=env)
-    if raw_err is not None or raw_expanded is None:
-        return f"{label} {raw_err or 'cannot expand home directory'}"
-    try:
-        raw_is_symlink = raw_expanded.is_symlink()
-    except (OSError, RuntimeError, ValueError) as exc:
-        return f"{label} cannot be inspected: {_forge_display_text(str(exc), bound=inspect_bound)}"
-    if raw_is_symlink:
-        return f"{label} must not be a symlink: {_forge_display_text(raw_text)}"
-    return None
 
 
 def _lstat_non_symlink_dir(
@@ -4349,7 +4367,7 @@ def _preflight_antigravity_install_args(
                 label="--python",
             )
         except AntigravityInstallError as exc:
-            return None, _forge_display_text(str(exc), bound=1024)
+            return None, _sanitize_diagnostic_text(str(exc), bound=1024)
 
     normalized_plugin_root: Path | None = None
     raw_plugin_root = getattr(args, "plugin_root", None)
@@ -4478,7 +4496,7 @@ def _preflight_antigravity_install_args(
             except FileNotFoundError:
                 state_st = None
         except (AntigravityInstallError, ValueError, OSError) as exc:
-            return None, _forge_display_text(str(exc), bound=1024)
+            return None, _sanitize_diagnostic_text(str(exc), bound=1024)
         if state_st is not None and not stat.S_ISDIR(state_st.st_mode):
             return (
                 None,
@@ -4641,7 +4659,7 @@ def _cmd_install_antigravity(
             state_root=normalized.state_root,
         )
     except (AntigravityInstallError, PactHarnessError, OSError) as exc:
-        print(f"pact: {_forge_display_text(str(exc), bound=1024)}", file=sys.stderr)
+        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if getattr(args, "json", False):
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
@@ -4774,7 +4792,7 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
             antigravity_home=antigravity_home,
         )
     except (AntigravityInstallError, PactHarnessError, OSError) as exc:
-        print(f"pact: {_forge_display_text(str(exc), bound=1024)}", file=sys.stderr)
+        print(f"pact: {_sanitize_diagnostic_text(str(exc), bound=1024)}", file=sys.stderr)
         return EXIT_PROBLEM
     if getattr(args, "json", False):
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))

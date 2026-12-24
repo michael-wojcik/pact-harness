@@ -681,29 +681,64 @@ test('the bridge and Python resolve one state root from the same environment', (
     else process.env.PACT_HOME = previousPactHome;
   }
 
-  // COLD-R94-S2: DSH resolveStateRoot preserves trailing POSIX ASCII spaces
-  // verbatim, treats ASCII-space-only PACT_HOME as absent, and rejects leading
-  // whitespace or non-ASCII whitespace (including pure NBSP) in PACT_HOME and
-  // home with TypeError (matching Python's paths.resolve_state_root).
+  // COLD-R94-S2 / COLD-R95-S1 / R95-COD-S2 / R95-SEC-N1 / R95-TST-N2: DSH
+  // resolveStateRoot preserves trailing POSIX ASCII spaces verbatim, treats
+  // ASCII-space-only PACT_HOME as absent, rejects leading/non-ASCII whitespace
+  // (including U+001C-U+001F and U+0085 NEL) and unexpandable '~' prefixes in
+  // PACT_HOME, and enforces strict home validation lazily via resolveSafeHome.
   assert.equal(resolveStateRoot({ env: { PACT_HOME: custom + ' ' }, home }), custom + ' ');
   assert.equal(resolveStateRoot({ env: { PACT_HOME: '   ' }, home }), path.join(home, '.pact'));
-  for (const bad of ['\u00a0', custom + '\u00a0', ' ' + custom, custom + '\t']) {
+  assert.equal(resolveStateRoot({ env: { PACT_HOME: custom }, home: '' }), custom);
+  const badPactHomes = [
+    '\u00a0',
+    custom + '\u00a0',
+    ' ' + custom,
+    custom + '\t',
+    custom + '\u0085',
+    custom + '\u001f',
+    '~ ',
+    '~nosuchuser_r96_xyz/state',
+  ];
+  const rejectScript =
+    'import json, sys\n' +
+    'from pathlib import Path\n' +
+    'from pact_harness.paths import resolve_state_root\n' +
+    'try:\n' +
+    "    resolve_state_root(adapter='dsh', env=json.loads(sys.argv[1]), home=Path(sys.argv[2]))\n" +
+    'except (ValueError, RuntimeError):\n' +
+    "    print('REJECTED')\n";
+  for (const bad of badPactHomes) {
     assert.throws(
       () => resolveStateRoot({ env: { PACT_HOME: bad }, home }),
       TypeError,
-      'resolveStateRoot must reject invalid PACT_HOME whitespace: ' + JSON.stringify(bad),
+      'resolveStateRoot must reject invalid PACT_HOME: ' + JSON.stringify(bad),
     );
+    const pyOutcome = execFileSync(
+      python,
+      ['-c', rejectScript, JSON.stringify({ PACT_HOME: bad }), home],
+      { encoding: 'utf8', env: baseChildEnv },
+    ).trim();
+    assert.equal(pyOutcome, 'REJECTED', 'Python parity rejection for PACT_HOME=' + JSON.stringify(bad));
   }
-  assert.throws(
-    () => resolveStateRoot({ env: {}, home: home + '\u00a0' }),
-    TypeError,
-    'resolveStateRoot must reject NBSP home on fallback',
-  );
-  assert.throws(
-    () => resolveStateRoot({ env: { PACT_HOME: '~/state' }, home: home + '\u00a0' }),
-    TypeError,
-    'resolveStateRoot must reject NBSP home on tilde expansion',
-  );
+  for (const badHome of [
+    '',
+    '   ',
+    ' ' + home,
+    'rel/home',
+    home + '\u00a0',
+    home + '\u0085',
+    home + '\u001f',
+    home + '\x00',
+    123,
+  ]) {
+    for (const envCase of [{}, { PACT_HOME: '~' }, { PACT_HOME: '~/state' }]) {
+      assert.throws(
+        () => resolveStateRoot({ env: envCase, home: badHome }),
+        TypeError,
+        `resolveStateRoot must reject invalid home=${JSON.stringify(badHome)} for env=${JSON.stringify(envCase)}`,
+      );
+    }
+  }
 
   // F4: a null config value is absent, not an error; it falls back to PACT_HOME
   // and then the adapter default (base f01bbb1 behaviour).

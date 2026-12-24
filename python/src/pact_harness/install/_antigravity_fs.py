@@ -635,6 +635,10 @@ def normalize_antigravity_python(
                 f"{label} {normalized!r} not found on PATH{hint}"
             )
         _assert_no_unsafe_path_control(located, label, hint=hint)
+        if any(ch != " " and ch.isspace() for ch in located):
+            raise AntigravityInstallError(
+                f"PATH-resolved {label} must not contain non-ASCII-space whitespace: {located!r}{hint}"
+            )
         _assert_no_dot_segments(located, label, hint=hint)
         if not Path(located).is_absolute():
             raise AntigravityInstallError(

@@ -80,7 +80,6 @@ from .cli_antigravity import (  # noqa: F401 -- backwards-compatible re-exports
     _RecordAntigravityHookFlag,
     _UNSAFE_PATH_CONTROL_RE,
     _ancestors_root_owned_and_unwritable,
-    _check_padded_raw_path_not_symlink,
     _cmd_antigravity_hook,
     _cmd_install_antigravity,
     _cmd_uninstall_antigravity,
@@ -3226,9 +3225,16 @@ def _resolve_cli_plugin_root(
 def _resolve_cli_state_root(
     value: str | None, *, flag: str = "--state-root"
 ) -> tuple[Path | None, int | None]:
-    """Expand an explicit CLI state-root flag strictly via ``expand_tilde_path_strict()`` (COLD-R93-N1/R94-WARM-S4/COLD-R94-N1)."""
+    """Expand an explicit CLI state-root flag strictly via ``expand_tilde_path_strict()`` (COLD-R93-N1/R94-WARM-S4/COLD-R94-N1/R95-COD-N1)."""
     if value is None:
         return None, None
+    if _has_unsafe_path_controls(value):
+        print(
+            f"pact: invalid {flag}: must not contain NUL or control/bidi characters: "
+            f"{_forge_display_text(value, bound=240)}",
+            file=sys.stderr,
+        )
+        return None, EXIT_USAGE
     if any(ch != " " and ch.isspace() for ch in value):
         print(
             f"pact: invalid {flag}: must not contain non-ASCII-space whitespace: "

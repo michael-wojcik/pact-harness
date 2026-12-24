@@ -10698,6 +10698,12 @@ def test_r24_c_s1_install_antigravity_strips_and_rejects_blank_python(
         with pytest.raises(AntigravityInstallError, match="non-ASCII-space whitespace"):
             fs_mod.normalize_antigravity_python("~/bin/python3", scope="workspace")
 
+    # R95-SEC-S1: PATH-resolved executable containing non-ASCII whitespace fails closed.
+    with monkeypatch.context() as mp_which:
+        mp_which.setattr(fs_mod.shutil, "which", lambda *_a, **_kw: "/tmp/bin\u00a0dir/python3")
+        with pytest.raises(AntigravityInstallError, match="non-ASCII-space whitespace"):
+            fs_mod.normalize_antigravity_python("python3", scope="global")
+
     # 3) R61-C-S1: tilde expansion, invalid path/executable rejection, and tampered preserved python
     r61_home = tmp_path / "r61-home"
     r61_venv_py = r61_home / "myvenv" / "bin" / "python3"

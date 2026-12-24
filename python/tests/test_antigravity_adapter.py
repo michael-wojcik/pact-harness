@@ -26624,6 +26624,156 @@ def test_r52_to_r67_state_root_bad_home_tilde_containment_and_bridge_env_overrid
         assert shim_mod._validate_cli_overrides(["--state-root", "~/sub"]) is not None
         assert shim_mod._valid_python_setting("~/bin/python3") is False
 
+    # COLD-R95-B2 / R95-SEC-B1: 4-path subprocess parity for --config / HOME / plugin_dir /
+    # shadowed --config non-ASCII whitespace (both healthy shim and broken-import -I stdlib shim
+    # fail closed with {"decision":"deny"} even under mode="off", while clean mode="off" allows).
+    import shutil
+
+    r95_good_dir = tmp_path / "r95-good-dir"
+    r95_good_dir.mkdir()
+    r95_good_cfg = r95_good_dir / "pact-config.json"
+    r95_good_cfg.write_text(json.dumps({"mode": "off", "warmWorker": False}) + "\n", encoding="utf-8")
+
+    r95_nbsp_home = tmp_path / "home\u00a0space"
+    r95_nbsp_home.mkdir()
+    (r95_nbsp_home / "pact-config.json").write_text(
+        json.dumps({"mode": "off", "warmWorker": False}) + "\n", encoding="utf-8"
+    )
+
+    r95_nbsp_dir = tmp_path / "dir\u00a0name"
+    r95_nbsp_dir.mkdir()
+    r95_nbsp_cfg = r95_nbsp_dir / "pact-config.json"
+    r95_nbsp_cfg.write_text(json.dumps({"mode": "off", "warmWorker": False}) + "\n", encoding="utf-8")
+
+    r95_nbsp_plug = tmp_path / "plug\u00a0in"
+    (r95_nbsp_plug / "scripts").mkdir(parents=True)
+    r95_nbsp_plug_shim = r95_nbsp_plug / "scripts" / "pact-hook.py"
+    shutil.copy2(shim_script_r94, r95_nbsp_plug_shim)
+    (r95_nbsp_plug / "pact-config.json").write_text(
+        json.dumps({"mode": "off", "warmWorker": False}) + "\n", encoding="utf-8"
+    )
+
+    def _run_both_shims(
+        shim_file: Path,
+        argv_tail: list[str],
+        *,
+        extra_env: dict[str, str] | None = None,
+        cwd_path: Path | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for cmd_prefix, base_env in (
+            ([sys.executable, str(shim_file)], healthy_env_r94),
+            ([sys.executable, "-I", str(shim_file)], broken_env_r94),
+        ):
+            run_env = {**base_env, **(extra_env or {})}
+            proc = subprocess.run(
+                [*cmd_prefix, *argv_tail],
+                input=pretool_stdin_r94,
+                capture_output=True,
+                text=True,
+                env=run_env,
+                cwd=str(cwd_path) if cwd_path is not None else None,
+                check=False,
+            )
+            assert proc.returncode == 0, (argv_tail, cmd_prefix, proc.stderr)
+            results.append(json.loads(proc.stdout))
+        return results[0], results[1]
+
+    # Non-vacuous positive control: valid mode="off" config allows on both healthy & broken-import shims.
+    ok_h, ok_b = _run_both_shims(
+        shim_script_r94, ["--event", "PreToolUse", "--config", str(r95_good_cfg)]
+    )
+    assert ok_h["decision"] == "allow" and ok_b["decision"] == "allow", (ok_h, ok_b)
+
+    # (1) HOME="/tmp/.../home\u00a0space" + --config ~/pact-config.json -> deny on both shims & --help False
+    s1_h, s1_b = _run_both_shims(
+        shim_script_r94,
+        ["--event", "PreToolUse", "--config", "~/pact-config.json"],
+        extra_env={"HOME": str(r95_nbsp_home)},
+    )
+    assert s1_h["decision"] == "deny" and s1_b["decision"] == "deny", (s1_h, s1_b)
+    with monkeypatch.context() as mp_s1:
+        mp_s1.setenv("HOME", str(r95_nbsp_home))
+        assert (
+            bridge_mod.is_clean_hook_help_request(
+                ["--event", "PreToolUse", "--config", "~/pact-config.json", "--help"]
+            )
+            is False
+        )
+
+    # (2) Normal HOME + --config /tmp/.../dir\u00a0name/pact-config.json -> deny on both shims & --help False
+    s2_h, s2_b = _run_both_shims(
+        shim_script_r94, ["--event", "PreToolUse", "--config", str(r95_nbsp_cfg)]
+    )
+    assert s2_h["decision"] == "deny" and s2_b["decision"] == "deny", (s2_h, s2_b)
+    assert (
+        bridge_mod.is_clean_hook_help_request(
+            ["--event", "PreToolUse", "--config", str(r95_nbsp_cfg), "--help"]
+        )
+        is False
+    )
+
+    # (3) No --config, plugin dir itself contains \u00a0 (/tmp/.../plug\u00a0in/pact-config.json) -> deny on both
+    s3_h, s3_b = _run_both_shims(r95_nbsp_plug_shim, ["--event", "PreToolUse"])
+    assert s3_h["decision"] == "deny" and s3_b["decision"] == "deny", (s3_h, s3_b)
+
+    # (4) Shadowed --config <bad\u00a0dir>/pact-config.json --config <good_dir>/pact-config.json -> deny & --help False
+    s4_argv = [
+        "--event",
+        "PreToolUse",
+        "--config",
+        str(r95_nbsp_cfg),
+        "--config",
+        str(r95_good_cfg),
+    ]
+    s4_h, s4_b = _run_both_shims(shim_script_r94, s4_argv)
+    assert s4_h["decision"] == "deny" and s4_b["decision"] == "deny", (s4_h, s4_b)
+    assert bridge_mod.is_clean_hook_help_request([*s4_argv, "--help"]) is False
+
+    # (5) Shadowed relative --config ./pact-config.json inside NBSP CWD followed by valid --config -> deny & --help False
+    s5_argv = [
+        "--event",
+        "PreToolUse",
+        "--config",
+        "./pact-config.json",
+        "--config",
+        str(r95_good_cfg),
+    ]
+    s5_h, s5_b = _run_both_shims(shim_script_r94, s5_argv, cwd_path=r95_nbsp_dir)
+    assert s5_h["decision"] == "deny" and s5_b["decision"] == "deny", (s5_h, s5_b)
+    with monkeypatch.context() as mp_s5:
+        mp_s5.chdir(r95_nbsp_dir)
+        assert bridge_mod.is_clean_hook_help_request([*s5_argv, "--help"]) is False
+
+    # Direct ablation-proof checks for ~user NBSP, Path.home() NBSP, and post-expand --config NBSP.
+    with monkeypatch.context() as mp_user:
+        mp_user.setattr(
+            shim_mod.Path,
+            "expanduser",
+            lambda _self: Path("/tmp/pwd\u00a0user/pact-config.json"),
+        )
+        with pytest.raises(ValueError, match="unexpandable home prefix"):
+            shim_mod._expand_tilde_strict("~someuser/pact-config.json")
+    with monkeypatch.context() as mp_phome:
+        mp_phome.delenv("HOME", raising=False)
+        mp_phome.setattr(shim_mod.Path, "home", classmethod(lambda _cls: Path("/tmp/pwd\u00a0home")))
+        with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
+            shim_mod._resolve_safe_home()
+    with monkeypatch.context() as mp_cfg_post:
+        mp_cfg_post.setattr(
+            shim_mod,
+            "_expand_tilde_strict",
+            lambda _raw: Path("/tmp/post\u00a0exp/pact-config.json"),
+        )
+        assert shim_mod._safe_expand_config_path("~/pact-config.json") is None
+        mp_cfg_post.setattr(
+            bridge_mod,
+            "_expand_path_strict",
+            lambda _raw, **_kw: Path("/tmp/post\u00a0exp/pact-config.json"),
+        )
+        post_cfg_err = bridge_mod._validate_cli_config_value("~/pact-config.json")
+        assert post_cfg_err is not None and "non-ASCII-space whitespace" in post_cfg_err
+
     # ~//<abs> containment strictly inside $HOME + R53-C-S2 simulation path resolution hardening
     good_home = tmp_path / "good-home-r52"
     good_home.mkdir()
