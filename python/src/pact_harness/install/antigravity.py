@@ -2565,12 +2565,14 @@ def install_antigravity(
                 and include_skills
                 and has_bundled_protocols
                 and has_bundled_references
+                and effective_state_root is None
             )
             else antigravity_platform_notes(
                 include_mcp=include_mcp,
                 include_skills=include_skills,
                 has_bundled_protocols=has_bundled_protocols,
                 has_bundled_references=has_bundled_references,
+                state_root=effective_state_root,
             )
         )
         generated_agents: list[str] = []
@@ -2600,6 +2602,7 @@ def install_antigravity(
                     include_mcp=include_mcp,
                     include_skills=include_skills,
                     has_bundled_protocols=has_bundled_protocols,
+                    state_root=effective_state_root,
                 ),
             )
             generated_agents.append(agent_name)

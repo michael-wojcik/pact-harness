@@ -4098,13 +4098,28 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     assert mcp_pinned["env"]["PACT_HOME"] == str(pinned_state)
     assert mcp_pinned["env"]["CLAUDE_CONFIG_DIR"] == str(pinned_state)
 
-    # 3) COLD-R89-S2: _render_rules_md() keeps CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"
-    #    when unpinned (global & workspace) and emits pinned shlex.quote(state_root) with
-    #    safe CommonMark backtick fencing when --state-root is pinned or preserved; --reset restores unpinned.
+    # 3) COLD-R89-S2 / COLD-R92-S1: both rules/AGENTS.md and agents/pact-orchestrator.md keep
+    #    CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}" when unpinned (global & workspace) and emit
+    #    pinned shlex.quote(state_root) with safe CommonMark backtick fencing when --state-root
+    #    is pinned or preserved; --reset restores unpinned.
     unpinned_rules = res_unpinned.rules_path.read_text(encoding="utf-8")
     assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in unpinned_rules
     assert staged_state not in unpinned_rules
     assert len(unpinned_rules.encode("utf-8")) <= MAX_RULE_BYTES
+    unpinned_orch = (res_unpinned.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
+        encoding="utf-8"
+    )
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in unpinned_orch
+    assert staged_state not in unpinned_orch
+
+    # Full default install (include_mcp=True, include_skills=True) WITH explicit --state-root
+    # must NOT reuse unpinned playbook.platform_notes (kills removing `and effective_state_root is None`).
+    pinned_orch = (res_pinned.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
+        encoding="utf-8"
+    )
+    assert f"CLAUDE_CONFIG_DIR={shlex.quote(str(pinned_state))}" in pinned_orch
+    assert f"pins `stateRoot` to `{pinned_state}` in `pact-config.json`" in pinned_orch
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' not in pinned_orch
 
     ws_unpinned_dir = tmp_path / "ws-r89-s2-unpinned"
     ws_unpinned_dir.mkdir()
@@ -4115,6 +4130,12 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
         'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"'
         in res_ws_unpinned.rules_path.read_text(encoding="utf-8")
     )
+    ws_unpinned_orch = (res_ws_unpinned.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
+        encoding="utf-8"
+    )
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in ws_unpinned_orch
+    assert str(source.resolve()) not in ws_unpinned_orch
+    assert staged_state not in ws_unpinned_orch
 
     spaced_pinned_state = tmp_path / "path with spaces" / "pact-state"
     agy_spaced = tmp_path / "agy-r89-s2-spaced"
@@ -4130,8 +4151,14 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     assert f"pins `stateRoot` to `{spaced_pinned_state}`" in spaced_rules
     assert "${PACT_HOME:-$HOME/.pact}" not in spaced_rules
     assert len(spaced_rules.encode("utf-8")) <= MAX_RULE_BYTES
+    spaced_orch = (res_spaced.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
+        encoding="utf-8"
+    )
+    assert f"CLAUDE_CONFIG_DIR='{spaced_pinned_state}'" in spaced_orch
+    assert f"pins `stateRoot` to `{spaced_pinned_state}` in `pact-config.json`" in spaced_orch
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' not in spaced_orch
 
-    # Reinstall without state_root= preserves pinned stateRoot in rules/AGENTS.md
+    # Reinstall without state_root= preserves pinned stateRoot in both rules/AGENTS.md and agents/pact-orchestrator.md
     res_spaced_preserved = install_antigravity(
         source,
         scope="global",
@@ -4141,8 +4168,13 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     preserved_rules = res_spaced_preserved.rules_path.read_text(encoding="utf-8")
     assert f"CLAUDE_CONFIG_DIR='{spaced_pinned_state}'" in preserved_rules
     assert "${PACT_HOME:-$HOME/.pact}" not in preserved_rules
+    preserved_orch = (
+        res_spaced_preserved.plugin_dir / "agents" / "pact-orchestrator.md"
+    ).read_text(encoding="utf-8")
+    assert f"CLAUDE_CONFIG_DIR='{spaced_pinned_state}'" in preserved_orch
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' not in preserved_orch
 
-    # --reset clears pinned stateRoot and restores ${PACT_HOME:-$HOME/.pact}
+    # --reset clears pinned stateRoot and restores ${PACT_HOME:-$HOME/.pact} in both files
     res_spaced_reset = install_antigravity(
         source,
         scope="global",
@@ -4153,6 +4185,11 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     reset_rules = res_spaced_reset.rules_path.read_text(encoding="utf-8")
     assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in reset_rules
     assert str(spaced_pinned_state) not in reset_rules
+    reset_orch = (res_spaced_reset.plugin_dir / "agents" / "pact-orchestrator.md").read_text(
+        encoding="utf-8"
+    )
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' in reset_orch
+    assert str(spaced_pinned_state) not in reset_orch
 
     # Safe CommonMark code-span backtick fencing when pinned state_root contains backticks
     backtick_state = tmp_path / "dir`tick" / "pact-state"
@@ -4168,6 +4205,24 @@ def test_r5_b2_global_install_avoids_pact_home_split_brain_without_state_root(
     assert f"``{backtick_state}``" in bt_rules
     assert "${PACT_HOME:-$HOME/.pact}" not in bt_rules
     assert len(bt_rules.encode("utf-8")) <= MAX_RULE_BYTES
+    bt_orch = (res_bt.plugin_dir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    assert f"``CLAUDE_CONFIG_DIR='{backtick_state}'``" in bt_orch
+    assert f"``{backtick_state}``" in bt_orch
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' not in bt_orch
+
+    # _render_agent_md(..., platform_notes="", state_root=...) fallback forwards pinned stateRoot
+    from pact_harness.install.antigravity import _render_agent_md
+
+    orch_stub_persona = Persona(
+        name="pact-orchestrator", description="Orchestrator", body="Body.", source="orch.md"
+    )
+    fallback_pinned = _render_agent_md(
+        orch_stub_persona, platform_notes="", state_root=spaced_pinned_state
+    )
+    assert f"CLAUDE_CONFIG_DIR='{spaced_pinned_state}' (pinned stateRoot)." in fallback_pinned
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' not in fallback_pinned
+    fallback_unpinned = _render_agent_md(orch_stub_persona, platform_notes="", state_root=None)
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}".' in fallback_unpinned
 
 
 def test_r5_n2_shim_empty_event_flag_falls_back_to_stdin_peek_fail_closed(
@@ -5980,12 +6035,13 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert ".agents/plugins/pact/skills/pact-memory/scripts/cli.py" in ws_orch_md
     assert "{plugin_root}/" not in ws_orch_md
 
-    # COLD-R91-S1: Real workspace AND real global installs rewrite ALL {plugin_root}/hooks
-    # and {plugin_root}/commands/<name>.md refs across skills/ and protocols/ with 0 host-path
-    # leaks on workspace and all SKILL.md <= MAX_SKILL_BODY_BYTES.
+    # COLD-R91-S1 / COLD-R92-N1: Real workspace AND real global installs (with AND without
+    # --no-skills) rewrite ALL {plugin_root}/hooks and {plugin_root}/commands/<name>.md refs
+    # across agents/, skills/, protocols/, and reference/ with 0 host-path leaks on workspace
+    # and all SKILL.md <= MAX_SKILL_BODY_BYTES.
     g_r91_home = tmp_path / "agy-cold91-s1-global"
     g_r91_res = install_antigravity(source, scope="global", antigravity_home=g_r91_home)
-    src_resolved_str = str(source.resolve())
+    src_resolved_str = str(source.resolve()).rstrip("/")
     for scope_lbl, res_obj in (("workspace", ws_res), ("global", g_r91_res)):
         pdir_r91 = res_obj.plugin_dir
         exp_base = (
@@ -5993,7 +6049,7 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
             if scope_lbl == "workspace"
             else str(pdir_r91.resolve()).rstrip("/")
         )
-        for sub_name in ("skills", "protocols", "reference"):
+        for sub_name in ("agents", "skills", "protocols", "reference"):
             sub_dir = pdir_r91 / sub_name
             if not sub_dir.is_dir():
                 continue
@@ -6005,6 +6061,10 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
                     assert src_resolved_str not in md_txt, (scope_lbl, md_p)
         for stub_p in sorted((pdir_r91 / "skills").glob("*/SKILL.md")):
             assert stub_p.stat().st_size <= MAX_SKILL_BODY_BYTES, (scope_lbl, stub_p)
+        orch_r92 = (pdir_r91 / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+        assert f"{exp_base}/skills/pact-<name>/SKILL.md" in orch_r92, scope_lbl
+        assert "{plugin_root}/commands/" not in orch_r92, scope_lbl
+        assert "${PACT_PLUGIN_ROOT}/commands/" not in orch_r92, scope_lbl
         hh_full = (
             pdir_r91 / "skills" / "pact-handoff-harvest" / "references" / "full.md"
         ).read_text(encoding="utf-8")
@@ -6018,6 +6078,34 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         assert f"{exp_base}/hooks/shared/session_journal.py" in pp_proto, scope_lbl
         assert f"{exp_base}/skills/pact-<name>/SKILL.md" in pp_proto, scope_lbl
 
+    # COLD-R92-N1 (--no-skills): global and workspace --no-skills leave 0 {plugin_root}/commands/
+    # across ALL installed Markdown files and rewrite agents/pact-orchestrator.md cleanly.
+    g_ns_r92 = install_antigravity(
+        source,
+        scope="global",
+        antigravity_home=tmp_path / "agy-cold92-n1-noskills",
+        include_skills=False,
+    )
+    ws_ns_r92_dir = tmp_path / "ws-cold92-n1-noskills"
+    ws_ns_r92_dir.mkdir()
+    ws_ns_r92 = install_antigravity(
+        source,
+        scope="workspace",
+        target=ws_ns_r92_dir,
+        include_skills=False,
+    )
+    for ns_lbl, ns_res, exp_cmd_ref in (
+        ("global-no-skills", g_ns_r92, f"{src_resolved_str}/commands/<name>.md"),
+        ("workspace-no-skills", ws_ns_r92, "${PACT_PLUGIN_ROOT}/commands/<name>.md"),
+    ):
+        for md_p in sorted(ns_res.plugin_dir.rglob("*.md")):
+            md_txt = md_p.read_text(encoding="utf-8")
+            assert "{plugin_root}/commands/" not in md_txt, (ns_lbl, md_p)
+            if ns_lbl == "workspace-no-skills":
+                assert src_resolved_str not in md_txt, (ns_lbl, md_p)
+        ns_orch = (ns_res.plugin_dir / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+        assert exp_cmd_ref in ns_orch, (ns_lbl, exp_cmd_ref)
+
     # Direct _relativize_plugin_refs check: bundled hooks/ & skills/.../scripts/ rewrite while
     # hooks/hooks.json, scripts/*, and bare `{plugin_root}` stay unbundled/literal.
     from pact_harness.install.antigravity import _relativize_plugin_refs
@@ -6030,7 +6118,8 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
         '"{plugin_root}/hooks/hooks.json" and '
         '"{plugin_root}/scripts/check_pin_caps.py" and '
         "[proto]({plugin_root}/protocols/pact-variety.md) and "
-        "[cmd]({plugin_root}/commands/bootstrap.md)"
+        "[cmd]({plugin_root}/commands/bootstrap.md) and "
+        "read `{plugin_root}/commands/<name>.md`"
     )
     rel_v499_ws = _relativize_plugin_refs(
         v499_sample,
@@ -6048,7 +6137,17 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert '"${PACT_PLUGIN_ROOT}/scripts/check_pin_caps.py"' in rel_v499_ws
     assert "[proto](../../protocols/pact-variety.md)" in rel_v499_ws
     assert "[cmd](../../skills/pact-bootstrap/SKILL.md)" in rel_v499_ws
+    assert "read `.agents/plugins/pact/skills/pact-<name>/SKILL.md`" in rel_v499_ws
     assert "{plugin_root}/" not in rel_v499_ws
+
+    rel_v499_uninstalled = _relativize_plugin_refs(
+        "read `{plugin_root}/commands/<name>.md`",
+        source.resolve(),
+        portable_workspace=False,
+        installed_plugin_dir=None,
+        include_skills=True,
+    )
+    assert rel_v499_uninstalled == "read `skills/pact-<name>/SKILL.md`"
 
     rel_v499_ws_no_skills = _relativize_plugin_refs(
         v499_sample,
@@ -6059,6 +6158,8 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert '"${PACT_PLUGIN_ROOT}/hooks/shared/session_journal.py"' in rel_v499_ws_no_skills
     assert "sys.path.insert(0, '${PACT_PLUGIN_ROOT}/hooks')" in rel_v499_ws_no_skills
     assert ".agents/plugins/pact/hooks" not in rel_v499_ws_no_skills
+    assert "read `${PACT_PLUGIN_ROOT}/commands/<name>.md`" in rel_v499_ws_no_skills
+    assert "[cmd](${PACT_PLUGIN_ROOT}/commands/bootstrap.md)" in rel_v499_ws_no_skills
 
     fake_dest = tmp_path / "inst-v499-global"
     fake_dest.mkdir(parents=True, exist_ok=True)
@@ -6080,6 +6181,7 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert str(source.resolve()) not in rel_v499_global
     assert "[proto](../protocols/pact-variety.md)" in rel_v499_global
     assert "[cmd](../skills/pact-bootstrap/SKILL.md)" in rel_v499_global
+    assert f"read `{fake_dest.resolve()}/skills/pact-<name>/SKILL.md`" in rel_v499_global
 
     rel_v499_global_no_skills = _relativize_plugin_refs(
         v499_sample,
@@ -6090,6 +6192,8 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     )
     assert '"{plugin_root}/hooks/shared/session_journal.py"' in rel_v499_global_no_skills
     assert f"{fake_dest.resolve()}/hooks" not in rel_v499_global_no_skills
+    assert f"read `{src_resolved_str}/commands/<name>.md`" in rel_v499_global_no_skills
+    assert f"[cmd]({src_resolved_str}/commands/bootstrap.md)" in rel_v499_global_no_skills
 
     # Wrapped skill and wrapped/unwrapped commands: negative control, synthetic unwrapped
     # ${PACT_PLUGIN_ROOT} inline note, and borderline >24KB auto-wrap triggered by adding note.

@@ -135,8 +135,9 @@ def _default_orchestrator_notes(
     include_mcp: bool = True,
     include_skills: bool = True,
     has_bundled_protocols: bool = True,
+    state_root: str | Path | None = None,
 ) -> str:
-    """Fallback Antigravity orchestrator notes when compiled platform_notes is empty (R69-Cold-N1, R70-Cold-N1, R82-Cold-N2)."""
+    """Fallback Antigravity orchestrator notes when compiled platform_notes is empty (R69-Cold-N1, R70-Cold-N1, R82-Cold-N2, COLD-R92-S1)."""
     if include_skills:
         skill_map = (
             "Skill->/<skill> or read_file on skills/<skill>/SKILL.md "
@@ -157,6 +158,14 @@ def _default_orchestrator_notes(
         if include_skills
         else "- Bundled skills/commands were omitted (--no-skills); initialize session state manually and launch specialists via invoke_subagent.\n"
     )
+    pinned_state_str = str(state_root) if state_root is not None else ""
+    cli_helper_line = (
+        "- Prefix direct python3 helper CLI calls (pact_harvest.py, session_journal.py, pact-memory) "
+        f"with CLAUDE_CONFIG_DIR={shlex.quote(pinned_state_str)} (pinned stateRoot).\n"
+        if pinned_state_str
+        else "- Prefix direct python3 helper CLI calls (pact_harvest.py, session_journal.py, pact-memory) "
+        'with CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}".\n'
+    )
     coord_hint = (
         "(use the 11 MCP PACT Board tools or send_message)."
         if include_mcp
@@ -175,8 +184,7 @@ def _default_orchestrator_notes(
         "- ToolSearch does not exist on Antigravity; all tools are already loaded.\n"
         f"{mcp_note}"
         f"{startup_line}"
-        "- Prefix direct python3 helper CLI calls (pact_harvest.py, session_journal.py, pact-memory) "
-        'with CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}".\n'
+        f"{cli_helper_line}"
         "- Honest T2 limits: hooks.json wires all 6 host hooks (SessionStart, PreInvocation, "
         "PostInvocation, PreToolUse, PostToolUse, Stop); PostToolUse.result supplies run_command "
         "stdout/exit code while ask_question output stays unexposed; rootConversationId vs "
@@ -877,6 +885,7 @@ def _render_agent_md(
     include_mcp: bool = True,
     include_skills: bool = True,
     has_bundled_protocols: bool = True,
+    state_root: str | Path | None = None,
 ) -> str:
     """Render one Antigravity ``agents/<name>.md`` with valid YAML frontmatter."""
     name = _validate_safe_entry_name(persona.name, "agent")
@@ -908,6 +917,7 @@ def _render_agent_md(
             include_mcp=include_mcp,
             include_skills=include_skills,
             has_bundled_protocols=has_bundled_protocols,
+            state_root=state_root,
         )
         notes_block = platform_notes.strip() or default_notes
         body = f"{notes_block}\n\n{body}"
@@ -2388,6 +2398,22 @@ def _relativize_plugin_refs(
                 return f"skills/{skill_name}/SKILL.md"
 
             rewritten = cmd_re.sub(_replace_cmd_ref, rewritten)
+            cmd_skill_prefix = f"{installed_base}/skills" if installed_base else "skills"
+            cmd_placeholder_re = re.compile(rf"(?:{prefix_alt})/commands/<name>\.md")
+            rewritten = cmd_placeholder_re.sub(
+                lambda _match: f"{cmd_skill_prefix}/pact-<name>/SKILL.md",
+                rewritten,
+            )
+        else:
+            cmd_base = "${PACT_PLUGIN_ROOT}" if portable_workspace else root_str
+            if cmd_base:
+                cmd_noskills_re = re.compile(
+                    rf"(?:{prefix_alt})/commands/([A-Za-z0-9_-]+|<name>)\.md"
+                )
+                rewritten = cmd_noskills_re.sub(
+                    lambda match: f"{cmd_base}/commands/{match.group(1)}.md",
+                    rewritten,
+                )
         for subdir in relativized_subdirs:
             if has_root:
                 rewritten = rewritten.replace(f"{root_str}/{subdir}/", f"{subdir}/")

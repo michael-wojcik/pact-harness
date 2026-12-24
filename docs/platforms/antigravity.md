@@ -364,11 +364,12 @@ PACT Board** under `PACT_HOME/antigravity/board/projects/<project-hash>/`
 - **Direct CLI helpers (`F-31`):** On explicit `--state-root`-pinned installs
   (or installs preserving a pinned `stateRoot`), `pact-config.json` pins
   `stateRoot`, `mcp_config.json` pins both `PACT_HOME` and `CLAUDE_CONFIG_DIR`,
-  and generated `rules/AGENTS.md` emits the pinned
-  `CLAUDE_CONFIG_DIR=<shell-quoted stateRoot>` prefix for `pact_harvest.py`,
-  `session_journal.py`, and `pact-memory`. On unpinned installs,
-  `mcp_config.json` omits both env overrides (so MCP tools inherit runtime
-  `PACT_HOME` resolution) and generated `rules/AGENTS.md` emits
+  and generated `rules/AGENTS.md` and `agents/pact-orchestrator.md` emit the
+  pinned `CLAUDE_CONFIG_DIR=<shell-quoted stateRoot>` prefix for
+  `pact_harvest.py`, `session_journal.py`, and `pact-memory`. On unpinned
+  installs, `mcp_config.json` omits both env overrides (so MCP tools inherit
+  runtime `PACT_HOME` resolution) and generated `rules/AGENTS.md` and
+  `agents/pact-orchestrator.md` emit
   `CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"` so helper CLIs share the
   runtime state root with hooks and MCP tools instead of defaulting to
   `~/.claude`.

@@ -255,6 +255,26 @@ def test_antigravity_platform_notes_publish_v495_guidance(pin) -> None:
     assert "`protocols/`" not in minimal_with_skills
     assert "`reference/`" not in minimal_with_skills
 
+    # COLD-R92-S1: antigravity_platform_notes(state_root=...) propagates pinned stateRoot
+    # with shell quoting and CommonMark-safe backtick fencing, preserving exact default on None/"".
+    assert antigravity_platform_notes(state_root=None) == notes
+    assert antigravity_platform_notes(state_root="") == notes
+
+    plain_pinned = antigravity_platform_notes(state_root="/opt/pact-state")
+    assert "pins `stateRoot` to `/opt/pact-state` in `pact-config.json`" in plain_pinned
+    assert "`CLAUDE_CONFIG_DIR=/opt/pact-state`" in plain_pinned
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' not in plain_pinned
+
+    spaced_pinned = antigravity_platform_notes(state_root=Path("/tmp/my state/pact"))
+    assert "pins `stateRoot` to `/tmp/my state/pact` in `pact-config.json`" in spaced_pinned
+    assert "`CLAUDE_CONFIG_DIR='/tmp/my state/pact'`" in spaced_pinned
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' not in spaced_pinned
+
+    tick_pinned = antigravity_platform_notes(state_root="/tmp/dir`tick/state")
+    assert "pins `stateRoot` to ``/tmp/dir`tick/state`` in `pact-config.json`" in tick_pinned
+    assert "``CLAUDE_CONFIG_DIR='/tmp/dir`tick/state'``" in tick_pinned
+    assert 'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}"' not in tick_pinned
+
 
 def test_the_document_serialises(playbook, pin) -> None:
     payload = playbook.to_dict()

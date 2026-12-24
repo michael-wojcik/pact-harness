@@ -146,7 +146,8 @@ DECLARATIONS: tuple[ProseDeclaration, ...] = (
             "rewrite bundled skill script paths to portable repo-relative (workspace) or "
             "installed-plugin (global) paths and instruct operators to prefix CLI helpers "
             "(pact_harvest.py, session_journal.py, pact-memory) with "
-            'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}" so they share the active PACT state '
+            'CLAUDE_CONFIG_DIR="${PACT_HOME:-$HOME/.pact}" (or CLAUDE_CONFIG_DIR=<shell-quoted '
+            "stateRoot> on --state-root-pinned installs) so they share the active PACT state "
             "root. The pinned count covers every emitted body (135 = 2 persona occurrences + 133 "
             "non-excluded command occurrences at PACT 4.9.9)."
         ),
