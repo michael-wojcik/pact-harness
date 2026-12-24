@@ -1334,7 +1334,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     try:
         source = plugin_source()
     except (OSError, RuntimeError, ValueError):
-        source = "env" if (os.environ.get("PACT_PLUGIN_ROOT") or "").strip() else "vendored"
+        raw_env_pr = os.environ.get("PACT_PLUGIN_ROOT") or ""
+        source = (
+            "env"
+            if raw_env_pr.strip() or any(ch != " " and ch.isspace() for ch in raw_env_pr)
+            else "vendored"
+        )
     if root is None:
         errors.append("harness root not found (no harness/pact-pin.json above this package)")
     else:
@@ -3221,13 +3226,13 @@ def _resolve_cli_plugin_root(
 def _resolve_cli_state_root(
     value: str | None, *, flag: str = "--state-root"
 ) -> tuple[Path | None, int | None]:
-    """Expand an explicit CLI state-root flag strictly via ``expand_tilde_path_strict()`` (COLD-R93-N1)."""
+    """Expand an explicit CLI state-root flag strictly via ``expand_tilde_path_strict()`` (COLD-R93-N1/R94-WARM-S4/COLD-R94-N1)."""
     if value is None:
         return None, None
     if any(ch != " " and ch.isspace() for ch in value):
         print(
             f"pact: invalid {flag}: must not contain non-ASCII-space whitespace: "
-            f"{_forge_display_text(value, bound=240)}",
+            f"{repr(_sanitize_path_display(value, bound=240))}",
             file=sys.stderr,
         )
         return None, EXIT_USAGE
@@ -3240,18 +3245,27 @@ def _resolve_cli_state_root(
     if value != value.lstrip():
         print(
             f"pact: invalid {flag}: must not have leading whitespace: "
-            f"{_forge_display_text(value, bound=240)}",
+            f"{repr(_sanitize_path_display(value, bound=240))}",
             file=sys.stderr,
         )
         return None, EXIT_USAGE
     try:
-        return expand_tilde_path_strict(value), None
+        expanded = expand_tilde_path_strict(value)
     except (ValueError, RuntimeError, OSError) as exc:
         print(
             f"pact: invalid {flag}: {_forge_display_text(str(exc), bound=240)}",
             file=sys.stderr,
         )
         return None, EXIT_USAGE
+    expanded_str = str(expanded)
+    if any(ch != " " and ch.isspace() for ch in expanded_str):
+        print(
+            f"pact: invalid {flag}: expanded path must not contain non-ASCII-space whitespace: "
+            f"{repr(_sanitize_path_display(expanded_str, bound=240))}",
+            file=sys.stderr,
+        )
+        return None, EXIT_USAGE
+    return expanded, None
 
 
 def _load_surface_document(reference: str) -> dict[str, Any]:

@@ -10530,24 +10530,33 @@ def test_r24_c_s1_install_antigravity_strips_and_rejects_blank_python(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """R24-C-S1: install_antigravity() rejects blank python and strips leading/trailing spaces across mcp_config.json, pact-config.json, and hooks.json."""
+    """R24-C-S1 / COLD-R94-S3 / COLD-R94-B1: install_antigravity() rejects blank, non-ASCII whitespace, and padded python, preserves trailing-space destinations without clobbering siblings, and enforces post-expand NBSP guards."""
     source = pin_plugin_root()
 
-    # 1) Blank or whitespace-only python raises AntigravityInstallError
-    for blank_py in ("", "   "):
-        with pytest.raises(AntigravityInstallError, match="--python must not be empty"):
+    # 1) Blank, non-ASCII whitespace, and leading/trailing padded python raise AntigravityInstallError
+    for bad_py, err_pat in (
+        ("", "--python must not be empty"),
+        ("   ", "--python must not be empty"),
+        ("\u00a0", "non-ASCII-space whitespace"),
+        ("/tmp/my\u00a0venv/python3", "non-ASCII-space whitespace"),
+        (f"  {sys.executable}  ", "leading or trailing whitespace"),
+        (f"{sys.executable} ", "leading or trailing whitespace"),
+        (" python3", "leading or trailing whitespace"),
+        ("  python3  ", "leading or trailing whitespace"),
+    ):
+        with pytest.raises(AntigravityInstallError, match=err_pat):
             install_antigravity(
                 source,
-                antigravity_home=tmp_path / f"agy-blank-{len(blank_py)}",
-                python=blank_py,
+                antigravity_home=tmp_path / f"agy-bad-py-{abs(hash(bad_py))}",
+                python=bad_py,
                 include_skills=False,
             )
 
-    # 2) Leading/trailing spaces on python are stripped before writing all 3 artifacts (global & workspace)
+    # 2) Clean python writes cleanly across all 3 artifacts (global & workspace)
     res_global = install_antigravity(
         source,
-        antigravity_home=tmp_path / "agy-padded-global",
-        python=f"  {sys.executable}  ",
+        antigravity_home=tmp_path / "agy-clean-global",
+        python=sys.executable,
         include_skills=False,
     )
     cfg_g = json.loads(res_global.config_path.read_text(encoding="utf-8"))
@@ -10570,15 +10579,22 @@ def test_r24_c_s1_install_antigravity_strips_and_rejects_blank_python(
     for cmd in g_cmds:
         assert cmd == cmd.strip()
         assert not cmd.startswith(" ")
-        assert f"  {sys.executable}" not in cmd and f"{sys.executable}  " not in cmd
 
-    ws_target = tmp_path / "ws-padded"
+    ws_target = tmp_path / "ws-clean-py"
     ws_target.mkdir()
+    with pytest.raises(AntigravityInstallError, match="leading or trailing whitespace"):
+        install_antigravity(
+            source,
+            scope="workspace",
+            target=ws_target,
+            python="  python3  ",
+            include_skills=False,
+        )
     res_ws = install_antigravity(
         source,
         scope="workspace",
         target=ws_target,
-        python="  python3  ",
+        python="python3",
         include_skills=False,
     )
     cfg_w = json.loads(res_ws.config_path.read_text(encoding="utf-8"))
@@ -10590,6 +10606,97 @@ def test_r24_c_s1_install_antigravity_strips_and_rejects_blank_python(
     assert len(w_cmds) == 6
     for cmd in w_cmds:
         assert cmd.startswith("python3 ")
+
+    # COLD-R94-B1: ANTIGRAVITY_CONFIG_DIR / --antigravity-home / --target fail closed on
+    # non-ASCII whitespace & leading whitespace, keep pure ASCII ANTIGRAVITY_CONFIG_DIR fallback,
+    # and preserve trailing POSIX ASCII spaces verbatim on install + uninstall without touching siblings.
+    r94_home_fallback = tmp_path / "r94-home-fallback"
+    r94_home_fallback.mkdir()
+    for bad_cfg_dir, pat_cfg in (
+        ("\u00a0", "non-ASCII-space whitespace"),
+        ("\u3000", "non-ASCII-space whitespace"),
+        (" /tmp/agy-lead", "leading whitespace"),
+    ):
+        with pytest.raises(AntigravityInstallError, match=pat_cfg):
+            resolve_antigravity_home(
+                env={"ANTIGRAVITY_CONFIG_DIR": bad_cfg_dir}, home=r94_home_fallback
+            )
+    assert (
+        resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": "   "}, home=r94_home_fallback)
+        == r94_home_fallback / ".gemini" / "config"
+    )
+    for bad_dest, pat_dest in (
+        ("\u00a0", "non-ASCII-space whitespace"),
+        (f"{tmp_path}/bad\u00a0dest", "non-ASCII-space whitespace"),
+        (f" {tmp_path}/lead-dest", "leading whitespace"),
+    ):
+        with pytest.raises(AntigravityInstallError, match=pat_dest):
+            install_antigravity(source, antigravity_home=bad_dest, include_skills=False)
+        with pytest.raises(AntigravityInstallError, match=pat_dest):
+            install_antigravity(source, scope="workspace", target=bad_dest, include_skills=False)
+
+    # Trailing-space global home & workspace target stay strictly isolated from unsuffixed siblings.
+    sib_agy = tmp_path / "agy-sib"
+    sib_agy_sentinel = sib_agy / "plugins" / PLUGIN_NAME / "user-sentinel.txt"
+    sib_agy_sentinel.parent.mkdir(parents=True)
+    sib_agy_sentinel.write_text("KEEP-AGY-SIBLING\n", encoding="utf-8")
+    trail_agy = tmp_path / "agy-sib "
+    res_trail_agy = install_antigravity(
+        source, scope="global", antigravity_home=str(trail_agy), include_skills=False
+    )
+    assert res_trail_agy.plugin_dir == trail_agy / "plugins" / PLUGIN_NAME
+    assert sib_agy_sentinel.read_text(encoding="utf-8") == "KEEP-AGY-SIBLING\n"
+    un_trail_agy = uninstall_antigravity(scope="global", antigravity_home=str(trail_agy))
+    assert un_trail_agy.removed is True
+    assert not (trail_agy / "plugins" / PLUGIN_NAME).exists()
+    assert sib_agy_sentinel.read_text(encoding="utf-8") == "KEEP-AGY-SIBLING\n"
+
+    sib_ws = tmp_path / "repo-sib"
+    sib_ws_sentinel = sib_ws / ".agents" / "plugins" / PLUGIN_NAME / "user-sentinel.txt"
+    sib_ws_sentinel.parent.mkdir(parents=True)
+    sib_ws_sentinel.write_text("KEEP-WS-SIBLING\n", encoding="utf-8")
+    trail_ws = tmp_path / "repo-sib "
+    trail_ws.mkdir()
+    res_trail_ws = install_antigravity(
+        source, scope="workspace", target=str(trail_ws), include_skills=False
+    )
+    assert res_trail_ws.plugin_dir == trail_ws / ".agents" / "plugins" / PLUGIN_NAME
+    assert sib_ws_sentinel.read_text(encoding="utf-8") == "KEEP-WS-SIBLING\n"
+    un_trail_ws = uninstall_antigravity(scope="workspace", target=str(trail_ws))
+    assert un_trail_ws.removed is True
+    assert not (trail_ws / ".agents" / "plugins" / PLUGIN_NAME).exists()
+    assert sib_ws_sentinel.read_text(encoding="utf-8") == "KEEP-WS-SIBLING\n"
+
+    # R94-TST-S1: post-tilde-expansion NBSP defense-in-depth guards in _antigravity_fs (kills R94-M5b, M5c).
+    from pact_harness.install import _antigravity_fs as fs_mod
+
+    with monkeypatch.context() as mp_fs_exp:
+        mp_fs_exp.setattr(
+            fs_mod,
+            "_safe_expanduser",
+            lambda _raw, _label, **_kw: Path("/tmp/exp\u00a0home/sub"),
+        )
+        mp_fs_exp.setattr(
+            fs_mod,
+            "resolve_safe_home",
+            lambda **_kw: Path("/tmp/exp\u00a0home"),
+        )
+        with pytest.raises(AntigravityInstallError, match="non-ASCII-space whitespace"):
+            fs_mod._normalize_config_path("~/sub", "stateRoot")
+        with pytest.raises(AntigravityInstallError, match="non-ASCII-space whitespace"):
+            fs_mod._parse_optional_path_field(
+                {"stateRoot": "~/sub"}, ("stateRoot",), tmp_path / CONFIG_NAME, require_absolute=True
+            )
+        with pytest.raises(AntigravityInstallError, match="non-ASCII-space whitespace"):
+            fs_mod.resolve_antigravity_home(env={"ANTIGRAVITY_CONFIG_DIR": "~user/cfg"})
+        with pytest.raises(AntigravityInstallError, match="non-ASCII-space whitespace"):
+            fs_mod.resolve_antigravity_home(env={})
+        with pytest.raises(AntigravityInstallError, match="non-ASCII-space whitespace"):
+            fs_mod._resolve_base_and_destination(scope="global", antigravity_home="~/agy")
+        with pytest.raises(AntigravityInstallError, match="non-ASCII-space whitespace"):
+            fs_mod._resolve_base_and_destination(scope="workspace", target="~/ws")
+        with pytest.raises(AntigravityInstallError, match="non-ASCII-space whitespace"):
+            fs_mod.normalize_antigravity_python("~/bin/python3", scope="workspace")
 
     # 3) R61-C-S1: tilde expansion, invalid path/executable rejection, and tampered preserved python
     r61_home = tmp_path / "r61-home"

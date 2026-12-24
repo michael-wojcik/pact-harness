@@ -46,6 +46,18 @@ def test_pact_home_wins(tmp_path: Path) -> None:
             paths.dev_link_file(env={"PACT_HOME": bad_val})
         assert paths.read_dev_link(env={"PACT_HOME": bad_val}) is None
 
+    # Cold r94 OQ #2: PACT_DEV_LINK shares _resolve_raw_env_override() semantics.
+    trailing_dev_link = tmp_path / "dev-link.json "
+    assert paths.dev_link_file(env={"PACT_DEV_LINK": str(trailing_dev_link)}) == trailing_dev_link
+    assert (
+        paths.dev_link_file(env={"PACT_DEV_LINK": "   ", "HOME": str(tmp_path)})
+        == tmp_path / ".pact" / "pact-harness" / "dev-link.json"
+    )
+    for bad_dl in (f" {tmp_path / 'dl.json'}", f"{tmp_path / 'dl.json'}\u00a0", "\u00a0"):
+        with pytest.raises(ValueError):
+            paths.dev_link_file(env={"PACT_DEV_LINK": bad_dl})
+        assert paths.read_dev_link(env={"PACT_DEV_LINK": bad_dl}) is None
+
 
 def test_pact_home_expands_tilde(tmp_path: Path) -> None:
     state = paths.resolve_state_root(adapter="dsh", env={"PACT_HOME": "~/state"}, home=tmp_path)
@@ -125,6 +137,16 @@ def test_kimi_code_home_expands_tilde_and_defaults_independently(tmp_path: Path)
     assert paths.resolve_kimi_code_home(env={"KIMI_CODE_HOME": "~/kimi"}, home=tmp_path) == tmp_path / "kimi"
     assert paths.resolve_kimi_code_home(env={}, home=tmp_path) == tmp_path / ".kimi-code"
     assert paths.resolve_state_root(adapter="kimi-code", env={}, home=tmp_path).path == tmp_path / ".pact"
+    # Cold r94 OQ #2: KIMI_CODE_HOME preserves trailing ASCII space, treats ASCII-space-only
+    # as unset, and rejects leading/non-ASCII whitespace (including pure NBSP).
+    trailing_kimi = tmp_path / "kimi "
+    assert paths.resolve_kimi_code_home(env={"KIMI_CODE_HOME": str(trailing_kimi)}, home=tmp_path) == trailing_kimi
+    assert paths.resolve_kimi_code_home(env={"KIMI_CODE_HOME": "   "}, home=tmp_path) == tmp_path / ".kimi-code"
+    for bad_kimi in (f" {tmp_path / 'kimi'}", f"{tmp_path / 'kimi'}\u00a0", "\u00a0"):
+        with pytest.raises(ValueError):
+            paths.resolve_kimi_code_home(env={"KIMI_CODE_HOME": bad_kimi}, home=tmp_path)
+        with pytest.raises(ValueError):
+            paths.resolve_state_root(adapter="kimi-code", env={"KIMI_CODE_HOME": bad_kimi}, home=tmp_path)
 
 
 def test_memory_dir_is_pinned_to_home_not_state_root(tmp_path: Path) -> None:
@@ -317,9 +339,15 @@ def test_plugin_root_override_wins(
             with pytest.raises(ValueError):
                 paths.resolve_backlog_dir()
 
-    # R55-W-N1: explicit relative/leading-space/NUL home= is symmetrically rejected across
-    # resolve_kimi_code_home, resolve_state_root, resolve_memory_dir, and resolve_backlog_dir.
-    for bad_explicit_home in (Path("relative-home"), Path(" /tmp/evil"), Path("/tmp/bad\x00home")):
+    # R55-W-N1 + R94-WARM-S4: explicit relative/leading-space/NUL/NBSP home= and env/ambient/Path.home
+    # non-ASCII whitespace are symmetrically rejected across all path resolvers and ~user expansion.
+    for bad_explicit_home in (
+        Path("relative-home"),
+        Path(" /tmp/evil"),
+        Path("/tmp/bad\x00home"),
+        Path("\u00a0"),
+        Path(f"{tmp_path}\u00a0"),
+    ):
         with pytest.raises(ValueError):
             paths.resolve_kimi_code_home(env={}, home=bad_explicit_home)
         with pytest.raises(ValueError):
@@ -330,6 +358,38 @@ def test_plugin_root_override_wins(
             paths.resolve_memory_dir(home=bad_explicit_home)
         with pytest.raises(ValueError):
             paths.resolve_backlog_dir(home=bad_explicit_home)
+
+    for nbsp_home in ("\u00a0", f"{tmp_path}\u00a0", f"{tmp_path}\t"):
+        with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
+            paths.resolve_safe_home(env={"HOME": nbsp_home})
+        with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
+            paths.expand_tilde_path_strict("~/state", env={"HOME": nbsp_home})
+        with monkeypatch.context() as mp_nbsp:
+            mp_nbsp.setenv("HOME", nbsp_home)
+            with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
+                paths.resolve_safe_home(env={})
+        with monkeypatch.context() as mp_phome:
+            mp_phome.delenv("HOME", raising=False)
+            mp_phome.setattr(Path, "home", classmethod(lambda cls, _h=nbsp_home: cls(_h)))
+            with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
+                paths.resolve_safe_home(env={})
+
+    with monkeypatch.context() as mp_user:
+        mp_user.setattr(paths.os.path, "expanduser", lambda _raw: f"{tmp_path}\u00a0/state")
+        with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
+            paths.expand_tilde_path_strict("~alice/state", env={"HOME": str(explicit_home)})
+
+    # Cold r94 OQ #2: PACT_PLUGIN_ROOT preserves trailing ASCII space, treats ASCII-space-only
+    # as unset, and rejects leading/non-ASCII whitespace in resolve_plugin_root & plugin_source.
+    trailing_plugin = tmp_path / "plugin-root "
+    assert paths.resolve_plugin_root(env={"PACT_PLUGIN_ROOT": str(trailing_plugin)}) == trailing_plugin
+    assert paths.plugin_source(env={"PACT_PLUGIN_ROOT": str(trailing_plugin)}) == "env"
+    assert paths.plugin_source(env={"PACT_PLUGIN_ROOT": "   ", "HOME": str(explicit_home)}) == "vendored"
+    for bad_pr in (f" {tmp_path}", f"{tmp_path}\u00a0", "\u00a0"):
+        with pytest.raises(ValueError):
+            paths.resolve_plugin_root(env={"PACT_PLUGIN_ROOT": bad_pr})
+        with pytest.raises(ValueError):
+            paths.plugin_source(env={"PACT_PLUGIN_ROOT": bad_pr})
 
     # R57-C-N1: unified pure-stdlib is_cwd_or_home guards filesystem root, CWD,
     # valid HOME, and rejects relative HOME via resolve_safe_home().

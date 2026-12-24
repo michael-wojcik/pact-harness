@@ -102,6 +102,11 @@ def _sanitize_path_display(raw: object, *, bound: int = 512) -> str:
     return cleaned[: bound - len(suffix)] + suffix
 
 
+def _format_whitespace_display(raw: object, *, bound: int = 240) -> str:
+    """Render a rejected whitespace string safely via repr() without stripping spaces (COLD-R94-N1)."""
+    return repr(_sanitize_path_display(raw, bound=bound))
+
+
 def _forge_display_text(raw: object, *, bound: int = 240) -> str:
     """One sanitized, bounded display line of unparseable record text."""
     if not isinstance(raw, str):
@@ -634,7 +639,7 @@ def _validate_antigravity_mcp_command(
         return (
             None,
             f"{prefix} must not have leading or trailing "
-            f"whitespace: {_forge_display_text(command)}",
+            f"whitespace: {_format_whitespace_display(command)}",
         )
     cleaned = command
     raw_segments = re.split(r"[/\\]", cleaned)
@@ -643,19 +648,19 @@ def _validate_antigravity_mcp_command(
     ):
         return (
             None,
-            f"{_forge_display_text(cleaned)} must not contain '.' or '..' segments",
+            f"{_sanitize_path_display(cleaned, bound=240)} must not contain '.' or '..' segments",
         )
     cmd_path = Path(cleaned)
     if not ANTIGRAVITY_PYTHON_BASENAME_RE.fullmatch(cmd_path.name):
         return (
             None,
-            f"{_forge_display_text(cleaned)} is not an allowed Python interpreter",
+            f"{_sanitize_path_display(cleaned, bound=240)} is not an allowed Python interpreter",
         )
     if cmd_path.is_absolute():
         if not os.path.isfile(cleaned) or not os.access(cleaned, os.X_OK):
             return (
                 None,
-                f"{_forge_display_text(cleaned)} is missing or not executable",
+                f"{_sanitize_path_display(cleaned, bound=240)} is missing or not executable",
             )
         candidate_exec = cleaned
     else:
@@ -878,7 +883,7 @@ def _validate_antigravity_mcp_env_state_path(
         return (
             None,
             f"mcp_config.json pact server {env_key} must not contain non-ASCII-space "
-            f"whitespace: {_forge_display_text(raw_val)}",
+            f"whitespace: {_format_whitespace_display(raw_val)}",
         )
     if not raw_val.strip():
         return None, f"mcp_config.json pact server {env_key} must be non-empty"
@@ -886,7 +891,7 @@ def _validate_antigravity_mcp_env_state_path(
         return (
             None,
             f"mcp_config.json pact server {env_key} must not have leading whitespace: "
-            f"{_forge_display_text(raw_val)}",
+            f"{_format_whitespace_display(raw_val)}",
         )
 
     from .adapters.antigravity_bridge import optional_path as _opt_env_path
@@ -895,69 +900,50 @@ def _validate_antigravity_mcp_env_state_path(
         normalize_config_path as _norm_env_path,
     )
 
-    def _validate_variant(
-        candidate_raw: str, *, require_existing_dir: bool
-    ) -> tuple[Path | None, str | None]:
-        try:
-            _opt_env_path(
-                candidate_raw,
-                f"mcp_config.json {env_key}",
-                reject_dot_segments=True,
-                reject_symlink=True,
-                require_absolute=True,
-                env=env,
-            )
-            expanded_path = _norm_env_path(
-                candidate_raw,
-                f"mcp_config.json {env_key}",
-                env=env,
-            )
-        except (_AgEnvInstallErr, ValueError, OSError) as exc:
-            return None, _forge_display_text(str(exc))
-        try:
-            st = os.lstat(expanded_path)
-        except FileNotFoundError:
-            if require_existing_dir:
-                return (
-                    None,
-                    f"mcp_config.json pact server {env_key} with trailing whitespace "
-                    f"must name an existing directory: {_forge_display_text(raw_val)}",
-                )
-            return expanded_path, None
-        except OSError as exc:
-            return (
-                None,
-                f"mcp_config.json pact server {env_key} cannot be inspected: "
-                f"{_forge_display_text(str(exc))}",
-            )
-        if stat.S_ISLNK(st.st_mode):
-            return (
-                None,
-                f"mcp_config.json pact server {env_key} must not be a symlink: "
-                f"{_forge_display_text(candidate_raw)}",
-            )
-        if not stat.S_ISDIR(st.st_mode):
-            return (
-                None,
-                f"mcp_config.json pact server {env_key} exists and is not a directory: "
-                f"{_forge_display_text(candidate_raw)}",
-            )
-        return expanded_path, None
-
-    has_trailing_spaces = raw_val != raw_val.strip()
-    expanded_raw, raw_err = _validate_variant(
-        raw_val, require_existing_dir=has_trailing_spaces
-    )
-    if raw_err is not None or expanded_raw is None:
-        return None, raw_err or f"mcp_config.json pact server {env_key} is invalid"
-
-    if has_trailing_spaces:
-        _, stripped_err = _validate_variant(
-            raw_val.strip(), require_existing_dir=False
+    try:
+        _opt_env_path(
+            raw_val,
+            f"mcp_config.json {env_key}",
+            reject_dot_segments=True,
+            reject_symlink=True,
+            require_absolute=True,
+            env=env,
         )
-        if stripped_err is not None:
-            return None, stripped_err
-
+        expanded_raw = _norm_env_path(
+            raw_val,
+            f"mcp_config.json {env_key}",
+            env=env,
+        )
+    except (_AgEnvInstallErr, ValueError, OSError) as exc:
+        return None, _forge_display_text(str(exc))
+    if any(ch != " " and ch.isspace() for ch in str(expanded_raw)):
+        return (
+            None,
+            f"mcp_config.json pact server {env_key} expanded path must not contain "
+            f"non-ASCII-space whitespace: {_format_whitespace_display(str(expanded_raw))}",
+        )
+    try:
+        st = os.lstat(expanded_raw)
+    except FileNotFoundError:
+        return expanded_raw, None
+    except OSError as exc:
+        return (
+            None,
+            f"mcp_config.json pact server {env_key} cannot be inspected: "
+            f"{_forge_display_text(str(exc))}",
+        )
+    if stat.S_ISLNK(st.st_mode):
+        return (
+            None,
+            f"mcp_config.json pact server {env_key} must not be a symlink: "
+            f"{_sanitize_path_display(raw_val, bound=240)}",
+        )
+    if not stat.S_ISDIR(st.st_mode):
+        return (
+            None,
+            f"mcp_config.json pact server {env_key} exists and is not a directory: "
+            f"{_sanitize_path_display(raw_val, bound=240)}",
+        )
     return expanded_raw, None
 
 
@@ -1951,6 +1937,20 @@ def _doctor_antigravity_plugin_with_paths(
     config_state_root_invalid = False
 
     raw_env_agy = environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
+    if any(ch != " " and ch.isspace() for ch in raw_env_agy):
+        payload["plugin_dir"] = _sanitize_path_display(raw_env_agy, bound=512)
+        errors.append(
+            "antigravity_home_invalid: ANTIGRAVITY_CONFIG_DIR must not contain "
+            f"non-ASCII-space whitespace: {_format_whitespace_display(raw_env_agy)}"
+        )
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+    if raw_env_agy.strip() and raw_env_agy != raw_env_agy.lstrip():
+        payload["plugin_dir"] = _sanitize_path_display(raw_env_agy, bound=512)
+        errors.append(
+            "antigravity_home_invalid: ANTIGRAVITY_CONFIG_DIR must not have leading "
+            f"whitespace: {_format_whitespace_display(raw_env_agy)}"
+        )
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     try:
         agy_home = resolve_antigravity_home(env=environ)
     except AntigravityInstallError as exc:
@@ -1969,28 +1969,6 @@ def _doctor_antigravity_plugin_with_paths(
             f"antigravity_home_invalid: {_forge_display_text(str(plugin_dir))} contains NUL byte"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
-
-    # R12-B2 / R51-S2: refuse unexpandable/relative/empty-HOME tilde or direct/padded
-    # symlink on ANTIGRAVITY_CONFIG_DIR / agy_home BEFORE inspecting plugins/ or spawning MCP.
-    if raw_env_agy and raw_env_agy != raw_env_agy.strip():
-        raw_env_stripped = raw_env_agy.strip()
-        raw_env_expanded, raw_env_err = _expand_cli_tilde_path(raw_env_agy, env=environ)
-        if raw_env_err is None and raw_env_stripped.startswith("~"):
-            _, raw_env_err = _expand_cli_tilde_path(raw_env_stripped, env=environ)
-        if raw_env_err is not None or raw_env_expanded is None:
-            errors.append(
-                f"antigravity_home_invalid: ANTIGRAVITY_CONFIG_DIR {raw_env_err or 'cannot expand home directory'}"
-            )
-            return payload, _AntigravityPluginPaths(effective_state_root=state_root)
-        try:
-            raw_env_is_symlink = raw_env_expanded.is_symlink()
-        except (OSError, RuntimeError, ValueError):
-            raw_env_is_symlink = False
-        if raw_env_is_symlink:
-            errors.append(
-                f"antigravity_home_symlink: {_forge_display_text(raw_env_agy)} is a symlink"
-            )
-            return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
     if agy_home.is_symlink():
         errors.append(
@@ -2377,6 +2355,13 @@ def _doctor_antigravity_plugin_with_paths(
                             f"control characters: {_forge_display_text(raw_cfg_python)}"
                         )
                     config_valid = False
+                elif any(ch != " " and ch.isspace() for ch in raw_cfg_python):
+                    if not parse_python_failed:
+                        errors.append(
+                            "antigravity_config_invalid: pact-config.json python must not contain "
+                            f"non-ASCII-space whitespace: {_format_whitespace_display(raw_cfg_python)}"
+                        )
+                    config_valid = False
                 elif not raw_cfg_python.strip():
                     if not parse_python_failed:
                         errors.append(
@@ -2388,7 +2373,7 @@ def _doctor_antigravity_plugin_with_paths(
                     if not parse_python_failed:
                         errors.append(
                             "antigravity_config_invalid: pact-config.json python must not have leading "
-                            f"or trailing whitespace: {_forge_display_text(raw_cfg_python)}"
+                            f"or trailing whitespace: {_format_whitespace_display(raw_cfg_python)}"
                         )
                     config_valid = False
                 else:
@@ -2398,13 +2383,13 @@ def _doctor_antigravity_plugin_with_paths(
                     if raw_cfg_python.endswith(sep_suffixes):
                         py_candidate = None
                         py_pre_err = (
-                            f"pact-config.json python {_forge_display_text(raw_cfg_python)} "
+                            f"pact-config.json python {_sanitize_path_display(raw_cfg_python, bound=240)} "
                             "must not have a trailing separator"
                         )
                     elif _has_dot_segments(raw_cfg_python):
                         py_candidate = None
                         py_pre_err = (
-                            f"pact-config.json python {_forge_display_text(raw_cfg_python)} "
+                            f"pact-config.json python {_sanitize_path_display(raw_cfg_python, bound=240)} "
                             "must not contain '.' or '..' segments"
                         )
                     elif raw_cfg_python.startswith("~"):
@@ -2424,6 +2409,12 @@ def _doctor_antigravity_plugin_with_paths(
                                 py_pre_err = (
                                     "pact-config.json python expanded path contains unsafe "
                                     f"control characters: {_forge_display_text(expanded_py_str)}"
+                                )
+                            elif any(ch != " " and ch.isspace() for ch in expanded_py_str):
+                                py_candidate = None
+                                py_pre_err = (
+                                    "pact-config.json python expanded path must not contain "
+                                    f"non-ASCII-space whitespace: {_format_whitespace_display(expanded_py_str)}"
                                 )
                             elif expanded_py_str.endswith(sep_suffixes):
                                 py_candidate = None
@@ -3611,22 +3602,24 @@ def _resolve_validated_env_plugin_root(
             f"{_forge_display_text(raw_plugin_raw)}",
             True,
         )
-    raw_plugin_env = raw_plugin_raw.strip()
-    if raw_plugin_raw.startswith("~") or raw_plugin_env.startswith("~"):
-        plugin_tilde_target = (
-            raw_plugin_raw if raw_plugin_raw.startswith("~") else raw_plugin_env
+    if any(ch != " " and ch.isspace() for ch in raw_plugin_raw):
+        return (
+            None,
+            "plugin root invalid: PACT_PLUGIN_ROOT must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(raw_plugin_raw)}",
+            True,
         )
+    if raw_plugin_raw.strip() and raw_plugin_raw != raw_plugin_raw.lstrip():
+        return (
+            None,
+            "plugin root invalid: PACT_PLUGIN_ROOT must not have leading whitespace: "
+            f"{_format_whitespace_display(raw_plugin_raw)}",
+            True,
+        )
+    if raw_plugin_raw.startswith("~"):
         expanded_plugin, plugin_tilde_err = _expand_cli_tilde_path(
-            plugin_tilde_target, env=environ
+            raw_plugin_raw, env=environ
         )
-        if (
-            plugin_tilde_err is None
-            and raw_plugin_raw != raw_plugin_env
-            and raw_plugin_env.startswith("~")
-        ):
-            expanded_plugin, plugin_tilde_err = _expand_cli_tilde_path(
-                raw_plugin_env, env=environ
-            )
         if plugin_tilde_err is not None or expanded_plugin is None:
             return (
                 None,
@@ -3634,11 +3627,19 @@ def _resolve_validated_env_plugin_root(
                 f"{plugin_tilde_err or 'cannot expand home directory'}",
                 True,
             )
-        if _has_unsafe_path_controls(str(expanded_plugin)):
+        expanded_plugin_str = str(expanded_plugin)
+        if _has_unsafe_path_controls(expanded_plugin_str):
             return (
                 None,
                 "plugin root invalid: PACT_PLUGIN_ROOT expands to unsafe control characters: "
-                f"{_forge_display_text(str(expanded_plugin))}",
+                f"{_forge_display_text(expanded_plugin_str)}",
+                True,
+            )
+        if any(ch != " " and ch.isspace() for ch in expanded_plugin_str):
+            return (
+                None,
+                "plugin root invalid: expanded PACT_PLUGIN_ROOT must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(expanded_plugin_str)}",
                 True,
             )
         try:
@@ -3734,9 +3735,9 @@ def _lstat_non_symlink_dir(
         return f"{label} cannot be inspected: {_forge_display_text(str(exc))}"
     if st_result is not None:
         if stat.S_ISLNK(st_result.st_mode):
-            return f"{label} must not be a symlink: {_forge_display_text(display_text)}"
+            return f"{label} must not be a symlink: {_sanitize_path_display(display_text, bound=240)}"
         if not stat.S_ISDIR(st_result.st_mode):
-            return f"{label} exists and is not a directory: {_forge_display_text(display_text)}"
+            return f"{label} exists and is not a directory: {_sanitize_path_display(display_text, bound=240)}"
     return None
 
 
@@ -3747,7 +3748,7 @@ def _validate_strict_dir_path(
     env: Mapping[str, str] | None = None,
     allow_empty: bool = False,
 ) -> tuple[Path | None, str | None, str]:
-    """Validate an explicit directory path without stripping trailing POSIX ASCII spaces (COLD-R93-B2)."""
+    """Validate an explicit directory path without stripping trailing POSIX ASCII spaces (COLD-R93-B2/R94-WARM-S4/COLD-R94-N1)."""
     if not raw_text and allow_empty:
         return None, None, ""
     if _has_unsafe_path_controls(raw_text):
@@ -3761,7 +3762,7 @@ def _validate_strict_dir_path(
         return (
             None,
             f"{label} must not contain non-ASCII-space whitespace: "
-            f"{_forge_display_text(raw_text)}",
+            f"{_format_whitespace_display(raw_text)}",
             raw_text,
         )
     if not raw_text.strip():
@@ -3771,13 +3772,13 @@ def _validate_strict_dir_path(
     if raw_text != raw_text.lstrip():
         return (
             None,
-            f"{label} must not have leading whitespace: {_forge_display_text(raw_text)}",
+            f"{label} must not have leading whitespace: {_format_whitespace_display(raw_text)}",
             raw_text,
         )
     if _has_dot_segments(raw_text):
         return (
             None,
-            f"{label} must not contain '.' or '..' segments: {_forge_display_text(raw_text)}",
+            f"{label} must not contain '.' or '..' segments: {_sanitize_path_display(raw_text, bound=240)}",
             raw_text,
         )
     expanded, expand_err = _expand_cli_tilde_path(raw_text, env=env)
@@ -3795,17 +3796,24 @@ def _validate_strict_dir_path(
             f"{_forge_display_text(expanded_text)}",
             expanded_text,
         )
+    if any(ch != " " and ch.isspace() for ch in expanded_text):
+        return (
+            None,
+            f"expanded {label} must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(expanded_text)}",
+            expanded_text,
+        )
     if _has_dot_segments(expanded_text):
         return (
             None,
             f"expanded {label} must not contain '.' or '..' segments: "
-            f"{_forge_display_text(expanded_text)}",
+            f"{_sanitize_path_display(expanded_text, bound=240)}",
             expanded_text,
         )
     if not expanded.is_absolute():
         return (
             None,
-            f"{label} must be an absolute path: {_forge_display_text(raw_text)}",
+            f"{label} must be an absolute path: {_sanitize_path_display(raw_text, bound=240)}",
             raw_text,
         )
     lstat_err = _lstat_non_symlink_dir(expanded, label=label, display_text=expanded_text)
@@ -3880,20 +3888,12 @@ def _peek_antigravity_pinned_state_root(
         agy_home = Path(antigravity_home)
     else:
         raw_env_agy = environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
-        if raw_env_agy and raw_env_agy != raw_env_agy.strip():
-            raw_agy_stripped = raw_env_agy.strip()
-            raw_agy_expanded, raw_agy_err = _expand_cli_tilde_path(
-                raw_env_agy, env=environ
-            )
-            if raw_agy_err is None and raw_agy_stripped.startswith("~"):
-                _, raw_agy_err = _expand_cli_tilde_path(raw_agy_stripped, env=environ)
-            if raw_agy_err is not None or raw_agy_expanded is None:
-                return None
-            try:
-                if raw_agy_expanded.is_symlink():
-                    return None
-            except (OSError, RuntimeError, ValueError):
-                return None
+        if _has_unsafe_path_controls(raw_env_agy) or any(
+            ch != " " and ch.isspace() for ch in raw_env_agy
+        ):
+            return None
+        if raw_env_agy.strip() and raw_env_agy != raw_env_agy.lstrip():
+            return None
         try:
             agy_home = resolve_antigravity_home(env=environ)
         except (AntigravityInstallError, OSError, RuntimeError, ValueError):
@@ -4007,6 +4007,14 @@ def _resolve_validated_state_root(
                 raw_home,
                 "default",
             )
+        if any(ch != " " and ch.isspace() for ch in raw_home):
+            return (
+                None,
+                "HOME must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(raw_home)}",
+                raw_home,
+                "default",
+            )
         if not raw_home.strip():
             return (
                 None,
@@ -4018,7 +4026,7 @@ def _resolve_validated_state_root(
             return (
                 None,
                 "HOME must not contain '.' or '..' segments: "
-                f"{_forge_display_text(raw_home)}",
+                f"{_sanitize_path_display(raw_home, bound=240)}",
                 raw_home,
                 "default",
             )
@@ -4026,7 +4034,7 @@ def _resolve_validated_state_root(
             return (
                 None,
                 "HOME must be an absolute path: "
-                f"{_forge_display_text(raw_home)}",
+                f"{_format_whitespace_display(raw_home) if raw_home != raw_home.lstrip() else _sanitize_path_display(raw_home, bound=240)}",
                 raw_home,
                 "default",
             )
@@ -4049,11 +4057,19 @@ def _resolve_validated_state_root(
             validated_home_text,
             "default",
         )
+    if any(ch != " " and ch.isspace() for ch in validated_home_text):
+        return (
+            None,
+            "HOME must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(validated_home_text)}",
+            validated_home_text,
+            "default",
+        )
     if _has_dot_segments(validated_home_text):
         return (
             None,
             "HOME must not contain '.' or '..' segments: "
-            f"{_forge_display_text(validated_home_text)}",
+            f"{_sanitize_path_display(validated_home_text, bound=240)}",
             validated_home_text,
             "default",
         )
@@ -4075,6 +4091,14 @@ def _resolve_validated_state_root(
             None,
             "resolved state root must not contain NUL or control/bidi characters: "
             f"{_forge_display_text(resolved_text)}",
+            resolved_text,
+            resolved.source,
+        )
+    if any(ch != " " and ch.isspace() for ch in resolved_text):
+        return (
+            None,
+            "resolved state root must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(resolved_text)}",
             resolved_text,
             resolved.source,
         )
@@ -4147,21 +4171,27 @@ def _validate_antigravity_cli_path(
             f"{field_name} must not contain NUL or control/bidi characters: "
             f"{_forge_display_text(raw_text)}",
         )
-    text = raw_text.strip()
-    if not text:
+    if any(ch != " " and ch.isspace() for ch in raw_text):
+        return (
+            None,
+            f"{field_name} must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(raw_text)}",
+        )
+    if not raw_text.strip():
         return None, f"{field_name} must be a non-empty path"
-    padded_err = _check_padded_raw_path_not_symlink(
-        raw_text, text, label=field_name, inspect_bound=1024
-    )
-    if padded_err is not None:
-        return None, padded_err
-    raw_parts = re.split(r"[/\\]", text)
+    if raw_text != raw_text.lstrip():
+        return (
+            None,
+            f"{field_name} must not have leading whitespace: "
+            f"{_format_whitespace_display(raw_text)}",
+        )
+    raw_parts = re.split(r"[/\\]", raw_text)
     if ".." in raw_parts:
         return (
             None,
-            f"{field_name} must not contain '..' segments: {_forge_display_text(text)}",
+            f"{field_name} must not contain '..' segments: {_sanitize_path_display(raw_text, bound=240)}",
         )
-    expanded, expand_err = _expand_cli_tilde_path(text)
+    expanded, expand_err = _expand_cli_tilde_path(raw_text)
     if expand_err is not None or expanded is None:
         return None, f"{field_name} {expand_err or 'cannot expand home directory'}"
     expanded_text = str(expanded)
@@ -4171,10 +4201,16 @@ def _validate_antigravity_cli_path(
             f"{field_name} must not contain NUL or control/bidi characters: "
             f"{_forge_display_text(expanded_text)}",
         )
+    if any(ch != " " and ch.isspace() for ch in expanded_text):
+        return (
+            None,
+            f"{field_name} expanded path must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(expanded_text)}",
+        )
     if ".." in re.split(r"[/\\]", expanded_text):
         return (
             None,
-            f"{field_name} must not contain '..' segments: {_forge_display_text(expanded_text)}",
+            f"{field_name} must not contain '..' segments: {_sanitize_path_display(expanded_text, bound=240)}",
         )
     try:
         expanded_is_symlink = expanded.is_symlink()
@@ -4278,6 +4314,12 @@ def _preflight_antigravity_install_args(
                     "ANTIGRAVITY_CONFIG_DIR must not contain NUL or control/bidi characters: "
                     f"{_forge_display_text(raw_env_agy_home)}",
                 )
+            if any(ch != " " and ch.isspace() for ch in raw_env_agy_home):
+                return (
+                    None,
+                    "ANTIGRAVITY_CONFIG_DIR must not contain non-ASCII-space whitespace: "
+                    f"{_format_whitespace_display(raw_env_agy_home)}",
+                )
             if raw_env_agy_home.strip():
                 normalized_agy_home, env_err = _validate_antigravity_cli_path(
                     raw_env_agy_home,
@@ -4345,6 +4387,12 @@ def _preflight_antigravity_install_args(
                 "PACT_PLUGIN_ROOT must not contain NUL or control/bidi characters: "
                 f"{_forge_display_text(raw_env_plugin_root)}",
             )
+        if any(ch != " " and ch.isspace() for ch in raw_env_plugin_root):
+            return (
+                None,
+                "PACT_PLUGIN_ROOT must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(raw_env_plugin_root)}",
+            )
         if raw_env_plugin_root.strip():
             norm_plugin, plugin_err = _validate_antigravity_cli_path(
                 raw_env_plugin_root, "PACT_PLUGIN_ROOT"
@@ -4387,23 +4435,43 @@ def _preflight_antigravity_install_args(
         from .adapters.antigravity_bridge import optional_path
 
         raw_sr_str = str(raw_state_root)
-        stripped_sr_str = raw_sr_str.strip()
-        if raw_sr_str.startswith("~") or stripped_sr_str.startswith("~"):
-            sr_tilde_target = raw_sr_str if raw_sr_str.startswith("~") else stripped_sr_str
-            _, sr_tilde_err = _expand_cli_tilde_path(sr_tilde_target)
-            if sr_tilde_err is None and raw_sr_str != stripped_sr_str and stripped_sr_str.startswith("~"):
-                _, sr_tilde_err = _expand_cli_tilde_path(stripped_sr_str)
-            if sr_tilde_err is not None:
-                return None, f"stateRoot {sr_tilde_err}"
-        try:
-            if stripped_sr_str:
-                optional_path(
-                    raw_sr_str,
-                    "stateRoot",
-                    reject_dot_segments=True,
-                    reject_symlink=True,
-                    require_absolute=True,
+        if _has_unsafe_path_controls(raw_sr_str):
+            return (
+                None,
+                "stateRoot must not contain NUL or control/bidi characters: "
+                f"{_forge_display_text(raw_sr_str)}",
+            )
+        if any(ch != " " and ch.isspace() for ch in raw_sr_str):
+            return (
+                None,
+                "stateRoot must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(raw_sr_str)}",
+            )
+        if not raw_sr_str.strip():
+            return None, "stateRoot must be a non-empty path"
+        if raw_sr_str != raw_sr_str.lstrip():
+            return (
+                None,
+                f"stateRoot must not have leading whitespace: {_format_whitespace_display(raw_sr_str)}",
+            )
+        if raw_sr_str.startswith("~"):
+            expanded_sr, sr_tilde_err = _expand_cli_tilde_path(raw_sr_str)
+            if sr_tilde_err is not None or expanded_sr is None:
+                return None, f"stateRoot {sr_tilde_err or 'cannot expand home directory'}"
+            if any(ch != " " and ch.isspace() for ch in str(expanded_sr)):
+                return (
+                    None,
+                    "stateRoot expanded path must not contain non-ASCII-space whitespace: "
+                    f"{_format_whitespace_display(str(expanded_sr))}",
                 )
+        try:
+            optional_path(
+                raw_sr_str,
+                "stateRoot",
+                reject_dot_segments=True,
+                reject_symlink=True,
+                require_absolute=True,
+            )
             normalized_state_root = normalize_config_path(raw_state_root, "stateRoot")
             try:
                 state_st: os.stat_result | None = os.lstat(normalized_state_root)
@@ -4668,6 +4736,13 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
                 print(
                     "pact: ANTIGRAVITY_CONFIG_DIR must not contain NUL or control/bidi characters: "
                     f"{_forge_display_text(raw_env_agy_home)}",
+                    file=sys.stderr,
+                )
+                return EXIT_PROBLEM
+            if any(ch != " " and ch.isspace() for ch in raw_env_agy_home):
+                print(
+                    "pact: ANTIGRAVITY_CONFIG_DIR must not contain non-ASCII-space whitespace: "
+                    f"{_format_whitespace_display(raw_env_agy_home)}",
                     file=sys.stderr,
                 )
                 return EXIT_PROBLEM

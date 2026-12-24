@@ -272,12 +272,14 @@ _BARE_PYTHON_EXE_RE = re.compile(
 
 
 def _valid_python_setting(value: object) -> bool:
-    """Mirror antigravity_bridge._normalize_python_setting() in pure stdlib (R61-C-S1 / R62-B1 / COLD-R93-S1)."""
+    """Mirror antigravity_bridge._normalize_python_setting() in pure stdlib (R61-C-S1 / R62-B1 / COLD-R93-S1 / COLD-R94-S3)."""
     if value is None:
         return True
     if not isinstance(value, str):
         return False
     if _UNSAFE_PATH_CONTROL_RE.search(value):
+        return False
+    if any(ch != " " and ch.isspace() for ch in value):
         return False
     if not value.strip() or value != value.strip():
         return False
@@ -294,6 +296,8 @@ def _valid_python_setting(value: object) -> bool:
         except (OSError, RuntimeError, ValueError):
             return False
         if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):
+            return False
+        if any(ch != " " and ch.isspace() for ch in expanded_str):
             return False
         if expanded_str.endswith(("/", "\\")):
             return False

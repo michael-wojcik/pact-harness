@@ -1677,8 +1677,16 @@ def _default_state_root() -> Path:
                 raise ValueError(
                     f"PACT_HOME must not have leading whitespace: {raw_override!r}"
                 )
-            return expand_tilde_path_strict(raw_override)
-        return resolve_safe_home() / ".pact"
+            resolved = expand_tilde_path_strict(raw_override)
+        else:
+            resolved = resolve_safe_home() / ".pact"
+        resolved_str = str(resolved)
+        if any(ch != " " and ch.isspace() for ch in resolved_str):
+            raise ValueError(
+                "resolved state root must not contain non-ASCII-space whitespace: "
+                f"{resolved_str!r}"
+            )
+        return resolved
     except (OSError, ValueError, RuntimeError) as exc:
         raise WarmTransportError(f"cannot resolve default state root: {exc}") from exc
 

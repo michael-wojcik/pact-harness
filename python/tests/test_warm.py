@@ -1303,8 +1303,28 @@ def test_r54_r55_default_state_root_and_is_cwd_or_home_strict_home(
                 warm._default_state_root()
 
             mp_sr.delenv("PACT_HOME", raising=False)
-            for bad_home in ("", "   ", " /tmp/evil", "relative-home"):
+            for bad_home in (
+                "",
+                "   ",
+                " /tmp/evil",
+                "relative-home",
+                "\u00a0",
+                f"{valid_home}\u00a0",
+            ):
                 mp_sr.setenv("HOME", bad_home)
+                with pytest.raises(warm.WarmTransportError):
+                    warm._default_state_root()
+
+            # R94-WARM-S4: NBSP HOME fails closed under tilde PACT_HOME and defense-in-depth
+            # post-expansion check rejects non-ASCII whitespace on the resolved Path.
+            for nbsp_home in ("\u00a0", f"{valid_home}\u00a0"):
+                mp_sr.setenv("HOME", nbsp_home)
+                mp_sr.setenv("PACT_HOME", "~/state")
+                with pytest.raises(warm.WarmTransportError):
+                    warm._default_state_root()
+            mp_sr.delenv("PACT_HOME", raising=False)
+            with monkeypatch.context() as mp_did:
+                mp_did.setattr(warm, "resolve_safe_home", lambda: Path(f"{valid_home}\u00a0"))
                 with pytest.raises(warm.WarmTransportError):
                     warm._default_state_root()
 

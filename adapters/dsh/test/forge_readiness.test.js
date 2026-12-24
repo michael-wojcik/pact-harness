@@ -646,8 +646,11 @@ test('the bridge and Python resolve one state root from the same environment', (
   const cases = [
     { label: 'absent', env: {} },
     { label: 'empty PACT_HOME is absent', env: { PACT_HOME: '' } },
+    { label: 'whitespace-only ASCII PACT_HOME is absent', env: { PACT_HOME: '   ' } },
     { label: 'PACT_HOME set', env: { PACT_HOME: custom } },
+    { label: 'PACT_HOME preserves trailing ASCII space', env: { PACT_HOME: custom + ' ' } },
     { label: 'tilde expands against home', env: { PACT_HOME: '~/state' } },
+    { label: 'tilde PACT_HOME preserves trailing ASCII space', env: { PACT_HOME: '~/state ' } },
     // Match pact_harness.paths._expanded (and POSIX expanduser): strip leading
     // separators after `~/` so `~//x` stays strictly contained inside home.
     { label: 'tilde with an absolute tail', env: { PACT_HOME: '~//x' } },
@@ -670,13 +673,37 @@ test('the bridge and Python resolve one state root from the same environment', (
       const expected = execFileSync(python, ['-c', script, JSON.stringify(item.env), home], {
         encoding: 'utf8',
         env: { ...baseChildEnv, ...item.env },
-      }).trim();
+      }).replace(/\r?\n$/, '');
       assert.equal(resolveStateRoot({ env: item.env, home }), expected, item.label);
     }
   } finally {
     if (previousPactHome === undefined) delete process.env.PACT_HOME;
     else process.env.PACT_HOME = previousPactHome;
   }
+
+  // COLD-R94-S2: DSH resolveStateRoot preserves trailing POSIX ASCII spaces
+  // verbatim, treats ASCII-space-only PACT_HOME as absent, and rejects leading
+  // whitespace or non-ASCII whitespace (including pure NBSP) in PACT_HOME and
+  // home with TypeError (matching Python's paths.resolve_state_root).
+  assert.equal(resolveStateRoot({ env: { PACT_HOME: custom + ' ' }, home }), custom + ' ');
+  assert.equal(resolveStateRoot({ env: { PACT_HOME: '   ' }, home }), path.join(home, '.pact'));
+  for (const bad of ['\u00a0', custom + '\u00a0', ' ' + custom, custom + '\t']) {
+    assert.throws(
+      () => resolveStateRoot({ env: { PACT_HOME: bad }, home }),
+      TypeError,
+      'resolveStateRoot must reject invalid PACT_HOME whitespace: ' + JSON.stringify(bad),
+    );
+  }
+  assert.throws(
+    () => resolveStateRoot({ env: {}, home: home + '\u00a0' }),
+    TypeError,
+    'resolveStateRoot must reject NBSP home on fallback',
+  );
+  assert.throws(
+    () => resolveStateRoot({ env: { PACT_HOME: '~/state' }, home: home + '\u00a0' }),
+    TypeError,
+    'resolveStateRoot must reject NBSP home on tilde expansion',
+  );
 
   // F4: a null config value is absent, not an error; it falls back to PACT_HOME
   // and then the adapter default (base f01bbb1 behaviour).

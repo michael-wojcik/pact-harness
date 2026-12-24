@@ -138,11 +138,20 @@ def resolve_antigravity_home(
     """
     environ = os.environ if env is None else env
     raw_override = environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
+    override = ""
     if raw_override:
         _assert_no_unsafe_path_control(raw_override, "ANTIGRAVITY_CONFIG_DIR")
-    override = raw_override.strip()
-    if override:
-        _assert_no_parent_traversal(override, "ANTIGRAVITY_CONFIG_DIR")
+        if any(ch != " " and ch.isspace() for ch in raw_override):
+            raise AntigravityInstallError(
+                f"ANTIGRAVITY_CONFIG_DIR must not contain non-ASCII-space whitespace: {raw_override!r}"
+            )
+        if raw_override.strip():
+            if raw_override != raw_override.lstrip():
+                raise AntigravityInstallError(
+                    f"ANTIGRAVITY_CONFIG_DIR must not have leading whitespace: {raw_override!r}"
+                )
+            override = raw_override
+            _assert_no_parent_traversal(override, "ANTIGRAVITY_CONFIG_DIR")
 
     def _validated_home() -> Path:
         try:
@@ -152,6 +161,10 @@ def resolve_antigravity_home(
                 f"cannot expand home directory in home: {exc}"
             ) from exc
         _assert_no_unsafe_path_control(candidate, "home")
+        if any(ch != " " and ch.isspace() for ch in str(candidate)):
+            raise AntigravityInstallError(
+                f"home must not contain non-ASCII-space whitespace: {str(candidate)!r}"
+            )
         _assert_no_parent_traversal(candidate, "home")
         return candidate
 
@@ -165,6 +178,10 @@ def resolve_antigravity_home(
             override, "ANTIGRAVITY_CONFIG_DIR", env=env, home=home
         )
         _assert_no_unsafe_path_control(str(expanded_override), "ANTIGRAVITY_CONFIG_DIR")
+        if any(ch != " " and ch.isspace() for ch in str(expanded_override)):
+            raise AntigravityInstallError(
+                f"ANTIGRAVITY_CONFIG_DIR must not contain non-ASCII-space whitespace: {override!r}"
+            )
         _assert_no_parent_traversal(str(expanded_override), "ANTIGRAVITY_CONFIG_DIR")
         return expanded_override
     return _validated_home() / ".gemini" / "config"
@@ -186,12 +203,23 @@ def _resolve_base_and_destination(
     if scope == "global":
         if antigravity_home is not None:
             raw_home = _assert_no_unsafe_path_control(antigravity_home, "antigravity_home")
-            stripped_home = raw_home.strip()
-            if not stripped_home:
+            if any(ch != " " and ch.isspace() for ch in raw_home):
+                raise AntigravityInstallError(
+                    f"antigravity_home must not contain non-ASCII-space whitespace: {raw_home!r}"
+                )
+            if not raw_home.strip():
                 raise AntigravityInstallError("antigravity_home must be a non-empty path")
-            _assert_no_parent_traversal(stripped_home, "antigravity_home")
-            base = _safe_expanduser(stripped_home, "antigravity_home", env=env, home=home)
+            if raw_home != raw_home.lstrip():
+                raise AntigravityInstallError(
+                    f"antigravity_home must not have leading whitespace: {raw_home!r}"
+                )
+            _assert_no_parent_traversal(raw_home, "antigravity_home")
+            base = _safe_expanduser(raw_home, "antigravity_home", env=env, home=home)
             _assert_no_unsafe_path_control(str(base), "antigravity_home")
+            if any(ch != " " and ch.isspace() for ch in str(base)):
+                raise AntigravityInstallError(
+                    f"antigravity_home must not contain non-ASCII-space whitespace: {raw_home!r}"
+                )
             _assert_no_parent_traversal(str(base), "antigravity_home")
         else:
             base = resolve_antigravity_home(env=env, home=home)
@@ -199,12 +227,23 @@ def _resolve_base_and_destination(
         return base, base / "plugins" / PLUGIN_NAME, rel_parts
     if target is not None:
         raw_target = _assert_no_unsafe_path_control(target, "target")
-        stripped_target = raw_target.strip()
-        if not stripped_target:
+        if any(ch != " " and ch.isspace() for ch in raw_target):
+            raise AntigravityInstallError(
+                f"target must not contain non-ASCII-space whitespace: {raw_target!r}"
+            )
+        if not raw_target.strip():
             raise AntigravityInstallError("target must be a non-empty path")
-        _assert_no_parent_traversal(stripped_target, "target")
-        workspace = _safe_expanduser(stripped_target, "target", env=env, home=home)
+        if raw_target != raw_target.lstrip():
+            raise AntigravityInstallError(
+                f"target must not have leading whitespace: {raw_target!r}"
+            )
+        _assert_no_parent_traversal(raw_target, "target")
+        workspace = _safe_expanduser(raw_target, "target", env=env, home=home)
         _assert_no_unsafe_path_control(str(workspace), "target")
+        if any(ch != " " and ch.isspace() for ch in str(workspace)):
+            raise AntigravityInstallError(
+                f"target must not contain non-ASCII-space whitespace: {raw_target!r}"
+            )
         _assert_no_parent_traversal(str(workspace), "target")
     else:
         workspace = Path(".")
@@ -492,21 +531,30 @@ def normalize_antigravity_python(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> str:
-    """Validate and normalize an Antigravity ``--python`` / preserved ``python`` interpreter value (R61-C-S1).
+    """Validate and normalize an Antigravity ``--python`` / preserved ``python`` interpreter value (R61-C-S1 / COLD-R94-S3).
 
-    Rejects control/bidi characters (before stripping), empty/blank values,
-    trailing path separators, ``.``/``..`` segments, relative paths containing
-    path separators, non-Python basenames, and (for explicit absolute/tilde
-    paths across both scopes, plus bare ``PATH`` names on ``scope="global"``)
+    Rejects control/bidi characters, non-ASCII whitespace (pre- and post-tilde
+    expansion), empty/blank values, leading or trailing whitespace, trailing
+    path separators, ``.``/``..`` segments, relative paths containing path
+    separators, non-Python basenames, and (for explicit absolute/tilde paths
+    across both scopes, plus bare ``PATH`` names on ``scope="global"``)
     missing, non-executable, non-regular, or non-Python resolved targets (such
     as a symlink named ``python3`` pointing to ``/bin/sh``). Expands leading
     ``~`` strictly via ``_safe_expanduser()`` so generated ``hooks.json``,
     ``mcp_config.json``, and ``pact-config.json`` carry a real absolute path.
     """
     raw_text = _assert_no_unsafe_path_control(raw_python, label, hint=hint)
-    cleaned = raw_text.strip()
-    if not cleaned:
+    if any(ch != " " and ch.isspace() for ch in raw_text):
+        raise AntigravityInstallError(
+            f"{label} must not contain non-ASCII-space whitespace: {raw_text!r}{hint}"
+        )
+    if not raw_text.strip():
         raise AntigravityInstallError(f"{label} must not be empty{hint}")
+    if raw_text != raw_text.strip():
+        raise AntigravityInstallError(
+            f"{label} must not have leading or trailing whitespace: {raw_text!r}{hint}"
+        )
+    cleaned = raw_text
     if cleaned.endswith(("/", "\\")):
         raise AntigravityInstallError(
             f"{label} {cleaned!r} must name a Python executable, not a directory{hint}"
@@ -517,6 +565,10 @@ def normalize_antigravity_python(
     if cleaned.startswith("~"):
         expanded = _safe_expanduser(cleaned, label, hint=hint, env=env, home=home)
         expanded_str = _assert_no_unsafe_path_control(str(expanded), label, hint=hint)
+        if any(ch != " " and ch.isspace() for ch in expanded_str):
+            raise AntigravityInstallError(
+                f"{label} must not contain non-ASCII-space whitespace: {raw_text!r}{hint}"
+            )
         if expanded_str.endswith(("/", "\\")):
             raise AntigravityInstallError(
                 f"{label} {cleaned!r} must name a Python executable, not a directory{hint}"

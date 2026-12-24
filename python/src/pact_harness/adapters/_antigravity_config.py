@@ -475,22 +475,24 @@ _BARE_PYTHON_EXE_RE = re.compile(
 def _normalize_python_setting(
     value: Any, *, env: Mapping[str, str] | None = None
 ) -> str | None:
-    """Validate and expand ``BridgeConfig.python`` (R61-C-S1 / R62-B1 / COLD-R93-S1).
+    """Validate and expand ``BridgeConfig.python`` (R61-C-S1 / R62-B1 / COLD-R93-S1 / COLD-R94-S3).
 
     Accepts ``None``, an absolute or strictly tilde-expanded path without
     ``.``/``..`` segments whose basename (and resolved regular-file target,
     whenever the path exists on disk) matches ``_BARE_PYTHON_EXE_RE``, or a
-    bare ``python*`` executable name. Rejects empty/blank strings, leading or
-    trailing whitespace, control chars, dot segments, trailing path
-    separators, relative paths with separators, directories/non-regular files,
-    broken symlinks, symlinks to non-python targets, and non-python executable
-    names.
+    bare ``python*`` executable name. Rejects empty/blank strings, non-ASCII
+    whitespace (pre- and post-tilde expansion), leading or trailing whitespace,
+    control chars, dot segments, trailing path separators, relative paths with
+    separators, directories/non-regular files, broken symlinks, symlinks to
+    non-python targets, and non-python executable names.
     """
     if value is None:
         return None
     if not isinstance(value, str):
         raise ValueError("python must be a string or None")
     _assert_no_control_chars_in_path(value, "python")
+    if any(ch != " " and ch.isspace() for ch in value):
+        raise ValueError(f"python must not contain non-ASCII-space whitespace: {value!r}")
     if not value.strip():
         raise ValueError("python must be a non-empty Python interpreter path or None")
     if value != value.strip():
@@ -507,6 +509,8 @@ def _normalize_python_setting(
         expanded = _expand_path_strict(cleaned, label="python", env=env)
         expanded_str = str(expanded)
         _assert_no_control_chars_in_path(expanded_str, "python")
+        if any(ch != " " and ch.isspace() for ch in expanded_str):
+            raise ValueError(f"python must not contain non-ASCII-space whitespace: {value!r}")
         if expanded_str.endswith(("/", "\\")):
             raise ValueError(
                 f"python must name a Python executable, not a directory: {cleaned!r}"

@@ -26488,12 +26488,15 @@ def test_r52_to_r67_state_root_bad_home_tilde_containment_and_bridge_env_overrid
             mp_nbsp.setenv("PACT_HOME", bad_nbsp)
             with pytest.raises(UnsafeStatePathError, match="unsafe whitespace"):
                 bridge_mod._resolve_state_root(cfg_no_st)
-    with monkeypatch.context() as mp_nbsp_home:
-        mp_nbsp_home.delenv("PACT_HOME", raising=False)
-        mp_nbsp_home.setenv("HOME", f"{tmp_path}/bad\u00a0home")
-        with pytest.raises(UnsafeStatePathError, match="unsafe whitespace"):
-            bridge_mod._resolve_state_root(cfg_no_st)
+    for bad_nbsp_home in (f"{tmp_path}/bad\u00a0home", "\u00a0"):
+        with monkeypatch.context() as mp_nbsp_home:
+            mp_nbsp_home.delenv("PACT_HOME", raising=False)
+            mp_nbsp_home.setenv("HOME", bad_nbsp_home)
+            with pytest.raises(UnsafeStatePathError, match="HOME contains unsafe whitespace"):
+                bridge_mod._resolve_state_root(cfg_no_st)
+    from pact_harness.adapters import _antigravity_config as cfg_mod
     from pact_harness.adapters import _antigravity_warm as warm_mod
+    from pact_harness.install import _antigravity_hook_shim as shim_mod
 
     with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
         BridgeConfig(state_root=Path(f"{tmp_path}/cfg\u00a0dir"))
@@ -26504,6 +26507,122 @@ def test_r52_to_r67_state_root_bad_home_tilde_containment_and_bridge_env_overrid
     with monkeypatch.context() as mp_trail:
         mp_trail.setenv("PACT_HOME", str(trail_space_dir))
         assert bridge_mod._resolve_state_root(cfg_no_st) == trail_space_dir
+
+    # COLD-R94-B2 / R94-SEC-B1 / COLD-R94-S3: 4-path differential parity across
+    # run_cli_hook, is_clean_hook_help_request, healthy shim, and broken-import -I stdlib shim
+    # for non-ASCII whitespace on all 4 CLI override flags (direct, shadowed, and embedded NBSP).
+    off_cfg_r94 = tmp_path / "off-r94-parity.json"
+    off_cfg_r94.write_text(
+        json.dumps({"mode": "off", "warmWorker": False}) + "\n", encoding="utf-8"
+    )
+    valid_sr_r94 = tmp_path / "valid-sr-r94"
+    valid_sr_r94.mkdir()
+    pretool_stdin_r94 = json.dumps(
+        _base_frame(
+            "PreToolUse",
+            conversationId=root_sid,
+            cwd=str(repo),
+            toolCall={"id": "t-r94-b2", "name": "run_command", "args": {"CommandLine": "true"}},
+        )
+    )
+    shim_script_r94 = Path(shim_mod.__file__)
+    src_root_r94 = str(Path(__file__).resolve().parents[1] / "src")
+    healthy_env_r94 = {**os.environ, "PYTHONPATH": src_root_r94}
+    broken_env_r94 = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+    for flag in ("--state-root", "--warm-socket", "--plugin-root", "--python"):
+        for ws_char in ("\u00a0", "\u2000", "\u2003", "\u3000"):
+            err_msg = bridge_mod._validate_cli_override_value(flag, ws_char)
+            assert err_msg is not None and "non-ASCII-space whitespace" in err_msg, (flag, ws_char)
+            with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
+                bridge_mod._resolve_cli_override(ws_char, None, label=flag)
+            assert (
+                bridge_mod.is_clean_hook_help_request(
+                    ["--event", "PreToolUse", "--config", str(off_cfg_r94), flag, ws_char, "--help"]
+                )
+                is False
+            )
+            r94_out = io.StringIO()
+            r94_err = io.StringIO()
+            rc_r94 = bridge_mod.run_cli_hook(
+                ["--event", "PreToolUse", "--config", str(off_cfg_r94), flag, ws_char],
+                stdin=io.StringIO(pretool_stdin_r94),
+                stdout=r94_out,
+                stderr=r94_err,
+            )
+            assert rc_r94 == 0
+            assert json.loads(r94_out.getvalue())["decision"] == "deny", (flag, ws_char)
+
+    # Full 4-path check (run_cli_hook, is_clean_hook_help_request, healthy shim, -I stdlib shim)
+    # on pure NBSP, shadowed NBSP (--state-root "\u00a0" --state-root <valid>), and embedded NBSP --python.
+    for case_name, extra_args in (
+        ("pure-nbsp-state-root", ["--state-root", "\u00a0"]),
+        ("shadowed-nbsp-state-root", ["--state-root", "\u00a0", "--state-root", str(valid_sr_r94)]),
+        ("embedded-nbsp-python", ["--python", "/tmp/my\u00a0venv/python3"]),
+    ):
+        base_argv = ["--event", "PreToolUse", "--config", str(off_cfg_r94), *extra_args]
+        assert bridge_mod.is_clean_hook_help_request([*base_argv, "--help"]) is False, case_name
+        direct_out = io.StringIO()
+        assert (
+            bridge_mod.run_cli_hook(
+                base_argv, stdin=io.StringIO(pretool_stdin_r94), stdout=direct_out, stderr=io.StringIO()
+            )
+            == 0
+        )
+        assert json.loads(direct_out.getvalue())["decision"] == "deny", case_name
+        for env_lbl, cmd_flags, env_map in (
+            ("healthy-shim", [sys.executable, str(shim_script_r94)], healthy_env_r94),
+            ("broken-stdlib-shim", [sys.executable, "-I", str(shim_script_r94)], broken_env_r94),
+        ):
+            proc_r94 = subprocess.run(
+                [*cmd_flags, *base_argv],
+                input=pretool_stdin_r94,
+                capture_output=True,
+                text=True,
+                env=env_map,
+                check=False,
+            )
+            assert proc_r94.returncode == 0, (case_name, env_lbl, proc_r94.stderr)
+            assert json.loads(proc_r94.stdout)["decision"] == "deny", (case_name, env_lbl, proc_r94.stdout)
+
+    # Positive controls: pure ASCII blank falls back cleanly and trailing ASCII space is preserved verbatim.
+    assert bridge_mod._validate_cli_override_value("--state-root", "   ") is None
+    assert bridge_mod._validate_cli_override_value("--python", "   ") is None
+    assert bridge_mod._resolve_cli_override("   ", valid_sr_r94, label="state_root") == valid_sr_r94
+    assert bridge_mod._resolve_cli_override(str(trail_space_dir), None, label="state_root") == str(trail_space_dir)
+    assert (
+        bridge_mod.is_clean_hook_help_request(
+            ["--event", "PreToolUse", "--config", str(off_cfg_r94), "--state-root", "   ", "--help"]
+        )
+        is True
+    )
+    with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
+        cfg_mod._normalize_python_setting("/tmp/my\u00a0venv/python3")
+    assert shim_mod._valid_python_setting("/tmp/my\u00a0venv/python3") is False
+
+    # R94-TST-S1: post-tilde-expansion NBSP defense-in-depth guards (kills R94-M5a, M5d, M5e).
+    with monkeypatch.context() as mp_exp:
+        mp_exp.setattr(
+            cfg_mod,
+            "_expand_path_strict",
+            lambda _raw, **_kw: Path("/tmp/exp\u00a0home/bin/python3"),
+        )
+        with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
+            cfg_mod._optional_path("~/sub", "state_root", require_absolute=True)
+        with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
+            cfg_mod._normalize_python_setting("~/bin/python3")
+    with monkeypatch.context() as mp_shim_exp:
+        mp_shim_exp.setattr(
+            shim_mod,
+            "_expand_tilde_strict",
+            lambda _raw: Path("/tmp/exp\u00a0home/bin/python3"),
+        )
+        assert (
+            shim_mod._valid_optional_path("~/sub", reject_dot_segments=True, require_absolute=True)
+            is False
+        )
+        assert shim_mod._validate_cli_overrides(["--state-root", "~/sub"]) is not None
+        assert shim_mod._valid_python_setting("~/bin/python3") is False
 
     # ~//<abs> containment strictly inside $HOME + R53-C-S2 simulation path resolution hardening
     good_home = tmp_path / "good-home-r52"

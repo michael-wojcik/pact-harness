@@ -54,17 +54,40 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home = os
     }
     return configStateRoot;
   }
-  const raw = typeof env.PACT_HOME === 'string' ? env.PACT_HOME.trim() : '';
+  const rawEnv = typeof env.PACT_HOME === 'string' ? env.PACT_HOME : '';
+  if (/[^\S ]/.test(rawEnv)) {
+    throw new TypeError('pact-dsh: PACT_HOME must not contain non-ASCII-space whitespace');
+  }
+  const raw = /^ *$/.test(rawEnv) ? '' : rawEnv;
+  if (raw.startsWith(' ')) {
+    throw new TypeError('pact-dsh: PACT_HOME must not have leading whitespace');
+  }
   if (hasParentSegment(raw)) {
     throw new TypeError('pact-dsh: PACT_HOME must not contain ".." segments');
   }
-  if (!raw) return path.join(String(home), '.pact');
-  if (raw === '~') return String(home);
+  if (!raw) {
+    const homeText = String(home);
+    if (/[^\S ]/.test(homeText)) {
+      throw new TypeError('pact-dsh: home must not contain non-ASCII-space whitespace');
+    }
+    return path.join(homeText, '.pact');
+  }
+  if (raw === '~') {
+    const homeText = String(home);
+    if (/[^\S ]/.test(homeText)) {
+      throw new TypeError('pact-dsh: home must not contain non-ASCII-space whitespace');
+    }
+    return homeText;
+  }
   if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    const homeText = String(home);
+    if (/[^\S ]/.test(homeText)) {
+      throw new TypeError('pact-dsh: home must not contain non-ASCII-space whitespace');
+    }
     const tail = raw.slice(2).replace(/^[/\\]+/, '');
     // Match pact_harness.paths._expanded (and POSIX expanduser): strip leading
     // separators after `~/` so `~//x` stays strictly contained inside home.
-    return tail ? path.join(String(home), tail) : String(home);
+    return tail ? path.join(homeText, tail) : homeText;
   }
   return raw;
 }

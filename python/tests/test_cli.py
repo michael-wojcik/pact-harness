@@ -1649,12 +1649,15 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                 )
                 assert any("invalid mode" in e for e in cfg_m_errs), (m_lbl, cfg_m_errs)
 
-            # COLD-R93-S1 doctor dedup: blank/padded python emits EXACTLY 1 antigravity_config_invalid
-            # error when alone, and still surfaces python alongside an earlier broken warmSocket.
+            # COLD-R93-S1 / COLD-R94-S3 doctor dedup: blank/padded/NBSP python emits EXACTLY 1
+            # antigravity_config_invalid error when alone, and still surfaces python alongside
+            # an earlier broken warmSocket.
             for py_single_lbl, py_single_val in (
                 ("empty", ""),
                 ("spaces", "   "),
                 ("padded", f" {sys.executable} "),
+                ("pure_nbsp", "\u00a0"),
+                ("trailing_nbsp", f"{sys.executable}\u00a0"),
             ):
                 r88_cfg_path.write_text(
                     json.dumps({**r88_orig_cfg, "python": py_single_val}, indent=2) + "\n",
@@ -1667,6 +1670,8 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                     e for e in doc_py1["errors"] if e.startswith("antigravity_config_invalid:")
                 ]
                 assert len(py1_errs) == 1, (py_single_lbl, py1_errs)
+                if "nbsp" in py_single_lbl:
+                    assert "non-ASCII-space whitespace" in py1_errs[0], (py_single_lbl, py1_errs)
 
                 r88_cfg_path.write_text(
                     json.dumps(
@@ -1691,6 +1696,23 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                     py2_errs,
                 )
                 assert any("python" in e for e in py2_errs), (py_single_lbl, py2_errs)
+                if "nbsp" in py_single_lbl:
+                    assert any("non-ASCII-space whitespace" in e for e in py2_errs), (
+                        py_single_lbl,
+                        py2_errs,
+                    )
+
+            # COLD-R94-N1: missing interpreter path with consecutive spaces preserves exact spacing.
+            double_space_py = str(tmp_path / "My  Work" / "python3")
+            res_ds_py, err_ds_py = _validate_antigravity_mcp_command(
+                double_space_py,
+                host_path=os.environ.get("PATH"),
+                plugin_dir=r88_plugin_dir,
+                state_root=r88_state,
+                command_label="pact-config.json python",
+            )
+            assert res_ds_py is None
+            assert err_ds_py is not None and "My  Work" in err_ds_py, err_ds_py
         finally:
             r88_cfg_path.write_text(
                 json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8"
@@ -1759,7 +1781,8 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         assert doc_r93["activation"]["mode"] == r93_cfg.mode
         assert doc_r93["activation_error"] is None
 
-        # Scenario 3: leading-space, NBSP, and trailing-space regular-file PACT_HOME fail closed
+        # Scenario 3 + COLD-R94-N1: leading-space, NBSP, and trailing-space regular-file PACT_HOME
+        # fail closed with visible whitespace in diagnostics.
         r93_real_dir = tmp_path / "r93-real"
         r93_real_dir.mkdir()
         r93_trailing_file = tmp_path / "r93-real "
@@ -1775,9 +1798,197 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
             cap_bad_ph = capsys.readouterr()
             assert rc_bad_ph == cli.EXIT_PROBLEM, (bad_ph_lbl, cap_bad_ph)
             doc_bad_ph = json.loads(cap_bad_ph.out)
-            assert any(
-                e.startswith("invalid_state_root:") for e in doc_bad_ph["errors"]
-            ), (bad_ph_lbl, doc_bad_ph["errors"])
+            sr_errs = [e for e in doc_bad_ph["errors"] if e.startswith("invalid_state_root:")]
+            assert sr_errs, (bad_ph_lbl, doc_bad_ph["errors"])
+            if bad_ph_lbl == "leading_space":
+                assert f"' {r93_real_dir}'" in sr_errs[0], sr_errs
+            elif bad_ph_lbl in ("pure_nbsp", "trailing_nbsp"):
+                assert "\\xa0" in sr_errs[0], sr_errs
+
+        # R94-WARM-S4: NBSP HOME fails closed when unpinned doctor falls back to default state root.
+        mp_r93.delenv("PACT_HOME", raising=False)
+        for nbsp_home in ("\u00a0", f"{tmp_path}\u00a0"):
+            with monkeypatch.context() as mp_nbsp_home:
+                mp_nbsp_home.setenv("HOME", nbsp_home)
+                rc_nh = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                cap_nh = capsys.readouterr()
+                assert rc_nh == cli.EXIT_PROBLEM, (nbsp_home, cap_nh)
+                doc_nh = json.loads(cap_nh.out)
+                assert any(
+                    e.startswith("invalid_state_root:") and "non-ASCII-space whitespace" in e
+                    for e in doc_nh["errors"]
+                ), (nbsp_home, doc_nh["errors"])
+
+    # COLD-R94-B1: ANTIGRAVITY_CONFIG_DIR / PACT_PLUGIN_ROOT non-ASCII & leading whitespace fail
+    # closed on install/uninstall/doctor; trailing-space --antigravity-home and --target install,
+    # doctor, and uninstall cleanly on the exact trailing-space directory without touching sibling.
+    r95_agy_sibling = tmp_path / "r95-agy-dir"
+    r95_agy_trailing = tmp_path / "r95-agy-dir "
+    r95_agy_sibling.mkdir()
+    r95_agy_trailing.mkdir()
+    r95_ws_sibling = tmp_path / "r95-ws-dir"
+    r95_ws_trailing = tmp_path / "r95-ws-dir "
+    r95_ws_sibling.mkdir()
+    r95_ws_trailing.mkdir()
+
+    with monkeypatch.context() as mp_r95:
+        mp_r95.delenv("PACT_HOME", raising=False)
+        mp_r95.delenv("PACT_PLUGIN_ROOT", raising=False)
+        for bad_cfg_dir in ("\u00a0", f"{r95_agy_sibling}\u00a0", f" {r95_agy_sibling}"):
+            mp_r95.setenv("ANTIGRAVITY_CONFIG_DIR", bad_cfg_dir)
+            for cmd_argv in (
+                ["install", "antigravity", "--no-skills", "--json"],
+                ["uninstall", "antigravity", "--json"],
+                ["doctor", "--adapter", "antigravity", "--json"],
+            ):
+                rc_bad_cd = cli.main(cmd_argv)
+                cap_bad_cd = capsys.readouterr()
+                assert rc_bad_cd == cli.EXIT_PROBLEM, (bad_cfg_dir, cmd_argv, cap_bad_cd)
+        mp_r95.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+        for bad_pr_env in ("\u00a0", f" {tmp_path}"):
+            mp_r95.setenv("PACT_PLUGIN_ROOT", bad_pr_env)
+            rc_bad_pr_inst = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(r95_agy_trailing),
+                    "--no-skills",
+                    "--json",
+                ]
+            )
+            assert rc_bad_pr_inst == cli.EXIT_PROBLEM, (bad_pr_env, capsys.readouterr())
+            capsys.readouterr()
+            rc_bad_pr_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            assert rc_bad_pr_doc == cli.EXIT_PROBLEM, (bad_pr_env, capsys.readouterr())
+            capsys.readouterr()
+        mp_r95.delenv("PACT_PLUGIN_ROOT", raising=False)
+
+        # Global install/doctor/uninstall on trailing-space --antigravity-home (sibling untouched)
+        rc_r95_g_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(r95_agy_trailing),
+                "--no-skills",
+                "--json",
+            ]
+        )
+        cap_r95_g_inst = capsys.readouterr()
+        assert rc_r95_g_inst == cli.EXIT_OK, cap_r95_g_inst
+        assert list(r95_agy_sibling.iterdir()) == []
+        assert (r95_agy_trailing / "plugins" / "pact" / "pact-config.json").is_file()
+
+        mp_r95.setenv("ANTIGRAVITY_CONFIG_DIR", str(r95_agy_trailing))
+        rc_r95_g_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_r95_g_doc = capsys.readouterr()
+        assert rc_r95_g_doc == cli.EXIT_OK, cap_r95_g_doc
+        doc_r95_g = json.loads(cap_r95_g_doc.out)
+        assert doc_r95_g["errors"] == [], doc_r95_g["errors"]
+
+        rc_r95_g_un = cli.main(
+            [
+                "uninstall",
+                "antigravity",
+                "--antigravity-home",
+                str(r95_agy_trailing),
+                "--json",
+            ]
+        )
+        assert rc_r95_g_un == cli.EXIT_OK, capsys.readouterr()
+        capsys.readouterr()
+        assert list(r95_agy_sibling.iterdir()) == []
+        assert not (r95_agy_trailing / "plugins" / "pact").exists()
+
+        # Workspace install/uninstall on trailing-space --target (sibling untouched)
+        rc_r95_ws_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "workspace",
+                "--target",
+                str(r95_ws_trailing),
+                "--no-skills",
+                "--json",
+            ]
+        )
+        cap_r95_ws_inst = capsys.readouterr()
+        assert rc_r95_ws_inst == cli.EXIT_OK, cap_r95_ws_inst
+        assert list(r95_ws_sibling.iterdir()) == []
+        assert (r95_ws_trailing / ".agents" / "plugins" / "pact" / "pact-config.json").is_file()
+
+        rc_r95_ws_un = cli.main(
+            [
+                "uninstall",
+                "antigravity",
+                "--scope",
+                "workspace",
+                "--target",
+                str(r95_ws_trailing),
+                "--json",
+            ]
+        )
+        assert rc_r95_ws_un == cli.EXIT_OK, capsys.readouterr()
+        capsys.readouterr()
+        assert list(r95_ws_sibling.iterdir()) == []
+        assert not (r95_ws_trailing / ".agents" / "plugins" / "pact").exists()
+
+    # COLD-R94-S1 positive controls:
+    # (1) fresh NOT-YET-CREATED trailing-space --state-root installs and passes doctor cleanly;
+    # (2) existing trailing-space state-root passes doctor even when an unrelated regular file
+    #     OR symlink exists at the trimmed sibling path.
+    r95_fresh_agy = tmp_path / "r95-fresh-sr-agy"
+    r95_fresh_agy.mkdir()
+    r95_fresh_trailing_sr = tmp_path / "r95-fresh-new-state "
+    assert not r95_fresh_trailing_sr.exists()
+    with monkeypatch.context() as mp_r95_s1:
+        mp_r95_s1.delenv("PACT_HOME", raising=False)
+        mp_r95_s1.setenv("ANTIGRAVITY_CONFIG_DIR", str(r95_fresh_agy))
+        rc_fresh_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(r95_fresh_agy),
+                "--state-root",
+                str(r95_fresh_trailing_sr),
+                "--no-skills",
+                "--json",
+            ]
+        )
+        assert rc_fresh_inst == cli.EXIT_OK, capsys.readouterr()
+        capsys.readouterr()
+        assert not r95_fresh_trailing_sr.exists()
+        rc_fresh_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_fresh_doc = capsys.readouterr()
+        assert rc_fresh_doc == cli.EXIT_OK, cap_fresh_doc
+        doc_fresh = json.loads(cap_fresh_doc.out)
+        assert doc_fresh["errors"] == [], doc_fresh["errors"]
+        assert doc_fresh["antigravity_plugin"]["warnings"] == [], (
+            doc_fresh["antigravity_plugin"]["warnings"]
+        )
+        assert not any(
+            w.startswith("antigravity_mcp_") for w in doc_fresh["warnings"]
+        ), doc_fresh["warnings"]
+
+        # Now create the trailing-space directory AND plant an unrelated regular file, then a
+        # symlink, at the trimmed sibling path: doctor must STILL pass cleanly!
+        r95_fresh_trailing_sr.mkdir()
+        r95_trimmed_sibling = tmp_path / "r95-fresh-new-state"
+        r95_trimmed_sibling.write_text("unrelated-regular-file\n", encoding="utf-8")
+        rc_sib_reg = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_sib_reg = capsys.readouterr()
+        assert rc_sib_reg == cli.EXIT_OK, cap_sib_reg
+        assert json.loads(cap_sib_reg.out)["errors"] == []
+
+        r95_trimmed_sibling.unlink()
+        r95_trimmed_sibling.symlink_to(r95_fresh_agy, target_is_directory=True)
+        rc_sib_sym = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_sib_sym = capsys.readouterr()
+        assert rc_sib_sym == cli.EXIT_OK, cap_sib_sym
+        assert json.loads(cap_sib_sym.out)["errors"] == []
 
 
 def test_cli_antigravity_hook_bad_flags_fail_closed_and_help_still_works(
@@ -1799,7 +2010,7 @@ def test_cli_antigravity_hook_bad_flags_fail_closed_and_help_still_works(
 
 
 def test_cli_serve_idle_timeout_validation_and_forwarding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """REM-17: `pact serve --idle-timeout` rejects non-positive/non-finite floats and forwards valid values."""
     from pact_harness.runtime import warm as warm_mod
@@ -1866,10 +2077,24 @@ def test_cli_serve_idle_timeout_validation_and_forwarding(
             "\u00a0",
             f"{serve_home / 'state'}\u00a0",
         ):
+            capsys.readouterr()
             rc_bad_asr = cli.main(
                 ["serve", "--socket", str(sock), "--adapter-state-root", bad_asr]
             )
-            assert rc_bad_asr == cli.EXIT_USAGE, bad_asr
+            err_asr = capsys.readouterr().err
+            assert rc_bad_asr == cli.EXIT_USAGE, (bad_asr, err_asr)
+            if bad_asr.startswith(" ") and bad_asr.strip():
+                assert f"' {serve_home / 'state'}'" in err_asr, err_asr
+            elif "\u00a0" in bad_asr:
+                assert "\\xa0" in err_asr, err_asr
+
+        # R94-WARM-S4: NBSP HOME fails closed when --adapter-state-root expands '~'.
+        for nbsp_home in ("\u00a0", f"{serve_home}\u00a0"):
+            mp_sr.setenv("HOME", nbsp_home)
+            rc_nbsp_home_asr = cli.main(
+                ["serve", "--socket", str(sock), "--adapter-state-root", "~/state"]
+            )
+            assert rc_nbsp_home_asr == cli.EXIT_USAGE, (nbsp_home, capsys.readouterr())
         assert len(recorded_sr) == 2
 
 
@@ -2799,8 +3024,10 @@ def test_cli_install_antigravity_r11_b3_s2_normalized_paths_symlink_bypass_and_c
     monkeypatch.setenv("PACT_ANTIGRAVITY_WARM", "0")
     monkeypatch.chdir(work_cwd)
 
-    # 1) R11-B3: leading-space symlink (" link-agy") in CWD is rejected BEFORE ensure_venv().
+    # 1) R11-B3 / COLD-R94-B1: leading-space (" link-agy") and trailing-space ("link-agy ")
+    #    symlinks in CWD are rejected BEFORE ensure_venv() runs.
     (work_cwd / " link-agy").symlink_to(outside, target_is_directory=True)
+    (work_cwd / "link-agy ").symlink_to(outside, target_is_directory=True)
     venv_calls: list[Path] = []
     real_ensure_venv = venv_mod.ensure_venv
 
@@ -2824,12 +3051,30 @@ def test_cli_install_antigravity_r11_b3_s2_normalized_paths_symlink_bypass_and_c
         )
         cap_sym = capsys.readouterr()
         assert rc_pad_sym == cli.EXIT_PROBLEM, cap_sym
-        assert "symlink" in cap_sym.err.lower(), cap_sym.err
+        assert "leading whitespace" in cap_sym.err.lower(), cap_sym.err
         assert venv_calls == []
         assert not (clean_state / "venv").exists()
         assert list(outside.iterdir()) == []
 
-        # Padded symlink via ANTIGRAVITY_CONFIG_DIR is also rejected pre-venv.
+        rc_trail_sym = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                "link-agy ",
+                "--state-root",
+                str(clean_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        cap_trail_sym = capsys.readouterr()
+        assert rc_trail_sym == cli.EXIT_PROBLEM, cap_trail_sym
+        assert "symlink" in cap_trail_sym.err.lower(), cap_trail_sym.err
+        assert venv_calls == []
+        assert not (clean_state / "venv").exists()
+
+        # Leading-space and trailing-space symlinks via ANTIGRAVITY_CONFIG_DIR are also rejected pre-venv.
         mp_sym.setenv("ANTIGRAVITY_CONFIG_DIR", " link-agy")
         rc_env_pad_sym = cli.main(
             [
@@ -2843,15 +3088,33 @@ def test_cli_install_antigravity_r11_b3_s2_normalized_paths_symlink_bypass_and_c
         )
         cap_env_sym = capsys.readouterr()
         assert rc_env_pad_sym == cli.EXIT_PROBLEM, cap_env_sym
-        assert "symlink" in cap_env_sym.err.lower(), cap_env_sym.err
+        assert "leading whitespace" in cap_env_sym.err.lower(), cap_env_sym.err
         assert venv_calls == []
         assert not (clean_state / "venv").exists()
 
-    # 2) R11-B3: padded valid absolute --antigravity-home and --plugin-root normalize cleanly
-    #    and never write under <cwd>/ /tmp/...
+        mp_sym.setenv("ANTIGRAVITY_CONFIG_DIR", "link-agy ")
+        rc_env_trail_sym = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--state-root",
+                str(clean_state),
+                "--venv",
+                "--json",
+            ]
+        )
+        cap_env_trail_sym = capsys.readouterr()
+        assert rc_env_trail_sym == cli.EXIT_PROBLEM, cap_env_trail_sym
+        assert "symlink" in cap_env_trail_sym.err.lower(), cap_env_trail_sym.err
+        assert venv_calls == []
+        assert not (clean_state / "venv").exists()
+
+    # 2) R11-B3 / COLD-R94-B1: leading-space --antigravity-home / --plugin-root /
+    #    ANTIGRAVITY_CONFIG_DIR fail closed without creating <cwd>/ ..., while exact paths
+    #    install cleanly and preserve pinned stateRoot on reinstall with --venv.
     real_plugin = resolve_plugin_root()
     assert real_plugin is not None
-    rc_padded_init = cli.main(
+    rc_padded_reject = cli.main(
         [
             "install",
             "antigravity",
@@ -2866,20 +3129,40 @@ def test_cli_install_antigravity_r11_b3_s2_normalized_paths_symlink_bypass_and_c
             "--json",
         ]
     )
+    cap_pr = capsys.readouterr()
+    assert rc_padded_reject == cli.EXIT_PROBLEM, cap_pr
+    assert "leading whitespace" in cap_pr.err.lower(), cap_pr.err
+    assert not (work_cwd / " ").exists()
+
+    rc_padded_init = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(real_agy),
+            "--plugin-root",
+            str(real_plugin),
+            "--state-root",
+            str(preserved_state),
+            "--no-mcp",
+            "--no-skills",
+            "--json",
+        ]
+    )
     cap_pi = capsys.readouterr()
     assert rc_padded_init == cli.EXIT_OK, cap_pi
     pi_payload = json.loads(cap_pi.out)
     assert Path(pi_payload["plugin_dir"]) == real_agy / "plugins" / "pact"
     assert not (work_cwd / " ").exists()
 
-    # Reinstall with padded --antigravity-home + --venv resolves preserved_state (not default_state).
+    # Reinstall with --antigravity-home + --venv resolves preserved_state (not default_state).
     assert venv_mod.ensure_venv is real_ensure_venv
     rc_padded_venv = cli.main(
         [
             "install",
             "antigravity",
             "--antigravity-home",
-            f" {real_agy}",
+            str(real_agy),
             "--venv",
             "--no-mcp",
             "--no-skills",
@@ -2892,9 +3175,17 @@ def test_cli_install_antigravity_r11_b3_s2_normalized_paths_symlink_bypass_and_c
     assert not (default_state / "venv").exists()
     assert not (work_cwd / " ").exists()
 
-    # Padded ANTIGRAVITY_CONFIG_DIR env var installs cleanly into normalized env_agy.
+    # Leading-space ANTIGRAVITY_CONFIG_DIR fails closed; exact ANTIGRAVITY_CONFIG_DIR installs cleanly.
     with monkeypatch.context() as mp_env:
         mp_env.setenv("ANTIGRAVITY_CONFIG_DIR", f" {env_agy} ")
+        rc_env_pad_bad = cli.main(
+            ["install", "antigravity", "--no-mcp", "--no-skills", "--json"]
+        )
+        cap_ep_bad = capsys.readouterr()
+        assert rc_env_pad_bad == cli.EXIT_PROBLEM, cap_ep_bad
+        assert "leading whitespace" in cap_ep_bad.err.lower(), cap_ep_bad.err
+
+        mp_env.setenv("ANTIGRAVITY_CONFIG_DIR", str(env_agy))
         rc_env_pad = cli.main(
             ["install", "antigravity", "--no-mcp", "--no-skills", "--json"]
         )
@@ -3033,9 +3324,20 @@ def test_cli_uninstall_antigravity_r11_b2_validates_paths_and_refuses_empty_syml
         assert global_manifest.is_file(), f"{label} deleted global plugin!"
         assert ws_manifest.is_file(), f"{label} deleted workspace plugin!"
 
-    # Positive controls: padded valid paths normalize cleanly and remove owned plugins.
+    # COLD-R94-B1: leading-space paths are refused without deleting anything; exact paths remove owned plugins.
+    for lead_argv in (
+        ["uninstall", "antigravity", "--antigravity-home", f" {real_agy} ", "--json"],
+        ["uninstall", "antigravity", "--scope", "workspace", "--target", f" {cwd_ws} ", "--json"],
+    ):
+        rc_lead_un = cli.main(lead_argv)
+        cap_lead_un = capsys.readouterr()
+        assert rc_lead_un == cli.EXIT_PROBLEM, (lead_argv, cap_lead_un)
+        assert "leading whitespace" in cap_lead_un.err.lower(), cap_lead_un.err
+        assert global_manifest.is_file()
+        assert ws_manifest.is_file()
+
     rc_un_g = cli.main(
-        ["uninstall", "antigravity", "--antigravity-home", f" {real_agy} ", "--json"]
+        ["uninstall", "antigravity", "--antigravity-home", str(real_agy), "--json"]
     )
     cap_ug = capsys.readouterr()
     assert rc_un_g == cli.EXIT_OK, cap_ug
@@ -3043,7 +3345,7 @@ def test_cli_uninstall_antigravity_r11_b2_validates_paths_and_refuses_empty_syml
     assert not global_manifest.exists()
 
     rc_un_w = cli.main(
-        ["uninstall", "antigravity", "--scope", "workspace", "--target", f" {cwd_ws} ", "--json"]
+        ["uninstall", "antigravity", "--scope", "workspace", "--target", str(cwd_ws), "--json"]
     )
     cap_uw = capsys.readouterr()
     assert rc_un_w == cli.EXIT_OK, cap_uw
@@ -3737,8 +4039,23 @@ def test_r19_s1_symlinked_parent_mount_allows_venv_state_root_doctor_and_omits_r
     )
     cap_pad = capsys.readouterr()
     assert rc_pad == cli.EXIT_PROBLEM, cap_pad
-    assert "absolute" in cap_pad.err.lower(), cap_pad.err
+    assert "leading whitespace" in cap_pad.err.lower(), cap_pad.err
     assert "--reset" not in cap_pad.err, cap_pad.err
+
+    rc_rel = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--state-root",
+            "padded-state-link",
+            "--no-skills",
+            "--json",
+        ]
+    )
+    cap_rel = capsys.readouterr()
+    assert rc_rel == cli.EXIT_PROBLEM, cap_rel
+    assert "absolute" in cap_rel.err.lower(), cap_rel.err
+    assert "--reset" not in cap_rel.err, cap_rel.err
 
     # 5) Preserved symlinked warmSocket.parent and direct stateRoot fail reinstall WITH --reset hint
     sym_sock_parent = tmp_path / "sym-sock-parent"
@@ -4213,11 +4530,15 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
                 None,
             ),
         ]
-        # R91-SEC-B1 / R91-SEC-S1 / COLD-R91-N3: trailing-space smuggling (symlink, .., NBSP,
-        # non-existent trailing space, twin dir next to symlink), regular-file & ENOTDIR PACT_HOME,
-        # explicit empty "" / "   ", and user-owned ancestor symlink alias on ANTIGRAVITY_PLUGIN_ROOT.
-        r91_twin_dir = tmp_path / f"{sym_state_link.name} "
-        r91_twin_dir.mkdir()
+        # R91-SEC-B1 / R91-SEC-S1 / COLD-R91-N3 / COLD-R94-S1 / R94-TST-N2: real non-stripped
+        # attacks (trailing-space leaf symlink, trailing-space regular file, literal '..' with
+        # trailing space, leading space, trailing NBSP, pure NBSP with explicit reason assertion,
+        # regular-file & ENOTDIR PACT_HOME, explicit empty "" / "   ", and user-owned ancestor
+        # symlink alias on ANTIGRAVITY_PLUGIN_ROOT).
+        r95_sym_trailing_link = tmp_path / "r95-sym-trailing "
+        r95_sym_trailing_link.symlink_to(state, target_is_directory=True)
+        r95_reg_trailing_file = tmp_path / "r95-reg-trailing "
+        r95_reg_trailing_file.write_text("not-a-dir\n", encoding="utf-8")
         r91_reg_file = tmp_path / "r91-state-regular-file"
         r91_reg_file.write_text("not-a-dir\n", encoding="utf-8")
         r91_parent_sym_plugins = tmp_path / "r91-parent-sym-plugins"
@@ -4225,18 +4546,23 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
         r90_env_cases.extend(
             [
                 (
-                    "trailing_space_symlink_missing_raw",
-                    {"PACT_HOME": f"{sym_state_link}  ", "CLAUDE_CONFIG_DIR": str(state)},
+                    "trailing_space_leaf_symlink",
+                    {"PACT_HOME": str(r95_sym_trailing_link), "CLAUDE_CONFIG_DIR": str(state)},
                     None,
                 ),
                 (
-                    "trailing_space_symlink_twin_dir",
-                    {"PACT_HOME": str(r91_twin_dir), "CLAUDE_CONFIG_DIR": str(state)},
+                    "trailing_space_regular_file",
+                    {"PACT_HOME": str(r95_reg_trailing_file), "CLAUDE_CONFIG_DIR": str(state)},
                     None,
                 ),
                 (
-                    "trailing_space_dotdot",
-                    {"PACT_HOME": f"{state}/.. ", "CLAUDE_CONFIG_DIR": str(state)},
+                    "literal_dotdot_trailing_space",
+                    {"PACT_HOME": f"{state}/../{state.name} ", "CLAUDE_CONFIG_DIR": str(state)},
+                    None,
+                ),
+                (
+                    "leading_space_pact_home",
+                    {"PACT_HOME": f" {state}", "CLAUDE_CONFIG_DIR": str(state)},
                     None,
                 ),
                 (
@@ -4245,8 +4571,8 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
                     None,
                 ),
                 (
-                    "nonexistent_trailing_space",
-                    {"PACT_HOME": f"{tmp_path}/r91-missing-dir ", "CLAUDE_CONFIG_DIR": str(state)},
+                    "pure_nbsp_pact_home",
+                    {"PACT_HOME": "\u00a0", "CLAUDE_CONFIG_DIR": str(state)},
                     None,
                 ),
                 (
@@ -4287,9 +4613,15 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
                 cap_r90 = capsys.readouterr()
             assert rc_r90 == cli.EXIT_PROBLEM, (case_lbl, cap_r90)
             doc_r90 = json.loads(cap_r90.out)
-            assert any(
-                err.startswith("antigravity_mcp_env_unsafe:") for err in doc_r90["errors"]
-            ), (case_lbl, doc_r90["errors"])
+            unsafe_env_errs = [
+                err for err in doc_r90["errors"] if err.startswith("antigravity_mcp_env_unsafe:")
+            ]
+            assert unsafe_env_errs, (case_lbl, doc_r90["errors"])
+            if case_lbl == "pure_nbsp_pact_home":
+                assert any("non-ASCII-space whitespace" in err for err in unsafe_env_errs), (
+                    case_lbl,
+                    unsafe_env_errs,
+                )
             assert probe_calls == [], (case_lbl, probe_calls)
 
     mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
@@ -6026,8 +6358,8 @@ def test_r35_n1_probe_antigravity_mcp_server_skips_deeply_nested_stdout(
         sym_probe_parent.symlink_to(probe_dir.parent, target_is_directory=True)
         sym_probe_state = tmp_path / "r91-probe-sym-state"
         sym_probe_state.symlink_to(probe_state, target_is_directory=True)
-        probe_twin_dir = tmp_path / f"{sym_probe_state.name} "
-        probe_twin_dir.mkdir()
+        sym_probe_trailing = tmp_path / "r95-probe-sym-state "
+        sym_probe_trailing.symlink_to(probe_state, target_is_directory=True)
         unsafe_probe_envs: list[tuple[str, dict[str, str]]] = [
             ("wrong_plugin_root", {"ANTIGRAVITY_PLUGIN_ROOT": str(other_plug)}),
             ("leaf_symlink_plugin_root", {"ANTIGRAVITY_PLUGIN_ROOT": str(sym_probe_plug)}),
@@ -6038,8 +6370,9 @@ def test_r35_n1_probe_antigravity_mcp_server_skips_deeply_nested_stdout(
             ("relative_pact_home", {"PACT_HOME": "relative-state"}),
             ("dotdot_claude_cfg", {"CLAUDE_CONFIG_DIR": f"{probe_state}/../{probe_state.name}"}),
             ("symlink_pact_home", {"PACT_HOME": str(sym_probe_state)}),
-            ("trailing_space_symlink_twin", {"PACT_HOME": str(probe_twin_dir)}),
+            ("trailing_space_leaf_symlink", {"PACT_HOME": str(sym_probe_trailing)}),
             ("trailing_nbsp", {"CLAUDE_CONFIG_DIR": f"{probe_state}\u00a0"}),
+            ("pure_nbsp", {"PACT_HOME": "\u00a0"}),
             ("explicit_empty", {"PACT_HOME": ""}),
         ]
         for env_lbl, bad_env in unsafe_probe_envs:
@@ -6057,6 +6390,11 @@ def test_r35_n1_probe_antigravity_mcp_server_skips_deeply_nested_stdout(
                 env_lbl,
                 res_refused,
             )
+            if env_lbl == "pure_nbsp":
+                assert "non-ASCII-space whitespace" in str(res_refused.get("error", "")), (
+                    env_lbl,
+                    res_refused,
+                )
         assert probe_run_calls == 2, f"unsafe MCP env spawned subprocess: {probe_run_calls}"
 
 

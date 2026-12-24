@@ -76,7 +76,13 @@ def resolve_safe_home(
     """
     if home is not None:
         raw_home = os.fspath(home)
-        if not isinstance(raw_home, str) or not raw_home.strip():
+        if not isinstance(raw_home, str):
+            raise ValueError("HOME is empty or whitespace")
+        if any(ch != " " and ch.isspace() for ch in raw_home):
+            raise ValueError(
+                f"HOME must not contain non-ASCII-space whitespace: {raw_home!r}"
+            )
+        if not raw_home.strip():
             raise ValueError("HOME is empty or whitespace")
         if "\x00" in raw_home:
             raise ValueError("HOME must not contain NUL byte")
@@ -87,7 +93,13 @@ def resolve_safe_home(
 
     if env is not None and env is not os.environ and "HOME" in env:
         env_home = env["HOME"]
-        if not isinstance(env_home, str) or not env_home.strip():
+        if not isinstance(env_home, str):
+            raise ValueError("HOME is empty or whitespace")
+        if any(ch != " " and ch.isspace() for ch in env_home):
+            raise ValueError(
+                f"HOME must not contain non-ASCII-space whitespace: {env_home!r}"
+            )
+        if not env_home.strip():
             raise ValueError("HOME is empty or whitespace")
         if "\x00" in env_home:
             raise ValueError("HOME must not contain NUL byte")
@@ -98,6 +110,10 @@ def resolve_safe_home(
 
     os_home = os.environ.get("HOME")
     if os_home is not None:
+        if any(ch != " " and ch.isspace() for ch in os_home):
+            raise ValueError(
+                f"HOME must not contain non-ASCII-space whitespace: {os_home!r}"
+            )
         if not os_home.strip():
             raise ValueError("HOME is empty or whitespace")
         if "\x00" in os_home:
@@ -107,10 +123,15 @@ def resolve_safe_home(
             raise ValueError(f"home directory {os_home!r} is not absolute")
 
     resolved = Path.home()
-    if "\x00" in str(resolved):
+    resolved_str = str(resolved)
+    if "\x00" in resolved_str:
         raise ValueError("home directory must not contain NUL byte")
+    if any(ch != " " and ch.isspace() for ch in resolved_str):
+        raise ValueError(
+            f"HOME must not contain non-ASCII-space whitespace: {resolved_str!r}"
+        )
     if not resolved.is_absolute():
-        raise ValueError(f"home directory {str(resolved)!r} is not absolute")
+        raise ValueError(f"home directory {resolved_str!r} is not absolute")
     return resolved
 
 
@@ -142,6 +163,10 @@ def expand_tilde_path_strict(
         expanded_text = str(expanded)
         if "\x00" in expanded_text or expanded_text.startswith("~") or not expanded.is_absolute():
             raise ValueError(f"unexpandable home prefix {raw_text!r}")
+        if any(ch != " " and ch.isspace() for ch in expanded_text):
+            raise ValueError(
+                f"expanded path must not contain non-ASCII-space whitespace: {expanded_text!r}"
+            )
         return expanded
     return Path(raw_text)
 
@@ -221,8 +246,10 @@ def dev_link_file(
     somewhere disposable.
     """
     environ = os.environ if env is None else env
-    override = (environ.get("PACT_DEV_LINK") or "").strip()
-    if override:
+    override = _resolve_raw_env_override(
+        environ.get("PACT_DEV_LINK") or "", "PACT_DEV_LINK"
+    )
+    if override is not None:
         return expand_tilde_path_strict(override, env=environ)
     home_env = _resolve_raw_env_override(environ.get("PACT_HOME") or "", "PACT_HOME")
     home = (
@@ -257,7 +284,12 @@ def read_dev_link(*, env: Mapping[str, str] | None = None) -> Path | None:
 def plugin_source(*, env: Mapping[str, str] | None = None) -> str | None:
     """Which tree wins: the environment, a development link, or the pin."""
     environ = os.environ if env is None else env
-    if (environ.get("PACT_PLUGIN_ROOT") or "").strip():
+    if (
+        _resolve_raw_env_override(
+            environ.get("PACT_PLUGIN_ROOT") or "", "PACT_PLUGIN_ROOT"
+        )
+        is not None
+    ):
         return "env"
     if read_dev_link(env=environ) is not None:
         return "dev-link"
@@ -277,8 +309,10 @@ def resolve_plugin_root(
     can exercise a different tree without changing the persisted answer.
     """
     environ = os.environ if env is None else env
-    override = (environ.get("PACT_PLUGIN_ROOT") or "").strip()
-    if override:
+    override = _resolve_raw_env_override(
+        environ.get("PACT_PLUGIN_ROOT") or "", "PACT_PLUGIN_ROOT"
+    )
+    if override is not None:
         return plugin_dir(expand_tilde_path_strict(override, env=environ))
     linked = read_dev_link(env=environ)
     if linked is not None:
@@ -311,8 +345,10 @@ def resolve_kimi_code_home(
 ) -> Path:
     """Resolve Kimi's per-user data root independently of PACT state."""
     environ = os.environ if env is None else env
-    override = (environ.get("KIMI_CODE_HOME") or "").strip()
-    if override:
+    override = _resolve_raw_env_override(
+        environ.get("KIMI_CODE_HOME") or "", "KIMI_CODE_HOME"
+    )
+    if override is not None:
         return expand_tilde_path_strict(override, env=environ, home=home)
     resolved_home = resolve_safe_home(env=environ, home=home)
     return resolved_home / ".kimi-code"

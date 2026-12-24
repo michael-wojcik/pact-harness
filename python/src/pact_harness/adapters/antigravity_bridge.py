@@ -2140,6 +2140,10 @@ def _validate_cli_override_value(flag: str, raw_val: str) -> str | None:
     label, reject_dots, reject_sym, reject_parent_sym, require_abs = spec
     try:
         _assert_no_control_chars_in_path(raw_val, label)
+        if any(ch != " " and ch.isspace() for ch in raw_val):
+            raise ValueError(
+                f"{label} must not contain non-ASCII-space whitespace: {raw_val!r}"
+            )
         if raw_val.strip():
             if flag == "--python":
                 _normalize_python_setting(raw_val)
@@ -2383,6 +2387,10 @@ def _resolve_cli_override(
         return base_value
     raw_text = str(cli_value)
     _assert_no_control_chars_in_path(raw_text, label)
+    if any(ch != " " and ch.isspace() for ch in raw_text):
+        raise ValueError(
+            f"{label} must not contain non-ASCII-space whitespace: {raw_text!r}"
+        )
     if not raw_text.strip():
         return base_value
     return raw_text

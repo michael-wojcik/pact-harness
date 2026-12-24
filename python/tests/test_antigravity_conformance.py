@@ -2552,6 +2552,7 @@ def test_doctor_antigravity_r12_b2_refuses_symlinked_and_invalid_config_dir_with
     padded_cwd = tmp_path / "padded-cwd"
     padded_cwd.mkdir()
     (padded_cwd / " link-agy").symlink_to(outside_agy, target_is_directory=True)
+    (padded_cwd / "link-agy ").symlink_to(outside_agy, target_is_directory=True)
     file_agy = tmp_path / "file-agy"
     file_agy.write_text("not a dir\n", encoding="utf-8")
 
@@ -2564,10 +2565,10 @@ def test_doctor_antigravity_r12_b2_refuses_symlinked_and_invalid_config_dir_with
     monkeypatch.setattr(cli, "_probe_antigravity_mcp_server", _forbid_mcp_probe)
     monkeypatch.chdir(padded_cwd)
 
-    # (a) Direct symlink and padded symlink on ANTIGRAVITY_CONFIG_DIR fail closed without spawning MCP.
+    # (a) Direct symlink and trailing-ASCII-space symlink on ANTIGRAVITY_CONFIG_DIR fail closed without spawning MCP.
     for label, env_val, expected_prefix in (
         ("direct_symlink", str(sym_agy), "antigravity_home_symlink:"),
-        ("padded_symlink", " link-agy", "antigravity_home_symlink:"),
+        ("padded_symlink", "link-agy ", "antigravity_home_symlink:"),
         ("not_a_dir", str(file_agy), "antigravity_home_not_dir:"),
     ):
         with monkeypatch.context() as mp_env:
@@ -2583,11 +2584,13 @@ def test_doctor_antigravity_r12_b2_refuses_symlinked_and_invalid_config_dir_with
         ), (label, doc["errors"])
         assert probe_calls == [], label
 
-    # (b) Invalid ANTIGRAVITY_CONFIG_DIR ('..' traversal, newline control char) must emit
-    #     valid non-empty JSON on stdout at exit 1 (never crash out of --json mode).
+    # (b) Invalid ANTIGRAVITY_CONFIG_DIR ('..' traversal, newline control char, leading whitespace,
+    #     pure NBSP) must emit valid non-empty JSON on stdout at exit 1 (never crash out of --json mode).
     for label, bad_env in (
         ("parent_traversal", "/tmp/a/../b"),
         ("newline_control", "/tmp/a\nb"),
+        ("leading_whitespace", " link-agy"),
+        ("pure_nbsp", "\u00a0"),
     ):
         with monkeypatch.context() as mp_bad:
             mp_bad.setenv("ANTIGRAVITY_CONFIG_DIR", bad_env)
