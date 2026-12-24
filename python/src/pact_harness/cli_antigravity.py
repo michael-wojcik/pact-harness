@@ -862,12 +862,112 @@ def _validate_antigravity_mcp_args(expanded_args: Sequence[str]) -> str | None:
     return None
 
 
+def _validate_antigravity_mcp_env_state_path(
+    env_key: str,
+    raw_val: str,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> tuple[Path | None, str | None]:
+    """Validate one explicit ``PACT_HOME`` or ``CLAUDE_CONFIG_DIR`` MCP env value (R91-SEC-B1/B2)."""
+    if not raw_val.strip():
+        return None, f"mcp_config.json pact server {env_key} must be non-empty"
+    if _has_unsafe_path_controls(raw_val):
+        return (
+            None,
+            f"mcp_config.json pact server {env_key} contains unsafe control characters",
+        )
+    if raw_val != raw_val.lstrip():
+        return (
+            None,
+            f"mcp_config.json pact server {env_key} must not have leading whitespace: "
+            f"{_forge_display_text(raw_val)}",
+        )
+    if any(ch != " " and ch.isspace() for ch in raw_val):
+        return (
+            None,
+            f"mcp_config.json pact server {env_key} must not contain non-ASCII-space "
+            f"whitespace: {_forge_display_text(raw_val)}",
+        )
+
+    from .adapters.antigravity_bridge import optional_path as _opt_env_path
+    from .install.antigravity import (
+        AntigravityInstallError as _AgEnvInstallErr,
+        normalize_config_path as _norm_env_path,
+    )
+
+    def _validate_variant(
+        candidate_raw: str, *, require_existing_dir: bool
+    ) -> tuple[Path | None, str | None]:
+        try:
+            _opt_env_path(
+                candidate_raw,
+                f"mcp_config.json {env_key}",
+                reject_dot_segments=True,
+                reject_symlink=True,
+                require_absolute=True,
+                env=env,
+            )
+            expanded_path = _norm_env_path(
+                candidate_raw,
+                f"mcp_config.json {env_key}",
+                env=env,
+            )
+        except (_AgEnvInstallErr, ValueError, OSError) as exc:
+            return None, _forge_display_text(str(exc))
+        try:
+            st = os.lstat(expanded_path)
+        except FileNotFoundError:
+            if require_existing_dir:
+                return (
+                    None,
+                    f"mcp_config.json pact server {env_key} with trailing whitespace "
+                    f"must name an existing directory: {_forge_display_text(raw_val)}",
+                )
+            return expanded_path, None
+        except OSError as exc:
+            return (
+                None,
+                f"mcp_config.json pact server {env_key} cannot be inspected: "
+                f"{_forge_display_text(str(exc))}",
+            )
+        if stat.S_ISLNK(st.st_mode):
+            return (
+                None,
+                f"mcp_config.json pact server {env_key} must not be a symlink: "
+                f"{_forge_display_text(candidate_raw)}",
+            )
+        if not stat.S_ISDIR(st.st_mode):
+            return (
+                None,
+                f"mcp_config.json pact server {env_key} exists and is not a directory: "
+                f"{_forge_display_text(candidate_raw)}",
+            )
+        return expanded_path, None
+
+    has_trailing_spaces = raw_val != raw_val.strip()
+    expanded_raw, raw_err = _validate_variant(
+        raw_val, require_existing_dir=has_trailing_spaces
+    )
+    if raw_err is not None or expanded_raw is None:
+        return None, raw_err or f"mcp_config.json pact server {env_key} is invalid"
+
+    if has_trailing_spaces:
+        _, stripped_err = _validate_variant(
+            raw_val.strip(), require_existing_dir=False
+        )
+        if stripped_err is not None:
+            return None, stripped_err
+
+    return expanded_raw, None
+
+
 def _validate_antigravity_mcp_env(
     expanded_env: Mapping[str, str],
     *,
     plugin_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> str | None:
-    """Validate that MCP env keys stay within the strict allowlist, trusted PYTHONPATH, and plugin dir (R3-B1/R7-B2/COLD-R90-S1)."""
+    """Validate MCP env allowlist, PYTHONPATH, ANTIGRAVITY_PLUGIN_ROOT, and PACT_HOME/CLAUDE_CONFIG_DIR (R3-B1/R7-B2/COLD-R90-S1/R91-SEC-B1/B2)."""
     for key in sorted(expanded_env):
         if key not in _ANTIGRAVITY_MCP_CONFIG_ALLOWED_ENV_KEYS:
             return (
@@ -970,6 +1070,29 @@ def _validate_antigravity_mcp_env(
                     "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must resolve to "
                     f"plugin directory: {_forge_display_text(raw_pr)}"
                 )
+            norm_pr = Path(os.path.normpath(str(pr_path)))
+            norm_plugin = Path(os.path.normpath(str(plugin_dir)))
+            if (
+                norm_pr != norm_plugin
+                and pr_path != resolved_plugin
+                and not _has_only_trusted_mount_symlinks(pr_path)
+            ):
+                return (
+                    "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must not traverse "
+                    f"untrusted symlinked ancestors: {_forge_display_text(raw_pr)}"
+                )
+        elif not _has_only_trusted_mount_symlinks(pr_path):
+            return (
+                "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must not traverse "
+                f"untrusted symlinked ancestors: {_forge_display_text(raw_pr)}"
+            )
+    for state_env_key in ("PACT_HOME", "CLAUDE_CONFIG_DIR"):
+        if state_env_key in expanded_env:
+            _, state_env_err = _validate_antigravity_mcp_env_state_path(
+                state_env_key, expanded_env[state_env_key], env=env
+            )
+            if state_env_err is not None:
+                return state_env_err
     return None
 
 
@@ -1031,7 +1154,9 @@ def _probe_antigravity_mcp_server(
             "tools": [],
             "error": f"refused unsafe MCP args: {args_err}",
         }
-    env_err = _validate_antigravity_mcp_env(expanded_env)
+    env_err = _validate_antigravity_mcp_env(
+        expanded_env, plugin_dir=plugin_dir, env=base_env
+    )
     if env_err is not None:
         return {
             "ok": False,
@@ -2064,15 +2189,16 @@ def _doctor_antigravity_plugin_with_paths(
                 )
                 config_valid = False
 
-            # COLD-R90-N1: surface invalid mode even when parse_bridge_config() aborted
-            # earlier on an invalid path (e.g. warmSocket), without duplicating when mode
-            # was already reported by parse_bridge_config().
+            # COLD-R90-N1 / R91-SEC-N1 / COLD-R91-N4: surface invalid (or padded) mode even
+            # when parse_bridge_config() aborted earlier on an invalid path (e.g. warmSocket
+            # whose path contains "mode"), without duplicating when BridgeConfig already
+            # raised "mode must be one of ...".
             if (
                 not missing_or_non_str_mode
                 and isinstance(raw_cfg_mode, str)
-                and raw_cfg_mode.strip() not in _ANTIGRAVITY_VALID_MODES
+                and raw_cfg_mode not in _ANTIGRAVITY_VALID_MODES
             ):
-                if parse_cfg_err is None or "mode" not in parse_cfg_err.lower():
+                if parse_cfg_err is None or not parse_cfg_err.startswith("mode "):
                     errors.append(
                         "antigravity_config_invalid: pact-config.json invalid mode "
                         f"{_forge_display_text(raw_cfg_mode)}"
@@ -2556,6 +2682,7 @@ def _doctor_antigravity_plugin_with_paths(
 
                         raw_env = pact_server.get("env")
                         expanded_env: dict[str, str] = {}
+                        mcp_env_unsafe = False
                         if raw_env is not None:
                             if not isinstance(raw_env, dict) or not all(
                                 isinstance(k, str) and isinstance(v, str)
@@ -2571,21 +2698,20 @@ def _doctor_antigravity_plugin_with_paths(
                                     for k, v in raw_env.items()
                                 }
                                 env_err = _validate_antigravity_mcp_env(
-                                    expanded_env, plugin_dir=plugin_dir
+                                    expanded_env, plugin_dir=plugin_dir, env=environ
                                 )
                                 if env_err is not None:
                                     errors.append(f"antigravity_mcp_env_unsafe: {env_err}")
                                     mcp_shape_ok = False
+                                    mcp_env_unsafe = True
 
-                        # SEC-R8-N1: check raw values BEFORE .strip() so trailing controls do not
-                        # slip into mismatch/incomplete warnings after antigravity_mcp_env_unsafe.
-                        raw_mcp_pact_home = expanded_env.get("PACT_HOME", "")
-                        raw_mcp_claude_cfg = expanded_env.get("CLAUDE_CONFIG_DIR", "")
-                        mcp_env_paths_unsafe = _has_unsafe_path_controls(
-                            raw_mcp_pact_home
-                        ) or _has_unsafe_path_controls(raw_mcp_claude_cfg)
-                        mcp_pact_home = raw_mcp_pact_home.strip()
-                        mcp_claude_cfg = raw_mcp_claude_cfg.strip()
+                        # SEC-R8-N1 / R91-SEC-B1/B2 / R91-ARC-S1: reuse SSOT
+                        # _validate_antigravity_mcp_env() result so unsafe MCP env paths
+                        # never trigger duplicate errors or spurious mismatch/incomplete
+                        # warnings, while valid explicit paths resolve cleanly for reconciliation.
+                        mcp_env_paths_unsafe = mcp_env_unsafe
+                        mcp_pact_home = expanded_env.get("PACT_HOME", "").strip()
+                        mcp_claude_cfg = expanded_env.get("CLAUDE_CONFIG_DIR", "").strip()
                         resolved_pact: Path | None = None
                         resolved_claude: Path | None = None
                         try:
@@ -2595,44 +2721,19 @@ def _doctor_antigravity_plugin_with_paths(
                         except (OSError, RuntimeError, ValueError):
                             resolved_eff = effective_state_root
 
-                        # R22-N1 / COLD-R90-S1: validate each non-empty PACT_HOME / CLAUDE_CONFIG_DIR
-                        # with the same strict absolute/non-symlink/non-dot invariants as --state-root
-                        # BEFORE completeness/mismatch checks so unsafe env paths record
-                        # antigravity_mcp_env_unsafe and skip _probe_antigravity_mcp_server().
                         expanded_env_paths: dict[str, Path] = {}
                         if not mcp_env_paths_unsafe:
-                            from .adapters.antigravity_bridge import (
-                                optional_path as _opt_env_path,
-                            )
-                            from .install.antigravity import (
-                                AntigravityInstallError as _AgEnvInstallErr,
-                                normalize_config_path as _norm_env_path,
-                            )
-
-                            for env_key, raw_env_val, env_val in (
-                                ("PACT_HOME", raw_mcp_pact_home, mcp_pact_home),
-                                ("CLAUDE_CONFIG_DIR", raw_mcp_claude_cfg, mcp_claude_cfg),
-                            ):
-                                if not env_val:
+                            for env_key in ("PACT_HOME", "CLAUDE_CONFIG_DIR"):
+                                if env_key not in expanded_env:
                                     continue
-                                try:
-                                    _opt_env_path(
-                                        raw_env_val,
-                                        f"mcp_config.json {env_key}",
-                                        reject_dot_segments=True,
-                                        reject_symlink=True,
-                                        require_absolute=True,
-                                        env=environ,
+                                expanded_val, env_path_err = (
+                                    _validate_antigravity_mcp_env_state_path(
+                                        env_key, expanded_env[env_key], env=environ
                                     )
-                                    expanded_val = _norm_env_path(
-                                        raw_env_val,
-                                        f"mcp_config.json {env_key}",
-                                        env=environ,
-                                    )
-                                except (_AgEnvInstallErr, ValueError, OSError) as exc:
+                                )
+                                if env_path_err is not None or expanded_val is None:
                                     errors.append(
-                                        "antigravity_mcp_env_unsafe: "
-                                        f"{_forge_display_text(str(exc))}"
+                                        f"antigravity_mcp_env_unsafe: {env_path_err}"
                                     )
                                     mcp_env_paths_unsafe = True
                                     mcp_shape_ok = False

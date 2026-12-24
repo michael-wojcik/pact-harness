@@ -1317,6 +1317,13 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
     assert repaired_sr_cfg["mode"] == "enforce"
     assert repaired_sr_cfg["defaultRole"] == "lead"
 
+    # R91-SEC-B1 positive control: legitimate POSIX trailing-space stateRoot passes pact doctor cleanly
+    rc_trailing_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+    cap_trailing_doc = capsys.readouterr()
+    assert rc_trailing_doc == cli.EXIT_OK, cap_trailing_doc
+    doc_trailing = json.loads(cap_trailing_doc.out)
+    assert doc_trailing["errors"] == [], doc_trailing["errors"]
+
     rc_reset = cli.main(
         [
             "install",
@@ -1597,6 +1604,38 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                 e for e in doc_tilde_py["errors"] if e.startswith("antigravity_config_invalid:")
             ]
             assert len(py_cfg_errs) == 1, py_cfg_errs
+
+            # R91-SEC-N1 / COLD-R91-N4: padded " shadow " + symlinked warmSocket parent AND
+            # "bogus" + symlinked f3_mode_parent/warm.sock (path containing "mode") both surface invalid mode.
+            r91_mode_parent = tmp_path / "f3_mode_parent"
+            r91_mode_parent.symlink_to(r90_ws_real, target_is_directory=True)
+            for m_lbl, m_val, ws_path in (
+                ("padded_mode_plus_sym_ws", " shadow ", r90_ws_sym_parent / "w.sock"),
+                ("bogus_mode_plus_mode_in_ws_path", "bogus", r91_mode_parent / "warm.sock"),
+            ):
+                r88_cfg_path.write_text(
+                    json.dumps(
+                        {
+                            **r88_orig_cfg,
+                            "mode": m_val,
+                            "warmSocket": str(ws_path),
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                rc_m = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                doc_m = json.loads(capsys.readouterr().out)
+                assert rc_m == cli.EXIT_PROBLEM, (m_lbl, doc_m)
+                cfg_m_errs = [
+                    e for e in doc_m["errors"] if e.startswith("antigravity_config_invalid:")
+                ]
+                assert any("warm_socket" in e or "warmSocket" in e for e in cfg_m_errs), (
+                    m_lbl,
+                    cfg_m_errs,
+                )
+                assert any("invalid mode" in e for e in cfg_m_errs), (m_lbl, cfg_m_errs)
         finally:
             r88_cfg_path.write_text(
                 json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8"
@@ -3989,6 +4028,69 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
                 None,
             ),
         ]
+        # R91-SEC-B1 / R91-SEC-S1 / COLD-R91-N3: trailing-space smuggling (symlink, .., NBSP,
+        # non-existent trailing space, twin dir next to symlink), regular-file & ENOTDIR PACT_HOME,
+        # explicit empty "" / "   ", and user-owned ancestor symlink alias on ANTIGRAVITY_PLUGIN_ROOT.
+        r91_twin_dir = tmp_path / f"{sym_state_link.name} "
+        r91_twin_dir.mkdir()
+        r91_reg_file = tmp_path / "r91-state-regular-file"
+        r91_reg_file.write_text("not-a-dir\n", encoding="utf-8")
+        r91_parent_sym_plugins = tmp_path / "r91-parent-sym-plugins"
+        r91_parent_sym_plugins.symlink_to(res.plugin_dir.parent, target_is_directory=True)
+        r90_env_cases.extend(
+            [
+                (
+                    "trailing_space_symlink_missing_raw",
+                    {"PACT_HOME": f"{sym_state_link}  ", "CLAUDE_CONFIG_DIR": str(state)},
+                    None,
+                ),
+                (
+                    "trailing_space_symlink_twin_dir",
+                    {"PACT_HOME": str(r91_twin_dir), "CLAUDE_CONFIG_DIR": str(state)},
+                    None,
+                ),
+                (
+                    "trailing_space_dotdot",
+                    {"PACT_HOME": f"{state}/.. ", "CLAUDE_CONFIG_DIR": str(state)},
+                    None,
+                ),
+                (
+                    "trailing_nbsp_whitespace",
+                    {"PACT_HOME": f"{state}\u00a0", "CLAUDE_CONFIG_DIR": str(state)},
+                    None,
+                ),
+                (
+                    "nonexistent_trailing_space",
+                    {"PACT_HOME": f"{tmp_path}/r91-missing-dir ", "CLAUDE_CONFIG_DIR": str(state)},
+                    None,
+                ),
+                (
+                    "regular_file_pact_home",
+                    {"PACT_HOME": str(r91_reg_file), "CLAUDE_CONFIG_DIR": str(state)},
+                    None,
+                ),
+                (
+                    "enotdir_pact_home",
+                    {"PACT_HOME": f"{r91_reg_file}/sub", "CLAUDE_CONFIG_DIR": str(state)},
+                    None,
+                ),
+                (
+                    "explicit_empty_pact_home",
+                    {"PACT_HOME": "", "CLAUDE_CONFIG_DIR": str(state)},
+                    None,
+                ),
+                (
+                    "explicit_spaces_pact_home",
+                    {"PACT_HOME": "   ", "CLAUDE_CONFIG_DIR": str(state)},
+                    None,
+                ),
+                (
+                    "ancestor_symlink_alias_plugin_root",
+                    {"ANTIGRAVITY_PLUGIN_ROOT": str(r91_parent_sym_plugins / res.plugin_dir.name)},
+                    None,
+                ),
+            ]
+        )
         for case_lbl, env_patch, case_cwd in r90_env_cases:
             bad_mcp_r90 = json.loads(json.dumps(orig_mcp))
             bad_mcp_r90["mcpServers"]["pact"]["env"].update(env_patch)
@@ -5726,6 +5828,51 @@ def test_r35_n1_probe_antigravity_mcp_server_skips_deeply_nested_stdout(
         assert res_skip_deep["ok"] is True, res_skip_deep
         assert res_skip_deep["initialized"] is True, res_skip_deep
         assert res_skip_deep["tools"] == ["pact_status"], res_skip_deep
+
+        # (c) R91-SEC-B2 / R91-SEC-B1 / R91-SEC-S1: direct _probe_antigravity_mcp_server()
+        #     refuses untrusted ANTIGRAVITY_PLUGIN_ROOT (wrong dir, leaf symlink, ancestor symlink)
+        #     and unsafe PACT_HOME/CLAUDE_CONFIG_DIR (relative, '..', symlink, trailing-space
+        #     smuggling, NBSP, explicit empty) BEFORE spawning subprocess.run.
+        other_plug = tmp_path / "r91-probe-other-plugin"
+        other_plug.mkdir()
+        sym_probe_plug = tmp_path / "r91-probe-sym-plugin"
+        sym_probe_plug.symlink_to(probe_dir, target_is_directory=True)
+        sym_probe_parent = tmp_path / "r91-probe-sym-parent"
+        sym_probe_parent.symlink_to(probe_dir.parent, target_is_directory=True)
+        sym_probe_state = tmp_path / "r91-probe-sym-state"
+        sym_probe_state.symlink_to(probe_state, target_is_directory=True)
+        probe_twin_dir = tmp_path / f"{sym_probe_state.name} "
+        probe_twin_dir.mkdir()
+        unsafe_probe_envs: list[tuple[str, dict[str, str]]] = [
+            ("wrong_plugin_root", {"ANTIGRAVITY_PLUGIN_ROOT": str(other_plug)}),
+            ("leaf_symlink_plugin_root", {"ANTIGRAVITY_PLUGIN_ROOT": str(sym_probe_plug)}),
+            (
+                "ancestor_symlink_plugin_root",
+                {"ANTIGRAVITY_PLUGIN_ROOT": str(sym_probe_parent / probe_dir.name)},
+            ),
+            ("relative_pact_home", {"PACT_HOME": "relative-state"}),
+            ("dotdot_claude_cfg", {"CLAUDE_CONFIG_DIR": f"{probe_state}/../{probe_state.name}"}),
+            ("symlink_pact_home", {"PACT_HOME": str(sym_probe_state)}),
+            ("trailing_space_symlink_twin", {"PACT_HOME": str(probe_twin_dir)}),
+            ("trailing_nbsp", {"CLAUDE_CONFIG_DIR": f"{probe_state}\u00a0"}),
+            ("explicit_empty", {"PACT_HOME": ""}),
+        ]
+        for env_lbl, bad_env in unsafe_probe_envs:
+            res_refused = cli._probe_antigravity_mcp_server(
+                sys.executable,
+                probe_args,
+                bad_env,
+                cwd=str(probe_dir),
+                base_env=os.environ,
+                plugin_dir=probe_dir,
+                state_root=probe_state,
+            )
+            assert res_refused["ok"] is False, (env_lbl, res_refused)
+            assert "refused unsafe MCP env" in str(res_refused.get("error", "")), (
+                env_lbl,
+                res_refused,
+            )
+        assert probe_run_calls == 2, f"unsafe MCP env spawned subprocess: {probe_run_calls}"
 
 
 def _setup_r45_state_root_sandbox(

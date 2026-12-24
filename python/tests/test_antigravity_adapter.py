@@ -5561,17 +5561,32 @@ def test_cold_r03_s5_s6_n7_n9_lookup_skill_bootstrap_lead_eviction_errno_and_boo
     assert _is_bootstrap_prompt_trigger({"invocationNum": 0, "lastUserInput": "/pact-bootstrap"}) is True
     assert _is_bootstrap_prompt_trigger({"lastUserInput": "/pact-bootstrap"}) is True
 
-    # S5: lookup_skill / lookup_skills Claim-on-Bootstrap (accepts pact-bootstrap, rejects unrelated skills)
+    # S5 + COLD-R91-N2: lookup_skill / lookup_skills Claim-on-Bootstrap
+    # (accepts bare and single-leading-slash bootstrap names, rejects traversal/multi-slash/unrelated skills)
     assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"skill_name": "pact-bootstrap"}}}) is True
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"skill_name": "/pact-bootstrap"}}}) is True
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"name": "/pact:bootstrap"}}}) is True
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"skill": "/pact:pact-bootstrap"}}}) is True
     assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skills", "args": {"skill_names": ["pact-memory", "pact-bootstrap"]}}}) is True
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skills", "args": {"skill_names": ["/pact-bootstrap"]}}}) is True
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skills", "args": {"skill_names": "/pact-bootstrap"}}}) is True
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skills", "args": {"skill_names": ["pact-memory", " /PACT:Bootstrap "]}}}) is True
     assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"skill_name": "pact-memory"}}}) is False
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"skill_name": "/../pact-bootstrap"}}}) is False
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"skill_name": "/foo/pact-bootstrap"}}}) is False
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"skill_name": "//pact-bootstrap"}}}) is False
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"skill_name": "///pact-bootstrap"}}}) is False
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skill", "args": {"skill_name": "/ pact-bootstrap"}}}) is False
     assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skills", "args": {"skill_names": ["pact-coding-standards"]}}}) is False
+    assert _is_bootstrap_read_trigger({"toolCall": {"name": "lookup_skills", "args": {"skill_names": ["/../pact-bootstrap", "/foo/pact-bootstrap", "//pact-bootstrap"]}}}) is False
 
     repo = tmp_path / "repo-s5"
     _init_git_repo(repo)
     for idx, tool_name, tool_args in [
         (1, "lookup_skill", {"skill_name": "pact-bootstrap"}),
         (2, "lookup_skills", {"skill_names": ["pact-memory", "pact-bootstrap"]}),
+        (3, "lookup_skill", {"skill_name": "/pact-bootstrap"}),
+        (4, "lookup_skills", {"skill_names": ["/pact-bootstrap"]}),
     ]:
         sr = tmp_path / f"state-s5-{idx}"
         conv = f"e500000{idx}-1111-4222-8333-00000000000{idx}"

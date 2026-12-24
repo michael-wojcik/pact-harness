@@ -2118,6 +2118,14 @@ def _os_prefix_normalized(path: Path) -> str:
     return _normalize_compare_path(start.joinpath(*rel) if rel else start)
 
 
+def _is_bootstrap_skill_name(value: Any) -> bool:
+    """Return True if value names a PACT bootstrap skill (with optional single leading '/')."""
+    return (
+        isinstance(value, str)
+        and value.strip().removeprefix("/").lower() in _BOOTSTRAP_SKILL_NAMES
+    )
+
+
 def _is_bootstrap_read_trigger(
     payload: Mapping[str, Any],
     *,
@@ -2136,17 +2144,16 @@ def _is_bootstrap_read_trigger(
         return False
     if native_name == "lookup_skill":
         for key in ("skill_name", "name", "skill"):
-            val = raw_args.get(key)
-            if isinstance(val, str) and val.strip().lower() in _BOOTSTRAP_SKILL_NAMES:
+            if _is_bootstrap_skill_name(raw_args.get(key)):
                 return True
         return False
     if native_name == "lookup_skills":
         names = raw_args.get("skill_names")
-        if isinstance(names, str) and names.strip().lower() in _BOOTSTRAP_SKILL_NAMES:
+        if _is_bootstrap_skill_name(names):
             return True
         if isinstance(names, list):
             for entry in names:
-                if isinstance(entry, str) and entry.strip().lower() in _BOOTSTRAP_SKILL_NAMES:
+                if _is_bootstrap_skill_name(entry):
                     return True
         return False
     if native_name not in ("read_file", "view_file"):

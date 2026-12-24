@@ -5980,6 +5980,44 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     assert ".agents/plugins/pact/skills/pact-memory/scripts/cli.py" in ws_orch_md
     assert "{plugin_root}/" not in ws_orch_md
 
+    # COLD-R91-S1: Real workspace AND real global installs rewrite ALL {plugin_root}/hooks
+    # and {plugin_root}/commands/<name>.md refs across skills/ and protocols/ with 0 host-path
+    # leaks on workspace and all SKILL.md <= MAX_SKILL_BODY_BYTES.
+    g_r91_home = tmp_path / "agy-cold91-s1-global"
+    g_r91_res = install_antigravity(source, scope="global", antigravity_home=g_r91_home)
+    src_resolved_str = str(source.resolve())
+    for scope_lbl, res_obj in (("workspace", ws_res), ("global", g_r91_res)):
+        pdir_r91 = res_obj.plugin_dir
+        exp_base = (
+            ".agents/plugins/pact"
+            if scope_lbl == "workspace"
+            else str(pdir_r91.resolve()).rstrip("/")
+        )
+        for sub_name in ("skills", "protocols", "reference"):
+            sub_dir = pdir_r91 / sub_name
+            if not sub_dir.is_dir():
+                continue
+            for md_p in sorted(sub_dir.rglob("*.md")):
+                md_txt = md_p.read_text(encoding="utf-8")
+                assert "{plugin_root}/hooks" not in md_txt, (scope_lbl, md_p)
+                assert "{plugin_root}/commands" not in md_txt, (scope_lbl, md_p)
+                if scope_lbl == "workspace":
+                    assert src_resolved_str not in md_txt, (scope_lbl, md_p)
+        for stub_p in sorted((pdir_r91 / "skills").glob("*/SKILL.md")):
+            assert stub_p.stat().st_size <= MAX_SKILL_BODY_BYTES, (scope_lbl, stub_p)
+        hh_full = (
+            pdir_r91 / "skills" / "pact-handoff-harvest" / "references" / "full.md"
+        ).read_text(encoding="utf-8")
+        assert f"{exp_base}/hooks/shared/pact_harvest.py" in hh_full, scope_lbl
+        assert f"sys.path.insert(0, '{exp_base}/hooks')" in hh_full, scope_lbl
+        sr_proto = (pdir_r91 / "protocols" / "pact-state-recovery.md").read_text(encoding="utf-8")
+        assert f"{exp_base}/hooks/shared/session_journal.py" in sr_proto, scope_lbl
+        assert f'cd "{exp_base}/hooks"' in sr_proto, scope_lbl
+        assert f"{exp_base}/skills/pact-<name>/SKILL.md" in sr_proto, scope_lbl
+        pp_proto = (pdir_r91 / "protocols" / "pact-protocols.md").read_text(encoding="utf-8")
+        assert f"{exp_base}/hooks/shared/session_journal.py" in pp_proto, scope_lbl
+        assert f"{exp_base}/skills/pact-<name>/SKILL.md" in pp_proto, scope_lbl
+
     # Direct _relativize_plugin_refs check: bundled hooks/ & skills/.../scripts/ rewrite while
     # hooks/hooks.json, scripts/*, and bare `{plugin_root}` stay unbundled/literal.
     from pact_harness.install.antigravity import _relativize_plugin_refs
@@ -12596,6 +12634,110 @@ def test_r44_c_s1_s2_n1_post_retarget_wrapping_commonmark_fence_and_edge_cases(
     updated_max_stub = max_stub_path.read_text(encoding="utf-8")
     assert len(updated_max_stub.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
     assert f"> **Full instructions ({expected_new_bytes:,} bytes)**:" in updated_max_stub
+
+    # 4) COLD-R91-S2: CRLF-ended wrapped vendored skill whose references/full.md gets Step 8c
+    #    anchor-retargeted refreshes SKILL.md `> **Full instructions (N bytes)**:` to exact disk st_size.
+    crlf_plugin = tmp_path / "cold91-s2-crlf-plugin"
+    shutil.copytree(source, crlf_plugin, symlinks=True)
+    crlf_skill_dir = crlf_plugin / "skills" / "crlf-wrapped-skill"
+    crlf_skill_dir.mkdir(parents=True)
+    crlf_lines = [
+        "---",
+        "name: crlf-wrapped-skill",
+        "description: CRLF wrapped vendored skill with Step 8c retargeted anchor",
+        "---",
+        "",
+        "# CRLF Wrapped Skill",
+        "",
+        "See [stall](../pact-orchestrate/SKILL.md#agent-stall-detection).",
+        "",
+        "## Details",
+        "",
+    ] + [f"Line {i:04d}: " + ("x" * 60) for i in range(420)]
+    crlf_raw = ("\r\n".join(crlf_lines) + "\r\n").encode("utf-8")
+    assert len(crlf_raw) > MAX_SKILL_BODY_BYTES
+    (crlf_skill_dir / "SKILL.md").write_bytes(crlf_raw)
+
+    crlf_home = tmp_path / "agy-cold91-s2"
+    crlf_res = install_antigravity(
+        crlf_plugin,
+        scope="global",
+        antigravity_home=crlf_home,
+        include_skills=True,
+        include_mcp=False,
+    )
+    crlf_full_path = crlf_res.plugin_dir / "skills" / "crlf-wrapped-skill" / "references" / "full.md"
+    crlf_stub_path = crlf_res.plugin_dir / "skills" / "crlf-wrapped-skill" / "SKILL.md"
+    assert crlf_full_path.is_file()
+    crlf_full_text = crlf_full_path.read_text(encoding="utf-8")
+    assert "../../pact-orchestrate/references/full.md#agent-stall-detection" in crlf_full_text
+    crlf_actual_size = crlf_full_path.stat().st_size
+    crlf_stub_text = crlf_stub_path.read_text(encoding="utf-8")
+    assert len(crlf_stub_text.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert f"> **Full instructions ({crlf_actual_size:,} bytes)**:" in crlf_stub_text
+
+    # 5) COLD-R91-N1: Borderline workspace command skill with ${PACT_PLUGIN_ROOT} and a sibling
+    #    anchor link that crosses MAX_SKILL_BODY_BYTES during Step 8c wraps cleanly with
+    #    `Portable workspace note` appearing EXACTLY ONCE in SKILL.md and 0 times in references/full.md.
+    from pact_harness.install.antigravity import _render_command_skill_md
+
+    n1_plugin = tmp_path / "cold91-n1-ws-plugin"
+    shutil.copytree(source, n1_plugin, symlinks=True)
+    n1_cmd_prefix = (
+        "# Borderline Portable Command\n\n"
+        'Run `"${PACT_PLUGIN_ROOT}/scripts/tool.py"` and see '
+        "[stall](orchestrate.md#agent-stall-detection).\n\n"
+        "## Details\n\n"
+    )
+    # Probe rendered size with inline portable workspace note (after sibling link rewrite to
+    # `../pact-orchestrate/SKILL.md#agent-stall-detection`), then pad to 23,995 bytes so Step 8c's
+    # +10-byte retarget (`SKILL.md` -> `references/full.md`) pushes it to 24,005 > 24,000 bytes.
+    n1_probe_body = n1_cmd_prefix.replace(
+        "orchestrate.md#agent-stall-detection",
+        "../pact-orchestrate/SKILL.md#agent-stall-detection",
+    )
+    n1_probe_md, n1_probe_full = _render_command_skill_md(
+        Command(
+            name="pact-borderline-portable",
+            description="Borderline portable workspace command",
+            argument_hint="",
+            body=n1_probe_body,
+            source="borderline-portable.md",
+        ),
+        portable_plugin_root_note=True,
+    )
+    assert n1_probe_full is None
+    n1_pad = (MAX_SKILL_BODY_BYTES - 5) - len(n1_probe_md.encode("utf-8"))
+    assert n1_pad > 0
+    (n1_plugin / "commands" / "borderline-portable.md").write_text(
+        "---\ndescription: Borderline portable workspace command\n---\n\n"
+        + n1_cmd_prefix
+        + ("p" * n1_pad)
+        + "\n",
+        encoding="utf-8",
+    )
+
+    n1_ws = tmp_path / "ws-cold91-n1"
+    n1_ws.mkdir()
+    n1_res = install_antigravity(
+        n1_plugin,
+        scope="workspace",
+        target=n1_ws,
+        include_skills=True,
+        include_mcp=False,
+    )
+    n1_skill_dir = n1_res.plugin_dir / "skills" / "pact-borderline-portable"
+    n1_full_path = n1_skill_dir / "references" / "full.md"
+    n1_stub_path = n1_skill_dir / "SKILL.md"
+    assert n1_full_path.is_file(), "expected Step 8c to wrap borderline portable command"
+    n1_stub_text = n1_stub_path.read_text(encoding="utf-8")
+    n1_full_text = n1_full_path.read_text(encoding="utf-8")
+    assert len(n1_stub_text.encode("utf-8")) <= MAX_SKILL_BODY_BYTES
+    assert n1_stub_text.count("Portable workspace note") == 1, n1_stub_text
+    assert n1_full_text.count("Portable workspace note") == 0
+    assert "${PACT_PLUGIN_ROOT}/scripts/tool.py" in n1_full_text
+    assert "../../pact-orchestrate/references/full.md#agent-stall-detection" in n1_full_text
+    assert f"> **Full instructions ({n1_full_path.stat().st_size:,} bytes)**:" in n1_stub_text
 
 
 def test_r45_c_s3_n2_rerender_wrapped_stub_no_depth3_links_and_outline_commonmark_fence(

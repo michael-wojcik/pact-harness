@@ -1123,6 +1123,114 @@ def _inline_portable_plugin_root_note() -> str:
     )
 
 
+def _strip_inline_portable_plugin_root_note(body: str) -> str:
+    """Strip a previously injected inline portable workspace note before wrapping (COLD-R91-N1)."""
+    inline_note = _inline_portable_plugin_root_note()
+    if inline_note not in body:
+        return body
+    cleaned = body.lstrip("\n")
+    if cleaned.startswith(f"{inline_note}\n\n"):
+        return cleaned[len(inline_note) + 2 :]
+    if cleaned.startswith(f"{inline_note}\n"):
+        return cleaned[len(inline_note) + 1 :]
+    if cleaned == inline_note:
+        return ""
+    first_line, sep, rest = cleaned.partition("\n")
+    if first_line.startswith("# ") and sep:
+        rest_l = rest.lstrip("\n")
+        if rest_l.startswith(f"{inline_note}\n\n"):
+            return f"{first_line}\n\n{rest_l[len(inline_note) + 2 :]}"
+        if rest_l.startswith(f"{inline_note}\n"):
+            tail = rest_l[len(inline_note) + 1 :].lstrip("\n")
+            return f"{first_line}\n\n{tail}" if tail else f"{first_line}\n"
+        if rest_l == inline_note:
+            return f"{first_line}\n"
+    return body
+
+
+_PLUGIN_ROOT_HOOKS_RE = re.compile(
+    r"\{plugin_root\}/hooks(?:/(?!hooks\.json\b)|(?=['\"`\s)]|$))"
+)
+
+
+_PLUGIN_ROOT_CMD_RE = re.compile(r"\{plugin_root\}/commands/([A-Za-z0-9_-]+)\.md")
+
+
+def _installed_plugin_base(
+    installed_plugin_dir: Path | None,
+    *,
+    portable_workspace: bool,
+) -> str:
+    """Return the installed plugin base path (portable repo-relative or resolved global path)."""
+    if portable_workspace:
+        return f".agents/plugins/{PLUGIN_NAME}"
+    if installed_plugin_dir is not None:
+        try:
+            resolved_inst_dir = installed_plugin_dir.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise AntigravityInstallError(
+                f"cannot resolve plugin directory {installed_plugin_dir}: {exc}"
+            ) from exc
+        return str(resolved_inst_dir).rstrip("/")
+    return ""
+
+
+def _rewrite_plugin_root_hooks(text: str, *, hooks_base: str) -> str:
+    """Rewrite ``{plugin_root}/hooks`` (excluding ``hooks/hooks.json``) to ``<hooks_base>/hooks`` (COLD-R91-S1)."""
+    if "{plugin_root}/hooks" not in text or not hooks_base:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        suffix = "/" if match.group(0).endswith("/") else ""
+        return f"{hooks_base}/hooks{suffix}"
+
+    return _PLUGIN_ROOT_HOOKS_RE.sub(_replace, text)
+
+
+def _rewrite_plugin_root_commands(
+    text: str,
+    *,
+    installed_base: str,
+    root_str: str,
+    portable_workspace: bool,
+    include_skills: bool,
+    command_stem_map: Mapping[str, str] | None,
+) -> str:
+    """Rewrite ``{plugin_root}/commands/<name>.md`` and concrete command refs in bundled docs/skills (COLD-R91-S1)."""
+    if "{plugin_root}/commands/" not in text:
+        return text
+    rewritten = text
+    if include_skills:
+        skill_prefix = f"{installed_base}/skills" if installed_base else "skills"
+
+        def _replace_cmd(match: re.Match[str]) -> str:
+            stem_l = match.group(1).lower()
+            if command_stem_map is not None:
+                mapped = command_stem_map.get(stem_l)
+                if mapped:
+                    return f"{skill_prefix}/{mapped}/SKILL.md"
+                return match.group(0)
+            skill_name = stem_l if stem_l.startswith("pact-") else f"pact-{stem_l}"
+            return f"{skill_prefix}/{skill_name}/SKILL.md"
+
+        rewritten = _PLUGIN_ROOT_CMD_RE.sub(_replace_cmd, rewritten)
+        rewritten = rewritten.replace(
+            "{plugin_root}/commands/<name>.md",
+            f"{skill_prefix}/pact-<name>/SKILL.md",
+        )
+    else:
+        cmd_base = "${PACT_PLUGIN_ROOT}" if portable_workspace else root_str
+        rewritten = _PLUGIN_ROOT_CMD_RE.sub(
+            lambda match: f"{cmd_base}/commands/{match.group(1)}.md",
+            rewritten,
+        )
+        rewritten = rewritten.replace(
+            "{plugin_root}/commands/<name>.md",
+            f"{cmd_base}/commands/<name>.md",
+        )
+    return rewritten
+
+
 def _render_command_skill_md(
     command: Command,
     *,
@@ -1180,13 +1288,24 @@ def _transform_vendored_skill_md(
     command_stem_map: Mapping[str, str],
     rel_depth: int = 0,
 ) -> str:
-    """Apply Step 8 ``CLAUDE_SKILL_DIR`` and command-link rewrites to a vendored skill Markdown file."""
+    """Apply Step 8 ``CLAUDE_SKILL_DIR``, ``{plugin_root}/hooks``, and command-link rewrites to a vendored skill Markdown file."""
+    portable_ws = scope == "workspace"
+    installed_base = _installed_plugin_base(destination, portable_workspace=portable_ws)
     rewritten = _rewrite_skill_dir_refs(
         text,
         skill_name=skill_name,
         destination=destination,
         scope=scope,
         resolved_plugin_root=resolved_plugin_root,
+    )
+    rewritten = _rewrite_plugin_root_hooks(rewritten, hooks_base=installed_base)
+    rewritten = _rewrite_plugin_root_commands(
+        rewritten,
+        installed_base=installed_base,
+        root_str=str(resolved_plugin_root).rstrip("/"),
+        portable_workspace=portable_ws,
+        include_skills=True,
+        command_stem_map=command_stem_map,
     )
     return _rewrite_vendored_skill_command_links(
         rewritten,
@@ -1396,9 +1515,19 @@ def _rewrite_bundled_doc_links(
     portable_workspace: bool,
     include_skills: bool,
     command_stem_map: Mapping[str, str],
+    installed_plugin_dir: Path | None = None,
 ) -> None:
-    """Rewrite ``../commands/`` (and under ``--no-skills``, ``../skills/``) links in bundled ``protocols/`` and ``reference/``."""
+    """Rewrite ``../commands/``, ``{plugin_root}/hooks``, ``{plugin_root}/commands/`` (and under ``--no-skills``, ``../skills/``) refs in bundled ``protocols/`` and ``reference/``."""
     root_str = str(resolved_plugin_root).rstrip("/")
+    installed_base = _installed_plugin_base(
+        installed_plugin_dir if installed_plugin_dir is not None else root_dir.parent,
+        portable_workspace=portable_workspace,
+    )
+    hooks_base = (
+        installed_base
+        if include_skills
+        else ("${PACT_PLUGIN_ROOT}" if portable_workspace else root_str)
+    )
     for rel in written_files:
         if not rel.endswith(".md"):
             continue
@@ -1440,6 +1569,15 @@ def _rewrite_bundled_doc_links(
             return path_part
 
         rewritten = _rewrite_markdown_links(original, _transform)
+        rewritten = _rewrite_plugin_root_hooks(rewritten, hooks_base=hooks_base)
+        rewritten = _rewrite_plugin_root_commands(
+            rewritten,
+            installed_base=installed_base,
+            root_str=root_str,
+            portable_workspace=portable_workspace,
+            include_skills=include_skills,
+            command_stem_map=command_stem_map,
+        )
         if rewritten != original:
             _write_text_nofollow(file_path, rewritten, mode=0o644)
 
@@ -1845,7 +1983,8 @@ def _retarget_split_skill_anchors(
             return
         try:
             stub_text = stub_path.read_text(encoding="utf-8")
-            full_text = full_path.read_text(encoding="utf-8")
+            raw_full_bytes = full_path.read_bytes()
+            full_text = raw_full_bytes.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return
         split_targets[resolved_stub] = (
@@ -1857,7 +1996,7 @@ def _retarget_split_skill_anchors(
             skill_name,
             full_ref_rel,
             stub_path,
-            len(full_text.encode("utf-8")),
+            len(raw_full_bytes),
         )
         stub_to_full[resolved_stub] = (skill_name, full_ref_rel, full_path)
 
@@ -2000,6 +2139,7 @@ def _retarget_split_skill_anchors(
                     )
         front, body = split_frontmatter(updated_text)
         if is_cmd:
+            body = _strip_inline_portable_plugin_root_note(body)
             full_ref_text = _shift_wrapped_skill_links(
                 body.lstrip("\n"),
                 command_stem_map=command_stem_map,
@@ -2109,7 +2249,7 @@ def _retarget_split_skill_anchors(
                 w_skill, w_rel, w_full_path = stub_to_full[resolved_cand]
                 if len(updated.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
                     try:
-                        full_text = w_full_path.read_text(encoding="utf-8")
+                        full_text = w_full_path.read_bytes().decode("utf-8")
                     except (OSError, UnicodeDecodeError):
                         full_text = ""
                     updated = _rerender_wrapped_stub(w_skill, w_rel, md_file, full_text)
@@ -2202,18 +2342,9 @@ def _relativize_plugin_refs(
     )
     rewritten = body
     if has_root or has_placeholder_path:
-        if portable_workspace:
-            installed_base = f".agents/plugins/{PLUGIN_NAME}"
-        elif installed_plugin_dir is not None:
-            try:
-                resolved_inst_dir = installed_plugin_dir.resolve()
-            except (OSError, RuntimeError) as exc:
-                raise AntigravityInstallError(
-                    f"cannot resolve plugin directory {installed_plugin_dir}: {exc}"
-                ) from exc
-            installed_base = str(resolved_inst_dir).rstrip("/")
-        else:
-            installed_base = ""
+        installed_base = _installed_plugin_base(
+            installed_plugin_dir, portable_workspace=portable_workspace
+        )
 
         prefixes: list[str] = []
         if has_root:

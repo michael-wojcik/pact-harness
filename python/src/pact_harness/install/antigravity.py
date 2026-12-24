@@ -162,6 +162,7 @@ from ._antigravity_render import (
     _extract_skill_outline as _extract_skill_outline,
     _render_wrapped_skill_md as _render_wrapped_skill_md,
     _render_command_skill_md as _render_command_skill_md,
+    _strip_inline_portable_plugin_root_note as _strip_inline_portable_plugin_root_note,
     _transform_vendored_skill_md as _transform_vendored_skill_md,
     _MD_LINK_RE as _MD_LINK_RE,
     _FENCE_OPEN_RE as _FENCE_OPEN_RE,
@@ -768,6 +769,7 @@ def _predict_wrapped_skills(
                     full_ref_rel = f"references/{full_ref_name}"
                     front, body = split_frontmatter(updated)
                     if is_cmd:
+                        body = _strip_inline_portable_plugin_root_note(body)
                         full_ref_text = _shift_wrapped_skill_links(
                             body.lstrip("\n"),
                             command_stem_map=command_stem_map,
@@ -2476,6 +2478,7 @@ def install_antigravity(
                 portable_workspace=portable_ws,
                 include_skills=include_skills,
                 command_stem_map=command_stem_map,
+                installed_plugin_dir=destination,
             )
             if previous_bundled_protocols:
                 _prune_stale_tracked_files(
@@ -2504,6 +2507,7 @@ def install_antigravity(
                 portable_workspace=portable_ws,
                 include_skills=include_skills,
                 command_stem_map=command_stem_map,
+                installed_plugin_dir=destination,
             )
             if previous_bundled_references:
                 _prune_stale_tracked_files(
