@@ -1161,6 +1161,399 @@ def _preflight_nested_owned_entries(
                 )
 
 
+def _reconcile_effective_policy(
+    *,
+    mode: str | None,
+    normalized_enforce: tuple[str, ...] | None,
+    effective_mode: str,
+    effective_enforce_gates: tuple[str, ...],
+    effective_gates: Mapping[str, str],
+    prior_mode: str | None,
+    preserved: bool,
+    scope: str,
+    default_enforce_gates: tuple[str, ...],
+    known_gate_ids: set[str] | frozenset[str],
+) -> tuple[str, tuple[str, ...], dict[str, str], list[str]]:
+    """Validate and reconcile effective mode, enforceGates, and per-gate overrides.
+
+    Pure helper shared between ``preflight_install_destination()`` and
+    ``install_antigravity()`` so preflight and install compute byte-identical
+    effective policy (including ``--mode enforce`` Tier T2 auto-pinning,
+    ``--mode shadow`` pruning/restoration, and ``--mode off`` clearing).
+    """
+    notes: list[str] = []
+    reconciled_gates = dict(effective_gates)
+
+    # Cold r04 N1 / MIN-07: validate any explicit --enforce-gate names before
+    # mode == "off" checks or clears effective_enforce_gates so typos never pass silently.
+    if normalized_enforce is not None:
+        _validate_known_enforce_gates(
+            normalized_enforce, known_gate_ids=known_gate_ids
+        )
+        # R81-Cold-S2: reject contradictory --mode off + non-empty --enforce-gate
+        # (including inheriting mode="off" on reinstall without --mode).
+        if effective_mode == "off" and normalized_enforce:
+            mode_origin = (
+                "--mode off"
+                if mode == "off"
+                else "existing mode='off' configuration"
+            )
+            raise AntigravityInstallError(
+                f"--enforce-gate ({', '.join(normalized_enforce)}) cannot be combined "
+                f"with {mode_origin}; pass --mode shadow or --mode enforce, or omit "
+                "--enforce-gate"
+            )
+
+    # R9-N2 / MIN-07: validate preserved enforceGates BEFORE effective_mode == "off"
+    # wipes effective_enforce_gates so typos never pass silently (symmetric with R8-S2).
+    preserved_hint = (
+        "; run `pact install antigravity --reset` to restore the defaults"
+        if preserved and scope == "global"
+        else ""
+    )
+    if normalized_enforce is None and effective_enforce_gates:
+        _validate_known_enforce_gates(
+            effective_enforce_gates,
+            known_gate_ids=known_gate_ids,
+            hint=preserved_hint,
+        )
+
+    # R8-S2: validate preserved per-gate override keys against known vendored gate IDs.
+    if reconciled_gates:
+        _validate_known_enforce_gates(
+            sorted(reconciled_gates),
+            known_gate_ids=known_gate_ids,
+            hint=preserved_hint,
+        )
+
+    if effective_mode == "off":
+        effective_enforce_gates = ()
+
+    # R12-S1: in shadow mode (without explicit --enforce-gate), prune any gate
+    # from enforceGates whose preserved gates entry explicitly sets "shadow" or
+    # "off" so plain reinstalls and `--mode shadow` never contradict or silently
+    # promote a demoted gate back to enforce.
+    demoted_from_enforce = False
+    if effective_mode == "shadow" and normalized_enforce is None and reconciled_gates:
+        pruned_shadow_or_off = [
+            gate
+            for gate in effective_enforce_gates
+            if reconciled_gates.get(gate) in ("shadow", "off")
+        ]
+        if pruned_shadow_or_off:
+            effective_enforce_gates = tuple(
+                gate
+                for gate in effective_enforce_gates
+                if reconciled_gates.get(gate) not in ("shadow", "off")
+            )
+            if prior_mode == "shadow" and any(
+                gate not in INCOMPATIBLE_ENFORCE_GATES for gate in pruned_shadow_or_off
+            ):
+                demoted_from_enforce = True
+            notes.append(
+                "shadow mode removed shadowed/disabled gate(s) from enforceGates: "
+                f"{', '.join(pruned_shadow_or_off)}"
+            )
+
+    # R03-BLK-03 & R04-BLK-01: reconcile stale per-gate overrides and enforceGates
+    # on explicit mode transitions.
+    if mode == "off" and reconciled_gates:
+        cleared_off = sorted(reconciled_gates)
+        reconciled_gates = {}
+        notes.append(
+            "--mode off cleared existing per-gate gates override(s): "
+            f"{', '.join(cleared_off)}"
+        )
+    elif mode == "shadow":
+        # R13-N1: snapshot explicitly shadowed/off overrides BEFORE clearing
+        # redundant shadow entries so default-restoration below cannot silently
+        # promote a gate the user explicitly set to "shadow" or "off".
+        preserved_shadow_or_off = {
+            gate
+            for gate, gate_mode in reconciled_gates.items()
+            if gate_mode in ("shadow", "off")
+        }
+        if reconciled_gates:
+            cleared_shadow: list[str] = []
+            for gate in list(reconciled_gates):
+                gate_mode = reconciled_gates[gate]
+                if (
+                    gate in INCOMPATIBLE_ENFORCE_GATES
+                    and gate_mode in ("shadow", "enforce")
+                ) or (
+                    gate_mode == "shadow" and gate not in effective_enforce_gates
+                ):
+                    reconciled_gates.pop(gate, None)
+                    cleared_shadow.append(gate)
+            if cleared_shadow:
+                notes.append(
+                    "--mode shadow cleared redundant/installer-pinned gates entry(ies): "
+                    f"{', '.join(sorted(cleared_shadow))}"
+                )
+        if normalized_enforce is None:
+            removed_incompatible = [
+                gate
+                for gate in effective_enforce_gates
+                if gate in INCOMPATIBLE_ENFORCE_GATES
+            ]
+            if removed_incompatible:
+                effective_enforce_gates = tuple(
+                    gate
+                    for gate in effective_enforce_gates
+                    if gate not in INCOMPATIBLE_ENFORCE_GATES
+                )
+                notes.append(
+                    "--mode shadow removed Tier T2-incompatible gate(s) from enforceGates: "
+                    f"{', '.join(removed_incompatible)}"
+                )
+            should_restore_defaults = (
+                prior_mode == "off"
+                or (prior_mode == "enforce" and not effective_enforce_gates)
+                or (bool(removed_incompatible) and not effective_enforce_gates)
+            )
+            if should_restore_defaults and not demoted_from_enforce:
+                restorable = tuple(
+                    gate
+                    for gate in default_enforce_gates
+                    if gate not in preserved_shadow_or_off
+                )
+                if restorable and effective_enforce_gates != restorable:
+                    effective_enforce_gates = restorable
+                    notes.append(
+                        "--mode shadow restored default enforceGates: "
+                        f"{', '.join(restorable)}"
+                    )
+
+    # MIN-07: validate preserved enforce_gates against known vendored gate IDs.
+    hint = (
+        "; run `pact install antigravity --reset` to restore the defaults"
+        if preserved and scope == "global" and normalized_enforce is None
+        else ""
+    )
+    _validate_known_enforce_gates(
+        effective_enforce_gates, known_gate_ids=known_gate_ids, hint=hint
+    )
+
+    # BLK-07: explicit CLI --enforce-gate always takes effect over conflicting gates[g].
+    if normalized_enforce is not None:
+        for gate in normalized_enforce:
+            if reconciled_gates.get(gate) in ("off", "shadow"):
+                reconciled_gates.pop(gate, None)
+
+    # BLK-02 & Cold r02 S2: auto-pin Tier T2-incompatible gates to shadow under
+    # --mode enforce unless explicitly opted in via --enforce-gate; persist an
+    # explicit opt-in as gates[gate] = "enforce" so plain global reinstalls
+    # preserve it instead of re-shadowing.
+    if effective_mode == "enforce":
+        explicit_opt_in = set(normalized_enforce or ())
+        shadowed_t2: list[str] = []
+        for incompatible_gate in INCOMPATIBLE_ENFORCE_GATES:
+            if incompatible_gate in explicit_opt_in:
+                reconciled_gates[incompatible_gate] = "enforce"
+                continue
+            if incompatible_gate not in reconciled_gates:
+                reconciled_gates[incompatible_gate] = "shadow"
+            if reconciled_gates.get(incompatible_gate) == "shadow":
+                shadowed_t2.append(incompatible_gate)
+        if shadowed_t2:
+            notes.append(
+                "warning: --mode enforce keeps Tier T2-incompatible gate(s) shadowed: "
+                f"{', '.join(shadowed_t2)} (Antigravity lacks a native task board/scheduler "
+                "for acceptance_stall_launcher and dispatch_gate, and ask_question output "
+                "for merge_guard_pre; pass --enforce-gate <gate> to opt in explicitly)"
+            )
+        # R11-S1: prune any gate from enforceGates whose effective gates entry is
+        # shadowed or off so pact-config.json and CLI summaries never contradict.
+        pruned_contradictory = [
+            gate
+            for gate in effective_enforce_gates
+            if reconciled_gates.get(gate) in ("shadow", "off")
+        ]
+        if pruned_contradictory:
+            effective_enforce_gates = tuple(
+                gate
+                for gate in effective_enforce_gates
+                if reconciled_gates.get(gate) not in ("shadow", "off")
+            )
+            notes.append(
+                "--mode enforce removed shadowed/disabled gate(s) from enforceGates: "
+                f"{', '.join(pruned_contradictory)}"
+            )
+
+    return effective_mode, effective_enforce_gates, reconciled_gates, notes
+
+
+def _preflight_rules_md_size(
+    destination: Path,
+    *,
+    resolved_plugin_root: Path,
+    playbook: Any,
+    source_vendored_skills: Sequence[tuple[str, Path]],
+    previous_command_set: set[str],
+    previous_copied_vendored: set[str],
+    previous_wrapped_vendored: set[str],
+    previous_source_roots: Sequence[Path],
+    scope: str,
+    include_mcp: bool,
+    include_skills: bool,
+    effective_mode: str,
+    effective_enforce_gates: Sequence[str],
+    effective_gates: Mapping[str, str],
+    effective_default_role: str,
+    effective_state_root: Path | None,
+    coverage_counts: tuple[int, int, int, int, int, int] | None = None,
+    command_stem_map: Mapping[str, str] | None = None,
+) -> None:
+    """Pure read-only ``MAX_RULE_BYTES`` pre-render and virtual Step 8c retarget check (COLD-R86-S2 / COLD-R90-S2).
+
+    Performs zero filesystem writes. Shared between
+    ``preflight_install_destination()`` (so ``pact install antigravity --venv``
+    rejects oversized rules BEFORE ``ensure_venv()`` runs) and
+    ``install_antigravity()`` (protecting reinstalls before any disk writes).
+    """
+    skills_dir = destination / "skills"
+    source_protocols_dir = resolved_plugin_root / "protocols"
+    source_reference_dir = resolved_plugin_root / "reference"
+    source_hooks_dir = resolved_plugin_root / "hooks"
+    resolved_coverage = (
+        coverage_counts
+        if coverage_counts is not None
+        else _compute_coverage_counts(resolved_plugin_root)
+    )
+    resolved_stem_map = (
+        command_stem_map
+        if command_stem_map is not None
+        else _build_command_stem_map(playbook)
+    )
+
+    preflight_agents = [
+        _validate_safe_entry_name(persona.name, "agent")
+        for persona in playbook.personas
+    ]
+    preflight_copied_vendored: list[str] = []
+    preflight_generated_commands: list[str] = []
+    preflight_skipped_count = 0
+    if include_skills:
+        for skill_name, _resolved_skill_dir in source_vendored_skills:
+            dest_entry = skills_dir / skill_name
+            is_tracked_copied = skill_name in previous_copied_vendored
+            is_legacy_wrapped = _is_owned_wrapped_vendored_dir(
+                dest_entry,
+                skill_name,
+                previous_wrapped_vendored,
+                previous_source_roots,
+            )
+            if dest_entry.is_symlink():
+                if _is_owned_skill_link(dest_entry, previous_source_roots):
+                    preflight_copied_vendored.append(skill_name)
+                else:
+                    preflight_skipped_count += 1
+            elif dest_entry.exists():
+                if not dest_entry.is_dir() or (
+                    not is_tracked_copied and not is_legacy_wrapped
+                ):
+                    preflight_skipped_count += 1
+                else:
+                    preflight_copied_vendored.append(skill_name)
+            else:
+                preflight_copied_vendored.append(skill_name)
+        for command in playbook.commands:
+            cmd_name = _validate_safe_entry_name(command.name, "command skill")
+            cmd_dir = skills_dir / cmd_name
+            is_owned_cmd = cmd_name in previous_command_set
+            if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
+                preflight_skipped_count += 1
+            else:
+                preflight_generated_commands.append(cmd_name)
+
+    preflight_has_protocols = _source_dir_has_files(
+        source_protocols_dir, containment_root=resolved_plugin_root
+    )
+    preflight_has_references = _source_dir_has_files(
+        source_reference_dir, containment_root=resolved_plugin_root
+    )
+    preflight_has_hooks = include_skills and _source_dir_has_files(
+        source_hooks_dir,
+        containment_root=resolved_plugin_root,
+        file_filter=_is_python_rel_path,
+        reject_source_symlinks=True,
+    )
+    preflight_rules_text = _render_rules_md(
+        mode=effective_mode,
+        enforce_gates=effective_enforce_gates,
+        gates=effective_gates,
+        default_role=effective_default_role,
+        include_mcp=include_mcp,
+        coverage_counts=resolved_coverage,
+        agent_count=len(preflight_agents),
+        specialist_count=sum(
+            1 for agent_name in preflight_agents if agent_name != "pact-orchestrator"
+        ),
+        command_count=len(preflight_generated_commands),
+        vendored_skill_count=len(preflight_copied_vendored),
+        workflow_commands=preflight_generated_commands,
+        scope=scope,
+        skipped_skill_count=preflight_skipped_count,
+        include_skills=include_skills,
+        has_bundled_hooks=preflight_has_hooks,
+        has_bundled_references=preflight_has_references,
+        has_bundled_protocols=preflight_has_protocols,
+        state_root=effective_state_root,
+    )
+    preflight_rules_bytes = len(preflight_rules_text.encode("utf-8"))
+    if preflight_rules_bytes > MAX_RULE_BYTES:
+        raise AntigravityInstallError(
+            f"generated rules/AGENTS.md is {preflight_rules_bytes} UTF-8 bytes, exceeding "
+            f"MAX_RULE_BYTES ({MAX_RULE_BYTES})"
+        )
+    if include_skills and "SKILL.md#" in preflight_rules_text:
+        preflight_split_targets: dict[str, tuple[str, set[str], set[str]]] = {}
+        _predict_wrapped_skills(
+            destination,
+            resolved_plugin_root=resolved_plugin_root,
+            playbook=playbook,
+            skill_entries=source_vendored_skills,
+            previous_command_set=previous_command_set,
+            previous_copied_vendored=previous_copied_vendored,
+            previous_wrapped_vendored=previous_wrapped_vendored,
+            previous_source_roots=previous_source_roots,
+            scope=scope,
+            command_stem_map=resolved_stem_map,
+            always_predict=True,
+            split_targets_out=preflight_split_targets,
+        )
+        if preflight_split_targets:
+            def _virtual_rules_retarget(path_part: str, fragment: str) -> str:
+                if not path_part or path_part.startswith("/"):
+                    return path_part
+                norm = posixpath.normpath(posixpath.join("rules", path_part))
+                parts = norm.split("/")
+                if len(parts) != 3 or parts[0] != "skills" or parts[2] != "SKILL.md":
+                    return path_part
+                target_skill = parts[1]
+                entry = preflight_split_targets.get(target_skill)
+                if entry is None:
+                    return path_part
+                target_full_rel, stub_anchors, full_anchors = entry
+                frag_key = fragment.lower()
+                if frag_key in stub_anchors or frag_key not in full_anchors:
+                    return path_part
+                return posixpath.relpath(
+                    f"skills/{target_skill}/{target_full_rel}",
+                    start="rules",
+                )
+
+            retargeted_preflight_rules = _rewrite_markdown_links_with_fragments(
+                preflight_rules_text, _virtual_rules_retarget
+            )
+            retargeted_preflight_bytes = len(retargeted_preflight_rules.encode("utf-8"))
+            if retargeted_preflight_bytes > MAX_RULE_BYTES:
+                raise AntigravityInstallError(
+                    f"retargeted rules/AGENTS.md is {retargeted_preflight_bytes} UTF-8 bytes, "
+                    f"exceeding MAX_RULE_BYTES ({MAX_RULE_BYTES})"
+                )
+
+
 def preflight_install_destination(
     *,
     scope: str = "global",
@@ -1170,6 +1563,7 @@ def preflight_install_destination(
     reset: bool = False,
     mode: str | None = None,
     enforce_gates: Sequence[str] | None = None,
+    default_role: str | None = None,
     explicit_state_root: Path | str | None = None,
     explicit_python: str | None = None,
     include_mcp: bool = True,
@@ -1177,21 +1571,27 @@ def preflight_install_destination(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> Path | None:
-    """Pure read-only destination and preserved-config preflight before external writes (R11-S2/R24-C-S3/R63-S1).
+    """Pure read-only destination and preserved-config preflight before external writes (R11-S2/R24-C-S3/R63-S1/COLD-R90-S2).
 
-    Performs zero filesystem writes. Validates ``enforce_gates``,
-    ``explicit_state_root``, ``explicit_python``, destination containment,
-    manifest ownership / non-empty foreign destination refusal, generated
-    root-file, subdirectory, and nested owned-entry collision safety, and
-    preserved global ``pact-config.json`` (``enforceGates``, ``gates``,
-    ``stateRoot``, ``warmSocket``, ``python`` unless overridden by
-    ``explicit_state_root`` / ``explicit_python``). Returns the validated
-    preserved ``stateRoot`` on global reinstall when ``explicit_state_root`` is
-    None and ``reset`` is False; otherwise returns None.
+    Performs zero filesystem writes. Validates ``mode``, ``default_role``,
+    ``enforce_gates``, ``explicit_state_root``, ``explicit_python``,
+    destination containment, manifest ownership / non-empty foreign destination
+    refusal, generated root-file, subdirectory, and nested owned-entry
+    collision safety, preserved global ``pact-config.json`` (``enforceGates``,
+    ``gates``, ``stateRoot``, ``warmSocket``, ``python`` unless overridden by
+    ``explicit_state_root`` / ``explicit_python``), and ``MAX_RULE_BYTES`` for
+    generated/retargeted ``rules/AGENTS.md`` when ``plugin_root`` is supplied.
+    Returns the validated preserved ``stateRoot`` on global reinstall when
+    ``explicit_state_root`` is None and ``reset`` is False; otherwise returns
+    None.
     """
     if mode is not None and mode not in _MODES:
         raise AntigravityInstallError(
             f"unknown mode {mode!r}; expected one of {', '.join(sorted(_MODES))}"
+        )
+    if default_role is not None and default_role not in _VALID_ROLES:
+        raise AntigravityInstallError(
+            f"default_role must be one of {sorted(_VALID_ROLES)}, got {default_role!r}"
         )
     normalized_enforce = (
         _normalize_enforce_gates(enforce_gates) if enforce_gates is not None else None
@@ -1207,6 +1607,7 @@ def preflight_install_destination(
                 "with --mode off; pass --mode shadow or --mode enforce, or omit "
                 "--enforce-gate"
             )
+    normalized_explicit_state: Path | None = None
     if explicit_state_root is not None:
         normalized_explicit_state = _normalize_config_path(
             explicit_state_root,
@@ -1345,13 +1746,23 @@ def preflight_install_destination(
     config_path = destination / CONFIG_NAME
     preserved_state_root: Path | None = None
     preserved_python_for_preflight: str | None = None
-    if scope == "global" and not reset and config_path.exists():
+    default_enforce_gates = tuple(DEFAULT_ENFORCE_GATES)
+    preserved_global = scope == "global" and not reset and config_path.exists()
+    effective_mode = mode if mode is not None else str(DEFAULT_MODE)
+    effective_enforce_gates = (
+        normalized_enforce if normalized_enforce is not None else default_enforce_gates
+    )
+    effective_gates: dict[str, str] = {}
+    effective_default_role = (
+        default_role if default_role is not None else str(DEFAULT_ROLE)
+    )
+    if preserved_global:
         existing_raw = _read_existing_config(config_path)
         (
-            _existing_mode,
+            existing_mode,
             existing_enforce,
             existing_gates,
-            _existing_role,
+            existing_role,
             existing_state_root,
             existing_warm_socket,
             existing_python,
@@ -1359,34 +1770,41 @@ def preflight_install_destination(
         ) = _parse_preserved_config(
             existing_raw,
             config_path,
-            default_enforce_gates=tuple(DEFAULT_ENFORCE_GATES),
+            default_enforce_gates=default_enforce_gates,
             env=env,
             home=home,
             validate_python=(explicit_python is None),
             validate_state_root=(explicit_state_root is None),
         )
         preserved_python_for_preflight = existing_python
-        if mode is None and _existing_mode == "off" and normalized_enforce:
-            raise AntigravityInstallError(
-                f"--enforce-gate ({', '.join(normalized_enforce)}) cannot be combined "
-                "with existing mode='off' configuration; pass --mode shadow or "
-                "--mode enforce, or omit --enforce-gate"
-            )
+        effective_mode = mode if mode is not None else existing_mode
+        effective_enforce_gates = (
+            normalized_enforce if normalized_enforce is not None else existing_enforce
+        )
+        effective_gates = dict(existing_gates)
+        effective_default_role = (
+            default_role if default_role is not None else existing_role
+        )
+        (
+            effective_mode,
+            effective_enforce_gates,
+            effective_gates,
+            _reconcile_notes,
+        ) = _reconcile_effective_policy(
+            mode=mode,
+            normalized_enforce=normalized_enforce,
+            effective_mode=effective_mode,
+            effective_enforce_gates=effective_enforce_gates,
+            effective_gates=effective_gates,
+            prior_mode=existing_mode,
+            preserved=True,
+            scope=scope,
+            default_enforce_gates=default_enforce_gates,
+            known_gate_ids=known_gate_ids,
+        )
         preserved_hint = (
             "; run `pact install antigravity --reset` to restore the defaults"
         )
-        if normalized_enforce is None and existing_enforce:
-            _validate_known_enforce_gates(
-                existing_enforce,
-                known_gate_ids=known_gate_ids,
-                hint=preserved_hint,
-            )
-        if existing_gates:
-            _validate_known_enforce_gates(
-                sorted(existing_gates),
-                known_gate_ids=known_gate_ids,
-                hint=preserved_hint,
-            )
         if explicit_state_root is None and existing_state_root is not None:
             preserved_state_root = _normalize_config_path(
                 existing_state_root,
@@ -1415,6 +1833,24 @@ def preflight_install_destination(
                     f"preserved warmSocket {normalized_warm} is a directory; "
                     "run `pact install antigravity --reset` to restore the defaults"
                 )
+    else:
+        (
+            effective_mode,
+            effective_enforce_gates,
+            effective_gates,
+            _reconcile_notes,
+        ) = _reconcile_effective_policy(
+            mode=mode,
+            normalized_enforce=normalized_enforce,
+            effective_mode=effective_mode,
+            effective_enforce_gates=effective_enforce_gates,
+            effective_gates=effective_gates,
+            prior_mode=None,
+            preserved=False,
+            scope=scope,
+            default_enforce_gates=default_enforce_gates,
+            known_gate_ids=known_gate_ids,
+        )
     if (
         scope == "global"
         and explicit_python is None
@@ -1427,6 +1863,34 @@ def preflight_install_destination(
             hint="; pass --python <path-to-python3> to select a supported Python interpreter",
             env=env,
             home=home,
+        )
+    if compiled_playbook is not None and resolved_plugin_root is not None:
+        previous_command_set: set[str] = {
+            _validate_safe_entry_name(prev_cmd, "command skill")
+            for prev_cmd in previous_command_skills
+        }
+        effective_state_root = (
+            normalized_explicit_state
+            if normalized_explicit_state is not None
+            else preserved_state_root
+        )
+        _preflight_rules_md_size(
+            destination,
+            resolved_plugin_root=resolved_plugin_root,
+            playbook=compiled_playbook,
+            source_vendored_skills=(validated_skills or []) if include_skills else [],
+            previous_command_set=previous_command_set,
+            previous_copied_vendored=previous_copied_vendored,
+            previous_wrapped_vendored=previous_wrapped_vendored,
+            previous_source_roots=previous_source_roots,
+            scope=scope,
+            include_mcp=include_mcp,
+            include_skills=include_skills,
+            effective_mode=effective_mode,
+            effective_enforce_gates=effective_enforce_gates,
+            effective_gates=effective_gates,
+            effective_default_role=effective_default_role,
+            effective_state_root=effective_state_root,
         )
     return preserved_state_root
 
@@ -1735,202 +2199,25 @@ def install_antigravity(
         )
         effective_state_root = explicit_state_root
 
-    # Cold r04 N1 / MIN-07: validate any explicit --enforce-gate names before
-    # mode == "off" checks or clears effective_enforce_gates so typos never pass silently.
     known_gate_ids = _known_gate_ids()
-    if normalized_enforce is not None:
-        _validate_known_enforce_gates(
-            normalized_enforce, known_gate_ids=known_gate_ids
-        )
-        # R81-Cold-S2: reject contradictory --mode off + non-empty --enforce-gate
-        # (including inheriting mode="off" on reinstall without --mode).
-        if effective_mode == "off" and normalized_enforce:
-            mode_origin = (
-                "--mode off"
-                if mode == "off"
-                else "existing mode='off' configuration"
-            )
-            raise AntigravityInstallError(
-                f"--enforce-gate ({', '.join(normalized_enforce)}) cannot be combined "
-                f"with {mode_origin}; pass --mode shadow or --mode enforce, or omit "
-                "--enforce-gate"
-            )
-
-    # R9-N2 / MIN-07: validate preserved enforceGates BEFORE effective_mode == "off"
-    # wipes effective_enforce_gates so typos never pass silently (symmetric with R8-S2).
-    preserved_hint = (
-        "; run `pact install antigravity --reset` to restore the defaults"
-        if preserved and scope == "global"
-        else ""
+    (
+        effective_mode,
+        effective_enforce_gates,
+        effective_gates,
+        reconcile_notes,
+    ) = _reconcile_effective_policy(
+        mode=mode,
+        normalized_enforce=normalized_enforce,
+        effective_mode=effective_mode,
+        effective_enforce_gates=effective_enforce_gates,
+        effective_gates=effective_gates,
+        prior_mode=prior_mode,
+        preserved=preserved,
+        scope=scope,
+        default_enforce_gates=default_enforce_gates,
+        known_gate_ids=known_gate_ids,
     )
-    if normalized_enforce is None and effective_enforce_gates:
-        _validate_known_enforce_gates(
-            effective_enforce_gates,
-            known_gate_ids=known_gate_ids,
-            hint=preserved_hint,
-        )
-
-    # R8-S2: validate preserved per-gate override keys against known vendored gate IDs.
-    if effective_gates:
-        _validate_known_enforce_gates(
-            sorted(effective_gates),
-            known_gate_ids=known_gate_ids,
-            hint=preserved_hint,
-        )
-
-    if effective_mode == "off":
-        effective_enforce_gates = ()
-
-    # R12-S1: in shadow mode (without explicit --enforce-gate), prune any gate
-    # from enforceGates whose preserved gates entry explicitly sets "shadow" or
-    # "off" so plain reinstalls and `--mode shadow` never contradict or silently
-    # promote a demoted gate back to enforce.
-    demoted_from_enforce = False
-    if effective_mode == "shadow" and normalized_enforce is None and effective_gates:
-        pruned_shadow_or_off = [
-            gate
-            for gate in effective_enforce_gates
-            if effective_gates.get(gate) in ("shadow", "off")
-        ]
-        if pruned_shadow_or_off:
-            effective_enforce_gates = tuple(
-                gate
-                for gate in effective_enforce_gates
-                if effective_gates.get(gate) not in ("shadow", "off")
-            )
-            if prior_mode == "shadow" and any(
-                gate not in INCOMPATIBLE_ENFORCE_GATES for gate in pruned_shadow_or_off
-            ):
-                demoted_from_enforce = True
-            notes.append(
-                "shadow mode removed shadowed/disabled gate(s) from enforceGates: "
-                f"{', '.join(pruned_shadow_or_off)}"
-            )
-
-    # R03-BLK-03 & R04-BLK-01: reconcile stale per-gate overrides and enforceGates
-    # on explicit mode transitions.
-    if mode == "off" and effective_gates:
-        cleared_off = sorted(effective_gates)
-        effective_gates = {}
-        notes.append(
-            "--mode off cleared existing per-gate gates override(s): "
-            f"{', '.join(cleared_off)}"
-        )
-    elif mode == "shadow":
-        # R13-N1: snapshot explicitly shadowed/off overrides BEFORE clearing
-        # redundant shadow entries so default-restoration below cannot silently
-        # promote a gate the user explicitly set to "shadow" or "off".
-        preserved_shadow_or_off = {
-            gate
-            for gate, gate_mode in effective_gates.items()
-            if gate_mode in ("shadow", "off")
-        }
-        if effective_gates:
-            cleared_shadow: list[str] = []
-            for gate in list(effective_gates):
-                gate_mode = effective_gates[gate]
-                if (
-                    gate in INCOMPATIBLE_ENFORCE_GATES
-                    and gate_mode in ("shadow", "enforce")
-                ) or (
-                    gate_mode == "shadow" and gate not in effective_enforce_gates
-                ):
-                    effective_gates.pop(gate, None)
-                    cleared_shadow.append(gate)
-            if cleared_shadow:
-                notes.append(
-                    "--mode shadow cleared redundant/installer-pinned gates entry(ies): "
-                    f"{', '.join(sorted(cleared_shadow))}"
-                )
-        if normalized_enforce is None:
-            removed_incompatible = [
-                gate
-                for gate in effective_enforce_gates
-                if gate in INCOMPATIBLE_ENFORCE_GATES
-            ]
-            if removed_incompatible:
-                effective_enforce_gates = tuple(
-                    gate
-                    for gate in effective_enforce_gates
-                    if gate not in INCOMPATIBLE_ENFORCE_GATES
-                )
-                notes.append(
-                    "--mode shadow removed Tier T2-incompatible gate(s) from enforceGates: "
-                    f"{', '.join(removed_incompatible)}"
-                )
-            should_restore_defaults = (
-                prior_mode == "off"
-                or (prior_mode == "enforce" and not effective_enforce_gates)
-                or (bool(removed_incompatible) and not effective_enforce_gates)
-            )
-            if should_restore_defaults and not demoted_from_enforce:
-                restorable = tuple(
-                    gate
-                    for gate in default_enforce_gates
-                    if gate not in preserved_shadow_or_off
-                )
-                if restorable and effective_enforce_gates != restorable:
-                    effective_enforce_gates = restorable
-                    notes.append(
-                        "--mode shadow restored default enforceGates: "
-                        f"{', '.join(restorable)}"
-                    )
-
-    # MIN-07: validate preserved enforce_gates against known vendored gate IDs.
-    hint = (
-        "; run `pact install antigravity --reset` to restore the defaults"
-        if preserved and scope == "global" and enforce_gates is None
-        else ""
-    )
-    _validate_known_enforce_gates(
-        effective_enforce_gates, known_gate_ids=known_gate_ids, hint=hint
-    )
-
-    # BLK-07: explicit CLI --enforce-gate always takes effect over conflicting gates[g].
-    if normalized_enforce is not None:
-        for gate in normalized_enforce:
-            if effective_gates.get(gate) in ("off", "shadow"):
-                effective_gates.pop(gate, None)
-
-    # BLK-02 & Cold r02 S2: auto-pin Tier T2-incompatible gates to shadow under
-    # --mode enforce unless explicitly opted in via --enforce-gate; persist an
-    # explicit opt-in as gates[gate] = "enforce" so plain global reinstalls
-    # preserve it instead of re-shadowing.
-    if effective_mode == "enforce":
-        explicit_opt_in = set(normalized_enforce or ())
-        shadowed_t2: list[str] = []
-        for incompatible_gate in INCOMPATIBLE_ENFORCE_GATES:
-            if incompatible_gate in explicit_opt_in:
-                effective_gates[incompatible_gate] = "enforce"
-                continue
-            if incompatible_gate not in effective_gates:
-                effective_gates[incompatible_gate] = "shadow"
-            if effective_gates.get(incompatible_gate) == "shadow":
-                shadowed_t2.append(incompatible_gate)
-        if shadowed_t2:
-            notes.append(
-                "warning: --mode enforce keeps Tier T2-incompatible gate(s) shadowed: "
-                f"{', '.join(shadowed_t2)} (Antigravity lacks a native task board/scheduler "
-                "for acceptance_stall_launcher and dispatch_gate, and ask_question output "
-                "for merge_guard_pre; pass --enforce-gate <gate> to opt in explicitly)"
-            )
-        # R11-S1: prune any gate from enforceGates whose effective gates entry is
-        # shadowed or off so pact-config.json and CLI summaries never contradict.
-        pruned_contradictory = [
-            gate
-            for gate in effective_enforce_gates
-            if effective_gates.get(gate) in ("shadow", "off")
-        ]
-        if pruned_contradictory:
-            effective_enforce_gates = tuple(
-                gate
-                for gate in effective_enforce_gates
-                if effective_gates.get(gate) not in ("shadow", "off")
-            )
-            notes.append(
-                "--mode enforce removed shadowed/disabled gate(s) from enforceGates: "
-                f"{', '.join(pruned_contradictory)}"
-            )
+    notes.extend(reconcile_notes)
 
     pact_version = ""
     commit = ""
@@ -2013,136 +2300,30 @@ def install_antigravity(
         for prev_cmd in previous_command_skills
     }
 
-    # COLD-R86-S2: Pre-render and validate MAX_RULE_BYTES for rules/AGENTS.md BEFORE
-    # creating or mutating any directory/file on disk (protecting reinstalls where
-    # fresh_install=False cannot roll back Steps 1-8a). Keep Step 8b/8c checks as
-    # defense-in-depth.
-    preflight_agents = [
-        _validate_safe_entry_name(persona.name, "agent")
-        for persona in playbook.personas
-    ]
-    preflight_copied_vendored: list[str] = []
-    preflight_generated_commands: list[str] = []
-    preflight_skipped_count = 0
-    if include_skills:
-        for skill_name, _resolved_skill_dir in source_vendored_skills:
-            dest_entry = skills_dir / skill_name
-            is_tracked_copied = skill_name in previous_copied_vendored
-            is_legacy_wrapped = _is_owned_wrapped_vendored_dir(
-                dest_entry,
-                skill_name,
-                previous_wrapped_vendored,
-                previous_source_roots,
-            )
-            if dest_entry.is_symlink():
-                if _is_owned_skill_link(dest_entry, previous_source_roots):
-                    preflight_copied_vendored.append(skill_name)
-                else:
-                    preflight_skipped_count += 1
-            elif dest_entry.exists():
-                if not dest_entry.is_dir() or (
-                    not is_tracked_copied and not is_legacy_wrapped
-                ):
-                    preflight_skipped_count += 1
-                else:
-                    preflight_copied_vendored.append(skill_name)
-            else:
-                preflight_copied_vendored.append(skill_name)
-        for command in playbook.commands:
-            cmd_name = _validate_safe_entry_name(command.name, "command skill")
-            cmd_dir = skills_dir / cmd_name
-            is_owned_cmd = cmd_name in previous_command_set
-            if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
-                preflight_skipped_count += 1
-            else:
-                preflight_generated_commands.append(cmd_name)
-
-    preflight_has_protocols = _source_dir_has_files(
-        source_protocols_dir, containment_root=resolved_plugin_root
-    )
-    preflight_has_references = _source_dir_has_files(
-        source_reference_dir, containment_root=resolved_plugin_root
-    )
-    preflight_has_hooks = include_skills and _source_dir_has_files(
-        source_hooks_dir,
-        containment_root=resolved_plugin_root,
-        file_filter=_is_python_rel_path,
-        reject_source_symlinks=True,
-    )
-    preflight_rules_text = _render_rules_md(
-        mode=effective_mode,
-        enforce_gates=effective_enforce_gates,
-        gates=effective_gates,
-        default_role=effective_default_role,
-        include_mcp=include_mcp,
-        coverage_counts=coverage_counts,
-        agent_count=len(preflight_agents),
-        specialist_count=sum(
-            1 for agent_name in preflight_agents if agent_name != "pact-orchestrator"
-        ),
-        command_count=len(preflight_generated_commands),
-        vendored_skill_count=len(preflight_copied_vendored),
-        workflow_commands=preflight_generated_commands,
+    # COLD-R86-S2 / COLD-R90-S2: Pre-render and validate MAX_RULE_BYTES for
+    # rules/AGENTS.md BEFORE creating or mutating any directory/file on disk
+    # (protecting reinstalls where fresh_install=False cannot roll back Steps
+    # 1-8a). Keep Step 8b/8c checks as defense-in-depth.
+    _preflight_rules_md_size(
+        destination,
+        resolved_plugin_root=resolved_plugin_root,
+        playbook=playbook,
+        source_vendored_skills=source_vendored_skills,
+        previous_command_set=previous_command_set,
+        previous_copied_vendored=previous_copied_vendored,
+        previous_wrapped_vendored=previous_wrapped_vendored,
+        previous_source_roots=previous_source_roots,
         scope=scope,
-        skipped_skill_count=preflight_skipped_count,
+        include_mcp=include_mcp,
         include_skills=include_skills,
-        has_bundled_hooks=preflight_has_hooks,
-        has_bundled_references=preflight_has_references,
-        has_bundled_protocols=preflight_has_protocols,
-        state_root=effective_state_root,
+        effective_mode=effective_mode,
+        effective_enforce_gates=effective_enforce_gates,
+        effective_gates=effective_gates,
+        effective_default_role=effective_default_role,
+        effective_state_root=effective_state_root,
+        coverage_counts=coverage_counts,
+        command_stem_map=command_stem_map,
     )
-    preflight_rules_bytes = len(preflight_rules_text.encode("utf-8"))
-    if preflight_rules_bytes > MAX_RULE_BYTES:
-        raise AntigravityInstallError(
-            f"generated rules/AGENTS.md is {preflight_rules_bytes} UTF-8 bytes, exceeding "
-            f"MAX_RULE_BYTES ({MAX_RULE_BYTES})"
-        )
-    if include_skills and "SKILL.md#" in preflight_rules_text:
-        preflight_split_targets: dict[str, tuple[str, set[str], set[str]]] = {}
-        _predict_wrapped_skills(
-            destination,
-            resolved_plugin_root=resolved_plugin_root,
-            playbook=playbook,
-            skill_entries=source_vendored_skills,
-            previous_command_set=previous_command_set,
-            previous_copied_vendored=previous_copied_vendored,
-            previous_wrapped_vendored=previous_wrapped_vendored,
-            previous_source_roots=previous_source_roots,
-            scope=scope,
-            command_stem_map=command_stem_map,
-            always_predict=True,
-            split_targets_out=preflight_split_targets,
-        )
-        if preflight_split_targets:
-            def _virtual_rules_retarget(path_part: str, fragment: str) -> str:
-                if not path_part or path_part.startswith("/"):
-                    return path_part
-                norm = posixpath.normpath(posixpath.join("rules", path_part))
-                parts = norm.split("/")
-                if len(parts) != 3 or parts[0] != "skills" or parts[2] != "SKILL.md":
-                    return path_part
-                target_skill = parts[1]
-                entry = preflight_split_targets.get(target_skill)
-                if entry is None:
-                    return path_part
-                target_full_rel, stub_anchors, full_anchors = entry
-                frag_key = fragment.lower()
-                if frag_key in stub_anchors or frag_key not in full_anchors:
-                    return path_part
-                return posixpath.relpath(
-                    f"skills/{target_skill}/{target_full_rel}",
-                    start="rules",
-                )
-
-            retargeted_preflight_rules = _rewrite_markdown_links_with_fragments(
-                preflight_rules_text, _virtual_rules_retarget
-            )
-            retargeted_preflight_bytes = len(retargeted_preflight_rules.encode("utf-8"))
-            if retargeted_preflight_bytes > MAX_RULE_BYTES:
-                raise AntigravityInstallError(
-                    f"retargeted rules/AGENTS.md is {retargeted_preflight_bytes} UTF-8 bytes, "
-                    f"exceeding MAX_RULE_BYTES ({MAX_RULE_BYTES})"
-                )
 
     detected_checkout_src = _detect_checkout_src()
     if scope == "workspace":

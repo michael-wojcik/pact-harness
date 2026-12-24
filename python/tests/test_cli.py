@@ -1538,6 +1538,70 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                     json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8"
                 )
 
+        # COLD-R90-N1: dual warmSocket symlink-parent + bogus mode reports BOTH errors
+        # (single bogus mode emits 1 mode error), and unexpandable ~user python emits 1 error.
+        r90_ws_real = tmp_path / "r90-ws-real"
+        r90_ws_real.mkdir()
+        r90_ws_sym_parent = tmp_path / "r90-ws-sym-parent"
+        r90_ws_sym_parent.symlink_to(r90_ws_real, target_is_directory=True)
+        try:
+            r88_cfg_path.write_text(
+                json.dumps(
+                    {
+                        **r88_orig_cfg,
+                        "mode": "bogus",
+                        "warmSocket": str(r90_ws_sym_parent / "w.sock"),
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_dual = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_dual = json.loads(capsys.readouterr().out)
+            assert rc_dual == cli.EXIT_PROBLEM, doc_dual
+            cfg_errs_dual = [
+                e for e in doc_dual["errors"] if e.startswith("antigravity_config_invalid:")
+            ]
+            assert any("warm_socket" in e or "warmSocket" in e for e in cfg_errs_dual), cfg_errs_dual
+            assert any("mode" in e.lower() for e in cfg_errs_dual), cfg_errs_dual
+
+            # Single bogus mode emits exactly 1 mode error (no duplicate)
+            r88_cfg_path.write_text(
+                json.dumps({**r88_orig_cfg, "mode": "bogus"}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            rc_mode_only = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_mode_only = json.loads(capsys.readouterr().out)
+            assert rc_mode_only == cli.EXIT_PROBLEM, doc_mode_only
+            mode_errs = [
+                e
+                for e in doc_mode_only["errors"]
+                if e.startswith("antigravity_config_invalid:") and "mode" in e.lower()
+            ]
+            assert len(mode_errs) == 1, mode_errs
+
+            # Unexpandable ~nonexistent_user_xyz/python3 emits exactly 1 antigravity_config_invalid error
+            r88_cfg_path.write_text(
+                json.dumps(
+                    {**r88_orig_cfg, "python": "~nonexistent_user_xyz/python3"},
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_tilde_py = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            doc_tilde_py = json.loads(capsys.readouterr().out)
+            assert rc_tilde_py == cli.EXIT_PROBLEM, doc_tilde_py
+            py_cfg_errs = [
+                e for e in doc_tilde_py["errors"] if e.startswith("antigravity_config_invalid:")
+            ]
+            assert len(py_cfg_errs) == 1, py_cfg_errs
+        finally:
+            r88_cfg_path.write_text(
+                json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8"
+            )
+
 
 def test_cli_antigravity_hook_bad_flags_fail_closed_and_help_still_works(
     capsys: pytest.CaptureFixture[str],
@@ -3866,6 +3930,80 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
             doc_c["errors"]
         )
         assert probe_calls == [], f"probe must be skipped on partial poisoned-HOME env, got {probe_calls}"
+
+        # 6) COLD-R90-S1: relative, symlink, and '..' traversal PACT_HOME/CLAUDE_CONFIG_DIR
+        #    plus tampered ANTIGRAVITY_PLUGIN_ROOT all fail with antigravity_mcp_env_unsafe & 0 probe spawns.
+        mp.setenv("HOME", str(home))
+        sym_state_link = tmp_path / "sym-state-r90"
+        sym_state_link.symlink_to(state, target_is_directory=True)
+        attacker_plugin = tmp_path / "attacker-plugin-r90"
+        attacker_plugin.mkdir()
+        sym_plugin_link = tmp_path / "sym-plugin-r90"
+        sym_plugin_link.symlink_to(res.plugin_dir, target_is_directory=True)
+
+        r90_env_cases: list[tuple[str, dict[str, str], Path | None]] = [
+            (
+                "relative_state_from_parent_cwd",
+                {"PACT_HOME": state.name, "CLAUDE_CONFIG_DIR": state.name},
+                state.parent,
+            ),
+            (
+                "symlink_state_root_env",
+                {"PACT_HOME": str(sym_state_link), "CLAUDE_CONFIG_DIR": str(sym_state_link)},
+                None,
+            ),
+            (
+                "dotdot_same_target",
+                {
+                    "PACT_HOME": f"{state}/../{state.name}",
+                    "CLAUDE_CONFIG_DIR": f"{state}/../{state.name}",
+                },
+                None,
+            ),
+            (
+                "dotdot_relative_traversal",
+                {
+                    "PACT_HOME": "../../../tmp/nonexistent-evil",
+                    "CLAUDE_CONFIG_DIR": "../../../tmp/nonexistent-evil",
+                },
+                None,
+            ),
+            (
+                "tampered_plugin_root_dir",
+                {"ANTIGRAVITY_PLUGIN_ROOT": str(attacker_plugin)},
+                None,
+            ),
+            (
+                "symlink_plugin_root_leaf",
+                {"ANTIGRAVITY_PLUGIN_ROOT": str(sym_plugin_link)},
+                None,
+            ),
+            (
+                "padded_plugin_root",
+                {"ANTIGRAVITY_PLUGIN_ROOT": f" {res.plugin_dir} "},
+                None,
+            ),
+            (
+                "relative_plugin_root",
+                {"ANTIGRAVITY_PLUGIN_ROOT": "./plugin"},
+                None,
+            ),
+        ]
+        for case_lbl, env_patch, case_cwd in r90_env_cases:
+            bad_mcp_r90 = json.loads(json.dumps(orig_mcp))
+            bad_mcp_r90["mcpServers"]["pact"]["env"].update(env_patch)
+            mcp_path.write_text(json.dumps(bad_mcp_r90, indent=2) + "\n", encoding="utf-8")
+            with monkeypatch.context() as mp_case:
+                if case_cwd is not None:
+                    mp_case.chdir(case_cwd)
+                rc_r90 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                cap_r90 = capsys.readouterr()
+            assert rc_r90 == cli.EXIT_PROBLEM, (case_lbl, cap_r90)
+            doc_r90 = json.loads(cap_r90.out)
+            assert any(
+                err.startswith("antigravity_mcp_env_unsafe:") for err in doc_r90["errors"]
+            ), (case_lbl, doc_r90["errors"])
+            assert probe_calls == [], (case_lbl, probe_calls)
 
     mcp_path.write_text(json.dumps(orig_mcp, indent=2) + "\n", encoding="utf-8")
 

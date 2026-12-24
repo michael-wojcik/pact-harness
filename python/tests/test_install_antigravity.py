@@ -12246,6 +12246,147 @@ def test_r44_c_b2_s1_anchor_retargeting_respects_ownership_permissions_and_nul_l
         assert (base_pdir / "rules" / "AGENTS.md").read_bytes() == snap_rules
         assert sorted(p.name for p in (base_pdir / "skills").iterdir()) == snap_skills
 
+        # COLD-R90-S2: preflight_install_destination() shares the read-only MAX_RULE_BYTES
+        # check (both generated and post-retarget) so oversized plugins fail before
+        # ensure_venv() or any destination write runs.
+        import contextlib
+
+        cold90_fresh_home = tmp_path / "agy-cold90-fresh"
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r"generated rules/AGENTS\.md.*exceeding MAX_RULE_BYTES",
+        ):
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=cold90_fresh_home,
+                plugin_root=bloated_plugin,
+                include_skills=True,
+                include_mcp=False,
+            )
+        assert not cold90_fresh_home.exists()
+
+        # Reinstall preflight rejects both direct and post-retarget overflow with zero mutations.
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r"generated rules/AGENTS\.md.*exceeding MAX_RULE_BYTES",
+        ):
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=cold86_home,
+                plugin_root=bloated_plugin,
+                mode="enforce",
+                include_skills=True,
+                include_mcp=False,
+            )
+        with monkeypatch.context() as mp_pf_re:
+            mp_pf_re.setattr(agy_mod, "_render_rules_md", _render_rules_borderline_max)
+            with pytest.raises(
+                AntigravityInstallError,
+                match=r"retargeted rules/AGENTS\.md.*exceeding MAX_RULE_BYTES",
+            ):
+                preflight_install_destination(
+                    scope="global",
+                    antigravity_home=cold86_home,
+                    plugin_root=synth_plugin,
+                    mode="enforce",
+                    include_skills=True,
+                    include_mcp=False,
+                )
+        assert (base_pdir / CONFIG_NAME).read_bytes() == snap_cfg
+        assert (base_pdir / MANIFEST_NAME).read_bytes() == snap_manifest
+        assert (base_pdir / "rules" / "AGENTS.md").read_bytes() == snap_rules
+        assert sorted(p.name for p in (base_pdir / "skills").iterdir()) == snap_skills
+
+        # Edge-case parity: plugin_root=None skips cleanly, include_skills=False omits
+        # bloated command list cleanly, workspace scope rejects oversized rules with zero writes,
+        # and default_role is validated and forwarded into _render_rules_md().
+        assert (
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=cold90_fresh_home,
+                plugin_root=None,
+            )
+            is None
+        )
+        assert (
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=cold90_fresh_home,
+                plugin_root=bloated_plugin,
+                include_skills=False,
+                include_mcp=False,
+            )
+            is None
+        )
+        assert not cold90_fresh_home.exists()
+
+        cold90_ws = tmp_path / "ws-cold90-s2"
+        cold90_ws.mkdir()
+        with pytest.raises(
+            AntigravityInstallError,
+            match=r"generated rules/AGENTS\.md.*exceeding MAX_RULE_BYTES",
+        ):
+            preflight_install_destination(
+                scope="workspace",
+                target=cold90_ws,
+                plugin_root=bloated_plugin,
+                include_skills=True,
+                include_mcp=False,
+            )
+        assert not any(cold90_ws.iterdir())
+
+        with pytest.raises(AntigravityInstallError, match="default_role must be one of"):
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=cold90_fresh_home,
+                plugin_root=synth_plugin,
+                default_role="bogus-role",
+            )
+        seen_roles: list[str] = []
+        orig_render_rules = agy_mod._render_rules_md
+
+        def _spy_render_rules(*args: object, **kwargs: object) -> str:
+            seen_roles.append(str(kwargs.get("default_role")))
+            return orig_render_rules(*args, **kwargs)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp_role:
+            mp_role.setattr(agy_mod, "_render_rules_md", _spy_render_rules)
+            preflight_install_destination(
+                scope="global",
+                antigravity_home=cold90_fresh_home,
+                plugin_root=synth_plugin,
+                default_role="lead",
+            )
+        assert seen_roles == ["lead"]
+
+        # Full CLI `pact install antigravity --venv` aborts in preflight before ensure_venv()
+        # creates <state>/venv or destination files.
+        cold90_cli_home = tmp_path / "agy-cold90-cli-venv"
+        cold90_state = tmp_path / "state-cold90-cli-venv"
+        cli_out = io.StringIO()
+        cli_err = io.StringIO()
+        with contextlib.redirect_stdout(cli_out), contextlib.redirect_stderr(cli_err):
+            rc_cold90 = cli.main(
+                [
+                    "install",
+                    "antigravity",
+                    "--venv",
+                    "--plugin-root",
+                    str(bloated_plugin),
+                    "--antigravity-home",
+                    str(cold90_cli_home),
+                    "--state-root",
+                    str(cold90_state),
+                    "--python",
+                    sys.executable,
+                ]
+            )
+        assert rc_cold90 != 0
+        assert "exceeding MAX_RULE_BYTES" in (cli_err.getvalue() + cli_out.getvalue())
+        assert not (cold90_state / "venv").exists()
+        assert not cold90_state.exists()
+        assert not cold90_cli_home.exists()
+
         uninstalled_cold86 = uninstall_antigravity(scope="global", antigravity_home=cold86_home)
         assert uninstalled_cold86.removed is True
         assert not base_pdir.exists()
