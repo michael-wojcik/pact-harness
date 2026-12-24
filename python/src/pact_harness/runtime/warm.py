@@ -1666,10 +1666,18 @@ def _resolve_project_memory(request: Mapping[str, Any], plugin_root: Path) -> di
 
 
 def _default_state_root() -> Path:
-    override = (os.environ.get("PACT_HOME") or "").strip()
+    raw_override = os.environ.get("PACT_HOME") or ""
     try:
-        if override:
-            return expand_tilde_path_strict(override)
+        if any(ch != " " and ch.isspace() for ch in raw_override):
+            raise ValueError(
+                f"PACT_HOME must not contain non-ASCII-space whitespace: {raw_override!r}"
+            )
+        if raw_override.strip():
+            if raw_override != raw_override.lstrip():
+                raise ValueError(
+                    f"PACT_HOME must not have leading whitespace: {raw_override!r}"
+                )
+            return expand_tilde_path_strict(raw_override)
         return resolve_safe_home() / ".pact"
     except (OSError, ValueError, RuntimeError) as exc:
         raise WarmTransportError(f"cannot resolve default state root: {exc}") from exc

@@ -1317,12 +1317,24 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
     assert repaired_sr_cfg["mode"] == "enforce"
     assert repaired_sr_cfg["defaultRole"] == "lead"
 
-    # R91-SEC-B1 positive control: legitimate POSIX trailing-space stateRoot passes pact doctor cleanly
-    rc_trailing_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
-    cap_trailing_doc = capsys.readouterr()
-    assert rc_trailing_doc == cli.EXIT_OK, cap_trailing_doc
-    doc_trailing = json.loads(cap_trailing_doc.out)
-    assert doc_trailing["errors"] == [], doc_trailing["errors"]
+    # R91-SEC-B1 / COLD-R93-B2 Scenario 2: legitimate POSIX trailing-space stateRoot passes
+    # pact doctor cleanly both via pact-config.json AND via explicit --state-root with 0 warnings.
+    for doc_argv in (
+        ["doctor", "--adapter", "antigravity", "--json"],
+        ["doctor", "--adapter", "antigravity", "--state-root", str(trailing_clean_sr), "--json"],
+    ):
+        rc_trailing_doc = cli.main(doc_argv)
+        cap_trailing_doc = capsys.readouterr()
+        assert rc_trailing_doc == cli.EXIT_OK, (doc_argv, cap_trailing_doc)
+        doc_trailing = json.loads(cap_trailing_doc.out)
+        assert doc_trailing["errors"] == [], (doc_argv, doc_trailing["errors"])
+        assert doc_trailing["antigravity_plugin"]["warnings"] == [], (
+            doc_argv,
+            doc_trailing["antigravity_plugin"]["warnings"],
+        )
+        assert not any(
+            w.startswith("antigravity_mcp_") for w in doc_trailing["warnings"]
+        ), (doc_argv, doc_trailing["warnings"])
 
     rc_reset = cli.main(
         [
@@ -1636,10 +1648,136 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                     cfg_m_errs,
                 )
                 assert any("invalid mode" in e for e in cfg_m_errs), (m_lbl, cfg_m_errs)
+
+            # COLD-R93-S1 doctor dedup: blank/padded python emits EXACTLY 1 antigravity_config_invalid
+            # error when alone, and still surfaces python alongside an earlier broken warmSocket.
+            for py_single_lbl, py_single_val in (
+                ("empty", ""),
+                ("spaces", "   "),
+                ("padded", f" {sys.executable} "),
+            ):
+                r88_cfg_path.write_text(
+                    json.dumps({**r88_orig_cfg, "python": py_single_val}, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                rc_py1 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                doc_py1 = json.loads(capsys.readouterr().out)
+                assert rc_py1 == cli.EXIT_PROBLEM, (py_single_lbl, doc_py1)
+                py1_errs = [
+                    e for e in doc_py1["errors"] if e.startswith("antigravity_config_invalid:")
+                ]
+                assert len(py1_errs) == 1, (py_single_lbl, py1_errs)
+
+                r88_cfg_path.write_text(
+                    json.dumps(
+                        {
+                            **r88_orig_cfg,
+                            "warmSocket": str(r90_ws_sym_parent / "w.sock"),
+                            "python": py_single_val,
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                rc_py2 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                doc_py2 = json.loads(capsys.readouterr().out)
+                assert rc_py2 == cli.EXIT_PROBLEM, (py_single_lbl, doc_py2)
+                py2_errs = [
+                    e for e in doc_py2["errors"] if e.startswith("antigravity_config_invalid:")
+                ]
+                assert any("warm_socket" in e or "warmSocket" in e for e in py2_errs), (
+                    py_single_lbl,
+                    py2_errs,
+                )
+                assert any("python" in e for e in py2_errs), (py_single_lbl, py2_errs)
         finally:
             r88_cfg_path.write_text(
                 json.dumps(r88_orig_cfg, indent=2) + "\n", encoding="utf-8"
             )
+
+    # COLD-R93-B2 Scenarios 1 & 3: unpinned install with trailing-space PACT_HOME keeps
+    # resolve_state_root, live hooks (activation record), and pact doctor in exact agreement,
+    # while leading-space, NBSP, and trailing-space regular-file PACT_HOME fail closed.
+    from pact_harness import paths as paths_r93_mod
+    from pact_harness.adapters.antigravity_bridge import (
+        handle_hook_payload,
+        load_bridge_config,
+    )
+
+    r93_agy = tmp_path / "r93-unpinned-agy"
+    r93_agy.mkdir()
+    r93_trailing_ph = tmp_path / "r93-unpinned-state "
+    r93_trailing_ph.mkdir()
+    with monkeypatch.context() as mp_r93:
+        mp_r93.delenv("PACT_HOME", raising=False)
+        mp_r93.setenv("ANTIGRAVITY_CONFIG_DIR", str(r93_agy))
+        rc_r93_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(r93_agy),
+                "--no-skills",
+                "--json",
+            ]
+        )
+        assert rc_r93_inst == cli.EXIT_OK
+        r93_inst_res = json.loads(capsys.readouterr().out)
+
+        mp_r93.setenv("PACT_HOME", str(r93_trailing_ph))
+        assert (
+            paths_r93_mod.resolve_state_root(adapter="antigravity").path == r93_trailing_ph
+        )
+        r93_cfg = load_bridge_config(Path(r93_inst_res["config_path"]))
+        handle_hook_payload(
+            {
+                "hookEventName": "SessionStart",
+                "conversationId": "conv-r93-trailing",
+                "cwd": str(tmp_path),
+            },
+            r93_cfg,
+            evaluator=lambda _ev: [],
+        )
+        assert (
+            r93_trailing_ph / "pact-harness" / "antigravity-activation.json"
+        ).is_file()
+        rc_r93_doc = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_r93_doc = capsys.readouterr()
+        assert rc_r93_doc == cli.EXIT_OK, cap_r93_doc
+        doc_r93 = json.loads(cap_r93_doc.out)
+        assert doc_r93["errors"] == [], doc_r93["errors"]
+        assert doc_r93["antigravity_plugin"]["warnings"] == [], (
+            doc_r93["antigravity_plugin"]["warnings"]
+        )
+        assert not any(
+            w.startswith("antigravity_mcp_") for w in doc_r93["warnings"]
+        ), doc_r93["warnings"]
+        assert doc_r93["antigravity_plugin"]["effective_state_root"] == str(r93_trailing_ph)
+        assert isinstance(doc_r93["activation"], dict), doc_r93["activation"]
+        assert doc_r93["activation"]["adapter"] == "antigravity"
+        assert doc_r93["activation"]["mode"] == r93_cfg.mode
+        assert doc_r93["activation_error"] is None
+
+        # Scenario 3: leading-space, NBSP, and trailing-space regular-file PACT_HOME fail closed
+        r93_real_dir = tmp_path / "r93-real"
+        r93_real_dir.mkdir()
+        r93_trailing_file = tmp_path / "r93-real "
+        r93_trailing_file.write_text("not-a-dir\n", encoding="utf-8")
+        for bad_ph_lbl, bad_ph_val in (
+            ("leading_space", f" {r93_real_dir}"),
+            ("pure_nbsp", "\u00a0"),
+            ("trailing_nbsp", f"{r93_real_dir}\u00a0"),
+            ("trailing_space_regular_file", str(r93_trailing_file)),
+        ):
+            mp_r93.setenv("PACT_HOME", bad_ph_val)
+            rc_bad_ph = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_bad_ph = capsys.readouterr()
+            assert rc_bad_ph == cli.EXIT_PROBLEM, (bad_ph_lbl, cap_bad_ph)
+            doc_bad_ph = json.loads(cap_bad_ph.out)
+            assert any(
+                e.startswith("invalid_state_root:") for e in doc_bad_ph["errors"]
+            ), (bad_ph_lbl, doc_bad_ph["errors"])
 
 
 def test_cli_antigravity_hook_bad_flags_fail_closed_and_help_still_works(
@@ -1686,6 +1824,53 @@ def test_cli_serve_idle_timeout_validation_and_forwarding(
     assert len(recorded) == 1
     assert recorded[0][0] == str(sock)
     assert recorded[0][2] == 42.5
+
+    # COLD-R93-N1: `pact serve --adapter-state-root` strictly expands `~`, preserves trailing ASCII
+    # spaces, and rejects unexpandable tilde / blank / leading / non-ASCII whitespace with EXIT_USAGE.
+    recorded_sr: list[Path | None] = []
+
+    def fake_serve_with_sr(
+        socket_path: Path | str,
+        plugin_root: Path,
+        *,
+        idle_timeout_s: float | None = None,
+        adapter_state_root: Path | None = None,
+    ) -> None:
+        recorded_sr.append(adapter_state_root)
+
+    serve_home = tmp_path / "r93-serve-home"
+    serve_home.mkdir()
+    with monkeypatch.context() as mp_sr:
+        mp_sr.setattr(warm_mod, "serve", fake_serve_with_sr)
+        mp_sr.setenv("HOME", str(serve_home))
+
+        assert (
+            cli.main(
+                ["serve", "--socket", str(sock), "--adapter-state-root", "~/state"]
+            )
+            == cli.EXIT_OK
+        )
+        assert (
+            cli.main(
+                ["serve", "--socket", str(sock), "--adapter-state-root", "~/state "]
+            )
+            == cli.EXIT_OK
+        )
+        assert recorded_sr == [serve_home / "state", serve_home / "state "]
+
+        for bad_asr in (
+            "~no_such_user_xyz/state",
+            "",
+            "   ",
+            f" {serve_home / 'state'}",
+            "\u00a0",
+            f"{serve_home / 'state'}\u00a0",
+        ):
+            rc_bad_asr = cli.main(
+                ["serve", "--socket", str(sock), "--adapter-state-root", bad_asr]
+            )
+            assert rc_bad_asr == cli.EXIT_USAGE, bad_asr
+        assert len(recorded_sr) == 2
 
 
 def test_cli_install_antigravity_preflight_rejects_symlink_state_root_and_bad_flags_before_venv(

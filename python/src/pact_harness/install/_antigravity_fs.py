@@ -443,11 +443,27 @@ def _normalize_config_path(
 ) -> Path:
     """Validate and normalize a configured path (reject controls, dot segments, symlinks; R62-S2)."""
     raw_text = _assert_no_unsafe_path_control(raw_value, field_name, hint=hint)
+    if any(ch != " " and ch.isspace() for ch in raw_text):
+        raise AntigravityInstallError(
+            f"{field_name} must not contain non-ASCII-space whitespace: {raw_text!r}{hint}"
+        )
     if not raw_text.strip():
         raise AntigravityInstallError(f"{field_name} must not be empty{hint}")
+    if raw_text != raw_text.lstrip():
+        if require_absolute:
+            raise AntigravityInstallError(
+                f"{field_name} must be an absolute path without leading whitespace: {raw_text!r}{hint}"
+            )
+        raise AntigravityInstallError(
+            f"{field_name} must not have leading whitespace: {raw_text!r}{hint}"
+        )
     _assert_no_dot_segments(raw_text, field_name, hint=hint)
     expanded = _safe_expanduser(raw_text, field_name, hint=hint, env=env, home=home)
     _assert_no_unsafe_path_control(str(expanded), field_name, hint=hint)
+    if any(ch != " " and ch.isspace() for ch in str(expanded)):
+        raise AntigravityInstallError(
+            f"{field_name} must not contain non-ASCII-space whitespace: {raw_text!r}{hint}"
+        )
     _assert_no_dot_segments(str(expanded), field_name, hint=hint)
     if not expanded.is_absolute():
         if require_absolute:
@@ -1681,8 +1697,23 @@ def _parse_optional_path_field(
                     f"{reset_hint}"
                 )
             _assert_no_unsafe_path_control(value, key, hint=reset_hint)
+            if any(ch != " " and ch.isspace() for ch in value):
+                raise AntigravityInstallError(
+                    f"preserved {key} in {config_path.name} must not contain "
+                    f"non-ASCII-space whitespace: {value!r}{reset_hint}"
+                )
             if not value.strip():
                 return None
+            if value != value.lstrip():
+                if require_absolute:
+                    raise AntigravityInstallError(
+                        f"preserved {key} in {config_path.name} must be an absolute path "
+                        f"without leading whitespace: {value!r}{reset_hint}"
+                    )
+                raise AntigravityInstallError(
+                    f"preserved {key} in {config_path.name} must not have "
+                    f"leading whitespace: {value!r}{reset_hint}"
+                )
             _assert_no_dot_segments(value, key, hint=reset_hint)
             expanded_preserved = _safe_expanduser(
                 value, key, hint=reset_hint, env=env, home=home
@@ -1690,6 +1721,11 @@ def _parse_optional_path_field(
             _assert_no_unsafe_path_control(
                 str(expanded_preserved), key, hint=reset_hint
             )
+            if any(ch != " " and ch.isspace() for ch in str(expanded_preserved)):
+                raise AntigravityInstallError(
+                    f"preserved {key} in {config_path.name} must not contain "
+                    f"non-ASCII-space whitespace: {value!r}{reset_hint}"
+                )
             _assert_no_dot_segments(str(expanded_preserved), key, hint=reset_hint)
             if require_absolute and not expanded_preserved.is_absolute():
                 raise AntigravityInstallError(
@@ -1813,17 +1849,24 @@ def _parse_preserved_config(
             "python",
             hint=reset_hint,
         )
-        if raw_python.strip():
-            preserved_python = normalize_antigravity_python(
-                raw_python,
-                scope="global",
-                label="preserved python",
-                hint=reset_hint,
-                env=env,
-                home=home,
+        if not raw_python.strip():
+            raise AntigravityInstallError(
+                f"preserved python in {config_path.name} must be a non-empty Python "
+                f"interpreter path or null{reset_hint}"
             )
-        else:
-            preserved_python = None
+        if raw_python != raw_python.strip():
+            raise AntigravityInstallError(
+                f"preserved python in {config_path.name} must not have leading or "
+                f"trailing whitespace: {raw_python!r}{reset_hint}"
+            )
+        preserved_python = normalize_antigravity_python(
+            raw_python,
+            scope="global",
+            label="preserved python",
+            hint=reset_hint,
+            env=env,
+            home=home,
+        )
     else:
         raise AntigravityInstallError(
             f"preserved python in {config_path.name} must be a string or null; "

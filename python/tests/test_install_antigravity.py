@@ -3809,6 +3809,84 @@ def test_cold_n4_state_root_rejects_dot_segments_and_normalizes_relative_paths(
     with pytest.raises(AntigravityInstallError, match="dot segments"):
         install_antigravity(source, antigravity_home=agy_home)
 
+    # COLD-R93-B2 / COLD-R93-S1 install fs parity:
+    # (a) Explicit stateRoot rejects non-ASCII-space whitespace and leading whitespace,
+    #     while preserving trailing POSIX ASCII spaces verbatim.
+    for bad_exp_sr, exp_pat in (
+        ("\u00a0", "non-ASCII-space whitespace"),
+        (f"{tmp_path}/sr\u00a0bad", "non-ASCII-space whitespace"),
+        (f" {tmp_path}/sr-lead", "leading whitespace"),
+    ):
+        with pytest.raises(AntigravityInstallError, match=exp_pat):
+            preflight_install_destination(
+                scope="global", antigravity_home=tmp_path / "agy-bad-exp-sr", explicit_state_root=bad_exp_sr
+            )
+        with pytest.raises(AntigravityInstallError, match=exp_pat):
+            install_antigravity(
+                source, antigravity_home=tmp_path / "agy-bad-exp-sr", state_root=bad_exp_sr
+            )
+    trail_exp_sr = tmp_path / "trail-exp-sr "
+    trail_exp_sr.mkdir()
+    assert (
+        preflight_install_destination(
+            scope="global", antigravity_home=tmp_path / "agy-trail-exp-sr", explicit_state_root=str(trail_exp_sr)
+        )
+        is None
+    )
+
+    # (b) Preserved stateRoot rejects non-ASCII-space whitespace and leading whitespace with --reset hint,
+    #     while pure ASCII blanks normalize to None and trailing POSIX ASCII spaces are preserved verbatim.
+    cfg.pop("warmSocket", None)
+    for bad_pres_sr, pres_pat in (
+        ("\u00a0", "non-ASCII-space whitespace"),
+        (f"{tmp_path}/pres\u00a0bad", "non-ASCII-space whitespace"),
+        (f" {tmp_path}/pres-lead", "leading whitespace"),
+    ):
+        cfg["stateRoot"] = bad_pres_sr
+        result.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        with pytest.raises(AntigravityInstallError, match=pres_pat) as exc_pf_sr:
+            preflight_install_destination(scope="global", antigravity_home=agy_home)
+        assert "--reset" in str(exc_pf_sr.value)
+        with pytest.raises(AntigravityInstallError, match=pres_pat):
+            install_antigravity(source, antigravity_home=agy_home)
+    cfg["stateRoot"] = "   "
+    result.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    assert preflight_install_destination(scope="global", antigravity_home=agy_home) is None
+    trail_pres_sr = tmp_path / "trail-pres-sr "
+    trail_pres_sr.mkdir()
+    cfg["stateRoot"] = str(trail_pres_sr)
+    result.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    assert preflight_install_destination(scope="global", antigravity_home=agy_home) == trail_pres_sr
+    cfg.pop("stateRoot", None)
+
+    # (c) Preserved python rejects empty, blank, and leading/trailing-whitespace strings with --reset hint,
+    #     while null stays unset, explicit --python override bypasses preserved python validation, and --reset recovers.
+    for bad_pres_py, py_pat in (
+        ("", "non-empty Python interpreter path"),
+        ("   ", "non-empty Python interpreter path"),
+        (f" {sys.executable} ", "leading or trailing whitespace"),
+    ):
+        cfg["python"] = bad_pres_py
+        result.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        with pytest.raises(AntigravityInstallError, match=py_pat) as exc_pf_py:
+            preflight_install_destination(scope="global", antigravity_home=agy_home)
+        assert "--reset" in str(exc_pf_py.value)
+        with pytest.raises(AntigravityInstallError, match=py_pat):
+            install_antigravity(source, antigravity_home=agy_home)
+    # Explicit --python overrides invalid preserved python cleanly (validate_python=False path).
+    assert (
+        preflight_install_destination(
+            scope="global", antigravity_home=agy_home, explicit_python=sys.executable
+        )
+        is None
+    )
+    cfg["python"] = None
+    result.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    assert preflight_install_destination(scope="global", antigravity_home=agy_home) is None
+    # Restore bad preserved python right before reset_res to verify reset=True recovers cleanly.
+    cfg["python"] = "   "
+    result.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
     reset_res = install_antigravity(source, antigravity_home=agy_home, reset=True)
     assert reset_res.state_root is None
     assert reset_res.warm_socket is None

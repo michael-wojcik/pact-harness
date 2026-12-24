@@ -475,24 +475,27 @@ _BARE_PYTHON_EXE_RE = re.compile(
 def _normalize_python_setting(
     value: Any, *, env: Mapping[str, str] | None = None
 ) -> str | None:
-    """Validate and expand ``BridgeConfig.python`` (R61-C-S1 / R62-B1).
+    """Validate and expand ``BridgeConfig.python`` (R61-C-S1 / R62-B1 / COLD-R93-S1).
 
-    Accepts ``None``, blank/whitespace (normalized to ``None``), an absolute or
-    strictly tilde-expanded path without ``.``/``..`` segments whose basename
-    (and resolved regular-file target, whenever the path exists on disk) matches
-    ``_BARE_PYTHON_EXE_RE``, or a bare ``python*`` executable name. Rejects
-    control chars, dot segments, trailing path separators, relative paths with
-    separators, directories/non-regular files, broken symlinks, symlinks to
-    non-python targets, and non-python executable names.
+    Accepts ``None``, an absolute or strictly tilde-expanded path without
+    ``.``/``..`` segments whose basename (and resolved regular-file target,
+    whenever the path exists on disk) matches ``_BARE_PYTHON_EXE_RE``, or a
+    bare ``python*`` executable name. Rejects empty/blank strings, leading or
+    trailing whitespace, control chars, dot segments, trailing path
+    separators, relative paths with separators, directories/non-regular files,
+    broken symlinks, symlinks to non-python targets, and non-python executable
+    names.
     """
     if value is None:
         return None
     if not isinstance(value, str):
         raise ValueError("python must be a string or None")
     _assert_no_control_chars_in_path(value, "python")
-    cleaned = value.strip()
-    if not cleaned:
-        return None
+    if not value.strip():
+        raise ValueError("python must be a non-empty Python interpreter path or None")
+    if value != value.strip():
+        raise ValueError(f"python must not have leading or trailing whitespace: {value!r}")
+    cleaned = value
     if cleaned.endswith(("/", "\\")):
         raise ValueError(
             f"python must name a Python executable, not a directory: {cleaned!r}"
@@ -577,12 +580,22 @@ def _optional_path(
         raise ValueError(f"{name} must be a path string or None, got {type(value).__name__}")
     raw_text = str(value)
     _assert_no_control_chars_in_path(raw_text, name)
+    if any(ch != " " and ch.isspace() for ch in raw_text):
+        raise ValueError(f"{name} must not contain non-ASCII-space whitespace: {raw_text!r}")
     if not raw_text.strip():
         return None
+    if raw_text != raw_text.lstrip():
+        if require_absolute:
+            raise ValueError(
+                f"{name} must be an absolute path without leading whitespace: {raw_text!r}"
+            )
+        raise ValueError(f"{name} must not have leading whitespace: {raw_text!r}")
     if reject_dot_segments:
         _assert_no_dot_segments(raw_text, error_cls=ValueError, label=name)
     expanded = _expand_path_strict(raw_text, label=name, env=env)
     _assert_no_control_chars_in_path(str(expanded), name)
+    if any(ch != " " and ch.isspace() for ch in str(expanded)):
+        raise ValueError(f"{name} must not contain non-ASCII-space whitespace: {raw_text!r}")
     if reject_dot_segments:
         _assert_no_dot_segments(expanded, error_cls=ValueError, label=name)
     if require_absolute and not expanded.is_absolute():
@@ -808,9 +821,10 @@ def parse_bridge_config(
     """Validate and construct a ``BridgeConfig`` from an already-parsed JSON mapping.
 
     Shared by :func:`load_bridge_config` and ``pact doctor`` so already-loaded
-    ``dir_fd``-pinned config documents validate with identical semantics (including
-    treating empty/whitespace optional path strings as unset ``None``) without
-    re-opening the path.
+    ``dir_fd``-pinned config documents validate with identical semantics
+    (treating empty/whitespace ``pluginRoot``/``stateRoot``/``warmSocket``
+    strings as unset ``None``, while requiring ``python`` to be a non-empty,
+    unpadded interpreter string or ``None``) without re-opening the path.
     """
     if not isinstance(data, Mapping):
         raise ValueError(f"config in {source} must be a JSON object")

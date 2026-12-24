@@ -5061,7 +5061,10 @@ def test_r61_r62_r67_python_setting_cli_override_and_claude_md_posix_whitespace(
         assert BridgeConfig(python="/nonexistent/bin/python3").python == "/nonexistent/bin/python3"
         assert BridgeConfig(python=sys.executable).python == sys.executable
         assert BridgeConfig(python="python3").python == "python3"
-        assert BridgeConfig(python="  python3.12  ").python == "python3.12"
+        assert BridgeConfig(python="python3.12").python == "python3.12"
+        for padded_or_blank_py in ("", "   ", "  python3.12  "):
+            with pytest.raises(ValueError):
+                BridgeConfig(python=padded_or_blank_py)
         with monkeypatch.context() as mp_py_env:
             mp_py_env.setenv("HOME", "")
             assert parse_bridge_config(
@@ -10879,7 +10882,7 @@ def test_cycle4_track2_regressions(tmp_path: Path) -> None:
         "pluginRoot": "",
         "stateRoot": "",
         "warmSocket": "   ",
-        "python": "   ",
+        "python": None,
         "warmWorker": False,
     }
     parsed = parse_bridge_config(blank_opt_doc, config_dir=cfg_dir, source="mem-config.json")
@@ -12059,12 +12062,125 @@ def test_cycle7_track1_regressions(tmp_path: Path) -> None:
     assert spaced.python == "/tmp/My  Work/bin/python"
 
     unset = parse_bridge_config(
-        {"stateRoot": "   ", "warmSocket": "", "pluginRoot": "  ", "python": "   "}
+        {"stateRoot": "   ", "warmSocket": "", "pluginRoot": "  ", "python": None}
     )
     assert unset.state_root is None
     assert unset.warm_socket is None
     assert unset.plugin_root is None
     assert unset.python is None
+
+    # COLD-R93-S1: pact-config.json["python"] rejects empty, blank, and leading/trailing
+    # whitespace strings identically across parse_bridge_config(), load_bridge_config(),
+    # and the pure-stdlib shim (_valid_python_setting / _stdlib_pretooluse_enforced / PreToolUse).
+    from pact_harness.install import _antigravity_hook_shim as shim_mod
+
+    assert shim_mod._valid_python_setting(None) is True
+    assert shim_mod._valid_python_setting(sys.executable) is True
+    shim_script = Path(shim_mod.__file__)
+    for bad_py, err_pat in (
+        ("", "non-empty Python interpreter path"),
+        ("   ", "non-empty Python interpreter path"),
+        (f" {sys.executable}", "leading or trailing whitespace"),
+        (f"{sys.executable} ", "leading or trailing whitespace"),
+        (f" {sys.executable} ", "leading or trailing whitespace"),
+    ):
+        with pytest.raises(ValueError, match=err_pat):
+            parse_bridge_config({"mode": "off", "python": bad_py})
+        bad_py_cfg = tmp_path / f"bad-py-{abs(hash(bad_py))}.json"
+        bad_py_cfg.write_text(
+            json.dumps({"mode": "off", "python": bad_py}) + "\n", encoding="utf-8"
+        )
+        with pytest.raises(ValueError, match=err_pat):
+            load_bridge_config(bad_py_cfg)
+        assert shim_mod._valid_python_setting(bad_py) is False, bad_py
+        assert shim_mod._stdlib_pretooluse_enforced(bad_py_cfg) is True, bad_py
+
+    # Live pure-stdlib shim subprocess under missing pact_harness fails closed with deny on PreToolUse
+    # even when mode="off" if pact-config.json["python"] is blank or whitespace-padded.
+    shim_bad_cfg = tmp_path / "shim-bad-py-off.json"
+    shim_bad_cfg.write_text(
+        json.dumps({"mode": "off", "python": "   "}) + "\n", encoding="utf-8"
+    )
+    shim_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    shim_proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(shim_script),
+            "--event",
+            "PreToolUse",
+            "--config",
+            str(shim_bad_cfg),
+        ],
+        input=json.dumps(
+            _base_frame(
+                "PreToolUse",
+                toolCall={"id": "t-r93-s1", "name": "run_command", "args": {"CommandLine": "true"}},
+            )
+        ),
+        capture_output=True,
+        text=True,
+        env=shim_env,
+        check=False,
+    )
+    assert shim_proc.returncode == 0, shim_proc.stderr
+    shim_resp = json.loads(shim_proc.stdout)
+    assert shim_resp["decision"] == "deny", shim_resp
+
+    shim_ok_cfg = tmp_path / "shim-ok-py-off.json"
+    shim_ok_cfg.write_text(
+        json.dumps({"mode": "off", "python": None}) + "\n", encoding="utf-8"
+    )
+    assert shim_mod._stdlib_pretooluse_enforced(shim_ok_cfg) is False
+
+    # COLD-R93-B2 config/shim optional-path parity: _optional_path() and shim
+    # _valid_optional_path()/_validate_cli_overrides() reject non-ASCII whitespace (\u00a0/\u2003)
+    # and leading whitespace while keeping pure ASCII blanks -> None and trailing ASCII spaces verbatim.
+    for opt_field in ("stateRoot", "pluginRoot", "warmSocket"):
+        for bad_opt, opt_pat in (
+            ("\u00a0", "non-ASCII-space whitespace"),
+            ("/tmp/dir\u00a0", "non-ASCII-space whitespace"),
+            ("/tmp/dir\u2003", "non-ASCII-space whitespace"),
+            (" /tmp/dir", "leading whitespace"),
+        ):
+            with pytest.raises(ValueError, match=opt_pat):
+                parse_bridge_config({"mode": "off", opt_field: bad_opt})
+            assert (
+                shim_mod._valid_optional_path(
+                    bad_opt, reject_dot_segments=True, require_absolute=True
+                )
+                is False
+            ), (opt_field, bad_opt)
+            bad_opt_cfg = tmp_path / f"shim-bad-{opt_field}-{abs(hash(bad_opt))}.json"
+            bad_opt_cfg.write_text(
+                json.dumps({"mode": "off", opt_field: bad_opt}) + "\n", encoding="utf-8"
+            )
+            assert shim_mod._stdlib_pretooluse_enforced(bad_opt_cfg) is True, (opt_field, bad_opt)
+
+    for bad_cli_val in ("\u00a0", "/tmp/dir\u00a0", " /tmp/dir"):
+        assert shim_mod._validate_cli_overrides(["--state-root", bad_cli_val]) is not None
+
+    trail_cfg = parse_bridge_config(
+        {
+            "stateRoot": "/tmp/trail-dir ",
+            "pluginRoot": "   ",
+            "warmSocket": "",
+            "python": None,
+        }
+    )
+    assert str(trail_cfg.state_root) == "/tmp/trail-dir "
+    assert trail_cfg.plugin_root is None
+    assert trail_cfg.warm_socket is None
+    assert (
+        shim_mod._valid_optional_path(
+            "/tmp/trail-dir ", reject_dot_segments=True, require_absolute=True
+        )
+        is True
+    )
+    assert (
+        shim_mod._valid_optional_path("   ", reject_dot_segments=True, require_absolute=True)
+        is True
+    )
 
 
 # ─── Cycle 8 Track 1 Regressions (R8-N1, R8-N2) ──────────────────────────────
@@ -18388,6 +18504,7 @@ def test_r68_r69_pending_queue_post_stdout_ack_and_inode_reuse_protection(
 
 def test_r70_r71_pending_queue_streaming_1mib_cap_and_boundary_triad(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """R70-Cold-S1, NIT-R70-01 (Q07b/Q08d/Q08e), R71-C-N1, and NIT-R71-01 (R04b): streaming 1 MiB pending queue tail cap and exact boundary triad."""
     from pact_harness.adapters import antigravity_bridge as bridge_mod
@@ -18702,6 +18819,146 @@ def test_r70_r71_pending_queue_streaming_1mib_cap_and_boundary_triad(
     empty_steps, _ = bridge_mod._drain_pending_steps_with_ack(st_r68_s3, r69_empty_sid)
     assert empty_steps == []
     assert not r69_empty_q.exists()
+
+    # COLD-R93-B1: _open_append_safe() and append_shadow_log() NEVER launder unsafe
+    # pre-existing files (0o666, 0o620, sticky 0o1600, setgid 0o2600, foreign UID) to 0o600
+    # and NEVER append or rotate over unsafe targets, while still allowing safe 0o644 files.
+    from pact_harness.adapters import _antigravity_state as state_mod
+
+    b1_root = tmp_path / "st-cold-r93-b1"
+    b1_hdir = b1_root / "pact-harness"
+    b1_hdir.mkdir(parents=True)
+    os.chmod(b1_hdir, 0o755)
+    b1_poison = b'{"systemMessage":{"systemMessage":"ATTACKER_POISON"}}\n'
+
+    for idx, bad_mode in enumerate((0o666, 0o620, 0o1600, 0o2600)):
+        os.chmod(b1_hdir, 0o755)
+        bad_sid = f"c93b1000-1111-4111-8111-00000000000{idx}"
+        bad_q = pending_queue_path(b1_root, bad_sid)
+        bad_q.write_bytes(b1_poison)
+        os.chmod(bad_q, bad_mode)
+        actual_before = stat.S_IMODE(os.lstat(bad_q).st_mode)
+        assert actual_before == bad_mode, (oct(actual_before), oct(bad_mode))
+        with pytest.raises(UnsafeStatePathError):
+            enqueue_pending_steps(
+                b1_root, bad_sid, [{"systemMessage": {"systemMessage": "LEGIT_NOTICE"}}]
+            )
+        assert stat.S_IMODE(os.lstat(bad_q).st_mode) == bad_mode
+        assert bad_q.read_bytes() == b1_poison
+        with pytest.raises(UnsafeStatePathError):
+            drain_pending_steps(b1_root, bad_sid)
+        bad_q.unlink()
+
+    # Simulated foreign-UID pending queue file must also fail without chmod/append.
+    foreign_sid = "c93b1000-1111-4111-8111-000000000099"
+    foreign_q = pending_queue_path(b1_root, foreign_sid)
+    foreign_q.write_bytes(b1_poison)
+    os.chmod(foreign_q, 0o600)
+    foreign_ino = os.lstat(foreign_q).st_ino
+    real_fstat = os.fstat
+
+    def _foreign_fstat(fd: int) -> os.stat_result:
+        res = real_fstat(fd)
+        if res.st_ino == foreign_ino:
+            vals = list(res)
+            vals[stat.ST_UID] = os.geteuid() + 1
+            return os.stat_result(vals)
+        return res
+
+    with monkeypatch.context() as mp_uid:
+        mp_uid.setattr(state_mod.os, "fstat", _foreign_fstat)
+        with pytest.raises(UnsafeStatePathError, match="owned by uid"):
+            enqueue_pending_steps(
+                b1_root, foreign_sid, [{"systemMessage": {"systemMessage": "LEGIT_NOTICE"}}]
+            )
+    assert foreign_q.read_bytes() == b1_poison
+    foreign_q.unlink()
+
+    # Safe owner-owned 0o644 legacy pending queue succeeds and tightens cleanly to 0o600.
+    ok644_sid = "c93b1000-1111-4111-8111-000000000044"
+    ok644_q = pending_queue_path(b1_root, ok644_sid)
+    ok644_q.write_bytes(b'{"systemMessage":{"systemMessage":"LEGACY_644"}}\n')
+    os.chmod(ok644_q, 0o644)
+    enqueue_pending_steps(
+        b1_root, ok644_sid, [{"systemMessage": {"systemMessage": "APPENDED_644"}}]
+    )
+    assert stat.S_IMODE(os.lstat(ok644_q).st_mode) == 0o600
+    drained_644 = drain_pending_steps(b1_root, ok644_sid)
+    assert [s["systemMessage"]["systemMessage"] for s in drained_644] == [
+        "LEGACY_644",
+        "APPENDED_644",
+    ]
+
+    # Shadow log & rotated .1 non-laundering / non-rotation checks.
+    b1_sroot = tmp_path / "st-cold-r93-b1-shadow"
+    b1_shdir = b1_sroot / "pact-harness"
+    b1_shdir.mkdir(parents=True)
+    shadow_file = b1_shdir / state_mod.SHADOW_LOG_FILENAME
+    rotated_file = b1_shdir / f"{state_mod.SHADOW_LOG_FILENAME}.1"
+    shadow_poison = b'{"event":"POISON"}\n'
+    shadow_big_poison = b'{"event":"POISON","pad":"' + (b"x" * state_mod.MAX_SHADOW_LOG_BYTES) + b'"}\n'
+
+    for bad_mode in (0o666, 0o620, 0o1600, 0o2600):
+        for payload in (shadow_poison, shadow_big_poison):
+            os.chmod(b1_shdir, 0o755)
+            if rotated_file.exists():
+                rotated_file.unlink()
+            shadow_file.write_bytes(payload)
+            os.chmod(shadow_file, bad_mode)
+            with pytest.raises(UnsafeStatePathError):
+                bridge_mod.append_shadow_log(b1_sroot, {"event": "LEGIT"})
+            assert stat.S_IMODE(os.lstat(shadow_file).st_mode) == bad_mode
+            assert shadow_file.read_bytes() == payload
+            assert not rotated_file.exists()
+            shadow_file.unlink()
+
+    # Unsafe rotated .1 file (0o666, 0o1600, 0o2600, foreign UID) is refused before rotation.
+    for bad_mode in (0o666, 0o1600, 0o2600):
+        shadow_file.write_bytes(shadow_big_poison)
+        os.chmod(shadow_file, 0o600)
+        rotated_file.write_bytes(shadow_poison)
+        os.chmod(rotated_file, bad_mode)
+        with pytest.raises(UnsafeStatePathError):
+            bridge_mod.append_shadow_log(b1_sroot, {"event": "LEGIT"})
+        assert stat.S_IMODE(os.lstat(rotated_file).st_mode) == bad_mode
+        assert rotated_file.read_bytes() == shadow_poison
+        assert shadow_file.read_bytes() == shadow_big_poison
+        rotated_file.unlink()
+        shadow_file.unlink()
+
+    # Simulated foreign-UID shadow log & rotated .1 file refused before rotation/append.
+    real_stat = os.stat
+    for target_file, is_rot in ((shadow_file, False), (rotated_file, True)):
+        shadow_file.write_bytes(shadow_big_poison)
+        os.chmod(shadow_file, 0o600)
+        if is_rot:
+            rotated_file.write_bytes(shadow_poison)
+            os.chmod(rotated_file, 0o600)
+        target_ino = os.lstat(target_file).st_ino
+
+        def _foreign_stat(*args: Any, _ino: int = target_ino, **kwargs: Any) -> os.stat_result:
+            res = real_stat(*args, **kwargs)
+            if res.st_ino == _ino:
+                vals = list(res)
+                vals[stat.ST_UID] = os.geteuid() + 1
+                return os.stat_result(vals)
+            return res
+
+        with monkeypatch.context() as mp_st:
+            mp_st.setattr(state_mod.os, "stat", _foreign_stat)
+            with pytest.raises(UnsafeStatePathError, match="owned by uid"):
+                bridge_mod.append_shadow_log(b1_sroot, {"event": "LEGIT"})
+        if rotated_file.exists():
+            rotated_file.unlink()
+        if shadow_file.exists():
+            shadow_file.unlink()
+
+    # Safe owner-owned 0o644 shadow log succeeds and tightens cleanly to 0o600.
+    shadow_file.write_bytes(b'{"event":"LEGACY_644"}\n')
+    os.chmod(shadow_file, 0o644)
+    bridge_mod.append_shadow_log(b1_sroot, {"event": "APPENDED_644"})
+    assert stat.S_IMODE(os.lstat(shadow_file).st_mode) == 0o600
+    assert "APPENDED_644" in shadow_file.read_text(encoding="utf-8")
 
 
 def test_r29_b1e_s1_n1_inboxes_validation_hashed_queues_and_explicit_lead_pinning(
@@ -26222,6 +26479,31 @@ def test_r52_to_r67_state_root_bad_home_tilde_containment_and_bridge_env_overrid
                 ag_mod._resolve_simulation_target("~/bad/CLAUDE.md", str(repo))
     assert not (evil_home / ".pact").exists()
     assert not Path("/.pact").exists()
+
+    # COLD-R93-B2: non-ASCII whitespace (e.g. NBSP \u00a0) in PACT_HOME, HOME, or state_root
+    # fails closed with UnsafeStatePathError (including pure-NBSP PACT_HOME="\u00a0" before strip),
+    # while legitimate trailing ASCII spaces are preserved verbatim.
+    for bad_nbsp in (f"{tmp_path}/bad\u00a0dir", "\u00a0", "\u2003"):
+        with monkeypatch.context() as mp_nbsp:
+            mp_nbsp.setenv("PACT_HOME", bad_nbsp)
+            with pytest.raises(UnsafeStatePathError, match="unsafe whitespace"):
+                bridge_mod._resolve_state_root(cfg_no_st)
+    with monkeypatch.context() as mp_nbsp_home:
+        mp_nbsp_home.delenv("PACT_HOME", raising=False)
+        mp_nbsp_home.setenv("HOME", f"{tmp_path}/bad\u00a0home")
+        with pytest.raises(UnsafeStatePathError, match="unsafe whitespace"):
+            bridge_mod._resolve_state_root(cfg_no_st)
+    from pact_harness.adapters import _antigravity_warm as warm_mod
+
+    with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
+        BridgeConfig(state_root=Path(f"{tmp_path}/cfg\u00a0dir"))
+    with pytest.raises(UnsafeStatePathError, match="unsafe whitespace"):
+        warm_mod._validate_runtime_state_root(Path(f"{tmp_path}/cfg\u00a0dir"), label="state_root")
+    trail_space_dir = tmp_path / "trail-space-dir "
+    trail_space_dir.mkdir()
+    with monkeypatch.context() as mp_trail:
+        mp_trail.setenv("PACT_HOME", str(trail_space_dir))
+        assert bridge_mod._resolve_state_root(cfg_no_st) == trail_space_dir
 
     # ~//<abs> containment strictly inside $HOME + R53-C-S2 simulation path resolution hardening
     good_home = tmp_path / "good-home-r52"

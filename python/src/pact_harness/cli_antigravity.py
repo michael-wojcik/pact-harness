@@ -869,24 +869,24 @@ def _validate_antigravity_mcp_env_state_path(
     env: Mapping[str, str] | None = None,
 ) -> tuple[Path | None, str | None]:
     """Validate one explicit ``PACT_HOME`` or ``CLAUDE_CONFIG_DIR`` MCP env value (R91-SEC-B1/B2)."""
-    if not raw_val.strip():
-        return None, f"mcp_config.json pact server {env_key} must be non-empty"
     if _has_unsafe_path_controls(raw_val):
         return (
             None,
             f"mcp_config.json pact server {env_key} contains unsafe control characters",
-        )
-    if raw_val != raw_val.lstrip():
-        return (
-            None,
-            f"mcp_config.json pact server {env_key} must not have leading whitespace: "
-            f"{_forge_display_text(raw_val)}",
         )
     if any(ch != " " and ch.isspace() for ch in raw_val):
         return (
             None,
             f"mcp_config.json pact server {env_key} must not contain non-ASCII-space "
             f"whitespace: {_forge_display_text(raw_val)}",
+        )
+    if not raw_val.strip():
+        return None, f"mcp_config.json pact server {env_key} must be non-empty"
+    if raw_val != raw_val.lstrip():
+        return (
+            None,
+            f"mcp_config.json pact server {env_key} must not have leading whitespace: "
+            f"{_forge_display_text(raw_val)}",
         )
 
     from .adapters.antigravity_bridge import optional_path as _opt_env_path
@@ -2378,16 +2378,18 @@ def _doctor_antigravity_plugin_with_paths(
                         )
                     config_valid = False
                 elif not raw_cfg_python.strip():
-                    errors.append(
-                        "antigravity_config_invalid: pact-config.json python must be a non-empty "
-                        "Python interpreter path or null"
-                    )
+                    if not parse_python_failed:
+                        errors.append(
+                            "antigravity_config_invalid: pact-config.json python must be a non-empty "
+                            "Python interpreter path or null"
+                        )
                     config_valid = False
                 elif raw_cfg_python != raw_cfg_python.strip():
-                    errors.append(
-                        "antigravity_config_invalid: pact-config.json python must not have leading "
-                        f"or trailing whitespace: {_forge_display_text(raw_cfg_python)}"
-                    )
+                    if not parse_python_failed:
+                        errors.append(
+                            "antigravity_config_invalid: pact-config.json python must not have leading "
+                            f"or trailing whitespace: {_forge_display_text(raw_cfg_python)}"
+                        )
                     config_valid = False
                 else:
                     py_candidate: str | None = raw_cfg_python
@@ -3745,7 +3747,7 @@ def _validate_strict_dir_path(
     env: Mapping[str, str] | None = None,
     allow_empty: bool = False,
 ) -> tuple[Path | None, str | None, str]:
-    """Validate an explicit directory path (controls, padding, dot segments, tilde, absolute, non-symlink dir)."""
+    """Validate an explicit directory path without stripping trailing POSIX ASCII spaces (COLD-R93-B2)."""
     if not raw_text and allow_empty:
         return None, None, ""
     if _has_unsafe_path_controls(raw_text):
@@ -3755,26 +3757,35 @@ def _validate_strict_dir_path(
             f"{_forge_display_text(raw_text)}",
             raw_text,
         )
-    stripped = raw_text.strip()
-    if not stripped:
+    if any(ch != " " and ch.isspace() for ch in raw_text):
+        return (
+            None,
+            f"{label} must not contain non-ASCII-space whitespace: "
+            f"{_forge_display_text(raw_text)}",
+            raw_text,
+        )
+    if not raw_text.strip():
         if allow_empty:
             return None, None, ""
         return None, f"{label} must be a non-empty path", raw_text
-    padded_err = _check_padded_raw_path_not_symlink(raw_text, stripped, label=label, env=env)
-    if padded_err is not None:
-        return None, padded_err, raw_text
-    if _has_dot_segments(stripped):
+    if raw_text != raw_text.lstrip():
         return (
             None,
-            f"{label} must not contain '.' or '..' segments: {_forge_display_text(stripped)}",
-            stripped,
+            f"{label} must not have leading whitespace: {_forge_display_text(raw_text)}",
+            raw_text,
         )
-    expanded, expand_err = _expand_cli_tilde_path(stripped, env=env)
+    if _has_dot_segments(raw_text):
+        return (
+            None,
+            f"{label} must not contain '.' or '..' segments: {_forge_display_text(raw_text)}",
+            raw_text,
+        )
+    expanded, expand_err = _expand_cli_tilde_path(raw_text, env=env)
     if expand_err is not None or expanded is None:
         return (
             None,
             f"{label} {expand_err or 'cannot expand home directory'}",
-            stripped,
+            raw_text,
         )
     expanded_text = str(expanded)
     if _has_unsafe_path_controls(expanded_text):
@@ -3794,8 +3805,8 @@ def _validate_strict_dir_path(
     if not expanded.is_absolute():
         return (
             None,
-            f"{label} must be an absolute path: {_forge_display_text(stripped)}",
-            stripped,
+            f"{label} must be an absolute path: {_forge_display_text(raw_text)}",
+            raw_text,
         )
     lstat_err = _lstat_non_symlink_dir(expanded, label=label, display_text=expanded_text)
     if lstat_err is not None:

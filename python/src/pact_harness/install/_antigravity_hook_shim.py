@@ -272,16 +272,16 @@ _BARE_PYTHON_EXE_RE = re.compile(
 
 
 def _valid_python_setting(value: object) -> bool:
-    """Mirror antigravity_bridge._normalize_python_setting() in pure stdlib (R61-C-S1 / R62-B1)."""
+    """Mirror antigravity_bridge._normalize_python_setting() in pure stdlib (R61-C-S1 / R62-B1 / COLD-R93-S1)."""
     if value is None:
         return True
     if not isinstance(value, str):
         return False
     if _UNSAFE_PATH_CONTROL_RE.search(value):
         return False
-    cleaned = value.strip()
-    if not cleaned:
-        return True
+    if not value.strip() or value != value.strip():
+        return False
+    cleaned = value
     if cleaned.endswith(("/", "\\")):
         return False
     if _has_dot_segments(cleaned):
@@ -372,12 +372,16 @@ def _validate_cli_overrides(argv: list[str]) -> str | None:
         ) = override_flags[flag]
         if _UNSAFE_PATH_CONTROL_RE.search(raw_val):
             return f"{label} contains unsafe control characters"
+        if any(ch != " " and ch.isspace() for ch in raw_val):
+            return f"{label} contains non-ASCII-space whitespace"
         if not raw_val.strip():
             continue
         if flag == "--python":
             if not _valid_python_setting(raw_val):
                 return f"invalid {label} setting"
             continue
+        if raw_val != raw_val.lstrip():
+            return f"{label} must not have leading whitespace"
         if reject_dots and _has_dot_segments(raw_val):
             return f"refusing relative dot segment in {label}"
         try:
@@ -387,6 +391,8 @@ def _validate_cli_overrides(argv: list[str]) -> str | None:
             return f"invalid {label} path"
         if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):
             return f"refusing unsafe expanded {label} path"
+        if any(ch != " " and ch.isspace() for ch in expanded_str):
+            return f"refusing non-ASCII-space whitespace in expanded {label} path"
         if reject_dots and _has_dot_segments(expanded_str):
             return f"refusing relative dot segment in expanded {label}"
         if require_absolute and not expanded.is_absolute():
@@ -417,8 +423,12 @@ def _valid_optional_path(
         return False
     if _UNSAFE_PATH_CONTROL_RE.search(value):
         return False
+    if any(ch != " " and ch.isspace() for ch in value):
+        return False
     if not value.strip():
         return True
+    if value != value.lstrip():
+        return False
     if reject_dot_segments and _has_dot_segments(value):
         return False
     try:
@@ -427,6 +437,8 @@ def _valid_optional_path(
     except (OSError, RuntimeError, ValueError):
         return False
     if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):
+        return False
+    if any(ch != " " and ch.isspace() for ch in expanded_str):
         return False
     if reject_dot_segments and _has_dot_segments(expanded_str):
         return False

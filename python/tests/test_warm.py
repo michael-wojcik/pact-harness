@@ -1311,6 +1311,24 @@ def test_r54_r55_default_state_root_and_is_cwd_or_home_strict_home(
             mp_sr.setenv("HOME", str(valid_home))
             assert warm._default_state_root() == valid_home / ".pact"
 
+            # COLD-R93-B2: _default_state_root() preserves trailing ASCII spaces verbatim,
+            # falls back on empty/ASCII spaces, and rejects leading/non-ASCII whitespace.
+            trailing_pact_home = short_root / "explicit-pact-home "
+            mp_sr.setenv("PACT_HOME", str(trailing_pact_home))
+            assert warm._default_state_root() == trailing_pact_home
+            for blank_ph in ("", "   "):
+                mp_sr.setenv("PACT_HOME", blank_ph)
+                assert warm._default_state_root() == valid_home / ".pact"
+            for bad_ph in (
+                f" {explicit_abs}",
+                f"{explicit_abs}\u00a0",
+                f"{explicit_abs}\t",
+                "\u00a0",
+            ):
+                mp_sr.setenv("PACT_HOME", bad_ph)
+                with pytest.raises(warm.WarmTransportError):
+                    warm._default_state_root()
+
         # 6) R55-C-N1: _is_cwd_or_home() uses resolve_safe_home() so relative HOME="<subdir>"
         #    does NOT misclassify cwd / subdir as $HOME; ensure_private_dir repairs 0o755 -> 0o700
         #    when strict_existing=False and then validates cleanly under strict_existing=True.

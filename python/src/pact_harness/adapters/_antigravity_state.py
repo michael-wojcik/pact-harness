@@ -530,10 +530,12 @@ def _exclusive_file_lock(
             pass
 
 
-def _open_append_safe(path: Path, *, dir_fd: int | None = None) -> int:
-    """Open ``path`` for 0600 append without following symlinks or blocking on FIFOs."""
+def _open_append_safe(
+    path: Path, *, dir_fd: int | None = None, label: str = "state file"
+) -> int:
+    """Open ``path`` for 0600 append without following symlinks, blocking on FIFOs, or laundering unsafe files (COLD-R93-B1)."""
     if dir_fd is None and path.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked state file: {path}")
+        raise UnsafeStatePathError(f"refusing symlinked {label}: {path}")
     flags = (
         os.O_WRONLY
         | os.O_CREAT
@@ -546,15 +548,15 @@ def _open_append_safe(path: Path, *, dir_fd: int | None = None) -> int:
         fd = os.open(open_target, flags, 0o600, dir_fd=dir_fd)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise UnsafeStatePathError(f"refusing symlinked state file: {path}") from exc
+            raise UnsafeStatePathError(f"refusing symlinked {label}: {path}") from exc
         if exc.errno in (errno.ENXIO, errno.EISDIR):
-            raise UnsafeStatePathError(f"refusing non-regular state file: {path}") from exc
+            raise UnsafeStatePathError(f"refusing non-regular {label}: {path}") from exc
         raise
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise UnsafeStatePathError(f"refusing non-regular state file: {path}")
-        os.fchmod(fd, 0o600)
+        _assert_safe_regular_state_file(st, label, path)
+        if stat.S_IMODE(st.st_mode) != 0o600:
+            os.fchmod(fd, 0o600)
     except BaseException:
         try:
             os.close(fd)
@@ -779,7 +781,7 @@ def enqueue_pending_steps(
     with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
         assert dir_fd is not None
         with _resolve_override("_exclusive_file_lock", _exclusive_file_lock, _ORIG_EXCLUSIVE_FILE_LOCK)(lock_path, dir_fd=dir_fd):
-            fd = _open_append_safe(path, dir_fd=dir_fd)
+            fd = _open_append_safe(path, dir_fd=dir_fd, label="pending queue file")
             try:
                 handle = os.fdopen(fd, "w", encoding="utf-8")
             except BaseException:
@@ -1203,23 +1205,17 @@ def append_shadow_log(state_root: Path, entry: Mapping[str, Any]) -> Path:
             except FileNotFoundError:
                 rot_st = None
             if rot_st is not None:
-                if stat.S_ISLNK(rot_st.st_mode):
-                    raise UnsafeStatePathError(f"refusing symlinked rotated shadow log: {rotated}")
-                if not stat.S_ISREG(rot_st.st_mode):
-                    raise UnsafeStatePathError(f"refusing non-regular rotated shadow log: {rotated}")
+                _assert_safe_regular_state_file(rot_st, "rotated shadow log", rotated)
             try:
                 st = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
             except FileNotFoundError:
                 st = None
             if st is not None:
-                if stat.S_ISLNK(st.st_mode):
-                    raise UnsafeStatePathError(f"refusing symlinked shadow log: {path}")
-                if not stat.S_ISREG(st.st_mode):
-                    raise UnsafeStatePathError(f"refusing non-regular shadow log: {path}")
+                _assert_safe_regular_state_file(st, "shadow log", path)
                 if st.st_size >= MAX_SHADOW_LOG_BYTES:
                     os.replace(path.name, rotated.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
 
-            fd = _open_append_safe(path, dir_fd=dir_fd)
+            fd = _open_append_safe(path, dir_fd=dir_fd, label="shadow log")
             try:
                 handle = os.fdopen(fd, "w", encoding="utf-8")
             except BaseException:

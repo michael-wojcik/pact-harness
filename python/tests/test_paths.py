@@ -16,6 +16,36 @@ def test_pact_home_wins(tmp_path: Path) -> None:
     assert state.path == tmp_path / "custom"
     assert state.source == "PACT_HOME"
 
+    # COLD-R93-B2: trailing ASCII spaces are preserved verbatim; blank/ASCII spaces fall back;
+    # leading whitespace and non-ASCII whitespace (including pure NBSP) fail closed with ValueError.
+    trailing_state = tmp_path / "custom "
+    resolved_trailing = paths.resolve_state_root(
+        adapter="antigravity", env={"PACT_HOME": str(trailing_state)}, home=tmp_path
+    )
+    assert resolved_trailing.path == trailing_state
+    assert resolved_trailing.source == "PACT_HOME"
+    assert (
+        paths.dev_link_file(env={"PACT_HOME": str(trailing_state)})
+        == trailing_state / ".pact" / "pact-harness" / "dev-link.json"
+    )
+    for blank_val in ("", "   "):
+        fallback = paths.resolve_state_root(
+            adapter="antigravity", env={"PACT_HOME": blank_val}, home=tmp_path
+        )
+        assert fallback.path == tmp_path / ".pact"
+        assert fallback.source == "adapter default"
+    for bad_val in (
+        f" {tmp_path / 'custom'}",
+        f"{tmp_path / 'custom'}\u00a0",
+        f"{tmp_path / 'custom'}\t",
+        "\u00a0",
+    ):
+        with pytest.raises(ValueError):
+            paths.resolve_state_root(adapter="antigravity", env={"PACT_HOME": bad_val}, home=tmp_path)
+        with pytest.raises(ValueError):
+            paths.dev_link_file(env={"PACT_HOME": bad_val})
+        assert paths.read_dev_link(env={"PACT_HOME": bad_val}) is None
+
 
 def test_pact_home_expands_tilde(tmp_path: Path) -> None:
     state = paths.resolve_state_root(adapter="dsh", env={"PACT_HOME": "~/state"}, home=tmp_path)
@@ -30,6 +60,28 @@ def test_claude_adapter_honours_config_dir(tmp_path: Path) -> None:
     )
     assert state.path == tmp_path / "claude"
     assert state.source == "CLAUDE_CONFIG_DIR"
+
+    # COLD-R93-B2: CLAUDE_CONFIG_DIR preserves trailing ASCII spaces and rejects leading/non-ASCII whitespace.
+    trailing_claude = tmp_path / "claude "
+    assert (
+        paths.resolve_state_root(
+            adapter="claude-code",
+            env={"CLAUDE_CONFIG_DIR": str(trailing_claude)},
+            home=tmp_path,
+        ).path
+        == trailing_claude
+    )
+    assert (
+        paths.resolve_state_root(
+            adapter="claude-code", env={"CLAUDE_CONFIG_DIR": "   "}, home=tmp_path
+        ).path
+        == tmp_path / ".claude"
+    )
+    for bad_cfg in (f" {tmp_path / 'claude'}", f"{tmp_path / 'claude'}\u00a0", "\u00a0"):
+        with pytest.raises(ValueError):
+            paths.resolve_state_root(
+                adapter="claude-code", env={"CLAUDE_CONFIG_DIR": bad_cfg}, home=tmp_path
+            )
 
 
 def test_claude_adapter_default_is_dot_claude(tmp_path: Path) -> None:

@@ -193,6 +193,23 @@ def plugin_dir(base: Path) -> Path:
     return base
 
 
+def _resolve_raw_env_override(raw: str, var_name: str) -> str | None:
+    """Validate an env path override without stripping trailing POSIX ASCII spaces (COLD-R93-B2).
+
+    Non-ASCII whitespace (including pure NBSP ``\\u00a0``) is rejected BEFORE checking
+    blankness so only empty or pure ASCII-space strings fall back as unset.
+    """
+    if any(ch != " " and ch.isspace() for ch in raw):
+        raise ValueError(
+            f"{var_name} must not contain non-ASCII-space whitespace: {raw!r}"
+        )
+    if not raw.strip():
+        return None
+    if raw != raw.lstrip():
+        raise ValueError(f"{var_name} must not have leading whitespace: {raw!r}")
+    return raw
+
+
 def dev_link_file(
     *,
     env: Mapping[str, str] | None = None,
@@ -207,10 +224,10 @@ def dev_link_file(
     override = (environ.get("PACT_DEV_LINK") or "").strip()
     if override:
         return expand_tilde_path_strict(override, env=environ)
-    home_env = (environ.get("PACT_HOME") or "").strip()
+    home_env = _resolve_raw_env_override(environ.get("PACT_HOME") or "", "PACT_HOME")
     home = (
         expand_tilde_path_strict(home_env, env=environ)
-        if home_env
+        if home_env is not None
         else resolve_safe_home(env=environ)
     )
     return home / ".pact" / "pact-harness" / "dev-link.json"
@@ -315,8 +332,8 @@ def resolve_state_root(
     relocating a sandbox cannot silently split or inherit host state.
     """
     environ = os.environ if env is None else env
-    override = (environ.get("PACT_HOME") or "").strip()
-    if override:
+    override = _resolve_raw_env_override(environ.get("PACT_HOME") or "", "PACT_HOME")
+    if override is not None:
         return StateRoot(
             path=expand_tilde_path_strict(override, env=environ, home=home),
             source="PACT_HOME",
@@ -325,8 +342,10 @@ def resolve_state_root(
         kimi_home = resolve_kimi_code_home(env=environ, home=home)
         return StateRoot(path=kimi_home.parent / ".pact", source="KIMI_CODE_HOME sibling")
     if adapter == "claude-code":
-        config_override = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
-        if config_override:
+        config_override = _resolve_raw_env_override(
+            environ.get("CLAUDE_CONFIG_DIR") or "", "CLAUDE_CONFIG_DIR"
+        )
+        if config_override is not None:
             return StateRoot(
                 path=expand_tilde_path_strict(config_override, env=environ, home=home),
                 source="CLAUDE_CONFIG_DIR",

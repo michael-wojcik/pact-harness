@@ -316,8 +316,16 @@ def _is_socket_connect_failure(error_msg: str) -> bool:
     return bool(_CONNECT_ERRNO_RE.search(lowered))
 
 
+def _assert_no_non_ascii_whitespace(raw_text: str, label: str) -> None:
+    """Reject non-ASCII-space whitespace (e.g. NBSP ``\\u00a0``) while preserving ASCII spaces (COLD-R93-B2)."""
+    if any(ch != " " and ch.isspace() for ch in raw_text):
+        raise UnsafeStatePathError(f"{label} contains unsafe whitespace: {raw_text!r}")
+
+
 def _validate_runtime_state_root(value: str | Path, *, label: str) -> Path:
-    """Validate an explicit or env-derived runtime state root (R40-C-B1)."""
+    """Validate an explicit or env-derived runtime state root (R40-C-B1 / COLD-R93-B2)."""
+    raw_text = str(value)
+    _assert_no_non_ascii_whitespace(raw_text, label)
     try:
         validated = _optional_path(
             value,
@@ -351,6 +359,7 @@ def _resolve_state_root(config: BridgeConfig) -> Path:
             _assert_no_control_chars_in_path(raw_pact_home, "PACT_HOME")
         except ValueError as exc:
             raise UnsafeStatePathError(str(exc)) from exc
+        _assert_no_non_ascii_whitespace(raw_pact_home, "PACT_HOME")
         if raw_pact_home.strip():
             return _validate_runtime_state_root(raw_pact_home, label="PACT_HOME")
 
@@ -360,6 +369,7 @@ def _resolve_state_root(config: BridgeConfig) -> Path:
             _assert_no_control_chars_in_path(raw_home, "HOME")
         except ValueError as exc:
             raise UnsafeStatePathError(str(exc)) from exc
+        _assert_no_non_ascii_whitespace(raw_home, "HOME")
 
     try:
         validated_home = resolve_safe_home()

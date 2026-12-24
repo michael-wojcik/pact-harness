@@ -3218,15 +3218,37 @@ def _resolve_cli_plugin_root(
     return plugin_root, None
 
 
-def _resolve_cli_state_root(value: str | None) -> tuple[Path | None, int | None]:
-    """Expand an explicit CLI --state-root strictly via ``expand_tilde_path_strict()``."""
-    if not value:
+def _resolve_cli_state_root(
+    value: str | None, *, flag: str = "--state-root"
+) -> tuple[Path | None, int | None]:
+    """Expand an explicit CLI state-root flag strictly via ``expand_tilde_path_strict()`` (COLD-R93-N1)."""
+    if value is None:
         return None, None
+    if any(ch != " " and ch.isspace() for ch in value):
+        print(
+            f"pact: invalid {flag}: must not contain non-ASCII-space whitespace: "
+            f"{_forge_display_text(value, bound=240)}",
+            file=sys.stderr,
+        )
+        return None, EXIT_USAGE
+    if not value.strip():
+        print(
+            f"pact: invalid {flag}: must not be empty",
+            file=sys.stderr,
+        )
+        return None, EXIT_USAGE
+    if value != value.lstrip():
+        print(
+            f"pact: invalid {flag}: must not have leading whitespace: "
+            f"{_forge_display_text(value, bound=240)}",
+            file=sys.stderr,
+        )
+        return None, EXIT_USAGE
     try:
         return expand_tilde_path_strict(value), None
     except (ValueError, RuntimeError, OSError) as exc:
         print(
-            f"pact: invalid --state-root: {_forge_display_text(str(exc), bound=240)}",
+            f"pact: invalid {flag}: {_forge_display_text(str(exc), bound=240)}",
             file=sys.stderr,
         )
         return None, EXIT_USAGE
@@ -4048,13 +4070,20 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if plugin_rc is not None or plugin_root is None:
         return plugin_rc if plugin_rc is not None else EXIT_PROBLEM
     adapter_state_root = getattr(args, "adapter_state_root", None)
+    resolved_adapter_sr: Path | None = None
+    if adapter_state_root is not None:
+        resolved_adapter_sr, adapter_sr_rc = _resolve_cli_state_root(
+            adapter_state_root, flag="--adapter-state-root"
+        )
+        if adapter_sr_rc is not None:
+            return adapter_sr_rc
     try:
-        if adapter_state_root is not None:
+        if resolved_adapter_sr is not None:
             serve(
                 args.socket,
                 plugin_root,
                 idle_timeout_s=idle_timeout,
-                adapter_state_root=Path(adapter_state_root),
+                adapter_state_root=resolved_adapter_sr,
             )
         else:
             serve(args.socket, plugin_root, idle_timeout_s=idle_timeout)
