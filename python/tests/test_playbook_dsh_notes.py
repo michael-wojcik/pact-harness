@@ -112,6 +112,30 @@ def test_stop_means_stop_agent_and_is_cooperative(dsh_notes: str) -> None:
     assert "persists until the session ends" in dsh_notes
 
 
+def test_task_and_messaging_tools_are_host_native_with_no_fallback(dsh_notes: str) -> None:
+    # Issue #68: the DSH adapter registers no task-board or messaging fallback,
+    # so the generated notes must not claim this harness supplies one.
+    for tool in (
+        "team_task_create",
+        "team_task_get",
+        "team_task_list",
+        "team_task_update",
+        "send_message",
+        "list_agents",
+        "wait_agent",
+    ):
+        assert f"`{tool}`" in dsh_notes
+    assert "are host-native DSH tools" in dsh_notes
+    assert "This harness registers no fallback for them" in dsh_notes
+    assert (
+        "`pact doctor` reports that missing host tool by name and readiness is not granted"
+    ) in dsh_notes
+    # Negative control: the withdrawn fallback claim.
+    assert "supplied by this harness under the same names otherwise" not in " ".join(
+        dsh_notes.split()
+    )
+
+
 def test_create_worktree_is_forbidden_and_skills_are_canonical(dsh_notes: str) -> None:
     assert "Do not use the host create_worktree tool" in dsh_notes
     assert "split the project slug" in dsh_notes

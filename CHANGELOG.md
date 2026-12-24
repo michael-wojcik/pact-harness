@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.12.2: standalone DSH support on current releases
+
+### DSH standalone compatibility (issue #68)
+
+- Admit the current DSH release lines in `engines.dsh` (`>=0.2.0 <0.4.0-0 || 0.4.0-alpha.1`): the 0.2.x baseline, the 0.3.0 pre-release line including npm `latest` `0.3.0-rc.4` and `next` `0.3.0-rc.5`, and the validated `0.4.0-alpha.1` desktop runtime. Untested `0.4.0-alpha.2+`, future 0.4 pre-releases and 0.5.x stay out of range.
+- Capture the lead's live tool list with the host's `tools.getAll(agent)` after Agent Teams is enabled, so `dsh-activation.json` carries an agent-scoped `tools` block (and the refreshed `services.agentTeams` state) that reflects what the model actually sees. The legacy `definitions()` API remains a fallback for older hosts.
+- `pact doctor` now fails closed when the task board is mounted but the lead's agent-scoped tool list is missing any of `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update`, `send_message`, `list_agents` or `wait_agent`, naming the missing host tools; a record with no capture or only a global capture fails as `task tool readiness unverified`.
+- The generated DSH platform notes now state the task board and messaging tools are host-native with no harness fallback, and name the seven required tools.
+- Added a real-host DSH lane exercising `0.3.0-rc.4`, `0.3.0-rc.5` and `0.4.0-alpha.1` on pull requests beside the existing `0.2.2-rc.5` regression lanes.
+
 ## v0.12.1: isolate PyPI publisher sidecars from release verification
 
 ### Release lane

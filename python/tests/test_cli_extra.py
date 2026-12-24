@@ -52,6 +52,29 @@ def isolate_doctor_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path
     return home
 
 
+#: The host-native tools PACT's task/messaging vocabulary needs in the lead's
+#: agent-scoped view. The adapter supplies no fallback (G-21), so a readiness
+#: check must require every one of them.
+REQUIRED_AGENT_TOOLS = (
+    "list_agents",
+    "send_message",
+    "team_task_create",
+    "team_task_get",
+    "team_task_list",
+    "team_task_update",
+    "wait_agent",
+)
+
+
+def agent_tool_capture(names=None) -> dict[str, object]:
+    """A fresh agent-scoped capture carrying every required host tool."""
+    return {
+        "capturedAt": "2026-12-02T00:00:00Z",
+        "scope": "agent",
+        "names": list(REQUIRED_AGENT_TOOLS if names is None else names),
+    }
+
+
 def test_hook_runs_one_registration(monkeypatch, capsys) -> None:
     plugin = pin_plugin_root()
     frame = dict(FORCE_PUSH)
@@ -385,6 +408,7 @@ def test_doctor_reports_the_plugin_bundles_as_declared_or_mounted(
             {
                 "schemaVersion": 1,
                 "mode": "shadow",
+                "tools": agent_tool_capture(),
                 "services": {
                     "agentTeams": True,
                     "subagents": True,
@@ -406,6 +430,7 @@ def test_doctor_reports_the_plugin_bundles_as_declared_or_mounted(
             {
                 "schemaVersion": 1,
                 "mode": "shadow",
+                "tools": agent_tool_capture(),
                 "services": {
                     "agentTeams": True,
                     "subagents": True,
@@ -428,6 +453,7 @@ def test_doctor_reports_the_plugin_bundles_as_declared_or_mounted(
             {
                 "schemaVersion": 1,
                 "mode": "shadow",
+                "tools": agent_tool_capture(),
                 "services": {
                     "agentTeams": True,
                     "subagents": True,
@@ -477,6 +503,158 @@ def test_doctor_errors_when_the_task_board_is_not_mounted(
     assert any("task board unavailable" in error for error in payload["errors"]), payload["errors"]
 
 
+def test_doctor_blocks_when_a_required_host_tool_is_missing(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """A mounted board is not enough: the lead must be able to see its tools."""
+    from pact_harness.paths import StateRoot
+
+    isolate_doctor_home(monkeypatch, tmp_path)
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "tools": agent_tool_capture(
+                    name for name in REQUIRED_AGENT_TOOLS if name != "team_task_create"
+                ),
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    missing = [error for error in payload["errors"] if "team_task_create" in error]
+    assert missing, payload["errors"]
+    assert "missing" in missing[0]
+    # The error names the exact missing host capability, not the whole catalog.
+    assert "send_message" not in missing[0]
+
+
+def test_doctor_fails_closed_without_an_agent_scoped_capture(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """No fresh capture means readiness was never verified -- not ready."""
+    from pact_harness.paths import StateRoot
+
+    isolate_doctor_home(monkeypatch, tmp_path)
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "gates": {},
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    assert any(
+        "readiness unverified" in error and "agent-scoped" in error
+        for error in payload["errors"]
+    ), payload["errors"]
+
+
+def test_doctor_rejects_a_global_capture_as_tool_readiness(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """The deployment-global view is the structural subset, not the lead's list."""
+    from pact_harness.paths import StateRoot
+
+    isolate_doctor_home(monkeypatch, tmp_path)
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    capture = agent_tool_capture()
+    capture["scope"] = "global"
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "gates": {},
+                "tools": capture,
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code != 0
+    assert any(
+        "readiness unverified" in error and "global" in error
+        for error in payload["errors"]
+    ), payload["errors"]
+
+
+def test_doctor_accepts_an_agent_scoped_capture_with_every_required_tool(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from pact_harness.paths import StateRoot
+
+    isolate_doctor_home(monkeypatch, tmp_path)
+
+    state = tmp_path / "state"
+    record = state / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "gates": {},
+                "tools": agent_tool_capture(),
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "pact_harness.cli.resolve_state_root",
+        lambda **kwargs: StateRoot(path=state, source="test"),
+    )
+    monkeypatch.setenv("PACT_HOME", str(state))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    code, out, err = run_cli(monkeypatch, capsys, ["doctor", "--adapter", "dsh", "--json"])
+    payload = json.loads(out)
+    assert code == 0, payload["errors"]
+    assert not any("readiness" in error for error in payload["errors"])
+
+
 def test_doctor_reports_a_gate_env_conflict_from_the_activation_record(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -495,6 +673,7 @@ def test_doctor_reports_a_gate_env_conflict_from_the_activation_record(
                 "enforceGates": ["merge_guard_pre", "git_commit_check"],
                 "gates": {"dispatch_gate": "enforce"},
                 "vendorModes": {"PACT_DISPATCH_INLINE_MISSION_MODE": "warn"},
+                "tools": agent_tool_capture(),
                 "services": {"agentTeams": True, "subagents": True, "tools": True},
             }
         )
@@ -711,6 +890,7 @@ def test_doctor_warns_when_a_proven_gate_is_turned_down(
                 "mode": "shadow",
                 "enforceGates": ["git_commit_check"],
                 "gates": {"merge_guard_pre": "shadow"},
+                "tools": agent_tool_capture(),
                 "services": {"agentTeams": True, "subagents": True, "tools": True},
             }
         )
@@ -761,6 +941,7 @@ def test_doctor_runtime_enforcement_warns_not_errors(
                 "mode": "shadow",
                 "enforceGates": ["merge_guard_pre", "git_commit_check"],
                 "gates": {"worktree_guard": "enforce"},
+                "tools": agent_tool_capture(),
                 "services": {"agentTeams": True, "subagents": True, "tools": True},
             }
         )

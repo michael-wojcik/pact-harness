@@ -4536,7 +4536,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("R36 historical plan", plan_r36_history)):
         missing = _missing(surface, note_facts + living_facts)
         assert missing == [], (label, missing)
-    assert "P8_COLLECTED = 2407" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2412" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
 
     # Current measured identities: the landed evidence version-label derivation fix changed receipts.py, boundaries.py and test_parity_evidence.py; the other five retain their prior pinned identities.
@@ -4545,7 +4545,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/boundaries.py": (153733, 1816, "f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146"),
-        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
+        "adapters/dsh/index.js": (155456, 3511, "269db2630e97b81bf935cac1021ec31f34d2ee64340edcf348faabc259a167be"),
         "adapters/dsh/lib/state_paths.js": (31449, 693, "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"),
         "python/tests/test_parity_evidence.py": (314252, 5445, "8b73d9c27820dd05f39dff0eb4b53e5fa6a13438bcc125da57410ce0c6b9019a"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
@@ -4651,14 +4651,14 @@ def test_round37_probe_fork_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2407" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2412" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Actual candidate file identities: the two accepted Round-37 candidate files retain their identities, receipts.py reflects the later accepted evidence version-label derivation fix, and index.js retains its current landed identity.
     expected_sources = {
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
-        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
+        "adapters/dsh/index.js": (155456, 3511, "269db2630e97b81bf935cac1021ec31f34d2ee64340edcf348faabc259a167be"),
     }
     for path, (size, lines, digest) in expected_sources.items():
         source = _page(path)
@@ -4784,13 +4784,13 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2407" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2412" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Only the accepted test fixture changed in Round-38; the later accepted evidence version-label derivation fix updated receipts.py, while the production adapters/guard and probe_fork.py retain their measured identities.
     expected_sources = {
         "adapters/dsh/test/project_memory_guard.test.js": (192773, 2980, "2377bcbac9dfb8196589d8278f3a04e709e1da2f978afe2e6c90ae1cf6bde659"),
         "adapters/dsh/lib/project-memory-guard.js": (103699, 2012, "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"),
-        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
+        "adapters/dsh/index.js": (155456, 3511, "269db2630e97b81bf935cac1021ec31f34d2ee64340edcf348faabc259a167be"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
     }
@@ -5154,5 +5154,5 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     assert "CHANGELOG.md:3" not in plan
     changelog_lines = _page("CHANGELOG.md").splitlines()
-    assert changelog_lines[2].startswith("## v0.12.1") and not changelog_lines[2].startswith("## v0.11.1")
+    assert changelog_lines[2].startswith("## v0.12.2") and not changelog_lines[2].startswith("## v0.12.1")
     assert any(line.startswith("## v0.11.1") for line in changelog_lines)

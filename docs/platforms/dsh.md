@@ -1881,11 +1881,22 @@ explicit adaptation on this platform:
   `dsh-agent-team`/`dsh-tool-agent-team` unconditionally in every dsh-base
   profile, so PACT's fallback trigger never fires; with Team mode off the board
   itself raises `TEAM_DISABLED`, so a bridge-owned board could only compete with
-  the host board. The bridge never emulates it. If a profile ever lacks the
-  packages, the activation record reports `services.agentTeams: false` and
+  the host board. The bridge never emulates the task-board, messaging or roster
+  tools, and does not depend on `dsh-ce` or any preset. If a profile ever lacks
+  the packages, the activation record reports `services.agentTeams: false` and
   `pact doctor` errors `task board unavailable: agentTeams is not mounted; the
   G-21 amendment is void and the fallback tools are required` — which voids the
-  amendment and resumes the fallback work.
+  amendment and resumes the fallback work. When the service is mounted, the
+  adapter captures the lead's own tool list with `tools.getAll(agent)` after
+  `agentTeams.setEnabled` has mounted the team tools, and records it as the
+  agent-scoped `tools` block of `dsh-activation.json`. A preset or composition
+  that hides any of `team_task_create`, `team_task_get`, `team_task_list`,
+  `team_task_update`, `send_message`, `list_agents` or `wait_agent` from the
+  lead makes `pact doctor` fail closed with `task tool readiness failed: ... the
+  lead's agent-scoped tool list is missing required host tool(s): <names>`
+  before any work is dispatched. A record with no tool capture, or only the
+  deployment-global capture, fails as `task tool readiness unverified` because
+  it cannot prove per-Agent visibility.
 - **Ownership order.** The board only reassigns a task to an owner that is
   already a continuable descendant of the lead. PACT canonical order (create a
   task, assign it to the named specialist, then spawn that specialist) cannot be

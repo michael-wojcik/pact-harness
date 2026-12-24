@@ -208,15 +208,15 @@ inventory and its set equality byte-identical. Re-measured on 2026-12-09:
 100.44 s), and the default run → 898 passed, 1 skipped (90.09 s); the default tuple did not change
 and was not re-pinned.
 
-## 7. Current-tree census (2026-12-23 UTC, v0.12.1 PyPI staging fix branch based on main)
+## 7. Current-tree census (2026-12-24 UTC, v0.12.2 standalone DSH fix branch based on main)
 
 This is a dated Tier-2 current-tree collection measurement, not a delivered tuple, a
 pass count or a claim of official evidence. On 2026-12-23 UTC in the
-v0.12.1 PyPI staging fix branch fix/release-pypi-postpublish-2026-12-24 based on
+v0.12.2 standalone DSH fix branch fix/dsh-standalone-compat based on
 main (which includes origin/main v4.9.9 and the PR #65 merge), a fresh
-`pytest --collect-only -q python/tests -p no:cacheprovider` measured 2407 collected
+`pytest --collect-only -q python/tests -p no:cacheprovider` measured 2412 collected
 tests. The Tier-2 `P8_COLLECTED` pin in
-`python/tests/test_docs_evidence_ledger.py` records 2407, and the declared default-firing
+`python/tests/test_docs_evidence_ledger.py` records 2412, and the declared default-firing
 skip registry remains its single existing opt-in entry. The delivered tuple in
 sections 1-6 and every historical count recorded there remain dated history and are
 not rewritten by this current-tree census.

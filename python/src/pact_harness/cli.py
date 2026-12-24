@@ -1624,6 +1624,42 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "task board unavailable: agentTeams is not mounted; "
                 "the G-21 amendment is void and the fallback tools are required"
             )
+        elif (
+            isinstance(services, dict)
+            and services.get("agentTeams") is True
+            and activation_payload.get("mode") != "off"
+        ):
+            # G-21: the board being mounted is not enough. PACT supplies no
+            # fallback for the task/messaging tools, so readiness is proven
+            # only by a fresh capture of the LEAD's own tool list containing
+            # every required host tool. Anything less fails closed by name.
+            required = tuple(getattr(get_adapter(adapter), "required_agent_tools", ()))
+            if required:
+                tools_record = activation_payload.get("tools")
+                names = tools_record.get("names") if isinstance(tools_record, dict) else None
+                scope = tools_record.get("scope") if isinstance(tools_record, dict) else None
+                if not isinstance(names, list):
+                    errors.append(
+                        "task tool readiness unverified: the activation record has no "
+                        "agent-scoped tool capture; restart a PACT DSH session and re-run "
+                        "`pact doctor` -- required tools: " + ", ".join(required)
+                    )
+                elif scope != "agent":
+                    errors.append(
+                        "task tool readiness unverified: the tool capture scope is "
+                        f"{scope!r} instead of 'agent'; the lead's own tool list was not "
+                        "inspected -- required tools: " + ", ".join(required)
+                    )
+                else:
+                    visible = {str(name) for name in names}
+                    missing = [tool for tool in required if tool not in visible]
+                    if missing:
+                        errors.append(
+                            "task tool readiness failed: the lead's agent-scoped tool list "
+                            "is missing required host tool(s): "
+                            + ", ".join(missing)
+                            + "; PACT supplies no fallback for them (G-21)"
+                        )
 
     memory = resolve_memory_dir()
     if not memory.is_dir():

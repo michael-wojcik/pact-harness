@@ -3407,22 +3407,33 @@ def test_every_workflow_dsh_global_install_uses_the_exact_native_allowlist():
             command = " ".join(line.split())
             if "npm install --global" in command and "@deepseek-ai/dsh@" in command:
                 dsh_installs.append((filename, job_id, step_name))
+                # The current-release lane is a matrix; every pinned lane must
+                # keep installing the old baseline unchanged.
+                expected = "@deepseek-ai/dsh@${{ matrix.dsh }}" if filename == "dsh-host-lane.yml" else "@deepseek-ai/dsh@0.2.2-rc.5"
                 assert command == (
-                    "npm install --global --allow-scripts=" + allowlist + " @deepseek-ai/dsh@0.2.2-rc.5"
+                    "npm install --global --allow-scripts=" + allowlist + " " + expected
                 ), (filename, job_id, step_name, command)
             if command == "npm install --global pnpm@10":
                 pnpm_installs.append((filename, job_id, step_name))
     assert [name for name, _job, _step in dsh_installs].count("model-nightly.yml") == 3
-    assert len(dsh_installs) == 8
+    assert len(dsh_installs) == 9
     assert {name for name, _job, _step in dsh_installs} == {
-        "durability.yml", "lifecycle-lane.yml", "memory-lane.yml",
+        "durability.yml", "dsh-host-lane.yml", "lifecycle-lane.yml", "memory-lane.yml",
         "model-nightly.yml", "p6-host-lane.yml", "state-contract.yml",
     }
     assert [name for name, _job, _step in pnpm_installs].count("model-nightly.yml") == 3
-    assert len(pnpm_installs) == 8
+    assert len(pnpm_installs) == 9
     raw = (ROOT / ".github" / "workflows" / "model-nightly.yml").read_text(encoding="utf-8")
     assert raw.count("--allow-scripts=" + allowlist) == 3
     assert raw.count("run: npm install --global pnpm@10") == 3
+    current = (ROOT / ".github" / "workflows" / "dsh-host-lane.yml").read_text(encoding="utf-8")
+    assert current.count("--allow-scripts=" + allowlist) == 1
+    assert current.count("run: npm install --global pnpm@10") == 1
+    for version in ("0.3.0-rc.4", "0.3.0-rc.5", "0.4.0-alpha.1"):
+        assert f'- "{version}"' in current, version
+    assert json.loads((ROOT / "adapters" / "dsh" / "package.json").read_text(encoding="utf-8"))["engines"]["dsh"] == (
+        ">=0.2.0 <0.4.0-0 || 0.4.0-alpha.1"
+    )
 
 
 # ---------------------------------------------------------------------------

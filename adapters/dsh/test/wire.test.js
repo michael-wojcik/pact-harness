@@ -2021,6 +2021,83 @@ test('tool capture, sandbox resolution and vendor modes expose the doctor inputs
   });
 });
 
+test('tool capture reads the live getAll(scope) view; definitions() is only a legacy fallback', () => {
+  const seen = [];
+  const lead = { name: 'lead' };
+  const ctx = {
+    get: (name) => (name === 'tools'
+      ? {
+        getAll: (scope) => {
+          seen.push(scope);
+          return scope
+            ? [{ name: 'team_task_create' }, { name: 'bash' }, { name: 'wait_agent' }]
+            : [{ name: 'bash' }];
+        },
+      }
+      : undefined),
+  };
+  const agentView = captureToolCatalog(ctx, lead);
+  assert.equal(seen[0], lead, 'the lead itself is the viewing scope DSH resolves');
+  assert.equal(agentView.scope, 'agent');
+  assert.deepEqual(agentView.names, ['bash', 'team_task_create', 'wait_agent']);
+  const globalView = captureToolCatalog(ctx);
+  assert.equal(seen[1], undefined, 'an unscoped capture asks for the root view');
+  assert.equal(globalView.scope, 'global');
+  assert.deepEqual(globalView.names, ['bash']);
+
+  // getAll is the real DSH API and wins when both shapes are present.
+  const both = { get: () => ({ getAll: () => [{ name: 'real' }], definitions: () => [{ name: 'stale' }] }) };
+  assert.deepEqual(captureToolCatalog(both).names, ['real']);
+  // A throwing view is no capture, never a crash.
+  assert.equal(
+    captureToolCatalog({ get: () => ({ getAll: () => { throw new Error('boom'); } }) }),
+    null,
+  );
+});
+
+test('agent/created captures the lead tools only after Agent Teams is enabled', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-order-'));
+  try {
+    let enabled = false;
+    let registered = [{ name: 'bash' }];
+    const teams = {
+      isEnabled: () => enabled,
+      setEnabled: async (agent, on) => {
+        enabled = on;
+        registered = [...registered, { name: 'team_task_create' }, { name: 'send_message' }];
+      },
+    };
+    const ctx = fakeCtx({
+      agentTeams: teams,
+      tools: { getAll: (agent) => (agent ? registered : [{ name: 'bash' }]) },
+    });
+    const extrasSeen = [];
+    let records = 0;
+    const deps = depsFor(async () => envelope([]), ctx, {
+      recordActivation: () => {
+        records += 1;
+        extrasSeen.push(buildActivationExtras(ctx, settings({ stateRoot }), {
+          tools: deps.activation?.tools,
+        }));
+      },
+    });
+    wire(ctx, settings({ stateRoot }), deps);
+    const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+    await ctx.emit('agent/created', { agent: lead, source: 'startup' });
+    assert.equal(enabled, true, 'the shared task board was enabled for the lead');
+    assert.equal(deps.activation.tools.scope, 'agent');
+    assert.ok(
+      deps.activation.tools.names.includes('team_task_create'),
+      'team tools are in the capture, not only in the model-facing list',
+    );
+    assert.ok(deps.activation.tools.names.includes('send_message'));
+    assert.equal(records, 1, 'one record refresh after enabling and capturing');
+    assert.equal(extrasSeen[0].services.agentTeams, true, 'the refresh observes the mounted board');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
 test('the activation-record builder populates the four doctor-facing fields (B2)', () => {
   const ctx = fakeCtx({
     agentTeams: {},

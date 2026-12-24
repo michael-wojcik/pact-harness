@@ -229,19 +229,27 @@ export function safeService(ctx, name) {
  * Capture the host's live tool-definition names for the activation record.
  *
  * With an agent (P6-0 capture repair), the agent's own scope is inspected:
- * `definitions(agent)` lists the registered definitions reachable from that
- * agent, including preset-scoped tools, without evaluating admission
- * conditions. Without an agent the deployment-global view is captured -- the
- * init-time fallback the record always has. The scope travels with the capture
- * so the doctor can qualify drift instead of treating a structural subset as
- * many per-row findings.
+ * `getAll(agent)` lists the tool definitions reachable from that agent,
+ * including preset-scoped tools, without evaluating admission conditions --
+ * the same view the host hands the model before each step. Without an agent
+ * the deployment-global view is captured -- the init-time fallback the record
+ * always has. `definitions()` is kept only as a legacy fallback for hosts
+ * that still expose it. The scope travels with the capture so the doctor can
+ * qualify drift instead of treating a structural subset as many per-row
+ * findings.
  */
 export function captureToolCatalog(ctx, agent = null) {
   const tools = safeService(ctx, 'tools');
-  if (!tools || typeof tools.definitions !== 'function') return null;
+  if (!tools) return null;
+  const definitions = typeof tools.getAll === 'function'
+    ? () => tools.getAll(agent ?? undefined)
+    : typeof tools.definitions === 'function'
+      ? () => tools.definitions(agent ?? undefined)
+      : null;
+  if (!definitions) return null;
   try {
-    const definitions = agent ? tools.definitions(agent) : tools.definitions();
-    const names = (Array.isArray(definitions) ? definitions : [])
+    const entries = definitions();
+    const names = (Array.isArray(entries) ? entries : [])
       .map((definition) => definition?.name)
       .filter((name) => typeof name === 'string' && name !== '')
       .sort();
@@ -2890,30 +2898,6 @@ export function wire(ctx, settings, deps) {
       // run any tool, so a `pact_wait` watcher armed from its bash inherits it.
       publishLeadSessionIdentity(payload.agent);
     }
-    // The activation record is the doctor's live-state witness (F8): capture the
-    // host's tool definitions when the LEAD agent is created so catalog drift and
-    // a mounted-service change are visible without a model. Lead-only by design
-    // (P6-0): the record is one shared file and a subagent's preset can differ,
-    // so a non-lead creation captures nothing -- in particular it must NOT take
-    // the deployment-global view, which would downgrade the richer record.
-    if (payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
-      const capturedTools = captureToolCatalog(ctx, payload.agent);
-      // An empty agent-scoped view is treated as no capture, not as an empty
-      // record: writing it would pin a zero-tool record that the precedence
-      // below then preserves, so a later deployment-global capture could never
-      // land and the doctor would report the whole catalog as drift.
-      const capturedNames = Array.isArray(capturedTools?.names) ? capturedTools.names : [];
-      if (capturedTools && capturedNames.length > 0) {
-        deps.activation = { ...(deps.activation ?? {}), tools: capturedTools };
-        try {
-          deps.recordActivation?.();
-        } catch (error) {
-          deps.logger?.warn?.(
-            'pact-dsh: could not update the activation record: ' + (error?.message ?? error),
-          );
-        }
-      }
-    }
     // G-34: reconciliation dispatches are collected here and fired only after
     // the session.start evaluation below, so the SessionStart hook has persisted
     // pact-session-context.json before the vendored emitter's #917 writability
@@ -2986,6 +2970,41 @@ export function wire(ctx, settings, deps) {
         deps.logger?.warn?.(
           'pact-dsh: could not enable the shared task board: ' + (error?.message ?? error),
         );
+      }
+    }
+
+    // The activation record is the doctor's live-state witness (F8): capture the
+    // host's tool definitions when the LEAD agent is created so catalog drift and
+    // a mounted-service change are visible without a model. Lead-only by design
+    // (P6-0): the record is one shared file and a subagent's preset can differ,
+    // so a non-lead creation captures nothing -- in particular it must NOT take
+    // the deployment-global view, which would downgrade the richer record.
+    //
+    // This runs AFTER the task-board switch above: enabling Agent Teams mounts
+    // `team_task_*` for the lead, and only a capture taken after the switch
+    // sees the vocabulary the bridge just asked the host for. Capturing first
+    // recorded a lead that lacked the team tools and left services.agentTeams
+    // stale until the next session.
+    if (payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
+      const capturedTools = captureToolCatalog(ctx, payload.agent);
+      // An empty agent-scoped view is treated as no capture, not as an empty
+      // record: writing it would pin a zero-tool record that the precedence
+      // below then preserves, so a later deployment-global capture could never
+      // land and the doctor would report the whole catalog as drift.
+      const capturedNames = Array.isArray(capturedTools?.names) ? capturedTools.names : [];
+      const captured = Boolean(capturedTools && capturedNames.length > 0);
+      if (captured) deps.activation = { ...(deps.activation ?? {}), tools: capturedTools };
+      // Refresh the record when the capture landed or the board service is
+      // mounted: either way the services block must describe this moment, not
+      // the pre-enable state recorded at plugin load.
+      if (captured || teams) {
+        try {
+          deps.recordActivation?.();
+        } catch (error) {
+          deps.logger?.warn?.(
+            'pact-dsh: could not update the activation record: ' + (error?.message ?? error),
+          );
+        }
       }
     }
 
