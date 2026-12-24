@@ -1,20 +1,5 @@
 name: dsh-host-lane
 
-# Real-host compatibility lane for current DSH releases (issue #68).
-#
-# A release that installs only on an old DSH line is not a fix. This lane
-# installs the adapter from this checkout on the three DSH builds the
-# engines.dsh range admits beyond the 0.2.x baseline:
-#   - 0.3.0-rc.4: npm `latest`
-#   - 0.3.0-rc.5: npm `next`
-#   - 0.4.0-alpha.1: the validated desktop runtime
-# and drives the scripted bootstrap ritual (tools/orchestration-lane.sh), whose
-# own seven checks are the assertion: install, PACT-OK, skill,
-# team_task_create, pact_agent, secretary roster, bootstrap marker. Then
-# `pact doctor` must read the same run's agent-scoped tool capture and report
-# no readiness errors. Runs on pull requests so engines.dsh and the bridge are
-# exercised on every change.
-
 on:
   push:
     branches: [main]
@@ -61,8 +46,7 @@ jobs:
       # DSH's bash tool needs dsh-subprocess-local's postinstall (it builds
       # scripts/ensure-spawn-helper.mjs); koffi, node-pty and protobufjs build
       # native code. Without this the subprocess helper is missing and the
-      # lane fails honestly at the bash tool. Same allowlist as the pinned
-      # 0.2.2-rc.5 regression lanes.
+      # lane fails honestly at the bash tool.
       - name: Install DSH
         run: >-
           npm install --global
@@ -82,9 +66,6 @@ jobs:
         run: |
           PACT_ORCH_OUT="$GITHUB_WORKSPACE/.dsh-host-lane-${{ matrix.dsh }}" tools/orchestration-lane.sh
 
-      # Readiness must come from what the model actually saw, not from service
-      # presence: the captured record has to hold an agent-scoped tool list with
-      # every required host tool. `pact doctor` exits non-zero when it does not.
       - name: Doctor must report the agent's task tools ready
         run: |
           set -euo pipefail
@@ -93,7 +74,8 @@ jobs:
           mkdir -p "$STATE/pact-harness"
           OUT=".dsh-host-lane-${{ matrix.dsh }}"
           cp "$OUT/dsh-activation.json" "$STATE/pact-harness/dsh-activation.json"
-          PACT_HOME="$STATE" PYTHONPATH=python/src python -m pact_harness doctor --adapter dsh --json > "$RUNNER_TEMP/doctor.json"
+          doctor_rc=0
+          PACT_HOME="$STATE" PYTHONPATH=python/src python -m pact_harness doctor --adapter dsh --json > "$RUNNER_TEMP/doctor.json" || doctor_rc=$?
           cp "$RUNNER_TEMP/doctor.json" "$OUT/doctor.json"
           PYTHONPATH=python/src python - <<'PY'
           import json, os
@@ -110,6 +92,7 @@ jobs:
           assert not missing, missing
           print("doctor: agent-scoped task tools ready (" + str(len(tools["names"])) + " tools)")
           PY
+          exit "$doctor_rc"
 
       - name: Keep the run record
         if: always()
@@ -117,5 +100,6 @@ jobs:
         with:
           name: dsh-host-lane-${{ matrix.dsh }}-${{ github.run_id }}
           path: .dsh-host-lane-${{ matrix.dsh }}/
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 14

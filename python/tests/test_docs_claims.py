@@ -4545,7 +4545,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/boundaries.py": (153733, 1816, "f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146"),
-        "adapters/dsh/index.js": (155456, 3511, "269db2630e97b81bf935cac1021ec31f34d2ee64340edcf348faabc259a167be"),
+        "adapters/dsh/index.js": (155032, 3505, "75fc9b069e54532c2efcb3d9824acf2c6477c268aae2c157b268a646f4fd09ef"),
         "adapters/dsh/lib/state_paths.js": (31449, 693, "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"),
         "python/tests/test_parity_evidence.py": (314252, 5445, "8b73d9c27820dd05f39dff0eb4b53e5fa6a13438bcc125da57410ce0c6b9019a"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
@@ -4658,7 +4658,7 @@ def test_round37_probe_fork_portability_truth_is_bounded():
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
-        "adapters/dsh/index.js": (155456, 3511, "269db2630e97b81bf935cac1021ec31f34d2ee64340edcf348faabc259a167be"),
+        "adapters/dsh/index.js": (155032, 3505, "75fc9b069e54532c2efcb3d9824acf2c6477c268aae2c157b268a646f4fd09ef"),
     }
     for path, (size, lines, digest) in expected_sources.items():
         source = _page(path)
@@ -4790,7 +4790,7 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     expected_sources = {
         "adapters/dsh/test/project_memory_guard.test.js": (192773, 2980, "2377bcbac9dfb8196589d8278f3a04e709e1da2f978afe2e6c90ae1cf6bde659"),
         "adapters/dsh/lib/project-memory-guard.js": (103699, 2012, "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"),
-        "adapters/dsh/index.js": (155456, 3511, "269db2630e97b81bf935cac1021ec31f34d2ee64340edcf348faabc259a167be"),
+        "adapters/dsh/index.js": (155032, 3505, "75fc9b069e54532c2efcb3d9824acf2c6477c268aae2c157b268a646f4fd09ef"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
     }

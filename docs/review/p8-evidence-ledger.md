@@ -211,7 +211,7 @@ and was not re-pinned.
 ## 7. Current-tree census (2026-12-24 UTC, v0.12.2 standalone DSH fix branch based on main)
 
 This is a dated Tier-2 current-tree collection measurement, not a delivered tuple, a
-pass count or a claim of official evidence. On 2026-12-23 UTC in the
+pass count or a claim of official evidence. On 2026-12-24 UTC in the
 v0.12.2 standalone DSH fix branch fix/dsh-standalone-compat based on
 main (which includes origin/main v4.9.9 and the PR #65 merge), a fresh
 `pytest --collect-only -q python/tests -p no:cacheprovider` measured 2412 collected

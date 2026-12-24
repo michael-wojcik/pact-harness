@@ -2979,20 +2979,14 @@ export function wire(ctx, settings, deps) {
     // (P6-0): the record is one shared file and a subagent's preset can differ,
     // so a non-lead creation captures nothing -- in particular it must NOT take
     // the deployment-global view, which would downgrade the richer record.
-    //
-    // This runs AFTER the task-board switch above: enabling Agent Teams mounts
-    // `team_task_*` for the lead, and only a capture taken after the switch
-    // sees the vocabulary the bridge just asked the host for. Capturing first
-    // recorded a lead that lacked the team tools and left services.agentTeams
-    // stale until the next session.
     if (payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
       const capturedTools = captureToolCatalog(ctx, payload.agent);
       // An empty agent-scoped view is treated as no capture, not as an empty
       // record: writing it would pin a zero-tool record that the precedence
       // below then preserves, so a later deployment-global capture could never
       // land and the doctor would report the whole catalog as drift.
-      const capturedNames = Array.isArray(capturedTools?.names) ? capturedTools.names : [];
-      const captured = Boolean(capturedTools && capturedNames.length > 0);
+      const captured =
+        Array.isArray(capturedTools?.names) && capturedTools.names.length > 0;
       if (captured) deps.activation = { ...(deps.activation ?? {}), tools: capturedTools };
       // Refresh the record when the capture landed or the board service is
       // mounted: either way the services block must describe this moment, not
