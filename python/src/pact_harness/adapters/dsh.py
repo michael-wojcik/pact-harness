@@ -94,8 +94,7 @@ class DshAdapter:
     #: The host-native DSH tools PACT's task-board and messaging vocabulary
     #: requires in the lead's agent-scoped tool list. The bridge supplies no
     #: fallback for them (G-21); `pact doctor` fails closed when the activation
-    #: record cannot prove the lead sees one of them. Kept below capabilities
-    #: so the claim-matrix declaredBy line citations into this module stay put.
+    #: record cannot prove the lead sees one of them.
     required_agent_tools = (
         "list_agents",
         "send_message",

@@ -1162,6 +1162,60 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
     return payload
 
 
+def _dsh_tool_capture(payload: object) -> tuple[object, object]:
+    """Return the activation record's raw (names, scope) tool-capture fields."""
+    tools_record = payload.get("tools") if isinstance(payload, dict) else None
+    if not isinstance(tools_record, dict):
+        return None, None
+    return tools_record.get("names"), tools_record.get("scope")
+
+
+def _dsh_task_tool_readiness_errors(
+    adapter_definition: object | None, activation_payload: object
+) -> list[str]:
+    """G-21: readiness requires the lead's agent-scoped capture to name every host tool."""
+    if not isinstance(activation_payload, dict):
+        return []
+    services = activation_payload.get("services")
+    if isinstance(services, dict) and services.get("agentTeams") is False:
+        return [
+            "task board unavailable: agentTeams is not mounted; "
+            "the G-21 amendment is void and the fallback tools are required"
+        ]
+    if not (
+        isinstance(services, dict)
+        and services.get("agentTeams") is True
+        and activation_payload.get("mode") != "off"
+    ):
+        return []
+    required = tuple(getattr(adapter_definition, "required_agent_tools", ()))
+    if not required:
+        return []
+    names, scope = _dsh_tool_capture(activation_payload)
+    if not isinstance(names, list):
+        return [
+            "task tool readiness unverified: the activation record has no "
+            "agent-scoped tool capture; restart a PACT DSH session and re-run "
+            "`pact doctor` -- required tools: " + ", ".join(required)
+        ]
+    if scope != "agent":
+        return [
+            "task tool readiness unverified: the tool capture scope is "
+            f"{scope!r} instead of 'agent'; the lead's own tool list was not "
+            "inspected -- required tools: " + ", ".join(required)
+        ]
+    visible = {str(name) for name in names}
+    missing = [tool for tool in required if tool not in visible]
+    if missing:
+        return [
+            "task tool readiness failed: the lead's agent-scoped tool list "
+            "is missing required host tool(s): "
+            + ", ".join(missing)
+            + "; PACT supplies no fallback for them (G-21)"
+        ]
+    return []
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     # G-17: normalise before the implemented check, so `--adapter generic` and
     # `--adapter mcp` report the same platform rather than one claiming the
@@ -1494,10 +1548,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             live_tools: list[str] | None = None
             live_scope: str | None = None
             if adapter == "dsh" and isinstance(activation_payload, dict):
-                tools_record = activation_payload.get("tools")
-                if isinstance(tools_record, dict) and isinstance(tools_record.get("names"), list):
-                    live_tools = [str(name) for name in tools_record["names"]]
-                    scope_value = tools_record.get("scope")
+                capture_names, scope_value = _dsh_tool_capture(activation_payload)
+                if isinstance(capture_names, list):
+                    live_tools = [str(name) for name in capture_names]
                     live_scope = scope_value if isinstance(scope_value, str) else None
             elif isinstance(kimi_code_payload, dict):
                 tools_record = kimi_code_payload.get("tool_claims")
@@ -1617,49 +1670,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "source": "legacy",
             }
 
-    if adapter == "dsh" and isinstance(activation_payload, dict):
-        services = activation_payload.get("services")
-        if isinstance(services, dict) and services.get("agentTeams") is False:
-            errors.append(
-                "task board unavailable: agentTeams is not mounted; "
-                "the G-21 amendment is void and the fallback tools are required"
-            )
-        elif (
-            isinstance(services, dict)
-            and services.get("agentTeams") is True
-            and activation_payload.get("mode") != "off"
-        ):
-            # G-21: the board being mounted is not enough. PACT supplies no
-            # fallback for the task/messaging tools, so readiness is proven
-            # only by a fresh capture of the LEAD's own tool list containing
-            # every required host tool. Anything less fails closed by name.
-            required = tuple(getattr(get_adapter(adapter), "required_agent_tools", ()))
-            if required:
-                tools_record = activation_payload.get("tools")
-                names = tools_record.get("names") if isinstance(tools_record, dict) else None
-                scope = tools_record.get("scope") if isinstance(tools_record, dict) else None
-                if not isinstance(names, list):
-                    errors.append(
-                        "task tool readiness unverified: the activation record has no "
-                        "agent-scoped tool capture; restart a PACT DSH session and re-run "
-                        "`pact doctor` -- required tools: " + ", ".join(required)
-                    )
-                elif scope != "agent":
-                    errors.append(
-                        "task tool readiness unverified: the tool capture scope is "
-                        f"{scope!r} instead of 'agent'; the lead's own tool list was not "
-                        "inspected -- required tools: " + ", ".join(required)
-                    )
-                else:
-                    visible = {str(name) for name in names}
-                    missing = [tool for tool in required if tool not in visible]
-                    if missing:
-                        errors.append(
-                            "task tool readiness failed: the lead's agent-scoped tool list "
-                            "is missing required host tool(s): "
-                            + ", ".join(missing)
-                            + "; PACT supplies no fallback for them (G-21)"
-                        )
+    if adapter == "dsh":
+        errors.extend(
+            _dsh_task_tool_readiness_errors(adapter_definition, activation_payload)
+        )
 
     memory = resolve_memory_dir()
     if not memory.is_dir():
