@@ -26,11 +26,15 @@ jobs:
           - "0.3.0-rc.5"
           - "0.4.0-alpha.1"
     steps:
+      # The doctor step below runs the vendor-pin check, which asks git for the
+      # exact tag at the vendored commit. A shallow submodule checkout is not
+      # guaranteed to carry tags, so take the full history (as state-contract.yml
+      # does) instead of relying on implicit clone-time tag following.
       - name: Check out with the vendored tree
         uses: actions/checkout@v4
         with:
           submodules: recursive
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Use Node 24
         uses: actions/setup-node@v4

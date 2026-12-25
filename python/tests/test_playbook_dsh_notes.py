@@ -127,13 +127,21 @@ def test_task_and_messaging_tools_are_host_native_with_no_fallback(dsh_notes: st
         assert f"`{tool}`" in dsh_notes
     assert "are host-native DSH tools" in dsh_notes
     assert "This harness registers no fallback for them" in dsh_notes
+    # F-03: the capture is the host-native registry view, not a claim about
+    # every tool the model request receives (on 0.4.0-alpha.1, 70 request
+    # tools were observed against 64 captured).
+    assert "checks the host-native registry view captured for the lead" in dsh_notes
+    assert "the agent-scoped `tools.getAll(agent)` capture" in dsh_notes
+    assert "may not list every tool the model receives" in dsh_notes
     assert (
         "`pact doctor` reports that missing host tool by name and readiness is not granted"
     ) in dsh_notes
-    # Negative control: the withdrawn fallback claim.
-    assert "supplied by this harness under the same names otherwise" not in " ".join(
-        dsh_notes.split()
-    )
+    # Negative controls: the withdrawn fallback claim and the withdrawn
+    # overstatement that the captured view is the model's complete tool list.
+    folded = _normalise_for_negative_control(dsh_notes)
+    assert "supplied by this harness under the same names otherwise" not in folded
+    assert "what the model actually sees" not in folded
+    assert "the lead's own tool list" not in folded
 
 
 def test_create_worktree_is_forbidden_and_skills_are_canonical(dsh_notes: str) -> None:
