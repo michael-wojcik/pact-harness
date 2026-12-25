@@ -1885,15 +1885,26 @@ explicit adaptation on this platform:
   the host board. The bridge never emulates the task-board, messaging or roster
   tools, and does not depend on `dsh-ce` or any preset. If a profile ever lacks
   the packages, the activation record reports `services.agentTeams: false` and
-  `pact doctor` errors `task board unavailable: agentTeams is not mounted; the
-  G-21 amendment is void and the fallback tools are required` — which voids the
-  amendment and resumes the fallback work. When the service is mounted, the
-  adapter captures the host-native tool-registry view for the lead with
-  `tools.getAll(agent)` after `agentTeams.setEnabled` has mounted the team
-  tools, and records it as the agent-scoped `tools` block of
-  `dsh-activation.json`. That capture is the host-native registry view and may
-  not list every tool the model receives: on `0.4.0-alpha.1`, the model request
-  carried 70 tools against 64 captured, including extra harness, web and
+  `pact doctor` fails closed with `task board unavailable: agentTeams is not
+  mounted; PACT provides no fallback task tools (G-21)` — there is no fallback
+  board or tool set to resume. More generally, readiness fails closed on a
+  missing or unreadable activation record, or on a record that does not prove
+  a mounted, agent-scoped board: absent or malformed evidence is never treated
+  as ready. Only a record whose mode is exactly `off` is exempt, because off
+  mode returns before task-board wiring or any activation-record write and
+  promises no PACT task tools. When the service is mounted, the adapter enables
+  Agent Teams for a lead that does not already have it enabled, captures the
+  host-native tool-registry view with `tools.getAll(agent)`, and records it as
+  the agent-scoped `tools` block of `dsh-activation.json`. The host's serial
+  `agent/created` listener brings the `team_task_*` tools into the registry and
+  can run only after the bridge's async listener returns; an already-enabled
+  resumed lead also makes the adapter's enable await a no-op. The adapter
+  therefore recaptures the view on the next macrotask after that host sync has
+  completed and refreshes the record from any non-empty result; an empty or
+  throwing later view never replaces a valid capture. That capture is the
+  host-native registry view and may not list every tool the model receives: on
+  `0.4.0-alpha.1`, the model request carried 70 tools against 64 captured,
+  including extra harness, web and
   `cua_run_code` tools not in the registry view. `dsh-activation.json` is a
   single shared record per PACT state root — any root lead that starts
   overwrites it, last lead wins — and `pact doctor` has no session or workspace
