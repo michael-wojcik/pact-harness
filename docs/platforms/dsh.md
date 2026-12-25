@@ -1902,8 +1902,12 @@ explicit adaptation on this platform:
   can run only after the bridge's async listener returns; an already-enabled
   resumed lead also makes the adapter's enable await a no-op. The adapter
   therefore recaptures the view on the next macrotask after that host sync has
-  completed and refreshes the record from any non-empty result; an empty or
-  throwing later view never replaces a valid capture. That capture is the
+  completed and refreshes the record only from a non-empty agent-scoped view.
+  When the record already holds an agent-scoped capture, the new view must
+  keep every previously captured name: a smaller non-empty view never replaces
+  a richer capture. A valid agent-scoped view replaces a deployment-global
+  fallback even when it names fewer tools. An empty or throwing later view never
+  replaces a valid capture. That capture is the
   host-native registry view and may not list every tool the model receives: on
   `0.4.0-alpha.1`, the model request carried 70 tools against 64 captured,
   including extra harness, web and

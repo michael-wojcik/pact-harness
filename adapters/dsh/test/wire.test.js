@@ -2285,6 +2285,57 @@ test('a deferred non-empty smaller tool view never downgrades a richer capture (
   }
 });
 
+for (const immediateView of ['empty', 'throwing']) {
+  test(`a deferred narrower agent view replaces the global fallback (immediate ${immediateView}, R05-F-01)`, async () => {
+    const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-global-upgrade-'));
+    try {
+      const globalNames = ['bash', 'deployment_only', 'pact_agent', 'send_message', 'team_task_create'];
+      const recoveredNames = ['bash', 'send_message', 'team_task_create'];
+      let agentViews = 0;
+      const ctx = fakeCtx({
+        agentTeams: { isEnabled: () => true, setEnabled: async () => {} },
+        tools: {
+          getAll: (agent) => {
+            if (!agent) return globalNames.map((name) => ({ name }));
+            agentViews += 1;
+            if (agentViews === 1) {
+              if (immediateView === 'empty') return [];
+              throw new Error('agent tool view unavailable on the immediate capture');
+            }
+            return recoveredNames.map((name) => ({ name }));
+          },
+        },
+      });
+      const config = settings({ stateRoot });
+      const deps = depsFor(async () => envelope([]), ctx);
+      const writes = installCountedActivationRecorder(ctx, config, deps);
+      wire(ctx, config, deps);
+      const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+
+      await ctx.emit('agent/created', { agent: lead, source: 'resume' });
+      assert.equal(agentViews, 1);
+      assert.equal(writes.length, 2, 'startup plus the refresh for a mounted board');
+      assert.equal(writes[1].tools.scope, 'global', 'an unusable agent view leaves the global fallback');
+      assert.deepEqual(writes[1].tools.names, globalNames);
+
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(agentViews, 2, 'the deferred pass recovered the valid agent view');
+      assert.equal(writes.length, 3, 'the narrower agent-scoped recovery was accepted and written');
+      assert.equal(writes[2].tools.scope, 'agent');
+      assert.deepEqual(writes[2].tools.names, recoveredNames);
+      assert.equal(deps.activation.tools.scope, 'agent');
+      assert.deepEqual(deps.activation.tools.names, recoveredNames);
+      const onDisk = JSON.parse(
+        fs.readFileSync(path.join(stateRoot, 'pact-harness', 'dsh-activation.json'), 'utf8'),
+      );
+      assert.equal(onDisk.tools.scope, 'agent');
+      assert.deepEqual(onDisk.tools.names, recoveredNames);
+    } finally {
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    }
+  });
+}
+
 for (const laterView of ['empty', 'throwing']) {
   test(`a later ${laterView} tool view never replaces a valid lead capture or records`, async () => {
     const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-late-view-'));

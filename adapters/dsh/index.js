@@ -3172,8 +3172,11 @@ export function wire(ctx, settings, deps) {
     // the next macrotask, once the host's serial dispatch has completed, and
     // refresh the record from that capture. An empty or throwing later view is
     // not a capture: it never replaces a valid one and never records anything.
-    // A non-empty view missing any name from the prior capture is a downgrade,
-    // not a refresh: keep the richer capture and record nothing.
+    // When the prior capture is agent-scoped, a non-empty view missing any of
+    // its names is a downgrade, not a refresh: keep the richer capture and
+    // record nothing. A global fallback is not an agent capture to protect by
+    // name count: any valid non-empty agent view replaces it, because the agent
+    // scope is what lets the doctor judge the tool catalog per row.
     if (teams && payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
       const leadAgent = payload.agent;
       setImmediate(() => {
@@ -3182,10 +3185,14 @@ export function wire(ctx, settings, deps) {
           const names = recaptured?.names;
           const valid = Array.isArray(names) && names.length > 0;
           if (!valid) return;
-          const previousNames = Array.isArray(deps.activation?.tools?.names)
-            ? deps.activation.tools.names
-            : [];
-          if (!previousNames.every((name) => names.includes(name))) return;
+          const priorTools = deps.activation?.tools;
+          if (
+            priorTools?.scope === 'agent' &&
+            Array.isArray(priorTools.names) &&
+            !priorTools.names.every((name) => names.includes(name))
+          ) {
+            return;
+          }
           deps.activation = { ...(deps.activation ?? {}), tools: recaptured };
           deps.recordActivation?.();
         } catch (error) {
