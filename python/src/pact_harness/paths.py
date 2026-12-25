@@ -56,15 +56,20 @@ def _expanded(value: str, home: Path) -> Path:
     return Path(text)
 
 
+def _has_unsafe_control_char(text: str) -> bool:
+    """Return True when ``text`` contains a non-whitespace C0 or DEL control byte."""
+    return any((ord(ch) < 32 or ord(ch) == 127) and not ch.isspace() for ch in text)
+
+
 def resolve_safe_home(
     *,
     env: Mapping[str, str] | None = None,
     home: Path | str | None = None,
 ) -> Path:
-    """Resolve user home directory strictly, rejecting empty, whitespace, NUL, or non-absolute values.
+    """Resolve user home directory strictly, rejecting empty, whitespace, NUL, control-char, or non-absolute values.
 
     Precedence:
-      1. Explicit ``home`` parameter (validated as non-empty, NUL-free, and absolute without stripping).
+      1. Explicit ``home`` parameter (validated as non-empty, NUL/control-free, and absolute without stripping).
       2. Explicit ``env["HOME"]`` when ``env is not None and env is not os.environ and "HOME" in env``
          (never delegates to ``os.environ`` or ``Path.home()``).
       3. Ambient ``os.environ["HOME"]`` validation (including when ``env is None``, ``env is os.environ``,
@@ -86,6 +91,8 @@ def resolve_safe_home(
             raise ValueError("HOME is empty or whitespace")
         if "\x00" in raw_home:
             raise ValueError("HOME must not contain NUL byte")
+        if _has_unsafe_control_char(raw_home):
+            raise ValueError(f"HOME must not contain control characters: {raw_home!r}")
         candidate = Path(raw_home)
         if not candidate.is_absolute():
             raise ValueError(f"home directory {raw_home!r} is not absolute")
@@ -103,6 +110,8 @@ def resolve_safe_home(
             raise ValueError("HOME is empty or whitespace")
         if "\x00" in env_home:
             raise ValueError("HOME must not contain NUL byte")
+        if _has_unsafe_control_char(env_home):
+            raise ValueError(f"HOME must not contain control characters: {env_home!r}")
         candidate = Path(env_home)
         if not candidate.is_absolute():
             raise ValueError(f"home directory {env_home!r} is not absolute")
@@ -118,6 +127,8 @@ def resolve_safe_home(
             raise ValueError("HOME is empty or whitespace")
         if "\x00" in os_home:
             raise ValueError("HOME must not contain NUL byte")
+        if _has_unsafe_control_char(os_home):
+            raise ValueError(f"HOME must not contain control characters: {os_home!r}")
         candidate = Path(os_home)
         if not candidate.is_absolute():
             raise ValueError(f"home directory {os_home!r} is not absolute")
@@ -130,6 +141,8 @@ def resolve_safe_home(
         raise ValueError(
             f"HOME must not contain non-ASCII-space whitespace: {resolved_str!r}"
         )
+    if _has_unsafe_control_char(resolved_str):
+        raise ValueError(f"HOME must not contain control characters: {resolved_str!r}")
     if not resolved.is_absolute():
         raise ValueError(f"home directory {resolved_str!r} is not absolute")
     return resolved
@@ -144,7 +157,7 @@ def expand_tilde_path_strict(
     """Expand ``~`` strictly against validated ``HOME`` without escaping ``$HOME`` on ``~//<abs>``.
 
     Raises:
-      - ``ValueError``: NUL byte, empty/whitespace/relative/leading-space ``HOME``, or unexpanded/non-absolute ``~`` result.
+      - ``ValueError``: NUL byte, C0/DEL control character, empty/whitespace/relative/leading-space ``HOME``, or unexpanded/non-absolute ``~`` result.
       - ``RuntimeError`` / ``OSError``: OS/pwd failure when expanding an explicit ``~user`` prefix (e.g. unknown user).
     """
     raw_text = os.fspath(raw_value)
@@ -152,6 +165,8 @@ def expand_tilde_path_strict(
         raise ValueError(f"path must be a string or Path, got {type(raw_value).__name__}")
     if "\x00" in raw_text:
         raise ValueError("path must not contain NUL byte")
+    if _has_unsafe_control_char(raw_text):
+        raise ValueError(f"path must not contain control characters: {raw_text!r}")
     if raw_text == "~":
         return resolve_safe_home(env=env, home=home)
     if raw_text.startswith(("~/", "~\\")):
@@ -166,6 +181,10 @@ def expand_tilde_path_strict(
         if any(ch != " " and ch.isspace() for ch in expanded_text):
             raise ValueError(
                 f"expanded path must not contain non-ASCII-space whitespace: {expanded_text!r}"
+            )
+        if _has_unsafe_control_char(expanded_text):
+            raise ValueError(
+                f"expanded path must not contain control characters: {expanded_text!r}"
             )
         return expanded
     return Path(raw_text)
@@ -221,13 +240,17 @@ def plugin_dir(base: Path) -> Path:
 def _resolve_raw_env_override(raw: str, var_name: str) -> str | None:
     """Validate an env path override without stripping trailing POSIX ASCII spaces (COLD-R93-B2).
 
-    Non-ASCII whitespace (including pure NBSP ``\\u00a0``) is rejected BEFORE checking
-    blankness so only empty or pure ASCII-space strings fall back as unset.
+    NUL bytes, non-ASCII whitespace (including pure NBSP ``\\u00a0``), and C0/DEL control bytes
+    are rejected BEFORE checking blankness so only empty or pure ASCII-space strings fall back as unset.
     """
+    if "\x00" in raw:
+        raise ValueError(f"{var_name} must not contain NUL byte")
     if any(ch != " " and ch.isspace() for ch in raw):
         raise ValueError(
             f"{var_name} must not contain non-ASCII-space whitespace: {raw!r}"
         )
+    if _has_unsafe_control_char(raw):
+        raise ValueError(f"{var_name} must not contain control characters: {raw!r}")
     if not raw.strip():
         return None
     if raw != raw.lstrip():

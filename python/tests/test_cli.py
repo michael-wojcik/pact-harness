@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1949,25 +1950,94 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
             assert rc_exc_set == cli.EXIT_PROBLEM, cap_exc_set
             assert json.loads(cap_exc_set.out)["errors"]
             # (b) ASCII-space-only PACT_PLUGIN_ROOT="   " -> falls back cleanly to vendor_dir
+            r96_harness_root = cli.find_harness_root()
+            assert r96_harness_root is not None
+            expected_vendor_pr = cli.plugin_dir(
+                r96_harness_root / "vendor" / "pact-plugin"
+            )
             mp_r96_exc.setenv("PACT_PLUGIN_ROOT", "   ")
             res_blank_pr, err_blank_pr, inv_blank_pr = cli._resolve_validated_env_plugin_root(
-                env={"PACT_PLUGIN_ROOT": "   "}, harness_root=cli.find_harness_root()
+                env={"PACT_PLUGIN_ROOT": "   "}, harness_root=r96_harness_root
             )
-            assert res_blank_pr is not None and err_blank_pr is None and inv_blank_pr is False, (
+            assert (
+                res_blank_pr == expected_vendor_pr
+                and err_blank_pr is None
+                and inv_blank_pr is False
+            ), (
                 res_blank_pr,
+                expected_vendor_pr,
                 err_blank_pr,
                 inv_blank_pr,
             )
             # (c) unset PACT_PLUGIN_ROOT -> falls back cleanly to vendor_dir
             mp_r96_exc.delenv("PACT_PLUGIN_ROOT", raising=False)
             res_unset_pr, err_unset_pr, inv_unset_pr = cli._resolve_validated_env_plugin_root(
-                env={}, harness_root=cli.find_harness_root()
+                env={}, harness_root=r96_harness_root
             )
-            assert res_unset_pr is not None and err_unset_pr is None and inv_unset_pr is False, (
+            assert (
+                res_unset_pr == expected_vendor_pr
+                and err_unset_pr is None
+                and inv_unset_pr is False
+            ), (
                 res_unset_pr,
+                expected_vendor_pr,
                 err_unset_pr,
                 inv_unset_pr,
             )
+
+        # (d) R97-TST-N1: _resolve_validated_env_plugin_root except-path post-expand NBSP guard
+        #     (cli_antigravity.py:3714-3720) fails closed when resolve_plugin_root raises
+        #     PermissionError and _expand_cli_tilde_path returns a path containing NBSP.
+        from pact_harness import cli_antigravity as cli_ag_mod
+
+        with monkeypatch.context() as mp_r97_nbsp:
+            def _raise_perm_plugin(*_a: object, **_kw: object) -> Path:
+                raise PermissionError("simulated permission denied")
+
+            mp_r97_nbsp.setattr(cli, "resolve_plugin_root", _raise_perm_plugin)
+            mp_r97_nbsp.setattr(
+                cli_ag_mod,
+                "_expand_cli_tilde_path",
+                lambda _raw, **_kw: (Path("/tmp/post\u00a0exp/plugin"), None),
+            )
+            res_nbsp_pr, err_nbsp_pr, inv_nbsp_pr = cli._resolve_validated_env_plugin_root(
+                env={"PACT_PLUGIN_ROOT": "/tmp/clean-plugin"},
+                harness_root=r96_harness_root,
+            )
+            assert res_nbsp_pr is None and inv_nbsp_pr is True, (
+                res_nbsp_pr,
+                err_nbsp_pr,
+                inv_nbsp_pr,
+            )
+            assert (
+                err_nbsp_pr is not None
+                and "non-ASCII-space whitespace" in err_nbsp_pr
+                and "\\xa0" in err_nbsp_pr
+            ), err_nbsp_pr
+
+        # R97-SEC-N1: _resolve_cli_state_root rejects post-tilde-expansion control chars
+        # (\x07, \x1f) with EXIT_USAGE and "control" in stderr (parity with cli_antigravity.py:3810).
+        for ctrl_lbl, ctrl_path in (
+            ("bel", Path("/tmp/post\x07exp/state")),
+            ("unit_sep", Path("/tmp/post\x1fexp/state")),
+        ):
+            with monkeypatch.context() as mp_r97_ctrl:
+                mp_r97_ctrl.setattr(
+                    cli, "expand_tilde_path_strict", lambda _val, _p=ctrl_path: _p
+                )
+                sr_path, sr_rc = cli._resolve_cli_state_root("~/state")
+                cap_sr_ctrl = capsys.readouterr()
+                assert sr_path is None and sr_rc == cli.EXIT_USAGE, (
+                    ctrl_lbl,
+                    sr_path,
+                    sr_rc,
+                    cap_sr_ctrl,
+                )
+                assert "control" in cap_sr_ctrl.err.lower(), (ctrl_lbl, cap_sr_ctrl.err)
+                assert "\x07" not in cap_sr_ctrl.err and "\x1f" not in cap_sr_ctrl.err, (
+                    ctrl_lbl,
+                    cap_sr_ctrl.err,
+                )
 
         # Global install/doctor/uninstall on trailing-space --antigravity-home (sibling untouched)
         rc_r95_g_inst = cli.main(
@@ -2094,6 +2164,277 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         cap_sib_sym = capsys.readouterr()
         assert rc_sib_sym == cli.EXIT_OK, cap_sib_sym
         assert json.loads(cap_sib_sym.out)["errors"] == []
+
+        # COLD-R98-N1 + R97-TST-N2: consecutive ASCII spaces are preserved verbatim across
+        # mcp_config.json --state-root/--plugin-root/env.PACT_HOME, pact-config.json stateRoot,
+        # and sibling _sanitize_diagnostic_text sites (--state-root, --target, --antigravity-home,
+        # PACT_HOME, ANTIGRAVITY_CONFIG_DIR).
+        r97_plugin_dir = r95_fresh_agy / "plugins" / "pact"
+        r97_mcp_path = r97_plugin_dir / "mcp_config.json"
+        r97_cfg_path = r97_plugin_dir / "pact-config.json"
+        r97_orig_mcp_text = r97_mcp_path.read_text(encoding="utf-8")
+        r97_orig_cfg_text = r97_cfg_path.read_text(encoding="utf-8")
+        r97_orig_mcp = json.loads(r97_orig_mcp_text)
+        r97_orig_cfg = json.loads(r97_orig_cfg_text)
+        r97_spaced_path = "  /tmp/My  Work  "
+        try:
+            # (1) mcp_config.json --state-root "  /tmp/My  Work  " (cli_antigravity.py:2707)
+            mcp_bad_sr = json.loads(r97_orig_mcp_text)
+            sr_args = list(mcp_bad_sr["mcpServers"]["pact"]["args"])
+            if "--state-root" in sr_args:
+                sr_args[sr_args.index("--state-root") + 1] = r97_spaced_path
+            else:
+                sr_args.extend(["--state-root", r97_spaced_path])
+            mcp_bad_sr["mcpServers"]["pact"]["args"] = sr_args
+            r97_mcp_path.write_text(json.dumps(mcp_bad_sr, indent=2) + "\n", encoding="utf-8")
+            rc_mcp_sr = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_mcp_sr = capsys.readouterr()
+            assert rc_mcp_sr == cli.EXIT_PROBLEM, cap_mcp_sr
+            doc_mcp_sr = json.loads(cap_mcp_sr.out)
+            assert any(
+                e.startswith("antigravity_mcp_args_invalid:")
+                and f"{r97_spaced_path!r}" in e
+                for e in doc_mcp_sr["errors"]
+            ), doc_mcp_sr["errors"]
+
+            # (2) mcp_config.json --plugin-root "  /tmp/My  Work  " (cli_antigravity.py:2674)
+            mcp_bad_pr = json.loads(r97_orig_mcp_text)
+            pr_args = list(mcp_bad_pr["mcpServers"]["pact"]["args"])
+            if "--plugin-root" in pr_args:
+                pr_args[pr_args.index("--plugin-root") + 1] = r97_spaced_path
+            else:
+                pr_args.extend(["--plugin-root", r97_spaced_path])
+            mcp_bad_pr["mcpServers"]["pact"]["args"] = pr_args
+            r97_mcp_path.write_text(json.dumps(mcp_bad_pr, indent=2) + "\n", encoding="utf-8")
+            rc_mcp_pr = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_mcp_pr = capsys.readouterr()
+            assert rc_mcp_pr == cli.EXIT_PROBLEM, cap_mcp_pr
+            doc_mcp_pr = json.loads(cap_mcp_pr.out)
+            assert any(
+                e.startswith("antigravity_mcp_plugin_root_missing:")
+                and f"{r97_spaced_path!r}" in e
+                for e in doc_mcp_pr["errors"]
+            ), doc_mcp_pr["errors"]
+
+            # (3) mcp_config.json env.PACT_HOME "  /tmp/My  Work  " (cli_antigravity.py:953)
+            mcp_bad_env = json.loads(r97_orig_mcp_text)
+            mcp_bad_env["mcpServers"]["pact"].setdefault("env", {})["PACT_HOME"] = r97_spaced_path
+            r97_mcp_path.write_text(json.dumps(mcp_bad_env, indent=2) + "\n", encoding="utf-8")
+            rc_mcp_env = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_mcp_env = capsys.readouterr()
+            assert rc_mcp_env == cli.EXIT_PROBLEM, cap_mcp_env
+            doc_mcp_env = json.loads(cap_mcp_env.out)
+            assert any(
+                e.startswith("antigravity_mcp_env_unsafe:")
+                and f"{r97_spaced_path!r}" in e
+                for e in doc_mcp_env["errors"]
+            ), doc_mcp_env["errors"]
+
+            # (4) pact-config.json stateRoot "  /tmp/My  Work  " (cli_antigravity.py:2201/2263)
+            r97_mcp_path.write_text(
+                json.dumps(r97_orig_mcp, indent=2) + "\n", encoding="utf-8"
+            )
+            r97_cfg_path.write_text(
+                json.dumps({**r97_orig_cfg, "stateRoot": r97_spaced_path}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            rc_cfg_sr = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_cfg_sr = capsys.readouterr()
+            assert rc_cfg_sr == cli.EXIT_PROBLEM, cap_cfg_sr
+            doc_cfg_sr = json.loads(cap_cfg_sr.out)
+            assert any(
+                e.startswith("antigravity_config_invalid:")
+                and f"{r97_spaced_path!r}" in e
+                for e in doc_cfg_sr["errors"]
+            ), doc_cfg_sr["errors"]
+        finally:
+            r97_mcp_path.write_text(r97_orig_mcp_text, encoding="utf-8")
+            r97_cfg_path.write_text(r97_orig_cfg_text, encoding="utf-8")
+
+        # (5) Sibling --state-root, --target, and --antigravity-home exception display sites
+        #     (preflight + install_antigravity/uninstall_antigravity _sanitize_diagnostic_text).
+        for flag_lbl, argv_bad, expected_frag in (
+            (
+                "state_root_leading",
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(r95_fresh_agy),
+                    "--state-root",
+                    r97_spaced_path,
+                    "--no-skills",
+                    "--json",
+                ],
+                f"{r97_spaced_path!r}",
+            ),
+            (
+                "state_root_dot_exc",
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(r95_fresh_agy),
+                    "--state-root",
+                    "/tmp/My  Work/../bad",
+                    "--no-skills",
+                    "--json",
+                ],
+                "/tmp/My  Work/../bad",
+            ),
+            (
+                "target_leading",
+                [
+                    "install",
+                    "antigravity",
+                    "--scope",
+                    "workspace",
+                    "--target",
+                    r97_spaced_path,
+                    "--no-skills",
+                    "--json",
+                ],
+                f"{r97_spaced_path!r}",
+            ),
+            (
+                "agy_home_leading",
+                [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    r97_spaced_path,
+                    "--no-skills",
+                    "--json",
+                ],
+                f"{r97_spaced_path!r}",
+            ),
+        ):
+            rc_fl = cli.main(argv_bad)
+            cap_fl = capsys.readouterr()
+            assert rc_fl == cli.EXIT_PROBLEM, (flag_lbl, cap_fl)
+            assert expected_frag in cap_fl.err, (flag_lbl, expected_frag, cap_fl.err)
+
+        # Install / uninstall runtime AntigravityInstallError paths (_cmd_install/uninstall_antigravity)
+        r97_target_file = tmp_path / "r97-target  file"
+        r97_target_file.write_text("not-a-dir\n", encoding="utf-8")
+        rc_t_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--scope",
+                "workspace",
+                "--target",
+                str(r97_target_file),
+                "--no-skills",
+                "--json",
+            ]
+        )
+        cap_t_inst = capsys.readouterr()
+        assert rc_t_inst == cli.EXIT_PROBLEM, cap_t_inst
+        assert "r97-target  file" in cap_t_inst.err, cap_t_inst.err
+
+        r97_target_un = tmp_path / "r97-target  un"
+        (r97_target_un / ".agents" / "plugins").mkdir(parents=True)
+        (r97_target_un / ".agents" / "plugins" / "pact").write_text("file\n", encoding="utf-8")
+        rc_t_un = cli.main(
+            [
+                "uninstall",
+                "antigravity",
+                "--scope",
+                "workspace",
+                "--target",
+                str(r97_target_un),
+                "--json",
+            ]
+        )
+        cap_t_un = capsys.readouterr()
+        assert rc_t_un == cli.EXIT_PROBLEM, cap_t_un
+        assert "r97-target  un" in cap_t_un.err, cap_t_un.err
+
+        r97_agy_file = tmp_path / "r97-agy  file"
+        r97_agy_file.write_text("not-a-dir\n", encoding="utf-8")
+        rc_a_inst = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(r97_agy_file),
+                "--no-skills",
+                "--json",
+            ]
+        )
+        cap_a_inst = capsys.readouterr()
+        assert rc_a_inst == cli.EXIT_PROBLEM, cap_a_inst
+        assert "r97-agy  file" in cap_a_inst.err, cap_a_inst.err
+
+        r97_agy_un = tmp_path / "r97-agy  un"
+        (r97_agy_un / "plugins").mkdir(parents=True)
+        (r97_agy_un / "plugins" / "pact").write_text("file\n", encoding="utf-8")
+        rc_a_un = cli.main(
+            [
+                "uninstall",
+                "antigravity",
+                "--antigravity-home",
+                str(r97_agy_un),
+                "--json",
+            ]
+        )
+        cap_a_un = capsys.readouterr()
+        assert rc_a_un == cli.EXIT_PROBLEM, cap_a_un
+        assert "r97-agy  un" in cap_a_un.err, cap_a_un.err
+
+        # (6) PACT_HOME and ANTIGRAVITY_CONFIG_DIR + _resolve_validated_state_root exception paths
+        with monkeypatch.context() as mp_r97_env:
+            mp_r97_env.setenv("ANTIGRAVITY_CONFIG_DIR", str(r93_agy))
+            mp_r97_env.setenv("PACT_HOME", r97_spaced_path)
+            rc_ph_sp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_ph_sp = capsys.readouterr()
+            assert rc_ph_sp == cli.EXIT_PROBLEM, cap_ph_sp
+            doc_ph_sp = json.loads(cap_ph_sp.out)
+            assert any(
+                e.startswith("invalid_state_root:") and f"{r97_spaced_path!r}" in e
+                for e in doc_ph_sp["errors"]
+            ), doc_ph_sp["errors"]
+
+            mp_r97_env.delenv("PACT_HOME", raising=False)
+            for agy_env_lbl, agy_env_val, agy_env_frag in (
+                ("leading_spaces", r97_spaced_path, f"{r97_spaced_path!r}"),
+                ("resolve_exc", "/tmp/My  Work/../bad", "/tmp/My  Work/../bad"),
+            ):
+                mp_r97_env.setenv("ANTIGRAVITY_CONFIG_DIR", agy_env_val)
+                rc_ag_sp = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                cap_ag_sp = capsys.readouterr()
+                assert rc_ag_sp == cli.EXIT_PROBLEM, (agy_env_lbl, cap_ag_sp)
+                doc_ag_sp = json.loads(cap_ag_sp.out)
+                assert any(
+                    e.startswith("antigravity_home_invalid:") and agy_env_frag in e
+                    for e in doc_ag_sp["errors"]
+                ), (agy_env_lbl, agy_env_frag, doc_ag_sp["errors"])
+
+            mp_r97_env.delenv("ANTIGRAVITY_CONFIG_DIR", raising=False)
+            from pact_harness import cli_antigravity as cli_ag_r97
+
+            with monkeypatch.context() as mp_sr_home_exc:
+                def _raise_bad_home(*_a: object, **_kw: object) -> Path:
+                    raise ValueError(f"bad home {r97_spaced_path!r}")
+
+                mp_sr_home_exc.setattr(cli_ag_r97, "resolve_safe_home", _raise_bad_home)
+                sr_h_obj, sr_h_err, _, _ = cli_ag_r97._resolve_validated_state_root(
+                    "antigravity", env={"HOME": str(tmp_path)}
+                )
+                assert sr_h_obj is None and sr_h_err is not None
+                assert f"{r97_spaced_path!r}" in sr_h_err, sr_h_err
+
+            with monkeypatch.context() as mp_sr_res_exc:
+                def _raise_bad_sr(*_a: object, **_kw: object) -> Any:
+                    raise ValueError(f"bad state {r97_spaced_path!r}")
+
+                mp_sr_res_exc.setattr(cli, "resolve_state_root", _raise_bad_sr)
+                sr_r_obj, sr_r_err, _, _ = cli_ag_r97._resolve_validated_state_root(
+                    "antigravity", env={"HOME": str(tmp_path)}
+                )
+                assert sr_r_obj is None and sr_r_err is not None
+                assert f"{r97_spaced_path!r}" in sr_r_err, sr_r_err
 
 
 def test_cli_antigravity_hook_bad_flags_fail_closed_and_help_still_works(

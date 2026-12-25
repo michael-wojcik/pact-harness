@@ -102,7 +102,7 @@
         "python/tests/test_docs_unsupported.py (Antigravity UNSUPPORTED_EVENTS binding for SubagentStop)",
         "docs/platforms/antigravity.md (Antigravity hooks.json does not expose SubagentStop)"
       ],
-      "honestLimit": "No native SubagentStop hook exists; child Stop fires on every idle turn, so validate_handoff.py stays disabled and MCP pact_task_update owns durable 6-field HANDOFF validation and agent_handoff journaling.",
+      "honestLimit": "No native SubagentStop hook exists; child Stop fires on every idle turn, so validate_handoff.py stays disabled and MCP pact_task_update owns durable 6-field HANDOFF format validation (5 required keys with non-empty produced; reasoning_chain optional) and agent_handoff journaling.",
       "status": "declared-unsupported"
     },
     "event.agent.idle": {

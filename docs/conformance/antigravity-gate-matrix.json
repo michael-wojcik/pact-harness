@@ -412,7 +412,7 @@
       "mode": "shadow",
       "parity": "blocked",
       "witness": [
-        "python/tests/test_antigravity_board.py (MCP pact_task_update validates 6-field HANDOFF metadata and writes canonical agent_handoff journal events)"
+        "python/tests/test_antigravity_board.py (MCP pact_task_update validates the 6-field HANDOFF format (5 required keys with non-empty produced; reasoning_chain optional) and writes canonical agent_handoff journal events)"
       ],
       "sideEffects": [
         "session journal validation event on Claude Code; disabled on Antigravity"

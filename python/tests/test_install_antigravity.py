@@ -5347,7 +5347,7 @@ def test_r11_s2_preflight_install_destination_is_read_only_and_catches_all_colli
     # 4) Planted regular-file collisions on EVERY generated subdir and dir/symlink collisions on generated files
     base_home = tmp_path / "collision-home"
     installed = install_antigravity(source, scope="global", antigravity_home=base_home)
-    plugin_dir = installed.plugin_dir
+    assert installed.plugin_dir == base_home / "plugins" / PLUGIN_NAME and installed.plugin_dir.is_dir()
 
     for subdir_name in ("assets", "scripts", "rules", "protocols", "reference", "agents", "skills"):
         col_home = tmp_path / f"col-dir-{subdir_name}"
@@ -5977,8 +5977,6 @@ def test_r15_s4_workspace_pact_plugin_root_guidance_in_rules_and_wrapped_skill(
     tmp_path: Path,
 ) -> None:
     """R15-S4: workspace installs document PACT_PLUGIN_ROOT in rules/AGENTS.md and wrapped skills referencing ${PACT_PLUGIN_ROOT}, with zero host-path leaks."""
-    from pact_harness.install.antigravity import _render_wrapped_skill_md
-
     source = pin_plugin_root()
     workspace = tmp_path / "ws-r15-s4"
     workspace.mkdir(parents=True, exist_ok=True)

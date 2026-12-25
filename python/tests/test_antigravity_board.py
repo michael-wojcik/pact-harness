@@ -247,7 +247,8 @@ def test_full_lifecycle_via_call_board_tool_and_canonical_journal(tmp_path: Path
     )
     coder["actor"]["token"] = readded["token"]
 
-    # High-variety Task A/B teachback and 6-field HANDOFF validation.
+    # High-variety Task A/B teachback and 6-field HANDOFF format validation
+    # (5 required keys with non-empty produced; reasoning_chain optional).
     _ok(
         call_board_tool(
             "pact_task_create",
@@ -311,6 +312,32 @@ def test_full_lifecycle_via_call_board_tool_and_canonical_journal(tmp_path: Path
         ),
         "invalid_handoff",
     )
+    # COLD-R98-S1: exact HANDOFF validation boundaries —
+    # (a) omitting any of the 5 required keys is rejected,
+    # (b) empty/whitespace-only produced is rejected.
+    for missing_key in ("produced", "decisions", "uncertainty", "integration", "open_questions"):
+        missing_payload = _handoff("missing-required")
+        missing_payload.pop(missing_key)
+        missing_err = _error(
+            call_board_tool(
+                "pact_task_update",
+                {**coder, "task_id": "task-b", "metadata": {"handoff": missing_payload}},
+                options,
+            ),
+            "invalid_handoff",
+        )
+        assert missing_key in missing_err["message"]
+    for blank_produced in ("", "   \t\n  "):
+        blank_payload = {**_handoff("blank-produced"), "produced": blank_produced}
+        blank_err = _error(
+            call_board_tool(
+                "pact_task_update",
+                {**coder, "task_id": "task-b", "metadata": {"handoff": blank_payload}},
+                options,
+            ),
+            "invalid_handoff",
+        )
+        assert "produced" in blank_err["message"]
     _ok(
         call_board_tool(
             "pact_task_update",
@@ -357,6 +384,51 @@ def test_full_lifecycle_via_call_board_tool_and_canonical_journal(tmp_path: Path
     assert [msg["id"] for msg in inbox["messages"]] == [sent["id"]]
     _ok(call_board_tool("pact_message_ack", {**lead, "message_ids": [sent["id"]]}, options))
     assert _ok(call_board_tool("pact_message_list", lead, options))["messages"] == []
+
+    # COLD-R98-S1 (c): submitting the 5 required keys with reasoning_chain omitted
+    # and empty strings on non-produced keys is accepted and writes canonical agent_handoff.
+    _ok(
+        call_board_tool(
+            "pact_task_create",
+            {
+                **lead,
+                "task_id": "task-c",
+                "subject": "Verify optional reasoning_chain HANDOFF boundary",
+                "description": "Accept 5 required keys with non-empty produced and omitted reasoning_chain",
+                "owner": "coder",
+                "blockedBy": ["task-a"],
+            },
+            options,
+        )
+    )
+    _ok(call_board_tool("pact_task_update", {**coder, "task_id": "task-c", "status": "in_progress"}, options))
+    minimal_handoff = {
+        "produced": "Produced minimal 5-key handoff",
+        "decisions": "",
+        "uncertainty": "",
+        "integration": "",
+        "open_questions": "",
+    }
+    _ok(
+        call_board_tool(
+            "pact_task_update",
+            {**coder, "task_id": "task-c", "metadata": {"handoff": minimal_handoff}},
+            options,
+        )
+    )
+    accepted_c = _ok(
+        call_board_tool("pact_task_update", {**lead, "task_id": "task-c", "status": "completed"}, options)
+    )
+    assert accepted_c["task"]["accepted"] is True
+    updated_events = [json.loads(line) for line in journal_path.read_text(encoding="utf-8").splitlines()]
+    task_c_handoffs = [
+        event
+        for event in updated_events
+        if event["type"] == "agent_handoff" and event["task_id"] == "task-c"
+    ]
+    assert len(task_c_handoffs) == 1
+    assert task_c_handoffs[0]["handoff"] == minimal_handoff
+    assert "reasoning_chain" not in task_c_handoffs[0]["handoff"]
 
 
 def test_drain_and_acknowledge_session_roundtrip_antigravity(tmp_path: Path) -> None:

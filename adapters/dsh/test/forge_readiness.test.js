@@ -649,6 +649,8 @@ test('the bridge and Python resolve one state root from the same environment', (
     { label: 'whitespace-only ASCII PACT_HOME is absent', env: { PACT_HOME: '   ' } },
     { label: 'PACT_HOME set', env: { PACT_HOME: custom } },
     { label: 'PACT_HOME preserves trailing ASCII space', env: { PACT_HOME: custom + ' ' } },
+    { label: 'PACT_HOME U+FEFF BOM parity (not Python str.isspace)', env: { PACT_HOME: custom + '\ufeff' } },
+    { label: 'bare tilde expands to home', env: { PACT_HOME: '~' } },
     { label: 'tilde expands against home', env: { PACT_HOME: '~/state' } },
     { label: 'tilde PACT_HOME preserves trailing ASCII space', env: { PACT_HOME: '~/state ' } },
     // Match pact_harness.paths._expanded (and POSIX expanduser): strip leading
@@ -676,28 +678,44 @@ test('the bridge and Python resolve one state root from the same environment', (
       }).replace(/\r?\n$/, '');
       assert.equal(resolveStateRoot({ env: item.env, home }), expected, item.label);
     }
+    // COLD-R98-S2: U+FEFF BOM is not Python str.isspace(); JS and Python agree on home as well.
+    const bomHome = home + '\ufeff';
+    for (const envCase of [{}, { PACT_HOME: '~' }]) {
+      const expectedBom = execFileSync(python, ['-c', script, JSON.stringify(envCase), bomHome], {
+        encoding: 'utf8',
+        env: { ...baseChildEnv, HOME: bomHome, ...envCase },
+      }).replace(/\r?\n$/, '');
+      assert.equal(
+        resolveStateRoot({ env: envCase, home: bomHome }),
+        expectedBom,
+        'home U+FEFF BOM parity for env=' + JSON.stringify(envCase),
+      );
+    }
   } finally {
     if (previousPactHome === undefined) delete process.env.PACT_HOME;
     else process.env.PACT_HOME = previousPactHome;
   }
 
-  // COLD-R94-S2 / COLD-R95-S1 / R95-COD-S2 / R95-SEC-N1 / R95-TST-N2: DSH
-  // resolveStateRoot preserves trailing POSIX ASCII spaces verbatim, treats
-  // ASCII-space-only PACT_HOME as absent, rejects leading/non-ASCII whitespace
-  // (including U+001C-U+001F and U+0085 NEL) and unexpandable '~' prefixes in
-  // PACT_HOME, and enforces strict home validation lazily via resolveSafeHome.
+  // COLD-R94-S2 / COLD-R95-S1 / R95-COD-S2 / R95-SEC-N1 / R95-TST-N2 / COLD-R98-S2 / R97-TST-N3:
+  // DSH resolveStateRoot preserves trailing POSIX ASCII spaces verbatim, treats
+  // ASCII-space-only PACT_HOME as absent, rejects C0/DEL controls (\x00-\x1f, \x7f),
+  // leading/non-ASCII whitespace (matching Python's exact 28-codepoint set, excluding U+FEFF),
+  // and ~<user> prefixes in PACT_HOME, and enforces strict home validation lazily via resolveSafeHome.
   assert.equal(resolveStateRoot({ env: { PACT_HOME: custom + ' ' }, home }), custom + ' ');
   assert.equal(resolveStateRoot({ env: { PACT_HOME: '   ' }, home }), path.join(home, '.pact'));
   assert.equal(resolveStateRoot({ env: { PACT_HOME: custom }, home: '' }), custom);
   const badPactHomes = [
-    '\u00a0',
-    custom + '\u00a0',
-    ' ' + custom,
-    custom + '\t',
-    custom + '\u0085',
-    custom + '\u001f',
-    '~ ',
-    '~nosuchuser_r96_xyz/state',
+    { value: '\u00a0', pattern: /PACT_HOME must not contain non-ASCII-space whitespace/ },
+    { value: custom + '\u00a0', pattern: /PACT_HOME must not contain non-ASCII-space whitespace/ },
+    { value: custom + '\u0085', pattern: /PACT_HOME must not contain non-ASCII-space whitespace/ },
+    { value: ' ' + custom, pattern: /PACT_HOME must not have leading whitespace/ },
+    { value: custom + '\x00', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\x07', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\x7f', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\t', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u001f', pattern: /PACT_HOME must not contain control characters/ },
+    { value: '~ ', pattern: /PACT_HOME does not support ~<user> prefixes.*fs-only/ },
+    { value: '~nosuchuser_r96_xyz/state', pattern: /PACT_HOME does not support ~<user> prefixes.*fs-only/ },
   ];
   const rejectScript =
     'import json, sys\n' +
@@ -707,10 +725,14 @@ test('the bridge and Python resolve one state root from the same environment', (
     "    resolve_state_root(adapter='dsh', env=json.loads(sys.argv[1]), home=Path(sys.argv[2]))\n" +
     'except (ValueError, RuntimeError):\n' +
     "    print('REJECTED')\n";
-  for (const bad of badPactHomes) {
+  for (const { value: bad, pattern } of badPactHomes) {
     assert.throws(
       () => resolveStateRoot({ env: { PACT_HOME: bad }, home }),
-      TypeError,
+      (err) => {
+        assert.ok(err instanceof TypeError);
+        assert.match(err.message, pattern);
+        return true;
+      },
       'resolveStateRoot must reject invalid PACT_HOME: ' + JSON.stringify(bad),
     );
     const pyOutcome = execFileSync(
@@ -720,21 +742,42 @@ test('the bridge and Python resolve one state root from the same environment', (
     ).trim();
     assert.equal(pyOutcome, 'REJECTED', 'Python parity rejection for PACT_HOME=' + JSON.stringify(bad));
   }
-  for (const badHome of [
-    '',
-    '   ',
-    ' ' + home,
-    'rel/home',
-    home + '\u00a0',
-    home + '\u0085',
-    home + '\u001f',
-    home + '\x00',
-    123,
-  ]) {
+  // COLD-R98-S2: documented intentional fs-only divergence — JS rejects ~<user>
+  // for BOTH nonexistent users and the current OS user (no getpwnam/subprocesses).
+  const currentUser = os.userInfo().username;
+  for (const userTilde of ['~nosuchuser_r96_xyz/state', `~${currentUser}/state`]) {
+    assert.throws(
+      () => resolveStateRoot({ env: { PACT_HOME: userTilde }, home }),
+      (err) => {
+        assert.ok(err instanceof TypeError);
+        assert.match(err.message, /PACT_HOME does not support ~<user> prefixes.*fs-only/);
+        return true;
+      },
+      'resolveStateRoot must reject ~<user> prefix: ' + JSON.stringify(userTilde),
+    );
+  }
+  const badHomes = [
+    { value: 123, pattern: /home must be a string/ },
+    { value: home + '\x00', pattern: /home must not contain control characters/ },
+    { value: home + '\x07', pattern: /home must not contain control characters/ },
+    { value: home + '\x7f', pattern: /home must not contain control characters/ },
+    { value: home + '\u001f', pattern: /home must not contain control characters/ },
+    { value: home + '\u00a0', pattern: /home must not contain non-ASCII-space whitespace/ },
+    { value: home + '\u0085', pattern: /home must not contain non-ASCII-space whitespace/ },
+    { value: '', pattern: /home must not be empty/ },
+    { value: '   ', pattern: /home must not be empty/ },
+    { value: ' ' + home, pattern: /home must not have leading whitespace/ },
+    { value: 'rel/home', pattern: /home must be an absolute path/ },
+  ];
+  for (const { value: badHome, pattern } of badHomes) {
     for (const envCase of [{}, { PACT_HOME: '~' }, { PACT_HOME: '~/state' }]) {
       assert.throws(
         () => resolveStateRoot({ env: envCase, home: badHome }),
-        TypeError,
+        (err) => {
+          assert.ok(err instanceof TypeError);
+          assert.match(err.message, pattern);
+          return true;
+        },
         `resolveStateRoot must reject invalid home=${JSON.stringify(badHome)} for env=${JSON.stringify(envCase)}`,
       );
     }

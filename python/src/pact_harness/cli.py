@@ -3264,6 +3264,13 @@ def _resolve_cli_state_root(
         )
         return None, EXIT_USAGE
     expanded_str = str(expanded)
+    if _has_unsafe_path_controls(expanded_str):
+        print(
+            f"pact: invalid {flag}: expanded path must not contain NUL or control/bidi characters: "
+            f"{_forge_display_text(expanded_str, bound=240)}",
+            file=sys.stderr,
+        )
+        return None, EXIT_USAGE
     if any(ch != " " and ch.isspace() for ch in expanded_str):
         print(
             f"pact: invalid {flag}: expanded path must not contain non-ASCII-space whitespace: "

@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -4329,9 +4330,6 @@ def test_r58_r59_r60_run_command_cwd_resolution_and_symlink_dotdot_parity(
         #      ENAMETOOLONG) MUST NOT fold lexically via realpath(strict=True); preserves ".."
         #      so PreToolUse denies, PostToolUse stays fail-open, and _trusted_roots excludes it.
         from pact_harness.adapters import antigravity as ag_mod
-        from pact_harness.adapters import antigravity_bridge as bridge_mod
-        from pact_harness.adapters.base import AdapterContext
-        from pact_harness.mcp import board as board_mod
 
         (r59_dirty / "file.txt").write_text("not a dir\n", encoding="utf-8")
         (r59_clean_repo / "README.md").write_text("clean readme\n", encoding="utf-8")
@@ -22043,9 +22041,10 @@ def test_cycle43_r43_c_s2_non_boolean_continuation_active_string_false_does_not_
         state_root=state_root,
         warm_worker=False,
     )
-    blocking_eval = lambda _ev: [
-        Directive.block("background task still running", gate="stop_background_gate")
-    ]
+    def blocking_eval(_ev: Any) -> list[Directive]:
+        return [
+            Directive.block("background task still running", gate="stop_background_gate")
+        ]
 
     for non_true_val in ("false", "False", "0", "", 0, 1, [], {}, None, False):
         frame = _base_frame(
@@ -26745,6 +26744,39 @@ def test_r52_to_r67_state_root_bad_home_tilde_containment_and_bridge_env_overrid
         mp_s5.chdir(r95_nbsp_dir)
         assert bridge_mod.is_clean_hook_help_request([*s5_argv, "--help"]) is False
 
+    # (6) R97-SEC-S1: Shadowed symlink-loop / unresolvable OSError --config followed by a valid
+    #     mode="off" --config MUST emit deny in BOTH healthy run_cli_hook AND broken-import -I
+    #     stdlib shim fallback (1:1 parity with _validate_cli_config_value).
+    r97_loop_dir = tmp_path / "r97-loop-dir"
+    r97_loop_dir.mkdir()
+    r97_loop_a = r97_loop_dir / "loop_a"
+    r97_loop_b = r97_loop_dir / "loop_b"
+    r97_loop_a.symlink_to(r97_loop_b)
+    r97_loop_b.symlink_to(r97_loop_a)
+    r97_loop_cfg = r97_loop_a / "sub" / "pact-config.json"
+    s6_argv = [
+        "--event",
+        "PreToolUse",
+        "--config",
+        str(r97_loop_cfg),
+        "--config",
+        str(r95_good_cfg),
+    ]
+    s6_h, s6_b = _run_both_shims(shim_script_r94, s6_argv)
+    assert s6_h["decision"] == "deny" and s6_b["decision"] == "deny", (s6_h, s6_b)
+    assert bridge_mod.is_clean_hook_help_request([*s6_argv, "--help"]) is False
+    assert shim_mod._safe_expand_config_path(str(r97_loop_cfg)) is None
+    loop_cfg_err = bridge_mod._validate_cli_config_value(str(r97_loop_cfg))
+    assert loop_cfg_err is not None, loop_cfg_err
+    with monkeypatch.context() as mp_eloop:
+        def _raise_eloop_resolve(_self: Path, strict: bool = False) -> Path:
+            raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+
+        mp_eloop.setattr(shim_mod.Path, "resolve", _raise_eloop_resolve)
+        assert shim_mod._safe_expand_config_path("/tmp/clean/pact-config.json") is None
+        eloop_err = bridge_mod._validate_cli_config_value("/tmp/clean/pact-config.json")
+        assert eloop_err is not None and "invalid --config path" in eloop_err, eloop_err
+
     # Direct ablation-proof checks for ~user NBSP, Path.home() NBSP, and post-expand --config NBSP.
     with monkeypatch.context() as mp_user:
         mp_user.setattr(
@@ -26763,16 +26795,27 @@ def test_r52_to_r67_state_root_bad_home_tilde_containment_and_bridge_env_overrid
         mp_cfg_post.setattr(
             shim_mod,
             "_expand_tilde_strict",
-            lambda _raw: Path("/tmp/post\u00a0exp/pact-config.json"),
+            lambda _raw: Path("/tmp/postexp/pact\u00a0config.json"),
         )
         assert shim_mod._safe_expand_config_path("~/pact-config.json") is None
         mp_cfg_post.setattr(
             bridge_mod,
             "_expand_path_strict",
-            lambda _raw, **_kw: Path("/tmp/post\u00a0exp/pact-config.json"),
+            lambda _raw, **_kw: Path("/tmp/postexp/pact\u00a0config.json"),
         )
         post_cfg_err = bridge_mod._validate_cli_config_value("~/pact-config.json")
         assert post_cfg_err is not None and "non-ASCII-space whitespace" in post_cfg_err
+
+    # R97-TST-S2: direct unmocked clean-parent / basename-NBSP checks so raw_val guards
+    # are genuinely ablation-proof without resolved_parent masking them.
+    assert shim_mod._safe_expand_config_path("/tmp/clean/pact\u00a0config.json") is None
+    raw_basename_cfg_err = bridge_mod._validate_cli_config_value(
+        "/tmp/clean/pact\u00a0config.json"
+    )
+    assert (
+        raw_basename_cfg_err is not None
+        and "non-ASCII-space whitespace" in raw_basename_cfg_err
+    ), raw_basename_cfg_err
 
     # ~//<abs> containment strictly inside $HOME + R53-C-S2 simulation path resolution hardening
     good_home = tmp_path / "good-home-r52"

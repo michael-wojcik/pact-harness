@@ -460,6 +460,8 @@ def _expand_path_strict(
     try:
         return expand_tilde_path_strict(raw_text, env=env)
     except ValueError as exc:
+        if "control" in str(exc).lower():
+            raise ValueError(f"invalid {label} path: {exc}") from exc
         raise ValueError(
             f"invalid {label} path: unexpandable home prefix {raw_text!r}"
         ) from exc

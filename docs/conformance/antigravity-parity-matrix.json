@@ -66,7 +66,7 @@
     },
     "board-replacement": {
       "disposition": "replace-with-mcp-board",
-      "mitigation": "Antigravity has no native TaskCreate/TaskUpdate board or SubagentStop/TaskCompleted hooks. The generalized MCP PACT Board (namespace='antigravity' under PACT_HOME/antigravity/board/) enforces teachback, 6-field HANDOFF, lead acceptance, canonical session-journal.jsonl emission, and safe adoption of bridge-mirrored teams, with post-stdout-flush hook message drain/ack.",
+      "mitigation": "Antigravity has no native TaskCreate/TaskUpdate board or SubagentStop/TaskCompleted hooks. The generalized MCP PACT Board (namespace='antigravity' under PACT_HOME/antigravity/board/) enforces teachback, 6-field HANDOFF format validation (5 required keys with non-empty produced; reasoning_chain optional), lead acceptance, canonical session-journal.jsonl emission, and safe adoption of bridge-mirrored teams, with post-stdout-flush hook message drain/ack.",
       "witnesses": [
         "python/tests/test_antigravity_board.py",
         "python/tests/test_state_contract.py"
@@ -192,7 +192,7 @@
     {"module": "task_lifecycle_gate", "applicability": "run", "behavior": "PostToolUse:TaskCreate|TaskUpdate matcher declared unsupported (UNSUPPORTED_TOOLS); MCP PACT board enforces task lifecycle invariants directly", "policy": "board-replacement"},
     {"module": "teammate_idle", "applicability": "disable", "behavior": "TeammateIdle is declared unsupported; use native send_message and PostInvocation/PreInvocation MCP board drain", "policy": "disabled-unsupported-event"},
     {"module": "track_files", "applicability": "run", "behavior": "tracks Edit/Write/Bash mutations and Probe C non-zero Bash failures in PostToolUse/PostToolUseFailure", "policy": "observation-only"},
-    {"module": "validate_handoff", "applicability": "disable", "behavior": "SubagentStop is declared unsupported; MCP PACT board pact_task_update validates 6-field HANDOFF metadata durably and journals agent_handoff", "policy": "board-replacement"},
+    {"module": "validate_handoff", "applicability": "disable", "behavior": "SubagentStop is declared unsupported; MCP PACT board pact_task_update validates the 6-field HANDOFF format (5 required keys with non-empty produced; reasoning_chain optional) durably and journals agent_handoff", "policy": "board-replacement"},
     {"module": "wait_filler_gate", "applicability": "run", "behavior": "runs on PreToolUse:Bash in shadow pending P3 direct verdict witness", "policy": "gate-certified"},
     {"module": "worktree_guard", "applicability": "run", "behavior": "runs on PreToolUse:Edit|Write in shadow; upstream sibling-prefix/resolution holes remain blocked", "policy": "gate-certified"}
   ],
@@ -220,7 +220,7 @@
     },
     {
       "vendoredHook": "validate_handoff",
-      "replacement": "pact_task_update 6-field HANDOFF schema validation + canonical journal + post-stdout board message drain/ack",
+      "replacement": "pact_task_update 6-field HANDOFF format validation (5 required keys with non-empty produced; reasoning_chain optional) + canonical journal + post-stdout board message drain/ack",
       "witness": "python/tests/test_antigravity_board.py"
     }
   ],

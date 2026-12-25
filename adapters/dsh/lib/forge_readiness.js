@@ -26,15 +26,18 @@ export const PROBE_TIMEOUT_MS = 5000;
 export const NOT_APPLICABLE_DELAY_MS = 500;
 
 const PROVIDER_STATES = new Set(['ready', 'unauthenticated', 'unavailable']);
-// Matches Python's `ch != " " and ch.isspace()` (including C0 FS/GS/RS/US \x1c-\x1f and NEL \x85).
-const NON_ASCII_SPACE_WS = /[^\S ]|[\x1c-\x1f\x85]/;
-const UNSAFE_HOME_CONTROLS = /[\x00-\x1f\x7f]/;
+// Matches Python's exact 28-codepoint `ch != " " and ch.isspace()` set (excludes U+FEFF BOM).
+const NON_ASCII_SPACE_WS = /[\t\n\v\f\r\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+const UNSAFE_PATH_CONTROLS = /[\x00-\x1f\x7f]/;
 
 /**
  * The bridge-side twin of pact_harness.paths.resolve_state_root (adapter dsh).
  *
  * The agreement with the Python truth covers ENV-DERIVED resolution: PACT_HOME
- * (an empty value is absent), then ~/.pact, with '~' expanding against home.
+ * (an empty value is absent), then ~/.pact, with bare '~' and '~/...' ('~\...')
+ * expanding against home. Named '~<user>' prefixes (including existing OS users)
+ * are intentionally rejected because this bridge module stays fs-only without
+ * getpwnam lookups or subprocesses (unlike Python's Path.expanduser()).
  * An explicit plugin config.stateRoot has no Python twin: a deployment that sets
  * it must also give the doctor the same PACT_HOME or the doctor reads another
  * state root. The witness asserts the env half only and does not claim more.
@@ -53,7 +56,7 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home } = 
     if (typeof candidate !== 'string') {
       throw new TypeError('pact-dsh: home must be a string');
     }
-    if (UNSAFE_HOME_CONTROLS.test(candidate)) {
+    if (UNSAFE_PATH_CONTROLS.test(candidate)) {
       throw new TypeError('pact-dsh: home must not contain control characters');
     }
     if (NON_ASCII_SPACE_WS.test(candidate)) {
@@ -80,6 +83,9 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home } = 
     return configStateRoot;
   }
   const rawEnv = typeof env.PACT_HOME === 'string' ? env.PACT_HOME : '';
+  if (UNSAFE_PATH_CONTROLS.test(rawEnv)) {
+    throw new TypeError('pact-dsh: PACT_HOME must not contain control characters');
+  }
   if (NON_ASCII_SPACE_WS.test(rawEnv)) {
     throw new TypeError('pact-dsh: PACT_HOME must not contain non-ASCII-space whitespace');
   }
@@ -104,7 +110,9 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home } = 
     return tail ? path.join(homeText, tail) : homeText;
   }
   if (raw.startsWith('~')) {
-    throw new TypeError('pact-dsh: PACT_HOME has unsupported tilde prefix');
+    throw new TypeError(
+      'pact-dsh: PACT_HOME does not support ~<user> prefixes (only "~" and "~/..." are expanded fs-only without getpwnam/subprocesses)',
+    );
   }
   return raw;
 }

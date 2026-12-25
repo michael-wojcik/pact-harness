@@ -169,7 +169,7 @@ def _safe_expand_config_path(raw_val: str) -> Path | None:
             None if expanded.parent.is_symlink() else expanded.resolve().parent
         )
     except (OSError, RuntimeError, ValueError):
-        resolved_parent = expanded.parent
+        return None
     if resolved_parent is not None:
         parent_str = str(resolved_parent)
         if _UNSAFE_PATH_CONTROL_RE.search(parent_str) or _has_non_ascii_whitespace(parent_str):

@@ -46,6 +46,31 @@ def test_pact_home_wins(tmp_path: Path) -> None:
             paths.dev_link_file(env={"PACT_HOME": bad_val})
         assert paths.read_dev_link(env={"PACT_HOME": bad_val}) is None
 
+    # COLD-R98-S2: reject C0/DEL control bytes (\x00, \x07, \x7f) on PACT_HOME and
+    # expand_tilde_path_strict while keeping U+FEFF (not Python str.isspace) accepted.
+    for ctrl_ch, expected_msg in (
+        ("\x00", "must not contain NUL byte"),
+        ("\x07", "must not contain control characters"),
+        ("\x7f", "must not contain control characters"),
+    ):
+        bad_ctrl = f"{tmp_path / 'custom'}{ctrl_ch}"
+        with pytest.raises(ValueError, match=expected_msg):
+            paths.resolve_state_root(adapter="antigravity", env={"PACT_HOME": bad_ctrl}, home=tmp_path)
+        with pytest.raises(ValueError, match=expected_msg):
+            paths.dev_link_file(env={"PACT_HOME": bad_ctrl})
+        assert paths.read_dev_link(env={"PACT_HOME": bad_ctrl}) is None
+        with pytest.raises(ValueError, match=expected_msg):
+            paths.expand_tilde_path_strict(bad_ctrl, home=tmp_path)
+        with pytest.raises(ValueError, match=expected_msg):
+            paths.expand_tilde_path_strict(f"~/state{ctrl_ch}", home=tmp_path)
+    bom_state = tmp_path / "custom\ufeff"
+    assert (
+        paths.resolve_state_root(
+            adapter="dsh", env={"PACT_HOME": str(bom_state)}, home=tmp_path
+        ).path
+        == bom_state
+    )
+
     # Cold r94 OQ #2: PACT_DEV_LINK shares _resolve_raw_env_override() semantics.
     trailing_dev_link = tmp_path / "dev-link.json "
     assert paths.dev_link_file(env={"PACT_DEV_LINK": str(trailing_dev_link)}) == trailing_dev_link
@@ -378,6 +403,45 @@ def test_plugin_root_override_wins(
         mp_user.setattr(paths.os.path, "expanduser", lambda _raw: f"{tmp_path}\u00a0/state")
         with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
             paths.expand_tilde_path_strict("~alice/state", env={"HOME": str(explicit_home)})
+
+    # COLD-R98-S2: reject C0/DEL control bytes (\x00, \x07, \x7f) across all 4
+    # resolve_safe_home branches, resolve_state_root, and expand_tilde_path_strict.
+    for ctrl_ch, expected_msg in (
+        ("\x00", "must not contain NUL byte"),
+        ("\x07", "must not contain control characters"),
+        ("\x7f", "must not contain control characters"),
+    ):
+        ctrl_home = f"{tmp_path}{ctrl_ch}"
+        with pytest.raises(ValueError, match=expected_msg):
+            paths.resolve_safe_home(home=ctrl_home)
+        with pytest.raises(ValueError, match=expected_msg):
+            paths.resolve_safe_home(env={"HOME": ctrl_home})
+        with pytest.raises(ValueError, match=expected_msg):
+            paths.resolve_state_root(adapter="antigravity", env={"HOME": ctrl_home})
+        with pytest.raises(ValueError, match=expected_msg):
+            paths.expand_tilde_path_strict("~/state", env={"HOME": ctrl_home})
+        with monkeypatch.context() as mp_env_ctrl:
+            mp_env_ctrl.setattr(
+                paths.os, "environ", {**paths.os.environ, "HOME": ctrl_home}
+            )
+            with pytest.raises(ValueError, match=expected_msg):
+                paths.resolve_safe_home(env={})
+        with monkeypatch.context() as mp_phome_ctrl:
+            mp_phome_ctrl.delenv("HOME", raising=False)
+            mp_phome_ctrl.setattr(
+                Path, "home", classmethod(lambda cls, _h=ctrl_home: cls(_h))
+            )
+            with pytest.raises(ValueError, match=expected_msg):
+                paths.resolve_safe_home(env={})
+        with monkeypatch.context() as mp_user_ctrl:
+            mp_user_ctrl.setattr(
+                paths.os.path, "expanduser", lambda _raw, _c=ctrl_ch: f"{tmp_path}{_c}/state"
+            )
+            post_msg = "unexpandable home prefix" if ctrl_ch == "\x00" else expected_msg
+            with pytest.raises(ValueError, match=post_msg):
+                paths.expand_tilde_path_strict("~alice/state", env={"HOME": str(explicit_home)})
+    bom_home = tmp_path / "home\ufeff"
+    assert paths.resolve_safe_home(home=bom_home) == bom_home
 
     # Cold r94 OQ #2: PACT_PLUGIN_ROOT preserves trailing ASCII space, treats ASCII-space-only
     # as unset, and rejects leading/non-ASCII whitespace in resolve_plugin_root & plugin_source.

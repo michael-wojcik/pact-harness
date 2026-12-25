@@ -251,7 +251,7 @@ verbatim equality by `python/tests/test_antigravity_conformance.py`:
 | `task_claim_gate` | hook | PreToolUse | `Edit\|Write\|Bash` | none | shadow | absent | python/tests/test_antigravity_adapter.py (Edit/Write/Bash frame synthesis only); blocked: control none is not promotable; MCP PACT board owns deterministic claim semantics |
 | `handoff_ordering_gate` | hook | PreToolUse | `TaskUpdate` | deny | shadow | blocked | python/tests/test_antigravity_board.py (MCP pact_task_update enforces teachback/HANDOFF ordering, schema, and lead acceptance directly); blocked: no native Antigravity TaskUpdate tool (declared in UNSUPPORTED_TOOLS); MCP pact_task_update is not spoofed as TaskUpdate; MCP PACT board transaction owns ordering/schema/acceptance predicates directly |
 | `stop_background_gate` | hook | Stop | — | block | shadow | blocked | python/tests/test_antigravity_adapter.py (Stop continuationActive and terminationReason gating without fabricating background_tasks from fullyIdle); blocked: P2: agy 1.6.1 Stop provides boolean fullyIdle rather than structured background_tasks[]/session_crons[]; P3: no direct Claude/Antigravity background-job Stop verdict witness |
-| `validate_handoff` | hook | SubagentStop | — | block | shadow | blocked | python/tests/test_antigravity_board.py (MCP pact_task_update validates 6-field HANDOFF metadata and writes canonical agent_handoff journal events); blocked: P1: SubagentStop is declared unsupported on Antigravity (UNSUPPORTED_EVENTS); validate_handoff.py excludes teammates using send_message from prose checks; MCP PACT board owns HANDOFF durability |
+| `validate_handoff` | hook | SubagentStop | — | block | shadow | blocked | python/tests/test_antigravity_board.py (MCP pact_task_update validates the 6-field HANDOFF format (5 required keys with non-empty produced; reasoning_chain optional) and writes canonical agent_handoff journal events); blocked: P1: SubagentStop is declared unsupported on Antigravity (UNSUPPORTED_EVENTS); validate_handoff.py excludes teammates using send_message from prose checks; MCP PACT board owns HANDOFF durability |
 | `acceptance_stall_launcher` | hook | PreToolUse | `^(Agent\|Bash\|CronCreate\|CronDelete\|Edit\|EnterWorktree\|ExitWorktree\|KillShell\|MultiEdit\|NotebookEdit\|Poll\|PushNotification\|REPL\|RemoteTrigger\|SendMessage\|Task\|TaskCreate\|TaskStop\|TaskUpdate\|Workflow\|Write)$` | deny | shadow | blocked | python/tests/test_event_coverage.py (partial-support coverage accounting for TaskCreate/TaskUpdate and unemittable upstream tools); blocked: missing native task board and scheduler/notification channels (do not masquerade as Claude canonical tools); P2/P3 direct verdict parity absent; auto-pinned to shadow under --mode enforce unless explicitly opted in |
 <!-- gate-matrix:end -->
 
@@ -355,7 +355,8 @@ PACT Board** under `PACT_HOME/antigravity/board/projects/<project-hash>/`
   mirrors continue to coexist cleanly. Any foreign file or non-slug directory in `teams/` or
   `tasks/` fails closed with `legacy_root_unowned`.
 - **Canonical journal & post-stdout message drain:** `pact_task_update` enforces
-  teachback and 6-field HANDOFF invariants and writes canonical `task_created`
+  teachback and 6-field HANDOFF format invariants (5 required keys with non-empty
+  `produced`; `reasoning_chain` optional) and writes canonical `task_created`
   and `agent_handoff` events to
   `PACT_HOME/antigravity/board/projects/<hash>/sessions/<sid>/session-journal.jsonl`.
   Unread board messages are drained on `SessionStart`, `PreInvocation`, and
@@ -521,7 +522,8 @@ all `rung: CP1`, `evidenceClass: A`, `status: declared-unsupported` in
   child-UUID persona upgrade, and dispatch `Your peers:` lines.
 - `Capability.EVENT_AGENT_STOP` (`event.agent.stop`) — No `SubagentStop` hook
   (`validate_handoff.py` disabled); replaced by MCP PACT Board `pact_task_update`
-  6-field HANDOFF validation and canonical journaling.
+  6-field HANDOFF format validation (5 required keys with non-empty `produced`;
+  `reasoning_chain` optional) and canonical journaling.
 - `Capability.EVENT_AGENT_IDLE` (`event.agent.idle`) — No `TeammateIdle` hook
   (`teammate_idle.py` disabled); coordinate via native `send_message` and
   `PostInvocation`/`PreInvocation` MCP board message drain.

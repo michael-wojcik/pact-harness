@@ -740,7 +740,7 @@ def _validate_antigravity_mcp_command(
     except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,
-            f"cannot resolve {_forge_display_text(candidate_exec)}: {_forge_display_text(str(exc))}",
+            f"cannot resolve {_forge_display_text(candidate_exec)}: {_sanitize_diagnostic_text(str(exc))}",
         )
     if not stat.S_ISREG(
         resolved_st.st_mode
@@ -965,7 +965,7 @@ def _validate_antigravity_mcp_env_state_path(
         return (
             None,
             f"mcp_config.json pact server {env_key} cannot be inspected: "
-            f"{_forge_display_text(str(exc))}",
+            f"{_sanitize_diagnostic_text(str(exc))}",
         )
     if stat.S_ISLNK(st.st_mode):
         return (
@@ -1028,7 +1028,7 @@ def _validate_antigravity_mcp_env(
             except (OSError, RuntimeError, ValueError) as exc:
                 return (
                     "mcp_config.json pact server PYTHONPATH entry cannot be resolved: "
-                    f"{_forge_display_text(str(exc))}"
+                    f"{_sanitize_diagnostic_text(str(exc))}"
                 )
             if resolved_entry != trusted_src:
                 return (
@@ -1065,7 +1065,7 @@ def _validate_antigravity_mcp_env(
         except OSError as exc:
             return (
                 "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT cannot be inspected: "
-                f"{_forge_display_text(str(exc))}"
+                f"{_sanitize_diagnostic_text(str(exc))}"
             )
         if stat.S_ISLNK(pr_st.st_mode):
             return (
@@ -1084,7 +1084,7 @@ def _validate_antigravity_mcp_env(
             except (OSError, RuntimeError, ValueError) as exc:
                 return (
                     "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT cannot be resolved: "
-                    f"{_forge_display_text(str(exc))}"
+                    f"{_sanitize_diagnostic_text(str(exc))}"
                 )
             if resolved_pr != resolved_plugin:
                 return (
@@ -1132,7 +1132,7 @@ def _validate_antigravity_mcp_cwd(
     except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,
-            f"mcp_config.json pact server cwd cannot be resolved: {_forge_display_text(str(exc))}",
+            f"mcp_config.json pact server cwd cannot be resolved: {_sanitize_diagnostic_text(str(exc))}",
         )
     if resolved_cwd != resolved_plugin:
         return (
@@ -2047,7 +2047,7 @@ def _doctor_antigravity_plugin_with_paths(
         else:
             errors.append(
                 f"antigravity_home_unreadable: {_forge_display_text(str(agy_home))}: "
-                f"{_forge_display_text(str(exc))}"
+                f"{_sanitize_diagnostic_text(str(exc))}"
             )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
@@ -2068,7 +2068,7 @@ def _doctor_antigravity_plugin_with_paths(
             else:
                 errors.append(
                     f"antigravity_plugin_unreadable: {_forge_display_text(str(plugins_dir))}: "
-                    f"{_forge_display_text(str(exc))}"
+                    f"{_sanitize_diagnostic_text(str(exc))}"
                 )
             return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     finally:
@@ -2094,7 +2094,7 @@ def _doctor_antigravity_plugin_with_paths(
             else:
                 errors.append(
                     f"antigravity_plugin_unreadable: {_forge_display_text(str(plugin_dir))}: "
-                    f"{_forge_display_text(str(exc))}"
+                    f"{_sanitize_diagnostic_text(str(exc))}"
                 )
             return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     finally:
@@ -2110,7 +2110,7 @@ def _doctor_antigravity_plugin_with_paths(
         except OSError as exc:
             errors.append(
                 f"antigravity_plugin_unreadable: {_forge_display_text(str(plugin_dir))}: "
-                f"{_forge_display_text(str(exc))}"
+                f"{_sanitize_diagnostic_text(str(exc))}"
             )
             return payload, _AntigravityPluginPaths(effective_state_root=effective_state_root)
         if not stat.S_ISDIR(dir_st.st_mode):
@@ -2342,7 +2342,7 @@ def _doctor_antigravity_plugin_with_paths(
                             except OSError as exc:
                                 errors.append(
                                     "antigravity_plugin_root_missing: pact-config.json pluginRoot "
-                                    f"cannot be inspected: {_forge_display_text(str(exc))}"
+                                    f"cannot be inspected: {_sanitize_diagnostic_text(str(exc))}"
                                 )
                             else:
                                 if not has_cfg_hooks:
@@ -2671,7 +2671,7 @@ def _doctor_antigravity_plugin_with_paths(
                                         except (_AgInstallErr, ValueError, OSError) as exc:
                                             errors.append(
                                                 "antigravity_mcp_plugin_root_missing: "
-                                                f"{_forge_display_text(str(exc))}"
+                                                f"{_sanitize_diagnostic_text(str(exc))}"
                                             )
                                             mcp_shape_ok = False
                                         else:
@@ -2704,7 +2704,7 @@ def _doctor_antigravity_plugin_with_paths(
                                         except (_AgInstallErr, ValueError, OSError) as exc:
                                             errors.append(
                                                 "antigravity_mcp_args_invalid: "
-                                                f"{_forge_display_text(str(exc))}"
+                                                f"{_sanitize_diagnostic_text(str(exc))}"
                                             )
                                             mcp_shape_ok = False
 
@@ -3323,18 +3323,22 @@ def _validate_antigravity_parity_matrix(
                 for item in registrations_list
             )
             if parity_regs != actual_regs:
-                reg_sort_key = lambda item: (
-                    item[0],
-                    item[1],
-                    item[2] is not None,
-                    item[2] or "",
-                    item[3],
-                )
+                def _reg_sort_key(
+                    item: tuple[str, str, str | None, bool],
+                ) -> tuple[str, str, bool, str, bool]:
+                    return (
+                        item[0],
+                        item[1],
+                        item[2] is not None,
+                        item[2] or "",
+                        item[3],
+                    )
+
                 missing_regs = sorted(
-                    (actual_regs - parity_regs).elements(), key=reg_sort_key
+                    (actual_regs - parity_regs).elements(), key=_reg_sort_key
                 )
                 extra_regs = sorted(
-                    (parity_regs - actual_regs).elements(), key=reg_sort_key
+                    (parity_regs - actual_regs).elements(), key=_reg_sort_key
                 )
 
                 if missing_regs:
@@ -3611,7 +3615,7 @@ def _expand_cli_tilde_path(
     except (OSError, RuntimeError) as exc:
         return (
             None,
-            f"cannot expand home directory: {_forge_display_text(str(exc))}",
+            f"cannot expand home directory: {_sanitize_diagnostic_text(str(exc))}",
         )
     return expanded, None
 
@@ -3682,7 +3686,7 @@ def _resolve_validated_env_plugin_root(
         except (OSError, RuntimeError, ValueError) as exc:
             return (
                 None,
-                f"plugin root invalid: PACT_PLUGIN_ROOT {_forge_display_text(str(exc))}",
+                f"plugin root invalid: PACT_PLUGIN_ROOT {_sanitize_diagnostic_text(str(exc))}",
                 True,
             )
 
@@ -3700,7 +3704,7 @@ def _resolve_validated_env_plugin_root(
                 return (
                     None,
                     "plugin root invalid: PACT_PLUGIN_ROOT "
-                    f"{plugin_tilde_err or _forge_display_text(str(exc))}",
+                    f"{plugin_tilde_err or _sanitize_diagnostic_text(str(exc))}",
                     True,
                 )
             expanded_plugin_env_str = str(expanded_plugin_env)
@@ -3723,7 +3727,7 @@ def _resolve_validated_env_plugin_root(
             except (OSError, RuntimeError, ValueError) as dir_exc:
                 return (
                     None,
-                    f"plugin root invalid: PACT_PLUGIN_ROOT {_forge_display_text(str(dir_exc))}",
+                    f"plugin root invalid: PACT_PLUGIN_ROOT {_sanitize_diagnostic_text(str(dir_exc))}",
                     True,
                 )
         if harness_root is not None:
@@ -3750,7 +3754,7 @@ def _lstat_non_symlink_dir(
     except FileNotFoundError:
         st_result = None
     except OSError as exc:
-        return f"{label} cannot be inspected: {_forge_display_text(str(exc))}"
+        return f"{label} cannot be inspected: {_sanitize_diagnostic_text(str(exc))}"
     if st_result is not None:
         if stat.S_ISLNK(st_result.st_mode):
             return f"{label} must not be a symlink: {_sanitize_path_display(display_text, bound=240)}"
@@ -4062,7 +4066,7 @@ def _resolve_validated_state_root(
     except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,
-            f"cannot resolve state root: {_forge_display_text(str(exc))}",
+            f"cannot resolve state root: {_sanitize_diagnostic_text(str(exc))}",
             raw_home or "",
             "default",
         )
@@ -4099,7 +4103,7 @@ def _resolve_validated_state_root(
     except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,
-            f"cannot resolve state root: {_forge_display_text(str(exc))}",
+            f"cannot resolve state root: {_sanitize_diagnostic_text(str(exc))}",
             "",
             "default",
         )
@@ -4235,7 +4239,7 @@ def _validate_antigravity_cli_path(
     except OSError as exc:
         return (
             None,
-            f"{field_name} cannot be inspected: {_forge_display_text(str(exc), bound=1024)}",
+            f"{field_name} cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
         )
     if expanded_is_symlink:
         return (
@@ -4263,7 +4267,7 @@ def _validate_antigravity_cli_path(
     except OSError as exc:
         return (
             None,
-            f"{field_name} cannot be inspected: {_forge_display_text(str(exc), bound=1024)}",
+            f"{field_name} cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
         )
     return norm_path, None
 
@@ -4380,7 +4384,7 @@ def _preflight_antigravity_install_args(
         try:
             plugin_is_dir = norm_plugin.is_dir()
         except OSError as exc:
-            return None, f"--plugin-root cannot be inspected: {_forge_display_text(str(exc), bound=1024)}"
+            return None, f"--plugin-root cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
         if not plugin_is_dir:
             return None, f"--plugin-root {norm_plugin} is not an existing directory"
         try:
@@ -4390,7 +4394,7 @@ def _preflight_antigravity_install_args(
                 and (resolved_plugin / "hooks" / "hooks.json").is_file()
             )
         except (OSError, RuntimeError, ValueError) as exc:
-            return None, f"--plugin-root cannot be inspected: {_forge_display_text(str(exc), bound=1024)}"
+            return None, f"--plugin-root cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
         if not has_hooks_json:
             return (
                 None,
@@ -4422,7 +4426,7 @@ def _preflight_antigravity_install_args(
             except OSError as exc:
                 return (
                     None,
-                    f"PACT_PLUGIN_ROOT cannot be inspected: {_forge_display_text(str(exc), bound=1024)}",
+                    f"PACT_PLUGIN_ROOT cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
                 )
             if not plugin_is_dir:
                 return (
@@ -4438,7 +4442,7 @@ def _preflight_antigravity_install_args(
             except (OSError, RuntimeError, ValueError) as exc:
                 return (
                     None,
-                    f"PACT_PLUGIN_ROOT cannot be inspected: {_forge_display_text(str(exc), bound=1024)}",
+                    f"PACT_PLUGIN_ROOT cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
                 )
             if not has_hooks_json:
                 return (
@@ -4551,7 +4555,7 @@ def _resolve_default_antigravity_plugin_root() -> tuple[Path | None, str | None]
         root = _cli_symbol("find_harness_root", find_harness_root)()
         if root is not None and (root / "vendor" / "pact-plugin").is_dir():
             return plugin_dir(root / "vendor" / "pact-plugin"), None
-        return None, f"cannot resolve plugin root: {_forge_display_text(str(exc))}"
+        return None, f"cannot resolve plugin root: {_sanitize_diagnostic_text(str(exc))}"
     if resolved is None:
         return None, "plugin root unresolved; pass --plugin-root or set PACT_PLUGIN_ROOT"
     return resolved, None
