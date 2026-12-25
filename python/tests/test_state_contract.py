@@ -405,6 +405,10 @@ def test_doctor_reports_the_contract_payload(
     monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("PACT_TEST_MEMORY_DIR", raising=False)
+    # Hermetic adapter selection: ambient DSH selectors (for example an inherited
+    # DSH_PROFILE) must not route this contract-payload check through the DSH
+    # readiness gate. PACT_ADAPTER takes precedence over every detected host env.
+    monkeypatch.setenv("PACT_ADAPTER", "mcp")
     code = cli.main(["doctor", "--json"])
     assert code == 0
     payload = json.loads(capsys.readouterr().out)

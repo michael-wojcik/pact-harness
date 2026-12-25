@@ -22,6 +22,36 @@ import pytest
 from pact_harness import cli
 
 
+def _write_ready_activation(state: Path) -> None:
+    """Stand in for the ready lead record a live DSH session writes.
+
+    Readiness fails closed without the mounted board's activation evidence;
+    these forge-row tests isolate a fresh state root for reasons unrelated to
+    task-tool readiness.
+    """
+    from pact_harness.adapters.dsh import DshAdapter
+
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "dsh-activation.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "tools": {
+                    "capturedAt": "2026-12-02T00:00:00Z",
+                    "scope": "agent",
+                    "names": list(DshAdapter.required_agent_tools),
+                },
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
@@ -44,6 +74,7 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "_github_readiness",
         lambda *args, **kwargs: {"state": "ready", "command": "gh", "reason": "test"},
     )
+    _write_ready_activation(state)
     return state
 
 

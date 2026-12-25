@@ -56,6 +56,67 @@ def _plain(text: str) -> str:
     return _normalise(text).replace("`", "")
 
 
+def _dsh_off_mode_readiness_prose_problems(text: str) -> list[str]:
+    """Bind the DSH docs to the corrected off-mode readiness truth (PR #69).
+
+    R04-F-04: readiness has no mode-label exemption. The withdrawn sentence
+    claimed a mode-``off`` record was exempt even though a real off-mode start
+    returns before writing any activation record. Compare backtick-free,
+    whitespace-normalised text so reflow or styling edits cannot evade the
+    positive or withdrawn-claim control.
+    """
+    plain = _plain(text).casefold()
+    corrected = _normalise(
+        "There is no mode-label exemption. In off mode the bridge returns "
+        "before task-board wiring or any activation-record write, so an "
+        "off-mode start writes no record; with no record present, "
+        "pact doctor --adapter dsh reports the missing-record readiness "
+        "error on demand. Off mode promises no PACT task tools."
+    ).casefold()
+    withdrawn = _normalise(
+        "Only a record whose mode is exactly off is exempt, because off mode "
+        "returns before task-board wiring or any activation-record write and "
+        "promises no PACT task tools."
+    ).casefold()
+    problems: list[str] = []
+    if corrected not in plain:
+        problems.append("missing corrected off-mode readiness prose")
+    if withdrawn in plain:
+        problems.append("withdrawn off-mode exemption sentence restored")
+    return problems
+
+
+def _dsh_deferred_recapture_prose_problems(text: str) -> list[str]:
+    """Bind the DSH docs to the deferred-recapture downgrade guard (PR #69).
+
+    R05-F-02: the deferred recapture refreshes the record only from a
+    non-empty agent-scoped view. An existing agent-scoped capture is refreshed
+    only when the new view keeps every previously captured name, so a smaller
+    non-empty view never replaces a richer capture; a valid agent-scoped view
+    does replace a deployment-global fallback. The withdrawn sentence promised
+    a refresh from any non-empty result.
+    """
+    plain = _plain(text).casefold()
+    corrected = _normalise(
+        "refreshes the record only from a non-empty agent-scoped view. "
+        "When the record already holds an agent-scoped capture, the new view "
+        "must keep every previously captured name: a smaller non-empty view "
+        "never replaces a richer capture. A valid agent-scoped view replaces "
+        "a deployment-global fallback even when it names fewer tools. An empty "
+        "or throwing later view never replaces a valid capture."
+    ).casefold()
+    withdrawn = _normalise(
+        "refreshes the record from any non-empty result; an empty or throwing "
+        "later view never replaces a valid capture."
+    ).casefold()
+    problems: list[str] = []
+    if corrected not in plain:
+        problems.append("missing corrected deferred-recapture downgrade prose")
+    if withdrawn in plain:
+        problems.append("withdrawn any-non-empty-result recapture sentence restored")
+    return problems
+
+
 _PR65_PART_A_SCOPE_CLARIFICATION = "PR #65 Part A current-scope clarification appended to this gate-specific text: any affirmative merge_guard_pre static promotion eligibility wording above is superseded earlier-round narrative. merge_guard_pre retains its actual enforced/proven runtime behavior, but its current human-maintained static promotion declaration is eligible:false with the explicit archived-R38-receipt blocker: archived Round-38 F01 evidence binds an earlier frozen delivery source tree only and supplies no current-source promotion proof, and no current final official emitted-and-audited F01 receipt exists. Nothing in this note changes this entry's own-gate mode, parity, witnesses, blockers, evidence meaning or ineligibility; promotion eligibility is static governance bound by docs/tests, never verified by audit_receipts. Raw archived bytes must be pinned before trust: manifest 243645 bytes sha256 f66703a9056fda1083cc254102d7e2223ccfde71e9c17a55cd240c018e645eb1; F01 404634 bytes sha256 794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66; D7 194850 bytes sha256 b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5; sidecar 436994 bytes sha256 3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905. Any byte change, including a coherent recomputed rewrite of these cited archived artifacts, is rejected before parsing."
 
 
@@ -416,6 +477,47 @@ def test_dsh_v495_contract_docs_state_the_corrected_limits() -> None:
     """
     doc = _page("docs/platforms/dsh.md")
     flat = _normalise(doc)
+    # PR #69 R04-F-04: the corrected off-mode readiness prose must stay put.
+    # Readiness has no mode-label exemption: real off mode returns before
+    # task-board wiring or any activation-record write, so no record exists
+    # and doctor reports the missing-record readiness error on demand.
+    off_mode_problems = _dsh_off_mode_readiness_prose_problems(doc)
+    assert off_mode_problems == [], (
+        "docs/platforms/dsh.md lost corrected off-mode readiness truth: "
+        f"{off_mode_problems}"
+    )
+    # Negative control: restoring the withdrawn exemption sentence is caught,
+    # whether or not the corrected sentence is still present beside it.
+    withdrawn_off_mode = (
+        "Only a record whose mode is exactly `off` is exempt, because off mode "
+        "returns before task-board wiring or any activation-record write and "
+        "promises no PACT task tools."
+    )
+    assert _dsh_off_mode_readiness_prose_problems(withdrawn_off_mode) == [
+        "missing corrected off-mode readiness prose",
+        "withdrawn off-mode exemption sentence restored",
+    ]
+    # PR #69 R05-F-02: deferred recapture prose must match the downgrade guard.
+    recapture_problems = _dsh_deferred_recapture_prose_problems(doc)
+    assert recapture_problems == [], (
+        "docs/platforms/dsh.md lost corrected deferred-recapture truth: "
+        f"{recapture_problems}"
+    )
+    # Negative control: the withdrawn any-non-empty-result sentence is caught
+    # alone and beside the corrected prose.
+    withdrawn_recapture = (
+        "The adapter therefore recaptures the view on the next macrotask after "
+        "that host sync has completed and refreshes the record from any "
+        "non-empty result; an empty or throwing later view never replaces a "
+        "valid capture."
+    )
+    assert _dsh_deferred_recapture_prose_problems(withdrawn_recapture) == [
+        "missing corrected deferred-recapture downgrade prose",
+        "withdrawn any-non-empty-result recapture sentence restored",
+    ]
+    assert _dsh_deferred_recapture_prose_problems(doc + "\n\n" + withdrawn_recapture) == [
+        "withdrawn any-non-empty-result recapture sentence restored"
+    ]
     lines = doc.splitlines()
     # F4: one corrected roster/alarm bullet, no orphan truncated remnant.
     alarm_bullets = [line for line in lines if line.startswith("- **Peer-wait alarm timing")]
@@ -1103,6 +1205,7 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from pact_harness import cli
+    from pact_harness.adapters.dsh import DshAdapter
     from pact_harness.runtime.registry import HookRegistry
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -1110,6 +1213,26 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
     monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
     for marker in ("PACT_ADAPTER", "DSH_SESSION_ID", "DSH_PROFILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CONFIG_DIR"):
         monkeypatch.delenv(marker, raising=False)
+    # Readiness fails closed: this census test needs the mounted-host evidence
+    # a live session records, independent of the README counts it measures.
+    record = tmp_path / "state" / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "tools": {
+                    "capturedAt": "2026-12-02T00:00:00Z",
+                    "scope": "agent",
+                    "names": list(DshAdapter.required_agent_tools),
+                },
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
     code = cli.main(["doctor", "--json", "--adapter", "dsh"])
     captured = capsys.readouterr()
     assert code == 0, captured.err
@@ -4536,7 +4659,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("R36 historical plan", plan_r36_history)):
         missing = _missing(surface, note_facts + living_facts)
         assert missing == [], (label, missing)
-    assert "P8_COLLECTED = 2407" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2441" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
 
     # Current measured identities: the landed evidence version-label derivation fix changed receipts.py, boundaries.py and test_parity_evidence.py; the other five retain their prior pinned identities.
@@ -4545,7 +4668,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/boundaries.py": (153733, 1816, "f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146"),
-        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
+        "adapters/dsh/index.js": (157650, 3558, "49c68b5e5c8c7ae64f41f20616999ec1ec328c889a0be1560c1b5f2b8024b91e"),
         "adapters/dsh/lib/state_paths.js": (31449, 693, "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"),
         "python/tests/test_parity_evidence.py": (314252, 5445, "8b73d9c27820dd05f39dff0eb4b53e5fa6a13438bcc125da57410ce0c6b9019a"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
@@ -4651,14 +4774,14 @@ def test_round37_probe_fork_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2407" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2441" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Actual candidate file identities: the two accepted Round-37 candidate files retain their identities, receipts.py reflects the later accepted evidence version-label derivation fix, and index.js retains its current landed identity.
     expected_sources = {
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
-        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
+        "adapters/dsh/index.js": (157650, 3558, "49c68b5e5c8c7ae64f41f20616999ec1ec328c889a0be1560c1b5f2b8024b91e"),
     }
     for path, (size, lines, digest) in expected_sources.items():
         source = _page(path)
@@ -4784,13 +4907,13 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2407" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2441" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Only the accepted test fixture changed in Round-38; the later accepted evidence version-label derivation fix updated receipts.py, while the production adapters/guard and probe_fork.py retain their measured identities.
     expected_sources = {
         "adapters/dsh/test/project_memory_guard.test.js": (192773, 2980, "2377bcbac9dfb8196589d8278f3a04e709e1da2f978afe2e6c90ae1cf6bde659"),
         "adapters/dsh/lib/project-memory-guard.js": (103699, 2012, "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"),
-        "adapters/dsh/index.js": (154536, 3492, "a953e45caf06ffe7058d69ba7686811afefaa9885cd7d003fff04b467dc2e648"),
+        "adapters/dsh/index.js": (157650, 3558, "49c68b5e5c8c7ae64f41f20616999ec1ec328c889a0be1560c1b5f2b8024b91e"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
     }
@@ -5154,5 +5277,5 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     assert "CHANGELOG.md:3" not in plan
     changelog_lines = _page("CHANGELOG.md").splitlines()
-    assert changelog_lines[2].startswith("## v0.12.1") and not changelog_lines[2].startswith("## v0.11.1")
+    assert changelog_lines[2].startswith("## v0.12.2") and not changelog_lines[2].startswith("## v0.12.1")
     assert any(line.startswith("## v0.11.1") for line in changelog_lines)

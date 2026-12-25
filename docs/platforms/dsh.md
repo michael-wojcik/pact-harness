@@ -1336,7 +1336,8 @@ the current runtime and is **UNASSESSED** against it; it supports no current
 behaviour claim and was not recaptured or re-stamped by this remediation. P6
 recorded no post-repair agent-scope capture. The bridge pairs the observation
 with the activation record's `tools.scope`: the
-lead's `agent/created` capture reads the agent-scoped definitions view, the
+lead's `agent/created` capture reads the agent-scoped definitions view (current
+path: `tools.getAll(agent)`; `definitions()` is legacy-only), the
 `apply()` write falls back to the deployment-global view, and a later record
 write never downgrades a richer capture. The scope is what lets the doctor
 qualify drift — an `agent` capture makes per-row `catalog_tool_not_live`
@@ -1881,11 +1882,49 @@ explicit adaptation on this platform:
   `dsh-agent-team`/`dsh-tool-agent-team` unconditionally in every dsh-base
   profile, so PACT's fallback trigger never fires; with Team mode off the board
   itself raises `TEAM_DISABLED`, so a bridge-owned board could only compete with
-  the host board. The bridge never emulates it. If a profile ever lacks the
-  packages, the activation record reports `services.agentTeams: false` and
-  `pact doctor` errors `task board unavailable: agentTeams is not mounted; the
-  G-21 amendment is void and the fallback tools are required` — which voids the
-  amendment and resumes the fallback work.
+  the host board. The bridge never emulates the task-board, messaging or roster
+  tools, and does not depend on `dsh-ce` or any preset. If a profile ever lacks
+  the packages, the activation record reports `services.agentTeams: false` and
+  `pact doctor` fails closed with `task board unavailable: agentTeams is not
+  mounted; PACT provides no fallback task tools (G-21)` — there is no fallback
+  board or tool set to resume. More generally, readiness fails closed on a
+  missing or unreadable activation record, or on a record that does not prove
+  a mounted, agent-scoped board: absent or malformed evidence is never treated
+  as ready. There is no mode-label exemption. In `off` mode the bridge returns
+  before task-board wiring or any activation-record write, so an off-mode
+  start writes no record; with no record present, `pact doctor --adapter dsh`
+  reports the missing-record readiness error on demand. Off mode promises no
+  PACT task tools. When the service is mounted, the adapter enables
+  Agent Teams for a lead that does not already have it enabled, captures the
+  host-native tool-registry view with `tools.getAll(agent)`, and records it as
+  the agent-scoped `tools` block of `dsh-activation.json`. The host's serial
+  `agent/created` listener brings the `team_task_*` tools into the registry and
+  can run only after the bridge's async listener returns; an already-enabled
+  resumed lead also makes the adapter's enable await a no-op. The adapter
+  therefore recaptures the view on the next macrotask after that host sync has
+  completed and refreshes the record only from a non-empty agent-scoped view.
+  When the record already holds an agent-scoped capture, the new view must
+  keep every previously captured name: a smaller non-empty view never replaces
+  a richer capture. A valid agent-scoped view replaces a deployment-global
+  fallback even when it names fewer tools. An empty or throwing later view never
+  replaces a valid capture. That capture is the
+  host-native registry view and may not list every tool the model receives: on
+  `0.4.0-alpha.1`, the model request carried 70 tools against 64 captured,
+  including extra harness, web and
+  `cua_run_code` tools not in the registry view. `dsh-activation.json` is a
+  single shared record per PACT state root — any root lead that starts
+  overwrites it, last lead wins — and `pact doctor` has no session or workspace
+  binding to tell which lead the record describes. The readiness check requires
+  the seven native names: a preset or composition whose captured agent-scoped
+  view hides any of `team_task_create`, `team_task_get`, `team_task_list`,
+  `team_task_update`, `send_message`, `list_agents` or `wait_agent` makes
+  `pact doctor --adapter dsh` fail with `task tool readiness failed: ... the
+  lead's agent-scoped tool list is missing required host tool(s): <names>`.
+  Readiness is an on-demand check only: run `pact doctor --adapter dsh` after
+  session start; nothing in the runtime invokes doctor and no dispatch is gated
+  on it. A record with no tool capture, or only the deployment-global capture,
+  fails as `task tool readiness unverified` because it cannot prove per-Agent
+  visibility.
 - **Ownership order.** The board only reassigns a task to an owner that is
   already a continuable descendant of the lead. PACT canonical order (create a
   task, assign it to the named specialist, then spawn that specialist) cannot be
