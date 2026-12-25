@@ -26834,6 +26834,31 @@ def test_r52_to_r67_state_root_bad_home_tilde_containment_and_bridge_env_overrid
             "~/plugin", "plugin_root", env={"HOME": "/tmp/bad\x07home"}
         )
 
+    # R100-SEC-N1 / COLD-R100-N2: shim _CONTROL_BIDI_RE strips U+2060 WORD JOINER
+    # across direct _sanitize_error_detail() and PreToolUse fail-closed deny/stderr output.
+    assert shim_mod._sanitize_error_detail(RuntimeError("a\u2060b")) == "ab"
+    assert shim_mod._sanitize_error_detail(RuntimeError("\u2060")) == "RuntimeError"
+    with monkeypatch.context() as mp_wj:
+        wj_out = io.StringIO()
+        wj_err = io.StringIO()
+        mp_wj.setattr(
+            bridge_mod,
+            "run_cli_hook",
+            lambda _argv: (_ for _ in ()).throw(RuntimeError("boom\u2060detail")),
+        )
+        mp_wj.setattr(
+            shim_mod.sys,
+            "argv",
+            [str(shim_script_r94), "--event", "PreToolUse", "--config", str(tmp_path / "missing-wj.json")],
+        )
+        mp_wj.setattr(shim_mod.sys, "stdout", wj_out)
+        mp_wj.setattr(shim_mod.sys, "stderr", wj_err)
+        assert shim_mod.main() == 0
+        wj_resp = json.loads(wj_out.getvalue())
+        assert wj_resp["decision"] == "deny", wj_resp
+        assert "\u2060" not in wj_resp["reason"] and "boomdetail" in wj_resp["reason"], wj_resp
+        assert "\u2060" not in wj_err.getvalue() and "boomdetail" in wj_err.getvalue(), wj_err.getvalue()
+
     # ~//<abs> containment strictly inside $HOME + R53-C-S2 simulation path resolution hardening
     good_home = tmp_path / "good-home-r52"
     good_home.mkdir()

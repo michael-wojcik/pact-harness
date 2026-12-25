@@ -27,7 +27,7 @@ plugin directory containing:
 | `protocols/` | Real copied vendored PACT protocol markdown files (plus `reference/` when present) so agent and skill cross-references resolve inside the plugin directory without machine-local checkout paths (`F-07`). |
 | `hooks/` | Real copied vendored Python support modules (`hooks/**/*.py`, excluding `hooks/hooks.json`, Markdown docs, and `__pycache__`, zero symlinks; bundled when skills are enabled) so both copied skill scripts (`skills/pact-memory/scripts/cli.py`) and compiled commands/agents (`hooks/shared/session_journal.py`, `backlog.py`, `wrap_up_record.py`) resolve standalone inside the installed plugin on both global and workspace installs. |
 | `agents/*.md` | All 13 compiled PACT personas with **omitted `commandExecutionPolicy`** (respecting host confirmation policy) and least-privilege role-scoped `tools:` + `inheritMcp`: `pact-orchestrator` (`mainAgent: true`, `subagent: false`, `inheritMcp: true`), strictly read-only reviewers (`pact-auditor` and `pact-security-engineer` with `read_file`, `search_web`, `send_message`, `ask_question` only and **`inheritMcp: false`** to block mutating MCP tools, `F-19`), and 10 build/research/memory/test specialists (`mainAgent: false`, `subagent: true`, `inheritMcp: true`). |
-| `skills/` | All **34 skills** (21 copied vendored PACT skills + 13 compiled `/pact-*` command skills; Claude-only `telegram-setup` excluded) installed as **real files with zero symlinks** (`F-01`, because `agy 1.6.1` skips symlinked skills outside the plugin root). Any skill exceeding Antigravity's 24,000-byte inline `SKILL.md` cap is automatically wrapped into a concise `<= 24,000`-byte `SKILL.md` pointing to relative `references/full.md` (with sibling assets copied cleanly). |
+| `skills/` | All **34 skills** (21 copied vendored PACT skills + 13 compiled `/pact-*` command skills; Claude-only `telegram-setup` excluded) installed as **real files with zero symlinks** (`F-01`, because `agy 1.6.1` skips symlinked skills outside the plugin root). Any skill exceeding Antigravity's 24,000-byte inline `SKILL.md` cap is automatically wrapped into a concise `<= 24,000`-byte `SKILL.md` pointing to relative `references/full.md` (or `references/full-skill.md` when a vendored skill already ships `references/full.md`; sibling assets copied cleanly). |
 | `.pact-antigravity.json` | Strict installer ownership manifest (`schemaVersion`, `scope`, `copiedVendoredSkills`, `ownedSkillFiles`, `bundledProtocols`, `bundledReferences`, `bundledHooks`, owned agents/assets) used for safe upgrade from legacy symlink installs and selective uninstall that preserves user-owned skills. |
 
 ## Install
@@ -58,8 +58,10 @@ pact install antigravity --scope workspace --target .
 
 Installs a portable workspace plugin to `<target>/.agents/plugins/pact/` using
 `"python3"` by default (unless `--python` is passed), relative
-`./scripts/pact-hook.py`, relative `references/full.md`, and bundled
-`protocols/` with zero host-user absolute paths.
+`./scripts/pact-hook.py`, relative `references/full.md` (or
+`references/full-skill.md` when a vendored skill already ships
+`references/full.md`), and bundled `protocols/` with zero host-user absolute
+paths.
 
 > **Workspace script paths (`PACT_PLUGIN_ROOT`):** Bundled `skills/*/scripts/*`
 > and `hooks/**/*.py` helper commands resolve directly inside

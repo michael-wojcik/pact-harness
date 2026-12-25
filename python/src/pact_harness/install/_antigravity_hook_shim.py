@@ -50,7 +50,7 @@ _ANSI_DCS_RE = re.compile(r"\x1b[PX^_][^\x1b]*(?:\x1b\\)?")
 _ANSI_ESC_RE = re.compile(r"\x1b.?")
 _CONTROL_BIDI_RE = re.compile(
     r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
-    r"\u061c\u200b\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]"
+    r"\u061c\u200b\u200e\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]"
 )
 _UNSAFE_PATH_CONTROL_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"

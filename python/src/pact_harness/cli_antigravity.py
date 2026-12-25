@@ -55,37 +55,53 @@ def _cli_symbol(name: str, default: Any) -> Any:
     return default
 
 
+def _validate_explicit_cli_path(value: str) -> tuple[Path | None, str | None]:
+    """Validate and strictly expand an explicit CLI path flag value (COLD-R93-N1/R94-WARM-S4/COLD-R99-S2/R100-COD-N1)."""
+    if _has_unsafe_path_controls(value):
+        return (
+            None,
+            "must not contain NUL or control/bidi characters: "
+            f"{_sanitize_diagnostic_text(value, bound=240)}",
+        )
+    if any(ch != " " and ch.isspace() for ch in value):
+        return (
+            None,
+            "must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(value, bound=240)}",
+        )
+    if not value.strip():
+        return None, "must not be empty"
+    if value != value.lstrip():
+        return (
+            None,
+            f"must not have leading whitespace: {_format_whitespace_display(value, bound=240)}",
+        )
+    try:
+        expanded = _cli_symbol("expand_tilde_path_strict", expand_tilde_path_strict)(value)
+    except (ValueError, RuntimeError, OSError) as exc:
+        return None, _sanitize_diagnostic_text(str(exc), bound=240)
+    expanded_str = str(expanded)
+    if _has_unsafe_path_controls(expanded_str):
+        return (
+            None,
+            "expanded path must not contain NUL or control/bidi characters: "
+            f"{_sanitize_diagnostic_text(expanded_str, bound=240)}",
+        )
+    if any(ch != " " and ch.isspace() for ch in expanded_str):
+        return (
+            None,
+            "expanded path must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(expanded_str, bound=240)}",
+        )
+    return expanded, None
+
+
 def _default_plugin_root_from(value: str | None) -> Path | None:
     """Standalone fallback for ``cli._plugin_root_from`` when ``cli`` is not imported."""
     if value is not None:
-        if _has_unsafe_path_controls(value):
-            raise ValueError(
-                "must not contain NUL or control/bidi characters: "
-                f"{_sanitize_diagnostic_text(value, bound=240)}"
-            )
-        if any(ch != " " and ch.isspace() for ch in value):
-            raise ValueError(
-                "must not contain non-ASCII-space whitespace: "
-                f"{_format_whitespace_display(value, bound=240)}"
-            )
-        if not value.strip():
-            raise ValueError("must not be empty")
-        if value != value.lstrip():
-            raise ValueError(
-                f"must not have leading whitespace: {_format_whitespace_display(value, bound=240)}"
-            )
-        expanded = _cli_symbol("expand_tilde_path_strict", expand_tilde_path_strict)(value)
-        expanded_str = str(expanded)
-        if _has_unsafe_path_controls(expanded_str):
-            raise ValueError(
-                "expanded path must not contain NUL or control/bidi characters: "
-                f"{_sanitize_diagnostic_text(expanded_str, bound=240)}"
-            )
-        if any(ch != " " and ch.isspace() for ch in expanded_str):
-            raise ValueError(
-                "expanded path must not contain non-ASCII-space whitespace: "
-                f"{_format_whitespace_display(expanded_str, bound=240)}"
-            )
+        expanded, err = _validate_explicit_cli_path(value)
+        if err is not None or expanded is None:
+            raise ValueError(err or "invalid --plugin-root")
         return plugin_dir(expanded)
     return _cli_symbol("resolve_plugin_root", resolve_plugin_root)()
 
@@ -162,7 +178,11 @@ def _forge_display_text(raw: object, *, bound: int = 240) -> str:
     # A JSON payload can carry a lone surrogate (U+D800..U+DFFF); stripping
     # controls does not remove it, and printing it raises. Replace, never crash.
     cleaned = _forge_scrub_surrogates(cleaned)
-    collapsed = " ".join(cleaned.split())
+    # Collapse whitespace before stripping controls so \r/\n/\t remain word
+    # separators while weak bidi (\u061c/\u200e/\u200f) and zero-width chars
+    # (\u200b/\u2060/\ufeff) are stripped at every display sink (R100-SEC-S1).
+    collapsed = _DIAGNOSTIC_CONTROL_RE.sub("", " ".join(cleaned.split()))
+    collapsed = " ".join(collapsed.split())
     # The bound is the TOTAL: sanitize_directive_text may add a marker line,
     # which must not push the display field past its nominal bound.
     if len(collapsed) <= bound:
@@ -224,14 +244,14 @@ def _read_antigravity_activation(
     if "\x00" in str(state_path):
         msg = (
             "antigravity_activation_unreadable: state root contains NUL byte: "
-            f"{_forge_display_text(str(state_path))}"
+            f"{_sanitize_path_display(str(state_path), bound=240)}"
         )
         errors.append(msg)
         return None, msg, errors
     if state_path.is_symlink():
         msg = (
             "antigravity_activation_symlink_state_root: state root is a symlink: "
-            f"{_forge_display_text(str(state_path))}"
+            f"{_sanitize_path_display(str(state_path), bound=240)}"
         )
         errors.append(msg)
         return None, msg, errors
@@ -242,7 +262,7 @@ def _read_antigravity_activation(
     if harness_dir.is_symlink():
         msg = (
             "antigravity activation directory is a symlink, not a directory: "
-            f"{_forge_display_text(str(harness_dir))}"
+            f"{_sanitize_path_display(str(harness_dir), bound=240)}"
         )
         errors.append(msg)
         return None, msg, errors
@@ -256,7 +276,7 @@ def _read_antigravity_activation(
         if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
             msg = (
                 "antigravity activation directory is a symlink, not a directory: "
-                f"{_forge_display_text(str(harness_dir))}"
+                f"{_sanitize_path_display(str(harness_dir), bound=240)}"
             )
             errors.append(msg)
             return None, msg, errors
@@ -264,18 +284,18 @@ def _read_antigravity_activation(
             if harness_dir.is_symlink():
                 msg = (
                     "antigravity activation directory is a symlink, not a directory: "
-                    f"{_forge_display_text(str(harness_dir))}"
+                    f"{_sanitize_path_display(str(harness_dir), bound=240)}"
                 )
             else:
                 msg = (
                     "antigravity activation directory is not a directory: "
-                    f"{_forge_display_text(str(harness_dir))}"
+                    f"{_sanitize_path_display(str(harness_dir), bound=240)}"
                 )
             errors.append(msg)
             return None, msg, errors
         msg = (
             f"antigravity_activation_unreadable: cannot read "
-            f"{_forge_display_text(str(harness_dir))}: {_forge_display_text(str(exc))}"
+            f"{_sanitize_path_display(str(harness_dir), bound=240)}: {_sanitize_diagnostic_text(str(exc))}"
         )
         errors.append(msg)
         return None, msg, errors
@@ -286,14 +306,14 @@ def _read_antigravity_activation(
         except OSError as exc:
             msg = (
                 f"antigravity_activation_unreadable: cannot stat "
-                f"{_forge_display_text(str(harness_dir))}: {_forge_display_text(str(exc))}"
+                f"{_sanitize_path_display(str(harness_dir), bound=240)}: {_sanitize_diagnostic_text(str(exc))}"
             )
             errors.append(msg)
             return None, msg, errors
         if not stat.S_ISDIR(dir_st.st_mode):
             msg = (
                 "antigravity activation directory is not a directory: "
-                f"{_forge_display_text(str(harness_dir))}"
+                f"{_sanitize_path_display(str(harness_dir), bound=240)}"
             )
             errors.append(msg)
             return None, msg, errors
@@ -311,13 +331,13 @@ def _read_antigravity_activation(
             if exc.errno == errno.ELOOP:
                 msg = (
                     "antigravity activation file is a symlink, not a regular file: "
-                    f"{_forge_display_text(str(activation_path))}"
+                    f"{_sanitize_path_display(str(activation_path), bound=240)}"
                 )
                 errors.append(msg)
                 return None, msg, errors
             msg = (
                 f"antigravity_activation_unreadable: cannot read "
-                f"{_forge_display_text(str(activation_path))}: {_forge_display_text(str(exc))}"
+                f"{_sanitize_path_display(str(activation_path), bound=240)}: {_sanitize_diagnostic_text(str(exc))}"
             )
             errors.append(msg)
             return None, msg, errors
@@ -328,7 +348,7 @@ def _read_antigravity_activation(
             if not stat.S_ISREG(st.st_mode):
                 msg = (
                     "antigravity activation file is not a regular file: "
-                    f"{_forge_display_text(str(activation_path))}"
+                    f"{_sanitize_path_display(str(activation_path), bound=240)}"
                 )
                 errors.append(msg)
                 return None, msg, errors
@@ -338,7 +358,7 @@ def _read_antigravity_activation(
         except OSError as exc:
             msg = (
                 f"antigravity_activation_unreadable: cannot read "
-                f"{_forge_display_text(str(activation_path))}: {_forge_display_text(str(exc))}"
+                f"{_sanitize_path_display(str(activation_path), bound=240)}: {_sanitize_diagnostic_text(str(exc))}"
             )
             errors.append(msg)
             return None, msg, errors
@@ -357,7 +377,7 @@ def _read_antigravity_activation(
     if len(raw_bytes) > _MAX_ACTIVATION_BYTES:
         msg = (
             f"antigravity_activation_oversized: cannot read "
-            f"{_forge_display_text(str(activation_path))}: "
+            f"{_sanitize_path_display(str(activation_path), bound=240)}: "
             f"exceeds {_MAX_ACTIVATION_BYTES} bytes"
         )
         errors.append(msg)
@@ -367,14 +387,14 @@ def _read_antigravity_activation(
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         msg = (
             f"antigravity_activation_corrupt: cannot read "
-            f"{_forge_display_text(str(activation_path))}: {_forge_display_text(str(exc))}"
+            f"{_sanitize_path_display(str(activation_path), bound=240)}: {_sanitize_diagnostic_text(str(exc))}"
         )
         errors.append(msg)
         return None, msg, errors
     if not isinstance(loaded, dict):
         msg = (
             "antigravity_activation_invalid_shape: "
-            f"{_forge_display_text(str(activation_path))} is not a JSON object"
+            f"{_sanitize_path_display(str(activation_path), bound=240)} is not a JSON object"
         )
         errors.append(msg)
         return None, msg, errors
@@ -455,20 +475,20 @@ def _scan_symlinks_at(
         return [], []
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            return [_forge_display_text(subdir)], []
+            return [_sanitize_path_display(subdir, bound=240)], []
         if exc.errno == errno.ENOTDIR:
             try:
                 st = os.lstat(subdir, dir_fd=parent_fd)
                 if stat.S_ISLNK(st.st_mode):
-                    return [_forge_display_text(subdir)], []
+                    return [_sanitize_path_display(subdir, bound=240)], []
             except OSError:
                 pass
             return [], [
-                f"{error_prefix}_invalid: {_forge_display_text(subdir)} is not a directory"
+                f"{error_prefix}_invalid: {_sanitize_path_display(subdir, bound=240)} is not a directory"
             ]
         return [], [
-            f"{error_prefix}_unreadable: {_forge_display_text(subdir)}: "
-            f"{_forge_display_text(str(exc))}"
+            f"{error_prefix}_unreadable: {_sanitize_path_display(subdir, bound=240)}: "
+            f"{_sanitize_diagnostic_text(str(exc))}"
         ]
 
     symlinks: list[str] = []
@@ -482,8 +502,8 @@ def _scan_symlinks_at(
                     names = sorted(os.listdir(cur_fd))
                 except OSError as exc:
                     scan_errors.append(
-                        f"{error_prefix}_unreadable: {_forge_display_text(rel_prefix)}: "
-                        f"{_forge_display_text(str(exc))}"
+                        f"{error_prefix}_unreadable: {_sanitize_path_display(rel_prefix, bound=240)}: "
+                        f"{_sanitize_diagnostic_text(str(exc))}"
                     )
                     continue
                 for name in names:
@@ -492,23 +512,23 @@ def _scan_symlinks_at(
                         entry_st = os.lstat(name, dir_fd=cur_fd)
                     except OSError as exc:
                         scan_errors.append(
-                            f"{error_prefix}_unreadable: {_forge_display_text(rel_path)}: "
-                            f"{_forge_display_text(str(exc))}"
+                            f"{error_prefix}_unreadable: {_sanitize_path_display(rel_path, bound=240)}: "
+                            f"{_sanitize_diagnostic_text(str(exc))}"
                         )
                         continue
                     if stat.S_ISLNK(entry_st.st_mode):
-                        symlinks.append(_forge_display_text(rel_path, bound=512))
+                        symlinks.append(_sanitize_path_display(rel_path, bound=512))
                     elif stat.S_ISDIR(entry_st.st_mode):
                         try:
                             child_fd = os.open(name, dir_flags, dir_fd=cur_fd)
                         except OSError as exc:
                             if exc.errno == errno.ELOOP:
-                                symlinks.append(_forge_display_text(rel_path, bound=512))
+                                symlinks.append(_sanitize_path_display(rel_path, bound=512))
                             else:
                                 scan_errors.append(
                                     f"{error_prefix}_unreadable: "
-                                    f"{_forge_display_text(rel_path)}: "
-                                    f"{_forge_display_text(str(exc))}"
+                                    f"{_sanitize_path_display(rel_path, bound=240)}: "
+                                    f"{_sanitize_diagnostic_text(str(exc))}"
                                 )
                         else:
                             stack.append((child_fd, rel_path))
@@ -727,11 +747,11 @@ def _validate_antigravity_mcp_command(
         if "/" in cleaned or "\\" in cleaned:
             return (
                 None,
-                f"relative path command {_forge_display_text(cleaned)} is not allowed",
+                f"relative path command {_sanitize_path_display(cleaned, bound=240)} is not allowed",
             )
         located = shutil.which(cleaned, path=host_path)
         if located is None:
-            return None, f"{_forge_display_text(cleaned)} not found on PATH"
+            return None, f"{_sanitize_path_display(cleaned, bound=240)} not found on PATH"
         if _has_unsafe_path_controls(located):
             return (
                 None,
@@ -748,17 +768,17 @@ def _validate_antigravity_mcp_command(
         if "." in located_segments or ".." in located_segments:
             return (
                 None,
-                f"{_forge_display_text(located)} must not contain '.' or '..' segments",
+                f"{_sanitize_path_display(located, bound=240)} must not contain '.' or '..' segments",
             )
         if not Path(located).is_absolute():
             return (
                 None,
-                f"PATH-resolved {command_label} {_forge_display_text(located)} must be an absolute path",
+                f"PATH-resolved {command_label} {_sanitize_path_display(located, bound=240)} must be an absolute path",
             )
         if not os.path.isfile(located) or not os.access(located, os.X_OK):
             return (
                 None,
-                f"{_forge_display_text(located)} is not an executable regular file",
+                f"{_sanitize_path_display(located, bound=240)} is not an executable regular file",
             )
         candidate_exec = located
 
@@ -771,21 +791,21 @@ def _validate_antigravity_mcp_command(
     except (OSError, RuntimeError, ValueError) as exc:
         return (
             None,
-            f"cannot resolve {_forge_display_text(candidate_exec)}: {_sanitize_diagnostic_text(str(exc))}",
+            f"cannot resolve {_sanitize_path_display(candidate_exec, bound=240)}: {_sanitize_diagnostic_text(str(exc))}",
         )
     if not stat.S_ISREG(
         resolved_st.st_mode
     ) or not ANTIGRAVITY_PYTHON_BASENAME_RE.fullmatch(resolved.name):
         return (
             None,
-            f"{_forge_display_text(cleaned)} does not resolve to a Python interpreter",
+            f"{_sanitize_path_display(cleaned, bound=240)} does not resolve to a Python interpreter",
         )
     if not os.access(resolved, os.X_OK) or (
         os.name != "nt" and (resolved_st.st_mode & 0o111) == 0
     ):
         return (
             None,
-            f"{_forge_display_text(cleaned)} is missing or not executable",
+            f"{_sanitize_path_display(cleaned, bound=240)} is missing or not executable",
         )
 
     # Trust invariant (R4-C1 / R7-B1):
@@ -853,12 +873,12 @@ def _validate_antigravity_mcp_command(
 
     if is_mcp:
         untrusted_msg = (
-            f"untrusted {command_label}; refusing to execute {_forge_display_text(cleaned)} "
+            f"untrusted {command_label}; refusing to execute {_sanitize_path_display(cleaned, bound=240)} "
             "(run `pact doctor` with the configured Python interpreter or configure a root-owned system Python)"
         )
     else:
         untrusted_msg = (
-            f"untrusted {command_label}: {_forge_display_text(cleaned)} "
+            f"untrusted {command_label}: {_sanitize_path_display(cleaned, bound=240)} "
             "(run `pact doctor` with the configured Python interpreter or configure a root-owned system Python)"
         )
     return None, untrusted_msg
@@ -1018,8 +1038,9 @@ def _validate_antigravity_mcp_env(
     *,
     plugin_dir: Path | None = None,
     env: Mapping[str, str] | None = None,
+    validated_state_paths: dict[str, Path] | None = None,
 ) -> str | None:
-    """Validate MCP env allowlist, PYTHONPATH, ANTIGRAVITY_PLUGIN_ROOT, and PACT_HOME/CLAUDE_CONFIG_DIR (R3-B1/R7-B2/COLD-R90-S1/R91-SEC-B1/B2)."""
+    """Validate MCP env allowlist, PYTHONPATH, ANTIGRAVITY_PLUGIN_ROOT, and PACT_HOME/CLAUDE_CONFIG_DIR (R3-B1/R7-B2/COLD-R90-S1/R91-SEC-B1/B2/COLD-R100-S2)."""
     for key in sorted(expanded_env):
         if key not in _ANTIGRAVITY_MCP_CONFIG_ALLOWED_ENV_KEYS:
             return (
@@ -1041,18 +1062,18 @@ def _validate_antigravity_mcp_env(
             if _has_dot_segments(entry):
                 return (
                     "mcp_config.json pact server PYTHONPATH entry must not contain "
-                    f"'.' or '..' segments: {_forge_display_text(entry)}"
+                    f"'.' or '..' segments: {_sanitize_path_display(entry, bound=240)}"
                 )
             entry_path = Path(entry)
             if not entry_path.is_absolute():
                 return (
                     "mcp_config.json pact server PYTHONPATH entry must be absolute: "
-                    f"{_forge_display_text(entry)}"
+                    f"{_sanitize_path_display(entry, bound=240)}"
                 )
             if not entry_path.is_dir():
                 return (
                     "mcp_config.json pact server PYTHONPATH entry is not an existing "
-                    f"directory: {_forge_display_text(entry)}"
+                    f"directory: {_sanitize_path_display(entry, bound=240)}"
                 )
             try:
                 resolved_entry = entry_path.resolve()
@@ -1064,7 +1085,7 @@ def _validate_antigravity_mcp_env(
             if resolved_entry != trusted_src:
                 return (
                     "mcp_config.json pact server PYTHONPATH entry must resolve to "
-                    f"trusted harness source root: {_forge_display_text(entry)}"
+                    f"trusted harness source root: {_sanitize_path_display(entry, bound=240)}"
                 )
     if "ANTIGRAVITY_PLUGIN_ROOT" in expanded_env:
         raw_pr = expanded_env["ANTIGRAVITY_PLUGIN_ROOT"]
@@ -1073,7 +1094,7 @@ def _validate_antigravity_mcp_env(
         if raw_pr != raw_pr.strip():
             return (
                 "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must not have "
-                f"leading or trailing whitespace: {_forge_display_text(raw_pr)}"
+                f"leading or trailing whitespace: {_format_whitespace_display(raw_pr)}"
             )
         if _has_unsafe_path_controls(raw_pr):
             return (
@@ -1083,13 +1104,13 @@ def _validate_antigravity_mcp_env(
         if _has_dot_segments(raw_pr):
             return (
                 "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must not contain "
-                f"'.' or '..' segments: {_forge_display_text(raw_pr)}"
+                f"'.' or '..' segments: {_sanitize_path_display(raw_pr, bound=240)}"
             )
         pr_path = Path(raw_pr)
         if not pr_path.is_absolute():
             return (
                 "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must be absolute: "
-                f"{_forge_display_text(raw_pr)}"
+                f"{_sanitize_path_display(raw_pr, bound=240)}"
             )
         try:
             pr_st = os.lstat(pr_path)
@@ -1101,12 +1122,12 @@ def _validate_antigravity_mcp_env(
         if stat.S_ISLNK(pr_st.st_mode):
             return (
                 "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must not be a symlink: "
-                f"{_forge_display_text(raw_pr)}"
+                f"{_sanitize_path_display(raw_pr, bound=240)}"
             )
         if not stat.S_ISDIR(pr_st.st_mode):
             return (
                 "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT is not a directory: "
-                f"{_forge_display_text(raw_pr)}"
+                f"{_sanitize_path_display(raw_pr, bound=240)}"
             )
         if plugin_dir is not None:
             try:
@@ -1120,7 +1141,7 @@ def _validate_antigravity_mcp_env(
             if resolved_pr != resolved_plugin:
                 return (
                     "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must resolve to "
-                    f"plugin directory: {_forge_display_text(raw_pr)}"
+                    f"plugin directory: {_sanitize_path_display(raw_pr, bound=240)}"
                 )
             norm_pr = Path(os.path.normpath(str(pr_path)))
             norm_plugin = Path(os.path.normpath(str(plugin_dir)))
@@ -1131,20 +1152,25 @@ def _validate_antigravity_mcp_env(
             ):
                 return (
                     "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must not traverse "
-                    f"untrusted symlinked ancestors: {_forge_display_text(raw_pr)}"
+                    f"untrusted symlinked ancestors: {_sanitize_path_display(raw_pr, bound=240)}"
                 )
         elif not _has_only_trusted_mount_symlinks(pr_path):
             return (
                 "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must not traverse "
-                f"untrusted symlinked ancestors: {_forge_display_text(raw_pr)}"
+                f"untrusted symlinked ancestors: {_sanitize_path_display(raw_pr, bound=240)}"
             )
+    resolved_state_paths: dict[str, Path] = {}
     for state_env_key in ("PACT_HOME", "CLAUDE_CONFIG_DIR"):
         if state_env_key in expanded_env:
-            _, state_env_err = _validate_antigravity_mcp_env_state_path(
+            expanded_path, state_env_err = _validate_antigravity_mcp_env_state_path(
                 state_env_key, expanded_env[state_env_key], env=env
             )
             if state_env_err is not None:
                 return state_env_err
+            if expanded_path is not None:
+                resolved_state_paths[state_env_key] = expanded_path
+    if validated_state_paths is not None:
+        validated_state_paths.update(resolved_state_paths)
     return None
 
 
@@ -1169,7 +1195,7 @@ def _validate_antigravity_mcp_cwd(
         return (
             None,
             "mcp_config.json pact server cwd "
-            f"{_forge_display_text(expanded)} must resolve to plugin_dir",
+            f"{_sanitize_path_display(expanded, bound=240)} must resolve to plugin_dir",
         )
     return str(plugin_dir), None
 
@@ -1696,7 +1722,7 @@ def _validate_hook_shim_command(
         return shim_err_msg
     sep_suffixes = ("/", os.altsep) if os.altsep else ("/",)
     if py_tok.endswith(sep_suffixes):
-        return f"hook command {_forge_display_text(py_tok)} must not have a trailing separator"
+        return f"hook command {_sanitize_path_display(py_tok, bound=240)} must not have a trailing separator"
     resolved_py, py_err = _validate_antigravity_mcp_command(
         py_tok,
         host_path=host_path,
@@ -1876,7 +1902,7 @@ def _verify_antigravity_hook_shim_nofollow(dir_fd: int, plugin_dir: Path) -> str
         | getattr(os, "O_DIRECTORY", 0)
         | getattr(os, "O_NOFOLLOW", 0)
     )
-    shim_display = _forge_display_text(str(plugin_dir / "scripts" / "pact-hook.py"))
+    shim_display = _sanitize_path_display(str(plugin_dir / "scripts" / "pact-hook.py"), bound=240)
     try:
         scripts_fd = os.open("scripts", scripts_dir_flags, dir_fd=dir_fd)
     except FileNotFoundError:
@@ -2032,28 +2058,28 @@ def _doctor_antigravity_plugin_with_paths(
 
     if "\x00" in str(agy_home) or "\x00" in str(plugin_dir) or "\x00" in str(plugins_dir):
         errors.append(
-            f"antigravity_home_invalid: {_forge_display_text(str(plugin_dir))} contains NUL byte"
+            f"antigravity_home_invalid: {_sanitize_path_display(str(plugin_dir), bound=240)} contains NUL byte"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
     if agy_home.is_symlink():
         errors.append(
-            f"antigravity_home_symlink: {_forge_display_text(str(agy_home))} is a symlink"
+            f"antigravity_home_symlink: {_sanitize_path_display(str(agy_home), bound=240)} is a symlink"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     if agy_home.exists() and not agy_home.is_dir():
         errors.append(
-            f"antigravity_home_not_dir: {_forge_display_text(str(agy_home))} is not a directory"
+            f"antigravity_home_not_dir: {_sanitize_path_display(str(agy_home), bound=240)} is not a directory"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     if plugins_dir.is_symlink():
         errors.append(
-            f"antigravity_plugin_symlink: {_forge_display_text(str(plugins_dir))} is a symlink"
+            f"antigravity_plugin_symlink: {_sanitize_path_display(str(plugins_dir), bound=240)} is a symlink"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     if plugin_dir.is_symlink():
         errors.append(
-            f"antigravity_plugin_symlink: {_forge_display_text(str(plugin_dir))} is a symlink"
+            f"antigravity_plugin_symlink: {_sanitize_path_display(str(plugin_dir), bound=240)} is a symlink"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
@@ -2069,15 +2095,15 @@ def _doctor_antigravity_plugin_with_paths(
     except (OSError, ValueError) as exc:
         if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
             errors.append(
-                f"antigravity_home_symlink: {_forge_display_text(str(agy_home))} is a symlink"
+                f"antigravity_home_symlink: {_sanitize_path_display(str(agy_home), bound=240)} is a symlink"
             )
         elif isinstance(exc, OSError) and exc.errno == errno.ENOTDIR:
             errors.append(
-                f"antigravity_home_not_dir: {_forge_display_text(str(agy_home))} is not a directory"
+                f"antigravity_home_not_dir: {_sanitize_path_display(str(agy_home), bound=240)} is not a directory"
             )
         else:
             errors.append(
-                f"antigravity_home_unreadable: {_forge_display_text(str(agy_home))}: "
+                f"antigravity_home_unreadable: {_sanitize_path_display(str(agy_home), bound=240)}: "
                 f"{_sanitize_diagnostic_text(str(exc))}"
             )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
@@ -2090,15 +2116,15 @@ def _doctor_antigravity_plugin_with_paths(
         except (OSError, ValueError) as exc:
             if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
                 errors.append(
-                    f"antigravity_plugin_symlink: {_forge_display_text(str(plugins_dir))} is a symlink"
+                    f"antigravity_plugin_symlink: {_sanitize_path_display(str(plugins_dir), bound=240)} is a symlink"
                 )
             elif isinstance(exc, OSError) and exc.errno == errno.ENOTDIR:
                 errors.append(
-                    f"antigravity_plugin_invalid: {_forge_display_text(str(plugins_dir))} is not a directory"
+                    f"antigravity_plugin_invalid: {_sanitize_path_display(str(plugins_dir), bound=240)} is not a directory"
                 )
             else:
                 errors.append(
-                    f"antigravity_plugin_unreadable: {_forge_display_text(str(plugins_dir))}: "
+                    f"antigravity_plugin_unreadable: {_sanitize_path_display(str(plugins_dir), bound=240)}: "
                     f"{_sanitize_diagnostic_text(str(exc))}"
                 )
             return payload, _AntigravityPluginPaths(effective_state_root=state_root)
@@ -2116,15 +2142,15 @@ def _doctor_antigravity_plugin_with_paths(
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 errors.append(
-                    f"antigravity_plugin_symlink: {_forge_display_text(str(plugin_dir))} is a symlink"
+                    f"antigravity_plugin_symlink: {_sanitize_path_display(str(plugin_dir), bound=240)} is a symlink"
                 )
             elif exc.errno == errno.ENOTDIR:
                 errors.append(
-                    f"antigravity_plugin_invalid: {_forge_display_text(str(plugin_dir))} is not a directory"
+                    f"antigravity_plugin_invalid: {_sanitize_path_display(str(plugin_dir), bound=240)} is not a directory"
                 )
             else:
                 errors.append(
-                    f"antigravity_plugin_unreadable: {_forge_display_text(str(plugin_dir))}: "
+                    f"antigravity_plugin_unreadable: {_sanitize_path_display(str(plugin_dir), bound=240)}: "
                     f"{_sanitize_diagnostic_text(str(exc))}"
                 )
             return payload, _AntigravityPluginPaths(effective_state_root=state_root)
@@ -2140,13 +2166,13 @@ def _doctor_antigravity_plugin_with_paths(
             dir_st = os.fstat(dir_fd)
         except OSError as exc:
             errors.append(
-                f"antigravity_plugin_unreadable: {_forge_display_text(str(plugin_dir))}: "
+                f"antigravity_plugin_unreadable: {_sanitize_path_display(str(plugin_dir), bound=240)}: "
                 f"{_sanitize_diagnostic_text(str(exc))}"
             )
             return payload, _AntigravityPluginPaths(effective_state_root=effective_state_root)
         if not stat.S_ISDIR(dir_st.st_mode):
             errors.append(
-                f"antigravity_plugin_invalid: {_forge_display_text(str(plugin_dir))} is not a directory"
+                f"antigravity_plugin_invalid: {_sanitize_path_display(str(plugin_dir), bound=240)} is not a directory"
             )
             return payload, _AntigravityPluginPaths(effective_state_root=effective_state_root)
 
@@ -2181,7 +2207,7 @@ def _doctor_antigravity_plugin_with_paths(
         )
         if not plugin_exists:
             errors.append(
-                f"antigravity_plugin_manifest_missing: {_forge_display_text(str(plugin_dir / 'plugin.json'))}"
+                f"antigravity_plugin_manifest_missing: {_sanitize_path_display(str(plugin_dir / 'plugin.json'), bound=240)}"
             )
         elif plugin_err is not None or plugin_doc is None:
             errors.append(f"antigravity_plugin_manifest_invalid: {plugin_err}")
@@ -2194,7 +2220,7 @@ def _doctor_antigravity_plugin_with_paths(
         cfg_doc, cfg_err, cfg_exists = _read_plugin_json_nofollow(dir_fd, "pact-config.json")
         if not cfg_exists:
             errors.append(
-                f"antigravity_config_missing: {_forge_display_text(str(plugin_dir / 'pact-config.json'))}"
+                f"antigravity_config_missing: {_sanitize_path_display(str(plugin_dir / 'pact-config.json'), bound=240)}"
             )
         elif cfg_err is not None or cfg_doc is None:
             errors.append(f"antigravity_config_invalid: {cfg_err}")
@@ -2286,7 +2312,7 @@ def _doctor_antigravity_plugin_with_paths(
                             ):
                                 normalized_cfg_state = None
                                 raise AntigravityInstallError(
-                                    f"stateRoot path {raw_cfg_state} exists and is not a directory"
+                                    f"stateRoot path {_sanitize_path_display(raw_cfg_state, bound=240)} exists and is not a directory"
                                 )
                     except (AntigravityInstallError, ValueError, OSError) as exc:
                         if not any("state_root" in err or "stateRoot" in err for err in errors):
@@ -2380,7 +2406,7 @@ def _doctor_antigravity_plugin_with_paths(
                                     errors.append(
                                         "antigravity_plugin_root_missing: pact-config.json pluginRoot "
                                         "is missing hooks/hooks.json: "
-                                        f"{_forge_display_text(str(normalized_cfg_plugin))}"
+                                        f"{_sanitize_path_display(str(normalized_cfg_plugin), bound=240)}"
                                     )
 
             # R10-S2: preserve a cleanly normalized stateRoot even when an
@@ -2485,7 +2511,7 @@ def _doctor_antigravity_plugin_with_paths(
                             elif expanded_py_str.endswith(sep_suffixes):
                                 py_candidate = None
                                 py_pre_err = (
-                                    f"pact-config.json python {_forge_display_text(expanded_py_str)} "
+                                    f"pact-config.json python {_sanitize_path_display(expanded_py_str, bound=240)} "
                                     "must not have a trailing separator"
                                 )
                             elif (
@@ -2495,7 +2521,7 @@ def _doctor_antigravity_plugin_with_paths(
                                 py_candidate = None
                                 py_pre_err = (
                                     "pact-config.json python expanded to invalid path: "
-                                    f"{_forge_display_text(raw_cfg_python)}"
+                                    f"{_sanitize_path_display(raw_cfg_python, bound=240)}"
                                 )
                             else:
                                 py_candidate = expanded_py_str
@@ -2547,7 +2573,7 @@ def _doctor_antigravity_plugin_with_paths(
         hooks_doc, hooks_err, hooks_exists = _read_plugin_json_nofollow(dir_fd, "hooks.json")
         if not hooks_exists:
             errors.append(
-                f"antigravity_hooks_missing: {_forge_display_text(str(plugin_dir / 'hooks.json'))}"
+                f"antigravity_hooks_missing: {_sanitize_path_display(str(plugin_dir / 'hooks.json'), bound=240)}"
             )
         elif hooks_err is not None or hooks_doc is None:
             errors.append(f"antigravity_hooks_invalid: {hooks_err}")
@@ -2741,6 +2767,7 @@ def _doctor_antigravity_plugin_with_paths(
 
                         raw_env = pact_server.get("env")
                         expanded_env: dict[str, str] = {}
+                        expanded_env_paths: dict[str, Path] = {}
                         mcp_env_unsafe = False
                         if raw_env is not None:
                             if not isinstance(raw_env, dict) or not all(
@@ -2757,17 +2784,20 @@ def _doctor_antigravity_plugin_with_paths(
                                     for k, v in raw_env.items()
                                 }
                                 env_err = _validate_antigravity_mcp_env(
-                                    expanded_env, plugin_dir=plugin_dir, env=environ
+                                    expanded_env,
+                                    plugin_dir=plugin_dir,
+                                    env=environ,
+                                    validated_state_paths=expanded_env_paths,
                                 )
                                 if env_err is not None:
                                     errors.append(f"antigravity_mcp_env_unsafe: {env_err}")
                                     mcp_shape_ok = False
                                     mcp_env_unsafe = True
 
-                        # SEC-R8-N1 / R91-SEC-B1/B2 / R91-ARC-S1: reuse SSOT
-                        # _validate_antigravity_mcp_env() result so unsafe MCP env paths
-                        # never trigger duplicate errors or spurious mismatch/incomplete
-                        # warnings, while valid explicit paths resolve cleanly for reconciliation.
+                        # SEC-R8-N1 / R91-SEC-B1/B2 / R91-ARC-S1 / COLD-R100-S2: reuse
+                        # single-pass _validate_antigravity_mcp_env() state-path validation
+                        # so unsafe MCP env paths never trigger duplicate errors or
+                        # redundant _validate_antigravity_mcp_env_state_path() passes.
                         mcp_env_paths_unsafe = mcp_env_unsafe
                         mcp_pact_home = expanded_env.get("PACT_HOME", "").strip()
                         mcp_claude_cfg = expanded_env.get("CLAUDE_CONFIG_DIR", "").strip()
@@ -2779,25 +2809,6 @@ def _doctor_antigravity_plugin_with_paths(
                             ).resolve()
                         except (OSError, RuntimeError, ValueError):
                             resolved_eff = effective_state_root
-
-                        expanded_env_paths: dict[str, Path] = {}
-                        if not mcp_env_paths_unsafe:
-                            for env_key in ("PACT_HOME", "CLAUDE_CONFIG_DIR"):
-                                if env_key not in expanded_env:
-                                    continue
-                                expanded_val, env_path_err = (
-                                    _validate_antigravity_mcp_env_state_path(
-                                        env_key, expanded_env[env_key], env=environ
-                                    )
-                                )
-                                if env_path_err is not None or expanded_val is None:
-                                    errors.append(
-                                        f"antigravity_mcp_env_unsafe: {env_path_err}"
-                                    )
-                                    mcp_env_paths_unsafe = True
-                                    mcp_shape_ok = False
-                                else:
-                                    expanded_env_paths[env_key] = expanded_val
 
                         emitted_eff_mismatch_warn = False
                         if not mcp_env_paths_unsafe:
@@ -3006,17 +3017,18 @@ def _validate_antigravity_parity_matrix(
         read_antigravity_inventory,
     )
     parity_path = root / "docs" / "conformance" / "antigravity-parity-matrix.json"
+    parity_display = _sanitize_path_display(str(parity_path), bound=240)
     if not parity_path.is_file():
-        return None, [f"parity_matrix_load_failed: missing {parity_path}"]
+        return None, [f"parity_matrix_load_failed: missing {parity_display}"]
     try:
         loaded = json.loads(parity_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
         return None, [
-            f"parity_matrix_load_failed: cannot parse {parity_path}: "
+            f"parity_matrix_load_failed: cannot parse {parity_display}: "
             f"{_forge_display_text(str(exc))}"
         ]
     if not isinstance(loaded, dict):
-        return None, [f"parity_matrix_invalid: {parity_path} must be a JSON object"]
+        return None, [f"parity_matrix_invalid: {parity_display} must be a JSON object"]
 
     def _is_nonempty_str(value: Any) -> bool:
         return isinstance(value, str) and bool(value.strip())
@@ -3144,15 +3156,16 @@ def _validate_antigravity_parity_matrix(
                 )
                 continue
             policy_names.add(policy_key)
+            policy_label = _forge_display_text(policy_key, bound=40)
             if not isinstance(policy_entry, dict):
                 problems.append(
-                    f"parity_matrix_invalid: policies.{policy_key} must be an object"
+                    f"parity_matrix_invalid: policies.{policy_label} must be an object"
                 )
                 continue
             for str_field in ("disposition", "mitigation"):
                 if not _is_nonempty_str(policy_entry.get(str_field)):
                     problems.append(
-                        f"parity_matrix_invalid: policies.{policy_key}.{str_field} "
+                        f"parity_matrix_invalid: policies.{policy_label}.{str_field} "
                         "must be a non-empty string"
                     )
             witnesses = policy_entry.get("witnesses")
@@ -3162,7 +3175,7 @@ def _validate_antigravity_parity_matrix(
                 or not all(_is_nonempty_str(item) for item in witnesses)
             ):
                 problems.append(
-                    f"parity_matrix_invalid: policies.{policy_key}.witnesses "
+                    f"parity_matrix_invalid: policies.{policy_label}.witnesses "
                     "must be a non-empty list of strings"
                 )
 
@@ -4159,7 +4172,7 @@ def _resolve_validated_state_root(
         return (
             None,
             "resolved state root must not contain '.' or '..' segments: "
-            f"{_forge_display_text(resolved_text)}",
+            f"{_sanitize_path_display(resolved_text, bound=240)}",
             resolved_text,
             resolved.source,
         )
@@ -4167,7 +4180,7 @@ def _resolve_validated_state_root(
         return (
             None,
             "resolved state root must be an absolute path: "
-            f"{_forge_display_text(resolved_text)}",
+            f"{_sanitize_path_display(resolved_text, bound=240)}",
             resolved_text,
             resolved.source,
         )
@@ -4187,7 +4200,7 @@ def _validate_antigravity_scope_args(args: argparse.Namespace, *, verb: str) -> 
     if scope == "global" and raw_target is not None:
         print(
             f"pact: --target cannot be combined with --scope global for `{verb} antigravity`; "
-            f"pass `--scope workspace --target {_forge_display_text(str(raw_target))}` for a workspace plugin, "
+            f"pass `--scope workspace --target {_sanitize_path_display(str(raw_target), bound=240)}` for a workspace plugin, "
             "or omit --target (and use --antigravity-home DIR if needed) for a global plugin",
             file=sys.stderr,
         )
@@ -4275,16 +4288,29 @@ def _validate_antigravity_cli_path(
     if expanded_is_symlink:
         return (
             None,
-            f"{field_name} must not be a symlink: {_forge_display_text(str(expanded))}",
+            f"{field_name} must not be a symlink: {_sanitize_path_display(str(expanded), bound=240)}",
         )
     norm_path = Path(os.path.normpath(str(expanded)))
     try:
         if not norm_path.is_absolute():
             norm_path = Path(os.path.normpath(str(Path.cwd() / norm_path)))
+            norm_text = str(norm_path)
+            if _has_unsafe_path_controls(norm_text):
+                return (
+                    None,
+                    f"{field_name} resolved path must not contain NUL or control/bidi characters: "
+                    f"{_sanitize_diagnostic_text(norm_text, bound=240)}",
+                )
+            if any(ch != " " and ch.isspace() for ch in norm_text):
+                return (
+                    None,
+                    f"{field_name} resolved path must not contain non-ASCII-space whitespace: "
+                    f"{_format_whitespace_display(norm_text, bound=240)}",
+                )
         if norm_path.is_symlink():
             return (
                 None,
-                f"{field_name} must not be a symlink: {_forge_display_text(str(norm_path))}",
+                f"{field_name} must not be a symlink: {_sanitize_path_display(str(norm_path), bound=240)}",
             )
         current = norm_path
         for part in leaf_parts:
@@ -4293,7 +4319,7 @@ def _validate_antigravity_cli_path(
                 return (
                     None,
                     f"{field_name} install path must not be a symlink: "
-                    f"{_forge_display_text(str(current))}",
+                    f"{_sanitize_path_display(str(current), bound=240)}",
                 )
     except OSError as exc:
         return (
@@ -4417,7 +4443,10 @@ def _preflight_antigravity_install_args(
         except OSError as exc:
             return None, f"--plugin-root cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
         if not plugin_is_dir:
-            return None, f"--plugin-root {norm_plugin} is not an existing directory"
+            return (
+                None,
+                f"--plugin-root {_sanitize_path_display(str(norm_plugin), bound=240)} is not an existing directory",
+            )
         try:
             resolved_plugin = _cli_symbol("_plugin_root_from", _default_plugin_root_from)(str(norm_plugin))
             has_hooks_json = (
@@ -4429,7 +4458,7 @@ def _preflight_antigravity_install_args(
         if not has_hooks_json:
             return (
                 None,
-                f"--plugin-root {norm_plugin} is not a valid PACT plugin directory (missing hooks/hooks.json)",
+                f"--plugin-root {_sanitize_path_display(str(norm_plugin), bound=240)} is not a valid PACT plugin directory (missing hooks/hooks.json)",
             )
         normalized_plugin_root = resolved_plugin
     else:
@@ -4462,7 +4491,7 @@ def _preflight_antigravity_install_args(
             if not plugin_is_dir:
                 return (
                     None,
-                    f"PACT_PLUGIN_ROOT {norm_plugin} is not an existing directory",
+                    f"PACT_PLUGIN_ROOT {_sanitize_path_display(str(norm_plugin), bound=240)} is not an existing directory",
                 )
             try:
                 resolved_plugin = _cli_symbol("_plugin_root_from", _default_plugin_root_from)(str(norm_plugin))
@@ -4478,7 +4507,7 @@ def _preflight_antigravity_install_args(
             if not has_hooks_json:
                 return (
                     None,
-                    f"PACT_PLUGIN_ROOT {norm_plugin} is not a valid PACT plugin directory (missing hooks/hooks.json)",
+                    f"PACT_PLUGIN_ROOT {_sanitize_path_display(str(norm_plugin), bound=240)} is not a valid PACT plugin directory (missing hooks/hooks.json)",
                 )
             normalized_plugin_root = resolved_plugin
 
@@ -4535,7 +4564,7 @@ def _preflight_antigravity_install_args(
         if state_st is not None and not stat.S_ISDIR(state_st.st_mode):
             return (
                 None,
-                f"stateRoot {normalized_state_root} exists and is not a directory",
+                f"stateRoot {_sanitize_path_display(str(normalized_state_root), bound=240)} exists and is not a directory",
             )
     else:
         wants_venv = bool(getattr(args, "venv", False))
@@ -4647,7 +4676,10 @@ def _preflight_antigravity_venv_state(
     except AntigravityInstallError as exc:
         return None, _sanitize_diagnostic_text(str(exc), bound=1024)
     if default_state.exists() and not default_state.is_dir():
-        return None, f"stateRoot {default_state} exists and is not a directory"
+        return (
+            None,
+            f"stateRoot {_sanitize_path_display(str(default_state), bound=240)} exists and is not a directory",
+        )
     return default_state, None
 
 

@@ -541,6 +541,8 @@ def test_doctor_reports_the_contract_payload(
         "KIMI_PLUGIN_ROOT": str(tmp_path / "host-kimi-plugin"),
         "CLAUDE_PLUGIN_ROOT": str(tmp_path / "host-claude-plugin"),
         "PACT_TEST_MEMORY_DIR": str(tmp_path / "host-test-mem"),
+        "XDG_DATA_HOME": str(tmp_path / "host-xdg-data"),
+        "XDG_STATE_HOME": str(tmp_path / "host-xdg-state"),
     }
 
     sb_work = tmp_path / "lane-sandbox-work"
@@ -565,6 +567,8 @@ def test_doctor_reports_the_contract_payload(
     sb_env = json.loads((sb_work / "env.json").read_text(encoding="utf-8"))
     assert sb_env["ANTIGRAVITY_CONFIG_DIR"] == str(sb_work / "antigravity-config")
     assert not Path(sb_env["ANTIGRAVITY_CONFIG_DIR"]).is_relative_to(Path(sb_env["PACT_HOME"]))
+    assert sb_env["XDG_DATA_HOME"] == str(Path(sb_env["PACT_HOME"]) / "cache" / "xdg-data")
+    assert sb_env["XDG_STATE_HOME"] == str(Path(sb_env["PACT_HOME"]) / "cache" / "xdg-state")
     for key in host_adapter_vars:
         assert key not in sb_env, (key, sb_env.get(key))
     sb_doc_text = (sb_work / "doctor.json").read_text(encoding="utf-8")
@@ -596,6 +600,9 @@ def test_doctor_reports_the_contract_payload(
     mig_env = json.loads((mig_work / "mig-env.json").read_text(encoding="utf-8"))
     assert mig_env["ANTIGRAVITY_CONFIG_DIR"] == str(mig_work / "migration" / "antigravity-config")
     assert not Path(mig_env["ANTIGRAVITY_CONFIG_DIR"]).is_relative_to(Path(mig_env["PACT_HOME"]))
+    # COLD-R100-N3: migration_sandbox_env matches sandbox_env XDG data/state isolation under $PACT_HOME/cache/.
+    assert mig_env["XDG_DATA_HOME"] == str(Path(mig_env["PACT_HOME"]) / "cache" / "xdg-data")
+    assert mig_env["XDG_STATE_HOME"] == str(Path(mig_env["PACT_HOME"]) / "cache" / "xdg-state")
     for key in (*host_adapter_vars, "PACT_TEST_MEMORY_DIR"):
         assert key not in mig_env, (key, mig_env.get(key))
     mig_doc_text = (mig_work / "mig-doctor.json").read_text(encoding="utf-8")

@@ -437,6 +437,8 @@ migration_sandbox_env() {
   export DSH_HOME="$mig/dsh"
   export XDG_CACHE_HOME="$PACT_HOME/cache/xdg"
   export XDG_CONFIG_HOME="$PACT_HOME/config/xdg"
+  export XDG_STATE_HOME="$PACT_HOME/cache/xdg-state"
+  export XDG_DATA_HOME="$PACT_HOME/cache/xdg-data"
   export HF_HOME="$PACT_HOME/cache/huggingface"
   unset PACT_TEST_MEMORY_DIR PACT_ADAPTER ANTIGRAVITY_PLUGIN_ROOT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_SESSION_ID AGY_SESSION_ID ANTIGRAVITY_APP_DATA_DIR ANTIGRAVITY_AGENT DSH_SESSION_ID DSH_PROFILE KIMI_CODE_SESSION_ID KIMI_PLUGIN_ROOT CLAUDE_PLUGIN_ROOT 2>/dev/null || true
   mkdir -p "$HOME/.claude/pact-memory" "$PACT_HOME" "$mig/project"

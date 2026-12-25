@@ -42,7 +42,10 @@ const UNSAFE_PATH_CONTROLS = /[\x00-\x1f\x7f]/;
  * it must also give the doctor the same PACT_HOME or the doctor reads another
  * state root. The witness asserts the env half only and does not claim more.
  * A null config value is absent (base f01bbb1 fell back to PACT_HOME; this must
- * keep doing so), while a supplied but empty/non-string value is rejected.
+ * keep doing so), while a supplied but empty/non-string value is rejected; valid
+ * explicit config.stateRoot values enforce the same control/whitespace/leading-
+ * space/".." checks and fs-only '~'/'~/...' expansion (rejecting '~<user>') as
+ * PACT_HOME.
  *
  * A '..' segment is rejected outright. JS path.join folds it lexically while the
  * OS resolves symlinks before '..', so with a symlinked HOME the bridge and the
@@ -79,6 +82,24 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home } = 
     }
     return candidate;
   };
+  const expandTildePath = (value, label) => {
+    if (value === '~') {
+      return resolveSafeHome();
+    }
+    if (value.startsWith('~/') || value.startsWith('~\\')) {
+      const homeText = resolveSafeHome();
+      const tail = value.slice(2).replace(/^[/\\]+/, '');
+      // Match pact_harness.paths._expanded (and POSIX expanduser): strip leading
+      // separators after `~/` so `~//x` stays strictly contained inside home.
+      return tail ? path.join(homeText, tail) : homeText;
+    }
+    if (value.startsWith('~')) {
+      throw new TypeError(
+        `pact-dsh: ${label} does not support ~<user> prefixes (only "~" and "~/..." are expanded fs-only without getpwnam/subprocesses)`,
+      );
+    }
+    return value;
+  };
   if (configStateRoot !== undefined && configStateRoot !== null) {
     if (typeof configStateRoot !== 'string') {
       throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
@@ -89,15 +110,26 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home } = 
     if (NON_ASCII_SPACE_WS.test(configStateRoot)) {
       throw new TypeError('pact-dsh: stateRoot must not contain non-ASCII-space whitespace');
     }
-    if (!configStateRoot.trim()) {
+    if (/^ *$/.test(configStateRoot)) {
       throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
+    }
+    if (configStateRoot.startsWith(' ')) {
+      throw new TypeError('pact-dsh: stateRoot must not have leading whitespace');
     }
     if (hasParentSegment(configStateRoot)) {
       throw new TypeError('pact-dsh: stateRoot must not contain ".." segments');
     }
-    return configStateRoot;
+    return expandTildePath(configStateRoot, 'stateRoot');
   }
-  const rawEnv = envObj !== null && typeof envObj.PACT_HOME === 'string' ? envObj.PACT_HOME : '';
+  const hasOwnPactHome =
+    envObj !== null && Object.prototype.hasOwnProperty.call(envObj, 'PACT_HOME');
+  let rawEnv = '';
+  if (hasOwnPactHome && envObj.PACT_HOME !== undefined) {
+    if (typeof envObj.PACT_HOME !== 'string') {
+      throw new TypeError('pact-dsh: PACT_HOME must be a string');
+    }
+    rawEnv = envObj.PACT_HOME;
+  }
   if (UNSAFE_PATH_CONTROLS.test(rawEnv)) {
     throw new TypeError('pact-dsh: PACT_HOME must not contain control characters');
   }
@@ -114,22 +146,7 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home } = 
   if (!raw) {
     return path.join(resolveSafeHome(), '.pact');
   }
-  if (raw === '~') {
-    return resolveSafeHome();
-  }
-  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
-    const homeText = resolveSafeHome();
-    const tail = raw.slice(2).replace(/^[/\\]+/, '');
-    // Match pact_harness.paths._expanded (and POSIX expanduser): strip leading
-    // separators after `~/` so `~//x` stays strictly contained inside home.
-    return tail ? path.join(homeText, tail) : homeText;
-  }
-  if (raw.startsWith('~')) {
-    throw new TypeError(
-      'pact-dsh: PACT_HOME does not support ~<user> prefixes (only "~" and "~/..." are expanded fs-only without getpwnam/subprocesses)',
-    );
-  }
-  return raw;
+  return expandTildePath(raw, 'PACT_HOME');
 }
 
 function readText(file) {

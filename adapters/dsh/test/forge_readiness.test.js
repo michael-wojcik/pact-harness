@@ -904,8 +904,9 @@ test('an explicit empty or non-string stateRoot is refused, never falling back t
       'resolveStateRoot must refuse an explicit stateRoot of ' + JSON.stringify(value),
     );
   }
-  // R99-SEC-N3: explicit configStateRoot rejects C0/DEL control characters and
-  // non-ASCII-space whitespace before empty-trim checks.
+  // R99-SEC-N3 / COLD-R100-S1 / R100-SEC-S2: explicit configStateRoot rejects C0/DEL
+  // control characters, non-ASCII-space whitespace, leading ASCII whitespace, "..",
+  // and ~<user> prefixes while matching Python/PACT_HOME on U+FEFF and fs-only ~/... expansion.
   for (const { value: badConfigRoot, pattern } of [
     { value: '/tmp/a\x07b', pattern: /stateRoot must not contain control characters/ },
     { value: '/tmp/a\x00b', pattern: /stateRoot must not contain control characters/ },
@@ -913,6 +914,11 @@ test('an explicit empty or non-string stateRoot is refused, never falling back t
     { value: '\t', pattern: /stateRoot must not contain control characters/ },
     { value: '/tmp/a\u00a0b', pattern: /stateRoot must not contain non-ASCII-space whitespace/ },
     { value: '\u00a0', pattern: /stateRoot must not contain non-ASCII-space whitespace/ },
+    { value: ' /tmp/foo', pattern: /stateRoot must not have leading whitespace/ },
+    { value: '~/../x', pattern: /stateRoot must not contain "\.\." segments/ },
+    { value: '~root/sub', pattern: /stateRoot does not support ~<user> prefixes.*fs-only/ },
+    { value: `~${os.userInfo().username}/sub`, pattern: /stateRoot does not support ~<user> prefixes.*fs-only/ },
+    { value: '~ ', pattern: /stateRoot does not support ~<user> prefixes.*fs-only/ },
   ]) {
     for (const fn of [
       () => resolveStateRoot({ configStateRoot: badConfigRoot }),
@@ -930,6 +936,93 @@ test('an explicit empty or non-string stateRoot is refused, never falling back t
       );
     }
   }
+
+  // COLD-R100-S1: configStateRoot U+FEFF parity, trailing ASCII space preservation,
+  // and fs-only tilde expansion/containment match the Python resolve_state_root oracle.
+  const python = process.env.PACT_DSH_PYTHON || 'python3';
+  const baseOracleEnv = { PATH: process.env.PATH || '', PYTHONPATH: SRC, HOME: home };
+  const oracleScript =
+    'import json, sys\n' +
+    'from pact_harness.paths import resolve_state_root\n' +
+    "print(resolve_state_root(adapter='dsh', env=json.loads(sys.argv[1])).path)";
+  const customHome = '/custom/home';
+  const configParityCases = [
+    { label: 'configStateRoot U+FEFF BOM parity', configStateRoot: '\ufeff', env: { HOME: customHome } },
+    { label: 'configStateRoot bare tilde', configStateRoot: '~', env: { HOME: customHome } },
+    { label: 'configStateRoot tilde slash', configStateRoot: '~/', env: { HOME: customHome } },
+    { label: 'configStateRoot tilde subdir', configStateRoot: '~/sub', env: { HOME: customHome } },
+    { label: 'configStateRoot tilde double-slash containment', configStateRoot: '~//etc/passwd', env: { HOME: customHome } },
+    { label: 'configStateRoot tilde backslash containment', configStateRoot: '~\\//etc/passwd', env: { HOME: customHome } },
+    { label: 'configStateRoot preserves trailing ASCII space', configStateRoot: '/tmp/explicit-root ', env: { HOME: customHome } },
+  ];
+  for (const item of configParityCases) {
+    const expected = execFileSync(
+      python,
+      ['-c', oracleScript, JSON.stringify({ ...item.env, PACT_HOME: item.configStateRoot })],
+      { encoding: 'utf8', env: { ...baseOracleEnv, ...item.env } },
+    ).replace(/\r?\n$/, '');
+    assert.equal(
+      resolveStateRoot({ configStateRoot: item.configStateRoot, env: item.env }),
+      expected,
+      item.label,
+    );
+  }
+  assert.equal(resolveStateRoot({ configStateRoot: '\ufeff' }), '\ufeff');
+  assert.equal(
+    resolveStateRoot({ configStateRoot: '~/sub', env: { HOME: customHome } }),
+    path.join(customHome, 'sub'),
+  );
+  assert.equal(
+    resolveStateRoot({ configStateRoot: '~//etc/passwd', env: { HOME: customHome } }),
+    path.join(customHome, 'etc', 'passwd'),
+  );
+  assert.throws(
+    () => resolveStateRoot({ configStateRoot: '~', env: { HOME: '' } }),
+    (err) => {
+      assert.ok(err instanceof TypeError);
+      assert.match(err.message, /home must not be empty/);
+      return true;
+    },
+  );
+
+  // R100-SEC-S2: prototype-inherited PACT_HOME is never honored; own undefined falls
+  // back cleanly while explicit own non-string PACT_HOME fails closed with TypeError.
+  const protoPactHomeEnv = Object.create({ PACT_HOME: '/evil' });
+  assert.equal(
+    resolveStateRoot({ env: protoPactHomeEnv, home }),
+    path.join(home, '.pact'),
+  );
+  const protoPactHomeWithOwnHome = Object.assign(Object.create({ PACT_HOME: '/evil' }), {
+    HOME: customHome,
+  });
+  assert.equal(
+    resolveStateRoot({ env: protoPactHomeWithOwnHome }),
+    path.join(customHome, '.pact'),
+  );
+  assert.equal(
+    resolveStateRoot({ env: Object.create({ PACT_HOME: '/evil', HOME: '/evil-home' }) }),
+    path.join(os.homedir(), '.pact'),
+  );
+  assert.equal(
+    normalizeConfig({}, Object.create({ PACT_HOME: '/evil' })).stateRoot,
+    path.join(os.homedir(), '.pact'),
+  );
+  assert.equal(
+    resolveStateRoot({ env: { PACT_HOME: undefined }, home }),
+    path.join(home, '.pact'),
+  );
+  for (const badType of [123, null, false, {}, []]) {
+    assert.throws(
+      () => resolveStateRoot({ env: { PACT_HOME: badType }, home }),
+      (err) => {
+        assert.ok(err instanceof TypeError);
+        assert.match(err.message, /PACT_HOME must be a string/);
+        return true;
+      },
+      'resolveStateRoot must reject non-string own PACT_HOME: ' + JSON.stringify(badType),
+    );
+  }
+
   assert.equal(normalizeConfig({ stateRoot: null }, env).stateRoot, decoy);
   assert.equal(normalizeConfig({}, env).stateRoot, decoy);
   assert.equal(resolveStateRoot({ configStateRoot: '/tmp/explicit-root', env, home }), '/tmp/explicit-root');

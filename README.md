@@ -94,7 +94,9 @@ fallback when `pluginRoot` is unset),
 on read-only reviewers `pact-auditor` and `pact-security-engineer`), and **34
 zero-symlink copied skills** (21 vendored + 13 compiled `/pact-*` commands, with
 oversized skills split into `<= 24 KB` wrappers pointing to relative
-`references/full.md` so `agy plugin validate --strict` exits 0 with 0 warnings).
+`references/full.md` (or `references/full-skill.md` when a vendored skill already
+ships `references/full.md`) so `agy plugin validate --strict` exits 0 with 0
+warnings).
 A fresh install runs in `shadow` mode enforcing `git_commit_check` (proven
 Claude/Antigravity verdict parity) with fail-safe `defaultRole: "unknown"`,
 deterministic `rootConversationId` teammate identity, and `--mode enforce`
