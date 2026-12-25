@@ -43,6 +43,7 @@ from ..runtime.decode import (
     CONTEXT_MAX_CHARS,
     SYSTEM_MESSAGE_MAX_CHARS,
     sanitize_directive_text,
+    scrub_surrogates,
 )
 from ..runtime.transport import warm_supported
 from ..runtime.warm import (
@@ -176,7 +177,11 @@ def default_antigravity_socket_path(
                 )
             except OSError:
                 resolved_plugin_key = str(plugin_root)
-        tag = hashlib.sha256(resolved_plugin_key.encode("utf-8")).hexdigest()[:12]
+        try:
+            plugin_key_bytes = os.fsencode(resolved_plugin_key)
+        except UnicodeEncodeError:
+            plugin_key_bytes = scrub_surrogates(resolved_plugin_key).encode("utf-8")
+        tag = hashlib.sha256(plugin_key_bytes).hexdigest()[:12]
         return harness_state_dir(state_root) / f"ag-{tag}.sock"
     return harness_state_dir(state_root) / WARM_SOCKET_FILENAME
 

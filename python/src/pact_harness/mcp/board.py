@@ -28,7 +28,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
+from ..runtime.decode import scrub_surrogates
 from . import board_journal
+from .board_journal import _scrub_json_surrogates
 
 FILE_MODE = 0o600
 DIR_MODE = 0o700
@@ -39,7 +41,6 @@ HOST_DRAIN_MAX_BYTES = 8 * 1024 * 1024
 HOST_MESSAGE_FIELDS = ("id", "from", "message", "text", "payload", "task_id", "timestamp")
 STATE_VERSION = 1
 NAME_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
-_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 LEAD_AGENT_TYPE = "pact-orchestrator"
 LEAD_IMPERSONATING_TOKENS: frozenset[str] = frozenset(
     {LEAD_AGENT_TYPE, "team-lead", "lead", "orchestrator"}
@@ -145,7 +146,7 @@ def _serialized_size(value: Any) -> int:
 
 
 def _digest(*parts: str) -> str:
-    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+    return hashlib.sha256(scrub_surrogates("\0".join(parts)).encode("utf-8")).hexdigest()
 
 
 def _slug(value: str, *, allow_lead: bool = False) -> str:
@@ -174,8 +175,15 @@ def _agent_type(value: str) -> str:
 def _session_id(value: str) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 256:
         raise BoardError("invalid_session", "session_id must contain 1 to 256 characters")
-    if any(ord(character) < 32 for character in value):
-        raise BoardError("invalid_session", "session_id cannot contain control characters")
+    for character in value:
+        code = ord(character)
+        if code < 0x20 or 0x7F <= code <= 0x9F:
+            raise BoardError("invalid_session", "session_id cannot contain control characters")
+        if 0xD800 <= code <= 0xDFFF:
+            raise BoardError(
+                "invalid_session",
+                "session_id cannot contain lone UTF-16 surrogates",
+            )
     return value
 
 
@@ -216,12 +224,19 @@ def _canonical_project(
         raise BoardError("invalid_project", "project_dir must be absolute")
     try:
         canonical = path.resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         raise BoardError("invalid_project", "project_dir must name an existing directory") from exc
     if not canonical.is_dir():
         raise BoardError("invalid_project", "project_dir must name an existing directory")
     text = str(canonical)
-    return text, _digest(f"{prefix}-project", text)
+    try:
+        encoded_path = os.fsencode(canonical)
+    except UnicodeEncodeError:
+        encoded_path = scrub_surrogates(text).encode("utf-8")
+    project_id = hashlib.sha256(
+        f"{prefix}-project\0".encode("utf-8") + encoded_path
+    ).hexdigest()
+    return text, project_id
 
 
 def _team_identity(
@@ -607,27 +622,6 @@ def _read_state(
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise BoardError("malformed_state", "board state is not valid UTF-8 JSON") from exc
     return _validate_state(decoded, canonical_path, project_id, namespace=namespace)
-
-
-def _scrub_surrogates(text: str) -> str:
-    """Replace lone UTF-16 surrogates (``U+D800..U+DFFF``) with ``U+FFFD``."""
-    return _LONE_SURROGATE_RE.sub("\ufffd", text)
-
-
-def _scrub_json_surrogates(value: Any) -> Any:
-    """Recursively replace lone UTF-16 surrogates in JSON-like payloads with ``U+FFFD``."""
-    if isinstance(value, str):
-        return _scrub_surrogates(value)
-    if isinstance(value, Mapping):
-        return {
-            (_scrub_surrogates(k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_scrub_json_surrogates(item) for item in value]
-    if isinstance(value, tuple):
-        return [_scrub_json_surrogates(item) for item in value]
-    return value
 
 
 def _write_state(directory_fd: int, state: Mapping[str, Any]) -> None:
@@ -1055,7 +1049,8 @@ class Board:
     def _task(self, team: Mapping[str, Any], task_id: str) -> dict[str, Any]:
         task = team["tasks"].get(task_id)
         if task is None:
-            raise BoardError("task_not_found", f"task does not exist: {task_id}")
+            safe_id = scrub_surrogates(task_id) if isinstance(task_id, str) else task_id
+            raise BoardError("task_not_found", f"task does not exist: {safe_id}")
         return task
 
     def _is_signal(self, task: Mapping[str, Any]) -> bool:
@@ -1211,9 +1206,17 @@ class Board:
         blocked_by: list[str] | None = None,
         blocks: list[str] | None = None,
     ) -> dict[str, Any]:
-        if not subject.strip() or not description.strip():
+        safe_subject = scrub_surrogates(subject)
+        safe_description = scrub_surrogates(description)
+        if not safe_subject.strip() or not safe_description.strip():
             raise BoardError("invalid_task", "subject and description must be non-empty")
         requested_id = _slug(task_id) if task_id is not None else None
+        safe_owner = scrub_surrogates(owner) if isinstance(owner, str) else owner
+        safe_metadata = (
+            _scrub_json_surrogates(copy.deepcopy(dict(metadata)))
+            if metadata is not None
+            else {}
+        )
 
         def create(state: dict[str, Any]) -> dict[str, Any]:
             team, actor = self._authenticated_team(state, context)
@@ -1234,8 +1237,8 @@ class Board:
                     team["next_task_sequence"] = max(team["next_task_sequence"], int(identifier) + 1)
             if identifier in team["used_task_ids"]:
                 raise BoardError("task_id_reused", "task IDs are never reused, including after deletion")
-            owner_record = self._owner(team, owner)
-            if owner is not None and owner_record is None:
+            owner_record = self._owner(team, safe_owner)
+            if safe_owner is not None and owner_record is None:
                 raise BoardError("owner_not_found", "task owner must be an active team member")
             dependencies = list(dict.fromkeys((blocked_by or []) + (blocks or [])))
             if identifier in dependencies:
@@ -1245,11 +1248,11 @@ class Board:
             timestamp = _now()
             task = {
                 "id": identifier,
-                "subject": subject,
-                "description": description,
+                "subject": safe_subject,
+                "description": safe_description,
                 "status": "pending",
-                "owner": owner,
-                "metadata": copy.deepcopy(dict(metadata or {})),
+                "owner": safe_owner,
+                "metadata": copy.deepcopy(safe_metadata),
                 "blockedBy": list(dict.fromkeys(blocked_by or [])),
                 "blocks": list(dict.fromkeys(blocks or [])),
                 "created_at": timestamp,
@@ -1523,6 +1526,15 @@ class Board:
         add_blocked_by: list[str] | None = None,
         add_blocks: list[str] | None = None,
     ) -> dict[str, Any]:
+        safe_subject = scrub_surrogates(subject) if subject is not None else None
+        safe_description = scrub_surrogates(description) if description is not None else None
+        safe_owner = scrub_surrogates(owner) if isinstance(owner, str) else owner
+        safe_metadata = (
+            _scrub_json_surrogates(copy.deepcopy(dict(metadata)))
+            if metadata is not None
+            else None
+        )
+
         def update(state: dict[str, Any]) -> dict[str, Any]:
             team, actor = self._authenticated_team(state, context)
             task = self._task(team, task_id)
@@ -1531,16 +1543,16 @@ class Board:
                 team,
                 task,
                 actor,
-                owner=owner if owner_present else None,
-                metadata=metadata,
-                subject=subject,
-                description=description,
+                owner=safe_owner if owner_present else None,
+                metadata=safe_metadata,
+                subject=safe_subject,
+                description=safe_description,
                 status=status,
                 add_blocked_by=add_blocked_by,
                 add_blocks=add_blocks,
             )
-            rejection_write = metadata is not None and any(
-                key in metadata for key in ("teachback_rejection", "handoff_rejection")
+            rejection_write = safe_metadata is not None and any(
+                key in safe_metadata for key in ("teachback_rejection", "handoff_rejection")
             )
             if previous["status"] == "deleted" and (status is not None or rejection_write):
                 raise BoardError("terminal_state", "deleted tasks cannot be reopened or rejected")
@@ -1554,40 +1566,40 @@ class Board:
                     and "completion_disputed" not in previous["metadata"]
                 ):
                     raise BoardError("accepted_terminal", "teammates cannot overwrite a lead-accepted task")
-            if subject is not None:
-                if actor["role"] != "lead" and subject != previous["subject"]:
+            if safe_subject is not None:
+                if actor["role"] != "lead" and safe_subject != previous["subject"]:
                     raise BoardError("subject_immutable", "teammates cannot change task classification or subject")
-                if not subject.strip():
+                if not safe_subject.strip():
                     raise BoardError("invalid_task", "subject must be non-empty")
-                task["subject"] = subject
-            if description is not None:
-                if not description.strip():
+                task["subject"] = safe_subject
+            if safe_description is not None:
+                if not safe_description.strip():
                     raise BoardError("invalid_task", "description must be non-empty")
-                task["description"] = description
+                task["description"] = safe_description
             if owner_present:
                 if actor["role"] != "lead":
-                    if task.get("owner") is not None or owner != actor["name"]:
+                    if task.get("owner") is not None or safe_owner != actor["name"]:
                         raise BoardError("not_task_owner", "a teammate can only claim an unowned task for itself")
-                if owner is not None and self._owner(team, owner) is None:
+                if safe_owner is not None and self._owner(team, safe_owner) is None:
                     raise BoardError("owner_not_found", "task owner must be an active team member")
-                task["owner"] = owner
-            if metadata is not None:
+                task["owner"] = safe_owner
+            if safe_metadata is not None:
                 rejection_keys = {"teachback_rejection", "handoff_rejection"}
-                if actor["role"] != "lead" and rejection_keys.intersection(metadata):
+                if actor["role"] != "lead" and rejection_keys.intersection(safe_metadata):
                     raise BoardError("lead_only", "teammates cannot write or erase lead rejection records")
-                if any(metadata.get(key, "missing") is None for key in rejection_keys):
+                if any(safe_metadata.get(key, "missing") is None for key in rejection_keys):
                     raise BoardError("rejection_immutable", "lead rejection records cannot be erased")
-                if actor["role"] != "lead" and "completion_disputed" in metadata:
+                if actor["role"] != "lead" and "completion_disputed" in safe_metadata:
                     raise BoardError("system_metadata", "completion_disputed is reserved for board completion authority")
                 if actor["role"] != "lead":
                     for classification_key in ("completion_type", "type"):
-                        if classification_key in metadata and metadata[classification_key] != previous["metadata"].get(classification_key):
+                        if classification_key in safe_metadata and safe_metadata[classification_key] != previous["metadata"].get(classification_key):
                             raise BoardError("classification_immutable", "teammates cannot reclassify task completion semantics")
                     if previous["status"] == "completed" and previous.get("accepted_by") is not None:
                         for submission_key in ("teachback_submit", "handoff"):
-                            if submission_key in metadata and metadata[submission_key] != previous["metadata"].get(submission_key):
+                            if submission_key in safe_metadata and safe_metadata[submission_key] != previous["metadata"].get(submission_key):
                                 raise BoardError("accepted_submission", "accepted submissions require renewed lead review before change")
-                for key, value in metadata.items():
+                for key, value in safe_metadata.items():
                     if value is None:
                         task["metadata"].pop(key, None)
                     else:
@@ -1819,10 +1831,10 @@ class Board:
         task_id: str | None = None,
         payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        safe_message = _scrub_surrogates(message)
+        safe_message = scrub_surrogates(message)
         if not safe_message.strip():
             raise BoardError("invalid_message", "message must be non-empty")
-        safe_summary = _scrub_surrogates(summary) if isinstance(summary, str) else summary
+        safe_summary = scrub_surrogates(summary) if isinstance(summary, str) else summary
         safe_payload = (
             _scrub_json_surrogates(copy.deepcopy(dict(payload)))
             if payload is not None

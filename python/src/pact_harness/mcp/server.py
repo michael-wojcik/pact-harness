@@ -12,12 +12,12 @@ else is a method-not-found error rather than a guessed behaviour.
 from __future__ import annotations
 
 import json
-import re
 import sys
 from dataclasses import dataclass, field
 from typing import Any, IO, Mapping
 
 from .. import __version__
+from .board_journal import _scrub_json_surrogates
 from .tools import TOOL_DEFINITIONS, ToolOptions, call_tool
 
 #: The protocol version this server speaks when the client names nothing better.
@@ -29,23 +29,6 @@ SUPPORTED_PROTOCOL_VERSIONS = frozenset(
 )
 
 SERVER_NAME = "pact-harness"
-_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
-
-
-def _scrub_json_surrogates(value: Any) -> Any:
-    """Recursively replace lone UTF-16 surrogates in JSON-like payloads with ``U+FFFD``."""
-    if isinstance(value, str):
-        return _LONE_SURROGATE_RE.sub("\ufffd", value)
-    if isinstance(value, Mapping):
-        return {
-            (_LONE_SURROGATE_RE.sub("\ufffd", k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_scrub_json_surrogates(item) for item in value]
-    if isinstance(value, tuple):
-        return [_scrub_json_surrogates(item) for item in value]
-    return value
 
 
 def _error(request_id: Any, code: int, message: str) -> dict[str, Any]:
@@ -118,7 +101,9 @@ class McpServer:
             try:
                 result = call_tool(name, arguments, self.options)
             except Exception as exc:  # noqa: BLE001 -- one tool call cannot end the stdio session
-                failure = {"error": {"code": "tool_internal_error", "message": f"{type(exc).__name__}: {exc}"}}
+                failure = _scrub_json_surrogates(
+                    {"error": {"code": "tool_internal_error", "message": f"{type(exc).__name__}: {exc}"}}
+                )
                 result = {
                     "content": [{"type": "text", "text": json.dumps(failure, sort_keys=True)}],
                     "structuredContent": failure,

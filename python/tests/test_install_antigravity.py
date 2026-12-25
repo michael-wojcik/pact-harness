@@ -537,18 +537,23 @@ def test_workspace_install_and_uninstall_leaves_vendored_skills_intact(tmp_path:
     # Uninstalling must never delete symlink targets in the vendored tree.
     assert (source / "skills" / "pact-memory" / "SKILL.md").is_file()
 
-    # R101-SEC-S1: uninstall_antigravity() sanitizes crafted ANSI/C1/bidi/surrogate
-    # filenames under .agents/plugins/pact/skills/ and plugin root in result.notes.
+    # R101-SEC-S1 + R102-TST-B2 + R102-TST-S3: uninstall_antigravity() and install_antigravity()
+    # sanitize crafted ANSI/C1-CSI/C1-OSC/weak-bidi/line-sep/all-control/surrogate filenames
+    # and playbook notes/warnings in result.notes.
     ws_ansi = tmp_path / "project-ansi-notes"
     ws_ansi.mkdir()
     res_ansi = install_antigravity(source, scope="workspace", target=ws_ansi)
     skills_ansi = res_ansi.plugin_dir / "skills"
     (skills_ansi / "\x1b[31mansi-skill\x1b[0m").mkdir()
     (skills_ansi / "\x9b31mc1-skill\x9b0m").mkdir()
+    (skills_ansi / "\x9d0;title\x9cosc-skill").mkdir()
     (skills_ansi / "bidi\u202e\u2060\u200b\ufeff-skill").mkdir()
+    (skills_ansi / "\u061c\u200e\u200f\u2028\u2029weak-bidi-skill").mkdir()
+    (skills_ansi / "\x1b[31m").mkdir()
     (res_ansi.plugin_dir / "\x1b]0;title\x07root-extra.txt").write_text(
         "extra\n", encoding="utf-8"
     )
+    (res_ansi.plugin_dir / "\x1b[32m").write_text("ctrl\n", encoding="utf-8")
     sur_skill_created = False
     try:
         (skills_ansi / os.fsdecode(b"bad\xffsur-skill")).mkdir()
@@ -562,15 +567,115 @@ def test_workspace_install_and_uninstall_leaves_vendored_skills_intact(tmp_path:
     joined_notes = "\n".join(removed_ansi.notes)
     assert "ansi-skill" in joined_notes
     assert "c1-skill" in joined_notes
+    assert "osc-skill" in joined_notes
     assert "bidi-skill" in joined_notes
+    assert "weak-bidi-skill" in joined_notes
     assert "root-extra.txt" in joined_notes
+    # Kills C18-08c (C1-CSI parameter tail stripping) and C18-08d (C1-OSC payload stripping).
+    assert "31m" not in joined_notes and "0m" not in joined_notes, joined_notes
+    assert "0;title" not in joined_notes, joined_notes
+    preserved_skill_notes = [
+        n for n in removed_ansi.notes if n.startswith("preserved user-owned skills in ")
+    ]
+    assert len(preserved_skill_notes) == 1, removed_ansi.notes
+    preserved_entries = [
+        entry.strip() for entry in preserved_skill_notes[0].split(": ", 1)[1].split(",")
+    ]
+    for expected_entry in (
+        "ansi-skill",
+        "c1-skill",
+        "osc-skill",
+        "bidi-skill",
+        "weak-bidi-skill",
+        "<unprintable>",
+    ):
+        assert expected_entry in preserved_entries, (expected_entry, preserved_entries)
+    root_intact_notes = [
+        n for n in removed_ansi.notes if "non-installer entries remain: " in n
+    ]
+    assert len(root_intact_notes) == 1, removed_ansi.notes
+    root_entries = [
+        entry.strip()
+        for entry in root_intact_notes[0].split("non-installer entries remain: ", 1)[1].split(",")
+    ]
+    assert "root-extra.txt" in root_entries and "<unprintable>" in root_entries, root_entries
     if sur_skill_created:
-        assert "bad\ufffdsur-skill" in joined_notes
+        assert "bad\ufffdsur-skill" in preserved_entries, preserved_entries
     for note in removed_ansi.notes:
         note.encode("utf-8", errors="strict")
-        for forbidden in ("\x1b", "\x9b", "\u202e", "\u2060", "\u200b", "\ufeff", "\x07", "\n", "\r"):
+        for forbidden in (
+            "\x1b",
+            "\x9b",
+            "\x9c",
+            "\x9d",
+            "\u061c",
+            "\u200e",
+            "\u200f",
+            "\u2028",
+            "\u2029",
+            "\u202e",
+            "\u2060",
+            "\u200b",
+            "\ufeff",
+            "\x07",
+            "\n",
+            "\r",
+        ):
             assert forbidden not in note, (forbidden, note)
         assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in note), note
+
+    # R102-TST-S3 (kills C18-08h): install-time _sanitize_note_text coverage across
+    # (a) dest_entry/cmd_dir notes via zero-width workspace target (\u200b/\u2060/\ufeff
+    # passes ingress _UNSAFE_PATH_CONTROL_RE while _sanitize_note_text strips ZW chars)
+    # and (b) crafted ANSI/C1/bidi playbook.notes & playbook.warnings.
+    import dataclasses as _dc_r102
+    from unittest import mock as _mock_r102
+
+    from pact_harness.install import antigravity as _ag_mod_r102
+
+    ws_zw = tmp_path / "inst\u200b\u2060\ufeff-ws"
+    ws_zw.mkdir()
+    # First install without skills so a valid installer manifest exists, then add
+    # pre-existing unowned user entries under skills/ before reinstalling with skills.
+    install_antigravity(source, scope="workspace", target=ws_zw, include_skills=False)
+    ws_zw_skills = ws_zw / ".agents" / "plugins" / PLUGIN_NAME / "skills"
+    (ws_zw_skills / "pact-memory").mkdir(parents=True)
+    (ws_zw_skills / "pact-coding-standards").write_text("user file\n", encoding="utf-8")
+    zw_link_target = tmp_path / "zw-user-link-target"
+    zw_link_target.mkdir()
+    (ws_zw_skills / "pact-security-patterns").symlink_to(
+        zw_link_target, target_is_directory=True
+    )
+    (ws_zw_skills / "pact-bootstrap").mkdir()
+
+    _orig_compile_pb = _ag_mod_r102.compile_playbook
+
+    def _crafted_compile_pb(*args, **kwargs):
+        pb = _orig_compile_pb(*args, **kwargs)
+        return _dc_r102.replace(
+            pb,
+            notes=(*pb.notes, "inst \x1b[31minst-skill\x1b[0m\u202e"),
+            warnings=(*pb.warnings, "warn \x9b31minst-warn\x9b0m\u200e"),
+        )
+
+    with _mock_r102.patch.object(_ag_mod_r102, "compile_playbook", side_effect=_crafted_compile_pb):
+        res_inst_san = install_antigravity(source, scope="workspace", target=ws_zw)
+    assert {
+        "pact-memory",
+        "pact-coding-standards",
+        "pact-security-patterns",
+        "pact-bootstrap",
+    }.issubset(set(res_inst_san.skipped_skills)), res_inst_san.skipped_skills
+    joined_inst_notes = "\n".join(res_inst_san.notes)
+    assert "inst-ws" in joined_inst_notes, joined_inst_notes
+    assert "is a link this installer does not own" in joined_inst_notes, joined_inst_notes
+    assert "is not a directory; left alone" in joined_inst_notes, joined_inst_notes
+    assert "is not owned by this installer" in joined_inst_notes, joined_inst_notes
+    assert "inst-skill" in joined_inst_notes and "inst-warn" in joined_inst_notes, joined_inst_notes
+    assert "31m" not in joined_inst_notes and "0m" not in joined_inst_notes, joined_inst_notes
+    for note in res_inst_san.notes:
+        for forbidden in ("\x1b", "\x9b", "\u202e", "\u200e", "\u200b", "\u2060", "\ufeff", "\n", "\r"):
+            assert forbidden not in note, (forbidden, note)
 
 
 # ---------------------------------------------------------------------------
@@ -3392,6 +3497,38 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
         "decision": "deny",
         "reason": "bad \ufffd — café",
     }
+
+    # R102-TST-S2: direct unit check on _sanitize_error_detail lone-surrogate scrub (kills C18-06a)
+    # and strict-ASCII sys.stderr fallback in shim_mod.main() (kills C18-06d).
+    assert shim_mod._sanitize_error_detail(RuntimeError("boom \ud800")) == "boom \ufffd"
+    stderr_buf = io.BytesIO()
+    stderr_ascii = io.TextIOWrapper(stderr_buf, encoding="ascii", errors="strict")
+    stdout_buf = io.BytesIO()
+    stdout_ascii = io.TextIOWrapper(stdout_buf, encoding="ascii", errors="strict")
+    with (
+        mock.patch.object(
+            sys,
+            "argv",
+            ["pact-hook.py", "--config", str(config_path), "--event", "PreToolUse"],
+        ),
+        mock.patch.object(sys, "stderr", stderr_ascii),
+        mock.patch.object(sys, "stdout", stdout_ascii),
+        mock.patch(
+            "pact_harness.adapters.antigravity_bridge.run_cli_hook",
+            side_effect=RuntimeError("boom \ud800 — café"),
+        ),
+    ):
+        rc_shim_ascii = shim_mod.main()
+    stderr_ascii.flush()
+    stdout_ascii.flush()
+    assert rc_shim_ascii == 0
+    stderr_ascii_text = stderr_buf.getvalue().decode("ascii")
+    assert "shim startup failure:" in stderr_ascii_text
+    assert "boom ?" in stderr_ascii_text and "caf?" in stderr_ascii_text
+    stdout_ascii_doc = json.loads(stdout_buf.getvalue().decode("ascii"))
+    assert stdout_ascii_doc["decision"] == "deny"
+    assert "\ufffd" in stdout_ascii_doc["reason"]
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in stdout_ascii_doc["reason"])
 
 
 def test_f07_workspace_install_is_portable_with_no_machine_local_paths(tmp_path: Path) -> None:

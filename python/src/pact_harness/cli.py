@@ -869,11 +869,12 @@ def _github_readiness(
     with a GitHub auth phrase or a GitHub URL in the same message.
     """
     command = (gh_command or "").strip() or "gh"
+    safe_command = _sanitize_path_display(command, bound=512)
     resolved = shutil.which(command)
     if resolved is None:
         return {
             "state": "unavailable",
-            "command": _sanitize_path_display(command, bound=512),
+            "command": safe_command,
             "reason": (
                 "gh is not installed "
                 f"({_format_whitespace_display(command, bound=240)} is not an executable on PATH)"
@@ -884,13 +885,13 @@ def _github_readiness(
     if timed_out:
         return {
             "state": "unreachable",
-            "command": command,
+            "command": safe_command,
             "reason": f"gh auth status timed out after {timeout_seconds:g}s",
         }
     if code is None:
         return {
             "state": "unavailable",
-            "command": command,
+            "command": safe_command,
             "reason": f"gh could not be executed: {text or 'no output'}",
         }
     if code != 0:
@@ -899,7 +900,7 @@ def _github_readiness(
         if verdict == "reachable":
             return {
                 "state": "unauthenticated",
-                "command": command,
+                "command": safe_command,
                 "reason": (
                     f"gh is not authenticated: {auth_text}; "
                     f"GitHub is reachable ({reach})"
@@ -908,7 +909,7 @@ def _github_readiness(
         if verdict == "unreachable":
             return {
                 "state": "unreachable",
-                "command": command,
+                "command": safe_command,
                 "reason": (
                     "gh auth failed and GitHub could not be reached: "
                     f"{reach}; auth output: {auth_text}"
@@ -917,7 +918,7 @@ def _github_readiness(
         if verdict == "unavailable":
             return {
                 "state": "unavailable",
-                "command": command,
+                "command": safe_command,
                 "reason": (
                     f"gh could not be executed for the reachability probe: {reach}; "
                     f"auth output: {auth_text}"
@@ -926,7 +927,7 @@ def _github_readiness(
         if verdict == "no-credentials":
             return {
                 "state": "unauthenticated",
-                "command": command,
+                "command": safe_command,
                 "reason": (
                     f"gh has no credentials: {auth_text}; "
                     "reachability was not tested"
@@ -934,7 +935,7 @@ def _github_readiness(
             }
         return {
             "state": "unreachable",
-            "command": command,
+            "command": safe_command,
             "reason": (
                 "gh auth failed and reachability is ambiguous: "
                 f"{reach}; treated as unreachable"
@@ -945,18 +946,18 @@ def _github_readiness(
     if verdict == "unavailable":
         return {
             "state": "unavailable",
-            "command": command,
+            "command": safe_command,
             "reason": f"gh could not be executed for the readiness probe: {reach}",
         }
     if verdict != "reachable":
         return {
             "state": "unreachable",
-            "command": command,
+            "command": safe_command,
             "reason": f"gh api failed after a successful auth check: {reach}",
         }
     return {
         "state": "ready",
-        "command": command,
+        "command": safe_command,
         "reason": f"gh is authenticated and GitHub answered (rate limit {reach or 'ok'})",
     }
 
@@ -1376,6 +1377,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             pin_payload = pin.to_dict()
             vendor = inspect_vendor(root, pin)
             vendor_payload = vendor.to_dict()
+            if isinstance(vendor_payload.get("path"), str):
+                vendor_payload["path"] = _sanitize_path_display(
+                    vendor_payload["path"], bound=512
+                )
+            raw_vendor_problems = vendor_payload.get("problems")
+            if isinstance(raw_vendor_problems, (list, tuple)):
+                vendor_payload["problems"] = [
+                    _sanitize_diagnostic_text(str(problem), bound=512)
+                    for problem in raw_vendor_problems
+                ]
             if not vendor.exists:
                 errors.append(
                     f"vendored PACT tree missing: {_sanitize_path_display(str(vendor.path), bound=512)}"
@@ -3082,7 +3093,29 @@ def _cmd_event(args: argparse.Namespace) -> int:
         base_env=dict(os.environ),
     )
     envelope = evaluate(event, config, adapter=adapter)
-    print(json.dumps(envelope.to_dict(), ensure_ascii=False, separators=(",", ":")))
+
+    def _scrub_json_surrogates(value: Any) -> Any:
+        if isinstance(value, str):
+            return _forge_scrub_surrogates(value)
+        if isinstance(value, dict):
+            return {
+                (
+                    _forge_scrub_surrogates(key) if isinstance(key, str) else key
+                ): _scrub_json_surrogates(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [_scrub_json_surrogates(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(_scrub_json_surrogates(item) for item in value)
+        return value
+
+    safe_envelope = _scrub_json_surrogates(envelope.to_dict())
+    encoded = json.dumps(safe_envelope, ensure_ascii=False, separators=(",", ":"))
+    try:
+        print(encoded)
+    except UnicodeEncodeError:
+        print(json.dumps(safe_envelope, ensure_ascii=True, separators=(",", ":")))
     return EXIT_OK
 
 

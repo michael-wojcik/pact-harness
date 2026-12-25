@@ -580,6 +580,62 @@ def test_event_command_prints_an_envelope(
     assert payload["meta"]["event"] == "tool.pre"
     assert payload["directives"]
 
+    # R102-SEC-N2: _cmd_event scrubs lone surrogates before JSON serialization and
+    # falls back to ensure_ascii=True when stdout is strict ASCII (LC_ALL=C).
+    import pact_harness.engine as engine_mod
+
+    class _FakeSurrogateEnvelope:
+        def to_dict(self) -> dict[str, Any]:
+            return {
+                "v": 1,
+                "k_\ud800": "bad \ud800 — café",
+                "nested": ["item \udfff", ("tup \ud83d",)],
+            }
+
+    with monkeypatch.context() as mp_ev:
+        mp_ev.setattr(engine_mod, "evaluate", lambda *_a, **_kw: _FakeSurrogateEnvelope())
+        mp_ev.setattr("sys.stdin", io.StringIO(json.dumps(dsh_event(tmp_path).to_dict())))
+        rc_utf8 = cli.main(
+            [
+                "event",
+                "--adapter",
+                "dsh",
+                "--state-root",
+                str(tmp_path / "state"),
+                "--python",
+                sys.executable,
+            ]
+        )
+        out_utf8 = capsys.readouterr().out
+        assert rc_utf8 == 0
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in out_utf8)
+        doc_utf8 = json.loads(out_utf8)
+        assert doc_utf8["k_\ufffd"] == "bad \ufffd — café"
+        assert doc_utf8["nested"] == ["item \ufffd", ["tup \ufffd"]]
+
+        ascii_buf = io.BytesIO()
+        ascii_stdout = io.TextIOWrapper(ascii_buf, encoding="ascii", errors="strict")
+        mp_ev.setattr("sys.stdin", io.StringIO(json.dumps(dsh_event(tmp_path).to_dict())))
+        mp_ev.setattr(sys, "stdout", ascii_stdout)
+        rc_ascii = cli.main(
+            [
+                "event",
+                "--adapter",
+                "dsh",
+                "--state-root",
+                str(tmp_path / "state"),
+                "--python",
+                sys.executable,
+            ]
+        )
+        ascii_stdout.flush()
+        assert rc_ascii == 0
+        raw_ascii = ascii_buf.getvalue().decode("ascii")
+        assert "\\ud800" not in raw_ascii and "\\udfff" not in raw_ascii and "\\ud83d" not in raw_ascii
+        doc_ascii = json.loads(raw_ascii)
+        assert doc_ascii["k_\ufffd"] == "bad \ufffd — café"
+        assert doc_ascii["nested"] == ["item \ufffd", ["tup \ufffd"]]
+
 
 def test_event_command_rejects_non_json(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
@@ -2066,15 +2122,34 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         )
         assert cli._forge_display_text("bad" + chr(0xD83D) + "end") == "bad\ufffdend"
 
-        # R101-SEC-S3: _github_probe_text routes through _forge_display_text (weak-bidi/ZW/surrogate
-        # scrubbing before truncation budget), and _cmd_version / _schema_problems / _task_mirror_report
-        # sanitize exception & untrusted path text.
+        # R101-SEC-S3 + R102-TST-N1: _github_probe_text routes through _forge_display_text
+        # (weak-bidi/ZW/surrogate scrubbing before truncation budget), and _cmd_version /
+        # _schema_problems / _task_mirror_report sanitize exception & untrusted path text.
         assert (
             cli._github_probe_text(
                 "\u200e" * 250 + "auth\u061c\u200f\u2060\u200b\ufeff " + chr(0xD83D) + " ok"
             )
             == "auth \ufffd ok"
         )
+        r102_schema_dir = tmp_path / "r102-schemas"
+        r102_schema_dir.mkdir()
+        (r102_schema_dir / "event.v1.json").write_text(
+            json.dumps({"$id": "bad\x1b[31mRED\x1b[0m\u202e\u200b   " + "X" * 160}),
+            encoding="utf-8",
+        )
+        (r102_schema_dir / "directive.v1.json").write_text(
+            json.dumps({"$id": "pact.directive.v1"}),
+            encoding="utf-8",
+        )
+        with monkeypatch.context() as mp_r102_schema:
+            mp_r102_schema.setattr(cli, "_SCHEMA_DIR", r102_schema_dir)
+            r102_schema_probs = cli._schema_problems()
+        assert len(r102_schema_probs) == 1, r102_schema_probs
+        assert "[truncated]" in r102_schema_probs[0], r102_schema_probs
+        assert len(r102_schema_probs[0]) < 200, r102_schema_probs
+        assert "   " not in r102_schema_probs[0], r102_schema_probs
+        for bad_ch in ("\x1b", "\u202e", "\u200b"):
+            assert bad_ch not in r102_schema_probs[0], (bad_ch, r102_schema_probs)
         with monkeypatch.context() as mp_r101_ver:
             from pact_harness.errors import VendorError as _VendorErrorR101
 
@@ -2238,8 +2313,115 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         assert len(ws_findings) == 1 and "/tmp/My  Work/ag-123456789abc.sock" in ws_findings[0], ws_findings
         assert all(ch not in ws_findings[0] for ch in ("\x1b", "\u200e", "\u200b")), ws_findings
 
-        # R101-SEC-S1: _cmd_install_antigravity and _cmd_uninstall_antigravity sanitize ALL
-        # text-mode printed paths, skipped_skills, and notes.
+        # R102-ARCH-N1 + COLD-R102-N1 + R102-SEC-S2 + R102-COD-N1:
+        # 1) _forge_scrub_surrogates reuses runtime.decode.scrub_surrogates directly.
+        from pact_harness.runtime import decode as _decode_r102
+
+        assert cli_ag_r100._forge_scrub_surrogates is _decode_r102.scrub_surrogates
+        assert cli._forge_scrub_surrogates is _decode_r102.scrub_surrogates
+
+        # 2) COLD-R102-N1: OSError diagnostic sinks in cli_antigravity preserve consecutive
+        # ASCII spaces ("My  Work") while stripping ANSI/bidi and normalizing tabs/newlines.
+        import errno as _errno_r102
+
+        with monkeypatch.context() as mp_r102_mcp:
+            mp_r102_mcp.setattr(
+                cli_ag_r100,
+                "_validate_antigravity_mcp_command",
+                lambda *_a, **_kw: (sys.executable, None),
+            )
+            mp_r102_mcp.setattr(
+                cli_ag_r100.subprocess,
+                "run",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    OSError("cannot exec /tmp/My  Work/\x1b[31m\u202ebad\tline\nnext")
+                ),
+            )
+            mcp_mw_res = cli_ag_r100._probe_antigravity_mcp_server(
+                sys.executable,
+                ["-P", "-m", "pact_harness", "mcp", "serve", "--adapter", "antigravity"],
+                {},
+                cwd=str(tmp_path),
+                base_env=dict(os.environ),
+            )
+        assert mcp_mw_res["ok"] is False, mcp_mw_res
+        assert "/tmp/My  Work/bad line next" in mcp_mw_res["error"], mcp_mw_res
+        assert "\x1b" not in mcp_mw_res["error"] and "\u202e" not in mcp_mw_res["error"]
+
+        with monkeypatch.context() as mp_r102_shim:
+            mp_r102_shim.setattr(
+                cli_ag_r100.os,
+                "open",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    OSError(
+                        _errno_r102.EACCES,
+                        "denied /tmp/My  Work/\x1b[31m\u202epact-hook.py\nmore",
+                    )
+                ),
+            )
+            direct_mw_err = cli_ag_r100._verify_direct_hook_shim_executable_nofollow(
+                tmp_path / "My  Work"
+            )
+        assert direct_mw_err is not None and "/tmp/My  Work/pact-hook.py more" in direct_mw_err, direct_mw_err
+        assert "\x1b" not in direct_mw_err and "\u202e" not in direct_mw_err
+
+        # 3) R102-SEC-S2: _github_readiness sanitizes "command" across all non-None shutil.which arms.
+        bad_gh_cmd = "/tmp/bad\x1b[31m\u202e/gh\x1b[0m"
+        for probe_res, reach_res, expected_state in (
+            ((None, "", True), None, "unreachable"),
+            ((None, "exec failed", False), None, "unavailable"),
+            ((1, "not logged in", False), ("reachable", "ok"), "unauthenticated"),
+            ((1, "not logged in", False), ("unreachable", "down"), "unreachable"),
+            ((1, "not logged in", False), ("unavailable", "enoent"), "unavailable"),
+            ((1, "not logged in", False), ("no-credentials", "none"), "unauthenticated"),
+            ((1, "not logged in", False), ("ambiguous", "odd"), "unreachable"),
+            ((0, "ok", False), ("unavailable", "enoent"), "unavailable"),
+            ((0, "ok", False), ("unreachable", "down"), "unreachable"),
+            ((0, "ok", False), ("reachable", "4999/5000"), "ready"),
+        ):
+            with monkeypatch.context() as mp_r102_gh:
+                mp_r102_gh.setattr(cli.shutil, "which", lambda _c: "/usr/bin/gh")
+                mp_r102_gh.setattr(cli, "_github_probe", lambda *_a, _r=probe_res: _r)
+                if reach_res is not None:
+                    mp_r102_gh.setattr(
+                        cli, "_github_reachability", lambda *_a, _r=reach_res: _r
+                    )
+                gh_rep = cli._github_readiness(bad_gh_cmd)
+            assert gh_rep["state"] == expected_state, (probe_res, reach_res, gh_rep)
+            assert gh_rep["command"] == "/tmp/bad/gh", gh_rep
+            assert "\x1b" not in gh_rep["command"] and "31m" not in gh_rep["command"] and "\u202e" not in gh_rep["command"]
+
+        # 4) R102-COD-N1: doctor --json sanitizes payload["vendor"]["path"] and payload["vendor"]["problems"].
+        from pact_harness.vendor import VendorState as _VendorStateR102
+
+        with monkeypatch.context() as mp_r102_vend:
+            mp_r102_vend.setenv("ANTIGRAVITY_CONFIG_DIR", str(r88_agy))
+            mp_r102_vend.setattr(
+                cli,
+                "inspect_vendor",
+                lambda _r, _p: _VendorStateR102(
+                    path=Path("/tmp/vend\x1b[31m\u202e\u200b/My  Work"),
+                    exists=True,
+                    commit="abc123456789",
+                    describe="v1.0.0",
+                    dirty=False,
+                    gitlink_commit="abc123456789",
+                    problems=("bad \x1b[31mvendor\x1b[0m\u202e\u200b at /tmp/My  Work\nline",),
+                ),
+            )
+            rc_r102_vend = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_r102_vend = capsys.readouterr()
+        assert rc_r102_vend == cli.EXIT_PROBLEM, cap_r102_vend
+        for esc in ("\\u001b", "\\u202e", "\\u200b"):
+            assert esc not in cap_r102_vend.out, (esc, cap_r102_vend.out)
+        doc_r102_vend = json.loads(cap_r102_vend.out)
+        assert doc_r102_vend["vendor"]["path"] == "/tmp/vend/My  Work", doc_r102_vend["vendor"]
+        assert doc_r102_vend["vendor"]["problems"] == [
+            "bad vendor at /tmp/My  Work line"
+        ], doc_r102_vend["vendor"]
+
+        # R101-SEC-S1 + R102-TST-N2: _cmd_install_antigravity and _cmd_uninstall_antigravity sanitize ALL
+        # text-mode printed scope, paths, skipped_skills, and notes.
         import types as _types_r101
         from pact_harness.install import antigravity as _inst_ag_r101
 
@@ -2253,7 +2435,7 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         )
         r101_poison = "\x1b[31m\u202e\u200e\u200b\ufeff"
         r101_fake_inst = _types_r101.SimpleNamespace(
-            scope="global",
+            scope=f"global-{r101_poison}",
             plugin_dir=f"/tmp/plug-{r101_poison}-dir",
             config_path=f"/tmp/cfg-{r101_poison}.json",
             hooks_path=f"/tmp/hooks-{r101_poison}.json",
@@ -2301,6 +2483,7 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         for bad_ch in ("\x1b", "\u202e", "\u200e", "\u200b", "\ufeff"):
             assert bad_ch not in cap_inst_txt.out, (bad_ch, cap_inst_txt.out)
         for expected_tok in (
+            "(global-)",
             "/tmp/plug--dir",
             "/tmp/cfg-.json",
             "/tmp/hooks-.json",
@@ -2315,7 +2498,7 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
             assert expected_tok in cap_inst_txt.out, (expected_tok, cap_inst_txt.out)
 
         r101_fake_uninst = _types_r101.SimpleNamespace(
-            scope="global",
+            scope=f"global-{r101_poison}",
             plugin_dir=f"/tmp/uninst-{r101_poison}-dir",
             removed=True,
             notes=(f"uninst-{r101_poison}-note",),
@@ -2336,7 +2519,11 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         assert rc_uninst_txt == cli.EXIT_OK, cap_uninst_txt
         for bad_ch in ("\x1b", "\u202e", "\u200e", "\u200b", "\ufeff"):
             assert bad_ch not in cap_uninst_txt.out, (bad_ch, cap_uninst_txt.out)
-        assert "/tmp/uninst--dir" in cap_uninst_txt.out and "uninst--note" in cap_uninst_txt.out, cap_uninst_txt.out
+        assert (
+            "(global-)" in cap_uninst_txt.out
+            and "/tmp/uninst--dir" in cap_uninst_txt.out
+            and "uninst--note" in cap_uninst_txt.out
+        ), cap_uninst_txt.out
 
         # R101-SEC-N3: non-dict mcp_config.json pact server env emits antigravity_mcp_config_invalid
         # WITHOUT emitting a spurious antigravity_mcp_env_incomplete warning even when stateRoot is pinned.
@@ -5275,10 +5462,13 @@ def test_r21_s3_unexpandable_tilde_and_poisoned_home_never_crash_doctor_install_
             assert "Traceback" not in cap_ph.err
             assert "\x1b" not in cap_ph.out and "\x1b" not in cap_ph.err
             if "--json" in flag_set:
+                assert "\\u001b" not in cap_ph.out, cap_ph.out
                 doc_ph = json.loads(cap_ph.out)
                 assert any(
                     err.startswith("invalid_state_root:") for err in doc_ph["errors"]
                 ), doc_ph["errors"]
+                for err in doc_ph["errors"]:
+                    assert "\x1b" not in err and "[31m" not in err, err
             else:
                 assert "invalid_state_root:" in cap_ph.err
 

@@ -591,14 +591,87 @@ def test_drain_and_acknowledge_session_roundtrip_antigravity(tmp_path: Path) -> 
         == []
     )
 
-    # Exercise board_journal._append_events() and board_legacy._encoded() with lone surrogates.
+    # Exercise board_journal._append_events() and board_legacy._encoded() with lone surrogates,
+    # and verify R102-COD-M2 Part B: Board.create_task() and Board.update_task() scrub lone
+    # surrogates in memory (matching disk board.get_task()).
     sur_task = board.create_task(
         lead,
         task_id="task-sur-r101",
-        subject="Subject \ud800 check",
-        description="Desc \udcff body",
+        subject="PySub \ud800",
+        description="Desc \ud800",
+        metadata={"k\ud800": "v\ud800", "nested": ["item \udcff"]},
     )["task"]
     assert sur_task["id"] == "task-sur-r101"
+    assert sur_task["subject"] == "PySub \ufffd"
+    assert sur_task["description"] == "Desc \ufffd"
+    assert sur_task["metadata"] == {"k\ufffd": "v\ufffd", "nested": ["item \ufffd"]}
+    fetched_sur_task = board.get_task(lead, "task-sur-r101")["task"]
+    assert fetched_sur_task == sur_task
+
+    updated_sur_task = board.update_task(
+        lead,
+        "task-sur-r101",
+        subject="PySub \ud800 v2",
+        description="Desc \ud800 v2",
+        metadata={"k\ud800": "v\ud800-2", "extra\udcff": {"inner": "val \ud800"}},
+    )["task"]
+    assert updated_sur_task["subject"] == "PySub \ufffd v2"
+    assert updated_sur_task["description"] == "Desc \ufffd v2"
+    assert updated_sur_task["metadata"] == {
+        "k\ufffd": "v\ufffd-2",
+        "nested": ["item \ufffd"],
+        "extra\ufffd": {"inner": "val \ufffd"},
+    }
+    assert board.get_task(lead, "task-sur-r101")["task"] == updated_sur_task
+
+    # R102-SEC-S1 / COLD-R102-S1: _session_id rejects lone surrogates, DEL, and C1 controls;
+    # _digest/_token_hash with surrogate actor token returns permission_denied (not UnicodeEncodeError);
+    # board_journal.session_component and _canonical_project with surrogateescape path succeed cleanly;
+    # R102-ARCH-N1 / R102-COD-N3: single canonical _scrub_json_surrogates shared across mcp/.
+    from pact_harness.mcp import board as board_mod
+    from pact_harness.mcp import board_legacy as board_legacy_mod
+    from pact_harness.mcp import server as server_mod
+
+    assert board_mod._scrub_json_surrogates is board_journal._scrub_json_surrogates
+    assert board_legacy_mod._scrub_json_surrogates is board_journal._scrub_json_surrogates
+    assert server_mod._scrub_json_surrogates is board_journal._scrub_json_surrogates
+
+    for bad_sid in ("sess-\ud800", "sess-\udfff", "sess-\x7f", "sess-\x80", "sess-\x9b"):
+        with pytest.raises(BoardError) as exc_bad_sid:
+            board.create_team(project, bad_sid, "pact-bad-sid")
+        assert exc_bad_sid.value.code == "invalid_session", bad_sid
+
+    bad_tok_ctx = {
+        **lead,
+        "actor": {"role": "lead", "name": "team-lead", "token": "tok-\ud800"},
+    }
+    with pytest.raises(BoardError) as exc_bad_tok:
+        board.get_team(bad_tok_ctx)
+    assert exc_bad_tok.value.code == "permission_denied"
+
+    with pytest.raises(BoardError) as exc_missing_sur:
+        board.get_task(lead, "missing-\ud800")
+    assert exc_missing_sur.value.code == "task_not_found"
+    assert "\ud800" not in exc_missing_sur.value.message
+    assert "\ufffd" in exc_missing_sur.value.message
+
+    comp_sur = board_journal.session_component("sess-\ud800")
+    assert comp_sur == board_journal.session_component("sess-\ufffd")
+    assert comp_sur.startswith("sess-")
+    assert comp_sur.isascii()
+
+    sur_proj_ff = tmp_path / os.fsdecode(b"proj-\xff")
+    sur_proj_fe = tmp_path / os.fsdecode(b"proj-\xfe")
+    os.mkdir(os.fsencode(sur_proj_ff))
+    os.mkdir(os.fsencode(sur_proj_fe))
+    canon_ff, pid_ff = _canonical_project(sur_proj_ff, namespace="antigravity")
+    canon_fe, pid_fe = _canonical_project(sur_proj_fe, namespace="antigravity")
+    assert canon_ff == str(sur_proj_ff.resolve(strict=True))
+    assert len(pid_ff) == 64 and all(ch in "0123456789abcdef" for ch in pid_ff)
+    assert pid_ff != pid_fe
+    with pytest.raises(BoardError) as exc_high_sur_proj:
+        _canonical_project(tmp_path / "proj-\ud800", namespace="antigravity")
+    assert exc_high_sur_proj.value.code == "invalid_project"
 
     # Externally-seeded JSON-escaped "\\uD800" in state.json -> drain_session() ->
     # acknowledge_session() succeeds without UnicodeEncodeError -> second drain_session() empty.
@@ -1930,6 +2003,109 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
         )
         assert sent_sur["isError"] is False
         assert sent_sur["structuredContent"]["message"]["message"] == "stdio surrogate \ufffd payload"
+
+        # R102-SEC-S1 / COLD-R102-S1: McpServer stdio rejects lone surrogate, DEL, and C1
+        # session_ids with clean invalid_session (not board_io_error: UnicodeEncodeError),
+        # and surrogate actor token returns clean permission_denied.
+        for bad_sid in ("sess-\ud800", "sess-\x7f", "sess-\x9b"):
+            bad_sess_res = request(
+                "tools/call",
+                {
+                    "name": "pact_team_create",
+                    "arguments": {
+                        "project_dir": str(project),
+                        "session_id": bad_sid,
+                        "team": "pact-bad-sid-stdio",
+                    },
+                },
+            )
+            assert bad_sess_res["isError"] is True
+            assert bad_sess_res["structuredContent"]["error"]["code"] == "invalid_session"
+            assert json.loads(bad_sess_res["content"][0]["text"]) == bad_sess_res["structuredContent"]
+
+        bad_tok_res = request(
+            "tools/call",
+            {
+                "name": "pact_team_get",
+                "arguments": {
+                    "project_dir": str(project),
+                    "session_id": "stdio-ag",
+                    "team": "pact-ag-stdio",
+                    "actor": {"role": actor["role"], "name": actor["name"], "token": "tok-\ud800"},
+                },
+            },
+        )
+        assert bad_tok_res["isError"] is True
+        assert bad_tok_res["structuredContent"]["error"]["code"] == "permission_denied"
+        assert json.loads(bad_tok_res["content"][0]["text"]) == bad_tok_res["structuredContent"]
+
+        # R102-COD-M2 Part B: stdio pact_task_create & pact_task_update scrub lone surrogates
+        # before returning so content[0].text matches structuredContent with no literal \\ud800.
+        created_sur_task = request(
+            "tools/call",
+            {
+                "name": "pact_task_create",
+                "arguments": {
+                    "project_dir": str(project),
+                    "session_id": "stdio-ag",
+                    "team": "pact-ag-stdio",
+                    "actor": {"role": actor["role"], "name": actor["name"], "token": token},
+                    "task_id": "ag-task-sur",
+                    "subject": "PySub \ud800",
+                    "description": "Desc \ud800",
+                    "metadata": {"k\ud800": "v\ud800"},
+                },
+            },
+        )
+        assert created_sur_task["isError"] is False
+        assert "\\ud800" not in created_sur_task["content"][0]["text"].lower()
+        created_sur_text = json.loads(created_sur_task["content"][0]["text"])
+        assert created_sur_text == created_sur_task["structuredContent"]
+        assert created_sur_text["task"]["subject"] == created_sur_task["structuredContent"]["task"]["subject"] == "PySub \ufffd"
+        assert created_sur_text["task"]["description"] == "Desc \ufffd"
+        assert created_sur_text["task"]["metadata"] == {"k\ufffd": "v\ufffd"}
+
+        updated_sur_res = request(
+            "tools/call",
+            {
+                "name": "pact_task_update",
+                "arguments": {
+                    "project_dir": str(project),
+                    "session_id": "stdio-ag",
+                    "team": "pact-ag-stdio",
+                    "actor": {"role": actor["role"], "name": actor["name"], "token": token},
+                    "task_id": "ag-task-sur",
+                    "subject": "PySub \ud800 updated",
+                    "description": "Desc \ud800 updated",
+                    "metadata": {"k\ud800": "v\ud800-updated"},
+                },
+            },
+        )
+        assert updated_sur_res["isError"] is False
+        assert "\\ud800" not in updated_sur_res["content"][0]["text"].lower()
+        updated_sur_text = json.loads(updated_sur_res["content"][0]["text"])
+        assert updated_sur_text == updated_sur_res["structuredContent"]
+        assert updated_sur_text["task"]["subject"] == updated_sur_res["structuredContent"]["task"]["subject"] == "PySub \ufffd updated"
+        assert updated_sur_text["task"]["description"] == "Desc \ufffd updated"
+        assert updated_sur_text["task"]["metadata"] == {"k\ufffd": "v\ufffd-updated"}
+
+        missing_sur_res = request(
+            "tools/call",
+            {
+                "name": "pact_task_get",
+                "arguments": {
+                    "project_dir": str(project),
+                    "session_id": "stdio-ag",
+                    "team": "pact-ag-stdio",
+                    "actor": {"role": actor["role"], "name": actor["name"], "token": token},
+                    "task_id": "missing-\ud800",
+                },
+            },
+        )
+        assert missing_sur_res["isError"] is True
+        assert missing_sur_res["structuredContent"]["error"]["code"] == "task_not_found"
+        assert "\\ud800" not in missing_sur_res["content"][0]["text"].lower()
+        assert json.loads(missing_sur_res["content"][0]["text"]) == missing_sur_res["structuredContent"]
     finally:
         stderr = ""
         try:

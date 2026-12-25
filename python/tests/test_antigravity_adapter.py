@@ -5643,6 +5643,398 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
         assert "\ufffd" in str(exc_info.value)
         assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_info.value))
 
+    # 9. COLD-R102-B1 / R102-COD-B1: default-shadow CLAUDE.md fallback and benign
+    # PreToolUse calls carrying JSON-escaped lone surrogates allow cleanly (never
+    # crash inside AntigravityAdapter.legacy_stdin() and never fail closed).
+    import hashlib
+    from pact_harness.adapters import _antigravity_state as agy_state_mod
+    from pact_harness.adapters.antigravity import ClaudeMdSimulationError
+
+    def _run_cli_strict_utf8(
+        argv_list: list[str], raw_json_str: str
+    ) -> tuple[int, dict[str, Any], str]:
+        in_w = io.TextIOWrapper(io.BytesIO(raw_json_str.encode("utf-8")), encoding="utf-8")
+        out_b = io.BytesIO()
+        err_b = io.BytesIO()
+        out_w = io.TextIOWrapper(out_b, encoding="utf-8", errors="strict")
+        err_w = io.TextIOWrapper(err_b, encoding="utf-8", errors="strict")
+        try:
+            rc_val = run_cli_hook(
+                argv_list,
+                stdin=in_w,
+                stdout=out_w,
+                stderr=err_w,
+            )
+            out_w.flush()
+            err_w.flush()
+            return (
+                rc_val,
+                json.loads(out_b.getvalue().decode("utf-8")),
+                err_b.getvalue().decode("utf-8"),
+            )
+        finally:
+            in_w.close()
+            out_w.close()
+            err_w.close()
+
+    r102_shadow_state = tmp_path / "state-r102-default-shadow"
+    r102_shadow_cfg = tmp_path / "r102-default-shadow.json"
+    r102_shadow_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "pluginRoot": str(plugin_root()),
+                "stateRoot": str(r102_shadow_state),
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cold_r102_claude_json = (
+        '{"hookEventName":"PreToolUse","conversationId":"live-conv-2",'
+        '"toolCall":{"id":"tc2","name":"write_file","args":{'
+        '"Path":"/tmp/\\uD800/CLAUDE.md","Content":"# pin","Append":true}}}'
+    )
+    rc_cold_b1, parsed_cold_b1, err_cold_b1 = _run_cli_strict_utf8(
+        ["--config", str(r102_shadow_cfg), "--event", "PreToolUse"],
+        cold_r102_claude_json,
+    )
+    assert rc_cold_b1 == 0
+    assert parsed_cold_b1 == {"decision": "allow"}, (parsed_cold_b1, err_cold_b1)
+    shadow_log_path = r102_shadow_state / "pact-harness" / SHADOW_LOG_FILENAME
+    assert shadow_log_path.is_file()
+    shadow_raw = shadow_log_path.read_text(encoding="utf-8")
+    assert "\ufffd" in shadow_raw
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in shadow_raw)
+
+    benign_write_json = (
+        '{"hookEventName":"PreToolUse","conversationId":"live-conv-benign-w",'
+        '"toolCall":{"id":"tc-bw","name":"write_file","args":{'
+        f'"Path":{json.dumps(str(tmp_path / "benign.txt"))},'
+        '"Content":"hello \\uD800 world"}}}'
+    )
+    rc_bw, parsed_bw, err_bw = _run_cli_strict_utf8(
+        ["--config", str(r102_shadow_cfg), "--event", "PreToolUse"],
+        benign_write_json,
+    )
+    assert rc_bw == 0
+    assert parsed_bw == {"decision": "allow"}, (parsed_bw, err_bw)
+
+    benign_cmd_json = (
+        '{"hookEventName":"PreToolUse","conversationId":"live-conv-benign-c",'
+        '"toolCall":{"id":"tc-bc","name":"run_command","args":{'
+        '"CommandLine":"echo \\uD800"}}}'
+    )
+    rc_bc, parsed_bc, err_bc = _run_cli_strict_utf8(
+        ["--config", str(r102_shadow_cfg), "--event", "PreToolUse"],
+        benign_cmd_json,
+    )
+    assert rc_bc == 0
+    assert parsed_bc == {"decision": "allow"}, (parsed_bc, err_bc)
+
+    # 10. R102-SEC-B1 / R102-COD-B1: enforced PreInvocation (bootstrap_gate) and
+    # Stop (stop_background_gate) never fail open when inputs contain lone surrogates.
+    r102_gates_plugin = tmp_path / "r102-gates-plugin"
+    (r102_gates_plugin / "hooks").mkdir(parents=True)
+    (r102_gates_plugin / "hooks" / "hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "UserPromptSubmit": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/bootstrap_gate.py"',
+                                }
+                            ]
+                        }
+                    ],
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/stop_background_gate.py"',
+                                }
+                            ]
+                        }
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (r102_gates_plugin / "hooks" / "bootstrap_gate.py").write_text(
+        "import json, sys\n"
+        "data = json.load(sys.stdin)\n"
+        "if '\\ufffd' in data.get('prompt', ''):\n"
+        "    print(json.dumps({'decision': 'block', 'reason': 'bootstrap required'}))\n"
+        "else:\n"
+        "    print(json.dumps({'suppressOutput': True}))\n",
+        encoding="utf-8",
+    )
+    (r102_gates_plugin / "hooks" / "stop_background_gate.py").write_text(
+        "import json, sys\n"
+        "data = json.load(sys.stdin)\n"
+        "if '\\ufffd' in data.get('last_assistant_message', ''):\n"
+        "    print(json.dumps({'decision': 'block', 'reason': 'background job running'}))\n"
+        "else:\n"
+        "    print(json.dumps({'suppressOutput': True}))\n",
+        encoding="utf-8",
+    )
+    r102_gates_cfg = tmp_path / "r102-gates-cfg.json"
+    r102_gates_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["bootstrap_gate", "stop_background_gate"],
+                "defaultRole": "lead",
+                "pluginRoot": str(r102_gates_plugin),
+                "stateRoot": str(tmp_path / "state-r102-gates"),
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    preinv_sur_json = (
+        '{"hookEventName":"PreInvocation","conversationId":"r102-preinv-1",'
+        '"invocationNum":0,"lastUserInput":"do work \\uD800"}'
+    )
+    rc_preinv, parsed_preinv, err_preinv = _run_cli_strict_utf8(
+        ["--config", str(r102_gates_cfg), "--event", "PreInvocation"],
+        preinv_sur_json,
+    )
+    assert rc_preinv == 0
+    assert parsed_preinv.get("terminationBehavior") == "terminate", (parsed_preinv, err_preinv)
+    assert any(
+        "bootstrap required" in step.get("errorMessage", {}).get("userMessage", "")
+        for step in parsed_preinv.get("injectSteps", [])
+    )
+
+    stop_sur_json = (
+        '{"hookEventName":"Stop","conversationId":"r102-stop-1",'
+        '"continuationActive":false,"terminationReason":"NO_TOOL_CALL",'
+        '"last_assistant_message":"done \\uD800"}'
+    )
+    rc_stop, parsed_stop, err_stop = _run_cli_strict_utf8(
+        ["--config", str(r102_gates_cfg), "--event", "Stop"],
+        stop_sur_json,
+    )
+    assert rc_stop == 0
+    assert parsed_stop["decision"] == "continue", (parsed_stop, err_stop)
+    assert "background job running" in parsed_stop["reason"]
+
+    # Direct recursive check on AntigravityAdapter.legacy_stdin() (str, Mapping keys/values, list, tuple)
+    nested_event = AntigravityAdapter().normalize(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r102-nested",
+            "toolCall": {
+                "id": "tc-nested",
+                "name": "write_file",
+                "args": {
+                    "Path": "/tmp/a.txt",
+                    "Content": "hi \ud800",
+                    "nested": {"k-\ud800": ["v-\udfff", ("t-\ud800", 1)]},
+                },
+            },
+        },
+        simulate_claude_md=False,
+    )
+    nested_frame = AntigravityAdapter().legacy_stdin(nested_event)
+    nested_decoded = json.loads(nested_frame.data.decode("utf-8"))
+    assert nested_decoded["tool_input"]["Content"] == "hi \ufffd"
+    assert nested_decoded["tool_input"]["nested"] == {"k-\ufffd": ["v-\ufffd", ["t-\ufffd", 1]]}
+
+    # 11. R102-SEC-B2 / R102-COD-M1 / COLD-R102-B2: _role_session_key,
+    # _normalize_member_name, and end-to-end + except-block surrogate rootConversationId.
+    key_sur = agy_cfg_mod._role_session_key("root-\ud800")
+    assert key_sur == f"root-_-{hashlib.sha256('root-\ufffd'.encode('utf-8')).hexdigest()[:8]}"
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in key_sur)
+
+    mem_empty_sur = agy_cfg_mod._normalize_member_name("\ud800")
+    assert mem_empty_sur == f"agent-{hashlib.sha256('\ufffd'.encode('utf-8')).hexdigest()[:8]}"
+    assert agy_cfg_mod._BOARD_SLUG_RE.fullmatch(mem_empty_sur)
+
+    mem_long_sur = agy_cfg_mod._normalize_member_name("a" * 70 + "\ud800")
+    assert len(mem_long_sur) <= 64
+    assert mem_long_sur.endswith(
+        "-" + hashlib.sha256(("a" * 70 + "\ufffd").encode("utf-8")).hexdigest()[:8]
+    )
+    assert agy_cfg_mod._BOARD_SLUG_RE.fullmatch(mem_long_sur)
+
+    read_sur_root_json = (
+        '{"hookEventName":"PreToolUse","conversationId":"child-1",'
+        '"rootConversationId":"root-\\uD800",'
+        '"toolCall":{"id":"tc-read-sur","name":"read_file","args":{'
+        '"Path":' + json.dumps(str(tmp_path / "note.txt")) + "}}}"
+    )
+    rc_rs, parsed_rs, err_rs = _run_cli_strict_utf8(
+        ["--config", str(r102_shadow_cfg), "--event", "PreToolUse"],
+        read_sur_root_json,
+    )
+    assert rc_rs == 0
+    assert parsed_rs == {"decision": "allow"}, (parsed_rs, err_rs)
+    assert "UnicodeEncodeError" not in err_rs
+
+    ss_sur_root_json = (
+        '{"hookEventName":"SessionStart","conversationId":"child-1",'
+        '"rootConversationId":"root-\\uD800",'
+        '"cwd":' + json.dumps(str(tmp_path)) + "}"
+    )
+    rc_ss, parsed_ss, err_ss = _run_cli_strict_utf8(
+        ["--config", str(r102_shadow_cfg), "--event", "SessionStart"],
+        ss_sur_root_json,
+    )
+    assert rc_ss == 0
+    assert isinstance(parsed_ss, dict)
+    assert "unexpected bridge error" not in err_ss
+    assert "UnicodeEncodeError" not in err_ss
+    roles_after_ss = json.loads(
+        (r102_shadow_state / "pact-harness" / bridge_mod.ROLES_FILENAME).read_text(
+            encoding="utf-8"
+        )
+    )
+    assert roles_after_ss["sessions"]["child-1"]["role"] == "teammate"
+    assert roles_after_ss["sessions"]["child-1"]["rootRoleKey"] == key_sur
+
+    boot_clean_conv_sur_root_json = (
+        '{"hookEventName":"PreInvocation","conversationId":"boot-clean-1",'
+        '"rootConversationId":"root-\\uD800","invocationNum":0,'
+        '"lastUserInput":"/pact-bootstrap"}'
+    )
+    rc_bc_sr, parsed_bc_sr, err_bc_sr = _run_cli_strict_utf8(
+        ["--config", str(r102_shadow_cfg), "--event", "PreInvocation"],
+        boot_clean_conv_sur_root_json,
+    )
+    assert rc_bc_sr == 0
+    assert isinstance(parsed_bc_sr, dict)
+    assert "unexpected bridge error" not in err_bc_sr
+    assert "UnicodeEncodeError" not in err_bc_sr
+
+    boot_same_sur_json = (
+        '{"hookEventName":"PreInvocation","conversationId":"boot-\\uD800",'
+        '"rootConversationId":"boot-\\uD800","invocationNum":0,'
+        '"lastUserInput":"/pact-bootstrap"}'
+    )
+    rc_bs_sr, parsed_bs_sr, err_bs_sr = _run_cli_strict_utf8(
+        ["--config", str(r102_shadow_cfg), "--event", "PreInvocation"],
+        boot_same_sur_json,
+    )
+    assert rc_bs_sr == 0
+    assert isinstance(parsed_bs_sr, dict)
+    assert "unexpected bridge error" not in err_bs_sr
+    assert "UnicodeEncodeError" not in err_bs_sr
+    roles_after_boot_raw = (
+        r102_shadow_state / "pact-harness" / bridge_mod.ROLES_FILENAME
+    ).read_text(encoding="utf-8")
+    assert "\\ud800" not in roles_after_boot_raw
+    roles_after_boot = json.loads(roles_after_boot_raw)
+    assert roles_after_boot["sessions"][agy_cfg_mod._role_session_key("boot-\ud800")]["role"] == "lead"
+
+    # Force UnsafeStatePathError inside _resolve_conversation_identity via symlinked
+    # antigravity-roles.json to exercise except-block _role_session_key fallbacks
+    # at antigravity_bridge.py:880 (subagent) and :1201 (root) with surrogate rootConversationId.
+    fault_state = tmp_path / "state-r102-role-fault"
+    fault_harness_dir = fault_state / "pact-harness"
+    fault_harness_dir.mkdir(parents=True, mode=0o700)
+    fault_roles_target = tmp_path / "roles-target.json"
+    fault_roles_target.write_text("{}", encoding="utf-8")
+    (fault_harness_dir / bridge_mod.ROLES_FILENAME).symlink_to(fault_roles_target)
+    fault_cfg = tmp_path / "r102-role-fault.json"
+    fault_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "pluginRoot": str(plugin_root()),
+                "stateRoot": str(fault_state),
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    rc_f880, parsed_f880, err_f880 = _run_cli_strict_utf8(
+        ["--config", str(fault_cfg), "--event", "PreToolUse"],
+        read_sur_root_json,
+    )
+    assert rc_f880 == 0
+    assert parsed_f880 == {"decision": "allow"}, (parsed_f880, err_f880)
+    assert "role lookup skipped" in err_f880
+    assert "UnicodeEncodeError" not in err_f880
+
+    root_fault_json = (
+        '{"hookEventName":"PreToolUse","conversationId":"root-\\uD800",'
+        '"rootConversationId":"root-\\uD800",'
+        '"toolCall":{"id":"tc-read-root","name":"read_file","args":{'
+        '"Path":' + json.dumps(str(tmp_path / "note.txt")) + "}}}"
+    )
+    rc_f1201, parsed_f1201, err_f1201 = _run_cli_strict_utf8(
+        ["--config", str(fault_cfg), "--event", "PreToolUse"],
+        root_fault_json,
+    )
+    assert rc_f1201 == 0
+    assert parsed_f1201 == {"decision": "allow"}, (parsed_f1201, err_f1201)
+    assert "role lookup skipped" in err_f1201
+    assert "UnicodeEncodeError" not in err_f1201
+
+    # 12. R102-TST-S2 direct unit kills (C18-02 & C18-04c).
+    with pytest.raises(ClaudeMdSimulationError) as sim_exc_info:
+        AntigravityAdapter().normalize(
+            {
+                "hookEventName": "PreToolUse",
+                "conversationId": "c18-02-direct",
+                "toolCall": {
+                    "id": "tc-c18-02",
+                    "name": "write_file",
+                    "args": {
+                        "Path": "/tmp/\ud800/CLAUDE.md",
+                        "Content": "# pin",
+                        "Append": True,
+                    },
+                },
+            },
+            simulate_claude_md=True,
+        )
+    assert "\ud800" not in str(sim_exc_info.value)
+    assert "\ufffd" in str(sim_exc_info.value)
+
+    atomic_dir = tmp_path / "atomic-r102"
+    atomic_dir.mkdir(mode=0o700)
+    atomic_target = atomic_dir / "state.json"
+    agy_state_mod._write_json_atomic_safe(
+        atomic_target,
+        {"text": "bad-\ud800", "k-\ud800": ["v-\udfff"]},
+    )
+    raw_atomic_disk = atomic_target.read_text(encoding="utf-8")
+    assert "\\ud800" not in raw_atomic_disk
+    assert "\\udfff" not in raw_atomic_disk
+    parsed_atomic = json.loads(raw_atomic_disk)
+    assert parsed_atomic == {"text": "bad-\ufffd", "k-\ufffd": ["v-\ufffd"]}
+    assert "\ufffd" in parsed_atomic["text"]
+
+    # 13. R102-SEC-N1: default_antigravity_socket_path handles POSIX surrogateescape
+    # plugin paths via os.fsencode() and non-surrogateescape surrogates via scrub_surrogates().
+    posix_plug = Path(os.fsdecode(b"/tmp/plug-\xff"))
+    sock_posix = default_antigravity_socket_path(tmp_path / "warm-r102", posix_plug)
+    expected_posix_key = str(posix_plug.resolve())
+    assert (
+        sock_posix.name
+        == f"ag-{hashlib.sha256(os.fsencode(expected_posix_key)).hexdigest()[:12]}.sock"
+    )
+
+    sock_high = default_antigravity_socket_path(
+        tmp_path / "warm-r102", Path("/tmp/plug-\ud800")
+    )
+    assert (
+        sock_high.name
+        == f"ag-{hashlib.sha256('/tmp/plug-\ufffd'.encode('utf-8')).hexdigest()[:12]}.sock"
+    )
+
 
 def test_r03_blk02_real_pin_caps_gate_crlf_multi_hunk_denies(tmp_path: Path) -> None:
     """R03-BLK-02: CRLF .claude/CLAUDE.md multi-hunk edits still trigger real pin_caps_gate denials."""

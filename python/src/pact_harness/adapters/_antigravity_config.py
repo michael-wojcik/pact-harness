@@ -1065,7 +1065,7 @@ def _role_session_key(raw_session_id: str) -> str:
     leaf = _extract_conversation_leaf(raw_session_id) if isinstance(raw_session_id, str) else ""
     clean = sanitize_session_id(raw_session_id)
     if leaf and (clean != leaf or len(leaf) > 64):
-        digest = hashlib.sha256(leaf.encode("utf-8")).hexdigest()[:8]
+        digest = hashlib.sha256(scrub_surrogates(leaf).encode("utf-8")).hexdigest()[:8]
         return f"{clean[:55]}-{digest}"
     return clean
 
@@ -1104,18 +1104,19 @@ def _normalize_member_name(raw_name: str, *, fallback_prefix: str = "agent") -> 
     guaranteed to satisfy ``^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`` and ``<= 64`` chars.
     """
     normalized = unicodedata.normalize("NFKC", str(raw_name or "")).strip()
+    safe_normalized = scrub_surrogates(normalized)
     slug = re.sub(r"[^a-z0-9-]+", "-", normalized.lower())
     slug = re.sub(r"-+", "-", slug).strip("-")
     if not slug:
-        digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:8]
+        digest = hashlib.sha256(safe_normalized.encode("utf-8")).hexdigest()[:8]
         return f"{fallback_prefix}-{digest}"
     if len(slug) > 64:
-        digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:8]
+        digest = hashlib.sha256(safe_normalized.encode("utf-8")).hexdigest()[:8]
         prefix = slug[:55].rstrip("-") or fallback_prefix
         return f"{prefix}-{digest}"
     if _BOARD_SLUG_RE.fullmatch(slug):
         return slug
-    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:8]
+    digest = hashlib.sha256(safe_normalized.encode("utf-8")).hexdigest()[:8]
     return f"{fallback_prefix}-{digest}"
 
 

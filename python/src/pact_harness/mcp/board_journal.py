@@ -5,7 +5,9 @@ Summary: Builds canonical session-journal event records and appends pending
          journal entries safely under ``<state_root>/<namespace>/board/projects/``
          using dir_fd/O_NOFOLLOW containment and event_id deduplication.
 Used by: pact_harness.mcp.board (task_created_event, agent_handoff_event,
-         flush_pending, session_directory, VALID_NAMESPACES).
+         flush_pending, session_directory, VALID_NAMESPACES, _scrub_json_surrogates),
+         pact_harness.mcp.board_legacy (_scrub_json_surrogates, VALID_NAMESPACES),
+         pact_harness.mcp.server (_scrub_json_surrogates).
 """
 
 from __future__ import annotations
@@ -19,21 +21,22 @@ import stat
 from pathlib import Path
 from typing import Any, Mapping
 
+from ..runtime.decode import scrub_surrogates
+
 FILE_MODE = 0o600
 DIR_MODE = 0o700
 MAX_JOURNAL_BYTES = 32 * 1024 * 1024
 VALID_NAMESPACES: frozenset[str] = frozenset({"kimi-code", "antigravity"})
 PROJECT_ID_PATTERN = re.compile(r"^[0-9a-f]{64}$")
-_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
 def _scrub_json_surrogates(value: Any) -> Any:
     """Recursively replace lone UTF-16 surrogates in JSON-like payloads with ``U+FFFD``."""
     if isinstance(value, str):
-        return _LONE_SURROGATE_RE.sub("\ufffd", value)
+        return scrub_surrogates(value)
     if isinstance(value, Mapping):
         return {
-            (_LONE_SURROGATE_RE.sub("\ufffd", k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
+            (scrub_surrogates(k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
             for k, v in value.items()
         }
     if isinstance(value, list):
@@ -59,7 +62,7 @@ def _validate_project_id(project_id: str) -> str:
 
 def session_component(session_id: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9_-]+", "_", session_id).strip("_")[:64] or "session"
-    suffix = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:12]
+    suffix = hashlib.sha256(scrub_surrogates(session_id).encode("utf-8")).hexdigest()[:12]
     return f"{safe}-{suffix}"
 
 

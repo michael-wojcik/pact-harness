@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -351,11 +352,18 @@ def test_plugin_root_override_wins(
         assert paths.read_dev_link(env={}) is None
 
     # Corrupt/NUL/C1/bidi pluginRoot recorded inside dev-link.json degrades cleanly to None.
+    # Use REAL existing POSIX directories for C1/bidi so candidate.is_dir() would return True
+    # if paths.py:311 (_has_unsafe_control_char) regressed (R102-TST-B1 / C18-11b).
     bad_link = tmp_path / "bad-dev-link.json"
+    bad_c1 = tmp_path / "bad\x9broot"
+    bad_c1.mkdir()
+    bad_bidi = tmp_path / "bad\u202eroot"
+    bad_bidi.mkdir()
+    assert bad_c1.is_dir() and bad_bidi.is_dir()
     for bad_root_json in (
         '{"pluginRoot": "/tmp/bad\\u0000root"}\n',
-        '{"pluginRoot": "/tmp/bad\\u009broot"}\n',
-        '{"pluginRoot": "/tmp/bad\\u202eroot"}\n',
+        json.dumps({"pluginRoot": str(bad_c1)}) + "\n",
+        json.dumps({"pluginRoot": str(bad_bidi)}) + "\n",
     ):
         bad_link.write_text(bad_root_json, encoding="utf-8")
         assert paths.read_dev_link(env={"PACT_DEV_LINK": str(bad_link)}) is None

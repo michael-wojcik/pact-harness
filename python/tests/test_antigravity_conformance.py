@@ -2028,6 +2028,9 @@ def test_doctor_antigravity_r7_b2_b3_mcp_env_controls_and_output_sanitization(
             err.startswith("antigravity_config_invalid:") for err in doc_cfg["errors"]
         ), (label, doc_cfg["errors"])
         assert "\x1b" not in out_cfg and "\u202e" not in out_cfg, label
+        assert "\\u001b" not in out_cfg and "\\u202e" not in out_cfg, label
+        for err in doc_cfg["errors"]:
+            assert "\x1b" not in err and "\u202e" not in err, (label, err)
 
     # 3) R7-B3 + R22-S2: Poisoned PACT_HOME env injecting ANSI/newline/bidi is rejected at
     #    ingress with structured invalid_state_root (exit 1, antigravity_plugin=None) while
@@ -2042,6 +2045,7 @@ def test_doctor_antigravity_r7_b2_b3_mcp_env_controls_and_output_sanitization(
     cap_inj = capsys.readouterr()
     assert code_inj == 1, cap_inj
     assert "\x1b" not in cap_inj.out and "\u202e" not in cap_inj.out and "[31m" not in cap_inj.out
+    assert "\\u001b" not in cap_inj.out and "\\u202e" not in cap_inj.out
     assert "\x1b" not in cap_inj.err and "\u202e" not in cap_inj.err and "[31m" not in cap_inj.err
     doc_inj = json.loads(cap_inj.out)
     assert doc_inj["antigravity_plugin"] is None

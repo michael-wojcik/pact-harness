@@ -25,7 +25,7 @@ from typing import Any, Mapping
 
 from ..paths import is_cwd_or_home
 from .board import BoardError, _validate_namespace, is_lead_impersonating_value
-from .board_journal import VALID_NAMESPACES
+from .board_journal import VALID_NAMESPACES, _scrub_json_surrogates
 
 FILE_MODE = 0o600
 DIR_MODE = 0o700
@@ -39,7 +39,6 @@ _BRIDGE_TEAM_ALLOWED_ENTRIES: frozenset[str] = frozenset(
     {"config.json", ".config.lock", "inboxes"}
 )
 SAFE_COMPONENT = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
-_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 _VENDORED_SESSION_TEAM_RE = re.compile(r"^session-[a-f0-9-]{1,56}$")
 CONFLICT_MESSAGE = (
     "this legacy root is bound to another canonical project; pass an empty absolute "
@@ -65,22 +64,6 @@ def _safe_component(value: Any, label: str) -> str:
 
 
 _is_cwd_or_home = is_cwd_or_home
-
-
-def _scrub_json_surrogates(value: Any) -> Any:
-    """Recursively replace lone UTF-16 surrogates in JSON-like payloads with ``U+FFFD``."""
-    if isinstance(value, str):
-        return _LONE_SURROGATE_RE.sub("\ufffd", value)
-    if isinstance(value, Mapping):
-        return {
-            (_LONE_SURROGATE_RE.sub("\ufffd", k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_scrub_json_surrogates(item) for item in value]
-    if isinstance(value, tuple):
-        return [_scrub_json_surrogates(item) for item in value]
-    return value
 
 
 def _encoded(value: Any) -> bytes:
@@ -180,7 +163,7 @@ def _resolve_contained_bridge_cwd(
         except FileNotFoundError:
             try:
                 cur_resolved = cur.resolve(strict=True)
-            except (OSError, RuntimeError) as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 raise BoardError(
                     "malformed_state",
                     f"legacy bridge member cwd cannot be resolved: {relative}",
@@ -195,7 +178,7 @@ def _resolve_contained_bridge_cwd(
             ):
                 raise BoardError("legacy_root_unowned", CONFLICT_MESSAGE)
             return cur_resolved.joinpath(*parts[idx:])
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise BoardError(
                 "malformed_state",
                 f"legacy bridge member cwd cannot be inspected: {relative}",
@@ -219,7 +202,7 @@ def _resolve_contained_bridge_cwd(
                     "malformed_state",
                     f"legacy bridge member cwd contains a dangling symlink: {relative}",
                 ) from exc
-            except (OSError, RuntimeError) as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 raise BoardError(
                     "malformed_state",
                     f"legacy bridge member cwd cannot be resolved: {relative}",
@@ -240,7 +223,7 @@ def _resolve_contained_bridge_cwd(
 
     try:
         cur_resolved = cur.resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         raise BoardError(
             "malformed_state",
             f"legacy bridge member cwd cannot be resolved: {relative}",
@@ -598,7 +581,7 @@ class LegacyTransaction:
         try:
             path.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
             canonical = path.resolve(strict=True)
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             raise BoardError("unsafe_state", "legacy root must be an existing real directory") from exc
         if not canonical.is_dir():
             raise BoardError("unsafe_state", "legacy root must be a directory")

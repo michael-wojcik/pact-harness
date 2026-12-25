@@ -1655,6 +1655,22 @@ class AntigravityAdapter:
             )
         ]
 
+    @staticmethod
+    def _scrub_legacy_value(value: Any) -> Any:
+        """Recursively scrub lone surrogates using runtime.decode.scrub_surrogates locally (avoids _antigravity_config import cycle)."""
+        if isinstance(value, str):
+            return scrub_surrogates(value)
+        if isinstance(value, Mapping):
+            return {
+                (scrub_surrogates(k) if isinstance(k, str) else k): AntigravityAdapter._scrub_legacy_value(v)
+                for k, v in value.items()
+            }
+        if isinstance(value, list):
+            return [AntigravityAdapter._scrub_legacy_value(item) for item in value]
+        if isinstance(value, tuple):
+            return [AntigravityAdapter._scrub_legacy_value(item) for item in value]
+        return value
+
     def legacy_stdin(self, event: EventV1) -> LegacyFrame:
         """Synthesise the vendored hook stdin frame per docs/architecture/abi.md §4."""
         frame: dict[str, Any] = {
@@ -1714,7 +1730,8 @@ class AntigravityAdapter:
                 frame[field] = event.payload[field]
 
         clean = {key: value for key, value in frame.items() if value is not None}
-        data = json.dumps(clean, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        scrubbed = self._scrub_legacy_value(clean)
+        data = json.dumps(scrubbed, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return LegacyFrame(data=data, source="antigravity-synthesized")
 
     def hook_env(self, event: EventV1, context: AdapterContext) -> HookEnv:

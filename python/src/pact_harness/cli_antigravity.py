@@ -36,7 +36,7 @@ from .paths import (
     resolve_safe_home,
     resolve_state_root,
 )
-from .runtime.decode import sanitize_directive_text
+from .runtime.decode import sanitize_directive_text, scrub_surrogates
 from .runtime.registry import HookRegistry
 from .vendor import load_pin
 
@@ -128,11 +128,9 @@ def _has_unsafe_path_controls(value: str) -> bool:
     return bool(_UNSAFE_PATH_CONTROL_RE.search(value))
 
 
-def _forge_scrub_surrogates(text: str) -> str:
-    """Replace lone surrogates so a print can never raise UnicodeEncodeError."""
-    return "".join(
-        "\ufffd" if 0xD800 <= ord(char) <= 0xDFFF else char for char in text
-    )
+# Reuse runtime.decode.scrub_surrogates directly (R102-ARCH-N1); keep the
+# _forge_scrub_surrogates module-level export intact for cli.py:95.
+_forge_scrub_surrogates = scrub_surrogates
 
 
 def _sanitize_path_display(raw: object, *, bound: int = 512) -> str:
@@ -1294,7 +1292,7 @@ def _probe_antigravity_mcp_server(
             "ok": False,
             "initialized": False,
             "tools": [],
-            "error": f"MCP process failed: {_forge_display_text(str(exc))}",
+            "error": f"MCP process failed: {_sanitize_diagnostic_text(str(exc))}",
         }
 
     responses: list[dict[str, Any]] = []
@@ -1381,7 +1379,7 @@ def _read_plugin_json_nofollow(
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             return None, f"{filename} is a symlink, not a regular file", True
-        return None, f"cannot open {filename}: {_forge_display_text(str(exc))}", True
+        return None, f"cannot open {filename}: {_sanitize_diagnostic_text(str(exc))}", True
 
     fd_owned = True
     try:
@@ -1392,7 +1390,7 @@ def _read_plugin_json_nofollow(
         with os.fdopen(fd, "rb") as handle:
             raw_bytes = handle.read(max_bytes + 1)
     except OSError as exc:
-        return None, f"cannot read {filename}: {_forge_display_text(str(exc))}", True
+        return None, f"cannot read {filename}: {_sanitize_diagnostic_text(str(exc))}", True
     finally:
         if fd_owned:
             try:
@@ -1407,7 +1405,7 @@ def _read_plugin_json_nofollow(
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         return (
             None,
-            f"{filename} is not valid JSON: {_forge_display_text(str(exc))}",
+            f"{filename} is not valid JSON: {_sanitize_diagnostic_text(str(exc))}",
             True,
         )
     if not isinstance(loaded, dict):
@@ -1547,7 +1545,7 @@ def _verify_direct_hook_shim_executable_nofollow(
                 return "direct hook shim plugin directory is a symlink"
             return (
                 "direct hook shim scripts/pact-hook.py is not executable: "
-                f"{_forge_display_text(str(exc))}"
+                f"{_sanitize_diagnostic_text(str(exc))}"
             )
 
     try:
@@ -1571,7 +1569,7 @@ def _verify_direct_hook_shim_executable_nofollow(
                 return "direct hook shim scripts is not a directory"
             return (
                 "direct hook shim scripts/pact-hook.py is not executable: "
-                f"{_forge_display_text(str(exc))}"
+                f"{_sanitize_diagnostic_text(str(exc))}"
             )
 
         try:
@@ -1585,7 +1583,7 @@ def _verify_direct_hook_shim_executable_nofollow(
             except OSError as exc:
                 return (
                     "direct hook shim scripts/pact-hook.py is not executable: "
-                    f"{_forge_display_text(str(exc))}"
+                    f"{_sanitize_diagnostic_text(str(exc))}"
                 )
             if stat.S_ISLNK(shim_st.st_mode):
                 return (
@@ -1930,7 +1928,7 @@ def _verify_antigravity_hook_shim_nofollow(dir_fd: int, plugin_dir: Path) -> str
             return "antigravity_hook_shim_invalid: scripts is not a directory"
         return (
             "antigravity_hook_shim_invalid: cannot open scripts directory: "
-            f"{_forge_display_text(str(exc))}"
+            f"{_sanitize_diagnostic_text(str(exc))}"
         )
 
     try:
@@ -1954,7 +1952,7 @@ def _verify_antigravity_hook_shim_nofollow(dir_fd: int, plugin_dir: Path) -> str
                 )
             return (
                 "antigravity_hook_shim_invalid: cannot open scripts/pact-hook.py: "
-                f"{_forge_display_text(str(exc))}"
+                f"{_sanitize_diagnostic_text(str(exc))}"
             )
         try:
             shim_st = os.fstat(shim_fd)
@@ -3032,7 +3030,7 @@ def _validate_antigravity_parity_matrix(
     except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
         return None, [
             f"parity_matrix_load_failed: cannot parse {parity_display}: "
-            f"{_forge_display_text(str(exc))}"
+            f"{_sanitize_diagnostic_text(str(exc))}"
         ]
     if not isinstance(loaded, dict):
         return None, [f"parity_matrix_invalid: {parity_display} must be a JSON object"]
@@ -3433,7 +3431,7 @@ def _validate_antigravity_parity_matrix(
                 except (CoverageError, PactHarnessError, OSError) as exc:
                     problems.append(
                         "parity_matrix_invalid: cannot compute live registration coverage: "
-                        f"{_forge_display_text(str(exc), bound=120)}"
+                        f"{_sanitize_diagnostic_text(str(exc), bound=120)}"
                     )
                 else:
                     verdict_to_status = {
@@ -3519,7 +3517,7 @@ def _validate_antigravity_parity_matrix(
             except PactHarnessError as exc:
                 problems.append(
                     "parity_matrix_invalid: cannot compute live module applicability: "
-                    f"{_forge_display_text(str(exc), bound=120)}"
+                    f"{_sanitize_diagnostic_text(str(exc), bound=120)}"
                 )
             else:
                 missing_mods = sorted(set(live_app) - set(declared_modules))
