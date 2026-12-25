@@ -308,7 +308,7 @@ This is a dated preparation addendum, not a live release-status feed; consult
 GitHub Releases, PyPI and npm for current latest version and availability because
 release publication does not rewrite this dated page.
 
-- Version note: uses `0.12.3` instead of `0.12.2` to avoid collision with unmerged PR #69 carrying `0.12.2`.
+- Version note: uses `0.12.3` instead of `0.12.2` to avoid collision with PR #69's `0.12.2` (PR #69 has since merged as `v0.12.2`). After merging `origin/main` `d2cfefc` into this release branch, all three manifests remain `0.12.3`, `CHANGELOG.md` keeps `## v0.12.3` first (line 3) followed by `## v0.12.2` per the release lane's newest-first notes rule, and `check-pr` passes against remote tags with `max_tag` `v0.12.2` and collected count 2441.
 - Candidate: `0.12.3` is prepared in all three manifests with nonempty release
   notes. At this dated recording it had not been tagged, released or published;
   the `release.yml` workflow on merge to protected `main` is the publish

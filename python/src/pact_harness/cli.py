@@ -1162,6 +1162,93 @@ def _forge_readiness(path: Path) -> dict[str, Any]:
     return payload
 
 
+def _dsh_tool_capture(payload: object) -> tuple[object, object]:
+    """Return the activation record's raw (names, scope) tool-capture fields."""
+    tools_record = payload.get("tools") if isinstance(payload, dict) else None
+    if not isinstance(tools_record, dict):
+        return None, None
+    return tools_record.get("names"), tools_record.get("scope")
+
+
+def _dsh_task_tool_readiness_errors(
+    adapter_definition: object | None, activation_payload: object
+) -> list[str]:
+    """G-21: readiness requires the lead's agent-scoped capture to name every host tool.
+
+    The check fails closed: absent, unreadable, or incomplete activation
+    evidence cannot prove the host mounted a task board with the required
+    tools in the lead's view. No mode label exempts a record: ``apply()``
+    returns in ``off`` mode before task-board wiring or any activation-record
+    write, so an off-mode start writes no record and, with none present,
+    reports the missing-record error below. A record carrying
+    ``mode == "off"`` gets no special treatment: it must prove the same
+    readiness evidence as any other record.
+    """
+    required = tuple(getattr(adapter_definition, "required_agent_tools", ()))
+    required_text = ", ".join(required)
+    required_hint = (" -- required tools: " + required_text) if required_text else ""
+    if not isinstance(activation_payload, dict) or activation_payload.get("unreadable") is True:
+        return [
+            "task tool readiness unverified: no readable DSH activation record "
+            "was found for this state root; start or restart a PACT DSH session "
+            "and re-run `pact doctor`" + required_hint
+        ]
+    services = activation_payload.get("services")
+    if not isinstance(services, dict):
+        return [
+            "task tool readiness unverified: the DSH activation record has no "
+            "services block, so a mounted task board is not proven; restart a "
+            "PACT DSH session and re-run `pact doctor`" + required_hint
+        ]
+    if "agentTeams" not in services:
+        return [
+            "task tool readiness unverified: the DSH activation record does not "
+            "report services.agentTeams, so a mounted task board is not "
+            "proven; restart a PACT DSH session and re-run `pact doctor`"
+            + required_hint
+        ]
+    agent_teams = services.get("agentTeams")
+    if agent_teams is False:
+        return [
+            (
+                "task board unavailable: agentTeams is not mounted; "
+                "PACT provides no fallback task tools (G-21)"
+            )
+        ]
+    if agent_teams is not True:
+        return [
+            "task tool readiness unverified: the DSH activation record's "
+            "services.agentTeams observation is not a boolean, so a mounted "
+            "task board is not proven; restart a PACT DSH session and re-run "
+            "`pact doctor`" + required_hint
+        ]
+    if not required:
+        return []
+    names, scope = _dsh_tool_capture(activation_payload)
+    if not isinstance(names, list):
+        return [
+            "task tool readiness unverified: the activation record has no "
+            "agent-scoped tool capture; restart a PACT DSH session and re-run "
+            "`pact doctor` -- required tools: " + required_text
+        ]
+    if scope != "agent":
+        return [
+            "task tool readiness unverified: the tool capture scope is "
+            f"{scope!r} instead of 'agent'; the lead's own tool list was not "
+            "inspected -- required tools: " + required_text
+        ]
+    visible = {str(name) for name in names}
+    missing = [tool for tool in required if tool not in visible]
+    if missing:
+        return [
+            "task tool readiness failed: the lead's agent-scoped tool list "
+            "is missing required host tool(s): "
+            + ", ".join(missing)
+            + "; PACT supplies no fallback for them (G-21)"
+        ]
+    return []
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     # G-17: normalise before the implemented check, so `--adapter generic` and
     # `--adapter mcp` report the same platform rather than one claiming the
@@ -1494,10 +1581,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             live_tools: list[str] | None = None
             live_scope: str | None = None
             if adapter == "dsh" and isinstance(activation_payload, dict):
-                tools_record = activation_payload.get("tools")
-                if isinstance(tools_record, dict) and isinstance(tools_record.get("names"), list):
-                    live_tools = [str(name) for name in tools_record["names"]]
-                    scope_value = tools_record.get("scope")
+                capture_names, scope_value = _dsh_tool_capture(activation_payload)
+                if isinstance(capture_names, list):
+                    live_tools = [str(name) for name in capture_names]
                     live_scope = scope_value if isinstance(scope_value, str) else None
             elif isinstance(kimi_code_payload, dict):
                 tools_record = kimi_code_payload.get("tool_claims")
@@ -1617,13 +1703,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "source": "legacy",
             }
 
-    if adapter == "dsh" and isinstance(activation_payload, dict):
-        services = activation_payload.get("services")
-        if isinstance(services, dict) and services.get("agentTeams") is False:
-            errors.append(
-                "task board unavailable: agentTeams is not mounted; "
-                "the G-21 amendment is void and the fallback tools are required"
-            )
+    if adapter == "dsh":
+        errors.extend(
+            _dsh_task_tool_readiness_errors(adapter_definition, activation_payload)
+        )
 
     memory = resolve_memory_dir()
     if not memory.is_dir():

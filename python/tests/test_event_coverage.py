@@ -238,6 +238,19 @@ FIXTURE_ACTIVATION = {
     "mode": "shadow",
     "activatedAt": "2026-12-17T00:00:00Z",
     "fixtureMarker": "isolated-fixture-activation",
+    "tools": {
+        "capturedAt": "2026-12-17T00:00:00Z",
+        "scope": "agent",
+        "names": [
+            "list_agents",
+            "send_message",
+            "team_task_create",
+            "team_task_get",
+            "team_task_list",
+            "team_task_update",
+            "wait_agent",
+        ],
+    },
     "services": {"agentTeams": True, "subagents": True, "tools": True},
 }
 
@@ -957,4 +970,3 @@ def test_the_declared_mutating_flags_are_bound_to_the_absorbed_gate() -> None:
         assert entry.mutating == (name in counted), name
     assert wrappers == {"REPL", "Poll"}
     assert not (wrappers & counted)
-

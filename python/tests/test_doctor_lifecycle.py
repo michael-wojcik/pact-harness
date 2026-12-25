@@ -13,7 +13,42 @@ import pytest
 from pact_harness import cli
 
 
-def prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+def _write_ready_activation(state: Path) -> None:
+    """Stand in for the ready lead record a live DSH session writes.
+
+    Readiness fails closed without the mounted board's activation evidence;
+    these lifecycle tests isolate a fresh state root for reasons unrelated to
+    task-tool readiness.
+    """
+    from pact_harness.adapters.dsh import DshAdapter
+
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "dsh-activation.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "tools": {
+                    "capturedAt": "2026-12-02T00:00:00Z",
+                    "scope": "agent",
+                    "names": list(DshAdapter.required_agent_tools),
+                },
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def prepare(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    static_catalog: bool = False,
+) -> tuple[Path, Path]:
     home = tmp_path / "home"
     state = tmp_path / "state"
     memory = home / ".claude" / "agent-memory"
@@ -32,6 +67,13 @@ def prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
         "DSH_PROFILE",
     ):
         monkeypatch.delenv(marker, raising=False)
+    if static_catalog:
+        # Static-only catalog runs have no live DSH session, so they have no
+        # activation record: off mode returns before wiring or writing one.
+        # Doctor still renders the packaged catalog, but readiness fails closed.
+        assert not (state / "pact-harness" / "dsh-activation.json").exists()
+    else:
+        _write_ready_activation(state)
     return home, state
 
 
@@ -238,9 +280,15 @@ def test_text_lines_name_lifecycle_ledger_and_memory(
 def test_doctor_static_reports_aliases_and_no_live_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    prepare(tmp_path, monkeypatch)
-    payload = doctor_json(capsys)
-    assert payload["errors"] == []
+    prepare(tmp_path, monkeypatch, static_catalog=True)
+    code = cli.main(["doctor", "--json", "--adapter", "dsh"])
+    assert code != 0
+    payload = json.loads(capsys.readouterr().out)
+    assert any(
+        "task tool readiness unverified" in error
+        and "no readable DSH activation record" in error
+        for error in payload["errors"]
+    ), payload["errors"]
     catalog = payload["tool_catalog"]
     assert catalog["summary"]["aliases"] == 3
     assert [(row["native"], row["canonical"]) for row in catalog["aliases"]] == [
@@ -256,7 +304,7 @@ def test_doctor_static_reports_aliases_and_no_live_validation(
     ), payload["warnings"]
 
     code = cli.main(["doctor", "--adapter", "dsh"])
-    assert code == 0
+    assert code != 0
     output = capsys.readouterr().out
     assert "tool aliases : 3 declared (pwsh -> Bash, str_replace_editor -> Edit, apply_patch -> Edit)" in output
     assert "live validation unavailable" in output

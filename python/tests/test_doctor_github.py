@@ -227,12 +227,43 @@ exit 1
 """
 
 
+def _write_ready_activation(state: Path) -> None:
+    """Stand in for the ready lead record a live DSH session writes.
+
+    Readiness fails closed without the mounted board's activation evidence;
+    these GitHub-row tests isolate a fresh state root for reasons unrelated to
+    task-tool readiness.
+    """
+    from pact_harness.adapters.dsh import DshAdapter
+
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "dsh-activation.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "tools": {
+                    "capturedAt": "2026-12-02T00:00:00Z",
+                    "scope": "agent",
+                    "names": list(DshAdapter.required_agent_tools),
+                },
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Throwaway home/state so a doctor run never inherits the real one."""
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("PACT_HOME", str(tmp_path / "state"))
+    state = tmp_path / "state"
+    monkeypatch.setenv("PACT_HOME", str(state))
     monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
     for marker in (
         "PACT_TEST_MEMORY_DIR",
@@ -243,6 +274,7 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "DSH_PROFILE",
     ):
         monkeypatch.delenv(marker, raising=False)
+    _write_ready_activation(state)
 
 
 def write_gh(tmp_path: Path, name: str, body: str) -> Path:

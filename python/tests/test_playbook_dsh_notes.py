@@ -112,6 +112,57 @@ def test_stop_means_stop_agent_and_is_cooperative(dsh_notes: str) -> None:
     assert "persists until the session ends" in dsh_notes
 
 
+def test_task_and_messaging_tools_are_host_native_with_no_fallback(dsh_notes: str) -> None:
+    # Issue #68: the DSH adapter registers no task-board or messaging fallback,
+    # so the generated notes must not claim this harness supplies one.
+    for tool in (
+        "team_task_create",
+        "team_task_get",
+        "team_task_list",
+        "team_task_update",
+        "send_message",
+        "list_agents",
+        "wait_agent",
+    ):
+        assert f"`{tool}`" in dsh_notes
+    assert "are host-native DSH tools" in dsh_notes
+    assert "This harness registers no fallback for them" in dsh_notes
+    # F-03: the capture is the host-native registry view, not a claim about
+    # every tool the model request receives (on 0.4.0-alpha.1, 70 request
+    # tools were observed against 64 captured).
+    assert "checks the host-native registry view captured for the lead" in dsh_notes
+    assert "the agent-scoped `tools.getAll(agent)` capture" in dsh_notes
+    assert "may not list every tool the model receives" in dsh_notes
+    assert (
+        "`pact doctor` reports that missing host tool by name and readiness is not granted"
+    ) in dsh_notes
+    # R02-F-04: doctor is an on-demand check run at or after session start.
+    # The runtime never invokes it and no dispatch is gated on it; readiness
+    # fails closed when the record does not prove an agent-scoped board.
+    assert (
+        "readiness is an on-demand check you run as `pact doctor` at or after session start"
+    ) in dsh_notes
+    assert (
+        "nothing in the runtime invokes `pact doctor` or gates a dispatch on it" in dsh_notes
+    )
+    assert (
+        "fails closed when the activation record is missing, unreadable or does not prove "
+        "an agent-scoped board" in dsh_notes
+    )
+    # Negative controls: the withdrawn fallback claim and the withdrawn
+    # overstatement that the captured view is the model's complete tool list.
+    folded = _normalise_for_negative_control(dsh_notes)
+    assert "supplied by this harness under the same names otherwise" not in folded
+    assert "what the model actually sees" not in folded
+    assert "the lead's own tool list" not in folded
+    # Negative controls: readiness is never described as automatic or as a
+    # precondition enforced by the runtime before dispatch.
+    assert "`pact doctor` runs before every dispatch" not in folded
+    assert "the runtime invokes `pact doctor` before dispatch" not in folded
+    assert "readiness is enforced at dispatch" not in folded
+    assert "an unreadable activation record is treated as ready" not in folded
+
+
 def test_create_worktree_is_forbidden_and_skills_are_canonical(dsh_notes: str) -> None:
     assert "Do not use the host create_worktree tool" in dsh_notes
     assert "split the project slug" in dsh_notes

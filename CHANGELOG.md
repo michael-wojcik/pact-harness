@@ -22,7 +22,17 @@
 
 ### Release lane
 
-- Candidate version is `0.12.3` rather than `0.12.2` because unmerged pull request #69 (`fix/dsh-standalone-compat`) also carries `0.12.2` and the release lane requires a version strictly ahead of other merges. Version preparation advances `python/pyproject.toml`, `python/src/pact_harness/__init__.py` and `adapters/dsh/package.json` together to `0.12.3`, updates the changelog-heading assertion in `python/tests/test_docs_claims.py` to `v0.12.3`, and keeps the current-tree collected test pin at 2407 with no new skip sites. Registry publication before the `v0.12.3` tag remains unclaimed; exact post-merge tag, GitHub release and PyPI/npm verification steps are recorded in the release pull request and `docs/platforms/kimi-code.md`.
+- Candidate version is `0.12.3`, strictly ahead of `v0.12.2` (PR #69, which merged to `main` as `v0.12.2` while this pull request was in review). Merging `origin/main` `d2cfefc` preserves both this `## v0.12.3` entry and the `## v0.12.2` release entry in newest-first order and places `## v0.12.3` first for `release_lane.py notes`. Version preparation keeps `python/pyproject.toml`, `python/src/pact_harness/__init__.py` and `adapters/dsh/package.json` at `0.12.3`, updates the changelog-heading assertion in `python/tests/test_docs_claims.py` to `v0.12.3`, and leaves main's current-tree collected test pin unchanged at 2441 with no new skip sites. Registry publication before the `v0.12.3` tag remains unclaimed; exact post-merge tag, GitHub release and PyPI/npm verification steps are recorded in the release pull request and `docs/platforms/kimi-code.md`.
+
+## v0.12.2: standalone DSH support on current releases
+
+### DSH standalone compatibility (issue #68)
+
+- Admit the DSH release lines in `engines.dsh` (`>=0.2.0 <0.4.0-0 || 0.4.0-alpha.1`): the range admits the 0.2.x and 0.3.x lines — including npm `latest` `0.3.0-rc.4` and `next` `0.3.0-rc.5` — plus only `0.4.0-alpha.1`; untested `0.4.0-alpha.2+`, future 0.4 pre-releases and 0.5.x stay out of range. Only `0.3.0-rc.4`, `0.3.0-rc.5` and `0.4.0-alpha.1` are lane-tested; admission does not imply every admitted version is exercised.
+- Capture the host-native tool-registry view for the lead with the host's `tools.getAll(agent)` after Agent Teams is enabled, so `dsh-activation.json` carries an agent-scoped `tools` block (and the refreshed `services.agentTeams` state). That capture is the host-native registry view and may not list every tool the model receives: on `0.4.0-alpha.1`, the model request carried 70 tools against 64 captured, including extra harness, web and `cua_run_code` tools. The legacy `definitions()` API remains available only as a fallback for older hosts.
+- `pact doctor --adapter dsh` now fails closed when run on demand and the task board is mounted but the captured agent-scoped `tools` block for the lead is missing any of `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update`, `send_message`, `list_agents` or `wait_agent`, naming the missing host tools; a record with no capture or only a global capture fails as `task tool readiness unverified`. Readiness is checked only when doctor is run after session start; no tool dispatch is gated on it.
+- The generated DSH platform notes now state the task board and messaging tools are host-native with no harness fallback, and name the seven required tools.
+- Added a real-host DSH lane exercising `0.3.0-rc.4`, `0.3.0-rc.5` and `0.4.0-alpha.1` on pull requests beside the existing `0.2.2-rc.5` regression lanes.
 
 ## v0.12.1: isolate PyPI publisher sidecars from release verification
 

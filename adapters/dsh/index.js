@@ -229,19 +229,28 @@ export function safeService(ctx, name) {
  * Capture the host's live tool-definition names for the activation record.
  *
  * With an agent (P6-0 capture repair), the agent's own scope is inspected:
- * `definitions(agent)` lists the registered definitions reachable from that
- * agent, including preset-scoped tools, without evaluating admission
- * conditions. Without an agent the deployment-global view is captured -- the
- * init-time fallback the record always has. The scope travels with the capture
- * so the doctor can qualify drift instead of treating a structural subset as
- * many per-row findings.
+ * `getAll(agent)` lists the tool definitions reachable from that agent,
+ * including preset-scoped tools, without evaluating admission conditions.
+ * This is the host tool-registry view, which can omit tools the model still
+ * sees (the web, harness, or Computer Use tools). Without an agent the
+ * deployment-global view is captured -- the init-time fallback the record
+ * always has. `definitions()` is kept only as a legacy fallback for hosts
+ * that still expose it. The scope travels with the capture so the doctor can
+ * qualify drift instead of treating a structural subset as many per-row
+ * findings.
  */
 export function captureToolCatalog(ctx, agent = null) {
   const tools = safeService(ctx, 'tools');
-  if (!tools || typeof tools.definitions !== 'function') return null;
+  if (!tools) return null;
+  const definitions = typeof tools.getAll === 'function'
+    ? () => tools.getAll(agent ?? undefined)
+    : typeof tools.definitions === 'function'
+      ? () => tools.definitions(agent ?? undefined)
+      : null;
+  if (!definitions) return null;
   try {
-    const definitions = agent ? tools.definitions(agent) : tools.definitions();
-    const names = (Array.isArray(definitions) ? definitions : [])
+    const entries = definitions();
+    const names = (Array.isArray(entries) ? entries : [])
       .map((definition) => definition?.name)
       .filter((name) => typeof name === 'string' && name !== '')
       .sort();
@@ -706,6 +715,34 @@ export function recordActivation(settings, extra = {}) {
     { strictExisting: true },
   );
   return record;
+}
+
+/**
+ * Build the activation-record closure apply() installs on deps.recordActivation.
+ *
+ * Exported so tests drive the exact production closure: it folds the live
+ * context into the extras, writes each capture back into deps.activation, and
+ * logs rather than throws when the record cannot be written. The caller owns
+ * the initial record() call and any later refreshes.
+ */
+export function createActivationRecorder(ctx, settings, deps, options = {}) {
+  const { registration, logger } = options;
+  const activationExtra = () => {
+    const extras = buildActivationExtras(ctx, settings, {
+      registration,
+      env: process.env,
+      tools: deps.activation?.tools,
+    });
+    if (extras.tools) deps.activation = { ...(deps.activation ?? {}), tools: extras.tools };
+    return extras;
+  };
+  return () => {
+    try {
+      recordActivation(settings, activationExtra());
+    } catch (error) {
+      logger?.warn?.('pact-dsh: could not update the activation record: ' + (error?.message ?? error));
+    }
+  };
 }
 
 /**
@@ -2890,30 +2927,6 @@ export function wire(ctx, settings, deps) {
       // run any tool, so a `pact_wait` watcher armed from its bash inherits it.
       publishLeadSessionIdentity(payload.agent);
     }
-    // The activation record is the doctor's live-state witness (F8): capture the
-    // host's tool definitions when the LEAD agent is created so catalog drift and
-    // a mounted-service change are visible without a model. Lead-only by design
-    // (P6-0): the record is one shared file and a subagent's preset can differ,
-    // so a non-lead creation captures nothing -- in particular it must NOT take
-    // the deployment-global view, which would downgrade the richer record.
-    if (payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
-      const capturedTools = captureToolCatalog(ctx, payload.agent);
-      // An empty agent-scoped view is treated as no capture, not as an empty
-      // record: writing it would pin a zero-tool record that the precedence
-      // below then preserves, so a later deployment-global capture could never
-      // land and the doctor would report the whole catalog as drift.
-      const capturedNames = Array.isArray(capturedTools?.names) ? capturedTools.names : [];
-      if (capturedTools && capturedNames.length > 0) {
-        deps.activation = { ...(deps.activation ?? {}), tools: capturedTools };
-        try {
-          deps.recordActivation?.();
-        } catch (error) {
-          deps.logger?.warn?.(
-            'pact-dsh: could not update the activation record: ' + (error?.message ?? error),
-          );
-        }
-      }
-    }
     // G-34: reconciliation dispatches are collected here and fired only after
     // the session.start evaluation below, so the SessionStart hook has persisted
     // pact-session-context.json before the vendored emitter's #917 writability
@@ -2986,6 +2999,35 @@ export function wire(ctx, settings, deps) {
         deps.logger?.warn?.(
           'pact-dsh: could not enable the shared task board: ' + (error?.message ?? error),
         );
+      }
+    }
+
+    // The activation record is the doctor's live-state witness (F8): capture the
+    // host's tool definitions when the LEAD agent is created so catalog drift and
+    // a mounted-service change are visible without a model. Lead-only by design
+    // (P6-0): the record is one shared file and a subagent's preset can differ,
+    // so a non-lead creation captures nothing -- in particular it must NOT take
+    // the deployment-global view, which would downgrade the richer record.
+    if (payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
+      const capturedTools = captureToolCatalog(ctx, payload.agent);
+      // An empty agent-scoped view is treated as no capture, not as an empty
+      // record: writing it would pin a zero-tool record that the precedence
+      // below then preserves, so a later deployment-global capture could never
+      // land and the doctor would report the whole catalog as drift.
+      const captured =
+        Array.isArray(capturedTools?.names) && capturedTools.names.length > 0;
+      if (captured) deps.activation = { ...(deps.activation ?? {}), tools: capturedTools };
+      // Refresh the record when the capture landed or the board service is
+      // mounted: either way the services block must describe this moment, not
+      // the pre-enable state recorded at plugin load.
+      if (captured || teams) {
+        try {
+          deps.recordActivation?.();
+        } catch (error) {
+          deps.logger?.warn?.(
+            'pact-dsh: could not update the activation record: ' + (error?.message ?? error),
+          );
+        }
       }
     }
 
@@ -3121,6 +3163,45 @@ export function wire(ctx, settings, deps) {
     }
     for (const message of messages) {
       agent?.inject?.(message);
+    }
+
+    // dsh-tool-agent-team brings its four team_task_* tools into the lead's
+    // AgentToolRegistry from its own serial agent/created listener, which runs
+    // only after this async listener returns. A resumed lead already has Team
+    // mode enabled, so the enable await above is a no-op and the immediate
+    // capture can predate that sync (64 names, no team_task_*). Re-observe on
+    // the next macrotask, once the host's serial dispatch has completed, and
+    // refresh the record from that capture. An empty or throwing later view is
+    // not a capture: it never replaces a valid one and never records anything.
+    // When the prior capture is agent-scoped, a non-empty view missing any of
+    // its names is a downgrade, not a refresh: keep the richer capture and
+    // record nothing. A global fallback is not an agent capture to protect by
+    // name count: any valid non-empty agent view replaces it, because the agent
+    // scope is what lets the doctor judge the tool catalog per row.
+    if (teams && payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
+      const leadAgent = payload.agent;
+      setImmediate(() => {
+        try {
+          const recaptured = captureToolCatalog(ctx, leadAgent);
+          const names = recaptured?.names;
+          const valid = Array.isArray(names) && names.length > 0;
+          if (!valid) return;
+          const priorTools = deps.activation?.tools;
+          if (
+            priorTools?.scope === 'agent' &&
+            Array.isArray(priorTools.names) &&
+            !priorTools.names.every((name) => names.includes(name))
+          ) {
+            return;
+          }
+          deps.activation = { ...(deps.activation ?? {}), tools: recaptured };
+          deps.recordActivation?.();
+        } catch (error) {
+          deps.logger?.warn?.(
+            'pact-dsh: could not refresh the agent tool capture: ' + (error?.message ?? error),
+          );
+        }
+      });
     }
   });
 
@@ -3398,22 +3479,7 @@ export function apply(ctx, config = {}) {
     stopAgent: 0,
     diagnostics,
   };
-  const activationExtra = () => {
-    const extras = buildActivationExtras(ctx, settings, {
-      registration,
-      env: process.env,
-      tools: deps.activation?.tools,
-    });
-    if (extras.tools) deps.activation = { ...(deps.activation ?? {}), tools: extras.tools };
-    return extras;
-  };
-  const record = () => {
-    try {
-      recordActivation(settings, activationExtra());
-    } catch (error) {
-      logger.warn('pact-dsh: could not update the activation record: ' + (error?.message ?? error));
-    }
-  };
+  const record = createActivationRecorder(ctx, settings, deps, { registration, logger });
   // Wire captures the live tool catalog on agent/created and calls back here so
   // the record keeps up with a host whose services mount after plugin load.
   deps.recordActivation = record;

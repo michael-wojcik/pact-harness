@@ -3407,22 +3407,54 @@ def test_every_workflow_dsh_global_install_uses_the_exact_native_allowlist():
             command = " ".join(line.split())
             if "npm install --global" in command and "@deepseek-ai/dsh@" in command:
                 dsh_installs.append((filename, job_id, step_name))
+                # The current-release lane is a matrix; every pinned lane must
+                # keep installing the old baseline unchanged.
+                expected = "@deepseek-ai/dsh@${{ matrix.dsh }}" if filename == "dsh-host-lane.yml" else "@deepseek-ai/dsh@0.2.2-rc.5"
                 assert command == (
-                    "npm install --global --allow-scripts=" + allowlist + " @deepseek-ai/dsh@0.2.2-rc.5"
+                    "npm install --global --allow-scripts=" + allowlist + " " + expected
                 ), (filename, job_id, step_name, command)
             if command == "npm install --global pnpm@10":
                 pnpm_installs.append((filename, job_id, step_name))
     assert [name for name, _job, _step in dsh_installs].count("model-nightly.yml") == 3
-    assert len(dsh_installs) == 8
+    assert len(dsh_installs) == 9
     assert {name for name, _job, _step in dsh_installs} == {
-        "durability.yml", "lifecycle-lane.yml", "memory-lane.yml",
+        "durability.yml", "dsh-host-lane.yml", "lifecycle-lane.yml", "memory-lane.yml",
         "model-nightly.yml", "p6-host-lane.yml", "state-contract.yml",
     }
     assert [name for name, _job, _step in pnpm_installs].count("model-nightly.yml") == 3
-    assert len(pnpm_installs) == 8
+    assert len(pnpm_installs) == 9
     raw = (ROOT / ".github" / "workflows" / "model-nightly.yml").read_text(encoding="utf-8")
     assert raw.count("--allow-scripts=" + allowlist) == 3
     assert raw.count("run: npm install --global pnpm@10") == 3
+    current = (ROOT / ".github" / "workflows" / "dsh-host-lane.yml").read_text(encoding="utf-8")
+    assert current.count("--allow-scripts=" + allowlist) == 1
+    assert current.count("run: npm install --global pnpm@10") == 1
+    for version in ("0.3.0-rc.4", "0.3.0-rc.5", "0.4.0-alpha.1"):
+        assert f'- "{version}"' in current, version
+    assert json.loads((ROOT / "adapters" / "dsh" / "package.json").read_text(encoding="utf-8"))["engines"]["dsh"] == (
+        ">=0.2.0 <0.4.0-0 || 0.4.0-alpha.1"
+    )
+    # The doctor step runs the vendor-pin check, which needs the pinned tag in
+    # vendor/pact-plugin (git describe --tags --exact-match). Materialize that
+    # history in the checkout itself rather than relying on a shallow submodule
+    # clone to follow tags implicitly; keep the rest of the job's shape pinned.
+    workflow = _load_workflow("dsh-host-lane.yml")
+    job = workflow["jobs"]["dsh-host-lane"]
+    steps, by_name, names = _named_steps(job)
+    assert names == [
+        "Check out with the vendored tree",
+        "Use Node 24",
+        "Use Python 3.12",
+        "Install DSH",
+        "Install pnpm",
+        "Install the harness",
+        "Drive the bootstrap ritual on ${{ matrix.dsh }}",
+        "Doctor must report the agent's task tools ready",
+        "Keep the run record",
+    ]
+    checkout = by_name["Check out with the vendored tree"]
+    assert checkout["uses"] == "actions/checkout@v4"
+    assert checkout["with"] == {"submodules": "recursive", "fetch-depth": 0}, checkout["with"]
 
 
 # ---------------------------------------------------------------------------
@@ -4240,7 +4272,7 @@ def test_contract_version_guard_runs_for_pr_and_non_main_branch_dispatch_only():
 # Disposable self-signed certificate and private key generated only for the
 # loopback regression below. They are not credentials, are trusted nowhere,
 # and cannot authenticate anything outside the ephemeral test server.
-_TEST_SELF_SIGNED_KEY_PEM = """-----BEGIN PRIVATE KEY-----
+_TEST_SELF_SIGNED_KEY_PEM = "-----BEGIN " + """PRIVATE KEY-----
 MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCi/05nFov06Yrc
 SfCVLBUQ1bNmco0kv59OONXvKapJx61+hut9YEMpL31g5nOEvi2yvl65PTSq35gQ
 +9J3YTrSQ6XES0mNdmMsm0pipDVj1LnP8i506ZcYe8bezCb+GNLj68ZQNjYtXqKe

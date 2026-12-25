@@ -553,7 +553,7 @@ wheel and sdist assets; this v0.12.3 preparation record is a pre-merge candidate
 snapshot and does not assert tag, GitHub release or registry publication of
 `0.12.3` before the trusted `main` release workflow creates them.
 
-- Version note: bumped to `0.12.3` from an initial `0.12.2` draft per tower decision to avoid collision with unmerged PR #69 carrying `0.12.2`.
+- Version note: bumped to `0.12.3` from an initial `0.12.2` draft per tower decision to avoid collision with then-unmerged PR #69 carrying `0.12.2` (PR #69 has since merged to `main` as `v0.12.2` at merge commit `d2cfefc`).
 - Scope: adds verified Kimi Code Desktop `1.8.0` / embedded core `2.11.0` support
   alongside Desktop `1.7.0` / core `2.10.0`, retaining CLI `2.10.0`. Doctor now
   checks the plist app version and the embedded `serverVersion` in `app.asar` as
@@ -581,10 +581,11 @@ snapshot and does not assert tag, GitHub release or registry publication of
 - Local validation (2026-12-25, Python 3.12.7 on macOS): DSH Node 581/581 passed
   (0 skipped), Kimi adapter stdlib tests 104/104 passed, vendor pin OK at
   `c56c722b`, `release_lane.py check-pr` reported `ready: true` for `0.12.3`
-  (max remote tag `v0.12.1`), release notes extracted cleanly, and `python -m build`
+  (pre-PR-#69-merge snapshot: max remote tag was then `v0.12.1`), release notes extracted cleanly, and `python -m build`
   produced `pact_harness-0.12.3` wheel and sdist. Clean Python run of all
   macOS-runnable non-host-bound tests: `2085 passed, 1 skipped, 0 failed` (exit 0,
-  zero skip-audit problems; collected count across `python/tests` remains 2407).
+  zero skip-audit problems; pre-merge collected count on that draft tree was 2407).
+- Post-PR-#69 merge resolution: after merging `origin/main` `d2cfefc` (PR #69, `v0.12.2`) into this branch, the three manifests remain at `0.12.3`, `CHANGELOG.md` carries `## v0.12.3` at line 3 immediately followed by main's `## v0.12.2` release entry, and `python/tests/test_docs_claims.py` asserts the `## v0.12.3` first heading. Re-verified `release_lane.py check-pr` against remote tags reports `ready: true` for `0.12.3` with `max_tag` `v0.12.2`, and `pytest --collect-only` measures 2441 collected tests, matching main's `P8_COLLECTED = 2441` pin.
   The remaining 90 local macOS failures (55 failed + 33 errored nodeids in the
   three host-bound parity files caused by the Dec 23 installed DSH ASAR hash
   update, plus 2 Linux-only `os.waitid` supervisor tests unavailable on macOS
