@@ -509,3 +509,213 @@ Remediation cycle 2 failed: its verify-only re-review leaves the blocking findin
 | rev-devops-engineer | (no open questions) | — |
 | cold r03 first round | Runtime verification of the seven-tool capture on `0.3.0-rc.4` and `0.3.0-rc.5` was not executed locally; the new CI matrix remains responsible for the two older releases. | deferred — CI-only; the `dsh-host-lane` matrix covers those releases after the next push, and local lane runs predate the r02/r03 commits |
 | cold r03 re-check | No open questions. | — |
+
+
+## Round r04
+
+Verify-only re-review after imPACT resolution of R03-F-01 (remediation cycle 3). Scope: `git diff c031afa..771a6d4` (5 files); HEAD `771a6d4c145e4b290a59a83d16074cdf43fd021e`; base `origin/main` (`d1b86366e3f92a543d7fc0eaa7c2b6096ce81185`).
+
+### Dispatch
+
+| Lane | Review task | Reviewer |
+|---|---|---|
+| Warm — architecture & policy conformance | task-28 | rev-architect |
+| Warm — test coverage | task-29 | rev-test-engineer |
+| Warm — implementation correctness | task-30 | rev-backend-coder |
+| Warm — CI & release policy | task-31 | rev-devops-engineer |
+| Cold — diff-only | none (anonymous subagent) | agent-4 |
+
+Review parent: task-2.
+
+### Cold report (verbatim)
+
+- agentId: `agent-4`
+- placeholders:
+  - `{worktree}` = `/Users/mj/Sites/pact-harness`
+  - `{base}` = `origin/main`
+  - `{head}` = `771a6d4c145e4b290a59a83d16074cdf43fd021e`
+  - `{scratch_dir}` = `/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r04`
+  - `{operational_facts}` = "Use /Users/mj/n/bin/node (v26) for JS tests: run from the repo root `env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_SESSION_ID -u PACT_SESSION_ID -u PACT_PROJECT_DIR /Users/mj/n/bin/node --test adapters/dsh/test/*.test.js` (unset those env vars; an inherited live PACT session id can break wire.test.js). Python: `PYTHONPATH=python/src /Users/mj/.pyenv/versions/3.14.6/bin/python3 -m pytest -q <files>` (pytest 9.2 is installed there; no venv needed). For doctor subprocess tests, make sure PATH does not include the `~/.pyenv/shims` directory (its python3.12 shim is broken): use `PATH=/Users/mj/.pyenv/versions/3.14.6/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` for those commands. The state_contract doctor test now seeds PACT_ADAPTER=mcp itself. actionlint is at /opt/homebrew/bin/actionlint for .github/workflows; there is no project lint/typecheck config; `git diff --check` is useful. docs/review is tracked at this HEAD (no untracked files expected). Use TMPDIR=/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r04/tmp for every test/lint command."
+
+Report (verbatim):
+
+## What the diff claims to do
+
+Derived from the diff at `771a6d4c145e4b290a59a83d16074cdf43fd021e`, the change bumps the harness to `0.12.2` and:
+
+- Captures the lead’s agent-scoped tool registry through `tools.getAll(agent)`, retaining `definitions()` as a legacy fallback (`adapters/dsh/index.js:229-263`).
+- Enables Agent Teams before capturing, records whenever a capture lands **or** the board service is mounted, and schedules a deferred recapture after the host’s own `agent/created` listeners finish (`adapters/dsh/index.js:2964-3003`, `adapters/dsh/index.js:3129-3162`).
+- Makes on-demand `pact doctor --adapter dsh` fail closed unless an activation record proves a true `services.agentTeams`, an agent-scoped capture, and all seven required host tools (`python/src/pact_harness/cli.py:1165-1249`, `python/src/pact_harness/cli.py:1706-1710`).
+- Updates platform notes, documentation, changelog, and adds a CI matrix for DSH `0.3.0-rc.4`, `0.3.0-rc.5`, and `0.4.0-alpha.1` (`.github/workflows/dsh-host-lane.yml`).
+
+The engine range is intentionally `>=0.2.0 <0.4.0-0 || 0.4.0-alpha.1`; DSH evaluates it with `includePrerelease`, so the `0.3.0-rc.*` admission is not a semver defect.
+
+## Findings
+
+### Blocking
+
+Nothing found.
+
+### Suggestions
+
+**S1 — A previously ready activation record survives restarting the same state root in `off` mode, so `doctor` can report task-tool readiness for a disabled install.**
+
+- `adapters/dsh/index.js:3380-3383` returns immediately when `settings.mode === 'off'`, without removing or invalidating the existing `dsh-activation.json`.
+- `python/src/pact_harness/cli.py:1477-1481` loads that old record, and `_dsh_task_tool_readiness_errors` (`cli.py:1165-1249`) never checks `mode`, so a complete stale `enforce`/`shadow` record passes.
+- **Concrete failure:** run a healthy non-`off` session, producing a record with `services.agentTeams: true`, `tools.scope: "agent"`, and all seven required names. Change the adapter configuration to `mode: off` and restart DSH on the same state root. PACT registers nothing and writes nothing, but `pact doctor --adapter dsh --json` reads the old record and reports readiness as satisfied.
+- The new test at `adapters/dsh/test/wire.test.js:718-742` asserts this only on a fresh state root; its stated rationale is that doctor “must never find fictional readiness evidence for an off install,” which does not hold after a prior healthy run. The docs partly disclose the shared last-writer record limitation, but not this false-ready `off`-restart case. Clearing the record on `off` startup or making readiness explicitly reject a record stale relative to a validated mode would close it.
+
+**S2 — The new recapture/order tests exercise a hand-written replica of the production recording closure rather than the closure `apply()` installs.**
+
+- `adapters/dsh/test/wire.test.js:2084-2114` defines `installProductionRecorder`, which independently rebuilds `buildActivationExtras`, the `deps.activation` write-back, and `recordActivation`, then assigns `deps.recordActivation` itself. Tests at `wire.test.js:2137`, `2195`, `2265`, and `2305` rely on this replica for the async-enable, resumed-lead recapture, unusable-later-view, and board-only refresh guarantees.
+- The actual closure is `adapters/dsh/index.js:3439-3457`. Apart from one separate real-`apply` wiring test at `wire.test.js:2368-2423`, these tests would stay green if the production closure stopped preserving `deps.activation.tools`, wrote before updating it, swallowed an error differently, or otherwise drifted from the replica. The replica already omits production’s `try/catch` logging around recording.
+- This is a test-fidelity weakness, not evidence that production’s current success path is broken. Exporting the closure or driving these cases through `apply()` would make the guarantees attributable to production.
+
+### Nitpick
+
+**N1 — The `captureToolCatalog` comment overstates what the registry view proves.**
+
+- `adapters/dsh/index.js:232-236` says `getAll(agent)` is “the same view the host hands the model before each step.”
+- The diff’s own documentation and changelog record that on `0.4.0-alpha.1` the model request carried 70 tools while the registry capture contained 64, excluding extra harness, web, and `cua_run_code` tools (`docs/platforms/dsh.md:1889-1913`). The comment should say it is the host-native tool-registry view and may not enumerate every model-delivered tool.
+
+## Merge-block sentence
+
+Nothing found in this review blocks merging the diff on correctness alone; S1 is the one correctness caveat I would want explicitly accepted or fixed before treating `doctor` readiness as fail-closed.
+
+## Open questions
+
+- Is S1’s stale-record `off`-restart behavior an accepted consequence of the documented shared last-lead-wins record, or a gap to fix? The diff documents the general single-record limitation but also claims no fictional readiness evidence for an `off` install.
+- Do the new lane’s `0.3.0-rc.4` and `0.3.0-rc.5` arms pass on GitHub’s Linux/Node 24 runner? I confirmed `0.4.0-alpha.1` locally; the other two matrix arms were not executed here.
+
+## Coverage boundary and receipt
+
+**Repository state.** Reviewed worktree HEAD was `771a6d4c145e4b290a59a83d16074cdf43fd021e`. Its status included an externally modified forbidden path, `docs/review/pr69-dsh-standalone-host-tools-review.md`, so every reported test/lint command was run in a clean local clone at `$R/agent4-clone-771`, where `R=/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r04`. The clone had its remote removed, HEAD `771a6d4c145e4b290a59a83d16074cdf43fd021e`, the vendored submodule populated at its exact gitlink, and empty `git status --porcelain --untracked-files=all` before and after each reported command.
+
+**Commands run in the clone.**
+
+| Command | Result |
+|---|---|
+| `PATH=/Users/mj/.pyenv/versions/3.14.6/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=$R/tmp PYTHONPATH=python/src /Users/mj/.pyenv/versions/3.14.6/bin/python3 -m pytest -q python/tests/test_cli_extra.py -k '<tool-readiness, required-tools, mode/off, and global-off selection>'` | Exit 0; **33 passed, 32 deselected**. Log: `$R/agent4-pytest-tools.log`. |
+| `env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_SESSION_ID -u PACT_SESSION_ID -u PACT_PROJECT_DIR TMPDIR=$R/tmp /Users/mj/n/bin/node --test --test-name-pattern='<activation/capture/task-board/off-mode subset>' adapters/dsh/test/wire.test.js` | Exit 0; **25 passed, 0 failed**. Log: `$R/agent4-node-wire-new.log`. |
+| `TMPDIR=$R/tmp /opt/homebrew/bin/actionlint .github/workflows/dsh-host-lane.yml` | Exit 0, no diagnostics. |
+| `git diff --check d1b86366e3f92a543d7fc0eaa7c2b6096ce81185 HEAD -- . ':(exclude)docs/review/**'` | Exit 0. |
+
+I also executed `tools/orchestration-lane.sh` on the locally installed `0.4.0-alpha.1`: exit 0 with `PACT-OK`, 22 events and tool calls `skill`, `team_task_create`, `pact_agent` (`$R/agent4-lane.log`). Running the doctor against the resulting record with Node on `PATH` gave exit 0 and `errors: []`, `scope: agent`, 31 captured tools (`$R/agent4-doctor-real-node.json`). Warnings were environment/coverage warnings, not readiness failures.
+
+**Diff paths read.** Full reviewed hunks for `.github/workflows/dsh-host-lane.yml`, `CHANGELOG.md`, `adapters/dsh/index.js`, `adapters/dsh/package.json`, `adapters/dsh/test/wire.test.js`, `docs/platforms/dsh.md`, `python/pyproject.toml`, `python/src/pact_harness/__init__.py`, `python/src/pact_harness/adapters/dsh.py`, `python/src/pact_harness/cli.py`, and `python/src/pact_harness/playbook/compile.py`.
+
+**Changed paths whose hunks were not fully line-reviewed.**
+
+- `docs/review/p8-evidence-ledger.md` and `docs/review/pr69-dsh-standalone-host-tools-review.md`: excluded by the `AVOID by path` instruction. Incidental fragments appeared in tool output; none were used as review evidence or cited in this report.
+- `python/tests/test_cli_extra.py`: reviewed added test names and specific readiness/off-mode assertions; the remaining added lines were not all line-read, judged secondary once production behavior was traced. It was partially executed through the focused test selection.
+- `python/tests/test_docs_claims.py`, `test_docs_evidence_ledger.py`, `test_doctor_forge.py`, `test_doctor_github.py`, `test_doctor_lifecycle.py`, `test_event_coverage.py`, `test_playbook_dsh_notes.py`, `test_release_lane.py`, `test_state_contract.py`: not fully line-reviewed; judged documentation/adjacent-test coverage after reviewing the production paths, and not executed as part of the reported focused selection.
+
+**Commands not run.** I did not run the entire Python suite, every `adapters/dsh/test/*.test.js` file, or the GitHub Actions matrix for `0.3.0-rc.4`/`0.3.0-rc.5`. The full-suite and other-matrix claims therefore remain unverified; no finding above rests on those unrun checks.
+
+Lead line of correction (r04, imPACT): `{operational_facts}` adds: every changed path outside `docs/review/` is review-relevant for this round and must have its full diff hunk line-read, including every changed test file (for example `python/tests/test_cli_extra.py`, `python/tests/test_doctor_lifecycle.py`, `python/tests/test_docs_claims.py`, `python/tests/test_docs_evidence_ledger.py`, `python/tests/test_doctor_forge.py`, `python/tests/test_doctor_github.py`, `python/tests/test_event_coverage.py`, `python/tests/test_playbook_dsh_notes.py`, `python/tests/test_release_lane.py`, `python/tests/test_state_contract.py`). A coverage boundary that names any changed non-`docs/review/` path as only partially read or not line-read makes the report invalid; a path omitted as not review-relevant must be identified and justified. The review record itself (`docs/review/**`) is excluded by AVOID by path and the local modifications to it are expected and not a finding; use the clean `{head}` clone for reported test commands as the prompt provides.
+
+Lead note (r04): this first-round report is a **blocker report** under the Cold Reviewer Lane. Its coverage boundary names changed, review-relevant paths whose hunks were not fully line-read (`python/tests/test_cli_extra.py` partially; `python/tests/test_doctor_lifecycle.py` and eight other changed test files not line-read), so it is not a valid report and the lane is not synthesized clean. imPACT triage entered.
+
+### Cold report — fresh dispatch after imPACT blocker (verbatim)
+
+- agentId: `agent-5`
+- placeholders:
+  - `{worktree}` = `/Users/mj/Sites/pact-harness`
+  - `{base}` = `origin/main`
+  - `{head}` = `771a6d4c145e4b290a59a83d16074cdf43fd021e`
+  - `{scratch_dir}` = `/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r04`
+  - `{operational_facts}` = "Use /Users/mj/n/bin/node (v26) for JS tests: run from the repo root `env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_SESSION_ID -u PACT_SESSION_ID -u PACT_PROJECT_DIR /Users/mj/n/bin/node --test adapters/dsh/test/*.test.js` (unset those env vars; an inherited live PACT session id can break wire.test.js). Python: `PYTHONPATH=python/src /Users/mj/.pyenv/versions/3.14.6/bin/python3 -m pytest -q <files>` (pytest 9.2 is installed there; no venv needed). For doctor subprocess tests, make sure PATH does not include the `~/.pyenv/shims` directory (its python3.12 shim is broken): use `PATH=/Users/mj/.pyenv/versions/3.14.6/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` for those commands. The state_contract doctor test now seeds PACT_ADAPTER=mcp itself. actionlint is at /opt/homebrew/bin/actionlint for .github/workflows; there is no project lint/typecheck config; `git diff --check` is useful. docs/review is tracked at this HEAD (no untracked files expected). Use TMPDIR=/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r04/tmp for every test/lint command. Every changed path outside `docs/review/` is review-relevant for this round and must have its full diff hunk line-read, including every changed test file (for example `python/tests/test_cli_extra.py`, `python/tests/test_doctor_lifecycle.py`, `python/tests/test_docs_claims.py`, `python/tests/test_docs_evidence_ledger.py`, `python/tests/test_doctor_forge.py`, `python/tests/test_doctor_github.py`, `python/tests/test_event_coverage.py`, `python/tests/test_playbook_dsh_notes.py`, `python/tests/test_release_lane.py`, `python/tests/test_state_contract.py`). A coverage boundary that names any changed non-`docs/review/` path as only partially read or not line-read makes the report invalid; a path omitted as not review-relevant must be identified and justified. The review record itself (`docs/review/**`) is excluded by AVOID by path and the local modifications to it are expected and not a finding; use the clean clone at the reviewed HEAD for reported test commands as the prompt provides. The round scratch directory may contain another reviewer's prior clone and probe files; do not rely on or modify those — create your own subdirectories inside it."
+
+Report (verbatim):
+
+**What this diff claims to do (derived from the diff alone).** It is the v0.12.2 standalone-DSH compatibility change: widen `engines.dsh` to admit the 0.2.x/0.3.x lines plus `0.4.0-alpha.1`; switch the bridge's tool capture to the host's agent-scoped `tools.getAll(agent)`, await Agent Teams enablement, defer a second capture to the next macrotask so the host's serial `agent/created` sync can add `team_task_*`, and only record a capture that is non-empty; make `pact doctor --adapter dsh` fail closed unless the activation record shows `services.agentTeams: true` and an agent-scoped capture containing all seven required host tools; rewrite the generated DSH platform notes to say PACT supplies no fallback task/messaging tools and readiness is an on-demand doctor check only; add a real-host GitHub workflow matrix over `0.3.0-rc.4`, `0.3.0-rc.5`, `0.4.0-alpha.1`; and update the tests, version strings, changelog and manual.
+
+## Findings
+
+### Blocking
+Nothing found.
+
+### Suggestion
+1. **Stale ready record survives an `off`-mode or non-PACT start, so doctor can still report task tools ready for a session that has none.** `adapters/dsh/index.js:3380-3382` returns before installing `deps.recordActivation`/calling `record()` at `adapters/dsh/index.js:3457-3458`, and the doctor side only reads whatever file is present (`python/src/pact_harness/cli.py:1477-1483`, `python/src/pact_harness/cli.py:1706-1709`). Concrete scenario: start a ready shadow-mode DSH session on state root S (the record contains `agentTeams: true` and the seven names); restart with `mode: off`, or with the plugin removed, on the same S. The old record is never overwritten or invalidated, and `PACT_HOME=S python -m pact_harness doctor --adapter dsh --json` still returns exit 0 with no readiness errors even though `docs/platforms/dsh.md:1895-1897` promises off mode offers no PACT task tools. I reproduced the positive doctor result from a real record written by a session that was no longer running (exit 0, `errors: []`, `tools.scope: "agent"`, 31 names). The docs disclose the shared-record/last-lead-wins limitation (`docs/platforms/dsh.md:1911-1913`) but only discuss the missing-record off-mode case. A pid-liveness/freshness check or clearing the record on off-mode start would make the fail-closed claim complete. Severity is suggestion because readiness is advisory only and gates no dispatch.
+
+2. **The four new capture/recapture tests exercise a hand-maintained replica of `apply()`'s recording closure, not `apply()` itself.** `adapters/dsh/test/wire.test.js:2091-2114` (`installProductionRecorder`) reimplements the closure from `adapters/dsh/index.js:3439-3458`. The replica is faithful in the paths asserted today and calls the real `buildActivationExtras`/`recordActivation`, but it omits the initial `record()` that production performs at load and its `try/catch`; the tests at `adapters/dsh/test/wire.test.js:2116-2338` also drive a fake `emit` rather than Cordis serial dispatch. Concrete drift risk: a change to `apply()`'s wiring or to the load-time record (for example the pre-seeded deployment-global capture written before any lead exists) would leave these tests green because they install the recorder directly. Extracting the production recorder into an exported factory used by both `apply()` and the tests would remove the duplication.
+
+### Nitpick
+1. **The deferred recapture accepts any non-empty view, including a strictly smaller one.** `adapters/dsh/index.js:3151-3156` only rejects empty/throwing results, then overwrites `deps.activation.tools` and records. If the deferred view is non-empty but transiently reduced to base tools, the earlier complete agent capture is replaced and doctor then reports missing host tools despite the first capture having proved them; this also contradicts the "a later record write never downgrades a richer capture" statement at `docs/platforms/dsh.md:1341-1342`. Requiring the recapture to be a superset (or compare sizes) would make that sentence hold. Low likelihood in the installed host where the sync only adds tools.
+
+**Merge-block sentence.** Nothing in this diff would block a merge on code correctness grounds: the production path and doctor pass end to end on the installed 0.4.0-alpha.1 host and every new test passes; if anything should be resolved or explicitly disclosed first, it is the stale-ready-record case in Suggestion 1 before the manual claims fail-closed readiness without qualification.
+
+## Open questions
+- **70-vs-64 measurement context.** `docs/platforms/dsh.md:1907-1910` and `CHANGELOG.md:8` state that on `0.4.0-alpha.1` the model request carried 70 tools against 64 captured. In my real lane run on the installed `0.4.0-alpha.1` the first model request carried 31 tools and the recorded agent-scoped capture also held 31 names, so the numbers are profile/composition-specific and not reproducible from the repository's own lane. The claim is probably from a richer desktop profile, but the docs do not say which composition produced 70/64; qualifying it would help.
+- **Older matrix versions not exercised here.** I ran the real lane only against installed `0.4.0-alpha.1` on macOS. `0.3.0-rc.4` and `0.3.0-rc.5` compatibility is asserted by the new workflow and docs but not verified by this review; the workflow cannot be executed locally. I did verify that installed DSH's app-boot compatibility check uses `semver.satisfies(runtimeVersion, range, {includePrerelease: true})`, so the engine range admits the rc versions despite standard prerelease exclusion.
+- **Pre-existing/environmental test failures (not findings about the diff).** All were reproduced identically in a clean clone of the worktree's local repository at merge-base `d1b86366e3f92a543d7fc0eaa7c2b6096ce81185`.
+  - JS command (from each clone root): `env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_SESSION_ID -u PACT_SESSION_ID -u PACT_PROJECT_DIR /Users/mj/n/bin/node --test adapters/dsh/test/*.test.js` with `TMPDIR=/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r04/agent5/tmp`. The 23 tests failing with `WORKER_SOCKET_PATH_TOO_LONG` / `worker socket path requires … exceeding the AF_UNIX sun_path limit on darwin` in both clones: *a SIGKILLed worker is detected from signalCode and restarted*; *a forced retry cannot write a second handoff (G-50)*; *a post-dispatch worker death is not retried: one dispatch stays one marker*; *a real gate refuses a real force-push through the worker*; *a real gate refuses a staged secret through the worker*; *a real gate refuses a staged terminal force-push through the worker (B2)*; *a respawned worker sees a symbol that exists only in the new tree*; *a set_dependencies write carrying the owner cannot reach the dispatch-variety deny (G-40)*; *a stale startup ping is retried and later evaluations recover*; *a startup timeout is retried and later evaluations recover*; *a suppressed completion is retried once and emits exactly one handoff (G-50)*; *a write whose store discards blocked_by cannot reach the dispatch-variety deny*; *an emitted completion is not retried (G-50)*; *an unchanged tree reuses the warm worker with no respawn*; *concurrent evaluates are serialised: neither call is lost and no gate runs twice*; *stale-served control: a tree swap is refused and a new worker serves it*; *stop() is terminal: in-flight and queued evaluations fail fast with no respawn*; *test_legacy_client_gets_error_not_v2*; *test_new_pair_negotiates_v2*; *the bridged PreToolUse path agrees with the real handoff_ordering_gate (G-39)*; *the worker evaluates a DSH event end to end*; *worker_start_concurrent_callers_share_and_success_is_cached*; *worker_start_rejection_is_cleared_and_repaired_retry_spawns*.
+  - Python command (from each clone root): `env PATH=/Users/mj/.pyenv/versions/3.14.6/bin:/Users/mj/n/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin PYTHONPATH=python/src TMPDIR=…/agent5/tmp /Users/mj/.pyenv/versions/3.14.6/bin/python3 -m pytest -q python/tests`. In both clones the identical 14 IDs fail/error from `OSError: AF_UNIX path too long` under the mandated long `TMPDIR`: `python/tests/test_claim_matrix.py::test_every_dsh_claim_has_a_row_with_witness_class_and_limit` (its `adapters/kimi-code/tests` subprocess reports `FAILED (failures=4, errors=103)` solely from socket bind failures); ERROR at setup of `python/tests/test_warm.py::test_warm_output_matches_cold_for_a_cheap_hook`, `test_script_outside_the_plugin_root_is_refused`, `test_worker_starts_and_accepts`, `test_worker_evaluates_an_event`, `test_worker_reports_an_invalid_event`, `test_warm_output_matches_cold_for_a_hook_with_rich_output`; ERROR at setup of `python/tests/test_parity_boundaries.py::test_boundary_rejects_fabricated_live_reachability_host_concludeTurn_and_bad_pinned_hashes`, `test_boundary_ext_evidence_links_a23_absence_without_fabricating_bytes`, `test_boundary_generated_receipts_mirrors_schema_and_honest_limits`, `test_f04_rejects_invented_status_mapping_unmapping_and_timing_overclaims`, `test_boundary_installed_host_contracts_and_worker_controls_validated`, `test_boundary_mutated_installed_types_fail_parser_even_with_rehashed_fixture`, `test_boundary_installed_type_parser_fails_closed_on_missing_or_hash_mismatched_sources`.
+
+## Coverage boundary
+- **Reviewed at `771a6d4c145e4b290a59a83d16074cdf43fd021e`:** every diff hunk against merge-base `d1b86366e3f92a543d7fc0eaa7c2b6096ce81185` for all changed paths outside `docs/review/`: `.github/workflows/dsh-host-lane.yml`, `CHANGELOG.md`, `adapters/dsh/index.js`, `adapters/dsh/package.json`, `adapters/dsh/test/wire.test.js`, `docs/platforms/dsh.md`, `python/pyproject.toml`, `python/src/pact_harness/__init__.py`, `python/src/pact_harness/adapters/dsh.py`, `python/src/pact_harness/cli.py`, `python/src/pact_harness/playbook/compile.py`, `python/tests/test_cli_extra.py`, `python/tests/test_docs_claims.py`, `python/tests/test_docs_evidence_ledger.py`, `python/tests/test_doctor_forge.py`, `python/tests/test_doctor_github.py`, `python/tests/test_doctor_lifecycle.py`, `python/tests/test_event_coverage.py`, `python/tests/test_playbook_dsh_notes.py`, `python/tests/test_release_lane.py`, `python/tests/test_state_contract.py`. Surrounding production functions in `adapters/dsh/index.js` and `python/src/pact_harness/cli.py` were read in the clone.
+- **Not examined / excluded:** `docs/review/p8-evidence-ledger.md` and `docs/review/pr69-dsh-standalone-host-tools-review.md` were excluded by AVOID; the local modification to the latter is expected and not a finding. Planning/architecture docs, task/handoff stores, pact-memory and on-disk `CLAUDE.md` were not used as evidence (incidental grep/diff-check output touching avoided paths was disregarded). Installed DSH runtime sources were inspected only as extracted copies in my scratch directory.
+- **Test/lint receipts (every reported run performed in my own clones, never the dirty worktree; `TMPDIR=…/agent5/tmp` throughout):**
+  - Full JS suite in `agent5/clone-771`: before HEAD `771a6d4c…`, porcelain lines 0 → after same HEAD, porcelain lines 0; exit 1, `tests 589 pass 566 fail 23`. Merge-base clone `agent5/clone-base`: before HEAD `d1b86366…`, porcelain 0 → after same HEAD, porcelain 0; exit 1, `tests 581 pass 558 fail 23`, same 23 names. All new capture/recapture tests passed.
+  - Targeted Python set `pytest -q python/tests/test_docs_evidence_ledger.py python/tests/test_release_lane.py python/tests/test_playbook_dsh_notes.py python/tests/test_event_coverage.py python/tests/test_docs_claims.py python/tests/test_state_contract.py` in `clone-771`: before HEAD `771a6d4c…`, porcelain 0 → after same, porcelain 0; exit 0, `611 passed, 1 warning in 54.56s`.
+  - Targeted doctor set `pytest -q python/tests/test_cli_extra.py python/tests/test_doctor_lifecycle.py python/tests/test_doctor_forge.py python/tests/test_doctor_github.py` in `clone-771`: before HEAD `771a6d4c…`, porcelain 0 → after same, porcelain 0; exit 0, `151 passed, 1 warning in 44.70s`.
+  - Full `pytest -q python/tests` in `clone-771`: before HEAD `771a6d4c…`, porcelain 0 → after same, porcelain 0; exit 1, `1 failed, 2426 passed, 1 skipped, 6 warnings, 13 errors in 377.56s`. In `clone-base` at `d1b86366…`: porcelain 0 before and after, same HEAD; exit 1, `1 failed, 2392 passed, 1 skipped, 1 warning, 13 errors in 370.23s`; failing/error ID sets identical (34 more passing tests at HEAD).
+  - `actionlint .github/workflows/dsh-host-lane.yml`: exit 0, no output, clone clean before/after. `pytest --collect-only -q python/tests -p no:cacheprovider`: `2441 tests collected`, matching the updated `P8_COLLECTED`. `git diff --check d1b86366… 771a6d4c…`: only trailing-whitespace warnings inside the excluded `docs/review/pr69-…` record; none in any reviewed path. `adapters/dsh/index.js` identity verified as 156317 bytes, 3530 lines, sha256 `8c35adfb48e12d2de9dc078033c7a5a662854453fd0b9fcfa3f4101f5371462a`, matching the updated test pins.
+- **Real-host probe (supporting evidence, not a repository test command):** ran `tools/orchestration-lane.sh` from `clone-771` with `PACT_ORCH_OUT=…/agent5/lane-out-771`; lane exit 0 (`ok dsh exited 0`, `ok run ended with PACT-OK`, `ok pact-bootstrap skill called`, `ok team task board used`, `ok pact_agent called`, `ok team roster contains secretary`, `ok bootstrap marker written`; `dsh rc=0 events=22 toolCalls=['skill','team_task_create','pact_agent']`). Clone status was clean before and after. The real `dsh-activation.json` recorded `mode: "shadow"`, `services.agentTeams: true`, `tools.scope: "agent"`, 31 names including all seven required tools, zero missing. Replaying the workflow's doctor assertion on that record returned exit 0 with `errors: []` and the same 31 agent-scoped names; its only warnings were the expected py3.14-vs-3.12 notice, ambient profile ambiguity and catalog-drift notes.
+- **Commands not run:** no GitHub Actions execution of the new Linux workflow or its three-version matrix; no shellcheck beyond actionlint; no Windows run; no type checker exists in the project config.
+
+### Cold re-check report (verbatim)
+
+## Re-review of Finding 1
+
+**Status: resolved at `771a6d4c145e4b290a59a83d16074cdf43fd021e`.**
+
+- **The unreachable `mode == "off"` exemption is gone.** `python/src/pact_harness/cli.py:1180-1185` now states “No mode label exempts a record”; the readiness function has no `mode` branch at all. A missing or unreadable record returns the error at `python/src/pact_harness/cli.py:1190-1195`; any readable record proceeds directly to the mounted-board and agent-scoped-tool evidence checks at `python/src/pact_harness/cli.py:1196-1249`. `python/src/pact_harness/cli.py:1706-1709` invokes that check for every `adapter == "dsh"` run.
+- **The bridge and doctor now agree on real off-mode behavior.** `adapters/dsh/index.js:3380-3382` still returns before `deps.recordActivation = record` / `record()` at `adapters/dsh/index.js:3457-3458`, so a real off-mode start writes no record. The doctor now treats that as the missing-record error instead of expecting a fictional `{"mode":"off"}` file.
+- **The documentation claim is corrected.** `docs/platforms/dsh.md:1893-1897` now says there is no mode-label exemption, an off-mode start writes no record, and `pact doctor --adapter dsh` reports the missing-record readiness error on demand. The contradictory “record whose mode is exactly off is exempt” wording is absent.
+- **The tests no longer pass by fabricating a successful off record.** `python/tests/test_cli_extra.py:859-877` (`test_doctor_fails_closed_when_a_mode_off_record_lacks_task_board_evidence`) writes `mode="off"` with no evidence and now asserts non-zero exit plus `task tool readiness unverified` / `no services block`. `python/tests/test_doctor_lifecycle.py:70-76` no longer fabricates a record for static-catalog runs; it asserts no activation record exists so readiness fails closed while the catalog still renders.
+- **Evidence:** the previously reported clean-clone run of `pytest -q python/tests/test_cli_extra.py python/tests/test_doctor_lifecycle.py python/tests/test_doctor_forge.py python/tests/test_doctor_github.py` at `771a6d4c145e4b290a59a83d16074cdf43fd021e` exited 0 with 151 passed, clone porcelain 0 before and after.
+
+**New issues:** none introduced by this remediation. The stale-ready-record limitation and the test-replica observation from my earlier report are unchanged and remain suggestions, not blockers.
+
+**Merge-block sentence.** Nothing in this diff blocks a merge: Finding 1 is resolved in code, tests and documentation, and the real off-mode path now produces exactly the fail-closed result doctor reports.
+
+**Open questions:** no open questions about Finding 1.
+
+## Coverage boundary
+- **Read this round at `771a6d4c145e4b290a59a83d16074cdf43fd021e`:** `python/src/pact_harness/cli.py:1173-1216` and `:1704-1710`, `adapters/dsh/index.js:3378-3384` and `:3455-3459`, `docs/platforms/dsh.md:1890-1902`, `python/tests/test_cli_extra.py:859-886`, `python/tests/test_doctor_lifecycle.py:62-80`, plus a grep of off-mode references in both test files. Worktree HEAD was `771a6d4c145e4b290a59a83d16074cdf43fd021e`; the only worktree status entry is the expected local modification to the excluded `docs/review/pr69-dsh-standalone-host-tools-review.md`. The clean clone `agent5/clone-771` was also at `771a6d4c145e4b290a59a83d16074cdf43fd021e` with porcelain 0 before and after this round's reads.
+- **Commands:** no new test or lint commands were run this round; the cited doctor-suite receipt is from the prior round in the same unchanged clean clone. Not run: GitHub Actions Linux matrix, actionlint rerun, or full suite rerun. Not examined: all AVOID paths (`docs/plans/`, `docs/architecture/`, `docs/review/`, task/handoff stores, pact-memory, on-disk `CLAUDE.md`). All changed paths relevant to this finding are named above with the lines read.
+
+## Synthesis — round r04
+
+Round r04 end state: the four warm HANDOFFs were accepted (tasks 28, 29, 30 and 31 completed) and the valid cold first-round report (fresh dispatch agent-5) plus its valid same-round re-check were received. The earlier agent-4 first-round report was a blocker report (coverage boundary) and is not a report of record for validity. Verdict: **no blocking finding; remediation cycle 3 passed**.
+
+| ID | Severity | Finding | Sources | Disposition |
+|---|---|---|---|---|
+| R04-F-01 | suggestion | A previously ready activation record survives restarting the same state root in `off` mode (or with the plugin absent), so `pact doctor` can report task-tool readiness for a disabled install; off mode returns before any record write and the doctor has no freshness/presence binding. | cold r04 Suggestion 1 | excluded from fixing — greedy-fix exclusion: widely out of scope (record freshness/ownership across mode changes and restarts is the documented single-record design limitation, not the host-tool visibility fix; a real fix needs a record lifecycle/ownership design) |
+| R04-F-02 | suggestion | The four new capture/recapture tests drive a hand-maintained replica of `apply()`'s recording closure (`installProductionRecorder`) rather than the closure `apply()` installs; the replica omits production's initial `record()` and `try/catch`. | cold r04 Suggestion 2 | accepted; fix in PR (remediation cycle 4) — make the tests exercise the production recorder |
+| R04-F-03 | nitpick | The deferred recapture accepts any non-empty view, including a strictly smaller one, and overwrites a richer capture, contradicting "a later record write never downgrades a richer capture". | cold r04 Nitpick 1 | accepted; fix in PR (remediation cycle 4) — refuse a downgrade in the deferred recapture and pin it |
+| R04-F-04 | suggestion | The corrected off-mode exemption prose in `docs/platforms/dsh.md:1893-1897` is not pinned by any test; restoring the old false sentence left all touched and docs suites green. | rev-test-engineer R04-T-01 | accepted; fix in PR (remediation cycle 4) — pin the off-mode docs truth with a focused assertion |
+
+Lead disposition — cold round r03 finding 1 (blocking; synthesized as R03-F-01): **resolved** — the valid same-round cold re-check report above (agent-5) marks Finding 1 resolved at `771a6d4c145e4b290a59a83d16074cdf43fd021e`: the `mode == "off"` readiness exemption is gone from `python/src/pact_harness/cli.py:1180-1249`, off mode still returns before writing any record (`adapters/dsh/index.js:3380-3382`, `:3457-3458`), the docs state no mode-label exemption, and the updated `test_cli_extra.py` / `test_doctor_lifecycle.py` tests assert fail-closed off behaviour; the r04 warm reviewers (tasks 28, 29, 30, 31) all independently verify R03-F-01 addressed with no new blocking finding.
+
+Round r03 blocking findings after round r04 verification:
+
+- R03-F-01 — resolved by the valid cold re-check above; cycle state marks its class as closed ("A documented exact-off readiness exemption cannot be reached by a real off-mode installation, because off mode writes no activation record and the missing-record guard runs before the exemption.").
+
+### Cycle state after round r04
+
+Remediation cycle 3 passed: the verify-only re-review leaves no blocking finding open and raises no finding in a class an earlier cycle closed. The blocking classes closed by earlier cycles are now: (1) the resumed-lead capture-before-host-sync class (F-01), (2) the fail-open missing/unreadable evidence class (F-02), (3) the ambient-environment doctor-contract-test class (R02-F-01), and (4) the unreachable exact-off exemption class (R03-F-01). `remediation_cycle_count` moves to 4 for the greedy minor/future remediation batch (R04-F-02, R04-F-03, R04-F-04); the excluded R04-F-01 is not dispatched.
+
+### Open questions and dispositions (round r04)
+
+| Source | Open question | Disposition |
+|---|---|---|
+| rev-architect | (no open questions) | — |
+| rev-test-engineer | Should R04-T-01 be accepted as an optional follow-up or waived? | accepted — fixed in PR cycle 4 as R04-F-04 |
+| rev-backend-coder | (no open questions) | — |
+| rev-devops-engineer | (no open questions) | — |
+| cold r04 (agent-5 first round) | 70-vs-64 measurement context: docs `:1907-1910` and `CHANGELOG.md:8` state 70 model-delivered vs 64 captured tools on 0.4.0-alpha.1, but the reviewer's lane run measured 31/31; the docs do not say which composition produced 70/64. | deferred — non-blocking documentation-clarity follow-up; the wording is profile-specific and makes no behavioural claim; reviewed measurement from the author's desktop composition stands |
+| cold r04 (agent-5 first round) | Older matrix versions not exercised here: only 0.4.0-alpha.1 was run locally; 0.3.0-rc.4 and 0.3.0-rc.5 compatibility is asserted by the workflow and docs, not verified by this review. | deferred — CI-only; the `dsh-host-lane` matrix covers those releases after the next push; DSH app-boot's `includePrerelease` semver check verified |
+| cold r04 (agent-5 first round) | Pre-existing / environmental failures observed identically at merge-base and head (23 JS tests via AF_UNIX path length; 1 pytest failure, 1 skip and 13 errors; exact test IDs listed in the report). | ruled — pre-existing/environmental reproduced on a clean base clone with the same command/interpreter; not findings about this diff |
+| cold r04 (agent-5 re-check) | No open questions. | — |
