@@ -715,6 +715,32 @@ test('off mode registers no listeners', () => {
   assert.equal(ctx.listenersFor('session/event').length, 0);
 });
 
+test('off mode apply writes no activation record', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-off-'));
+  const activationFile = path.join(stateRoot, 'pact-harness', 'dsh-activation.json');
+  try {
+    const ctx = fakeCtx();
+    apply(ctx, {
+      stateRoot,
+      mode: 'off',
+      enforceGates: [],
+      python: process.execPath,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    // R03-F-01: off mode's no-wiring contract includes writing no record, so
+    // doctor must never find fictional readiness evidence for an off install.
+    assert.equal(
+      fs.existsSync(activationFile),
+      false,
+      'off mode returns before recording activation evidence',
+    );
+    assert.equal(ctx.listenersFor('tools/pre-execute').length, 0);
+    assert.equal(ctx.listenersFor('session/event').length, 0);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
 test('invalid configuration is rejected', () => {
   assert.throws(() => normalizeConfig({ mode: 'sometimes' }), TypeError);
   assert.throws(() => normalizeConfig({ enforceGates: 'merge_guard_pre' }), TypeError);

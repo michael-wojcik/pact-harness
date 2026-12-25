@@ -1177,10 +1177,12 @@ def _dsh_task_tool_readiness_errors(
 
     The check fails closed: absent, unreadable, or incomplete activation
     evidence cannot prove the host mounted a task board with the required
-    tools in the lead's view. Only a deliberate ``mode == "off"`` record is
-    exempt -- ``apply()`` returns immediately in that mode, before any
-    task-board wiring or activation record is written, so PACT has no
-    task-tool contract to verify there.
+    tools in the lead's view. No mode label exempts a record: ``apply()``
+    returns in ``off`` mode before task-board wiring or any activation-record
+    write, so an off-mode start writes no record and, with none present,
+    reports the missing-record error below. A record carrying
+    ``mode == "off"`` gets no special treatment: it must prove the same
+    readiness evidence as any other record.
     """
     required = tuple(getattr(adapter_definition, "required_agent_tools", ()))
     required_text = ", ".join(required)
@@ -1191,11 +1193,6 @@ def _dsh_task_tool_readiness_errors(
             "was found for this state root; start or restart a PACT DSH session "
             "and re-run `pact doctor`" + required_hint
         ]
-    if activation_payload.get("mode") == "off":
-        # Deliberate exemption, consistent with apply(): in off mode the
-        # adapter returns before it mounts any board or writes a record, so no
-        # PACT task tools are promised and there is no readiness to verify.
-        return []
     services = activation_payload.get("services")
     if not isinstance(services, dict):
         return [

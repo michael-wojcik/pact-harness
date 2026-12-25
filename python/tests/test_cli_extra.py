@@ -856,17 +856,25 @@ def test_doctor_does_not_exempt_unrecognized_or_active_modes(
     ), payload["errors"]
 
 
-def test_doctor_deliberately_exempts_only_an_exact_mode_off_record(
+def test_doctor_fails_closed_when_a_mode_off_record_lacks_task_board_evidence(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """The documented exemption: off mode promises no PACT task tools at all."""
+    """R03-F-01: a fabricated mode-off record is not readiness evidence.
+
+    A real off-mode install writes no activation record (apply() returns
+    before wiring or recording), so the missing-record error is the contract
+    for that install. A legacy or hand-written record labelled off earns no
+    exemption and must still prove the mounted board and agent-scoped tools.
+    """
     isolate_doctor_home(monkeypatch, tmp_path)
     state = tmp_path / "state"
     write_dsh_activation(state, mode="off", services=None, tools=None)
     code, payload, err = run_dsh_doctor_json(monkeypatch, capsys, tmp_path, state)
-    assert code == 0, (payload["errors"], err)
-    assert not any("task tool readiness" in error for error in payload["errors"])
-    assert not any("task board unavailable" in error for error in payload["errors"])
+    assert code != 0, (payload["errors"], err)
+    assert any(
+        "task tool readiness unverified" in error and "no services block" in error
+        for error in payload["errors"]
+    ), payload["errors"]
 
 
 def test_doctor_reports_a_gate_env_conflict_from_the_activation_record(
@@ -1084,7 +1092,14 @@ def test_doctor_global_off_does_not_raise_parity_errors(
         warning.startswith("gate_ignored_under_global_off: worktree_guard")
         for warning in payload["warnings"]
     ), payload["warnings"]
-    assert code == 0, payload["errors"]
+    # The fabricated mode-off record still drives gate evaluation (all gates
+    # off, no parity errors), but it cannot prove task-board readiness.
+    assert code != 0, payload["errors"]
+    assert any(
+        "task tool readiness unverified" in error
+        and "no agent-scoped tool capture" in error
+        for error in payload["errors"]
+    ), payload["errors"]
 
 
 def test_doctor_warns_when_a_proven_gate_is_turned_down(

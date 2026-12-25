@@ -1890,9 +1890,11 @@ explicit adaptation on this platform:
   board or tool set to resume. More generally, readiness fails closed on a
   missing or unreadable activation record, or on a record that does not prove
   a mounted, agent-scoped board: absent or malformed evidence is never treated
-  as ready. Only a record whose mode is exactly `off` is exempt, because off
-  mode returns before task-board wiring or any activation-record write and
-  promises no PACT task tools. When the service is mounted, the adapter enables
+  as ready. There is no mode-label exemption. In `off` mode the bridge returns
+  before task-board wiring or any activation-record write, so an off-mode
+  start writes no record; with no record present, `pact doctor --adapter dsh`
+  reports the missing-record readiness error on demand. Off mode promises no
+  PACT task tools. When the service is mounted, the adapter enables
   Agent Teams for a lead that does not already have it enabled, captures the
   host-native tool-registry view with `tools.getAll(agent)`, and records it as
   the agent-scoped `tools` block of `dsh-activation.json`. The host's serial
