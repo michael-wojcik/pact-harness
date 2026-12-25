@@ -43,6 +43,9 @@ def test_healthy_enforce_install_has_zero_errors(tmp_path: Path) -> None:
 
 
 def test_successful_runtime_probes_report_warm_and_mcp_health(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import plistlib
+
+    real_desktop_payload = kimi_code._desktop_payload
     source = make_source(tmp_path)
     install(tmp_path, source)
     monkeypatch.setattr(kimi_code, "_mcp_probe", lambda *args: {"ok": True, "initialized": True, "tools": ["task_create", "task_update"]})
@@ -56,8 +59,33 @@ def test_successful_runtime_probes_report_warm_and_mcp_health(tmp_path: Path, mo
     assert payload["host"]["cli"]["config_ok"] is True
     assert payload["host"]["desktop"]["supported"] is True
 
+    assert dict(kimi_code.SUPPORTED_DESKTOP_CORES) == {"1.7.0": "2.10.0", "1.8.0": "2.11.0"}
+    monkeypatch.setattr(kimi_code, "_desktop_payload", real_desktop_payload)
+    for version, core in (("1.7.0", "2.10.0"), ("1.8.0", "2.11.0")):
+        bundle = tmp_path / f"bundle-{version}"
+        bundle.mkdir()
+        info = bundle / "Info.plist"
+        asar = bundle / "app.asar"
+        info.write_bytes(plistlib.dumps({"CFBundleShortVersionString": version}))
+        asar.write_bytes(f"const x={{serverVersion:`{core}`,name:`k`}};".encode("ascii"))
+        monkeypatch.setattr(kimi_code, "DESKTOP_INFO_PLIST", info)
+        monkeypatch.setattr(kimi_code, "DESKTOP_ASAR", asar)
+        verified = doctor(tmp_path, probe_host=True)
+        assert verified["errors"] == []
+        assert verified["host"]["desktop"] == {
+            "version": version,
+            "core_version": core,
+            "supported_core": core,
+            "supported": True,
+        }
+
 
 def test_failed_runtime_probes_are_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import plistlib
+    from types import SimpleNamespace
+
+    real_desktop_payload = kimi_code._desktop_payload
+    real_probe_cli = kimi_code._probe_cli
     source = make_source(tmp_path)
     install(tmp_path, source)
     monkeypatch.setattr(kimi_code, "_mcp_probe", lambda *args: {"ok": False, "error": "MCP unavailable"})
@@ -67,6 +95,62 @@ def test_failed_runtime_probes_are_errors(tmp_path: Path, monkeypatch: pytest.Mo
     payload = doctor(tmp_path, probe_host=True)
     for message in ("MCP unavailable", "warm unavailable", "wrong CLI", "wrong Desktop"):
         assert any(message in error for error in payload["errors"])
+
+    bundle = tmp_path / "desktop-cases"
+    bundle.mkdir()
+    info = bundle / "Info.plist"
+    asar = bundle / "app.asar"
+
+    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.9.0"}))
+    asar.write_bytes(b"serverVersion:`2.12.0`")
+    unknown = real_desktop_payload(info, asar)
+    assert unknown["supported"] is False and unknown["version"] == "1.9.0"
+    assert "unsupported Desktop '1.9.0'" in unknown["error"]
+    assert "1.7.0" in unknown["error"] and "1.8.0" in unknown["error"]
+
+    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.8.0"}))
+    asar.write_bytes(b"serverVersion:`2.10.0`")
+    mismatched = real_desktop_payload(info, asar)
+    assert mismatched["supported"] is False and mismatched["core_version"] == "2.10.0"
+    assert "unsupported Desktop core '2.10.0'" in mismatched["error"]
+
+    asar.write_bytes(b"serverVersion:`2.11.0` and serverVersion:\"2.12.0\"")
+    ambiguous = real_desktop_payload(info, asar)
+    assert ambiguous["supported"] is False and "cannot verify" in ambiguous["error"]
+
+    asar.unlink()
+    missing_asar = real_desktop_payload(info, asar)
+    assert missing_asar["supported"] is False and "archive" in missing_asar["error"]
+
+    missing_plist = real_desktop_payload(bundle / "absent.plist", asar)
+    assert missing_plist["supported"] is None and "error" not in missing_plist
+    assert "note" in missing_plist
+
+    info.write_bytes(b"broken plist")
+    assert "Info.plist" in real_desktop_payload(info, asar)["error"]
+
+    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.9.0"}))
+    asar.write_bytes(b"serverVersion:`2.12.0`")
+    monkeypatch.setattr(kimi_code, "_desktop_payload", real_desktop_payload)
+    monkeypatch.setattr(kimi_code, "DESKTOP_INFO_PLIST", info)
+    monkeypatch.setattr(kimi_code, "DESKTOP_ASAR", asar)
+    monkeypatch.setattr(kimi_code, "_mcp_probe", lambda *args: {"ok": True, "initialized": True, "tools": ["pact_status"]})
+    monkeypatch.setattr(kimi_code, "_warm_probe", lambda *args: {"ok": True, "receipt": {}})
+    monkeypatch.setattr(kimi_code, "_probe_cli", lambda *args: {"version": "2.10.0", "config_ok": True})
+    rejected = doctor(tmp_path, probe_host=True)
+    assert rejected["host"]["desktop"]["supported"] is False
+    assert any("unsupported Desktop '1.9.0'" in error for error in rejected["errors"])
+
+    def cli_run(argv, **kwargs):
+        if argv[1] == "--version":
+            return SimpleNamespace(returncode=0, stdout="2.11.0\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="config ok\n", stderr="")
+
+    monkeypatch.setattr(kimi_code.subprocess, "run", cli_run)
+    monkeypatch.setattr(kimi_code, "_probe_cli", real_probe_cli)
+    bad_cli = kimi_code._probe_cli(tmp_path / "kimi", tmp_path / "state", {"KIMI_CLI": "/fake/kimi"})
+    assert bad_cli["version"] == "2.11.0"
+    assert bad_cli["error"] == "unsupported Kimi CLI '2.11.0'; expected 2.10.0"
 
 
 def test_missing_install_is_an_error(tmp_path: Path) -> None:

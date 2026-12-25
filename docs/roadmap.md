@@ -301,3 +301,27 @@ Use this as the first message of any new session:
 - CHANGELOG.md — release history
 - This roadmap is canonical; no external session brief is required.
 - Memory entries in pact-memory for project pact-harness (currently 4; must become harvest-derived)
+
+## 13. Dated addendum: v0.12.3 release preparation (2026-12-25)
+
+This is a dated preparation addendum, not a live release-status feed; consult
+GitHub Releases, PyPI and npm for current latest version and availability because
+release publication does not rewrite this dated page.
+
+- Version note: uses `0.12.3` instead of `0.12.2` to avoid collision with PR #69's `0.12.2` (PR #69 has since merged as `v0.12.2`). After merging `origin/main` `d2cfefc` into this release branch, all three manifests remain `0.12.3`, `CHANGELOG.md` keeps `## v0.12.3` first (line 3) followed by `## v0.12.2` per the release lane's newest-first notes rule, and `check-pr` passes against remote tags with `max_tag` `v0.12.2` and collected count 2441.
+- Candidate: `0.12.3` is prepared in all three manifests with nonempty release
+  notes. At this dated recording it had not been tagged, released or published;
+  the `release.yml` workflow on merge to protected `main` is the publish
+  authority and creates the tag, GitHub release and enabled registry publishes.
+- Product change: Kimi Code adapter supports Desktop `1.7.0` with core `2.10.0`
+  and empirically verified Desktop `1.8.0` with embedded core `2.11.0` (CLI stays
+  `2.10.0`), verified via isolated sandbox KAP lifecycle (plugin, hooks, MCP,
+  skills, specialist agent, archive SessionEnd and clean doctor `errors=[]`) and
+  isolated `kimi acp` lifecycle, with no forwarding to or config writes on the
+  live app and a dedicated `PACT_HOME` avoiding the pre-existing non-symlinked
+  default `~/.pact` memory store. Receipts and exact post-merge tag, release and
+  PyPI/npm verification commands are recorded in `docs/platforms/kimi-code.md`
+  and the `v0.12.3` section of `CHANGELOG.md`.
+- Pinned PACT plugin remains v4.9.9 (`c56c722b`), absorbed as pinned but not
+  released and not verified as a release; this harness patch makes no PACT plugin
+  release-parity claim.

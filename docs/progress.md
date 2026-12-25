@@ -543,3 +543,53 @@ Two operational notes:
   installs may report 404 for the first few minutes after publish.
 - Rotate or remove the DEEPSEEK_API_KEY repository secret if the nightly model
   lane is ever retired.
+
+## v0.12.3 preparation record (2026-12-25, dated snapshot)
+
+Release status is live external state; consult GitHub Releases, PyPI and npm for
+current latest version and availability, because publication does not rewrite
+this dated page. v0.12.1 was tagged at `d1b8636` and has a GitHub release with
+wheel and sdist assets; this v0.12.3 preparation record is a pre-merge candidate
+snapshot and does not assert tag, GitHub release or registry publication of
+`0.12.3` before the trusted `main` release workflow creates them.
+
+- Version note: bumped to `0.12.3` from an initial `0.12.2` draft per tower decision to avoid collision with then-unmerged PR #69 carrying `0.12.2` (PR #69 has since merged to `main` as `v0.12.2` at merge commit `d2cfefc`).
+- Scope: adds verified Kimi Code Desktop `1.8.0` / embedded core `2.11.0` support
+  alongside Desktop `1.7.0` / core `2.10.0`, retaining CLI `2.10.0`. Doctor now
+  checks the plist app version and the embedded `serverVersion` in `app.asar` as
+  an explicit supported pair and fails closed on unknown versions, core
+  mismatches or unverifiable archives.
+- Empirical evidence: isolated Desktop `1.8.0` sandbox (`server_version` `2.11.0`)
+  passed skills, MCP (`pact_status` plus 19-tool listing), `pact-backend-coder`
+  subagent, hook events (`SessionEnd` on archive, zero `PostToolUseFailure` in the
+  corrected run), KAP session create/prompt/wait/archive and doctor `errors=[]`
+  with host probes on; real `kimi acp` lifecycle in a separate isolated sandbox
+  completed `initialize` → `session/new` → `session/prompt` → `session/close` with
+  exit 0 and zero failure hooks. Full receipts and hashes are in
+  `docs/platforms/kimi-code.md` and `CHANGELOG.md` under `v0.12.3`.
+- State-root safety: live install guidance uses a dedicated `PACT_HOME` (for
+  example `~/.pact-kimi-code`) because default sibling `~/.pact` holds an existing
+  non-symlinked memory store; no user data migration is performed and ownership,
+  non-nested root and symlink protections are unchanged.
+- Release path: manifests `python/pyproject.toml`, `python/src/pact_harness/__init__.py`
+  and `adapters/dsh/package.json` are bumped to `0.12.3` with nonempty `## v0.12.3`
+  notes. Merging the reviewed PR into protected `main` runs `release.yml`, which
+  creates tag `v0.12.3` at the merge commit, the GitHub release and (with publish
+  variables enabled; `PYPI_PUBLISH` and `NPM_PUBLISH` were both `true` when read on
+  2026-12-25) PyPI and npm publication. Exact verification commands are in
+  `docs/platforms/kimi-code.md`.
+- Local validation (2026-12-25, Python 3.12.7 on macOS): DSH Node 581/581 passed
+  (0 skipped), Kimi adapter stdlib tests 104/104 passed, vendor pin OK at
+  `c56c722b`, `release_lane.py check-pr` reported `ready: true` for `0.12.3`
+  (pre-PR-#69-merge snapshot: max remote tag was then `v0.12.1`), release notes extracted cleanly, and `python -m build`
+  produced `pact_harness-0.12.3` wheel and sdist. Clean Python run of all
+  macOS-runnable non-host-bound tests: `2085 passed, 1 skipped, 0 failed` (exit 0,
+  zero skip-audit problems; pre-merge collected count on that draft tree was 2407).
+- Post-PR-#69 merge resolution: after merging `origin/main` `d2cfefc` (PR #69, `v0.12.2`) into this branch, the three manifests remain at `0.12.3`, `CHANGELOG.md` carries `## v0.12.3` at line 3 immediately followed by main's `## v0.12.2` release entry, and `python/tests/test_docs_claims.py` asserts the `## v0.12.3` first heading. Re-verified `release_lane.py check-pr` against remote tags reports `ready: true` for `0.12.3` with `max_tag` `v0.12.2`, and `pytest --collect-only` measures 2441 collected tests, matching main's `P8_COLLECTED = 2441` pin.
+  The remaining 90 local macOS failures (55 failed + 33 errored nodeids in the
+  three host-bound parity files caused by the Dec 23 installed DSH ASAR hash
+  update, plus 2 Linux-only `os.waitid` supervisor tests unavailable on macOS
+  Python) reproduce with byte-identical failure nodeid sets on pristine base
+  `d1b8636` (231 of 319 host-parity tests also pass on both). Final tag creation
+  is left to the GitHub `release` lane on Linux, which runs full `python/tests`,
+  DSH Node, vendor pin and build on the exact merge commit before tagging.

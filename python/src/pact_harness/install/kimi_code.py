@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import shlex
 import shutil
 import stat
@@ -40,7 +41,10 @@ OWNERSHIP_NAME = "kimi-code-install.json"
 OWNERSHIP_SCHEMA = 1
 MODES = frozenset({"shadow", "enforce"})
 SUPPORTED_CLI = "2.10.0"
-SUPPORTED_DESKTOP = "1.7.0"
+SUPPORTED_DESKTOP_CORES: dict[str, str] = {"1.7.0": "2.10.0", "1.8.0": "2.11.0"}
+DESKTOP_INFO_PLIST = Path("/Applications/Kimi Code.app/Contents/Info.plist")
+DESKTOP_ASAR = Path("/Applications/Kimi Code.app/Contents/Resources/app.asar")
+_DESKTOP_CORE_PATTERN = re.compile(rb"serverVersion\s*:\s*[`\"']([0-9]+\.[0-9]+\.[0-9]+)[`\"']")
 KIMI_VERSION_PROBE_TIMEOUT_S = 45.0
 KIMI_CONFIG_PROBE_TIMEOUT_S = 45.0
 KIMI_HOST_PROBE_DEADLINE_S = KIMI_VERSION_PROBE_TIMEOUT_S + KIMI_CONFIG_PROBE_TIMEOUT_S
@@ -1248,7 +1252,7 @@ def _probe_cli(
         executable = str(default) if default.is_file() else ""
     result: dict[str, Any] = {"executable": executable or None, "version": None, "config_ok": False}
     if not executable:
-        result["error"] = "Kimi CLI 2.10.0 was not found; set KIMI_CLI"
+        result["error"] = f"Kimi CLI {SUPPORTED_CLI} was not found; set KIMI_CLI"
         return result
     child_env = scrubbed_environment(
         {
@@ -1294,11 +1298,21 @@ def _probe_cli(
     return result
 
 
-def _desktop_payload() -> dict[str, Any]:
-    info = Path("/Applications/Kimi Code.app/Contents/Info.plist")
-    payload: dict[str, Any] = {"version": None, "supported": None}
+def _desktop_payload(
+    info_path: Path | None = None,
+    asar_path: Path | None = None,
+) -> dict[str, Any]:
+    info = Path(info_path) if info_path is not None else DESKTOP_INFO_PLIST
+    asar = Path(asar_path) if asar_path is not None else DESKTOP_ASAR
+    label = ", ".join(f"{v} (core {c})" for v, c in SUPPORTED_DESKTOP_CORES.items())
+    payload: dict[str, Any] = {
+        "version": None,
+        "core_version": None,
+        "supported_core": None,
+        "supported": None,
+    }
     if not info.is_file():
-        payload["note"] = "Desktop 1.7.0 was not probed on this host"
+        payload["note"] = f"Desktop {label} was not probed on this host"
         return payload
     try:
         with info.open("rb") as handle:
@@ -1308,9 +1322,31 @@ def _desktop_payload() -> dict[str, Any]:
         return payload
     version = document.get("CFBundleShortVersionString")
     payload["version"] = version
-    payload["supported"] = version == SUPPORTED_DESKTOP
+    expected_core = SUPPORTED_DESKTOP_CORES.get(version) if isinstance(version, str) else None
+    if expected_core is None:
+        payload["supported"] = False
+        payload["error"] = f"unsupported Desktop {version!r}; expected {label}"
+        return payload
+    payload["supported_core"] = expected_core
+    try:
+        asar_data = asar.read_bytes()
+    except OSError as exc:
+        payload["supported"] = False
+        payload["error"] = f"cannot read Desktop embedded core archive {asar}: {exc}"
+        return payload
+    found = sorted({item.decode("ascii") for item in _DESKTOP_CORE_PATTERN.findall(asar_data)})
+    if len(found) != 1:
+        payload["supported"] = False
+        payload["error"] = f"cannot verify Desktop embedded core serverVersion in {asar}"
+        return payload
+    core_version = found[0]
+    payload["core_version"] = core_version
+    payload["supported"] = core_version == expected_core
     if not payload["supported"]:
-        payload["error"] = f"unsupported Desktop {version!r}; expected {SUPPORTED_DESKTOP}"
+        payload["error"] = (
+            f"unsupported Desktop core {core_version!r} for Desktop {version!r}; "
+            f"expected {expected_core}"
+        )
     return payload
 
 

@@ -39,6 +39,14 @@ therefore insufficient evidence. Desktop 1.7.0 and CLI 2.10.0 shared the observe
 core version, but M3 did not create an isolated Desktop session. Desktop payload
 parity is a separate dogfood receipt, not an inference from the embedded version.
 
+The adapter's supported host pin is per surface: standalone CLI `2.10.0` and
+Desktop pairs `(1.7.0, core 2.10.0)` and `(1.8.0, core 2.11.0)`
+(`SUPPORTED_DESKTOP_CORES`). Desktop 1.8.0 embeds core `2.11.0` while the separate
+installed CLI remains `2.10.0`; doctor verifies the plist version and the
+`app.asar` embedded `serverVersion` for the pair rather than requiring Desktop's
+embedded core to equal CLI. Empirical receipts for 1.8.0/core 2.11.0 are recorded
+in the M26 section below and in `CHANGELOG.md` under `v0.12.3`.
+
 Evidence classes used by the matrices are A (committed harness/host tests and
 captured fixtures), B (real headless runtime with a scripted provider) and C
 (recorded real application run requiring a durable artifact). M4's real CLI
@@ -160,6 +168,181 @@ other plugins, MCP entries and user-modified assets, rolls back attempted writes
 on failure, and leaves durable PACT journals/memory/task state alone. Upstream
 PACT has no automated uninstaller or ownership manifest, so this is an adapter
 mitigation rather than cloned upstream behavior.
+
+For a live install, always pass a dedicated `PACT_HOME` that is distinct from
+`KIMI_CODE_HOME` and non-nested with it (for example
+`PACT_HOME="$HOME/.pact-kimi-code"`). Without an explicit `PACT_HOME`, Kimi state
+defaults to the `KIMI_CODE_HOME` sibling `.pact` directory (`~/.pact`), which on a
+host with another PACT installation can already contain a non-symlinked memory
+store. The adapter never migrates, adopts or deletes that pre-existing store;
+using a dedicated `PACT_HOME` keeps its state and `ownership` manifest separate.
+
+## Desktop 1.8.0 / core 2.11.0 verification and v0.12.3 release runbook
+
+### Supported Desktop and CLI combinations
+
+| Surface | Supported version(s) | How doctor verifies |
+|---|---|---|
+| Standalone CLI | `2.10.0` | Runs `kimi --version` and `kimi doctor config` in scrubbed env with explicit `KIMI_CODE_HOME` and `PACT_HOME`. |
+| Desktop 1.7.0 | app `1.7.0` + embedded core `2.10.0` | Reads `CFBundleShortVersionString` from `Info.plist` and extracts the unique `serverVersion` literal from `app.asar`. |
+| Desktop 1.8.0 | app `1.8.0` + embedded core `2.11.0` | Same dual plist + `app.asar` check; core `2.11.0` is verified independently of CLI `2.10.0`. |
+
+Unknown Desktop versions, a core version that does not match its supported pair,
+a missing/unreadable `app.asar` when Desktop is installed, or zero/multiple
+distinct `serverVersion` literals all produce `supported: false` and a specific
+`error`. Only a missing Desktop `Info.plist` (non-macOS or Desktop absent) stays
+an unprobed `note`.
+
+### Empirical receipts (2026-12-25, macOS, Python 3.12.7, PACT pin `c56c722b`)
+
+Artifact identities inspected without writes: Desktop `1.8.0` (`CFBundleVersion`
+`1.8.0`, Electron `45.1.0`), `Info.plist` SHA-256
+`1bd17b8b8e2a99cbd3db1498c045e91b36614ee7c49006a4e160a47407abd983`, `app.asar`
+SHA-256 `f4ad39e5aa69758d84eb08e3813ffa6f72dffb2e01ee58494ae1d652a4a63cd9` (single
+`serverVersion` literal `2.11.0`), Desktop executable SHA-256
+`cc22f6d6bc7331a0ba21c05d8711ad167cd858614c58b6cdf977be52fb59934a`. Standalone CLI
+`~/.kimi-code/bin/kimi` reported `2.10.0` with SHA-256
+`79689722e5d41b23d05fec4b566133e83f3a5a33a768a6c26ef0ee0459304391`.
+
+| Check | Receipt |
+|---|---|
+| Isolated Desktop launch | `/tmp/m26-d18` roots for `HOME`, `KIMI_CODE_HOME`, dedicated `PACT_HOME`, `TMPDIR` and Electron `--user-data-dir`; `KIMI_DESKTOP_E2E=quiet`; separate single-instance lock; mock local OpenAI SSE provider `mock`. Main PID `86231` bound `127.0.0.1:50510`; `/api/v1/meta` reported `server_version` `2.11.0`, `product` `kimi-code-desktop`, KAP `1.0.0`. Live Desktop PID `59004` was never contacted. |
+| Plugin, skills, MCP | 36 `pact-harness:*` skills present in session skill listing; explicit `mcp.json` registered `pact` server; warm worker health `ok` and 19 MCP tools via `_mcp_probe`. |
+| KAP session and agent lifecycle | Session `session_c9099d1c-01b4-42ab-bda6-1aeabe1a404b`: 5/5 main tool calls `completed` — `Skill` `pact-harness:pact-coding-standards`, `Skill` `pact-harness:pact-agent-teams`, `mcp__pact__pact_status`, `Bash` echo, `Agent` spawning plugin agent `pact-backend-coder` (`actual_subagent_type: pact-backend-coder`, child reply `M26_SUBAGENT_DONE`, main reply `M26_DESKTOP_DONE`). `:archive` returned `archived: true` and emitted `SessionEnd`. |
+| Native hooks in that session | `SessionStart` 1, `UserPromptSubmit` 1, `PreToolUse` 7, `PostToolUse` 7, `TurnStarted` 2, `SubagentStart` 1, `SubagentStop` 1, `Stop` 1, `SessionEnd` 1; `PostToolUseFailure` 0. Prior script run `session_503512d7-b8d8-46fa-a019-b7a75a33394b` produced 5 `PostToolUseFailure` events from script-chosen unnamespaced skill names and a child-attempted nested `Agent` outside allowed child subagent types (`coder`, `explore`, `plan`) — negative control that failure hooks fire on 1.8.0. |
+| ACP lifecycle (CLI `kimi acp` 2.10.0) | Separate isolated `/tmp/m26-acp` sandbox; session `session_2ab918b3-5ce4-4a20-9f97-8acebd231203` completed `initialize` → `session/new` → `session/prompt` (`end_turn`, `M26_ACP_DONE`) → `session/close` with process exit 0. Hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse` 3, `PostToolUse` 3, `TurnStarted` 1, `Stop` 1, `SessionEnd` 1; `PostToolUseFailure` 0. Core 2.11.0's embedded Desktop server bundle has no ACP stdio endpoint (`session/prompt` absent); Desktop session lifecycle runs over KAP, and ACP lifecycle runs on `kimi acp` plus the adapter's ACP bridge tests. |
+| Doctor before and after patch | Before patch, doctor reported `unsupported Desktop '1.8.0'; expected 1.7.0` (plus `Kimi CLI 2.10.0 was not found; set KIMI_CLI` on minimal PATH). After patch with `probe_host=True` and `KIMI_CLI=/Users/mj/.kimi-code/bin/kimi`: `errors=[]`, `warnings=[]`, `desktop` `{version: 1.8.0, core_version: 2.11.0, supported_core: 2.11.0, supported: true}`, CLI `2.10.0` `config_ok: true`, warm `ok: true`, 19 MCP tools and `pact_status` call ok. |
+| Teardown and live isolation | Both sandboxes uninstalled cleanly (`removed=262`, `activation_removed=True`, post-uninstall doctor `installed=False` with expected `not installed` error). Sandbox Desktop exited on SIGTERM; detached sandbox warm workers, mock provider and sandbox crashpad handler were terminated and verified absent. Live `~/.kimi-code/config.toml`, `mcp.json`, `plugins/installed.json` SHA-256 values were unchanged before and after: `95e047a6d11aaeba19cb3777e645f2df5b73cc0139919e088502f7a95dd4ae28`, `5bba0218482ddea5b868a98a3a322f3094da785dbcec5e10324020048588efaa`, `f2e098d5985be9106eaf5981eeb84199ed806526be49a6fd50541bffb0d1ab37`. |
+
+Scripted-provider boundary: these receipts prove plugin loading, native hook
+invocation and PACT warm evaluation, MCP round-trips, skill execution, specialist
+agent spawn and session lifecycle choreography. They do not claim model-backed
+semantic review quality.
+
+### Live install after release with a dedicated PACT_HOME
+
+After `0.12.3` is published and verified on PyPI, install into an isolated virtual
+environment and point it at a fresh dedicated `PACT_HOME` rather than the default
+`~/.pact` sibling (which on this host holds an existing non-symlinked memory
+store). These commands are for the user-approved live step and were not run by
+the release preparation worker:
+
+```sh
+PY312=/path/to/python3.12
+VENV="$HOME/.kimi-code-pact-venv"
+"$PY312" -m venv "$VENV"
+"$VENV/bin/python" -m pip install --no-cache-dir "pact-harness==0.12.3"
+
+export KIMI_CODE_HOME="$HOME/.kimi-code"
+export PACT_HOME="$HOME/.pact-kimi-code"
+export CLAUDE_CONFIG_DIR="$PACT_HOME"
+export KIMI_CLI="$HOME/.kimi-code/bin/kimi"
+export PATH="$VENV/bin:$PATH"
+
+"$VENV/bin/pact" install kimi-code --mode shadow
+"$VENV/bin/pact" doctor --adapter kimi-code
+```
+
+Expect `errors=[]` when the live `Info.plist` is `1.8.0` with embedded core
+`2.11.0` and the CLI is `2.10.0`. Keep `--main-agent pact-orchestrator` optional as
+before. Uninstall with the same `KIMI_CODE_HOME` and `PACT_HOME` environment using
+`"$VENV/bin/pact" uninstall kimi-code`. Never point `PACT_HOME` at the pre-existing
+`~/.pact` store to try to merge or reuse it.
+
+### Exact v0.12.3 release and verification steps (post-review, not executed here)
+
+M26 performs no push, merge, tag or publish. Releases in this repository are
+automatic on merge to protected `main`: a manual tag push triggers nothing.
+Repository variables `PYPI_PUBLISH` and `NPM_PUBLISH` were read-only observed as
+`true` on 2026-12-25 (re-check them before relying on registry publication).
+
+1. Push the branch and open the pull request (after M25's merge serialization
+   dependency is resolved; if another release lands first and `0.12.3` is no
+   longer ahead of every remote `v*` tag, bump forward to a fresh patch version):
+
+   ```sh
+   git push -u origin feat/kimidesktop182-patch-desktop-1-8-support
+   gh pr create --repo michael-wojcik/pact-harness --base main \
+     --title "release: v0.12.3 (Kimi Code Desktop 1.8.0 / core 2.11.0 support)" \
+     --body "Bumps manifests to 0.12.3 and adds ## v0.12.3 notes; merging triggers release.yml."
+   ```
+
+2. Wait for the required PR check `contract-and-pin` (its early `release_lane.py
+   check-pr` guard checks all three manifests agree on `0.12.3`, that `0.12.3` is
+   strictly ahead of every remote stable tag, and that `CHANGELOG.md` has nonempty
+   `## v0.12.3` notes). Obtain independent release review and human approval, then
+   merge the PR to `main`. Record the merge commit SHA:
+
+   ```sh
+   gh pr checks <PR_NUMBER> --repo michael-wojcik/pact-harness --watch
+   gh pr merge <PR_NUMBER> --repo michael-wojcik/pact-harness --merge
+   git fetch origin main
+   MERGE_SHA=$(git rev-parse origin/main)
+   gh variable get PYPI_PUBLISH --repo michael-wojcik/pact-harness
+   gh variable get NPM_PUBLISH --repo michael-wojcik/pact-harness
+   ```
+
+3. Watch the trusted `release` workflow run triggered by that push to `main` (not a
+   tag push, not `workflow_dispatch` on a branch). Confirm `verify-and-publish`
+   and the enabled `publish-pypi` / `publish-npm` jobs succeed:
+
+   ```sh
+   gh run list --repo michael-wojcik/pact-harness --workflow release.yml \
+     --branch main --event push --limit 5
+   gh run watch <RUN_ID> --repo michael-wojcik/pact-harness --exit-status
+   gh run view <RUN_ID> --repo michael-wojcik/pact-harness --json conclusion,headSha,jobs \
+     --jq '{conclusion,headSha,jobs:[.jobs[]|{name,conclusion}]}'
+   ```
+
+   `headSha` must equal `$MERGE_SHA`. If a job fails after tag creation, do not
+   delete or move the tag and do not push a replacement tag: rerun failed jobs of
+   that same `main` run (`gh run rerun <RUN_ID> --failed --repo michael-wojcik/pact-harness`).
+   If it failed before creating the tag and a newer stable version has already
+   merged, ship a forward fix version.
+
+4. Verify tag identity and GitHub release assets against `$MERGE_SHA`:
+
+   ```sh
+   git ls-remote --tags origin refs/tags/v0.12.3 refs/tags/v0.12.3^{}
+   # Peeled tag commit (second line) must equal $MERGE_SHA.
+   gh release view v0.12.3 --repo michael-wojcik/pact-harness \
+     --json tagName,isDraft,isPrerelease,assets,url \
+     --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, assets: [.assets[].name], url}'
+   # Assets must include pact_harness-0.12.3-py3-none-any.whl and pact_harness-0.12.3.tar.gz.
+   ```
+
+5. Verify PyPI and npm contents and exact digests/integrity with the release
+   lane's own preflight commands (`--require-present` retries bounded transients
+   and fails on missing, partial, extra, malformed or digest-mismatched data):
+
+   ```sh
+   PY312=python3.12
+   WORK=$(mktemp -d /tmp/pact-v0123-verify.XXXXXX)
+   mkdir -p "$WORK/dist" "$WORK/pkg"
+   gh release download v0.12.3 --repo michael-wojcik/pact-harness \
+     --pattern 'pact_harness-0.12.3-py3-none-any.whl' \
+     --pattern 'pact_harness-0.12.3.tar.gz' \
+     --dir "$WORK/dist"
+   git fetch origin tag v0.12.3 --no-tags
+   git archive v0.12.3^{} adapters/dsh | tar -x -C "$WORK/pkg"
+   "$PY312" tools/release_lane.py notes --root . --version 0.12.3 --out "$WORK/release-notes.md"
+   "$PY312" tools/release_lane.py preflight-pypi --version 0.12.3 --dist "$WORK/dist" --require-present
+   "$PY312" tools/release_lane.py preflight-npm --version 0.12.3 --package-dir "$WORK/pkg/adapters/dsh" --require-present
+   ```
+
+6. Optional clean-install smoke check from registries (only after step 5 passes;
+   PyPI must match the built wheel SHA-256 and npm must match the packed tarball
+   integrity already verified above):
+
+   ```sh
+   "$PY312" -m venv "$WORK/venv"
+   "$WORK/venv/bin/python" -m pip install --no-cache-dir pact-harness==0.12.3
+   "$WORK/venv/bin/python" -c "import pact_harness; assert pact_harness.__version__ == '0.12.3'"
+   rm -rf "$WORK"
+   ```
+
+   Note npm abbreviated metadata can lag full metadata briefly for a fresh
+   package version (documented operational note in `docs/progress.md`).
 
 ## Runtime architecture and operating contract
 

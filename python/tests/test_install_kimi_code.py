@@ -589,6 +589,56 @@ def test_nested_or_equal_state_roots_are_refused(tmp_path: Path) -> None:
     with pytest.raises(kimi_code.KimiCodeInstallError, match="distinct"):
         kimi_code.install_kimi_code(source=source, kimi_home=kimi, state_root=kimi / "state", env=environment(tmp_path))
 
+    profile = tmp_path / "profile"
+    live_kimi = profile / ".kimi-code"
+    default_pact = profile / ".pact"
+    (default_pact / "memory").mkdir(parents=True)
+    (default_pact / "memory" / "memory.db").write_bytes(b"existing non-symlinked memory store")
+    default_before = tree_bytes(default_pact)
+    dedicated_state = tmp_path / "dedicated-pact-home"
+    env = {**environment(tmp_path), "PACT_HOME": str(dedicated_state)}
+    result = kimi_code.install_kimi_code(
+        source=source,
+        kimi_home=live_kimi,
+        state_root=dedicated_state,
+        mode="shadow",
+        env=env,
+    )
+    assert result.state_root.resolve() == dedicated_state.resolve()
+    assert tree_bytes(default_pact) == default_before
+    assert not (default_pact / "pact-harness").exists()
+    foreign_doctor = kimi_code.doctor_kimi_code(
+        kimi_home=live_kimi,
+        state_root=default_pact,
+        env=env,
+        probe_host=False,
+    )
+    assert foreign_doctor["installed"] is False
+    assert any("not installed" in error for error in foreign_doctor["errors"])
+    dedicated_doctor = kimi_code.doctor_kimi_code(
+        kimi_home=live_kimi,
+        state_root=dedicated_state,
+        env=env,
+        probe_host=False,
+    )
+    assert dedicated_doctor["errors"] == []
+    other_kimi = tmp_path / "other-kimi"
+    other_kimi.mkdir()
+    wrong_kimi_doctor = kimi_code.doctor_kimi_code(
+        kimi_home=other_kimi,
+        state_root=dedicated_state,
+        env=env,
+        probe_host=False,
+    )
+    assert any("ownership manifest belongs to different" in error for error in wrong_kimi_doctor["errors"])
+    with pytest.raises(kimi_code.KimiCodeInstallError):
+        kimi_code.uninstall_kimi_code(
+            kimi_home=other_kimi,
+            state_root=dedicated_state,
+            env=env,
+        )
+    assert (result.plugin_root / "kimi.plugin.json").is_file()
+
 
 def test_pre_snapshot_refusal_preserves_activation_and_ownership_bytes(tmp_path: Path) -> None:
     source = make_source(tmp_path)

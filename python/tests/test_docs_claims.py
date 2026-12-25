@@ -5277,5 +5277,5 @@ def test_pr65_part_b_release_automation_documentation_is_accepted_truth_with_lim
     plan = _plain(_page("docs/plans/dsh-behavioral-parity-remediation.md"))
     assert "CHANGELOG.md:3" not in plan
     changelog_lines = _page("CHANGELOG.md").splitlines()
-    assert changelog_lines[2].startswith("## v0.12.2") and not changelog_lines[2].startswith("## v0.12.1")
+    assert changelog_lines[2].startswith("## v0.12.3") and not changelog_lines[2].startswith("## v0.11.1")
     assert any(line.startswith("## v0.11.1") for line in changelog_lines)
