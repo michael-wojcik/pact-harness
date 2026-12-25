@@ -9,6 +9,7 @@ import {
   apply,
   buildActivationExtras,
   captureToolCatalog,
+  createActivationRecorder,
   findPersona,
   registerPactAgent,
   loadMessageFactory,
@@ -2082,13 +2083,12 @@ test('tool capture reads the live getAll(scope) view; definitions() is only a le
 });
 
 /**
- * Mirror the recording closure apply() installs on deps.recordActivation
- * (adapters/dsh/index.js:3439-3457). Recording only the extras omits the
- * deps.activation write-back and the real disk write, which hides production's
- * unscoped captureToolCatalog(ctx) fallback when the agent view is unusable.
- * `writes` holds each activation record as read back from the temp state root.
+ * Install the production recorder closure apply() builds, and log each record
+ * actually written to disk for assertions. Extras, the deps.activation
+ * write-back, the initial record() and error handling all come from the
+ * exported factory; only the write log is test-owned.
  */
-function installProductionRecorder(ctx, config, deps) {
+function installCountedActivationRecorder(ctx, config, deps) {
   const activationFile = path.join(config.stateRoot, 'pact-harness', 'dsh-activation.json');
   const registration = {
     persona: false,
@@ -2099,17 +2099,13 @@ function installProductionRecorder(ctx, config, deps) {
     stopAgent: 0,
     diagnostics: [],
   };
+  const record = createActivationRecorder(ctx, config, deps, { registration, logger: ctx.logger });
   const writes = [];
   deps.recordActivation = () => {
-    const extras = buildActivationExtras(ctx, config, {
-      registration,
-      env: process.env,
-      tools: deps.activation?.tools,
-    });
-    if (extras.tools) deps.activation = { ...(deps.activation ?? {}), tools: extras.tools };
-    recordActivation(config, extras);
+    record();
     writes.push(JSON.parse(fs.readFileSync(activationFile, 'utf8')));
   };
+  deps.recordActivation();
   return writes;
 }
 
@@ -2134,7 +2130,7 @@ test('agent/created waits for an async Agent Teams enable before capturing the l
     });
     const config = settings({ stateRoot });
     const deps = depsFor(async () => envelope([]), ctx);
-    const writes = installProductionRecorder(ctx, config, deps);
+    const writes = installCountedActivationRecorder(ctx, config, deps);
     wire(ctx, config, deps);
     const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
     await ctx.emit('agent/created', { agent: lead, source: 'startup' });
@@ -2145,26 +2141,28 @@ test('agent/created waits for an async Agent Teams enable before capturing the l
       'team tools are in the capture, not only in the model-facing list',
     );
     assert.ok(deps.activation.tools.names.includes('send_message'));
-    assert.equal(writes.length, 1, 'the awaited enable produces the first capture and record');
+    assert.equal(writes.length, 2, 'the startup record plus the awaited enable capture');
+    assert.equal(writes[0].tools.scope, 'global', 'the factory records the load-time fallback first');
+    assert.deepEqual(writes[0].tools.names, ['bash']);
     assert.equal(
-      writes[0].services.agentTeams,
+      writes[1].services.agentTeams,
       true,
       'the first refresh already observes the mounted board',
     );
     assert.ok(
-      writes[0].tools.names.includes('team_task_create'),
+      writes[1].tools.names.includes('team_task_create'),
       'the record written before agent/created returns already carries the team tools',
     );
 
     // The deferred post-dispatch pass then re-observes the same stable view.
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(writes.length, 2, 'the post-dispatch recapture refreshes the record once more');
+    assert.equal(writes.length, 3, 'the post-dispatch recapture refreshes the record once more');
     assert.deepEqual(
+      writes[2].tools.names,
       writes[1].tools.names,
-      writes[0].tools.names,
       'an async enable keeps the first capture current',
     );
-    assert.equal(writes[1].services.agentTeams, true);
+    assert.equal(writes[2].services.agentTeams, true);
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
@@ -2192,7 +2190,7 @@ test('a resumed already-enabled lead is recaptured after the host agent/created 
     });
     const config = settings({ stateRoot });
     const deps = depsFor(async () => envelope([]), ctx);
-    const writes = installProductionRecorder(ctx, config, deps);
+    const writes = installCountedActivationRecorder(ctx, config, deps);
     wire(ctx, config, deps);
     // dsh-tool-agent-team owns a serial agent/created listener registered
     // after PACT's. It only syncs four team_task_* tools into the agent view
@@ -2214,20 +2212,22 @@ test('a resumed already-enabled lead is recaptured after the host agent/created 
 
     assert.equal(setEnabledCalls, 0, 'an already-enabled lead is not enabled a second time');
     assert.equal(hostListenerCalls, 1, 'the host listener ran after PACT returned');
-    assert.equal(writes.length, 1, 'the pre-sync capture still records, as it did before the fix');
+    assert.equal(writes.length, 2, 'the load-time record plus the pre-sync capture, as before the fix');
+    assert.equal(writes[0].tools.scope, 'global', 'the factory records the load-time fallback first');
+    assert.equal(writes[1].tools.scope, 'agent');
     assert.ok(
-      !writes[0].tools.names.includes('team_task_create'),
+      !writes[1].tools.names.includes('team_task_create'),
       'this reproduces the stale resumed-lead capture: our serial listener saw pre-sync tools',
     );
 
     // The macrotask recapture observes the view after the host's serial
     // dispatch (including its later listeners) has completed.
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(writes.length, 2, 'the deferred recapture refreshed the activation record');
-    assert.equal(writes[1].tools.scope, 'agent');
+    assert.equal(writes.length, 3, 'the deferred recapture refreshed the activation record');
+    assert.equal(writes[2].tools.scope, 'agent');
     for (const name of hostTeamTools) {
       assert.ok(
-        writes[1].tools.names.includes(name),
+        writes[2].tools.names.includes(name),
         `the refreshed record's agent-scoped capture includes ${name}`,
       );
       assert.ok(
@@ -2235,7 +2235,51 @@ test('a resumed already-enabled lead is recaptured after the host agent/created 
         `the live capture includes ${name}`,
       );
     }
-    assert.equal(writes[1].services.agentTeams, true);
+    assert.equal(writes[2].services.agentTeams, true);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('a deferred non-empty smaller tool view never downgrades a richer capture (R04-F-03)', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-smaller-view-'));
+  try {
+    const richNames = ['bash', 'send_message', 'team_task_create'];
+    let agentViews = 0;
+    const ctx = fakeCtx({
+      agentTeams: { isEnabled: () => true, setEnabled: async () => {} },
+      tools: {
+        getAll: (agent) => {
+          if (!agent) return [{ name: 'bash' }];
+          agentViews += 1;
+          const names = agentViews === 1 ? richNames : ['bash'];
+          return names.map((name) => ({ name }));
+        },
+      },
+    });
+    const config = settings({ stateRoot });
+    const deps = depsFor(async () => envelope([]), ctx);
+    const writes = installCountedActivationRecorder(ctx, config, deps);
+    wire(ctx, config, deps);
+    const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+
+    await ctx.emit('agent/created', { agent: lead, source: 'resume' });
+    assert.equal(agentViews, 1);
+    assert.equal(writes.length, 2, 'startup plus the rich agent-scoped capture');
+    assert.equal(deps.activation.tools.scope, 'agent');
+    assert.deepEqual(deps.activation.tools.names, richNames);
+    const richCapture = deps.activation.tools;
+
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(agentViews, 2, 'the deferred pass re-observed the agent view');
+    assert.equal(deps.activation.tools, richCapture, 'the richer capture object is kept');
+    assert.deepEqual(deps.activation.tools.names, richNames, 'no name was dropped');
+    assert.equal(writes.length, 2, 'the refused downgrade recorded nothing');
+    const onDisk = JSON.parse(
+      fs.readFileSync(path.join(stateRoot, 'pact-harness', 'dsh-activation.json'), 'utf8'),
+    );
+    assert.equal(onDisk.tools.scope, 'agent');
+    assert.deepEqual(onDisk.tools.names, richNames);
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
@@ -2262,24 +2306,24 @@ for (const laterView of ['empty', 'throwing']) {
       });
       const config = settings({ stateRoot });
       const deps = depsFor(async () => envelope([]), ctx);
-      const writes = installProductionRecorder(ctx, config, deps);
+      const writes = installCountedActivationRecorder(ctx, config, deps);
       wire(ctx, config, deps);
       const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
 
       await ctx.emit('agent/created', { agent: lead, source: 'resume' });
-      assert.equal(writes.length, 1);
+      assert.equal(writes.length, 2, 'the load-time record plus the first agent-scoped capture');
       assert.deepEqual(deps.activation.tools.names, ['bash', 'send_message', 'team_task_create']);
 
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(agentViews, 2, 'the deferred pass did re-observe the agent view');
-      assert.equal(writes.length, 1, 'an empty or throwing later view is not a capture and records nothing');
+      assert.equal(writes.length, 2, 'an empty or throwing later view is not a capture and records nothing');
       assert.deepEqual(
         deps.activation.tools.names,
         ['bash', 'send_message', 'team_task_create'],
         'the valid agent-scoped capture survives the later unusable view',
       );
-      assert.deepEqual(writes[0].tools.names, ['bash', 'send_message', 'team_task_create']);
-      assert.equal(writes[0].tools.scope, 'agent');
+      assert.deepEqual(writes[1].tools.names, ['bash', 'send_message', 'team_task_create']);
+      assert.equal(writes[1].tools.scope, 'agent');
     } finally {
       fs.rmSync(stateRoot, { recursive: true, force: true });
     }
@@ -2302,19 +2346,19 @@ for (const captureView of ['empty', 'throwing']) {
       });
       const config = settings({ stateRoot });
       const deps = depsFor(async () => envelope([]), ctx);
-      const writes = installProductionRecorder(ctx, config, deps);
+      const writes = installCountedActivationRecorder(ctx, config, deps);
       wire(ctx, config, deps);
       const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
 
       await ctx.emit('agent/created', { agent: lead, source: 'resume' });
-      assert.equal(writes.length, 1, 'captured || teams refreshes for a mounted board without a capture');
-      assert.equal(writes[0].services.agentTeams, true);
+      assert.equal(writes.length, 2, 'startup plus captured || teams refreshes for a mounted board');
+      assert.equal(writes[1].services.agentTeams, true);
       assert.equal(
-        writes[0].tools.scope,
+        writes[1].tools.scope,
         'global',
         'production records the unscoped capture when the agent view is unusable',
       );
-      assert.deepEqual(writes[0].tools.names, ['bash']);
+      assert.deepEqual(writes[1].tools.names, ['bash']);
       assert.equal(
         deps.activation?.tools?.scope,
         'global',
@@ -2323,7 +2367,7 @@ for (const captureView of ['empty', 'throwing']) {
       assert.deepEqual(deps.activation?.tools?.names, ['bash']);
 
       await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(writes.length, 1, 'the deferred pass also refuses to record an unusable view');
+      assert.equal(writes.length, 2, 'the deferred pass also refuses to record an unusable view');
       assert.equal(deps.activation?.tools?.scope, 'global');
       assert.deepEqual(deps.activation?.tools?.names, ['bash']);
       const onDisk = JSON.parse(
@@ -2336,6 +2380,30 @@ for (const captureView of ['empty', 'throwing']) {
     }
   });
 }
+
+test('the production activation recorder logs a write failure instead of throwing', () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-recorder-error-'));
+  try {
+    const blockedRoot = path.join(stateRoot, 'not-a-directory');
+    fs.writeFileSync(blockedRoot, 'not a directory');
+    const ctx = fakeCtx({ tools: { getAll: () => [{ name: 'bash' }] } });
+    const config = settings({ stateRoot: blockedRoot });
+    const deps = depsFor(async () => envelope([]), ctx);
+    const warnings = [];
+    const record = createActivationRecorder(ctx, config, deps, {
+      registration: { persona: false },
+      logger: { warn: (message) => warnings.push(String(message)) },
+    });
+
+    assert.doesNotThrow(() => record());
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /could not update the activation record/);
+    assert.equal(deps.activation.tools.scope, 'global');
+    assert.deepEqual(deps.activation.tools.names, ['bash']);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
 
 test('the activation-record builder populates the four doctor-facing fields (B2)', () => {
   const ctx = fakeCtx({

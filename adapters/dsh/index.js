@@ -717,6 +717,34 @@ export function recordActivation(settings, extra = {}) {
 }
 
 /**
+ * Build the activation-record closure apply() installs on deps.recordActivation.
+ *
+ * Exported so tests drive the exact production closure: it folds the live
+ * context into the extras, writes each capture back into deps.activation, and
+ * logs rather than throws when the record cannot be written. The caller owns
+ * the initial record() call and any later refreshes.
+ */
+export function createActivationRecorder(ctx, settings, deps, options = {}) {
+  const { registration, logger } = options;
+  const activationExtra = () => {
+    const extras = buildActivationExtras(ctx, settings, {
+      registration,
+      env: process.env,
+      tools: deps.activation?.tools,
+    });
+    if (extras.tools) deps.activation = { ...(deps.activation ?? {}), tools: extras.tools };
+    return extras;
+  };
+  return () => {
+    try {
+      recordActivation(settings, activationExtra());
+    } catch (error) {
+      logger?.warn?.('pact-dsh: could not update the activation record: ' + (error?.message ?? error));
+    }
+  };
+}
+
+/**
  * Give the host process the state root PACT's hooks resolve.
  *
  * Hook children already receive CLAUDE_CONFIG_DIR from the worker, but an agent's
@@ -3144,13 +3172,20 @@ export function wire(ctx, settings, deps) {
     // the next macrotask, once the host's serial dispatch has completed, and
     // refresh the record from that capture. An empty or throwing later view is
     // not a capture: it never replaces a valid one and never records anything.
+    // A non-empty view missing any name from the prior capture is a downgrade,
+    // not a refresh: keep the richer capture and record nothing.
     if (teams && payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
       const leadAgent = payload.agent;
       setImmediate(() => {
         try {
           const recaptured = captureToolCatalog(ctx, leadAgent);
-          const valid = Array.isArray(recaptured?.names) && recaptured.names.length > 0;
+          const names = recaptured?.names;
+          const valid = Array.isArray(names) && names.length > 0;
           if (!valid) return;
+          const previousNames = Array.isArray(deps.activation?.tools?.names)
+            ? deps.activation.tools.names
+            : [];
+          if (!previousNames.every((name) => names.includes(name))) return;
           deps.activation = { ...(deps.activation ?? {}), tools: recaptured };
           deps.recordActivation?.();
         } catch (error) {
@@ -3436,22 +3471,7 @@ export function apply(ctx, config = {}) {
     stopAgent: 0,
     diagnostics,
   };
-  const activationExtra = () => {
-    const extras = buildActivationExtras(ctx, settings, {
-      registration,
-      env: process.env,
-      tools: deps.activation?.tools,
-    });
-    if (extras.tools) deps.activation = { ...(deps.activation ?? {}), tools: extras.tools };
-    return extras;
-  };
-  const record = () => {
-    try {
-      recordActivation(settings, activationExtra());
-    } catch (error) {
-      logger.warn('pact-dsh: could not update the activation record: ' + (error?.message ?? error));
-    }
-  };
+  const record = createActivationRecorder(ctx, settings, deps, { registration, logger });
   // Wire captures the live tool catalog on agent/created and calls back here so
   // the record keeps up with a host whose services mount after plugin load.
   deps.recordActivation = record;

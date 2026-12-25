@@ -56,6 +56,36 @@ def _plain(text: str) -> str:
     return _normalise(text).replace("`", "")
 
 
+def _dsh_off_mode_readiness_prose_problems(text: str) -> list[str]:
+    """Bind the DSH docs to the corrected off-mode readiness truth (PR #69).
+
+    R04-F-04: readiness has no mode-label exemption. The withdrawn sentence
+    claimed a mode-``off`` record was exempt even though a real off-mode start
+    returns before writing any activation record. Compare backtick-free,
+    whitespace-normalised text so reflow or styling edits cannot evade the
+    positive or withdrawn-claim control.
+    """
+    plain = _plain(text).casefold()
+    corrected = _normalise(
+        "There is no mode-label exemption. In off mode the bridge returns "
+        "before task-board wiring or any activation-record write, so an "
+        "off-mode start writes no record; with no record present, "
+        "pact doctor --adapter dsh reports the missing-record readiness "
+        "error on demand. Off mode promises no PACT task tools."
+    ).casefold()
+    withdrawn = _normalise(
+        "Only a record whose mode is exactly off is exempt, because off mode "
+        "returns before task-board wiring or any activation-record write and "
+        "promises no PACT task tools."
+    ).casefold()
+    problems: list[str] = []
+    if corrected not in plain:
+        problems.append("missing corrected off-mode readiness prose")
+    if withdrawn in plain:
+        problems.append("withdrawn off-mode exemption sentence restored")
+    return problems
+
+
 _PR65_PART_A_SCOPE_CLARIFICATION = "PR #65 Part A current-scope clarification appended to this gate-specific text: any affirmative merge_guard_pre static promotion eligibility wording above is superseded earlier-round narrative. merge_guard_pre retains its actual enforced/proven runtime behavior, but its current human-maintained static promotion declaration is eligible:false with the explicit archived-R38-receipt blocker: archived Round-38 F01 evidence binds an earlier frozen delivery source tree only and supplies no current-source promotion proof, and no current final official emitted-and-audited F01 receipt exists. Nothing in this note changes this entry's own-gate mode, parity, witnesses, blockers, evidence meaning or ineligibility; promotion eligibility is static governance bound by docs/tests, never verified by audit_receipts. Raw archived bytes must be pinned before trust: manifest 243645 bytes sha256 f66703a9056fda1083cc254102d7e2223ccfde71e9c17a55cd240c018e645eb1; F01 404634 bytes sha256 794519efe43e11696ba073d68098737c13942692e3aaad4fc740905feb4fbf66; D7 194850 bytes sha256 b0b942f86881786bdd064a554a2fe65ba8f8c14aefedab16a752134aeecf38c5; sidecar 436994 bytes sha256 3b22f8ecda39d68e1e613128cdd88110e8e6adfc601b97d23ea62606ad3d5905. Any byte change, including a coherent recomputed rewrite of these cited archived artifacts, is rejected before parsing."
 
 
@@ -416,6 +446,26 @@ def test_dsh_v495_contract_docs_state_the_corrected_limits() -> None:
     """
     doc = _page("docs/platforms/dsh.md")
     flat = _normalise(doc)
+    # PR #69 R04-F-04: the corrected off-mode readiness prose must stay put.
+    # Readiness has no mode-label exemption: real off mode returns before
+    # task-board wiring or any activation-record write, so no record exists
+    # and doctor reports the missing-record readiness error on demand.
+    off_mode_problems = _dsh_off_mode_readiness_prose_problems(doc)
+    assert off_mode_problems == [], (
+        "docs/platforms/dsh.md lost corrected off-mode readiness truth: "
+        f"{off_mode_problems}"
+    )
+    # Negative control: restoring the withdrawn exemption sentence is caught,
+    # whether or not the corrected sentence is still present beside it.
+    withdrawn_off_mode = (
+        "Only a record whose mode is exactly `off` is exempt, because off mode "
+        "returns before task-board wiring or any activation-record write and "
+        "promises no PACT task tools."
+    )
+    assert _dsh_off_mode_readiness_prose_problems(withdrawn_off_mode) == [
+        "missing corrected off-mode readiness prose",
+        "withdrawn off-mode exemption sentence restored",
+    ]
     lines = doc.splitlines()
     # F4: one corrected roster/alarm bullet, no orphan truncated remnant.
     alarm_bullets = [line for line in lines if line.startswith("- **Peer-wait alarm timing")]
@@ -4566,7 +4616,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/boundaries.py": (153733, 1816, "f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146"),
-        "adapters/dsh/index.js": (156317, 3530, "8c35adfb48e12d2de9dc078033c7a5a662854453fd0b9fcfa3f4101f5371462a"),
+        "adapters/dsh/index.js": (157285, 3550, "48ab9fba4e013d1a7e35e0acad4bb6b3007227dc5a7e5407ec9004de2925dd02"),
         "adapters/dsh/lib/state_paths.js": (31449, 693, "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"),
         "python/tests/test_parity_evidence.py": (314252, 5445, "8b73d9c27820dd05f39dff0eb4b53e5fa6a13438bcc125da57410ce0c6b9019a"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
@@ -4679,7 +4729,7 @@ def test_round37_probe_fork_portability_truth_is_bounded():
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
-        "adapters/dsh/index.js": (156317, 3530, "8c35adfb48e12d2de9dc078033c7a5a662854453fd0b9fcfa3f4101f5371462a"),
+        "adapters/dsh/index.js": (157285, 3550, "48ab9fba4e013d1a7e35e0acad4bb6b3007227dc5a7e5407ec9004de2925dd02"),
     }
     for path, (size, lines, digest) in expected_sources.items():
         source = _page(path)
@@ -4811,7 +4861,7 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     expected_sources = {
         "adapters/dsh/test/project_memory_guard.test.js": (192773, 2980, "2377bcbac9dfb8196589d8278f3a04e709e1da2f978afe2e6c90ae1cf6bde659"),
         "adapters/dsh/lib/project-memory-guard.js": (103699, 2012, "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"),
-        "adapters/dsh/index.js": (156317, 3530, "8c35adfb48e12d2de9dc078033c7a5a662854453fd0b9fcfa3f4101f5371462a"),
+        "adapters/dsh/index.js": (157285, 3550, "48ab9fba4e013d1a7e35e0acad4bb6b3007227dc5a7e5407ec9004de2925dd02"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
     }
