@@ -320,3 +320,192 @@ Round r01 open questions, dispositions now recorded:
 - Whether admitting all 0.2.x/0.3.x lines is intended — ruled: wording now states the admitted lines and the exercised versions; optional semver guard recorded as future.
 - Whether PTC-root standalone profiles are in scope — deferred; the exercised default native-root profiles are covered.
 - Whether the activation record should be keyed by session/agent instead of one process-global file — deferred as future (F-04).
+
+## Round r03
+
+Verify-only re-review after remediation cycle 2. Scope: `git diff 3f53a16..39546fc` (5 files); HEAD `39546fce37c80527b7a5645d811b3a4ff6c6d09c`; base `origin/main` (`d1b86366e3f92a543d7fc0eaa7c2b6096ce81185`).
+
+### Dispatch
+
+| Lane | Review task | Reviewer |
+|---|---|---|
+| Warm — architecture & policy conformance | task-22 | rev-architect |
+| Warm — test coverage | task-23 | rev-test-engineer |
+| Warm — implementation correctness | task-24 | rev-backend-coder |
+| Warm — CI & release policy | task-25 | rev-devops-engineer |
+| Cold — diff-only | none (anonymous subagent) | agent-3 |
+
+Review parent: task-2.
+
+### Cold report (verbatim)
+
+- agentId: `agent-3`
+- placeholders:
+  - `{worktree}` = `/Users/mj/Sites/pact-harness`
+  - `{base}` = `origin/main`
+  - `{head}` = `39546fce37c80527b7a5645d811b3a4ff6c6d09c`
+  - `{scratch_dir}` = `/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r03`
+  - `{operational_facts}` = "Use /Users/mj/n/bin/node (v26) for JS tests: run from the repo root `env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_SESSION_ID -u PACT_SESSION_ID -u PACT_PROJECT_DIR /Users/mj/n/bin/node --test adapters/dsh/test/*.test.js` (unset those env vars; an inherited live PACT session id can break wire.test.js). Python: `PYTHONPATH=python/src /Users/mj/.pyenv/versions/3.14.6/bin/python3 -m pytest -q <files>` (pytest 9.2 is installed there; no venv needed). For doctor subprocess tests, make sure PATH does not include the `~/.pyenv/shims` directory (its python3.12 shim is broken): use `PATH=/Users/mj/.pyenv/versions/3.14.6/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` for those commands. The state_contract doctor test now seeds PACT_ADAPTER=mcp itself. actionlint is at /opt/homebrew/bin/actionlint for .github/workflows; there is no project lint/typecheck config; `git diff --check` is useful. docs/review is tracked at this HEAD (no untracked files expected). Use TMPDIR=/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r03/tmp for every test/lint command."
+
+Report (verbatim):
+
+## What the diff claims to do
+
+The change claims to make the standalone DSH adapter work on newer DSH releases (issue #68):
+
+- Widen `engines.dsh` and add a CI lane for `0.3.0-rc.4`, `0.3.0-rc.5`, and `0.4.0-alpha.1`.
+- Replace the legacy `tools.definitions(agent)` capture with `tools.getAll(agent)`, including a deferred recapture after the host adds its Agent Teams tools.
+- Make `pact doctor --adapter dsh` fail closed unless the activation record contains the lead’s agent-scoped tool list with the required board, messaging, and roster tools.
+- Update generated DSH notes, platform documentation, changelog, pinned test counts, and tests accordingly.
+
+## Findings
+
+### Blocking
+
+**The new “mode off” readiness exemption is unreachable by the real adapter.**  
+[python/src/pact_harness/cli.py:1188](</Users/mj/Sites/pact-harness/python/src/pact_harness/cli.py#L1188>) returns the missing-record error before the exemption at [python/src/pact_harness/cli.py:1194](</Users/mj/Sites/pact-harness/python/src/pact_harness/cli.py#L1194>) can run. But the adapter’s off mode returns at [adapters/dsh/index.js:3380](</Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3380>) before `recordActivation` is installed or called at [adapters/dsh/index.js:3457](</Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3457>). Consequently, an actual off-mode installation never writes `{"mode":"off"}`, and doctor cannot see the exemption.
+
+Concrete scenario: configure `mode: off` in a fresh PACT state root, start DSH, then run `pact doctor --adapter dsh`. No activation record exists, so doctor reports:
+
+> `task tool readiness unverified: no readable DSH activation record was found for this state root; start or restart a PACT DSH session and re-run`
+
+Restarting cannot help because off mode always returns before writing. This directly contradicts the claim at [docs/platforms/dsh.md:1893](</Users/mj/Sites/pact-harness/docs/platforms/dsh.md#L1893>): “Only a record whose mode is exactly `off` is exempt, because off mode returns before … any activation-record write.” The docstring at [python/src/pact_harness/cli.py:1180](</Users/mj/Sites/pact-harness/python/src/pact_harness/cli.py#L1180>) makes the same contradictory assertion.
+
+The tests mask the defect by hand-writing a record the production adapter never produces:
+
+- [python/tests/test_cli_extra.py:859](</Users/mj/Sites/pact-harness/python/tests/test_cli_extra.py#L859>) uses `write_dsh_activation(state, mode="off", ...)` and expects success.
+- [python/tests/test_doctor_lifecycle.py:70](</Users/mj/Sites/pact-harness/python/tests/test_doctor_lifecycle.py#L70>) fabricates `{"schemaVersion": 1, "mode": "off"}` for the static-catalog test.
+
+Calling `_dsh_task_tool_readiness_errors(DshAdapter, None)` returned the missing-record error naming all seven required tools. The fix should make off mode produce an unambiguous exempt state that doctor can actually observe, or remove the claimed record-based exemption and define the expected off-mode behavior without fictional records. Tests should exercise output produced by the real off-mode lifecycle rather than hand-written evidence.
+
+### Suggestion
+
+Nothing found at suggestion severity.
+
+### Nitpick
+
+Nothing found at nitpick severity.
+
+## Merge-block decision
+
+I would block merge until off-mode readiness is made reachable from an actual off-mode run—or the exemption and its contradictory documentation/tests are removed. The rest of the evaluated change showed no merge-blocking defect.
+
+## Open questions
+
+No open question about the blocking finding. Runtime verification of the seven-tool capture on `0.3.0-rc.4` and `0.3.0-rc.5` was not executed locally; I inspected the installed `0.4.0-alpha.1` runtime and confirmed that `tools.getAll(agent)` is the scoped model-tool view and that `agent/created` dispatch is serial. The new CI matrix remains responsible for the two older releases.
+
+## Coverage boundary and receipt
+
+**Worktree.** Reviewed `origin/main...39546fce37c80527b7a5645d811b3a4ff6c6d09c`. The worktree was already at `39546fce37c80527b7a5645d811b3a4ff6c6d09c`, with only an externally modified `docs/review/pr69-dsh-standalone-host-tools-review.md`. Nothing was edited. Because the worktree was not clean apart from an untracked docs directory, reported test runs were made in a clone of the worktree’s local repository under the designated review temp directory, checked out at `39546fce37c80527b7a5645d811b3a4ff6c6d09c`, with `TMPDIR` set as required. Its status was clean before and after each reported run.
+
+**Paths and diff hunks read.** All changed non-excluded paths had their diff hunks read: `.github/workflows/dsh-host-lane.yml`, `CHANGELOG.md`, `adapters/dsh/index.js`, `adapters/dsh/package.json`, `adapters/dsh/test/wire.test.js`, `docs/platforms/dsh.md`, `python/pyproject.toml`, `python/src/pact_harness/__init__.py`, `python/src/pact_harness/adapters/dsh.py`, `python/src/pact_harness/cli.py`, `python/src/pact_harness/playbook/compile.py`, and the changed files under `python/tests/`. I also read the relevant surrounding production code in the adapter and doctor, and inspected the installed DSH runtime’s tool-registry, Agent Teams, Cordis event, and plugin-compatibility modules.
+
+**Not examined.** `docs/review/pr69-dsh-standalone-host-tools-review.md` and `docs/review/p8-evidence-ledger.md` were excluded from consideration under the AVOID rule. Vendored hook implementation, unrelated repository code, and DSH `0.3.0-rc.4`/`0.3.0-rc.5` runtime internals were not examined.
+
+**Commands run in the clone.**
+
+- Targeted new JS tests, run with `/Users/mj/n/bin/node --test --test-name-pattern=… adapters/dsh/test/wire.test.js`: **4 tests, 4 passed**, including the live `getAll(scope)` capture and resumed-lead recapture tests.
+- `PYTHONPATH=python/src /Users/mj/.pyenv/versions/3.14.6/bin/python3 -m pytest -q python/tests/test_cli_extra.py` after materializing the pinned local vendored submodule in the disposable clone and supplying Node on PATH: **65 passed**.
+
+**Direct probe.** In the worktree, after confirming HEAD and the same pre-existing status, invoking `_dsh_task_tool_readiness_errors(DshAdapter, None)` returned the missing-activation-record error; HEAD and status were unchanged afterward.
+
+**Commands not run.** The full Python suite, the real-host `tools/orchestration-lane.sh` bootstrap, and the GitHub Actions release matrix were not run locally; the latter requires network-installed DSH releases and hosted-runner setup.
+
+### Cold re-check report (verbatim)
+
+- agentId: `agent-3`
+- `{base}` = `origin/main`; `{head}` = `39546fce37c80527b7a5645d811b3a4ff6c6d09c`
+
+## Re-review status at `39546fce37c80527b7a5645d811b3a4ff6c6d09c`
+
+### Finding 1 — Existing contract-doctor test fails in a DSH environment: **Resolved**
+
+- [python/tests/test_state_contract.py:408–411](/Users/mj/Sites/pact-harness/python/tests/test_state_contract.py#L408-L411) now pins `PACT_ADAPTER=mcp` before invoking `doctor --json`.
+- [registry.py:61–65](/Users/mj/Sites/pact-harness/python/src/pact_harness/adapters/registry.py#L61-L65) checks explicit `PACT_ADAPTER` before the ambient `DSH_SESSION_ID`/`DSH_PROFILE` selectors, so the test is hermetic.
+- I reproduced the previously failing path in the clean clone with both `DSH_PROFILE=desktop` and `DSH_SESSION_ID=ambient-dsh-selector` present: the test passed, exit code `0`.
+
+### Finding 2 — F-07 tests used a replica omitting production’s write-back: **Resolved**
+
+- [adapters/dsh/test/wire.test.js:2065–2088](/Users/mj/Sites/pact-harness/adapters/dsh/test/wire.test.js#L2065-L2088) now installs `installProductionRecorder`, which mirrors production’s write-back at line 2083, writes through `recordActivation`, and reads the resulting record back from disk.
+- The F-07 cases at [adapters/dsh/test/wire.test.js:2263–2307](/Users/mj/Sites/pact-harness/adapters/dsh/test/wire.test.js#L2263-L2307) now assert the state production actually reaches when the lead view is empty or throwing: the unscoped global capture is stored and written with scope `global`. They no longer assert the impossible `tools === undefined` outcome.
+- The relevant production behavior remains at [adapters/dsh/index.js:301–304](/Users/mj/Sites/pact-harness/adapters/dsh/index.js#L301-L304) and [adapters/dsh/index.js:3439–3457](/Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3439-L3457), and the new tests now match it.
+- All seven newly added wire tests passed, including both F-07 cases and the assertion that a later unusable view does not replace an already-valid agent-scoped capture.
+
+### Finding 3 — DSH docs still described the removed fallback and old capture sequence: **Resolved**
+
+- [docs/platforms/dsh.md:1886–1904](/Users/mj/Sites/pact-harness/docs/platforms/dsh.md#L1886-L1904) now states the actual error text, `PACT provides no fallback task tools (G-21)`, matching [cli.py:1215–1219](/Users/mj/Sites/pact-harness/python/src/pact_harness/cli.py#L1215-L1219).
+- The same docs now correctly explain that an already-enabled resumed lead skips the effective enable await ([index.js:2968](/Users/mj/Sites/pact-harness/adapters/dsh/index.js#L2968)) and relies on the deferred macrotask recapture ([index.js:3147–3161](/Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3147-L3161)).
+
+### Finding 4 — `git diff --check` is not clean: **Not resolved**
+
+- Severity: **nitpick**.
+- [docs/review/pr69-dsh-standalone-host-tools-review.md:41](/Users/mj/Sites/pact-harness/docs/review/pr69-dsh-standalone-host-tools-review.md#L41) still has trailing whitespace. The current check also reports trailing whitespace at lines `233`, `234`, `235`, `243`, `244`, `247`, and `248` of that added file.
+- Failure scenario: `git diff --check origin/main...39546fce37c80527b7a5645d811b3a4ff6c6d09c` exits `2` with those whitespace diagnostics. This is mechanical only; the path is otherwise excluded from substantive review.
+
+## New issue outside the four checklist items
+
+### Blocking — the `mode == "off"` doctor exemption is unreachable from a real off-mode installation
+
+- [cli.py:1188–1198](/Users/mj/Sites/pact-harness/python/src/pact_harness/cli.py#L1188-L1198) returns the missing/unreadable-record error before the `activation_payload.get("mode") == "off"` exemption can run.
+- A real off-mode run cannot supply such a record: [index.js:3380–3383](/Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3380-L3383) returns before `deps.recordActivation` and the startup `record()` at [index.js:3448–3457](/Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3448-L3457). Doctor reads only the on-disk record at [cli.py:1480–1486](/Users/mj/Sites/pact-harness/python/src/pact_harness/cli.py#L1480-L1486).
+- Concrete scenario: configure `mode: off` against a fresh state root, start DSH so the bridge runs its off-mode exit, then run `pact doctor --adapter dsh`. No `dsh-activation.json` exists, so doctor returns exit `1` with `task tool readiness unverified: no readable DSH activation record was found…`. Restarting cannot help because every off-mode start returns before writing.
+- This also contradicts [docs/platforms/dsh.md:1893–1895](/Users/mj/Sites/pact-harness/docs/platforms/dsh.md#L1893-L1895), which claims off mode is exempt because it returns before writing any record. The tests pass only because they hand-write the unreachable record.
+
+## Merge-block sentence
+
+**Block merge:** the blocking off-mode finding above affects every real off-mode installation and makes its documented readiness exemption impossible; finding 4 alone would not block merge.
+
+## Open questions
+
+No open questions.
+
+## Coverage boundary and receipt
+
+- **Tree:** Worktree HEAD was `39546fce37c80527b7a5645d811b3a4ff6c6d09c`; status showed only an externally modified `docs/review/pr69-dsh-standalone-host-tools-review.md`. I made no edits. Because the worktree was not clean apart from an untracked docs directory, test runs were performed in the clean local clone under the designated review temp directory, checked out at the same commit, with `TMPDIR` set as required.
+- **Paths re-read this round:** production off-mode/readiness, activation capture, recorder, and doctor-reader code in [adapters/dsh/index.js](/Users/mj/Sites/pact-harness/adapters/dsh/index.js) and [python/src/pact_harness/cli.py](/Users/mj/Sites/pact-harness/python/src/pact_harness/cli.py); [python/src/pact_harness/adapters/registry.py](/Users/mj/Sites/pact-harness/python/src/pact_harness/adapters/registry.py); [adapters/dsh/test/wire.test.js:2020–2310](/Users/mj/Sites/pact-harness/adapters/dsh/test/wire.test.js#L2020-L2310); [python/tests/test_state_contract.py:390–420](/Users/mj/Sites/pact-harness/python/tests/test_state_contract.py#L390-L420); [docs/platforms/dsh.md:1880–1905](/Users/mj/Sites/pact-harness/docs/platforms/dsh.md#L1880-L1905).
+- **Paths not examined:** `docs/review/` and other AVOID paths were excluded from substantive reading; only the mechanical `git diff --check` diagnostics naming the review file were used. Older DSH `0.3.0-rc.4`/`0.3.0-rc.5` runtimes and the GitHub Actions matrix were not executed locally.
+- **Commands and receipts:** All test commands ran in the clone with the specified interpreter and clean status before and after.
+  - `DSH_PROFILE=desktop DSH_SESSION_ID=ambient-dsh-selector … python3 -m pytest -q python/tests/test_state_contract.py::test_doctor_reports_the_contract_payload`: **1 passed**, exit `0`.
+  - `/Users/mj/n/bin/node --test --test-name-pattern='tool capture reads|agent/created waits for an async|resumed already-enabled|never replaces a valid lead capture|mounted board refreshes' adapters/dsh/test/wire.test.js`: **7 tests, 7 passed, 0 failed**, exit `0`.
+  - `git diff --check origin/main...39546fce37c80527b7a5645d811b3a4ff6c6d09c`: exit `2`, trailing-whitespace diagnostics in `docs/review/pr69-dsh-standalone-host-tools-review.md`.
+- **Changed-path hunk coverage:** In the first round I read the diff hunks of every changed non-excluded path; this delta pass re-read the changed hunks relevant to findings 1–4 and the off-mode issue. The only changed path whose hunk was not substantively read is `docs/review/pr69-dsh-standalone-host-tools-review.md`, because it is explicitly AVOID; its mechanical whitespace diagnostics are reported above.
+- **Not run:** Full JS/Python suites and the hosted CI matrix were not rerun on this delta pass; they are unnecessary to reproduce the listed failures.
+
+## Synthesis — round r03
+
+Round r03 end state: the four warm HANDOFFs were accepted (tasks 22, 23, 24 and 25 completed) and the cold first-round report plus its valid same-round re-check were received; the re-check report is the round's end state. Verdict: **blocked on one new blocking finding**; remediation cycle 2 failed.
+
+| ID | Severity | Finding | Sources | Disposition |
+|---|---|---|---|---|
+| R03-F-01 | blocking | The `mode: off` readiness exemption is unreachable from a real off-mode installation: `python/src/pact_harness/cli.py:1188-1198` returns the missing/unreadable-record error before the exemption at `:1194` can run, while a real off-mode start returns at `adapters/dsh/index.js:3380-3383` before `deps.recordActivation` and the startup `record()` at `:3448-3457`, so no `dsh-activation.json` is written and `pact doctor --adapter dsh` exits 1 with `task tool readiness unverified: no readable DSH activation record was found…`. The tests mask it by hand-writing the unreachable off record (`python/tests/test_cli_extra.py:859`, `python/tests/test_doctor_lifecycle.py:70`); it contradicts `docs/platforms/dsh.md:1893-1895`. | cold r03 first-round blocking; restated by the re-check as a new-issue blocking | blocking — remediation required |
+
+Lead dispositions for the round r02 cold findings, after the valid same-round cold re-check at `39546fce37c80527b7a5645d811b3a4ff6c6d09c`:
+
+- Lead disposition — cold round r02 finding 1 (blocking; synthesized as R02-F-01): **resolved** — the valid same-round cold re-check (agent-3) marks it resolved: `python/tests/test_state_contract.py:408-411` pins `PACT_ADAPTER=mcp`, `registry.py:61-65` checks the explicit selector before ambient DSH env, and the test passed with `DSH_PROFILE=desktop` and `DSH_SESSION_ID=ambient-dsh-selector` present.
+- Lead disposition — cold round r02 finding 2 (suggestion; synthesized as R02-F-02): **resolved** — the valid cold re-check marks it resolved: `installProductionRecorder` at `adapters/dsh/test/wire.test.js:2065-2088` mirrors the write-back and reads the real record; F-07 cases at `:2263-2307` assert production's global capture and pass (7 new wire tests).
+- Lead disposition — cold round r02 finding 3 (suggestion; synthesized as R02-F-03): **resolved** — the valid cold re-check marks it resolved: `docs/platforms/dsh.md:1886-1904` now quotes the actual `PACT provides no fallback task tools (G-21)` error and the resumed-lead macrotask recapture.
+- Lead disposition — cold round r02 finding 4 (nitpick; synthesized as R02-F-06): **declined** — greedy-fix exclusion: the whitespace is in read-only verbatim evidence in this record (line 41, plus lines 233-248 added by the verbatim r02 reports); editing it would mutate the verbatim record and it has no behavioral effect.
+
+Round r02 findings after round r03 verification:
+
+- R02-F-01 (cold finding 1, blocking) — resolved by the valid cold re-check at `39546fc`.
+- R02-F-02 (cold finding 2, suggestion) — resolved by the valid cold re-check at `39546fc`.
+- R02-F-03 (cold finding 3, suggestion) — resolved by the valid cold re-check at `39546fc`.
+- R02-F-04 (cold finding 4, nitpick) — declined via greedy-fix exclusion above.
+- R02-F-05 (suggestion, real-host resumed-session witness) — accepted recorded follow-up; not performed in r03.
+- R02-F-06 (nitpick, trailing whitespace) — same finding as R02-F-04; declined via greedy-fix exclusion above.
+
+### Failed cycle and escalation
+
+Remediation cycle 2 failed: its verify-only re-review leaves the blocking finding R03-F-01 open. This is the second failed remediation cycle (cycle 1 failed on R02-F-01; cycle 2 failed on R03-F-01). Per the peer-review protocol, after two failed cycles the review is blocked by a BLOCKER task and escalated via `/PACT:imPACT`; review task task-2 remains `in_progress` until merge-ready or the blocker resolves.
+
+### Open questions and dispositions (round r03)
+
+| Source | Open question | Disposition |
+|---|---|---|
+| rev-architect | (no open questions) | — |
+| rev-test-engineer | Is a fresh real-host resumed-session witness (already Team-enabled lead, installed DSH host, doctor reports ready after recapture) required before merge? The current committed review text rules it an accepted recorded follow-up (R02-F-05). | deferred — accepted as the recorded follow-up R02-F-05; not required before merge, to be closed by a fresh installed-host resumed run |
+| rev-backend-coder | Whether the full wire suite is 113/113 with a TMPDIR short enough for the AF_UNIX sun_path limit. | settled — the lead's full Node suite on `39546fc` passed 588 tests, 0 failed (no AF_UNIX failure under the lead's temp dir); the reviewer's mandatory long TMPDIR was the sole cause of the single baseline-identical failure |
+| rev-devops-engineer | (no open questions) | — |
+| cold r03 first round | Runtime verification of the seven-tool capture on `0.3.0-rc.4` and `0.3.0-rc.5` was not executed locally; the new CI matrix remains responsible for the two older releases. | deferred — CI-only; the `dsh-host-lane` matrix covers those releases after the next push, and local lane runs predate the r02/r03 commits |
+| cold r03 re-check | No open questions. | — |
