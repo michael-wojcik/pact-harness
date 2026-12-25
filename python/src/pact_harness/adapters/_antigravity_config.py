@@ -608,6 +608,10 @@ def _optional_path(
         raise ValueError(f"{name} must be a path string or None, got {type(value).__name__}")
     raw_text = str(value)
     _assert_no_control_chars_in_path(raw_text, name)
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_text):
+        raise ValueError(
+            f"{name} must not contain lone UTF-16 surrogates: {_safe_path_text(raw_text)!r}"
+        )
     if any(ch != " " and ch.isspace() for ch in raw_text):
         raise ValueError(f"{name} must not contain non-ASCII-space whitespace: {raw_text!r}")
     if not raw_text.strip():
@@ -621,8 +625,13 @@ def _optional_path(
     if reject_dot_segments:
         _assert_no_dot_segments(raw_text, error_cls=ValueError, label=name)
     expanded = _expand_path_strict(raw_text, label=name, env=env)
-    _assert_no_control_chars_in_path(str(expanded), name)
-    if any(ch != " " and ch.isspace() for ch in str(expanded)):
+    expanded_text = str(expanded)
+    _assert_no_control_chars_in_path(expanded_text, name)
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in expanded_text):
+        raise ValueError(
+            f"{name} must not contain lone UTF-16 surrogates: {_safe_path_text(expanded_text)!r}"
+        )
+    if any(ch != " " and ch.isspace() for ch in expanded_text):
         raise ValueError(f"{name} must not contain non-ASCII-space whitespace: {raw_text!r}")
     if reject_dot_segments:
         _assert_no_dot_segments(expanded, error_cls=ValueError, label=name)
@@ -631,7 +640,7 @@ def _optional_path(
     if reject_symlink:
         try:
             expanded_is_symlink = expanded.is_symlink()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise ValueError(f"invalid {name} path: {scrub_surrogates(str(exc))}") from exc
         if expanded_is_symlink:
             raise ValueError(
@@ -640,7 +649,7 @@ def _optional_path(
     if reject_parent_symlink:
         try:
             parent_is_symlink = expanded.parent.is_symlink()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise ValueError(
                 f"invalid {name} parent path: {scrub_surrogates(str(exc))}"
             ) from exc

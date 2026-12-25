@@ -630,10 +630,12 @@ def test_drain_and_acknowledge_session_roundtrip_antigravity(tmp_path: Path) -> 
     # R102-ARCH-N1 / R102-COD-N3: single canonical _scrub_json_surrogates shared across mcp/.
     from pact_harness.mcp import board as board_mod
     from pact_harness.mcp import board_legacy as board_legacy_mod
+    from pact_harness.mcp import board_tools as board_tools_mod
     from pact_harness.mcp import server as server_mod
 
     assert board_mod._scrub_json_surrogates is board_journal._scrub_json_surrogates
     assert board_legacy_mod._scrub_json_surrogates is board_journal._scrub_json_surrogates
+    assert board_tools_mod._scrub_json_surrogates is board_journal._scrub_json_surrogates
     assert server_mod._scrub_json_surrogates is board_journal._scrub_json_surrogates
 
     for bad_sid in ("sess-\ud800", "sess-\udfff", "sess-\x7f", "sess-\x80", "sess-\x9b"):
@@ -660,18 +662,64 @@ def test_drain_and_acknowledge_session_roundtrip_antigravity(tmp_path: Path) -> 
     assert comp_sur.startswith("sess-")
     assert comp_sur.isascii()
 
+    # R103-SEC-B2 (Option A): reject lone UTF-16 surrogates in project_dir (input and resolved
+    # symlink targets), legacy_root (input and resolved symlink targets), and state_root
+    # (_project_directory raises structured BoardError("unsafe_state"), never raw UnicodeEncodeError).
     sur_proj_ff = tmp_path / os.fsdecode(b"proj-\xff")
-    sur_proj_fe = tmp_path / os.fsdecode(b"proj-\xfe")
     os.mkdir(os.fsencode(sur_proj_ff))
-    os.mkdir(os.fsencode(sur_proj_fe))
-    canon_ff, pid_ff = _canonical_project(sur_proj_ff, namespace="antigravity")
-    canon_fe, pid_fe = _canonical_project(sur_proj_fe, namespace="antigravity")
-    assert canon_ff == str(sur_proj_ff.resolve(strict=True))
-    assert len(pid_ff) == 64 and all(ch in "0123456789abcdef" for ch in pid_ff)
-    assert pid_ff != pid_fe
-    with pytest.raises(BoardError) as exc_high_sur_proj:
-        _canonical_project(tmp_path / "proj-\ud800", namespace="antigravity")
-    assert exc_high_sur_proj.value.code == "invalid_project"
+    link_to_sur_proj = tmp_path / "link-to-sur-proj"
+    os.symlink(os.fsencode(sur_proj_ff), os.fsencode(link_to_sur_proj))
+    for bad_proj in (sur_proj_ff, link_to_sur_proj, tmp_path / "proj-\ud800"):
+        with pytest.raises(BoardError) as exc_bad_proj:
+            _canonical_project(bad_proj, namespace="antigravity")
+        assert exc_bad_proj.value.code == "invalid_project", bad_proj
+        with pytest.raises(BoardError) as exc_create_proj:
+            board.create_team(bad_proj, "sess-sur-proj", "pact-sur-proj")
+        assert exc_create_proj.value.code == "invalid_project", bad_proj
+
+    sur_leg_real = tmp_path / os.fsdecode(b"leg-real-\xff")
+    os.mkdir(os.fsencode(sur_leg_real))
+    link_to_sur_leg = tmp_path / "link-to-sur-leg"
+    os.symlink(os.fsencode(sur_leg_real), os.fsencode(link_to_sur_leg))
+    for bad_leg in (
+        str(tmp_path / "leg-\ud800"),
+        str(tmp_path / os.fsdecode(b"leg-\xff")),
+        str(link_to_sur_leg),
+        str(link_to_sur_leg / "nested"),
+    ):
+        with pytest.raises(BoardError) as exc_bad_leg:
+            Board(tmp_path / "sr-sur-leg", namespace="antigravity").create_team(
+                project, "sess-sur-leg", "pact-sur-leg", legacy_root=bad_leg
+            )
+        assert exc_bad_leg.value.code == "invalid_legacy_root", bad_leg
+    assert not (sur_leg_real / "nested").exists()
+
+    for bad_sr in (
+        tmp_path / "st-\ud800",
+        tmp_path / os.fsdecode(b"st-\xff"),
+        Path(f"{tmp_path}/st-\x00bad"),
+    ):
+        with pytest.raises(BoardError) as exc_bad_sr:
+            Board(state_root=bad_sr, namespace="antigravity").create_team(
+                project, "sess-bad-sr", "pact-bad-sr"
+            )
+        assert exc_bad_sr.value.code == "unsafe_state", bad_sr
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in exc_bad_sr.value.message)
+    bad_sr_tool = call_board_tool(
+        "pact_team_create",
+        {"project_dir": str(project), "session_id": "sess-bad-sr-tool", "team": "pact-bad-sr"},
+        ToolOptions(adapter_id="antigravity", state_root=tmp_path / "st-\ud800"),
+    )
+    _error(bad_sr_tool, "unsafe_state")
+    assert "\\ud800" not in bad_sr_tool["content"][0]["text"].lower()
+    assert json.loads(bad_sr_tool["content"][0]["text"]) == bad_sr_tool["structuredContent"]
+
+    valid_canon, valid_pid = _canonical_project(project, namespace="antigravity")
+    tampered_state = board_mod._empty_state(valid_canon, valid_pid)
+    tampered_state["project"]["legacy_root"] = "/tmp/leg-\ud800"
+    with pytest.raises(BoardError) as exc_tampered_leg:
+        board_mod._validate_state(tampered_state, valid_canon, valid_pid, namespace="antigravity")
+    assert exc_tampered_leg.value.code == "malformed_state"
 
     # Externally-seeded JSON-escaped "\\uD800" in state.json -> drain_session() ->
     # acknowledge_session() succeeds without UnicodeEncodeError -> second drain_session() empty.
@@ -1890,6 +1938,7 @@ def test_call_board_tool_rejects_unknown_adapter_namespace(
 
 def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespace(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = tmp_path / "stdio-ag-project"
     plugin = tmp_path / "plugin"
@@ -2141,6 +2190,138 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
     assert McpServer().serve(stdin=ascii_in, stdout=ascii_out) == 0
     served = json.loads(ascii_buf.getvalue().decode("ascii").strip())
     assert served == {"jsonrpc": "2.0", "id": "id-\ufffd-café", "result": {}}
+
+    # R103-SEC-B2 Part C: wire-level content[0].text == structuredContent on SchemaError
+    # unknown-key {"\uD800": 1} and BoardError("invalid_namespace", ...) via both handle() and serve().
+    ag_server = McpServer(options=ToolOptions(adapter_id="antigravity", state_root=state_root))
+    schema_req = {
+        "jsonrpc": "2.0",
+        "id": 101,
+        "method": "tools/call",
+        "params": {
+            "name": "pact_team_create",
+            "arguments": {
+                "project_dir": str(project),
+                "session_id": "s-sur-schema",
+                "team": "pact-sur-schema",
+                "\ud800": 1,
+            },
+        },
+    }
+    schema_handle_res = ag_server.handle(schema_req)["result"]
+    assert schema_handle_res["isError"] is True
+    assert schema_handle_res["structuredContent"]["error"]["code"] == "invalid_arguments"
+    assert "\\ud800" not in schema_handle_res["content"][0]["text"].lower()
+    assert "\ud800" not in schema_handle_res["content"][0]["text"]
+    assert json.loads(schema_handle_res["content"][0]["text"]) == schema_handle_res["structuredContent"]
+    assert "\ufffd" in schema_handle_res["structuredContent"]["error"]["message"]
+
+    schema_out = io.StringIO()
+    assert ag_server.serve(stdin=io.StringIO(json.dumps(schema_req) + "\n"), stdout=schema_out) == 0
+    schema_serve_res = json.loads(schema_out.getvalue().strip())["result"]
+    assert schema_serve_res == schema_handle_res
+    assert "\\ud800" not in schema_serve_res["content"][0]["text"].lower()
+    assert json.loads(schema_serve_res["content"][0]["text"]) == schema_serve_res["structuredContent"]
+
+    bad_ns_server = McpServer(options=ToolOptions(adapter_id="bad-\ud800", state_root=state_root))
+    bad_ns_req = {
+        "jsonrpc": "2.0",
+        "id": 102,
+        "method": "tools/call",
+        "params": {
+            "name": "pact_team_create",
+            "arguments": {
+                "project_dir": str(project),
+                "session_id": "s-bad-ns",
+                "team": "pact-bad-ns",
+            },
+        },
+    }
+    bad_ns_handle_res = bad_ns_server.handle(bad_ns_req)["result"]
+    assert bad_ns_handle_res["isError"] is True
+    assert bad_ns_handle_res["structuredContent"]["error"]["code"] == "invalid_namespace"
+    assert "\\ud800" not in bad_ns_handle_res["content"][0]["text"].lower()
+    assert "\ud800" not in bad_ns_handle_res["content"][0]["text"]
+    assert json.loads(bad_ns_handle_res["content"][0]["text"]) == bad_ns_handle_res["structuredContent"]
+    assert "\ufffd" in bad_ns_handle_res["structuredContent"]["error"]["message"]
+
+    bad_ns_out = io.StringIO()
+    assert bad_ns_server.serve(stdin=io.StringIO(json.dumps(bad_ns_req) + "\n"), stdout=bad_ns_out) == 0
+    bad_ns_serve_res = json.loads(bad_ns_out.getvalue().strip())["result"]
+    assert bad_ns_serve_res == bad_ns_handle_res
+    assert "\\ud800" not in bad_ns_serve_res["content"][0]["text"].lower()
+    assert json.loads(bad_ns_serve_res["content"][0]["text"]) == bad_ns_serve_res["structuredContent"]
+
+    # Close mcp/server.py:104-106 tool_internal_error coverage gap through handle() and serve().
+    from pact_harness.mcp import server as server_mod
+
+    def _boom_tool(_name: str, _arguments: Any, _options: Any) -> dict[str, Any]:
+        raise RuntimeError("boom \ud800")
+
+    boom_req = {
+        "jsonrpc": "2.0",
+        "id": 103,
+        "method": "tools/call",
+        "params": {"name": "pact_status", "arguments": {}},
+    }
+    with monkeypatch.context() as mp_boom:
+        mp_boom.setattr(server_mod, "call_tool", _boom_tool)
+        boom_handle_res = ag_server.handle(boom_req)["result"]
+        assert boom_handle_res["isError"] is True
+        assert boom_handle_res["structuredContent"]["error"]["code"] == "tool_internal_error"
+        assert "\\ud800" not in boom_handle_res["content"][0]["text"].lower()
+        assert "\ud800" not in boom_handle_res["content"][0]["text"]
+        decoded_boom_handle = json.loads(boom_handle_res["content"][0]["text"])
+        assert decoded_boom_handle == boom_handle_res["structuredContent"]
+        assert "\ufffd" in decoded_boom_handle["error"]["message"]
+        assert "\ufffd" in boom_handle_res["structuredContent"]["error"]["message"]
+
+        boom_out = io.StringIO()
+        assert ag_server.serve(stdin=io.StringIO(json.dumps(boom_req) + "\n"), stdout=boom_out) == 0
+        boom_serve_res = json.loads(boom_out.getvalue().strip())["result"]
+        assert boom_serve_res["isError"] is True
+        assert boom_serve_res["structuredContent"]["error"]["code"] == "tool_internal_error"
+        assert "\\ud800" not in boom_serve_res["content"][0]["text"].lower()
+        assert "\ud800" not in boom_serve_res["content"][0]["text"]
+        decoded_boom_serve = json.loads(boom_serve_res["content"][0]["text"])
+        assert decoded_boom_serve == boom_serve_res["structuredContent"]
+        assert "\ufffd" in decoded_boom_serve["error"]["message"]
+        assert "\ufffd" in boom_serve_res["structuredContent"]["error"]["message"]
+
+    # Unknown JSON-RPC method carrying \ud800 returns scrubbed \ufffd via handle() and serve().
+    unknown_method_req = {"jsonrpc": "2.0", "id": "req-\ud800", "method": "bad/\ud800"}
+    unknown_handle_resp = ag_server.handle(unknown_method_req)
+    assert unknown_handle_resp["id"] == "req-\ufffd"
+    assert unknown_handle_resp["error"]["code"] == -32601
+    assert "\ud800" not in unknown_handle_resp["error"]["message"]
+    assert "\ufffd" in unknown_handle_resp["error"]["message"]
+
+    unknown_out = io.StringIO()
+    assert ag_server.serve(stdin=io.StringIO(json.dumps(unknown_method_req) + "\n"), stdout=unknown_out) == 0
+    unknown_serve_resp = json.loads(unknown_out.getvalue().strip())
+    assert unknown_serve_resp == unknown_handle_resp
+
+    # R103-SEC-N1 server half: deeply nested JSON (triggering RecursionError in json.loads)
+    # returns -32700 parse error and keeps the stdio loop alive for subsequent valid requests.
+    deep_stream = io.StringIO(
+        ("[" * 10000 + "]" * 10000)
+        + "\n"
+        + ("[" * 2000 + "]" * 2000)
+        + "\n"
+        + json.dumps({"jsonrpc": "2.0", "id": 104, "method": "tools/list"})
+        + "\n"
+    )
+    deep_out = io.StringIO()
+    assert ag_server.serve(stdin=deep_stream, stdout=deep_out) == 0
+    deep_lines = [json.loads(line) for line in deep_out.getvalue().splitlines()]
+    assert len(deep_lines) == 3
+    assert deep_lines[0]["id"] is None
+    assert deep_lines[0]["error"]["code"] == -32700
+    assert "Parse error" in deep_lines[0]["error"]["message"]
+    assert deep_lines[1]["id"] is None
+    assert deep_lines[1]["error"]["code"] in {-32700, -32600}
+    assert deep_lines[2]["id"] == 104
+    assert len(deep_lines[2]["result"]["tools"]) == 19
 
 
 def test_live_antigravity_bridge_drains_board_and_acks_strictly_after_stdout_flush(

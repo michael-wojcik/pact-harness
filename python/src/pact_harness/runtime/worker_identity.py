@@ -329,7 +329,13 @@ def digest_of(plugin_root: Path) -> str:
         except OSError as exc:
             # Unreadable is a change, not a stable tree: fail the observation.
             raise TreeUnstableError(f"cannot read {relative}: {exc}") from exc
-        hasher.update(relative.encode("utf-8"))
+        try:
+            relative_bytes = os.fsencode(relative)
+        except UnicodeEncodeError as exc:
+            raise TreeUnstableError(
+                f"cannot encode relative path {relative!r}: {exc}"
+            ) from exc
+        hasher.update(relative_bytes)
         hasher.update(b"\0")
         hasher.update(str(info.st_size).encode("ascii"))
         hasher.update(b"\0")

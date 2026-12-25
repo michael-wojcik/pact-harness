@@ -2112,9 +2112,83 @@ def test_blk07_workspace_drops_untrusted_overrides_and_global_validates_paths(
     assert recovered_ws.enforce_gates == ("git_commit_check",)
     assert any("discarded unreadable" in note for note in recovered_ws.notes), recovered_ws.notes
 
+    # R103-SEC-S1 Part 1: untrusted workspace pact-config.json carrying JSON-escaped lone
+    # UTF-16 surrogates in stateRoot or warmSocket is cleanly discarded/reset without crashing
+    # on UnicodeEncodeError, and _assert_non_symlink_config_path / preflight_install_destination
+    # cleanly raise sanitized AntigravityInstallError.
+    from unittest import mock as _mock_r103_s1
+    from pact_harness.install import _antigravity_fs as _ag_fs_r103
+
+    for sur_field, raw_sur_json in (
+        ("stateRoot", '{"mode":"shadow","stateRoot":"/tmp/x\\uD800"}\n'),
+        ("warmSocket", '{"mode":"shadow","warmSocket":"/tmp/x\\uD800"}\n'),
+        ("stateRoot_low", '{"mode":"shadow","stateRoot":"/tmp/x\\uDCFF"}\n'),
+    ):
+        recovered_ws.config_path.write_text(raw_sur_json, encoding="utf-8")
+        recovered_sur_ws = install_antigravity(source, scope="workspace", target=ws)
+        assert recovered_sur_ws.mode == "shadow", sur_field
+        assert recovered_sur_ws.enforce_gates == ("git_commit_check",), sur_field
+        assert recovered_sur_ws.state_root is None, sur_field
+        assert recovered_sur_ws.warm_socket is None, sur_field
+        assert any("discarded unreadable" in note for note in recovered_sur_ws.notes), (
+            sur_field,
+            recovered_sur_ws.notes,
+        )
+        for note in recovered_sur_ws.notes:
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in note), (sur_field, note)
+
+    for bad_path_val, bad_field in (
+        (Path("/tmp/x\ud800"), "stateRoot"),
+        (Path("/tmp/x\udcff"), "stateRoot"),
+        (Path("/tmp/x\ud800/sock"), "warmSocket"),
+        (Path("/tmp/x\udcff/sock"), "warmSocket"),
+    ):
+        with pytest.raises(AntigravityInstallError) as sur_path_exc:
+            _ag_fs_r103._assert_non_symlink_config_path(bad_path_val, bad_field)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(sur_path_exc.value)), (
+            bad_field,
+            sur_path_exc.value,
+        )
+
+    with _mock_r103_s1.patch.object(
+        Path,
+        "is_symlink",
+        side_effect=UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed"),
+    ):
+        with pytest.raises(AntigravityInstallError) as mock_leaf_exc:
+            _ag_fs_r103._assert_non_symlink_config_path(Path("/tmp/clean-state"), "stateRoot")
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(mock_leaf_exc.value))
+
+    _real_is_symlink_r103 = Path.is_symlink
+
+    def _fail_parent_is_symlink(self: Path) -> bool:
+        if self == Path("/tmp/clean-ws-parent"):
+            raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+        return _real_is_symlink_r103(self)
+
+    with _mock_r103_s1.patch.object(Path, "is_symlink", _fail_parent_is_symlink):
+        with pytest.raises(AntigravityInstallError) as mock_parent_exc:
+            _ag_fs_r103._assert_non_symlink_config_path(
+                Path("/tmp/clean-ws-parent/warm.sock"), "warmSocket"
+            )
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(mock_parent_exc.value))
+
     # 2) Global reinstall refuses symlinked stateRoot & warmSocket, cleared by --reset
     agy_home = tmp_path / "agy-global"
     first_g = install_antigravity(source, scope="global", antigravity_home=agy_home)
+    for pf_field, pf_json in (
+        ("stateRoot", '{"mode":"shadow","stateRoot":"/tmp/x\\uD800"}\n'),
+        ("warmSocket", '{"mode":"shadow","warmSocket":"/tmp/x\\uD800"}\n'),
+    ):
+        first_g.config_path.write_text(pf_json, encoding="utf-8")
+        with pytest.raises(AntigravityInstallError) as pf_exc:
+            preflight_install_destination(scope="global", antigravity_home=agy_home)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(pf_exc.value)), (
+            pf_field,
+            pf_exc.value,
+        )
+    # Restore valid global config before continuing symlink tests
+    install_antigravity(source, scope="global", antigravity_home=agy_home, reset=True)
     real_dir = tmp_path / "real-state"
     real_dir.mkdir()
     sym_state = tmp_path / "sym-state"
@@ -3529,6 +3603,125 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
     assert stdout_ascii_doc["decision"] == "deny"
     assert "\ufffd" in stdout_ascii_doc["reason"]
     assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in stdout_ascii_doc["reason"])
+
+    # 12) R103-SEC-B1: Path 4 broken-import shim fails closed (exit 0 + deny, zero raw surrogates)
+    # on pure-ASCII pact-config.json carrying JSON-escaped lone surrogates in stateRoot/pluginRoot/
+    # warmSocket (under both mode="enforce" and mode="off"), on CLI path overrides carrying lone
+    # surrogates, when _valid_optional_path raises inside _stdlib_pretooluse_enforced(), and when
+    # _validate_cli_overrides or _stdlib_pretooluse_enforced raises inside main()'s PreToolUse fallback.
+    broken_init.write_text(
+        'raise ImportError("simulated broken pact_harness r103")\n',
+        encoding="utf-8",
+    )
+    for cfg_label, raw_cfg_json in (
+        ("enforce_stateRoot_d800", '{"mode":"enforce","stateRoot":"/tmp/s\\uD800"}\n'),
+        ("off_stateRoot_d800", '{"mode":"off","enforceGates":[],"stateRoot":"/tmp/s\\uD800"}\n'),
+        ("enforce_pluginRoot_d800", '{"mode":"enforce","pluginRoot":"/tmp/p\\uD800"}\n'),
+        ("off_pluginRoot_d800", '{"mode":"off","enforceGates":[],"pluginRoot":"/tmp/p\\uD800"}\n'),
+        ("enforce_warmSocket_d800", '{"mode":"enforce","warmSocket":"/tmp/w\\uD800/s.sock"}\n'),
+        ("off_warmSocket_d800", '{"mode":"off","enforceGates":[],"warmSocket":"/tmp/w\\uD800/s.sock"}\n'),
+        ("off_stateRoot_dcff", '{"mode":"off","enforceGates":[],"stateRoot":"/tmp/s\\uDCFF"}\n'),
+    ):
+        config_path.write_text(raw_cfg_json, encoding="utf-8")
+        rc_r103, out_r103, err_r103 = _invoke("PreToolUse")
+        assert rc_r103 == 0, (cfg_label, err_r103)
+        assert out_r103["decision"] == "deny", (cfg_label, out_r103)
+        assert out_r103["reason"].startswith("PACT harness unavailable:"), (cfg_label, out_r103)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in out_r103["reason"]), (
+            cfg_label,
+            out_r103,
+        )
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in err_r103), (cfg_label, err_r103)
+
+    # CLI overrides carrying lone UTF-16 surrogates under mode="off" fail closed via main()
+    config_path.write_text(
+        json.dumps({"mode": "off", "enforceGates": []}) + "\n", encoding="utf-8"
+    )
+    for cli_flag, cli_val in (
+        ("--state-root", "/tmp/s\ud800"),
+        ("--plugin-root", "/tmp/p\ud800"),
+        ("--warm-socket", "/tmp/w\ud800/s.sock"),
+        ("--state-root", "/tmp/s\udcff"),
+    ):
+        cli_out_buf = io.StringIO()
+        cli_err_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                sys,
+                "argv",
+                ["pact-hook.py", "--config", str(config_path), "--event", "PreToolUse", cli_flag, cli_val],
+            ),
+            mock.patch.object(sys, "stdout", cli_out_buf),
+            mock.patch.object(sys, "stderr", cli_err_buf),
+            mock.patch(
+                "pact_harness.adapters.antigravity_bridge.run_cli_hook",
+                side_effect=ImportError("broken import r103"),
+            ),
+        ):
+            rc_cli_sur = shim_mod.main()
+        assert rc_cli_sur == 0, (cli_flag, cli_err_buf.getvalue())
+        doc_cli_sur = json.loads(cli_out_buf.getvalue().strip())
+        assert doc_cli_sur["decision"] == "deny", (cli_flag, doc_cli_sur)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in doc_cli_sur["reason"]), (
+            cli_flag,
+            doc_cli_sur,
+        )
+
+    # Direct unit checks: (OSError, ValueError) symlink guards, whole-body _stdlib_pretooluse_enforced
+    # try/except, and inner PreToolUse fallback try/except in shim_mod.main().
+    with mock.patch.object(
+        Path,
+        "is_symlink",
+        side_effect=UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed"),
+    ):
+        assert (
+            shim_mod._valid_optional_path(
+                "/tmp/clean-r103",
+                reject_dot_segments=True,
+                reject_symlink=True,
+                require_absolute=True,
+            )
+            is False
+        )
+        assert shim_mod._validate_cli_overrides(["--state-root", "/tmp/clean-r103"]) is not None
+
+    with mock.patch.object(
+        shim_mod,
+        "_valid_optional_path",
+        side_effect=RuntimeError("unexpected boom"),
+    ):
+        assert shim_mod._stdlib_pretooluse_enforced(config_path) is True
+
+    for patch_target, boom_msg in (
+        ("_validate_cli_overrides", "override boom \ud800"),
+        ("_stdlib_pretooluse_enforced", "enforced boom \ud800"),
+    ):
+        fb_out_buf = io.StringIO()
+        fb_err_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                sys,
+                "argv",
+                ["pact-hook.py", "--config", str(config_path), "--event", "PreToolUse"],
+            ),
+            mock.patch.object(sys, "stdout", fb_out_buf),
+            mock.patch.object(sys, "stderr", fb_err_buf),
+            mock.patch(
+                "pact_harness.adapters.antigravity_bridge.run_cli_hook",
+                side_effect=ImportError("broken import r103"),
+            ),
+            mock.patch.object(shim_mod, patch_target, side_effect=RuntimeError(boom_msg)),
+        ):
+            rc_fb = shim_mod.main()
+        assert rc_fb == 0, (patch_target, fb_err_buf.getvalue())
+        doc_fb = json.loads(fb_out_buf.getvalue().strip())
+        assert doc_fb["decision"] == "deny", (patch_target, doc_fb)
+        assert doc_fb["reason"].startswith("PACT harness unavailable:"), (patch_target, doc_fb)
+        assert "\ufffd" in doc_fb["reason"], (patch_target, doc_fb)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in doc_fb["reason"]), (
+            patch_target,
+            doc_fb,
+        )
 
 
 def test_f07_workspace_install_is_portable_with_no_machine_local_paths(tmp_path: Path) -> None:

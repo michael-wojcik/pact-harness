@@ -6035,6 +6035,64 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
         == f"ag-{hashlib.sha256('/tmp/plug-\ufffd'.encode('utf-8')).hexdigest()[:12]}.sock"
     )
 
+    # 14. R103-SEC-S1 Parts 3 & 4: _socket_path_too_long and _optional_path handle lone
+    # UTF-16 surrogates cleanly without escaping raw UnicodeEncodeError or unscrubbed text.
+    from unittest.mock import patch
+
+    assert bridge_mod._socket_path_too_long(Path("/tmp/sock-\ud800")) is False
+    assert bridge_mod._socket_path_too_long(Path("/tmp/" + "a" * 110 + "\ud800")) is True
+    assert bridge_mod._socket_path_too_long(Path("/" + "a" * 96 + "\ud800")) is False
+    assert bridge_mod._socket_path_too_long(Path("/" + "a" * 97 + "\ud800")) is True
+    assert bridge_mod._socket_path_too_long(Path(os.fsdecode(b"/tmp/sock-\xff"))) is False
+
+    for opt_kwargs in (
+        {},
+        {"reject_symlink": True, "reject_parent_symlink": True, "require_absolute": True},
+    ):
+        with pytest.raises(ValueError) as opt_exc:
+            agy_cfg_mod._optional_path("/tmp/s\ud800", "stateRoot", **opt_kwargs)
+        assert type(opt_exc.value) is ValueError
+        assert "\ud800" not in str(opt_exc.value)
+        assert "\ufffd" in str(opt_exc.value)
+
+    with pytest.raises(ValueError) as opt_home_exc:
+        agy_cfg_mod._optional_path(
+            "~/state",
+            "stateRoot",
+            require_absolute=True,
+            env={"HOME": "/tmp/h\ud800"},
+        )
+    assert type(opt_home_exc.value) is ValueError
+    assert "\ud800" not in str(opt_home_exc.value)
+    assert "\ufffd" in str(opt_home_exc.value)
+
+    with patch.object(
+        Path,
+        "is_symlink",
+        side_effect=UnicodeEncodeError(
+            "utf-8", "/tmp/\ud800", 5, 6, "surrogates not allowed"
+        ),
+    ):
+        with pytest.raises(ValueError) as sym_val_exc:
+            agy_cfg_mod._optional_path(
+                "/tmp/clean-state", "stateRoot", reject_symlink=True
+            )
+    assert type(sym_val_exc.value) is ValueError
+    assert "\ud800" not in str(sym_val_exc.value)
+
+    with patch.object(
+        Path,
+        "is_symlink",
+        side_effect=ValueError("parent bad \ud800 value"),
+    ):
+        with pytest.raises(ValueError) as parent_val_exc:
+            agy_cfg_mod._optional_path(
+                "/tmp/clean-state/sock", "warmSocket", reject_parent_symlink=True
+            )
+    assert type(parent_val_exc.value) is ValueError
+    assert "\ud800" not in str(parent_val_exc.value)
+    assert "\ufffd" in str(parent_val_exc.value)
+
 
 def test_r03_blk02_real_pin_caps_gate_crlf_multi_hunk_denies(tmp_path: Path) -> None:
     """R03-BLK-02: CRLF .claude/CLAUDE.md multi-hunk edits still trigger real pin_caps_gate denials."""

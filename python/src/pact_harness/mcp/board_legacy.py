@@ -24,7 +24,12 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..paths import is_cwd_or_home
-from .board import BoardError, _validate_namespace, is_lead_impersonating_value
+from .board import (
+    BoardError,
+    _has_lone_surrogate,
+    _validate_namespace,
+    is_lead_impersonating_value,
+)
 from .board_journal import VALID_NAMESPACES, _scrub_json_surrogates
 
 FILE_MODE = 0o600
@@ -567,6 +572,11 @@ class LegacyTransaction:
         selected = self.requested_root or stored or str(self.state_root)
         if not isinstance(selected, str) or not selected:
             raise BoardError("invalid_legacy_root", "legacy_root must be a non-empty absolute path")
+        if _has_lone_surrogate(selected):
+            raise BoardError(
+                "invalid_legacy_root",
+                "legacy_root must be valid UTF-8 without lone surrogates",
+            )
         path = Path(selected)
         self.root_open_path = path
         if not path.is_absolute():
@@ -579,13 +589,28 @@ class LegacyTransaction:
                     "legacy_root is fixed at team creation and cannot be changed later",
                 )
         try:
+            pre_resolved = path.resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            pre_resolved = None
+        if pre_resolved is not None and _has_lone_surrogate(str(pre_resolved)):
+            raise BoardError(
+                "invalid_legacy_root",
+                "legacy_root must be valid UTF-8 without lone surrogates",
+            )
+        try:
             path.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
             canonical = path.resolve(strict=True)
         except (OSError, RuntimeError, ValueError) as exc:
             raise BoardError("unsafe_state", "legacy root must be an existing real directory") from exc
         if not canonical.is_dir():
             raise BoardError("unsafe_state", "legacy root must be a directory")
-        self.state["project"]["legacy_root"] = str(canonical)
+        canonical_text = str(canonical)
+        if _has_lone_surrogate(canonical_text):
+            raise BoardError(
+                "invalid_legacy_root",
+                "legacy_root must be valid UTF-8 without lone surrogates",
+            )
+        self.state["project"]["legacy_root"] = canonical_text
         return canonical
 
     def _check_regular(

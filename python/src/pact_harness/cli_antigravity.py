@@ -63,6 +63,12 @@ def _validate_explicit_cli_path(value: str) -> tuple[Path | None, str | None]:
             "must not contain NUL or control/bidi characters: "
             f"{_sanitize_diagnostic_text(value, bound=240)}",
         )
+    if _has_lone_surrogate(value):
+        return (
+            None,
+            "must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_diagnostic_text(value, bound=240)}",
+        )
     if any(ch != " " and ch.isspace() for ch in value):
         return (
             None,
@@ -85,6 +91,12 @@ def _validate_explicit_cli_path(value: str) -> tuple[Path | None, str | None]:
         return (
             None,
             "expanded path must not contain NUL or control/bidi characters: "
+            f"{_sanitize_diagnostic_text(expanded_str, bound=240)}",
+        )
+    if _has_lone_surrogate(expanded_str):
+        return (
+            None,
+            "expanded path must not contain lone UTF-16 surrogate characters: "
             f"{_sanitize_diagnostic_text(expanded_str, bound=240)}",
         )
     if any(ch != " " and ch.isspace() for ch in expanded_str):
@@ -126,6 +138,11 @@ def _has_unsafe_path_controls(value: str) -> bool:
     Ordinary ASCII space (0x20, including consecutive spaces) is permitted.
     """
     return bool(_UNSAFE_PATH_CONTROL_RE.search(value))
+
+
+def _has_lone_surrogate(value: str) -> bool:
+    """Return True when ``value`` contains a lone UTF-16 surrogate (U+D800..U+DFFF)."""
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
 
 
 # Reuse runtime.decode.scrub_surrogates directly (R102-ARCH-N1); keep the
@@ -252,7 +269,16 @@ def _read_antigravity_activation(
         )
         errors.append(msg)
         return None, msg, errors
-    if state_path.is_symlink():
+    try:
+        state_is_sym = state_path.is_symlink()
+    except (OSError, ValueError) as exc:
+        msg = (
+            f"antigravity_activation_unreadable: cannot inspect "
+            f"{_sanitize_path_display(str(state_path), bound=240)}: {_sanitize_diagnostic_text(str(exc))}"
+        )
+        errors.append(msg)
+        return None, msg, errors
+    if state_is_sym:
         msg = (
             "antigravity_activation_symlink_state_root: state root is a symlink: "
             f"{_sanitize_path_display(str(state_path), bound=240)}"
@@ -263,7 +289,16 @@ def _read_antigravity_activation(
     harness_dir = state_path / "pact-harness"
     activation_path = harness_dir / "antigravity-activation.json"
 
-    if harness_dir.is_symlink():
+    try:
+        harness_is_sym = harness_dir.is_symlink()
+    except (OSError, ValueError) as exc:
+        msg = (
+            f"antigravity_activation_unreadable: cannot inspect "
+            f"{_sanitize_path_display(str(harness_dir), bound=240)}: {_sanitize_diagnostic_text(str(exc))}"
+        )
+        errors.append(msg)
+        return None, msg, errors
+    if harness_is_sym:
         msg = (
             "antigravity activation directory is a symlink, not a directory: "
             f"{_sanitize_path_display(str(harness_dir), bound=240)}"
@@ -285,7 +320,11 @@ def _read_antigravity_activation(
             errors.append(msg)
             return None, msg, errors
         if isinstance(exc, OSError) and exc.errno == errno.ENOTDIR:
-            if harness_dir.is_symlink():
+            try:
+                is_sym_now = harness_dir.is_symlink()
+            except (OSError, ValueError):
+                is_sym_now = False
+            if is_sym_now:
                 msg = (
                     "antigravity activation directory is a symlink, not a directory: "
                     f"{_sanitize_path_display(str(harness_dir), bound=240)}"
@@ -477,15 +516,15 @@ def _scan_symlinks_at(
         root_fd = os.open(subdir, dir_flags, dir_fd=parent_fd)
     except FileNotFoundError:
         return [], []
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
             return [_sanitize_path_display(subdir, bound=240)], []
-        if exc.errno == errno.ENOTDIR:
+        if isinstance(exc, OSError) and exc.errno == errno.ENOTDIR:
             try:
                 st = os.lstat(subdir, dir_fd=parent_fd)
                 if stat.S_ISLNK(st.st_mode):
                     return [_sanitize_path_display(subdir, bound=240)], []
-            except OSError:
+            except (OSError, ValueError):
                 pass
             return [], [
                 f"{error_prefix}_invalid: {_sanitize_path_display(subdir, bound=240)} is not a directory"
@@ -514,7 +553,7 @@ def _scan_symlinks_at(
                     rel_path = f"{rel_prefix}/{name}"
                     try:
                         entry_st = os.lstat(name, dir_fd=cur_fd)
-                    except OSError as exc:
+                    except (OSError, ValueError) as exc:
                         scan_errors.append(
                             f"{error_prefix}_unreadable: {_sanitize_path_display(rel_path, bound=240)}: "
                             f"{_sanitize_diagnostic_text(str(exc))}"
@@ -525,8 +564,8 @@ def _scan_symlinks_at(
                     elif stat.S_ISDIR(entry_st.st_mode):
                         try:
                             child_fd = os.open(name, dir_flags, dir_fd=cur_fd)
-                        except OSError as exc:
-                            if exc.errno == errno.ELOOP:
+                        except (OSError, ValueError) as exc:
+                            if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
                                 symlinks.append(_sanitize_path_display(rel_path, bound=512))
                             else:
                                 scan_errors.append(
@@ -602,7 +641,7 @@ def _ancestors_root_owned_and_unwritable(path: Path) -> bool:
                 st = os.stat(anc)
             else:
                 st = lst
-        except OSError:
+        except (OSError, ValueError):
             return False
         if (
             not stat.S_ISDIR(st.st_mode)
@@ -638,7 +677,7 @@ def _is_trusted_parent_alias(cand_parent: Path, sys_parent: Path) -> bool:
         for comp in (base, *base.parents):
             try:
                 lst = os.lstat(comp)
-            except OSError:
+            except (OSError, ValueError):
                 return False
             if stat.S_ISLNK(lst.st_mode):
                 if lst.st_uid != 0 or not _cli_symbol(
@@ -648,7 +687,7 @@ def _is_trusted_parent_alias(cand_parent: Path, sys_parent: Path) -> bool:
                     return False
                 try:
                     target_st = os.stat(comp)
-                except OSError:
+                except (OSError, ValueError):
                     return False
                 if (
                     not stat.S_ISDIR(target_st.st_mode)
@@ -661,15 +700,18 @@ def _is_trusted_parent_alias(cand_parent: Path, sys_parent: Path) -> bool:
         (cand_parent / "pyvenv.cfg", sys_parent / "pyvenv.cfg"),
         (cand_parent.parent / "pyvenv.cfg", sys_parent.parent / "pyvenv.cfg"),
     ):
-        c_exists = os.path.lexists(str(cand_cfg))
-        s_exists = os.path.lexists(str(sys_cfg))
+        try:
+            c_exists = os.path.lexists(str(cand_cfg))
+            s_exists = os.path.lexists(str(sys_cfg))
+        except (OSError, ValueError):
+            return False
         if c_exists != s_exists:
             return False
         if c_exists:
             try:
                 c_st = os.lstat(cand_cfg)
                 s_st = os.lstat(sys_cfg)
-            except OSError:
+            except (OSError, ValueError):
                 return False
             if (
                 stat.S_ISLNK(c_st.st_mode)
@@ -703,6 +745,13 @@ def _validate_antigravity_mcp_command(
         return (
             None,
             f"{prefix} contains unsafe control characters: "
+            f"{_sanitize_diagnostic_text(command, bound=240)}",
+        )
+    if _has_lone_surrogate(command):
+        prefix = "mcp_config.json pact server command" if is_mcp else command_label
+        return (
+            None,
+            f"{prefix} must not contain lone UTF-16 surrogate characters: "
             f"{_sanitize_diagnostic_text(command, bound=240)}",
         )
     if any(ch != " " and ch.isspace() for ch in command):
@@ -741,7 +790,11 @@ def _validate_antigravity_mcp_command(
             f"{_sanitize_path_display(cleaned, bound=240)} is not an allowed Python interpreter",
         )
     if cmd_path.is_absolute():
-        if not os.path.isfile(cleaned) or not os.access(cleaned, os.X_OK):
+        try:
+            cmd_ok = os.path.isfile(cleaned) and os.access(cleaned, os.X_OK)
+        except (OSError, ValueError):
+            cmd_ok = False
+        if not cmd_ok:
             return (
                 None,
                 f"{_sanitize_path_display(cleaned, bound=240)} is missing or not executable",
@@ -762,6 +815,12 @@ def _validate_antigravity_mcp_command(
                 f"PATH-resolved {command_label} contains unsafe control characters: "
                 f"{_sanitize_diagnostic_text(located, bound=240)}",
             )
+        if _has_lone_surrogate(located):
+            return (
+                None,
+                f"PATH-resolved {command_label} must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_diagnostic_text(located, bound=240)}",
+            )
         if any(ch != " " and ch.isspace() for ch in located):
             return (
                 None,
@@ -779,7 +838,11 @@ def _validate_antigravity_mcp_command(
                 None,
                 f"PATH-resolved {command_label} {_sanitize_path_display(located, bound=240)} must be an absolute path",
             )
-        if not os.path.isfile(located) or not os.access(located, os.X_OK):
+        try:
+            located_ok = os.path.isfile(located) and os.access(located, os.X_OK)
+        except (OSError, ValueError):
+            located_ok = False
+        if not located_ok:
             return (
                 None,
                 f"{_sanitize_path_display(located, bound=240)} is not an executable regular file",
@@ -862,7 +925,10 @@ def _validate_antigravity_mcp_command(
             candidate_abs.parent / "pyvenv.cfg",
             candidate_abs.parent.parent / "pyvenv.cfg",
         )
-        has_pyvenv = any(os.path.lexists(str(cfg)) for cfg in pyvenv_cfgs)
+        try:
+            has_pyvenv = any(os.path.lexists(str(cfg)) for cfg in pyvenv_cfgs)
+        except (OSError, ValueError):
+            has_pyvenv = True
         if (
             cand_lstat.st_uid == 0
             and cand_mode_ok
@@ -938,7 +1004,7 @@ def _validate_antigravity_mcp_args(expanded_args: Sequence[str]) -> str | None:
         if flag in seen_flags:
             return f"mcp_config.json pact server duplicate option {flag}"
         seen_flags.add(flag)
-        if not value.strip() or _has_unsafe_path_controls(value):
+        if not value.strip() or _has_unsafe_path_controls(value) or _has_lone_surrogate(value):
             return f"mcp_config.json pact server option {flag} requires a safe non-empty value"
         if flag == "--adapter":
             if value != "antigravity":
@@ -968,6 +1034,11 @@ def _validate_antigravity_mcp_env_state_path(
         return (
             None,
             f"mcp_config.json pact server {env_key} contains unsafe control characters",
+        )
+    if _has_lone_surrogate(raw_val):
+        return (
+            None,
+            f"mcp_config.json pact server {env_key} must not contain lone UTF-16 surrogate characters",
         )
     if any(ch != " " and ch.isspace() for ch in raw_val):
         return (
@@ -1016,7 +1087,7 @@ def _validate_antigravity_mcp_env_state_path(
         st = os.lstat(expanded_raw)
     except FileNotFoundError:
         return expanded_raw, None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return (
             None,
             f"mcp_config.json pact server {env_key} cannot be inspected: "
@@ -1055,14 +1126,28 @@ def _validate_antigravity_mcp_env(
             return (
                 f"mcp_config.json pact server {key} contains unsafe control characters"
             )
+        if _has_lone_surrogate(expanded_env[key]):
+            return (
+                f"mcp_config.json pact server {key} must not contain lone UTF-16 surrogate characters"
+            )
     if "PYTHONPATH" in expanded_env:
         raw_pp = expanded_env["PYTHONPATH"]
         if not raw_pp.strip() or _has_unsafe_path_controls(raw_pp):
             return "mcp_config.json pact server PYTHONPATH must be non-empty"
+        if _has_lone_surrogate(raw_pp):
+            return (
+                "mcp_config.json pact server PYTHONPATH must not contain "
+                "lone UTF-16 surrogate characters"
+            )
         trusted_src = _trusted_pact_harness_src()
         for entry in raw_pp.split(os.pathsep):
             if not entry.strip() or _has_unsafe_path_controls(entry):
                 return "mcp_config.json pact server PYTHONPATH contains an empty entry"
+            if _has_lone_surrogate(entry):
+                return (
+                    "mcp_config.json pact server PYTHONPATH entry must not contain "
+                    "lone UTF-16 surrogate characters"
+                )
             if _has_dot_segments(entry):
                 return (
                     "mcp_config.json pact server PYTHONPATH entry must not contain "
@@ -1074,7 +1159,14 @@ def _validate_antigravity_mcp_env(
                     "mcp_config.json pact server PYTHONPATH entry must be absolute: "
                     f"{_sanitize_path_display(entry, bound=240)}"
                 )
-            if not entry_path.is_dir():
+            try:
+                entry_is_dir = entry_path.is_dir()
+            except (OSError, ValueError) as exc:
+                return (
+                    "mcp_config.json pact server PYTHONPATH entry cannot be inspected: "
+                    f"{_sanitize_diagnostic_text(str(exc))}"
+                )
+            if not entry_is_dir:
                 return (
                     "mcp_config.json pact server PYTHONPATH entry is not an existing "
                     f"directory: {_sanitize_path_display(entry, bound=240)}"
@@ -1105,6 +1197,11 @@ def _validate_antigravity_mcp_env(
                 "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT contains unsafe "
                 "control characters"
             )
+        if _has_lone_surrogate(raw_pr):
+            return (
+                "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must not contain "
+                "lone UTF-16 surrogate characters"
+            )
         if _has_dot_segments(raw_pr):
             return (
                 "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT must not contain "
@@ -1118,7 +1215,7 @@ def _validate_antigravity_mcp_env(
             )
         try:
             pr_st = os.lstat(pr_path)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return (
                 "mcp_config.json pact server ANTIGRAVITY_PLUGIN_ROOT cannot be inspected: "
                 f"{_sanitize_diagnostic_text(str(exc))}"
@@ -1184,7 +1281,12 @@ def _validate_antigravity_mcp_cwd(
     """Validate that optional MCP cwd resolves strictly to ``plugin_dir`` (SEC-NEW-B1)."""
     if raw_cwd is None:
         return str(plugin_dir), None
-    if not isinstance(raw_cwd, str) or not raw_cwd.strip() or _has_unsafe_path_controls(raw_cwd):
+    if (
+        not isinstance(raw_cwd, str)
+        or not raw_cwd.strip()
+        or _has_unsafe_path_controls(raw_cwd)
+        or _has_lone_surrogate(raw_cwd)
+    ):
         return None, "mcp_config.json pact server cwd must be a safe non-empty string"
     expanded = _expand_antigravity_tokens(raw_cwd.strip(), plugin_dir)
     try:
@@ -1355,7 +1457,7 @@ def _entry_exists_at(dir_fd: int, filename: str) -> bool:
         os.lstat(filename, dir_fd=dir_fd)
     except FileNotFoundError:
         return False
-    except OSError:
+    except (OSError, ValueError):
         return True
     return True
 
@@ -1450,7 +1552,7 @@ def _has_only_trusted_mount_symlinks(base: Path) -> bool:
     for comp in (base, *base.parents):
         try:
             lst = os.lstat(comp)
-        except OSError:
+        except (OSError, ValueError):
             return False
         if stat.S_ISLNK(lst.st_mode):
             if lst.st_uid != 0 or not _cli_symbol(
@@ -1460,7 +1562,7 @@ def _has_only_trusted_mount_symlinks(base: Path) -> bool:
                 return False
             try:
                 target_st = os.stat(comp)
-            except OSError:
+            except (OSError, ValueError):
                 return False
             if not stat.S_ISDIR(target_st.st_mode) or target_st.st_uid != 0:
                 return False
@@ -1473,7 +1575,7 @@ def _has_only_trusted_mount_symlinks(base: Path) -> bool:
 
 def _is_plugin_hook_shim_token(tok: str, plugin_dir: Path) -> bool:
     """Return True iff ``tok`` names this installed plugin's ``scripts/pact-hook.py`` (R29-S3/R30-S1/R31-N1)."""
-    if not tok or _has_unsafe_path_controls(tok):
+    if not tok or _has_unsafe_path_controls(tok) or _has_lone_surrogate(tok):
         return False
     sep_suffixes = ("/", os.altsep) if os.altsep else ("/",)
     if tok.endswith(sep_suffixes):
@@ -1496,11 +1598,14 @@ def _is_plugin_hook_shim_token(tok: str, plugin_dir: Path) -> bool:
     if len(raw_parts) < 2 or raw_parts[-2:] != ["scripts", "pact-hook.py"]:
         return False
     # Reject direct symlinks at leaf, scripts/ parent, or plugin-dir grandparent (closes alias bypass).
-    if (
-        tok_path.is_symlink()
-        or tok_path.parent.is_symlink()
-        or tok_path.parent.parent.is_symlink()
-    ):
+    try:
+        if (
+            tok_path.is_symlink()
+            or tok_path.parent.is_symlink()
+            or tok_path.parent.parent.is_symlink()
+        ):
+            return False
+    except (OSError, ValueError):
         return False
     expected_raw = Path(os.path.normpath(str(plugin_dir / "scripts" / "pact-hook.py")))
     norm_path = Path(os.path.normpath(str(tok_path)))
@@ -1540,8 +1645,8 @@ def _verify_direct_hook_shim_executable_nofollow(
             owned_base_fd = True
         except FileNotFoundError:
             return "direct hook shim scripts/pact-hook.py is missing"
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
                 return "direct hook shim plugin directory is a symlink"
             return (
                 "direct hook shim scripts/pact-hook.py is not executable: "
@@ -1643,7 +1748,7 @@ def _validate_hook_shim_command(
         "handler command must strictly invoke this plugin's scripts/pact-hook.py: "
         f"{_sanitize_diagnostic_text(command, bound=120)}"
     )
-    if not command.strip() or _has_unsafe_path_controls(command):
+    if not command.strip() or _has_unsafe_path_controls(command) or _has_lone_surrogate(command):
         return shim_err_msg
     if _has_unsafe_hook_shell_syntax(command):
         return shim_err_msg
@@ -1679,7 +1784,12 @@ def _validate_hook_shim_command(
             if arg_idx + 1 >= len(tokens):
                 return shim_err_msg
             val = tokens[arg_idx + 1]
-            if not val.strip() or _has_unsafe_path_controls(val) or val.startswith("-"):
+            if (
+                not val.strip()
+                or _has_unsafe_path_controls(val)
+                or _has_lone_surrogate(val)
+                or val.startswith("-")
+            ):
                 return shim_err_msg
             if tok == "--event":
                 seen_events.append(val)
@@ -1688,7 +1798,11 @@ def _validate_hook_shim_command(
         if "=" in tok:
             flag_name, flag_val = tok.split("=", 1)
             if flag_name in _ANTIGRAVITY_HOOK_SHIM_FLAGS:
-                if not flag_val.strip() or _has_unsafe_path_controls(flag_val):
+                if (
+                    not flag_val.strip()
+                    or _has_unsafe_path_controls(flag_val)
+                    or _has_lone_surrogate(flag_val)
+                ):
                     return shim_err_msg
                 if flag_name == "--event":
                     seen_events.append(flag_val)
@@ -1722,7 +1836,7 @@ def _validate_hook_shim_command(
         return None
 
     py_tok = tokens[0]
-    if _has_unsafe_path_controls(py_tok):
+    if _has_unsafe_path_controls(py_tok) or _has_lone_surrogate(py_tok):
         return shim_err_msg
     sep_suffixes = ("/", os.altsep) if os.altsep else ("/",)
     if py_tok.endswith(sep_suffixes):
@@ -1781,6 +1895,8 @@ def _validate_antigravity_flat_hook_handler(
         return "handler entry missing non-empty command string"
     if _has_unsafe_path_controls(command):
         return "handler command contains unsafe control characters"
+    if _has_lone_surrogate(command):
+        return "handler command must not contain lone UTF-16 surrogate characters"
     return _validate_hook_shim_command(
         command,
         plugin_dir,
@@ -1810,6 +1926,7 @@ def _validate_antigravity_grouped_hook_entry(
         not isinstance(matcher, str)
         or not matcher.strip()
         or _has_unsafe_path_controls(matcher)
+        or _has_lone_surrogate(matcher)
     ):
         return "matcher must be a non-empty string"
     sub_hooks = entry.get("hooks")
@@ -2033,6 +2150,13 @@ def _doctor_antigravity_plugin_with_paths(
     config_state_root_invalid = False
 
     raw_env_agy = environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
+    if _has_lone_surrogate(raw_env_agy):
+        payload["plugin_dir"] = _sanitize_path_display(raw_env_agy, bound=512)
+        errors.append(
+            "antigravity_home_invalid: ANTIGRAVITY_CONFIG_DIR must not contain "
+            f"lone UTF-16 surrogate characters: {_sanitize_diagnostic_text(raw_env_agy, bound=240)}"
+        )
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
     if any(ch != " " and ch.isspace() for ch in raw_env_agy):
         payload["plugin_dir"] = _sanitize_path_display(raw_env_agy, bound=512)
         errors.append(
@@ -2066,22 +2190,34 @@ def _doctor_antigravity_plugin_with_paths(
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
 
-    if agy_home.is_symlink():
+    try:
+        agy_home_is_sym = agy_home.is_symlink()
+        agy_home_exists = agy_home.exists()
+        agy_home_is_dir = agy_home.is_dir() if agy_home_exists else False
+        plugins_dir_is_sym = plugins_dir.is_symlink()
+        plugin_dir_is_sym = plugin_dir.is_symlink()
+    except (OSError, ValueError) as exc:
+        errors.append(
+            f"antigravity_home_invalid: {_sanitize_path_display(str(plugin_dir), bound=240)}: "
+            f"{_sanitize_diagnostic_text(str(exc))}"
+        )
+        return payload, _AntigravityPluginPaths(effective_state_root=state_root)
+    if agy_home_is_sym:
         errors.append(
             f"antigravity_home_symlink: {_sanitize_path_display(str(agy_home), bound=240)} is a symlink"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
-    if agy_home.exists() and not agy_home.is_dir():
+    if agy_home_exists and not agy_home_is_dir:
         errors.append(
             f"antigravity_home_not_dir: {_sanitize_path_display(str(agy_home), bound=240)} is not a directory"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
-    if plugins_dir.is_symlink():
+    if plugins_dir_is_sym:
         errors.append(
             f"antigravity_plugin_symlink: {_sanitize_path_display(str(plugins_dir), bound=240)} is a symlink"
         )
         return payload, _AntigravityPluginPaths(effective_state_root=state_root)
-    if plugin_dir.is_symlink():
+    if plugin_dir_is_sym:
         errors.append(
             f"antigravity_plugin_symlink: {_sanitize_path_display(str(plugin_dir), bound=240)} is a symlink"
         )
@@ -2143,12 +2279,12 @@ def _doctor_antigravity_plugin_with_paths(
             dir_fd = os.open(PLUGIN_NAME, dir_flags, dir_fd=plugins_fd)
         except FileNotFoundError:
             return payload, _AntigravityPluginPaths(effective_state_root=state_root)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
                 errors.append(
                     f"antigravity_plugin_symlink: {_sanitize_path_display(str(plugin_dir), bound=240)} is a symlink"
                 )
-            elif exc.errno == errno.ENOTDIR:
+            elif isinstance(exc, OSError) and exc.errno == errno.ENOTDIR:
                 errors.append(
                     f"antigravity_plugin_invalid: {_sanitize_path_display(str(plugin_dir), bound=240)} is not a directory"
                 )
@@ -2400,7 +2536,7 @@ def _doctor_antigravity_plugin_with_paths(
                                 has_cfg_hooks = (
                                     normalized_cfg_plugin / "hooks" / "hooks.json"
                                 ).is_file()
-                            except OSError as exc:
+                            except (OSError, ValueError) as exc:
                                 errors.append(
                                     "antigravity_plugin_root_missing: pact-config.json pluginRoot "
                                     f"cannot be inspected: {_sanitize_diagnostic_text(str(exc))}"
@@ -2449,6 +2585,13 @@ def _doctor_antigravity_plugin_with_paths(
                         errors.append(
                             "antigravity_config_invalid: pact-config.json python contains unsafe "
                             f"control characters: {_sanitize_diagnostic_text(raw_cfg_python, bound=240)}"
+                        )
+                    config_valid = False
+                elif _has_lone_surrogate(raw_cfg_python):
+                    if not parse_python_failed:
+                        errors.append(
+                            "antigravity_config_invalid: pact-config.json python must not contain "
+                            f"lone UTF-16 surrogate characters: {_sanitize_diagnostic_text(raw_cfg_python, bound=240)}"
                         )
                     config_valid = False
                 elif any(ch != " " and ch.isspace() for ch in raw_cfg_python):
@@ -2505,6 +2648,12 @@ def _doctor_antigravity_plugin_with_paths(
                                 py_pre_err = (
                                     "pact-config.json python expanded path contains unsafe "
                                     f"control characters: {_sanitize_diagnostic_text(expanded_py_str, bound=240)}"
+                                )
+                            elif _has_lone_surrogate(expanded_py_str):
+                                py_candidate = None
+                                py_pre_err = (
+                                    "pact-config.json python expanded path must not contain "
+                                    f"lone UTF-16 surrogate characters: {_sanitize_diagnostic_text(expanded_py_str, bound=240)}"
                                 )
                             elif any(ch != " " and ch.isspace() for ch in expanded_py_str):
                                 py_candidate = None
@@ -3023,7 +3172,14 @@ def _validate_antigravity_parity_matrix(
     )
     parity_path = root / "docs" / "conformance" / "antigravity-parity-matrix.json"
     parity_display = _sanitize_path_display(str(parity_path), bound=240)
-    if not parity_path.is_file():
+    try:
+        parity_is_file = parity_path.is_file()
+    except (OSError, ValueError) as exc:
+        return None, [
+            f"parity_matrix_load_failed: cannot inspect {parity_display}: "
+            f"{_sanitize_diagnostic_text(str(exc))}"
+        ]
+    if not parity_is_file:
         return None, [f"parity_matrix_load_failed: missing {parity_display}"]
     try:
         loaded = json.loads(parity_path.read_text(encoding="utf-8"))
@@ -3081,7 +3237,11 @@ def _validate_antigravity_parity_matrix(
                     f"parity_matrix_invalid: upstream.{int_field} must be a positive integer"
                 )
         pin_file = root / "harness" / "pact-pin.json"
-        if pin_file.is_file():
+        try:
+            pin_is_file = pin_file.is_file()
+        except (OSError, ValueError):
+            pin_is_file = False
+        if pin_is_file:
             try:
                 pin_info = load_pin(root)
             except VendorError:
@@ -3413,16 +3573,23 @@ def _validate_antigravity_parity_matrix(
             resolved_plugin_root = plugin_root
             if resolved_plugin_root is None and registry is not None:
                 reg_candidate = registry.source.parent.parent
-                if (reg_candidate / "hooks" / "hooks.json").is_file():
-                    resolved_plugin_root = reg_candidate
+                try:
+                    if (reg_candidate / "hooks" / "hooks.json").is_file():
+                        resolved_plugin_root = reg_candidate
+                except (OSError, ValueError):
+                    pass
             if resolved_plugin_root is None and allow_resolve_plugin_root:
                 resolved_plugin_root, _, _ = _resolve_validated_env_plugin_root(
                     harness_root=root
                 )
-            if (
-                resolved_plugin_root is not None
-                and (resolved_plugin_root / "hooks" / "hooks.json").is_file()
-            ):
+            try:
+                has_plugin_hooks_file = (
+                    resolved_plugin_root is not None
+                    and (resolved_plugin_root / "hooks" / "hooks.json").is_file()
+                )
+            except (OSError, ValueError):
+                has_plugin_hooks_file = False
+            if resolved_plugin_root is not None and has_plugin_hooks_file:
                 live_cov_inventory = read_antigravity_inventory()
                 try:
                     cov_report = evaluate_coverage(
@@ -3690,6 +3857,13 @@ def _resolve_validated_env_plugin_root(
             f"{_sanitize_diagnostic_text(raw_plugin_raw, bound=240)}",
             True,
         )
+    if raw_plugin_raw and _has_lone_surrogate(raw_plugin_raw):
+        return (
+            None,
+            "plugin root invalid: PACT_PLUGIN_ROOT must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_diagnostic_text(raw_plugin_raw, bound=240)}",
+            True,
+        )
     if any(ch != " " and ch.isspace() for ch in raw_plugin_raw):
         return (
             None,
@@ -3720,6 +3894,13 @@ def _resolve_validated_env_plugin_root(
             return (
                 None,
                 "plugin root invalid: PACT_PLUGIN_ROOT expands to unsafe control characters: "
+                f"{_sanitize_diagnostic_text(expanded_plugin_str, bound=240)}",
+                True,
+            )
+        if _has_lone_surrogate(expanded_plugin_str):
+            return (
+                None,
+                "plugin root invalid: PACT_PLUGIN_ROOT expands to lone UTF-16 surrogate characters: "
                 f"{_sanitize_diagnostic_text(expanded_plugin_str, bound=240)}",
                 True,
             )
@@ -3764,6 +3945,13 @@ def _resolve_validated_env_plugin_root(
                     f"{_sanitize_diagnostic_text(expanded_plugin_env_str, bound=240)}",
                     True,
                 )
+            if _has_lone_surrogate(expanded_plugin_env_str):
+                return (
+                    None,
+                    "plugin root invalid: PACT_PLUGIN_ROOT expands to lone UTF-16 surrogate characters: "
+                    f"{_sanitize_diagnostic_text(expanded_plugin_env_str, bound=240)}",
+                    True,
+                )
             if any(ch != " " and ch.isspace() for ch in expanded_plugin_env_str):
                 return (
                     None,
@@ -3802,7 +3990,7 @@ def _lstat_non_symlink_dir(
         st_result = os.lstat(path)
     except FileNotFoundError:
         st_result = None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return f"{label} cannot be inspected: {_sanitize_diagnostic_text(str(exc))}"
     if st_result is not None:
         if stat.S_ISLNK(st_result.st_mode):
@@ -3826,6 +4014,13 @@ def _validate_strict_dir_path(
         return (
             None,
             f"{label} must not contain NUL or control/bidi characters: "
+            f"{_sanitize_diagnostic_text(raw_text, bound=240)}",
+            raw_text,
+        )
+    if _has_lone_surrogate(raw_text):
+        return (
+            None,
+            f"{label} must not contain lone UTF-16 surrogate characters: "
             f"{_sanitize_diagnostic_text(raw_text, bound=240)}",
             raw_text,
         )
@@ -3864,6 +4059,13 @@ def _validate_strict_dir_path(
         return (
             None,
             f"expanded {label} must not contain NUL or control/bidi characters: "
+            f"{_sanitize_diagnostic_text(expanded_text, bound=240)}",
+            expanded_text,
+        )
+    if _has_lone_surrogate(expanded_text):
+        return (
+            None,
+            f"expanded {label} must not contain lone UTF-16 surrogate characters: "
             f"{_sanitize_diagnostic_text(expanded_text, bound=240)}",
             expanded_text,
         )
@@ -3959,8 +4161,10 @@ def _peek_antigravity_pinned_state_root(
         agy_home = Path(antigravity_home)
     else:
         raw_env_agy = environ.get("ANTIGRAVITY_CONFIG_DIR") or ""
-        if _has_unsafe_path_controls(raw_env_agy) or any(
-            ch != " " and ch.isspace() for ch in raw_env_agy
+        if (
+            _has_unsafe_path_controls(raw_env_agy)
+            or _has_lone_surrogate(raw_env_agy)
+            or any(ch != " " and ch.isspace() for ch in raw_env_agy)
         ):
             return None
         if raw_env_agy.strip() and raw_env_agy != raw_env_agy.lstrip():
@@ -3977,7 +4181,7 @@ def _peek_antigravity_pinned_state_root(
     try:
         if agy_home.is_symlink() or plugins_dir.is_symlink() or plugin_dir.is_symlink():
             return None
-    except OSError:
+    except (OSError, ValueError):
         return None
 
     dir_flags = (
@@ -4046,7 +4250,7 @@ def _peek_antigravity_pinned_state_root(
         st = os.lstat(normalized)
     except FileNotFoundError:
         return normalized
-    except OSError:
+    except (OSError, ValueError):
         return None
     if not stat.S_ISDIR(st.st_mode):
         return None
@@ -4074,6 +4278,14 @@ def _resolve_validated_state_root(
             return (
                 None,
                 "HOME must not contain NUL or control/bidi characters: "
+                f"{_sanitize_diagnostic_text(raw_home, bound=240)}",
+                raw_home,
+                "default",
+            )
+        if _has_lone_surrogate(raw_home):
+            return (
+                None,
+                "HOME must not contain lone UTF-16 surrogate characters: "
                 f"{_sanitize_diagnostic_text(raw_home, bound=240)}",
                 raw_home,
                 "default",
@@ -4128,6 +4340,14 @@ def _resolve_validated_state_root(
             validated_home_text,
             "default",
         )
+    if _has_lone_surrogate(validated_home_text):
+        return (
+            None,
+            "HOME must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_diagnostic_text(validated_home_text, bound=240)}",
+            validated_home_text,
+            "default",
+        )
     if any(ch != " " and ch.isspace() for ch in validated_home_text):
         return (
             None,
@@ -4161,6 +4381,14 @@ def _resolve_validated_state_root(
         return (
             None,
             "resolved state root must not contain NUL or control/bidi characters: "
+            f"{_sanitize_diagnostic_text(resolved_text, bound=240)}",
+            resolved_text,
+            resolved.source,
+        )
+    if _has_lone_surrogate(resolved_text):
+        return (
+            None,
+            "resolved state root must not contain lone UTF-16 surrogate characters: "
             f"{_sanitize_diagnostic_text(resolved_text, bound=240)}",
             resolved_text,
             resolved.source,
@@ -4242,6 +4470,12 @@ def _validate_antigravity_cli_path(
             f"{field_name} must not contain NUL or control/bidi characters: "
             f"{_sanitize_diagnostic_text(raw_text, bound=240)}",
         )
+    if _has_lone_surrogate(raw_text):
+        return (
+            None,
+            f"{field_name} must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_diagnostic_text(raw_text, bound=240)}",
+        )
     if any(ch != " " and ch.isspace() for ch in raw_text):
         return (
             None,
@@ -4272,6 +4506,12 @@ def _validate_antigravity_cli_path(
             f"{field_name} must not contain NUL or control/bidi characters: "
             f"{_sanitize_diagnostic_text(expanded_text, bound=240)}",
         )
+    if _has_lone_surrogate(expanded_text):
+        return (
+            None,
+            f"{field_name} must not contain lone UTF-16 surrogate characters: "
+            f"{_sanitize_diagnostic_text(expanded_text, bound=240)}",
+        )
     if any(ch != " " and ch.isspace() for ch in expanded_text):
         return (
             None,
@@ -4285,7 +4525,7 @@ def _validate_antigravity_cli_path(
         )
     try:
         expanded_is_symlink = expanded.is_symlink()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return (
             None,
             f"{field_name} cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
@@ -4304,6 +4544,12 @@ def _validate_antigravity_cli_path(
                 return (
                     None,
                     f"{field_name} resolved path must not contain NUL or control/bidi characters: "
+                    f"{_sanitize_diagnostic_text(norm_text, bound=240)}",
+                )
+            if _has_lone_surrogate(norm_text):
+                return (
+                    None,
+                    f"{field_name} resolved path must not contain lone UTF-16 surrogate characters: "
                     f"{_sanitize_diagnostic_text(norm_text, bound=240)}",
                 )
             if any(ch != " " and ch.isspace() for ch in norm_text):
@@ -4326,7 +4572,7 @@ def _validate_antigravity_cli_path(
                     f"{field_name} install path must not be a symlink: "
                     f"{_sanitize_path_display(str(current), bound=240)}",
                 )
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return (
             None,
             f"{field_name} cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
@@ -4404,6 +4650,12 @@ def _preflight_antigravity_install_args(
                     "ANTIGRAVITY_CONFIG_DIR must not contain NUL or control/bidi characters: "
                     f"{_sanitize_diagnostic_text(raw_env_agy_home, bound=240)}",
                 )
+            if _has_lone_surrogate(raw_env_agy_home):
+                return (
+                    None,
+                    "ANTIGRAVITY_CONFIG_DIR must not contain lone UTF-16 surrogate characters: "
+                    f"{_sanitize_diagnostic_text(raw_env_agy_home, bound=240)}",
+                )
             if any(ch != " " and ch.isspace() for ch in raw_env_agy_home):
                 return (
                     None,
@@ -4451,7 +4703,7 @@ def _preflight_antigravity_install_args(
             return None, plugin_err or "--plugin-root is invalid"
         try:
             plugin_is_dir = norm_plugin.is_dir()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return None, f"--plugin-root cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}"
         if not plugin_is_dir:
             return (
@@ -4480,6 +4732,12 @@ def _preflight_antigravity_install_args(
                 "PACT_PLUGIN_ROOT must not contain NUL or control/bidi characters: "
                 f"{_sanitize_diagnostic_text(raw_env_plugin_root, bound=240)}",
             )
+        if _has_lone_surrogate(raw_env_plugin_root):
+            return (
+                None,
+                "PACT_PLUGIN_ROOT must not contain lone UTF-16 surrogate characters: "
+                f"{_sanitize_diagnostic_text(raw_env_plugin_root, bound=240)}",
+            )
         if any(ch != " " and ch.isspace() for ch in raw_env_plugin_root):
             return (
                 None,
@@ -4494,7 +4752,7 @@ def _preflight_antigravity_install_args(
                 return None, plugin_err or "PACT_PLUGIN_ROOT is invalid"
             try:
                 plugin_is_dir = norm_plugin.is_dir()
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 return (
                     None,
                     f"PACT_PLUGIN_ROOT cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
@@ -4532,6 +4790,12 @@ def _preflight_antigravity_install_args(
             return (
                 None,
                 "stateRoot must not contain NUL or control/bidi characters: "
+                f"{_sanitize_diagnostic_text(raw_sr_str, bound=240)}",
+            )
+        if _has_lone_surrogate(raw_sr_str):
+            return (
+                None,
+                "stateRoot must not contain lone UTF-16 surrogate characters: "
                 f"{_sanitize_diagnostic_text(raw_sr_str, bound=240)}",
             )
         if any(ch != " " and ch.isspace() for ch in raw_sr_str):
@@ -4670,7 +4934,7 @@ def _preflight_antigravity_venv_state(
             include_mcp=not getattr(args, "no_mcp", False),
             include_skills=not getattr(args, "no_skills", False),
         )
-    except (AntigravityInstallError, OSError) as exc:
+    except (AntigravityInstallError, OSError, ValueError) as exc:
         return None, _sanitize_diagnostic_text(str(exc), bound=1024)
 
     if normalized.state_root is not None:
@@ -4686,7 +4950,15 @@ def _preflight_antigravity_venv_state(
         assert_non_symlink_config_path(default_state, "stateRoot")
     except AntigravityInstallError as exc:
         return None, _sanitize_diagnostic_text(str(exc), bound=1024)
-    if default_state.exists() and not default_state.is_dir():
+    try:
+        default_exists = default_state.exists()
+        default_is_dir = default_state.is_dir() if default_exists else False
+    except (OSError, ValueError) as exc:
+        return (
+            None,
+            f"stateRoot cannot be inspected: {_sanitize_diagnostic_text(str(exc), bound=1024)}",
+        )
+    if default_exists and not default_is_dir:
         return (
             None,
             f"stateRoot {_sanitize_path_display(str(default_state), bound=240)} exists and is not a directory",
@@ -4837,6 +5109,13 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
             if _has_unsafe_path_controls(raw_env_agy_home):
                 print(
                     "pact: ANTIGRAVITY_CONFIG_DIR must not contain NUL or control/bidi characters: "
+                    f"{_sanitize_diagnostic_text(raw_env_agy_home, bound=240)}",
+                    file=sys.stderr,
+                )
+                return EXIT_PROBLEM
+            if _has_lone_surrogate(raw_env_agy_home):
+                print(
+                    "pact: ANTIGRAVITY_CONFIG_DIR must not contain lone UTF-16 surrogate characters: "
                     f"{_sanitize_diagnostic_text(raw_env_agy_home, bound=240)}",
                     file=sys.stderr,
                 )

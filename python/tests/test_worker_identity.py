@@ -29,6 +29,8 @@ def tree(tmp_path: Path, marker: str = "A") -> Path:
 
 
 def test_the_digest_is_stable_and_changes_with_the_tree(tmp_path: Path) -> None:
+    import sys
+
     root = tree(tmp_path)
     first = worker_identity.tree_digest(root)
     assert worker_identity.tree_digest(root) == first
@@ -37,6 +39,25 @@ def test_the_digest_is_stable_and_changes_with_the_tree(tmp_path: Path) -> None:
     assert second != first
     # The stat-first path must notice the change through the stamp, not a cache.
     assert worker_identity.tree_stamp(root) != ()
+
+    # R103-SEC-N1: real POSIX non-UTF-8 surrogateescape filename under hooks/ hashes
+    # deterministically via os.fsencode() without raising UnicodeEncodeError.
+    bad_file: Path | None = root / "hooks" / os.fsdecode(b"bad-\xff.py")
+    try:
+        bad_file.write_bytes(b"# non-utf8 filename\n")
+    except OSError:
+        assert not sys.platform.startswith("linux")
+        bad_file = None
+    if bad_file is not None:
+        worker_identity.clear_cache()
+        non_utf8_digest_1 = worker_identity.digest_of(root)
+        non_utf8_digest_2 = worker_identity.digest_of(root)
+        assert non_utf8_digest_1 == non_utf8_digest_2
+        assert len(non_utf8_digest_1) == 64
+        assert non_utf8_digest_1 != second
+        assert worker_identity.tree_digest(root) == non_utf8_digest_1
+        bad_file.write_bytes(b"# updated non-utf8 filename\n")
+        assert worker_identity.digest_of(root) != non_utf8_digest_1
 
 
 def test_the_digest_covers_hooks_json(tmp_path: Path) -> None:
@@ -230,6 +251,23 @@ def test_an_unreadable_file_is_treated_as_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tree(tmp_path)
+    worker_identity.clear_cache()
+
+    # R103-SEC-N1: non-surrogateescape lone high surrogate in relative path raises
+    # TreeUnstableError cleanly instead of raw UnicodeEncodeError.
+    real_file = root / "hooks" / "hooks.json"
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            worker_identity,
+            "_entries",
+            lambda _root: (("hooks/bad-\ud800.py", real_file),),
+        )
+        with pytest.raises(
+            worker_identity.TreeUnstableError, match="cannot encode relative path"
+        ) as enc_exc:
+            worker_identity.digest_of(root)
+    assert "\ud800" not in str(enc_exc.value)
+
     worker_identity.clear_cache()
 
     def boom(self: Path) -> bytes:

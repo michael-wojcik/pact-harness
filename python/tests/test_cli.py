@@ -6852,6 +6852,140 @@ def test_r29_s3_doctor_validates_hooks_json_handlers_and_shell_syntax(
     assert len(doc_grp["antigravity_plugin"]["hooks_events"]) == 6
     assert doc_grp["antigravity_plugin"]["hook_shim_ok"] is True
 
+    # 4) R103-SEC-S1 Part 2: untrusted mcp_config.json (env.PYTHONPATH, env.ANTIGRAVITY_PLUGIN_ROOT)
+    #    and hooks.json (command) carrying JSON-escaped lone surrogates (\uD800) produce clean
+    #    structured doctor findings in both --json and text modes (zero UnicodeEncodeError
+    #    traceback, zero raw surrogate leaked in text or decoded JSON).
+    from unittest import mock as _mock_r103_cli
+    from pact_harness import cli_antigravity as _cli_ag_r103
+
+    def _assert_no_raw_surrogates_in_json(obj: Any, ctx: str) -> None:
+        if isinstance(obj, str):
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in obj), (ctx, obj)
+        elif isinstance(obj, dict):
+            for k, v in obj.items():
+                _assert_no_raw_surrogates_in_json(k, ctx)
+                _assert_no_raw_surrogates_in_json(v, ctx)
+        elif isinstance(obj, list):
+            for item in obj:
+                _assert_no_raw_surrogates_in_json(item, ctx)
+
+    mcp_path_r103 = plugin_dir / "mcp_config.json"
+    base_mcp_doc = {
+        "mcpServers": {
+            "pact": {
+                "command": sys.executable,
+                "args": ["-P", "-m", "pact_harness", "mcp", "serve", "--adapter", "antigravity"],
+                "env": {},
+            }
+        }
+    }
+    try:
+        for env_case, raw_env_json in (
+            ("PYTHONPATH", '{"PYTHONPATH":"/tmp/p\\uD800"}'),
+            ("ANTIGRAVITY_PLUGIN_ROOT", '{"ANTIGRAVITY_PLUGIN_ROOT":"/tmp/p\\uD800"}'),
+        ):
+            mcp_raw = (
+                json.dumps(base_mcp_doc).replace('"env": {}', f'"env": {raw_env_json}') + "\n"
+            )
+            mcp_path_r103.write_text(mcp_raw, encoding="utf-8")
+            rc_mj = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_mj = capsys.readouterr()
+            assert rc_mj == cli.EXIT_PROBLEM, (env_case, cap_mj)
+            assert "Traceback" not in cap_mj.err, (env_case, cap_mj.err)
+            assert "\\ud800" not in cap_mj.out.lower(), (env_case, cap_mj.out)
+            doc_mj = json.loads(cap_mj.out)
+            _assert_no_raw_surrogates_in_json(doc_mj, f"mcp_json:{env_case}")
+            assert any(
+                err.startswith("antigravity_mcp_env_unsafe:") and env_case in err
+                for err in doc_mj["errors"]
+            ), (env_case, doc_mj["errors"])
+
+            rc_mt = cli.main(["doctor", "--adapter", "antigravity"])
+            cap_mt = capsys.readouterr()
+            assert rc_mt == cli.EXIT_PROBLEM, (env_case, cap_mt)
+            assert "Traceback" not in cap_mt.err, (env_case, cap_mt.err)
+            assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in cap_mt.out + cap_mt.err), (
+                env_case,
+                cap_mt,
+            )
+            assert "antigravity_mcp_env_unsafe:" in cap_mt.out, (env_case, cap_mt.out)
+    finally:
+        if mcp_path_r103.exists():
+            mcp_path_r103.unlink()
+
+    for hook_case, raw_cmd_json in (
+        ("direct_shim_d800", '"/tmp/p\\uD800/scripts/pact-hook.py --event SessionStart"'),
+        ("py_shim_d800", '"python3 /tmp/p\\uD800/scripts/pact-hook.py --event SessionStart"'),
+    ):
+        tweaked_h = json.loads(orig_hooks_text)
+        tweaked_h["pact-harness"]["SessionStart"] = [
+            {"type": "command", "command": "__SUR_CMD_PLACEHOLDER__"}
+        ]
+        raw_hooks_sur = (
+            json.dumps(tweaked_h).replace('"__SUR_CMD_PLACEHOLDER__"', raw_cmd_json) + "\n"
+        )
+        hooks_path.write_text(raw_hooks_sur, encoding="utf-8")
+        rc_hj = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_hj = capsys.readouterr()
+        assert rc_hj == cli.EXIT_PROBLEM, (hook_case, cap_hj)
+        assert "Traceback" not in cap_hj.err, (hook_case, cap_hj.err)
+        assert "\\ud800" not in cap_hj.out.lower(), (hook_case, cap_hj.out)
+        doc_hj = json.loads(cap_hj.out)
+        _assert_no_raw_surrogates_in_json(doc_hj, f"hooks_json:{hook_case}")
+        assert any(
+            err.startswith("antigravity_hooks_invalid:") and "SessionStart" in err
+            for err in doc_hj["errors"]
+        ), (hook_case, doc_hj["errors"])
+
+        rc_ht = cli.main(["doctor", "--adapter", "antigravity"])
+        cap_ht = capsys.readouterr()
+        assert rc_ht == cli.EXIT_PROBLEM, (hook_case, cap_ht)
+        assert "Traceback" not in cap_ht.err, (hook_case, cap_ht.err)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in cap_ht.out + cap_ht.err), (
+            hook_case,
+            cap_ht,
+        )
+        assert "antigravity_hooks_invalid:" in cap_ht.out, (hook_case, cap_ht.out)
+
+    # Direct unit checks for defense-in-depth (OSError, ValueError) catches on
+    # _is_plugin_hook_shim_token and _validate_antigravity_mcp_env.
+    assert (
+        _cli_ag_r103._is_plugin_hook_shim_token(
+            "/tmp/p\ud800/scripts/pact-hook.py", plugin_dir
+        )
+        is False
+    )
+    with _mock_r103_cli.patch.object(
+        Path,
+        "is_symlink",
+        side_effect=UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed"),
+    ):
+        assert (
+            _cli_ag_r103._is_plugin_hook_shim_token(str(shim_path), plugin_dir)
+            is False
+        )
+    with _mock_r103_cli.patch.object(
+        Path,
+        "is_dir",
+        side_effect=UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed"),
+    ):
+        pp_err = _cli_ag_r103._validate_antigravity_mcp_env(
+            {"PYTHONPATH": "/tmp/clean-pp"}, plugin_dir=plugin_dir
+        )
+        assert pp_err is not None and "cannot be inspected" in pp_err
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in pp_err)
+    with _mock_r103_cli.patch.object(
+        _cli_ag_r103.os,
+        "lstat",
+        side_effect=UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed"),
+    ):
+        pr_err = _cli_ag_r103._validate_antigravity_mcp_env(
+            {"ANTIGRAVITY_PLUGIN_ROOT": str(plugin_dir)}, plugin_dir=plugin_dir
+        )
+        assert pr_err is not None and "cannot be inspected" in pr_err
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in pr_err)
+
 
 def test_r29_s3_doctor_verifies_hook_shim_nofollow_and_nonempty(
     tmp_path: Path,

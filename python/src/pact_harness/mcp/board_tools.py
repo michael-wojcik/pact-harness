@@ -21,6 +21,7 @@ from typing import Any
 from ..adapters.registry import normalize_adapter_id
 from ..paths import resolve_state_root
 from .board import Board, BoardError
+from .board_journal import _scrub_json_surrogates
 
 _CONTEXT_PROPERTIES: dict[str, Any] = {
     "project_dir": {"type": "string", "minLength": 1},
@@ -304,7 +305,7 @@ def _validate_json(value: Any, path: str) -> None:
 
 
 def _result(payload: Mapping[str, Any], *, is_error: bool = False) -> dict[str, Any]:
-    structured = dict(payload)
+    structured = _scrub_json_surrogates(dict(payload))
     return {
         "content": [{"type": "text", "text": json.dumps(structured, indent=2, sort_keys=True, allow_nan=False)}],
         "structuredContent": structured,
@@ -347,9 +348,10 @@ def _board_namespace(options: Any) -> str:
     if (adapter_id is not None and not isinstance(adapter_id, str)) or (
         adapter_id not in _ADAPTER_BOARD_NAMESPACES
     ):
+        safe_adapter = _scrub_json_surrogates(adapter_id)
         raise BoardError(
             "invalid_namespace",
-            f"unsupported adapter for MCP board namespace: {adapter_id!r}",
+            f"unsupported adapter for MCP board namespace: {safe_adapter!r}",
         )
     return _ADAPTER_BOARD_NAMESPACES[adapter_id]
 

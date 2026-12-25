@@ -188,7 +188,12 @@ def default_antigravity_socket_path(
 
 def _socket_path_too_long(socket_path: Path) -> bool:
     """True when ``socket_path`` exceeds the portable AF_UNIX sun_path byte budget."""
-    return len(os.fsencode(str(socket_path))) > _AF_UNIX_MAX_PATH_BYTES
+    raw = str(socket_path)
+    try:
+        encoded = os.fsencode(raw)
+    except UnicodeEncodeError:
+        encoded = scrub_surrogates(raw).encode("utf-8")
+    return len(encoded) > _AF_UNIX_MAX_PATH_BYTES
 
 
 def _canonical_warm_socket_for_fd(

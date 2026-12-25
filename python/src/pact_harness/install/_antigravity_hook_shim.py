@@ -116,12 +116,16 @@ def _resolve_safe_home() -> Path:
             raise ValueError("HOME is empty or whitespace")
         if "\x00" in os_home or _UNSAFE_PATH_CONTROL_RE.search(os_home):
             raise ValueError("HOME contains unsafe control characters")
+        if _LONE_SURROGATE_RE.search(os_home):
+            raise ValueError("HOME contains lone UTF-16 surrogate characters")
         if not Path(os_home).is_absolute():
             raise ValueError(f"home directory {os_home!r} is not absolute")
     resolved = Path.home()
     resolved_str = str(resolved)
     if "\x00" in resolved_str or _UNSAFE_PATH_CONTROL_RE.search(resolved_str):
         raise ValueError("home directory contains unsafe control characters")
+    if _LONE_SURROGATE_RE.search(resolved_str):
+        raise ValueError("home directory contains lone UTF-16 surrogate characters")
     if _has_non_ascii_whitespace(resolved_str):
         raise ValueError("home directory contains non-ASCII-space whitespace")
     if not resolved.is_absolute():
@@ -132,6 +136,8 @@ def _resolve_safe_home() -> Path:
 def _expand_tilde_strict(raw_val: str) -> Path:
     if "\x00" in raw_val or _UNSAFE_PATH_CONTROL_RE.search(raw_val):
         raise ValueError("path contains unsafe control characters")
+    if _LONE_SURROGATE_RE.search(raw_val):
+        raise ValueError("path contains lone UTF-16 surrogate characters")
     if _has_non_ascii_whitespace(raw_val):
         raise ValueError("path contains non-ASCII-space whitespace")
     if raw_val == "~":
@@ -146,6 +152,7 @@ def _expand_tilde_strict(raw_val: str) -> Path:
         if (
             "\x00" in expanded_str
             or _UNSAFE_PATH_CONTROL_RE.search(expanded_str)
+            or _LONE_SURROGATE_RE.search(expanded_str)
             or _has_non_ascii_whitespace(expanded_str)
             or expanded_str.startswith("~")
             or not expanded.is_absolute()
@@ -156,14 +163,18 @@ def _expand_tilde_strict(raw_val: str) -> Path:
 
 
 def _safe_expand_config_path(raw_val: str) -> Path | None:
-    if _has_non_ascii_whitespace(raw_val):
+    if _has_non_ascii_whitespace(raw_val) or _LONE_SURROGATE_RE.search(raw_val):
         return None
     try:
         expanded = _expand_tilde_strict(raw_val)
         expanded_str = str(expanded)
     except (OSError, RuntimeError, ValueError):
         return None
-    if _UNSAFE_PATH_CONTROL_RE.search(expanded_str) or _has_non_ascii_whitespace(expanded_str):
+    if (
+        _UNSAFE_PATH_CONTROL_RE.search(expanded_str)
+        or _LONE_SURROGATE_RE.search(expanded_str)
+        or _has_non_ascii_whitespace(expanded_str)
+    ):
         return None
     try:
         resolved_parent = (
@@ -173,7 +184,11 @@ def _safe_expand_config_path(raw_val: str) -> Path | None:
         return None
     if resolved_parent is not None:
         parent_str = str(resolved_parent)
-        if _UNSAFE_PATH_CONTROL_RE.search(parent_str) or _has_non_ascii_whitespace(parent_str):
+        if (
+            _UNSAFE_PATH_CONTROL_RE.search(parent_str)
+            or _LONE_SURROGATE_RE.search(parent_str)
+            or _has_non_ascii_whitespace(parent_str)
+        ):
             return None
     return expanded
 
@@ -302,7 +317,7 @@ def _valid_python_setting(value: object) -> bool:
         return True
     if not isinstance(value, str):
         return False
-    if _UNSAFE_PATH_CONTROL_RE.search(value):
+    if _UNSAFE_PATH_CONTROL_RE.search(value) or _LONE_SURROGATE_RE.search(value):
         return False
     if any(ch != " " and ch.isspace() for ch in value):
         return False
@@ -320,7 +335,7 @@ def _valid_python_setting(value: object) -> bool:
             expanded_str = str(expanded)
         except (OSError, RuntimeError, ValueError):
             return False
-        if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):
+        if _UNSAFE_PATH_CONTROL_RE.search(expanded_str) or _LONE_SURROGATE_RE.search(expanded_str):
             return False
         if any(ch != " " and ch.isspace() for ch in expanded_str):
             return False
@@ -348,11 +363,12 @@ def _valid_python_setting(value: object) -> bool:
             try:
                 resolved = Path(candidate).resolve()
                 resolved_st = os.lstat(resolved)
+                is_exec = os.access(resolved, os.X_OK)
             except (OSError, ValueError, RuntimeError):
                 return False
             if (
                 not stat.S_ISREG(resolved_st.st_mode)
-                or not os.access(resolved, os.X_OK)
+                or not is_exec
                 or (os.name != "nt" and (resolved_st.st_mode & 0o111) == 0)
                 or not _BARE_PYTHON_EXE_RE.fullmatch(resolved.name)
             ):
@@ -401,6 +417,8 @@ def _validate_cli_overrides(argv: list[str]) -> str | None:
         ) = override_flags[flag]
         if _UNSAFE_PATH_CONTROL_RE.search(raw_val):
             return f"{label} contains unsafe control characters"
+        if _LONE_SURROGATE_RE.search(raw_val):
+            return f"{label} contains lone UTF-16 surrogate characters"
         if any(ch != " " and ch.isspace() for ch in raw_val):
             return f"{label} contains non-ASCII-space whitespace"
         if not raw_val.strip():
@@ -420,6 +438,8 @@ def _validate_cli_overrides(argv: list[str]) -> str | None:
             return f"invalid {label} path"
         if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):
             return f"refusing unsafe expanded {label} path"
+        if _LONE_SURROGATE_RE.search(expanded_str):
+            return f"refusing lone UTF-16 surrogate in expanded {label} path"
         if any(ch != " " and ch.isspace() for ch in expanded_str):
             return f"refusing non-ASCII-space whitespace in expanded {label} path"
         if reject_dots and _has_dot_segments(expanded_str):
@@ -432,7 +452,7 @@ def _validate_cli_overrides(argv: list[str]) -> str | None:
                     return f"{label} path is a symlink"
                 if reject_parent_symlink and expanded.parent.is_symlink():
                     return f"{label} parent path is a symlink"
-            except OSError:
+            except (OSError, ValueError):
                 return f"invalid {label} path"
     return None
 
@@ -450,7 +470,7 @@ def _valid_optional_path(
         return True
     if not isinstance(value, str):
         return False
-    if _UNSAFE_PATH_CONTROL_RE.search(value):
+    if _UNSAFE_PATH_CONTROL_RE.search(value) or _LONE_SURROGATE_RE.search(value):
         return False
     if any(ch != " " and ch.isspace() for ch in value):
         return False
@@ -465,7 +485,7 @@ def _valid_optional_path(
         expanded_str = str(expanded)
     except (OSError, RuntimeError, ValueError):
         return False
-    if _UNSAFE_PATH_CONTROL_RE.search(expanded_str):
+    if _UNSAFE_PATH_CONTROL_RE.search(expanded_str) or _LONE_SURROGATE_RE.search(expanded_str):
         return False
     if any(ch != " " and ch.isspace() for ch in expanded_str):
         return False
@@ -479,7 +499,7 @@ def _valid_optional_path(
                 return False
             if reject_parent_symlink and expanded.parent.is_symlink():
                 return False
-        except OSError:
+        except (OSError, ValueError):
             return False
     return True
 
@@ -491,8 +511,10 @@ def _stdlib_pretooluse_enforced(config_path: Path) -> bool:
         parent_str = str(config_path.parent)
         if (
             _UNSAFE_PATH_CONTROL_RE.search(cfg_str)
+            or _LONE_SURROGATE_RE.search(cfg_str)
             or _has_non_ascii_whitespace(cfg_str)
             or _UNSAFE_PATH_CONTROL_RE.search(parent_str)
+            or _LONE_SURROGATE_RE.search(parent_str)
             or _has_non_ascii_whitespace(parent_str)
         ):
             return True
@@ -500,6 +522,7 @@ def _stdlib_pretooluse_enforced(config_path: Path) -> bool:
             resolved_parent_str = str(config_path.resolve().parent)
             if (
                 _UNSAFE_PATH_CONTROL_RE.search(resolved_parent_str)
+                or _LONE_SURROGATE_RE.search(resolved_parent_str)
                 or _has_non_ascii_whitespace(resolved_parent_str)
             ):
                 return True
@@ -529,114 +552,114 @@ def _stdlib_pretooluse_enforced(config_path: Path) -> bool:
         if len(raw_bytes) > _MAX_CONFIG_BYTES:
             return True
         raw = json.loads(raw_bytes.decode("utf-8"))
-    except Exception:
-        return True
-    if not isinstance(raw, dict):
-        return True
-    raw_mode = raw.get("mode", "shadow")
-    if not isinstance(raw_mode, str) or raw_mode not in _VALID_MODES:
-        return True
+        if not isinstance(raw, dict):
+            return True
+        raw_mode = raw.get("mode", "shadow")
+        if not isinstance(raw_mode, str) or raw_mode not in _VALID_MODES:
+            return True
 
-    if "defaultRole" in raw:
-        raw_role = raw["defaultRole"]
-    elif "default_role" in raw:
-        raw_role = raw["default_role"]
-    else:
-        raw_role = "unknown"
-    if not isinstance(raw_role, str) or raw_role not in _VALID_ROLES:
-        return True
+        if "defaultRole" in raw:
+            raw_role = raw["defaultRole"]
+        elif "default_role" in raw:
+            raw_role = raw["default_role"]
+        else:
+            raw_role = "unknown"
+        if not isinstance(raw_role, str) or raw_role not in _VALID_ROLES:
+            return True
 
-    raw_gates = raw.get("gates")
-    if raw_gates is None:
-        raw_gates = {}
-    if not isinstance(raw_gates, dict):
-        return True
-    normalized_gates: dict[str, str] = {}
-    for gate_name, gate_mode in raw_gates.items():
-        if (
-            not isinstance(gate_name, str)
-            or not gate_name.strip()
-            or not isinstance(gate_mode, str)
-            or gate_mode not in _VALID_MODES
+        raw_gates = raw.get("gates")
+        if raw_gates is None:
+            raw_gates = {}
+        if not isinstance(raw_gates, dict):
+            return True
+        normalized_gates: dict[str, str] = {}
+        for gate_name, gate_mode in raw_gates.items():
+            if (
+                not isinstance(gate_name, str)
+                or not gate_name.strip()
+                or not isinstance(gate_mode, str)
+                or gate_mode not in _VALID_MODES
+            ):
+                return True
+            normalized_gates[gate_name.strip()] = gate_mode
+
+        if "enforceGates" in raw:
+            raw_enforced = raw["enforceGates"]
+        elif "enforce_gates" in raw:
+            raw_enforced = raw["enforce_gates"]
+        else:
+            raw_enforced = list(_DEFAULT_ENFORCE_GATES)
+        if raw_enforced is None:
+            normalized_enforced: tuple[str, ...] = ()
+        elif isinstance(raw_enforced, list):
+            enforced_items: list[str] = []
+            for gate_item in raw_enforced:
+                if not isinstance(gate_item, str) or not gate_item.strip():
+                    return True
+                enforced_items.append(gate_item.strip())
+            normalized_enforced = tuple(enforced_items)
+        else:
+            return True
+
+        raw_plugin_root = raw["pluginRoot"] if "pluginRoot" in raw else raw.get("plugin_root")
+        if not _valid_optional_path(
+            raw_plugin_root,
+            reject_dot_segments=True,
+            reject_symlink=True,
+            require_absolute=True,
         ):
             return True
-        normalized_gates[gate_name.strip()] = gate_mode
-
-    if "enforceGates" in raw:
-        raw_enforced = raw["enforceGates"]
-    elif "enforce_gates" in raw:
-        raw_enforced = raw["enforce_gates"]
-    else:
-        raw_enforced = list(_DEFAULT_ENFORCE_GATES)
-    if raw_enforced is None:
-        normalized_enforced: tuple[str, ...] = ()
-    elif isinstance(raw_enforced, list):
-        enforced_items: list[str] = []
-        for gate_item in raw_enforced:
-            if not isinstance(gate_item, str) or not gate_item.strip():
-                return True
-            enforced_items.append(gate_item.strip())
-        normalized_enforced = tuple(enforced_items)
-    else:
-        return True
-
-    raw_plugin_root = raw["pluginRoot"] if "pluginRoot" in raw else raw.get("plugin_root")
-    if not _valid_optional_path(
-        raw_plugin_root,
-        reject_dot_segments=True,
-        reject_symlink=True,
-        require_absolute=True,
-    ):
-        return True
-    raw_state_root = raw["stateRoot"] if "stateRoot" in raw else raw.get("state_root")
-    if not _valid_optional_path(
-        raw_state_root,
-        reject_dot_segments=True,
-        reject_symlink=True,
-        require_absolute=True,
-    ):
-        return True
-    raw_warm_socket = raw["warmSocket"] if "warmSocket" in raw else raw.get("warm_socket")
-    if not _valid_optional_path(
-        raw_warm_socket,
-        reject_dot_segments=True,
-        reject_symlink=True,
-        require_absolute=True,
-        reject_parent_symlink=True,
-    ):
-        return True
-    raw_python = raw.get("python")
-    if not _valid_python_setting(raw_python):
-        return True
-    if "warmWorker" in raw:
-        raw_warm_worker = raw["warmWorker"]
-    elif "warm_worker" in raw:
-        raw_warm_worker = raw["warm_worker"]
-    else:
-        raw_warm_worker = True
-    if raw_warm_worker is not None and not isinstance(raw_warm_worker, bool):
-        return True
-
-    if raw_mode == "off":
-        return False
-    candidates = (
-        set(_MATRIX_GATE_IDS)
-        | set(normalized_gates)
-        | set(normalized_enforced)
-        | {_HARNESS_FAILURE_RULE}
-    )
-    for gate in candidates:
-        if gate in normalized_gates:
-            effective = normalized_gates[gate]
-        elif raw_mode == "enforce":
-            effective = "enforce"
-        elif gate in normalized_enforced:
-            effective = "enforce"
-        else:
-            effective = "shadow"
-        if effective == "enforce":
+        raw_state_root = raw["stateRoot"] if "stateRoot" in raw else raw.get("state_root")
+        if not _valid_optional_path(
+            raw_state_root,
+            reject_dot_segments=True,
+            reject_symlink=True,
+            require_absolute=True,
+        ):
             return True
-    return False
+        raw_warm_socket = raw["warmSocket"] if "warmSocket" in raw else raw.get("warm_socket")
+        if not _valid_optional_path(
+            raw_warm_socket,
+            reject_dot_segments=True,
+            reject_symlink=True,
+            require_absolute=True,
+            reject_parent_symlink=True,
+        ):
+            return True
+        raw_python = raw.get("python")
+        if not _valid_python_setting(raw_python):
+            return True
+        if "warmWorker" in raw:
+            raw_warm_worker = raw["warmWorker"]
+        elif "warm_worker" in raw:
+            raw_warm_worker = raw["warm_worker"]
+        else:
+            raw_warm_worker = True
+        if raw_warm_worker is not None and not isinstance(raw_warm_worker, bool):
+            return True
+
+        if raw_mode == "off":
+            return False
+        candidates = (
+            set(_MATRIX_GATE_IDS)
+            | set(normalized_gates)
+            | set(normalized_enforced)
+            | {_HARNESS_FAILURE_RULE}
+        )
+        for gate in candidates:
+            if gate in normalized_gates:
+                effective = normalized_gates[gate]
+            elif raw_mode == "enforce":
+                effective = "enforce"
+            elif gate in normalized_enforced:
+                effective = "enforce"
+            else:
+                effective = "shadow"
+            if effective == "enforce":
+                return True
+        return False
+    except Exception:
+        return True
 
 
 def _scrub_surrogates(text: str) -> str:
@@ -727,29 +750,39 @@ def main() -> int:
             event_hint if event_hint in _VALID_EVENTS else _peek_event_from_stdin()
         )
         if resolved_event == "PreToolUse":
-            override_error = _validate_cli_overrides(raw_argv)
-            if (
-                effective_config_path is None
-                or override_error is not None
-                or _stdlib_pretooluse_enforced(effective_config_path)
-            ):
-                safe_override = (
-                    _scrub_surrogates(override_error)
-                    if override_error is not None
-                    else None
-                )
-                detail_text = (
-                    f"{safe_override} ({safe_detail})"
-                    if safe_override is not None
-                    else safe_detail
-                )
+            try:
+                override_error = _validate_cli_overrides(raw_argv)
+                if (
+                    effective_config_path is None
+                    or override_error is not None
+                    or _stdlib_pretooluse_enforced(effective_config_path)
+                ):
+                    safe_override = (
+                        _scrub_surrogates(override_error)
+                        if override_error is not None
+                        else None
+                    )
+                    detail_text = (
+                        f"{safe_override} ({safe_detail})"
+                        if safe_override is not None
+                        else safe_detail
+                    )
+                    return _emit(
+                        {
+                            "decision": "deny",
+                            "reason": f"PACT harness unavailable: {detail_text}"[:_MAX_REASON_CHARS],
+                        }
+                    )
+                return _emit({"decision": "allow"})
+            except Exception as fallback_exc:
                 return _emit(
                     {
                         "decision": "deny",
-                        "reason": f"PACT harness unavailable: {detail_text}"[:_MAX_REASON_CHARS],
+                        "reason": (
+                            f"PACT harness unavailable: {_sanitize_error_detail(fallback_exc)}"
+                        )[:_MAX_REASON_CHARS],
                     }
                 )
-            return _emit({"decision": "allow"})
         if resolved_event == "Stop":
             return _emit({"decision": "allow"})
         return _emit({})

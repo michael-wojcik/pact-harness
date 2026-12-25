@@ -199,9 +199,14 @@ def _new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+def _has_lone_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
 def _validate_namespace(namespace: str) -> str:
     if not isinstance(namespace, str) or namespace not in _VALID_NAMESPACES:
-        raise BoardError("invalid_namespace", f"unsupported board namespace: {namespace!r}")
+        safe_namespace = _scrub_json_surrogates(namespace)
+        raise BoardError("invalid_namespace", f"unsupported board namespace: {safe_namespace!r}")
     return namespace
 
 
@@ -219,6 +224,11 @@ def _canonical_project(
         project_dir = str(project_dir)
     if not isinstance(project_dir, str) or not project_dir:
         raise BoardError("invalid_project", "project_dir is required")
+    if _has_lone_surrogate(project_dir):
+        raise BoardError(
+            "invalid_project",
+            "project_dir must be valid UTF-8 without lone surrogates",
+        )
     path = Path(project_dir)
     if not path.is_absolute():
         raise BoardError("invalid_project", "project_dir must be absolute")
@@ -229,10 +239,12 @@ def _canonical_project(
     if not canonical.is_dir():
         raise BoardError("invalid_project", "project_dir must name an existing directory")
     text = str(canonical)
-    try:
-        encoded_path = os.fsencode(canonical)
-    except UnicodeEncodeError:
-        encoded_path = scrub_surrogates(text).encode("utf-8")
+    if _has_lone_surrogate(text):
+        raise BoardError(
+            "invalid_project",
+            "project_dir must be valid UTF-8 without lone surrogates",
+        )
+    encoded_path = text.encode("utf-8")
     project_id = hashlib.sha256(
         f"{prefix}-project\0".encode("utf-8") + encoded_path
     ).hexdigest()
@@ -404,6 +416,11 @@ def _validate_state(
     legacy_root = project.get("legacy_root")
     if legacy_root is not None:
         _require_text(legacy_root, "project.legacy_root")
+        if _has_lone_surrogate(legacy_root):
+            raise BoardError(
+                "malformed_state",
+                "project.legacy_root must be valid UTF-8 without lone surrogates",
+            )
         if not Path(legacy_root).is_absolute():
             raise BoardError("malformed_state", "project.legacy_root must be absolute")
     _require_integer(root.get("revision"), "board revision")
@@ -543,12 +560,18 @@ def _project_directory(
     root: Path, project_id: str, *, create: bool, namespace: str = "kimi-code"
 ) -> Iterator[int]:
     validated = _validate_namespace(namespace)
-    if create:
-        root.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
+    root_text = str(root)
+    if "\x00" in root_text or _has_lone_surrogate(root_text):
+        raise BoardError(
+            "unsafe_state",
+            "PACT state root must be valid UTF-8 without NUL or lone surrogates",
+        )
     try:
-        root_fd = os.open(str(root), _dir_flags())
-    except OSError as exc:
-        raise BoardError("unsafe_state", "PACT state root must be a real directory, not a symlink") from exc
+        if create:
+            root.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
+        root_fd = os.open(root_text, _dir_flags())
+    except (OSError, ValueError) as exc:
+        raise BoardError("unsafe_state", scrub_surrogates(str(exc))) from exc
     fds = [root_fd]
     try:
         fd = root_fd

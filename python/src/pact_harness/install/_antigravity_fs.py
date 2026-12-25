@@ -73,6 +73,11 @@ _UNSAFE_PATH_CONTROL_RE = re.compile(
 )
 
 
+def _has_lone_surrogate(text: str) -> bool:
+    """Return True if ``text`` contains any lone UTF-16 surrogate (U+D800..U+DFFF)."""
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
 _NOTE_C1_CSI_RE = re.compile(r"\x9b[0-?]*[ -/]*[@-~]")
 _NOTE_C1_OSC_RE = re.compile(r"\x9d[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?")
 _NOTE_EXTRA_BIDI_LINE_RE = re.compile(r"[\u061c\u200e\u200f\u2028\u2029]")
@@ -386,9 +391,16 @@ def _is_owned_wrapped_vendored_dir(
 
 def _assert_not_symlink(path: Path, label: str = "path") -> None:
     """Refuse any symlink (including dangling symlinks) at ``path``."""
-    if path.is_symlink():
+    try:
+        is_sym = path.is_symlink()
+    except (OSError, ValueError) as exc:
         raise AntigravityInstallError(
-            f"{path} is a symlink; refusing to modify a symlinked {label}"
+            f"{_sanitize_note_text(path)} is invalid ({_sanitize_note_text(exc)}); "
+            f"refusing to modify {label}"
+        ) from exc
+    if is_sym:
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(path)} is a symlink; refusing to modify a symlinked {label}"
         )
 
 
@@ -443,26 +455,43 @@ def _assert_non_symlink_config_path(
     ``warmSocket`` additionally refuses a symlinked immediate parent directory
     to match ``warm.serve()`` and ``_validate_warm_socket()``.
     """
+    path_text = os.fspath(path)
+    if not isinstance(path_text, str) or _has_lone_surrogate(path_text):
+        raise AntigravityInstallError(
+            f"{field_name} path {_sanitize_note_text(path)} must not contain "
+            f"lone UTF-16 surrogate characters{hint}"
+        )
     try:
         is_leaf_symlink = path.is_symlink()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise AntigravityInstallError(
-            f"{field_name} path {path} is invalid ({exc}){hint}"
+            f"{field_name} path {_sanitize_note_text(path)} is invalid "
+            f"({_sanitize_note_text(exc)}){hint}"
         ) from exc
     if is_leaf_symlink:
         raise AntigravityInstallError(
-            f"{field_name} path {path} is a symlink; refusing symlinked path{hint}"
+            f"{field_name} path {_sanitize_note_text(path)} is a symlink; "
+            f"refusing symlinked path{hint}"
         )
     if field_name in ("warmSocket", "warm_socket", "--warm-socket"):
-        try:
-            is_parent_symlink = path.parent.is_symlink()
-        except OSError as exc:
+        parent = path.parent
+        parent_text = os.fspath(parent)
+        if not isinstance(parent_text, str) or _has_lone_surrogate(parent_text):
             raise AntigravityInstallError(
-                f"{field_name} parent {path.parent} is invalid ({exc}){hint}"
+                f"{field_name} parent {_sanitize_note_text(parent)} must not contain "
+                f"lone UTF-16 surrogate characters{hint}"
+            )
+        try:
+            is_parent_symlink = parent.is_symlink()
+        except (OSError, ValueError) as exc:
+            raise AntigravityInstallError(
+                f"{field_name} parent {_sanitize_note_text(parent)} is invalid "
+                f"({_sanitize_note_text(exc)}){hint}"
             ) from exc
         if is_parent_symlink:
             raise AntigravityInstallError(
-                f"{field_name} parent {path.parent} is a symlink; refusing symlinked path{hint}"
+                f"{field_name} parent {_sanitize_note_text(parent)} is a symlink; "
+                f"refusing symlinked path{hint}"
             )
 
 
@@ -505,6 +534,10 @@ def _normalize_config_path(
 ) -> Path:
     """Validate and normalize a configured path (reject controls, dot segments, symlinks; R62-S2)."""
     raw_text = _assert_no_unsafe_path_control(raw_value, field_name, hint=hint)
+    if _has_lone_surrogate(raw_text):
+        raise AntigravityInstallError(
+            f"{field_name} must not contain lone UTF-16 surrogate characters{hint}"
+        )
     if any(ch != " " and ch.isspace() for ch in raw_text):
         raise AntigravityInstallError(
             f"{field_name} must not contain non-ASCII-space whitespace: {raw_text!r}{hint}"
@@ -522,6 +555,10 @@ def _normalize_config_path(
     _assert_no_dot_segments(raw_text, field_name, hint=hint)
     expanded = _safe_expanduser(raw_text, field_name, hint=hint, env=env, home=home)
     _assert_no_unsafe_path_control(str(expanded), field_name, hint=hint)
+    if _has_lone_surrogate(str(expanded)):
+        raise AntigravityInstallError(
+            f"{field_name} must not contain lone UTF-16 surrogate characters{hint}"
+        )
     if any(ch != " " and ch.isspace() for ch in str(expanded)):
         raise AntigravityInstallError(
             f"{field_name} must not contain non-ASCII-space whitespace: {raw_text!r}{hint}"
@@ -534,6 +571,10 @@ def _normalize_config_path(
             )
         cwd = Path.cwd()
         _assert_no_unsafe_path_control(str(cwd), field_name, hint=hint)
+        if _has_lone_surrogate(str(cwd)):
+            raise AntigravityInstallError(
+                f"{field_name} current working directory must not contain lone UTF-16 surrogate characters{hint}"
+            )
         if any(ch != " " and ch.isspace() for ch in str(cwd)):
             raise AntigravityInstallError(
                 f"{field_name} current working directory must not contain "
@@ -572,6 +613,10 @@ def normalize_antigravity_python(
     ``mcp_config.json``, and ``pact-config.json`` carry a real absolute path.
     """
     raw_text = _assert_no_unsafe_path_control(raw_python, label, hint=hint)
+    if _has_lone_surrogate(raw_text):
+        raise AntigravityInstallError(
+            f"{label} must not contain lone UTF-16 surrogate characters{hint}"
+        )
     if any(ch != " " and ch.isspace() for ch in raw_text):
         raise AntigravityInstallError(
             f"{label} must not contain non-ASCII-space whitespace: {raw_text!r}{hint}"
@@ -593,6 +638,10 @@ def normalize_antigravity_python(
     if cleaned.startswith("~"):
         expanded = _safe_expanduser(cleaned, label, hint=hint, env=env, home=home)
         expanded_str = _assert_no_unsafe_path_control(str(expanded), label, hint=hint)
+        if _has_lone_surrogate(expanded_str):
+            raise AntigravityInstallError(
+                f"{label} must not contain lone UTF-16 surrogate characters{hint}"
+            )
         if any(ch != " " and ch.isspace() for ch in expanded_str):
             raise AntigravityInstallError(
                 f"{label} must not contain non-ASCII-space whitespace: {raw_text!r}{hint}"
@@ -625,28 +674,36 @@ def normalize_antigravity_python(
         )
 
     def _verify_executable_python(candidate_path: str) -> None:
-        if not os.path.isfile(candidate_path) or not os.access(candidate_path, os.X_OK):
+        try:
+            is_exec_file = os.path.isfile(candidate_path) and os.access(candidate_path, os.X_OK)
+        except (OSError, ValueError) as exc:
             raise AntigravityInstallError(
-                f"{label} {candidate_path!r} is missing or not executable{hint}"
+                f"cannot inspect {label} {_sanitize_note_text(candidate_path)!r}: "
+                f"{_sanitize_note_text(exc)}{hint}"
+            ) from exc
+        if not is_exec_file:
+            raise AntigravityInstallError(
+                f"{label} {_sanitize_note_text(candidate_path)!r} is missing or not executable{hint}"
             )
         try:
             resolved = Path(candidate_path).resolve()
             resolved_st = os.lstat(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             raise AntigravityInstallError(
-                f"cannot resolve {label} {candidate_path!r}: {exc}{hint}"
+                f"cannot resolve {label} {_sanitize_note_text(candidate_path)!r}: "
+                f"{_sanitize_note_text(exc)}{hint}"
             ) from exc
         if not stat.S_ISREG(
             resolved_st.st_mode
         ) or not ANTIGRAVITY_PYTHON_BASENAME_RE.fullmatch(resolved.name):
             raise AntigravityInstallError(
-                f"{label} {candidate_path!r} does not resolve to a Python interpreter{hint}"
+                f"{label} {_sanitize_note_text(candidate_path)!r} does not resolve to a Python interpreter{hint}"
             )
         if not os.access(resolved, os.X_OK) or (
             os.name != "nt" and (resolved_st.st_mode & 0o111) == 0
         ):
             raise AntigravityInstallError(
-                f"{label} {candidate_path!r} is missing or not executable{hint}"
+                f"{label} {_sanitize_note_text(candidate_path)!r} is missing or not executable{hint}"
             )
 
     if is_explicit_path:
@@ -663,6 +720,10 @@ def normalize_antigravity_python(
                 f"{label} {normalized!r} not found on PATH{hint}"
             )
         _assert_no_unsafe_path_control(located, label, hint=hint)
+        if _has_lone_surrogate(located):
+            raise AntigravityInstallError(
+                f"PATH-resolved {label} must not contain lone UTF-16 surrogate characters{hint}"
+            )
         if any(ch != " " and ch.isspace() for ch in located):
             raise AntigravityInstallError(
                 f"PATH-resolved {label} must not contain non-ASCII-space whitespace: {located!r}{hint}"
@@ -684,17 +745,23 @@ def _assert_state_root_dir_or_missing(
     hint: str = "",
 ) -> None:
     """Verify ``path`` is either missing or a real directory via ``os.lstat()`` (R46-N1)."""
+    if _has_lone_surrogate(str(path)):
+        raise AntigravityInstallError(
+            f"{field_name} {_sanitize_note_text(path)} must not contain "
+            f"lone UTF-16 surrogate characters{hint}"
+        )
     try:
         st = os.lstat(path)
     except FileNotFoundError:
         return
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise AntigravityInstallError(
-            f"{field_name} {path} is not a valid directory path ({exc}){hint}"
+            f"{field_name} {_sanitize_note_text(path)} is not a valid directory path "
+            f"({_sanitize_note_text(exc)}){hint}"
         ) from exc
     if not stat.S_ISDIR(st.st_mode):
         raise AntigravityInstallError(
-            f"{field_name} {path} exists and is not a directory{hint}"
+            f"{field_name} {_sanitize_note_text(path)} exists and is not a directory{hint}"
         )
 
 
@@ -705,35 +772,54 @@ def _assert_contained_destination(
     action: str,
 ) -> Path:
     """Refuse symlinked/non-directory ``base`` and symlinked ancestors down to ``destination``."""
-    if base.is_symlink():
+    try:
+        base_is_sym = base.is_symlink()
+        base_exists = base.exists()
+        base_is_dir = base.is_dir() if base_exists else False
+    except (OSError, ValueError) as exc:
         raise AntigravityInstallError(
-            f"{base} is a symlink; refusing to {action} through a symlinked path"
+            f"{_sanitize_note_text(base)} is invalid ({_sanitize_note_text(exc)}); "
+            f"refusing to {action}"
+        ) from exc
+    if base_is_sym:
+        raise AntigravityInstallError(
+            f"{_sanitize_note_text(base)} is a symlink; refusing to {action} through a symlinked path"
         )
-    if base.exists() and not base.is_dir():
+    if base_exists and not base_is_dir:
         raise AntigravityInstallError(
-            f"{base} exists and is not a directory; refusing to {action}"
+            f"{_sanitize_note_text(base)} exists and is not a directory; refusing to {action}"
         )
     current = base
     for part in rel_parts:
         current = current / part
-        if current.is_symlink():
+        try:
+            cur_is_sym = current.is_symlink()
+            cur_exists = current.exists()
+            cur_is_dir = current.is_dir() if cur_exists else False
+        except (OSError, ValueError) as exc:
             raise AntigravityInstallError(
-                f"{current} is a symlink; refusing to {action} through a symlinked path"
+                f"{_sanitize_note_text(current)} is invalid ({_sanitize_note_text(exc)}); "
+                f"refusing to {action}"
+            ) from exc
+        if cur_is_sym:
+            raise AntigravityInstallError(
+                f"{_sanitize_note_text(current)} is a symlink; refusing to {action} through a symlinked path"
             )
-        if current.exists() and not current.is_dir():
+        if cur_exists and not cur_is_dir:
             raise AntigravityInstallError(
-                f"{current} exists and is not a directory; refusing to {action}"
+                f"{_sanitize_note_text(current)} exists and is not a directory; refusing to {action}"
             )
     try:
         resolved_base = base.resolve()
         resolved_dest = current.resolve()
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         raise AntigravityInstallError(
-            f"cannot resolve destination {current}: {exc}"
+            f"cannot resolve destination {_sanitize_note_text(current)}: {_sanitize_note_text(exc)}"
         ) from exc
     if not resolved_dest.is_relative_to(resolved_base) or resolved_dest == resolved_base:
         raise AntigravityInstallError(
-            f"{current} resolves outside {base} ({resolved_dest}); refusing to {action}"
+            f"{_sanitize_note_text(current)} resolves outside {_sanitize_note_text(base)} "
+            f"({_sanitize_note_text(resolved_dest)}); refusing to {action}"
         )
     return current
 
@@ -1634,7 +1720,7 @@ def _has_symlink_ancestor_within(path: Path, root: Path) -> bool:
         try:
             if cur.is_symlink():
                 return True
-        except OSError:
+        except (OSError, ValueError):
             return True
         parent = cur.parent
         if parent == cur:
@@ -1676,12 +1762,14 @@ def _read_regular_json_nofollow(
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(str(path), flags)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
             raise AntigravityInstallError(
-                f"{path} is a symlink; refusing to read symlinked {label}"
+                f"{_sanitize_note_text(path)} is a symlink; refusing to read symlinked {label}"
             ) from exc
-        raise AntigravityInstallError(f"{label} {path} is unreadable ({exc}){hint}") from exc
+        raise AntigravityInstallError(
+            f"{label} {_sanitize_note_text(path)} is unreadable ({_sanitize_note_text(exc)}){hint}"
+        ) from exc
 
     fd_owned = True
     try:
@@ -1781,6 +1869,11 @@ def _parse_optional_path_field(
                     f"{reset_hint}"
                 )
             _assert_no_unsafe_path_control(value, key, hint=reset_hint)
+            if _has_lone_surrogate(value):
+                raise AntigravityInstallError(
+                    f"preserved {key} in {config_path.name} must not contain "
+                    f"lone UTF-16 surrogate characters{reset_hint}"
+                )
             if any(ch != " " and ch.isspace() for ch in value):
                 raise AntigravityInstallError(
                     f"preserved {key} in {config_path.name} must not contain "
@@ -1805,6 +1898,11 @@ def _parse_optional_path_field(
             _assert_no_unsafe_path_control(
                 str(expanded_preserved), key, hint=reset_hint
             )
+            if _has_lone_surrogate(str(expanded_preserved)):
+                raise AntigravityInstallError(
+                    f"preserved {key} in {config_path.name} must not contain "
+                    f"lone UTF-16 surrogate characters{reset_hint}"
+                )
             if any(ch != " " and ch.isspace() for ch in str(expanded_preserved)):
                 raise AntigravityInstallError(
                     f"preserved {key} in {config_path.name} must not contain "
@@ -1933,6 +2031,11 @@ def _parse_preserved_config(
             "python",
             hint=reset_hint,
         )
+        if _has_lone_surrogate(raw_python):
+            raise AntigravityInstallError(
+                f"preserved python in {config_path.name} must not contain "
+                f"lone UTF-16 surrogate characters{reset_hint}"
+            )
         if not raw_python.strip():
             raise AntigravityInstallError(
                 f"preserved python in {config_path.name} must be a non-empty Python "

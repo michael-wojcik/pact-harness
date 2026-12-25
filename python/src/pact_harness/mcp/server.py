@@ -32,11 +32,19 @@ SERVER_NAME = "pact-harness"
 
 
 def _error(request_id: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+    return {
+        "jsonrpc": "2.0",
+        "id": _scrub_json_surrogates(request_id),
+        "error": {"code": code, "message": _scrub_json_surrogates(message)},
+    }
 
 
 def _result(request_id: Any, payload: Mapping[str, Any]) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": request_id, "result": dict(payload)}
+    return {
+        "jsonrpc": "2.0",
+        "id": _scrub_json_surrogates(request_id),
+        "result": _scrub_json_surrogates(dict(payload)),
+    }
 
 
 def handle_message(payload: Any, *, options: ToolOptions | None = None) -> dict[str, Any] | None:
@@ -114,7 +122,7 @@ class McpServer:
             # A notification the server does not implement is ignored, as the
             # protocol requires: there is no id to answer.
             return None
-        return _error(request_id, -32601, f"Method not found: {method}")
+        return _error(request_id, -32601, f"Method not found: {_scrub_json_surrogates(method)}")
 
     def serve(self, stdin: IO[str] | None = None, stdout: IO[str] | None = None) -> int:
         """Read messages until end of input."""
@@ -126,12 +134,22 @@ class McpServer:
                 continue
             try:
                 payload = json.loads(line)
-            except json.JSONDecodeError as exc:
+            except (json.JSONDecodeError, RecursionError) as exc:
+                detail = (
+                    exc.msg
+                    if isinstance(exc, json.JSONDecodeError)
+                    else "maximum nesting depth exceeded"
+                )
                 response: dict[str, Any] | None = _error(
-                    None, -32700, f"Parse error: {exc.msg}"
+                    None, -32700, f"Parse error: {detail}"
                 )
             else:
-                response = self.handle(payload)
+                try:
+                    response = self.handle(payload)
+                except RecursionError:
+                    response = _error(
+                        None, -32600, "Invalid Request: maximum nesting depth exceeded"
+                    )
             if response is None:
                 continue
             safe_response = _scrub_json_surrogates(response)
