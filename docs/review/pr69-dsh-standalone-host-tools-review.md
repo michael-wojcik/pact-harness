@@ -719,3 +719,195 @@ Remediation cycle 3 passed: the verify-only re-review leaves no blocking finding
 | cold r04 (agent-5 first round) | Older matrix versions not exercised here: only 0.4.0-alpha.1 was run locally; 0.3.0-rc.4 and 0.3.0-rc.5 compatibility is asserted by the workflow and docs, not verified by this review. | deferred — CI-only; the `dsh-host-lane` matrix covers those releases after the next push; DSH app-boot's `includePrerelease` semver check verified |
 | cold r04 (agent-5 first round) | Pre-existing / environmental failures observed identically at merge-base and head (23 JS tests via AF_UNIX path length; 1 pytest failure, 1 skip and 13 errors; exact test IDs listed in the report). | ruled — pre-existing/environmental reproduced on a clean base clone with the same command/interpreter; not findings about this diff |
 | cold r04 (agent-5 re-check) | No open questions. | — |
+
+
+Lead disposition — cold round r04 finding 1 (suggestion; synthesized as R04-F-01): **declined** — greedy-fix exclusion: widely out of scope (record freshness/ownership across mode changes and restarts is the documented single-record design limitation, not the host-tool visibility fix; a real fix needs a record lifecycle/ownership design).
+
+## Round r05
+
+Verify-only re-review after cycle-4 remediation fixing cold r04 R04-F-02, R04-F-03 and warm R04-F-04. Scope: `git diff 1f639f6..61cfd27` (3 files: adapters/dsh/index.js, adapters/dsh/test/wire.test.js, python/tests/test_docs_claims.py); HEAD `61cfd27325045d1fce55cadf7cc2c684d83be693`; base `origin/main` (`d1b86366e3f92a543d7fc0eaa7c2b6096ce81185`).
+
+### Dispatch
+
+| Lane | Review task | Reviewer |
+|---|---|---|
+| Warm — architecture & policy conformance | task-35 | rev-architect |
+| Warm — test coverage | task-36 | rev-test-engineer |
+| Warm — implementation correctness | task-37 | rev-backend-coder |
+| Warm — CI & release policy | task-38 | rev-devops-engineer |
+| Cold — diff-only | none (anonymous subagent) | agent-6 |
+
+Review parent: task-2.
+
+### Cold report (verbatim)
+
+- agentId: `agent-6`
+- placeholders:
+  - `{worktree}` = `/Users/mj/Sites/pact-harness`
+  - `{base}` = `origin/main`
+  - `{head}` = `61cfd27325045d1fce55cadf7cc2c684d83be693`
+  - `{scratch_dir}` = `/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r05`
+  - `{operational_facts}` = "Use /Users/mj/n/bin/node (v26) for JS tests: run from the repo root `env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_SESSION_ID -u PACT_SESSION_ID -u PACT_PROJECT_DIR /Users/mj/n/bin/node --test adapters/dsh/test/*.test.js` (unset those env vars; an inherited live PACT session id can break wire.test.js). Python: `PYTHONPATH=python/src /Users/mj/.pyenv/versions/3.14.6/bin/python3 -m pytest -q <files>` (pytest 9.2 is installed there; no venv needed). For doctor subprocess tests, make sure PATH does not include the `~/.pyenv/shims` directory (its python3.12 shim is broken): use `PATH=/Users/mj/.pyenv/versions/3.14.6/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` for those commands. The state_contract doctor test now seeds PACT_ADAPTER=mcp itself. actionlint is at /opt/homebrew/bin/actionlint for .github/workflows; there is no project lint/typecheck config; `git diff --check` is useful. docs/review is tracked at this HEAD (no untracked files expected). Use TMPDIR=/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r05/tmp for every test/lint command. Lead line of correction (r04, imPACT): `{operational_facts}` adds: every changed path outside `docs/review/` is review-relevant for this round and must have its full diff hunk line-read, including every changed test file (for example `python/tests/test_cli_extra.py`, `python/tests/test_doctor_lifecycle.py`, `python/tests/test_docs_claims.py`, `python/tests/test_docs_evidence_ledger.py`, `python/tests/test_doctor_forge.py`, `python/tests/test_doctor_github.py`, `python/tests/test_event_coverage.py`, `python/tests/test_playbook_dsh_notes.py`, `python/tests/test_release_lane.py`, `python/tests/test_state_contract.py`). A coverage boundary that names any changed non-`docs/review/` path as only partially read or not line-read makes the report invalid; a path omitted as not review-relevant must be identified and justified. The review record itself (`docs/review/**`) is excluded by AVOID by path and the local modifications to it are expected and not a finding; use the clean `{head}` clone for reported test commands as the prompt provides."
+
+Report (verbatim):
+
+**What the diff claims to do**
+
+Derived from the diff alone: it repairs the DSH adapter’s activation-record capture for newer hosts, where the agent-scoped tool view must be read with `tools.getAll(agent)` rather than the retired `definitions()` API. It enables Agent Teams before capturing, routes recording through the production activation-recorder closure, and adds a deferred recapture after the host’s later `agent/created` listeners add the `team_task_*` tools. It also keeps a fail-closed DSH doctor readiness check requiring an agent-scoped capture naming all seven native task, messaging and roster tools, while updating host-version constraints, the host-lane workflow, documentation and test-fixture expectations.
+
+## Findings
+
+### Blocking
+
+Nothing found.
+
+### Suggestion
+
+**S-1 — Deferred recovery is rejected when the immediate capture failed and the record still holds the global fallback.**  
+[adapters/dsh/index.js:3185–3188](/Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3185)
+
+The new downgrade guard requires every name in the previous capture to remain in the recaptured agent-scoped view. However, when the immediate capture at [adapters/dsh/index.js:3011–3024](/Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3011) returns an empty or unavailable view, `deps.activation.tools` remains the unscoped deployment-global fallback recorded at startup. That global capture includes tools outside the lead agent’s structural subset, as the capture contract itself notes at [adapters/dsh/index.js:231–239](/Users/mj/Sites/pact-harness/adapters/dsh/index.js#L231).
+
+Concrete failure scenario, using the names from the diff’s own fixtures: startup records global `['bash', 'pact_agent']`; the immediate lead capture transiently returns `[]` or throws; host synchronization completes and the deferred capture returns the valid agent view `['bash', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update', ...]`. The guard rejects it because `pact_agent` is absent, so the record remains `scope: "global"`. The doctor then rejects it at [python/src/pact_harness/cli.py:1236–1242](/Users/mj/Sites/pact-harness/python/src/pact_harness/cli.py#L1236) with “task tool readiness unverified: the tool capture scope is ‘global’ instead of ‘agent’,” even though a usable agent-scoped capture arrived.
+
+Only apply the downgrade guard when the previous capture is already `scope: "agent"`; a valid agent-scoped capture should be allowed to replace the global fallback. Add a test where the immediate view is empty/throwing but the deferred view is valid. This is non-blocking because it requires transient registry unavailability during the immediate read.
+
+### Nitpick
+
+Nothing found.
+
+## Merge-block sentence
+
+Nothing in this diff blocks a merge; a demonstrated regression or breaking defect would, and I found none.
+
+## Open questions
+
+- **Pre-existing failure under the mandated temporary directory:** `the bridged PreToolUse path agrees with the real handoff_ordering_gate (G-39)` fails identically on the diff and merge-base clones because the long mandated `TMPDIR` produces a 131-byte worker socket path exceeding Darwin’s 103-byte limit. It is not a finding about the diff. Command, run first in the clean `61cfd273…` clone and then in a clean `d1b86366…` clone: `TMPDIR=$R/tmp env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_SESSION_ID -u PACT_SESSION_ID -u PACT_PROJECT_DIR /Users/mj/n/bin/node --test adapters/dsh/test/wire.test.js`. Head result: 116 tests, 115 pass, 1 fail. Base result: 106 tests, 105 pass, 1 fail. Both clones remained clean before and after.
+
+## Coverage boundary and receipts
+
+**Paths read:** Every changed path outside `docs/review/` had its full diff hunks line-read:
+
+- `.github/workflows/dsh-host-lane.yml`
+- `CHANGELOG.md`
+- `adapters/dsh/index.js`
+- `adapters/dsh/package.json`
+- `adapters/dsh/test/wire.test.js`
+- `docs/platforms/dsh.md`
+- `python/pyproject.toml`
+- `python/src/pact_harness/__init__.py`
+- `python/src/pact_harness/adapters/dsh.py`
+- `python/src/pact_harness/cli.py`
+- `python/src/pact_harness/playbook/compile.py`
+- `python/tests/test_cli_extra.py`
+- `python/tests/test_docs_claims.py`
+- `python/tests/test_docs_evidence_ledger.py`
+- `python/tests/test_doctor_forge.py`
+- `python/tests/test_doctor_github.py`
+- `python/tests/test_doctor_lifecycle.py`
+- `python/tests/test_event_coverage.py`
+- `python/tests/test_playbook_dsh_notes.py`
+- `python/tests/test_release_lane.py`
+- `python/tests/test_state_contract.py`
+
+I also read surrounding production and host-package code needed to verify the changed paths, including the installed DeepSeek Harness packages and extracted `0.3.0-rc.4`/`0.3.0-rc.5` DSH packages.
+
+**Paths not examined:** `docs/review/p8-evidence-ledger.md` and `docs/review/pr69-dsh-standalone-host-tools-review.md` — excluded by the prompt’s `AVOID by path` rule. The worktree’s modification to the latter is expected and not a finding.
+
+**Commands not run:** No full-suite JS or Python run is reported; the environment-incomplete JS attempt was discarded. The changed JS test file and all ten changed Python test modules were run. No live GUI DSH session was exercised; the installed host and versioned package behavior were inspected statically. Lint was limited to the changed workflow and non-review diff.
+
+**Receipts — head clone `/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r05/head-a6`, HEAD `61cfd27325045d1fce55cadf7cc2c684d83be693`, clean status before and after each run:**
+
+- Changed Python modules, run with `TMPDIR=$R/tmp PATH=/Users/mj/n/bin:/Users/mj/.pyenv/versions/3.14.6/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin PYTHONPATH=python/src /Users/mj/.pyenv/versions/3.14.6/bin/python3 -m pytest -q` on the ten test files above: **RC 0, 762 passed, 1 warning in 93.66s**.
+- Collection-count check: same interpreter/PATH/`TMPDIR` with `-m pytest --collect-only -q python/tests -p no:cacheprovider`: **RC 0, 2441 tests collected**, matching the newly pinned `P8_COLLECTED`.
+- Changed wire test: command above with head clone as working directory: **RC 1, 116 tests / 115 pass / 1 fail**; only G-39, classified above as pre-existing.
+- `/opt/homebrew/bin/actionlint .github/workflows/dsh-host-lane.yml`: **RC 0**.
+- `git diff --check HEAD^...HEAD -- . ':(exclude)docs/review/**'`: **RC 0**.
+
+**Base comparison receipt:** `/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r05/base-a6`, HEAD `d1b86366e3f92a543d7fc0eaa7c2b6096ce81185` (`git merge-base origin/main 61cfd273…`), clean before and after the wire command above; same single G-39 failure with the identical socket-length reason.### Cold re-check report — first response, superseded (verbatim)
+
+Lead note (r05): the first re-check message accidentally quoted the superseded agent-4 report texts instead of the valid agent-5 finding texts. The response below is retained for the audit trail; it is not the round's end state. A corrected re-check message followed, and its report is recorded next.
+
+- agentId: `agent-6`
+
+🛠️: **Finding 1 — resolved.**
+
+The tests now drive the production recorder factory rather than rebuilding its logic. [`createActivationRecorder`](</Users/mj/Sites/pact-harness/adapters/dsh/index.js#L727-L745>) owns the extras computation, `deps.activation.tools` write-back, `recordActivation` call, and `try/catch` logging; [`apply()`](</Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3474-L3478>) installs that same factory. [`installCountedActivationRecorder`](</Users/mj/Sites/pact-harness/adapters/dsh/test/wire.test.js#L2091-L2109>) now calls the exported factory and only wraps it to read back each written record for assertions. The new [recorder failure test](</Users/mj/Sites/pact-harness/adapters/dsh/test/wire.test.js#L2384-L2405>) also exercises production error handling directly.
+
+**Finding 2 — not resolved; remains a nitpick.**
+
+[adapters/dsh/index.js:234](</Users/mj/Sites/pact-harness/adapters/dsh/index.js#L234>) still describes `getAll(agent)` as “the same view the host hands the model before each step.” That contradicts the diff’s own measured evidence at [docs/platforms/dsh.md:1908–1911](</Users/mj/Sites/pact-harness/docs/platforms/dsh.md#L1908-L1911>): on `0.4.0-alpha.1`, the model request carried 70 tools while the registry capture contained 64, omitting extra harness, web and `cua_run_code` tools.
+
+**Concrete failure scenario:** a maintainer trusts the comment and treats the 64-name activation capture as the complete model-visible tool set—for example, to diagnose a missing tool or tighten readiness checks. Tools absent from the registry view but delivered by the harness would be falsely classified as unavailable. The comment should say this is the host-native registry view and may not enumerate every model-delivered tool. Documentation-only inaccuracy; no runtime defect.
+
+**New issues:** none found.
+
+**Merge-block sentence:** Nothing blocks a merge; a reproducible runtime regression or false readiness verdict would block, and neither was found. The remaining nitpick is comment accuracy.
+
+**Open questions:** The pre-existing G-39 wire-test failure remains attributable to the mandated long `TMPDIR` exceeding Darwin’s worker-socket path limit. It reproduces identically in clean head and merge-base clones, so it is not a finding about the diff.
+
+**Coverage boundary and receipt:** Verified against `origin/main...61cfd27325045d1fce55cadf7cc2c684d83be693` and the working tree at that HEAD. Inspected the production recorder factory and its `apply()` wiring, all affected wire-test helpers and failure-handling tests, the capture comment, and the conflicting documentation measurement. All non-`docs/review/` changed paths were fully line-read in the preceding pass; `docs/review/**` remains excluded.
+
+Reported runs were in the clean clone at `/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r05/head-a6`, HEAD `61cfd27325045d1fce55cadf7cc2c684d83be693`, with clean status before and after:
+
+- Ten changed Python test modules: **762 passed**, 1 warning, 93.66s.
+- `adapters/dsh/test/wire.test.js`: **116 tests, 115 passed, 1 failed** — only pre-existing G-39.
+- `actionlint .github/workflows/dsh-host-lane.yml`: **RC 0**.
+- Non-review `git diff --check`: **RC 0**.
+
+### Cold re-check report — corrected (verbatim)
+
+- agentId: `agent-6`
+- `{base}` = `origin/main`; `{head}` = `61cfd27325045d1fce55cadf7cc2c684d83be693`
+
+🛠️: **Finding 1 — resolved.**
+
+The hand-maintained recorder replica has been replaced by an exported production factory. [`createActivationRecorder`](</Users/mj/Sites/pact-harness/adapters/dsh/index.js#L727-L745>) computes extras, preserves and writes back `deps.activation.tools`, invokes `recordActivation`, and handles failures. [`apply()`](</Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3474-L3478>) builds that factory and performs the initial `record()`. [`installCountedActivationRecorder`](</Users/mj/Sites/pact-harness/adapters/dsh/test/wire.test.js#L2091-L2109>) now invokes the same factory rather than reconstructing it. A direct [production error-handling test](</Users/mj/Sites/pact-harness/adapters/dsh/test/wire.test.js#L2384-L2405>) covers logging without throwing, and the real-`apply` wiring test remains. The capture tests still use a fake event emitter, so they do not prove Cordis scheduling itself, but the identified recorder-closure drift risk is removed.
+
+**Finding 2 — resolved.**
+
+The deferred recapture no longer accepts every non-empty view. At [adapters/dsh/index.js:3185–3188](</Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3185-L3188>), it requires every name from the previous capture to remain present before updating `deps.activation.tools` or recording; a strictly smaller view returns without writing. The regression test [`a deferred non-empty smaller tool view never downgrades a richer capture`](</Users/mj/Sites/pact-harness/adapters/dsh/test/wire.test.js#L2244-L2282>) verifies the retained capture and disk record. This aligns with [docs/platforms/dsh.md:1341–1342](</Users/mj/Sites/pact-harness/docs/platforms/dsh.md#L1341-L1342>).
+
+**New issue arising from the Finding 2 guard — suggestion (also reported in my first review as S-1).**
+
+At [adapters/dsh/index.js:3185–3188](</Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3185-L3188>), the guard compares the deferred agent-scoped view against `deps.activation.tools` even when that previous capture is the deployment-global fallback. If the immediate capture at [adapters/dsh/index.js:3011–3024](</Users/mj/Sites/pact-harness/adapters/dsh/index.js#L3011-L3024>) transiently returned empty or threw, the record still contains the global capture, which includes tools outside the lead agent’s structural subset. A later valid agent view missing any global-only name is then rejected as a “downgrade,” leaving `scope: "global"` and causing the doctor to reject it at [cli.py:1236–1242](</Users/mj/Sites/pact-harness/python/src/pact_harness/cli.py#L1236-L1242>).
+
+Concrete example using the tests’ names: global capture is `['bash', 'pact_agent']`; immediate agent capture fails; deferred agent capture is `['bash', 'team_task_create', ...]`. The guard refuses to replace global because `pact_agent` is absent. Apply the downgrade check only when the previous capture already has `scope: "agent"`, and add a test where an unavailable immediate view recovers to a valid agent view.
+
+**Merge-block sentence:** Nothing blocks a merge; a reproducible runtime regression or false readiness result would block, and neither was found. The remaining suggestion concerns recovery from a transient immediate-capture failure and is non-blocking.
+
+**Open questions:** The pre-existing G-39 wire-test failure still reproduces identically in clean head and merge-base clones solely because the mandated long `TMPDIR` exceeds Darwin’s worker-socket path limit.
+
+**Coverage boundary and receipt:** Rechecked against `origin/main...61cfd27325045d1fce55cadf7cc2c684d83be693`. Inspected the exported recorder factory and its `apply()` install site, the counted test helper and production error-handling test, the deferred guard and its downgrade regression test, and the cited documentation statement. All non-`docs/review/` changed paths were fully line-read in the first pass; `docs/review/**` remains excluded.
+
+Reported runs were at this unchanged HEAD in the clean clone `/private/var/folders/j_/hw1bt3vs0mgdq0q3cwc309t00000gn/T/pact-review-3a7852fb/r05/head-a6`, clean before and after: changed Python modules **762 passed**; `wire.test.js` **116 tests, 115 passed, 1 failed** (only pre-existing G-39); `actionlint` **RC 0**; non-review `git diff --check` **RC 0**.
+
+## Synthesis — round r05
+
+Round r05 end state: the four warm HANDOFFs were accepted (tasks 35, 36, 37 and 38 completed); the valid cold first-round report (agent-6) and its valid corrected same-round re-check were received. Verdict: **remediation cycle 4 passed — no blocking finding is open; two non-blocking findings are accepted for greedy-fix remediation in cycle 5.**
+
+| ID | Severity | Finding | Sources | Disposition |
+|---|---|---|---|---|
+| R05-F-01 | suggestion | The R04-F-03 deferred-recapture downgrade guard is scope-blind: when the immediate agent capture was empty or threw and `deps.activation.tools` still holds the deployment-global fallback, a later valid agent-scoped view missing any global-only name is refused as a downgrade; the record stays `scope: "global"` and doctor rejects it as unverified, although a usable agent capture arrived. | rev-backend-coder P2 (their round-local R05-F-01); cold r05 Suggestion S-1; cold r05 re-check new issue | accepted; fix in PR (remediation cycle 5) — apply the downgrade guard only when the previous capture has `scope: "agent"`; add a regression for immediate empty/throw with a global fallback and a narrower valid deferred agent view |
+| R05-F-02 | nitpick | `docs/platforms/dsh.md:1903-1906` still promises the deferred recapture “refreshes the record from any non-empty result”, contradicting the new guard `adapters/dsh/index.js:3182-3188` that refuses a strictly smaller non-empty view. | rev-architect (their round-local R05-F-01); canonical id assigned by lead | accepted; fix in PR (remediation cycle 5) — say the record refreshes from a non-empty result only when it includes every previously captured name |
+
+Lead merge line — cold round r05 first-round report Suggestion S-1 and the cold round r05 re-check item “New issue arising from the Finding 2 guard — suggestion” (both at `adapters/dsh/index.js:3185-3188`) describe one finding, synthesized as R05-F-01; one disposition covers both.
+
+Lead disposition — cold round r04 finding 2 (suggestion; synthesized as R04-F-02): **resolved** — the valid r05 cold re-check report (agent-6, corrected report above) marks Finding 1 resolved at `61cfd27325045d1fce55cadf7cc2c684d83be693`: `createActivationRecorder` at `adapters/dsh/index.js:727-745` is installed by `apply()` at `:3474-3478`, and the tests drive it via `installCountedActivationRecorder` at `adapters/dsh/test/wire.test.js:2091-2109`; a production error-handling test also exercises the real path.
+
+Lead disposition — cold round r04 finding 3 (nitpick; synthesized as R04-F-03): **resolved** — the valid r05 cold re-check report (agent-6, corrected report above) marks Finding 2 resolved at `61cfd27325045d1fce55cadf7cc2c684d83be693`: the deferred recapture at `adapters/dsh/index.js:3185-3188` now requires every previously captured name to remain present, and `a deferred non-empty smaller tool view never downgrades a richer capture` at `adapters/dsh/test/wire.test.js:2244-2282` verifies the retained capture and disk record.
+
+### Cycle state after round r05
+
+Remediation cycle 4 passed: the verify-only re-review leaves no blocking finding open and raises no finding in a class an earlier cycle closed. The blocking classes closed by earlier cycles remain: (1) the resumed-lead capture-before-host-sync class (F-01), (2) the fail-open missing/unreadable evidence class (F-02), (3) the ambient-environment doctor-contract-test class (R02-F-01), and (4) the unreachable exact-off exemption class (R03-F-01). `remediation_cycle_count` moves to 5 for the greedy minor/future remediation batch (R05-F-01, R05-F-02).
+
+### Open questions and dispositions (round r05)
+
+| Source | Open question | Disposition |
+|---|---|---|
+| rev-architect | (no open questions) | — |
+| rev-test-engineer | (no open questions) | — |
+| rev-backend-coder | Lead adjudication: accept R05-F-01 as blocking P2 and route a minimal R04-F-03 guard scope correction/test, or explicitly record it as non-blocking residual. | accepted as a suggestion (P2 minor), not blocking — the defect needs a transient immediate-capture failure and yields no false readiness verdict or data corruption; routed to cycle 5 as R05-F-01 |
+| rev-devops-engineer | (no open questions) | — |
+| cold r05 (agent-6 first round) | Pre-existing G-39 wire-test failure under the mandated long `TMPDIR` (socket path limit); reproduced identically on diff and merge-base clones. | ruled — pre-existing/environmental, not a finding about this diff |
+| cold r05 (agent-6 corrected re-check) | Same G-39 pre-existing failure question. | ruled — pre-existing/environmental, not a finding about this diff |
