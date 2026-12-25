@@ -768,6 +768,7 @@ test('the bridge and Python resolve one state root from the same environment', (
     { value: '   ', pattern: /home must not be empty/ },
     { value: ' ' + home, pattern: /home must not have leading whitespace/ },
     { value: 'rel/home', pattern: /home must be an absolute path/ },
+    { value: '/tmp/a/../b', pattern: /home must not contain "\.\." segments/ },
   ];
   for (const { value: badHome, pattern } of badHomes) {
     for (const envCase of [{}, { PACT_HOME: '~' }, { PACT_HOME: '~/state' }]) {
@@ -782,6 +783,77 @@ test('the bridge and Python resolve one state root from the same environment', (
       );
     }
   }
+
+  // R99-SEC-S3 / COLD-R99-N1: when home is omitted, honor explicit env.HOME (matching Python
+  // paths.resolve_state_root(adapter='dsh', env={'HOME': ...})), fail closed on empty/traversal
+  // env.HOME, and fall back to os.homedir() only when env omits HOME.
+  const customEnvHome = scratch('forge-env-home-');
+  t.after(() => fs.rmSync(customEnvHome, { recursive: true, force: true }));
+  const envHomeScript =
+    'import json, sys\n' +
+    'from pact_harness.paths import resolve_state_root\n' +
+    "print(resolve_state_root(adapter='dsh', env=json.loads(sys.argv[1])).path)";
+  const previousHome = process.env.HOME;
+  try {
+    for (const ambientHome of ['', '/tmp/ambient-home-decoy']) {
+      process.env.HOME = ambientHome;
+      const expectedEnvHome = execFileSync(
+        python,
+        ['-c', envHomeScript, JSON.stringify({ HOME: customEnvHome })],
+        { encoding: 'utf8', env: { ...baseChildEnv, HOME: ambientHome } },
+      ).replace(/\r?\n$/, '');
+      assert.equal(expectedEnvHome, path.join(customEnvHome, '.pact'));
+      assert.equal(
+        resolveStateRoot({ env: { HOME: customEnvHome } }),
+        expectedEnvHome,
+        `resolveStateRoot must honor explicit env.HOME under ambient HOME=${JSON.stringify(ambientHome)}`,
+      );
+      assert.equal(
+        resolveStateRoot({ env: { HOME: customEnvHome, PACT_HOME: '~' } }),
+        customEnvHome,
+      );
+      assert.equal(
+        resolveStateRoot({ env: { HOME: customEnvHome, PACT_HOME: '~/state' } }),
+        path.join(customEnvHome, 'state'),
+      );
+    }
+    assert.throws(
+      () => resolveStateRoot({ env: { HOME: '' } }),
+      (err) => {
+        assert.ok(err instanceof TypeError);
+        assert.match(err.message, /home must not be empty/);
+        return true;
+      },
+    );
+    assert.throws(
+      () => resolveStateRoot({ env: { HOME: '/tmp/a/../b' } }),
+      (err) => {
+        assert.ok(err instanceof TypeError);
+        assert.match(err.message, /home must not contain "\.\." segments/);
+        return true;
+      },
+    );
+    process.env.HOME = '';
+    const savedAmbientPactHome = process.env.PACT_HOME;
+    delete process.env.PACT_HOME;
+    try {
+      assert.throws(
+        () => resolveStateRoot(),
+        (err) => {
+          assert.ok(err instanceof TypeError);
+          assert.match(err.message, /home must not be empty/);
+          return true;
+        },
+      );
+    } finally {
+      if (savedAmbientPactHome === undefined) delete process.env.PACT_HOME;
+      else process.env.PACT_HOME = savedAmbientPactHome;
+    }
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  }
+  assert.equal(resolveStateRoot({ env: {} }), path.join(os.homedir(), '.pact'));
 
   // F4: a null config value is absent, not an error; it falls back to PACT_HOME
   // and then the adapter default (base f01bbb1 behaviour).
@@ -831,6 +903,32 @@ test('an explicit empty or non-string stateRoot is refused, never falling back t
       TypeError,
       'resolveStateRoot must refuse an explicit stateRoot of ' + JSON.stringify(value),
     );
+  }
+  // R99-SEC-N3: explicit configStateRoot rejects C0/DEL control characters and
+  // non-ASCII-space whitespace before empty-trim checks.
+  for (const { value: badConfigRoot, pattern } of [
+    { value: '/tmp/a\x07b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\x00b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\x7fb', pattern: /stateRoot must not contain control characters/ },
+    { value: '\t', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u00a0b', pattern: /stateRoot must not contain non-ASCII-space whitespace/ },
+    { value: '\u00a0', pattern: /stateRoot must not contain non-ASCII-space whitespace/ },
+  ]) {
+    for (const fn of [
+      () => resolveStateRoot({ configStateRoot: badConfigRoot }),
+      () => resolveStateRoot({ configStateRoot: badConfigRoot, env, home }),
+      () => normalizeConfig({ stateRoot: badConfigRoot }, env),
+    ]) {
+      assert.throws(
+        fn,
+        (err) => {
+          assert.ok(err instanceof TypeError);
+          assert.match(err.message, pattern);
+          return true;
+        },
+        'must reject unsafe configStateRoot: ' + JSON.stringify(badConfigRoot),
+      );
+    }
   }
   assert.equal(normalizeConfig({ stateRoot: null }, env).stateRoot, decoy);
   assert.equal(normalizeConfig({}, env).stateRoot, decoy);

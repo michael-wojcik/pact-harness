@@ -26773,8 +26773,9 @@ def test_r52_to_r67_state_root_bad_home_tilde_containment_and_bridge_env_overrid
             raise OSError(errno.ELOOP, "Too many levels of symbolic links")
 
         mp_eloop.setattr(shim_mod.Path, "resolve", _raise_eloop_resolve)
-        assert shim_mod._safe_expand_config_path("/tmp/clean/pact-config.json") is None
-        eloop_err = bridge_mod._validate_cli_config_value("/tmp/clean/pact-config.json")
+        r99_clean_cfg = str(tmp_path / "clean" / "pact-config.json")
+        assert shim_mod._safe_expand_config_path(r99_clean_cfg) is None
+        eloop_err = bridge_mod._validate_cli_config_value(r99_clean_cfg)
         assert eloop_err is not None and "invalid --config path" in eloop_err, eloop_err
 
     # Direct ablation-proof checks for ~user NBSP, Path.home() NBSP, and post-expand --config NBSP.
@@ -26808,14 +26809,30 @@ def test_r52_to_r67_state_root_bad_home_tilde_containment_and_bridge_env_overrid
 
     # R97-TST-S2: direct unmocked clean-parent / basename-NBSP checks so raw_val guards
     # are genuinely ablation-proof without resolved_parent masking them.
-    assert shim_mod._safe_expand_config_path("/tmp/clean/pact\u00a0config.json") is None
-    raw_basename_cfg_err = bridge_mod._validate_cli_config_value(
-        "/tmp/clean/pact\u00a0config.json"
-    )
+    r99_nbsp_cfg = str(tmp_path / "clean" / "pact\u00a0config.json")
+    assert shim_mod._safe_expand_config_path(r99_nbsp_cfg) is None
+    raw_basename_cfg_err = bridge_mod._validate_cli_config_value(r99_nbsp_cfg)
     assert (
         raw_basename_cfg_err is not None
         and "non-ASCII-space whitespace" in raw_basename_cfg_err
     ), raw_basename_cfg_err
+    # R99-TST-N2: direct pure-NBSP check kills M4a independently of blank-strip (:2170).
+    pure_nbsp_cfg_err = bridge_mod._validate_cli_config_value("\u00a0")
+    assert (
+        pure_nbsp_cfg_err is not None
+        and "non-ASCII-space whitespace" in pure_nbsp_cfg_err
+    ), pure_nbsp_cfg_err
+
+    # R99-SEC-N1 / R99-COD-N1: relative HOME literally containing "control" still normalizes
+    # to "unexpandable home prefix" while true control-char HOME still surfaces control error.
+    with monkeypatch.context() as mp_ctrl_word:
+        mp_ctrl_word.setenv("HOME", "rel-control/home")
+        with pytest.raises(ValueError, match="unexpandable home prefix"):
+            cfg_mod._optional_path("~/plugin", "plugin_root")
+    with pytest.raises(ValueError, match="must not contain control characters"):
+        cfg_mod._optional_path(
+            "~/plugin", "plugin_root", env={"HOME": "/tmp/bad\x07home"}
+        )
 
     # ~//<abs> containment strictly inside $HOME + R53-C-S2 simulation path resolution hardening
     good_home = tmp_path / "good-home-r52"

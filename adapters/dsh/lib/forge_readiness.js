@@ -51,8 +51,11 @@ const UNSAFE_PATH_CONTROLS = /[\x00-\x1f\x7f]/;
  */
 export function resolveStateRoot({ configStateRoot, env = process.env, home } = {}) {
   const hasParentSegment = (value) => String(value).split(/[\\/]+/).includes('..');
+  const envObj = env !== null && typeof env === 'object' ? env : null;
   const resolveSafeHome = () => {
-    const candidate = home === undefined ? os.homedir() : home;
+    const hasExplicitEnvHome =
+      envObj !== null && Object.prototype.hasOwnProperty.call(envObj, 'HOME');
+    const candidate = home !== undefined ? home : hasExplicitEnvHome ? envObj.HOME : os.homedir();
     if (typeof candidate !== 'string') {
       throw new TypeError('pact-dsh: home must be a string');
     }
@@ -71,10 +74,22 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home } = 
     if (!path.isAbsolute(candidate)) {
       throw new TypeError('pact-dsh: home must be an absolute path');
     }
+    if (hasParentSegment(candidate)) {
+      throw new TypeError('pact-dsh: home must not contain ".." segments');
+    }
     return candidate;
   };
   if (configStateRoot !== undefined && configStateRoot !== null) {
-    if (typeof configStateRoot !== 'string' || !configStateRoot.trim()) {
+    if (typeof configStateRoot !== 'string') {
+      throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
+    }
+    if (UNSAFE_PATH_CONTROLS.test(configStateRoot)) {
+      throw new TypeError('pact-dsh: stateRoot must not contain control characters');
+    }
+    if (NON_ASCII_SPACE_WS.test(configStateRoot)) {
+      throw new TypeError('pact-dsh: stateRoot must not contain non-ASCII-space whitespace');
+    }
+    if (!configStateRoot.trim()) {
       throw new TypeError('pact-dsh: stateRoot must be a non-empty path');
     }
     if (hasParentSegment(configStateRoot)) {
@@ -82,7 +97,7 @@ export function resolveStateRoot({ configStateRoot, env = process.env, home } = 
     }
     return configStateRoot;
   }
-  const rawEnv = typeof env.PACT_HOME === 'string' ? env.PACT_HOME : '';
+  const rawEnv = envObj !== null && typeof envObj.PACT_HOME === 'string' ? envObj.PACT_HOME : '';
   if (UNSAFE_PATH_CONTROLS.test(rawEnv)) {
     throw new TypeError('pact-dsh: PACT_HOME must not contain control characters');
   }

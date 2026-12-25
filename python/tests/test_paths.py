@@ -46,23 +46,37 @@ def test_pact_home_wins(tmp_path: Path) -> None:
             paths.dev_link_file(env={"PACT_HOME": bad_val})
         assert paths.read_dev_link(env={"PACT_HOME": bad_val}) is None
 
-    # COLD-R98-S2: reject C0/DEL control bytes (\x00, \x07, \x7f) on PACT_HOME and
-    # expand_tilde_path_strict while keeping U+FEFF (not Python str.isspace) accepted.
+    # COLD-R98-S2 / R99-TST-M2: reject C0/DEL control bytes (\x00, \x07, \x7f) on PACT_HOME,
+    # PACT_PLUGIN_ROOT, and expand_tilde_path_strict with anchored variable-name prefixes
+    # while keeping U+FEFF (not Python str.isspace) accepted.
     for ctrl_ch, expected_msg in (
         ("\x00", "must not contain NUL byte"),
         ("\x07", "must not contain control characters"),
         ("\x7f", "must not contain control characters"),
     ):
         bad_ctrl = f"{tmp_path / 'custom'}{ctrl_ch}"
-        with pytest.raises(ValueError, match=expected_msg):
+        with pytest.raises(ValueError, match=f"PACT_HOME {expected_msg}"):
             paths.resolve_state_root(adapter="antigravity", env={"PACT_HOME": bad_ctrl}, home=tmp_path)
-        with pytest.raises(ValueError, match=expected_msg):
+        with pytest.raises(ValueError, match=f"PACT_HOME {expected_msg}"):
             paths.dev_link_file(env={"PACT_HOME": bad_ctrl})
         assert paths.read_dev_link(env={"PACT_HOME": bad_ctrl}) is None
-        with pytest.raises(ValueError, match=expected_msg):
+        with pytest.raises(ValueError, match=f"PACT_PLUGIN_ROOT {expected_msg}"):
+            paths.plugin_source(env={"PACT_PLUGIN_ROOT": bad_ctrl})
+        with pytest.raises(ValueError, match=f"path {expected_msg}"):
             paths.expand_tilde_path_strict(bad_ctrl, home=tmp_path)
-        with pytest.raises(ValueError, match=expected_msg):
+        with pytest.raises(ValueError, match=f"path {expected_msg}"):
             paths.expand_tilde_path_strict(f"~/state{ctrl_ch}", home=tmp_path)
+
+    # COLD-R99-S2 / R99-COD-N2: expand_tilde_path_strict rejects non-ASCII-space whitespace
+    # (including C0 whitespace controls \n, \t, \x1f and Unicode whitespace \u00a0) on literal
+    # and ~/... paths even when HOME is clean.
+    for ws_ch in ("\n", "\t", "\x1f", "\u00a0"):
+        with pytest.raises(ValueError, match="path must not contain non-ASCII-space whitespace"):
+            paths.expand_tilde_path_strict(f"/tmp/p{ws_ch}")
+        with pytest.raises(ValueError, match="path must not contain non-ASCII-space whitespace"):
+            paths.expand_tilde_path_strict(f"{tmp_path / 'p'}{ws_ch}", home=tmp_path)
+        with pytest.raises(ValueError, match="path must not contain non-ASCII-space whitespace"):
+            paths.expand_tilde_path_strict(f"~/p{ws_ch}", env={"HOME": str(tmp_path)})
     bom_state = tmp_path / "custom\ufeff"
     assert (
         paths.resolve_state_root(
@@ -425,6 +439,20 @@ def test_plugin_root_override_wins(
                 paths.os, "environ", {**paths.os.environ, "HOME": ctrl_home}
             )
             with pytest.raises(ValueError, match=expected_msg):
+                paths.resolve_safe_home(env={})
+        # R99-TST-N1: isolate ambient os.environ["HOME"] pre-check from Path.home() fallback
+        # by returning a clean Path.home() while ambient HOME carries a control byte.
+        with monkeypatch.context() as mp_env_ctrl_isolated:
+            if ctrl_ch == "\x00":
+                mp_env_ctrl_isolated.setattr(
+                    paths.os, "environ", {**paths.os.environ, "HOME": ctrl_home}
+                )
+            else:
+                mp_env_ctrl_isolated.setenv("HOME", ctrl_home)
+            mp_env_ctrl_isolated.setattr(
+                Path, "home", classmethod(lambda cls: Path("/tmp/clean-fallback-home"))
+            )
+            with pytest.raises(ValueError, match=f"HOME {expected_msg}"):
                 paths.resolve_safe_home(env={})
         with monkeypatch.context() as mp_phome_ctrl:
             mp_phome_ctrl.delenv("HOME", raising=False)

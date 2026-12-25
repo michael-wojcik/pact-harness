@@ -157,7 +157,7 @@ def expand_tilde_path_strict(
     """Expand ``~`` strictly against validated ``HOME`` without escaping ``$HOME`` on ``~//<abs>``.
 
     Raises:
-      - ``ValueError``: NUL byte, C0/DEL control character, empty/whitespace/relative/leading-space ``HOME``, or unexpanded/non-absolute ``~`` result.
+      - ``ValueError``: NUL byte, C0/DEL control character, non-ASCII-space whitespace, empty/whitespace/relative/leading-space ``HOME``, or unexpanded/non-absolute ``~`` result.
       - ``RuntimeError`` / ``OSError``: OS/pwd failure when expanding an explicit ``~user`` prefix (e.g. unknown user).
     """
     raw_text = os.fspath(raw_value)
@@ -165,6 +165,10 @@ def expand_tilde_path_strict(
         raise ValueError(f"path must be a string or Path, got {type(raw_value).__name__}")
     if "\x00" in raw_text:
         raise ValueError("path must not contain NUL byte")
+    if any(ch != " " and ch.isspace() for ch in raw_text):
+        raise ValueError(
+            f"path must not contain non-ASCII-space whitespace: {raw_text!r}"
+        )
     if _has_unsafe_control_char(raw_text):
         raise ValueError(f"path must not contain control characters: {raw_text!r}")
     if raw_text == "~":

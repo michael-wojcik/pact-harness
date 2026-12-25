@@ -338,6 +338,18 @@ def test_full_lifecycle_via_call_board_tool_and_canonical_journal(tmp_path: Path
             "invalid_handoff",
         )
         assert "produced" in blank_err["message"]
+    # R99-TST-N3: non-string produced (e.g. int 123) must be rejected with invalid_handoff.
+    for non_str_produced in (123, ["list-produced"], None):
+        non_str_payload = {**_handoff("non-str-produced"), "produced": non_str_produced}
+        non_str_err = _error(
+            call_board_tool(
+                "pact_task_update",
+                {**coder, "task_id": "task-b", "metadata": {"handoff": non_str_payload}},
+                options,
+            ),
+            "invalid_handoff",
+        )
+        assert "produced" in non_str_err["message"]
     _ok(
         call_board_tool(
             "pact_task_update",

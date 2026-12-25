@@ -2039,6 +2039,54 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                     cap_sr_ctrl.err,
                 )
 
+        # R99-SEC-S1 + R99-SEC-N2: weak bidi marks (\u061c, \u200e, \u200f) and invisible
+        # zero-width chars (\u200b, \u2060, \ufeff) are stripped from diagnostics and path
+        # displays, while _has_unsafe_path_controls keeps U+FEFF parity intact.
+        assert cli._has_unsafe_path_controls("/tmp/bom\ufeffpath") is False
+        assert cli._has_unsafe_path_controls("/tmp/\u200fevil") is True
+        assert cli._has_unsafe_path_controls("/tmp/\u061cevil") is True
+        assert cli._has_unsafe_path_controls("/tmp/\u200eevil") is True
+        zw_sample = "pre\u061c\u200e\u200f\u200b\u2060\ufeffpost"
+        san_diag = cli._sanitize_diagnostic_text(zw_sample)
+        san_path = cli._sanitize_path_display(zw_sample)
+        assert san_diag == "prepost" and san_path == "prepost", (san_diag, san_path)
+        for hidden_ch in ("\u061c", "\u200e", "\u200f", "\u200b", "\u2060", "\ufeff"):
+            assert hidden_ch not in san_diag and hidden_ch not in san_path
+
+        sr_bidi_path, sr_bidi_rc = cli._resolve_cli_state_root("/tmp/\u200fevil")
+        cap_sr_bidi = capsys.readouterr()
+        assert sr_bidi_path is None and sr_bidi_rc == cli.EXIT_USAGE, cap_sr_bidi
+        assert "control/bidi" in cap_sr_bidi.err, cap_sr_bidi.err
+        assert "\u200f" not in cap_sr_bidi.err, cap_sr_bidi.err
+
+        with monkeypatch.context() as mp_r99_bidi:
+            mp_r99_bidi.setenv("HOME", "/tmp/\u061cevil")
+            sr_exp_bidi, sr_exp_bidi_rc = cli._resolve_cli_state_root("~/state")
+            cap_sr_exp_bidi = capsys.readouterr()
+            assert sr_exp_bidi is None and sr_exp_bidi_rc == cli.EXIT_USAGE, cap_sr_exp_bidi
+            assert "\u061c" not in cap_sr_exp_bidi.err, cap_sr_exp_bidi.err
+
+            pr_exp_bidi, pr_exp_bidi_rc = cli._resolve_cli_plugin_root("~/plugin")
+            cap_pr_exp_bidi = capsys.readouterr()
+            assert pr_exp_bidi is None and pr_exp_bidi_rc == cli.EXIT_USAGE, cap_pr_exp_bidi
+            assert "\u061c" not in cap_pr_exp_bidi.err, cap_pr_exp_bidi.err
+
+            vsd_p, vsd_err, _ = cli._validate_strict_dir_path(
+                "~/state", label="--state-root", env={"HOME": "/tmp/\u061cevil"}
+            )
+            assert vsd_p is None and vsd_err is not None and "\u061c" not in vsd_err, vsd_err
+
+        rc_doc_bidi = cli.main(
+            ["doctor", "--adapter", "antigravity", "--state-root", "/tmp/\u200fevil", "--json"]
+        )
+        cap_doc_bidi = capsys.readouterr()
+        assert rc_doc_bidi == cli.EXIT_PROBLEM, cap_doc_bidi
+        for hidden_ch in ("\u061c", "\u200e", "\u200f", "\u200b", "\u2060", "\ufeff"):
+            assert hidden_ch not in cap_doc_bidi.out and hidden_ch not in cap_doc_bidi.err, (
+                hidden_ch,
+                cap_doc_bidi,
+            )
+
         # Global install/doctor/uninstall on trailing-space --antigravity-home (sibling untouched)
         rc_r95_g_inst = cli.main(
             [
@@ -2216,7 +2264,37 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                 for e in doc_mcp_pr["errors"]
             ), doc_mcp_pr["errors"]
 
-            # (3) mcp_config.json env.PACT_HOME "  /tmp/My  Work  " (cli_antigravity.py:953)
+            # (2b) COLD-R99-N2: mcp_config.json --plugin-root .../My  Work missing hooks/hooks.json
+            #      reaches cli_antigravity.py:2683 (_sanitize_path_display) and preserves double spaces.
+            r99_missing_pr = tmp_path / "r99-missing" / "My  Work"
+            r99_missing_pr.mkdir(parents=True)
+            mcp_missing_pr = json.loads(r97_orig_mcp_text)
+            mpr_args = list(mcp_missing_pr["mcpServers"]["pact"]["args"])
+            if "--plugin-root" in mpr_args:
+                mpr_args[mpr_args.index("--plugin-root") + 1] = str(r99_missing_pr)
+            else:
+                mpr_args.extend(["--plugin-root", str(r99_missing_pr)])
+            mcp_missing_pr["mcpServers"]["pact"]["args"] = mpr_args
+            r97_mcp_path.write_text(json.dumps(mcp_missing_pr, indent=2) + "\n", encoding="utf-8")
+            rc_mcp_mpr = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_mcp_mpr = capsys.readouterr()
+            assert rc_mcp_mpr == cli.EXIT_PROBLEM, cap_mcp_mpr
+            doc_mcp_mpr = json.loads(cap_mcp_mpr.out)
+            assert any(
+                e.startswith("antigravity_mcp_plugin_root_missing:")
+                and "missing hooks/hooks.json:" in e
+                and "My  Work" in e
+                for e in doc_mcp_mpr["errors"]
+            ), doc_mcp_mpr["errors"]
+
+            # R99-COD-N3: _expand_cli_tilde_path unexpandable home prefix preserves "My  Work" verbatim.
+            exp_m_p, exp_m_err = cli._expand_cli_tilde_path("~/My  Work", env={"HOME": ""})
+            assert exp_m_p is None and exp_m_err is not None
+            assert "has unexpandable home prefix:" in exp_m_err and "~/My  Work" in exp_m_err, (
+                exp_m_err
+            )
+
+            # (3) mcp_config.json env.PACT_HOME "  /tmp/My  Work  " (cli_antigravity.py:925)
             mcp_bad_env = json.loads(r97_orig_mcp_text)
             mcp_bad_env["mcpServers"]["pact"].setdefault("env", {})["PACT_HOME"] = r97_spaced_path
             r97_mcp_path.write_text(json.dumps(mcp_bad_env, indent=2) + "\n", encoding="utf-8")
@@ -2229,6 +2307,23 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                 and f"{r97_spaced_path!r}" in e
                 for e in doc_mcp_env["errors"]
             ), doc_mcp_env["errors"]
+
+            # (3b) R99-TST-M1: non-leading-space env.PACT_HOME "/tmp/My  Work/../bad" bypasses
+            #      leading-whitespace short-circuit (:925) and directly hits :953
+            #      (_sanitize_diagnostic_text(str(exc))), preserving "My  Work" verbatim.
+            r99_dot_env_path = "/tmp/My  Work/../bad"
+            mcp_dot_env = json.loads(r97_orig_mcp_text)
+            mcp_dot_env["mcpServers"]["pact"].setdefault("env", {})["PACT_HOME"] = r99_dot_env_path
+            r97_mcp_path.write_text(json.dumps(mcp_dot_env, indent=2) + "\n", encoding="utf-8")
+            rc_mcp_dot_env = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_mcp_dot_env = capsys.readouterr()
+            assert rc_mcp_dot_env == cli.EXIT_PROBLEM, cap_mcp_dot_env
+            doc_mcp_dot_env = json.loads(cap_mcp_dot_env.out)
+            assert any(
+                e.startswith("antigravity_mcp_env_unsafe:")
+                and r99_dot_env_path in e
+                for e in doc_mcp_dot_env["errors"]
+            ), doc_mcp_dot_env["errors"]
 
             # (4) pact-config.json stateRoot "  /tmp/My  Work  " (cli_antigravity.py:2201/2263)
             r97_mcp_path.write_text(
@@ -2545,6 +2640,39 @@ def test_cli_serve_idle_timeout_validation_and_forwarding(
                 ["serve", "--socket", str(sock), "--adapter-state-root", "~/state"]
             )
             assert rc_nbsp_home_asr == cli.EXIT_USAGE, (nbsp_home, capsys.readouterr())
+        assert len(recorded_sr) == 2
+
+        # COLD-R99-S2 (CLI side): --plugin-root fails closed with EXIT_USAGE on empty, blank,
+        # leading whitespace, control/whitespace chars, and NBSP across both _resolve_cli_plugin_root
+        # (pact serve) and _cmd_event (pact event).
+        mp_sr.setenv("HOME", str(serve_home))
+        for bad_pr in (
+            "",
+            "   ",
+            " /tmp/plug",
+            "/tmp/plug\n",
+            "/tmp/plug\t",
+            "/tmp/plug\u00a0",
+            "~/plug\n",
+        ):
+            capsys.readouterr()
+            rc_bad_pr = cli.main(
+                ["serve", "--socket", str(sock), "--plugin-root", bad_pr]
+            )
+            err_pr = capsys.readouterr().err
+            assert rc_bad_pr == cli.EXIT_USAGE, (bad_pr, err_pr)
+            assert "--plugin-root" in err_pr, (bad_pr, err_pr)
+            assert "\t" not in err_pr and "\u00a0" not in err_pr, (bad_pr, err_pr)
+
+            mp_sr.setattr(
+                "sys.stdin", io.StringIO(json.dumps(dsh_event(tmp_path).to_dict()))
+            )
+            rc_evt_pr = cli.main(
+                ["event", "--adapter", "dsh", "--plugin-root", bad_pr]
+            )
+            err_evt_pr = capsys.readouterr().err
+            assert rc_evt_pr == cli.EXIT_USAGE, (bad_pr, err_evt_pr)
+            assert "--plugin-root" in err_evt_pr, (bad_pr, err_evt_pr)
         assert len(recorded_sr) == 2
 
 
@@ -3074,6 +3202,119 @@ def test_cli_install_antigravity_sec_r8_b1_pre_venv_control_char_preflight(
         norm_args, err_sp = cli._preflight_antigravity_install_args(ns)
         assert err_sp is None, err_sp
         assert norm_args is not None and norm_args.state_root == state_root
+
+    # COLD-R99-S1: non-Antigravity `pact install kimi-code --venv --state-root ...` delegates
+    # to _resolve_cli_state_root and fails closed with EXIT_USAGE without invoking ensure_venv().
+    for kimi_lbl, kimi_env, kimi_sr in (
+        ("empty", {}, ""),
+        ("spaces", {}, "   "),
+        ("leading_space", {}, " /tmp/leading"),
+        ("newline", {}, "/tmp/has\nnewline"),
+        ("empty_home_tilde", {"HOME": ""}, "~/escaped"),
+        ("relative_home_tilde", {"HOME": "relative-home"}, "~/rel-state"),
+    ):
+        with monkeypatch.context() as mp_kimi:
+            for env_k, env_v in kimi_env.items():
+                mp_kimi.setenv(env_k, env_v)
+            capsys.readouterr()
+            rc_kimi = cli.main(
+                ["install", "kimi-code", "--venv", "--state-root", kimi_sr]
+            )
+            cap_kimi = capsys.readouterr()
+        assert rc_kimi == cli.EXIT_USAGE, (kimi_lbl, rc_kimi, cap_kimi)
+        assert "--state-root" in cap_kimi.err, (kimi_lbl, cap_kimi.err)
+    assert venv_calls == []
+
+    # COLD-R99-S3 / R99-SEC-S2: raw ANSI escapes in --enforce-gate (cli_antigravity.py:4316)
+    # and in on-disk pact-config.json under `pact install antigravity --venv` (:4603) — plus
+    # default stateRoot symlink assertion (:4617) — are stripped on stderr (zero \x1b emitted).
+    ansi_gate = "\x1b[31mFAKE\x1b[0m"
+    capsys.readouterr()
+    rc_ansi_gate = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(clean_agy),
+            "--state-root",
+            str(state_root),
+            "--enforce-gate",
+            ansi_gate,
+            "--venv",
+            "--no-skills",
+        ]
+    )
+    cap_ansi_gate = capsys.readouterr()
+    assert rc_ansi_gate == cli.EXIT_PROBLEM, cap_ansi_gate
+    assert "\x1b" not in cap_ansi_gate.err, cap_ansi_gate.err
+    assert "FAKE" in cap_ansi_gate.err, cap_ansi_gate.err
+
+    ansi_agy = tmp_path / "ansi-cfg-agy"
+    ansi_agy.mkdir(parents=True)
+    rc_ansi_seed = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(ansi_agy),
+            "--state-root",
+            str(state_root),
+            "--no-skills",
+        ]
+    )
+    assert rc_ansi_seed == cli.EXIT_OK, capsys.readouterr()
+    capsys.readouterr()
+    ansi_plugin_dir = ansi_agy / "plugins" / "pact"
+    (ansi_plugin_dir / "pact-config.json").write_text(
+        json.dumps({"mode": "shadow", "enforceGates": [ansi_gate]}) + "\n",
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    rc_ansi_cfg = cli.main(
+        [
+            "install",
+            "antigravity",
+            "--antigravity-home",
+            str(ansi_agy),
+            "--state-root",
+            str(state_root),
+            "--venv",
+            "--no-skills",
+        ]
+    )
+    cap_ansi_cfg = capsys.readouterr()
+    assert rc_ansi_cfg == cli.EXIT_PROBLEM, cap_ansi_cfg
+    assert "\x1b" not in cap_ansi_cfg.err, cap_ansi_cfg.err
+    assert "FAKE" in cap_ansi_cfg.err, cap_ansi_cfg.err
+
+    import pact_harness.install.antigravity as ag_install_mod
+
+    with monkeypatch.context() as mp_ansi_4617:
+        fresh_agy_4617 = tmp_path / "ansi-4617-agy"
+        fresh_agy_4617.mkdir()
+
+        def _raise_ansi_state(_path: object, _label: str) -> None:
+            raise ag_install_mod.AntigravityInstallError(f"bad state {ansi_gate}")
+
+        mp_ansi_4617.setattr(
+            ag_install_mod, "assert_non_symlink_config_path", _raise_ansi_state
+        )
+        capsys.readouterr()
+        rc_ansi_4617 = cli.main(
+            [
+                "install",
+                "antigravity",
+                "--antigravity-home",
+                str(fresh_agy_4617),
+                "--venv",
+                "--no-skills",
+            ]
+        )
+        cap_ansi_4617 = capsys.readouterr()
+    assert rc_ansi_4617 == cli.EXIT_PROBLEM, cap_ansi_4617
+    assert "\x1b" not in cap_ansi_4617.err, cap_ansi_4617.err
+    assert "FAKE" in cap_ansi_4617.err, cap_ansi_4617.err
+    assert venv_calls == []
 
 
 def test_cli_antigravity_hook_r10_b1_verbatim_forwarding_preserves_sticky_blank_config_and_dangling_help(

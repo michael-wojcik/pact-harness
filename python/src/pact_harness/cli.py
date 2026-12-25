@@ -74,6 +74,7 @@ from .cli_antigravity import (  # noqa: F401 -- backwards-compatible re-exports
     _ANTIGRAVITY_REQUIRED_HOOKS,
     _ANTIGRAVITY_VALID_MODES,
     _AntigravityPluginPaths,
+    _DIAGNOSTIC_CONTROL_RE,
     _MAX_ACTIVATION_BYTES,
     _NormalizedAntigravityInstallArgs,
     _PATH_ANSI_ESCAPE_RE,
@@ -93,6 +94,7 @@ from .cli_antigravity import (  # noqa: F401 -- backwards-compatible re-exports
     _extract_mcp_arg_option,
     _forge_display_text,
     _forge_scrub_surrogates,
+    _format_whitespace_display,
     _has_dot_segments,
     _has_only_trusted_mount_symlinks,
     _has_unsafe_hook_shell_syntax,
@@ -112,6 +114,7 @@ from .cli_antigravity import (  # noqa: F401 -- backwards-compatible re-exports
     _resolve_default_antigravity_plugin_root,
     _resolve_validated_env_plugin_root,
     _resolve_validated_state_root,
+    _sanitize_diagnostic_text,
     _sanitize_path_display,
     _sanitize_projected_value,
     _scan_symlinks_at,
@@ -2667,15 +2670,11 @@ def _cmd_install(args: argparse.Namespace) -> int:
 
         if args.platform == "antigravity" and ag_venv_state_root is not None:
             venv_state = ag_venv_state_root
-        elif getattr(args, "state_root", None):
-            try:
-                venv_state = Path(args.state_root).expanduser()
-            except (OSError, RuntimeError, ValueError) as exc:
-                print(
-                    f"pact: --state-root cannot expand home directory: {_forge_display_text(str(exc))}",
-                    file=sys.stderr,
-                )
-                return EXIT_PROBLEM
+        elif getattr(args, "state_root", None) is not None:
+            venv_state_resolved, state_err = _resolve_cli_state_root(args.state_root)
+            if state_err is not None or venv_state_resolved is None:
+                return state_err if state_err is not None else EXIT_USAGE
+            venv_state = venv_state_resolved
         else:
             try:
                 venv_state = resolve_state_root(adapter=args.platform).path
@@ -3011,16 +3010,11 @@ def _cmd_event(args: argparse.Namespace) -> int:
         return EXIT_PROBLEM
     event = EventV1.from_dict(payload)
     adapter = get_adapter(args.adapter)
-    event_plugin_root: Path | None = None
-    if args.plugin_root:
-        try:
-            event_plugin_root = expand_tilde_path_strict(args.plugin_root)
-        except (ValueError, RuntimeError, OSError) as exc:
-            print(
-                f"pact: invalid --plugin-root: {_forge_display_text(str(exc), bound=240)}",
-                file=sys.stderr,
-            )
-            return EXIT_USAGE
+    event_plugin_root, plugin_rc = _resolve_cli_state_root(
+        args.plugin_root, flag="--plugin-root"
+    )
+    if plugin_rc is not None:
+        return plugin_rc
     event_state_root, state_rc = _resolve_cli_state_root(args.state_root)
     if state_rc is not None:
         return state_rc
@@ -3181,16 +3175,61 @@ def _cmd_playbook_build(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _validate_explicit_cli_path(value: str) -> tuple[Path | None, str | None]:
+    """Validate and strictly expand an explicit CLI path flag value (COLD-R93-N1/R94-WARM-S4/COLD-R99-S2)."""
+    if _has_unsafe_path_controls(value):
+        return (
+            None,
+            "must not contain NUL or control/bidi characters: "
+            f"{_sanitize_diagnostic_text(value, bound=240)}",
+        )
+    if any(ch != " " and ch.isspace() for ch in value):
+        return (
+            None,
+            "must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(value, bound=240)}",
+        )
+    if not value.strip():
+        return None, "must not be empty"
+    if value != value.lstrip():
+        return (
+            None,
+            f"must not have leading whitespace: {_format_whitespace_display(value, bound=240)}",
+        )
+    try:
+        expanded = expand_tilde_path_strict(value)
+    except (ValueError, RuntimeError, OSError) as exc:
+        return None, _sanitize_diagnostic_text(str(exc), bound=240)
+    expanded_str = str(expanded)
+    if _has_unsafe_path_controls(expanded_str):
+        return (
+            None,
+            "expanded path must not contain NUL or control/bidi characters: "
+            f"{_sanitize_diagnostic_text(expanded_str, bound=240)}",
+        )
+    if any(ch != " " and ch.isspace() for ch in expanded_str):
+        return (
+            None,
+            "expanded path must not contain non-ASCII-space whitespace: "
+            f"{_format_whitespace_display(expanded_str, bound=240)}",
+        )
+    return expanded, None
+
+
 def _plugin_root_from(value: str | None) -> Path | None:
     """Resolve an explicit --plugin-root, accepting a repository or a plugin dir.
 
     A caller who clones upstream points at the repository, whose plugin lives in
     a directory of the same name. Accepting both means the flag matches what the
-    caller sees in their editor. Explicit tilde prefixes expand strictly via
-    ``expand_tilde_path_strict()`` (matching ``resolve_plugin_root()``).
+    caller sees in their editor. Explicit values validate controls/whitespace
+    and expand tilde prefixes strictly via ``expand_tilde_path_strict()``
+    (matching ``_resolve_cli_state_root()`` and ``resolve_plugin_root()``).
     """
-    if value:
-        return plugin_dir(expand_tilde_path_strict(value))
+    if value is not None:
+        expanded, err = _validate_explicit_cli_path(value)
+        if err is not None or expanded is None:
+            raise ValueError(err or "invalid --plugin-root")
+        return plugin_dir(expanded)
     return resolve_plugin_root()
 
 
@@ -3202,23 +3241,64 @@ def _resolve_cli_plugin_root(
     ),
 ) -> tuple[Path | None, int | None]:
     """Resolve a CLI plugin root, mapping explicit flag errors to EXIT_USAGE and env errors to EXIT_PROBLEM."""
+    if value is not None:
+        if _has_unsafe_path_controls(value):
+            print(
+                "pact: invalid --plugin-root: must not contain NUL or control/bidi characters: "
+                f"{_sanitize_diagnostic_text(value, bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_USAGE
+        if any(ch != " " and ch.isspace() for ch in value):
+            print(
+                "pact: invalid --plugin-root: must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(value, bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_USAGE
+        if not value.strip():
+            print("pact: invalid --plugin-root: must not be empty", file=sys.stderr)
+            return None, EXIT_USAGE
+        if value != value.lstrip():
+            print(
+                "pact: invalid --plugin-root: must not have leading whitespace: "
+                f"{_format_whitespace_display(value, bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_USAGE
     try:
         plugin_root = _plugin_root_from(value)
     except (ValueError, RuntimeError, OSError) as exc:
-        if value:
+        if value is not None:
             print(
-                f"pact: invalid --plugin-root: {_forge_display_text(str(exc), bound=240)}",
+                f"pact: invalid --plugin-root: {_sanitize_diagnostic_text(str(exc), bound=320)}",
                 file=sys.stderr,
             )
             return None, EXIT_USAGE
         print(
-            f"pact: invalid PACT_PLUGIN_ROOT: {_forge_display_text(str(exc), bound=240)}",
+            f"pact: invalid PACT_PLUGIN_ROOT: {_sanitize_diagnostic_text(str(exc), bound=240)}",
             file=sys.stderr,
         )
         return None, EXIT_PROBLEM
     if plugin_root is None:
         print(missing_message, file=sys.stderr)
         return None, EXIT_PROBLEM
+    if value is not None:
+        resolved_str = str(plugin_root)
+        if _has_unsafe_path_controls(resolved_str):
+            print(
+                "pact: invalid --plugin-root: expanded path must not contain NUL or control/bidi characters: "
+                f"{_sanitize_diagnostic_text(resolved_str, bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_USAGE
+        if any(ch != " " and ch.isspace() for ch in resolved_str):
+            print(
+                "pact: invalid --plugin-root: expanded path must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(resolved_str, bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_USAGE
     return plugin_root, None
 
 
@@ -3228,55 +3308,9 @@ def _resolve_cli_state_root(
     """Expand an explicit CLI state-root flag strictly via ``expand_tilde_path_strict()`` (COLD-R93-N1/R94-WARM-S4/COLD-R94-N1/R95-COD-N1)."""
     if value is None:
         return None, None
-    if _has_unsafe_path_controls(value):
-        print(
-            f"pact: invalid {flag}: must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(value, bound=240)}",
-            file=sys.stderr,
-        )
-        return None, EXIT_USAGE
-    if any(ch != " " and ch.isspace() for ch in value):
-        print(
-            f"pact: invalid {flag}: must not contain non-ASCII-space whitespace: "
-            f"{repr(_sanitize_path_display(value, bound=240))}",
-            file=sys.stderr,
-        )
-        return None, EXIT_USAGE
-    if not value.strip():
-        print(
-            f"pact: invalid {flag}: must not be empty",
-            file=sys.stderr,
-        )
-        return None, EXIT_USAGE
-    if value != value.lstrip():
-        print(
-            f"pact: invalid {flag}: must not have leading whitespace: "
-            f"{repr(_sanitize_path_display(value, bound=240))}",
-            file=sys.stderr,
-        )
-        return None, EXIT_USAGE
-    try:
-        expanded = expand_tilde_path_strict(value)
-    except (ValueError, RuntimeError, OSError) as exc:
-        print(
-            f"pact: invalid {flag}: {_forge_display_text(str(exc), bound=240)}",
-            file=sys.stderr,
-        )
-        return None, EXIT_USAGE
-    expanded_str = str(expanded)
-    if _has_unsafe_path_controls(expanded_str):
-        print(
-            f"pact: invalid {flag}: expanded path must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(expanded_str, bound=240)}",
-            file=sys.stderr,
-        )
-        return None, EXIT_USAGE
-    if any(ch != " " and ch.isspace() for ch in expanded_str):
-        print(
-            f"pact: invalid {flag}: expanded path must not contain non-ASCII-space whitespace: "
-            f"{repr(_sanitize_path_display(expanded_str, bound=240))}",
-            file=sys.stderr,
-        )
+    expanded, err = _validate_explicit_cli_path(value)
+    if err is not None or expanded is None:
+        print(f"pact: invalid {flag}: {err}", file=sys.stderr)
         return None, EXIT_USAGE
     return expanded, None
 

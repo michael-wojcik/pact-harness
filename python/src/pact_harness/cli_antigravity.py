@@ -57,13 +57,44 @@ def _cli_symbol(name: str, default: Any) -> Any:
 
 def _default_plugin_root_from(value: str | None) -> Path | None:
     """Standalone fallback for ``cli._plugin_root_from`` when ``cli`` is not imported."""
-    if value:
-        return plugin_dir(expand_tilde_path_strict(value))
+    if value is not None:
+        if _has_unsafe_path_controls(value):
+            raise ValueError(
+                "must not contain NUL or control/bidi characters: "
+                f"{_sanitize_diagnostic_text(value, bound=240)}"
+            )
+        if any(ch != " " and ch.isspace() for ch in value):
+            raise ValueError(
+                "must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(value, bound=240)}"
+            )
+        if not value.strip():
+            raise ValueError("must not be empty")
+        if value != value.lstrip():
+            raise ValueError(
+                f"must not have leading whitespace: {_format_whitespace_display(value, bound=240)}"
+            )
+        expanded = _cli_symbol("expand_tilde_path_strict", expand_tilde_path_strict)(value)
+        expanded_str = str(expanded)
+        if _has_unsafe_path_controls(expanded_str):
+            raise ValueError(
+                "expanded path must not contain NUL or control/bidi characters: "
+                f"{_sanitize_diagnostic_text(expanded_str, bound=240)}"
+            )
+        if any(ch != " " and ch.isspace() for ch in expanded_str):
+            raise ValueError(
+                "expanded path must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(expanded_str, bound=240)}"
+            )
+        return plugin_dir(expanded)
     return _cli_symbol("resolve_plugin_root", resolve_plugin_root)()
 
 
 _UNSAFE_PATH_CONTROL_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
+_DIAGNOSTIC_CONTROL_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]"
 )
 _PATH_ANSI_ESCAPE_RE = re.compile(
     r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
@@ -93,7 +124,7 @@ def _sanitize_path_display(raw: object, *, bound: int = 512) -> str:
         return ""
     cleaned = _forge_scrub_surrogates(raw)
     cleaned = _PATH_ANSI_ESCAPE_RE.sub("", cleaned)
-    cleaned = _UNSAFE_PATH_CONTROL_RE.sub("", cleaned)
+    cleaned = _DIAGNOSTIC_CONTROL_RE.sub("", cleaned)
     if len(cleaned) <= bound:
         return cleaned
     suffix = " [truncated]"
@@ -114,7 +145,7 @@ def _sanitize_diagnostic_text(raw: object, *, bound: int = 240) -> str:
     cleaned = _forge_scrub_surrogates(raw)
     cleaned = _PATH_ANSI_ESCAPE_RE.sub("", cleaned)
     cleaned = re.sub(r"[\r\n\t]+", " ", cleaned)
-    cleaned = _UNSAFE_PATH_CONTROL_RE.sub("", cleaned)
+    cleaned = _DIAGNOSTIC_CONTROL_RE.sub("", cleaned)
     if len(cleaned) <= bound:
         return cleaned
     suffix = " [truncated]"
@@ -648,7 +679,7 @@ def _validate_antigravity_mcp_command(
         return (
             None,
             f"{prefix} contains unsafe control characters: "
-            f"{_forge_display_text(command)}",
+            f"{_sanitize_diagnostic_text(command, bound=240)}",
         )
     if any(ch != " " and ch.isspace() for ch in command):
         prefix = "mcp_config.json pact server command" if is_mcp else command_label
@@ -705,7 +736,7 @@ def _validate_antigravity_mcp_command(
             return (
                 None,
                 f"PATH-resolved {command_label} contains unsafe control characters: "
-                f"{_forge_display_text(located)}",
+                f"{_sanitize_diagnostic_text(located, bound=240)}",
             )
         if any(ch != " " and ch.isspace() for ch in located):
             return (
@@ -2387,7 +2418,7 @@ def _doctor_antigravity_plugin_with_paths(
                     if not parse_python_failed:
                         errors.append(
                             "antigravity_config_invalid: pact-config.json python contains unsafe "
-                            f"control characters: {_forge_display_text(raw_cfg_python)}"
+                            f"control characters: {_sanitize_diagnostic_text(raw_cfg_python, bound=240)}"
                         )
                     config_valid = False
                 elif any(ch != " " and ch.isspace() for ch in raw_cfg_python):
@@ -2443,7 +2474,7 @@ def _doctor_antigravity_plugin_with_paths(
                                 py_candidate = None
                                 py_pre_err = (
                                     "pact-config.json python expanded path contains unsafe "
-                                    f"control characters: {_forge_display_text(expanded_py_str)}"
+                                    f"control characters: {_sanitize_diagnostic_text(expanded_py_str, bound=240)}"
                                 )
                             elif any(ch != " " and ch.isspace() for ch in expanded_py_str):
                                 py_candidate = None
@@ -2680,7 +2711,7 @@ def _doctor_antigravity_plugin_with_paths(
                                                     "antigravity_mcp_plugin_root_missing: "
                                                     "mcp_config.json --plugin-root is missing "
                                                     "hooks/hooks.json: "
-                                                    f"{_forge_display_text(str(mcp_plugin_root))}"
+                                                    f"{_sanitize_path_display(str(mcp_plugin_root), bound=240)}"
                                                 )
                                                 mcp_shape_ok = False
 
@@ -2791,7 +2822,7 @@ def _doctor_antigravity_plugin_with_paths(
                                     warnings.append(
                                         "antigravity_mcp_state_root_mismatch: mcp_config.json "
                                         "state root disagrees with effective state root "
-                                        f"{_forge_display_text(str(effective_state_root))}"
+                                        f"{_sanitize_path_display(str(effective_state_root), bound=240)}"
                                     )
                                     emitted_eff_mismatch_warn = True
                             elif raw_config_state_root is not None or mcp_pact_home or mcp_claude_cfg:
@@ -2817,7 +2848,7 @@ def _doctor_antigravity_plugin_with_paths(
                                     errors.append(
                                         "antigravity_mcp_state_root_mismatch: mcp_config.json "
                                         "--state-root is set while pact-config.json stateRoot is unpinned: "
-                                        f"{_forge_display_text(str(mcp_arg_state_root))}"
+                                        f"{_sanitize_path_display(str(mcp_arg_state_root), bound=240)}"
                                     )
                                     mcp_shape_ok = False
                             else:
@@ -2831,7 +2862,7 @@ def _doctor_antigravity_plugin_with_paths(
                                     errors.append(
                                         "antigravity_mcp_state_root_mismatch: mcp_config.json "
                                         "--state-root disagrees with pact-config.json stateRoot "
-                                        f"{_forge_display_text(str(raw_config_state_root))}"
+                                        f"{_sanitize_path_display(str(raw_config_state_root), bound=240)}"
                                     )
                                     mcp_shape_ok = False
                                 elif (
@@ -2841,7 +2872,7 @@ def _doctor_antigravity_plugin_with_paths(
                                     errors.append(
                                         "antigravity_mcp_state_root_mismatch: mcp_config.json "
                                         "--state-root disagrees with effective state root "
-                                        f"{_forge_display_text(str(effective_state_root))}"
+                                        f"{_sanitize_path_display(str(effective_state_root), bound=240)}"
                                     )
                                     mcp_shape_ok = False
                                 elif (
@@ -2852,7 +2883,7 @@ def _doctor_antigravity_plugin_with_paths(
                                     warnings.append(
                                         "antigravity_mcp_state_root_mismatch: mcp_config.json "
                                         "--state-root disagrees with effective state root "
-                                        f"{_forge_display_text(str(effective_state_root))}"
+                                        f"{_sanitize_path_display(str(effective_state_root), bound=240)}"
                                     )
                             # R54-C-S4: internal mcp_config.json split-brain (--state-root vs
                             # PACT_HOME/CLAUDE_CONFIG_DIR) must be evaluated independently of
@@ -3610,7 +3641,7 @@ def _expand_cli_tilde_path(
     except ValueError:
         return (
             None,
-            f"has unexpandable home prefix: {_forge_display_text(raw)}",
+            f"has unexpandable home prefix: {_sanitize_path_display(raw, bound=240)}",
         )
     except (OSError, RuntimeError) as exc:
         return (
@@ -3638,7 +3669,7 @@ def _resolve_validated_env_plugin_root(
         return (
             None,
             "plugin root invalid: PACT_PLUGIN_ROOT must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(raw_plugin_raw)}",
+            f"{_sanitize_diagnostic_text(raw_plugin_raw, bound=240)}",
             True,
         )
     if any(ch != " " and ch.isspace() for ch in raw_plugin_raw):
@@ -3671,7 +3702,7 @@ def _resolve_validated_env_plugin_root(
             return (
                 None,
                 "plugin root invalid: PACT_PLUGIN_ROOT expands to unsafe control characters: "
-                f"{_forge_display_text(expanded_plugin_str)}",
+                f"{_sanitize_diagnostic_text(expanded_plugin_str, bound=240)}",
                 True,
             )
         if any(ch != " " and ch.isspace() for ch in expanded_plugin_str):
@@ -3712,7 +3743,7 @@ def _resolve_validated_env_plugin_root(
                 return (
                     None,
                     "plugin root invalid: PACT_PLUGIN_ROOT expands to unsafe control characters: "
-                    f"{_forge_display_text(expanded_plugin_env_str)}",
+                    f"{_sanitize_diagnostic_text(expanded_plugin_env_str, bound=240)}",
                     True,
                 )
             if any(ch != " " and ch.isspace() for ch in expanded_plugin_env_str):
@@ -3777,7 +3808,7 @@ def _validate_strict_dir_path(
         return (
             None,
             f"{label} must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(raw_text)}",
+            f"{_sanitize_diagnostic_text(raw_text, bound=240)}",
             raw_text,
         )
     if any(ch != " " and ch.isspace() for ch in raw_text):
@@ -3815,7 +3846,7 @@ def _validate_strict_dir_path(
         return (
             None,
             f"expanded {label} must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(expanded_text)}",
+            f"{_sanitize_diagnostic_text(expanded_text, bound=240)}",
             expanded_text,
         )
     if any(ch != " " and ch.isspace() for ch in expanded_text):
@@ -4025,7 +4056,7 @@ def _resolve_validated_state_root(
             return (
                 None,
                 "HOME must not contain NUL or control/bidi characters: "
-                f"{_forge_display_text(raw_home)}",
+                f"{_sanitize_diagnostic_text(raw_home, bound=240)}",
                 raw_home,
                 "default",
             )
@@ -4075,7 +4106,7 @@ def _resolve_validated_state_root(
         return (
             None,
             "HOME must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(validated_home_text)}",
+            f"{_sanitize_diagnostic_text(validated_home_text, bound=240)}",
             validated_home_text,
             "default",
         )
@@ -4112,7 +4143,7 @@ def _resolve_validated_state_root(
         return (
             None,
             "resolved state root must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(resolved_text)}",
+            f"{_sanitize_diagnostic_text(resolved_text, bound=240)}",
             resolved_text,
             resolved.source,
         )
@@ -4191,7 +4222,7 @@ def _validate_antigravity_cli_path(
         return (
             None,
             f"{field_name} must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(raw_text)}",
+            f"{_sanitize_diagnostic_text(raw_text, bound=240)}",
         )
     if any(ch != " " and ch.isspace() for ch in raw_text):
         return (
@@ -4221,7 +4252,7 @@ def _validate_antigravity_cli_path(
         return (
             None,
             f"{field_name} must not contain NUL or control/bidi characters: "
-            f"{_forge_display_text(expanded_text)}",
+            f"{_sanitize_diagnostic_text(expanded_text, bound=240)}",
         )
     if any(ch != " " and ch.isspace() for ch in expanded_text):
         return (
@@ -4313,7 +4344,7 @@ def _preflight_antigravity_install_args(
             normalized_gates = normalize_enforce_gates(enforce_gates)
             validate_known_enforce_gates(normalized_gates)
         except AntigravityInstallError as exc:
-            return None, str(exc)
+            return None, _sanitize_diagnostic_text(str(exc), bound=1024)
 
     scope = getattr(args, "scope", "global")
     normalized_agy_home: Path | None = None
@@ -4334,7 +4365,7 @@ def _preflight_antigravity_install_args(
                 return (
                     None,
                     "ANTIGRAVITY_CONFIG_DIR must not contain NUL or control/bidi characters: "
-                    f"{_forge_display_text(raw_env_agy_home)}",
+                    f"{_sanitize_diagnostic_text(raw_env_agy_home, bound=240)}",
                 )
             if any(ch != " " and ch.isspace() for ch in raw_env_agy_home):
                 return (
@@ -4407,7 +4438,7 @@ def _preflight_antigravity_install_args(
             return (
                 None,
                 "PACT_PLUGIN_ROOT must not contain NUL or control/bidi characters: "
-                f"{_forge_display_text(raw_env_plugin_root)}",
+                f"{_sanitize_diagnostic_text(raw_env_plugin_root, bound=240)}",
             )
         if any(ch != " " and ch.isspace() for ch in raw_env_plugin_root):
             return (
@@ -4461,7 +4492,7 @@ def _preflight_antigravity_install_args(
             return (
                 None,
                 "stateRoot must not contain NUL or control/bidi characters: "
-                f"{_forge_display_text(raw_sr_str)}",
+                f"{_sanitize_diagnostic_text(raw_sr_str, bound=240)}",
             )
         if any(ch != " " and ch.isspace() for ch in raw_sr_str):
             return (
@@ -4600,7 +4631,7 @@ def _preflight_antigravity_venv_state(
             include_skills=not getattr(args, "no_skills", False),
         )
     except (AntigravityInstallError, OSError) as exc:
-        return None, str(exc)
+        return None, _sanitize_diagnostic_text(str(exc), bound=1024)
 
     if normalized.state_root is not None:
         return normalized.state_root, None
@@ -4614,7 +4645,7 @@ def _preflight_antigravity_venv_state(
     try:
         assert_non_symlink_config_path(default_state, "stateRoot")
     except AntigravityInstallError as exc:
-        return None, str(exc)
+        return None, _sanitize_diagnostic_text(str(exc), bound=1024)
     if default_state.exists() and not default_state.is_dir():
         return None, f"stateRoot {default_state} exists and is not a directory"
     return default_state, None
@@ -4757,7 +4788,7 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
             if _has_unsafe_path_controls(raw_env_agy_home):
                 print(
                     "pact: ANTIGRAVITY_CONFIG_DIR must not contain NUL or control/bidi characters: "
-                    f"{_forge_display_text(raw_env_agy_home)}",
+                    f"{_sanitize_diagnostic_text(raw_env_agy_home, bound=240)}",
                     file=sys.stderr,
                 )
                 return EXIT_PROBLEM
