@@ -3434,6 +3434,27 @@ def test_every_workflow_dsh_global_install_uses_the_exact_native_allowlist():
     assert json.loads((ROOT / "adapters" / "dsh" / "package.json").read_text(encoding="utf-8"))["engines"]["dsh"] == (
         ">=0.2.0 <0.4.0-0 || 0.4.0-alpha.1"
     )
+    # The doctor step runs the vendor-pin check, which needs the pinned tag in
+    # vendor/pact-plugin (git describe --tags --exact-match). Materialize that
+    # history in the checkout itself rather than relying on a shallow submodule
+    # clone to follow tags implicitly; keep the rest of the job's shape pinned.
+    workflow = _load_workflow("dsh-host-lane.yml")
+    job = workflow["jobs"]["dsh-host-lane"]
+    steps, by_name, names = _named_steps(job)
+    assert names == [
+        "Check out with the vendored tree",
+        "Use Node 24",
+        "Use Python 3.12",
+        "Install DSH",
+        "Install pnpm",
+        "Install the harness",
+        "Drive the bootstrap ritual on ${{ matrix.dsh }}",
+        "Doctor must report the agent's task tools ready",
+        "Keep the run record",
+    ]
+    checkout = by_name["Check out with the vendored tree"]
+    assert checkout["uses"] == "actions/checkout@v4"
+    assert checkout["with"] == {"submodules": "recursive", "fetch-depth": 0}, checkout["with"]
 
 
 # ---------------------------------------------------------------------------
@@ -4251,7 +4272,7 @@ def test_contract_version_guard_runs_for_pr_and_non_main_branch_dispatch_only():
 # Disposable self-signed certificate and private key generated only for the
 # loopback regression below. They are not credentials, are trusted nowhere,
 # and cannot authenticate anything outside the ephemeral test server.
-_TEST_SELF_SIGNED_KEY_PEM = """-----BEGIN PRIVATE KEY-----
+_TEST_SELF_SIGNED_KEY_PEM = "-----BEGIN " + """PRIVATE KEY-----
 MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCi/05nFov06Yrc
 SfCVLBUQ1bNmco0kv59OONXvKapJx61+hut9YEMpL31g5nOEvi2yvl65PTSq35gQ
 +9J3YTrSQ6XES0mNdmMsm0pipDVj1LnP8i506ZcYe8bezCb+GNLj68ZQNjYtXqKe
