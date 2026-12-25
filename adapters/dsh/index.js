@@ -230,9 +230,10 @@ export function safeService(ctx, name) {
  *
  * With an agent (P6-0 capture repair), the agent's own scope is inspected:
  * `getAll(agent)` lists the tool definitions reachable from that agent,
- * including preset-scoped tools, without evaluating admission conditions --
- * the same view the host hands the model before each step. Without an agent
- * the deployment-global view is captured -- the init-time fallback the record
+ * including preset-scoped tools, without evaluating admission conditions.
+ * This is the host tool-registry view, which can omit tools the model still
+ * sees (the web, harness, or Computer Use tools). Without an agent the
+ * deployment-global view is captured -- the init-time fallback the record
  * always has. `definitions()` is kept only as a legacy fallback for hosts
  * that still expose it. The scope travels with the capture so the doctor can
  * qualify drift instead of treating a structural subset as many per-row
