@@ -12,6 +12,7 @@ else is a method-not-found error rather than a guessed behaviour.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from typing import Any, IO, Mapping
@@ -28,6 +29,23 @@ SUPPORTED_PROTOCOL_VERSIONS = frozenset(
 )
 
 SERVER_NAME = "pact-harness"
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _scrub_json_surrogates(value: Any) -> Any:
+    """Recursively replace lone UTF-16 surrogates in JSON-like payloads with ``U+FFFD``."""
+    if isinstance(value, str):
+        return _LONE_SURROGATE_RE.sub("\ufffd", value)
+    if isinstance(value, Mapping):
+        return {
+            (_LONE_SURROGATE_RE.sub("\ufffd", k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_json_surrogates(item) for item in value]
+    if isinstance(value, tuple):
+        return [_scrub_json_surrogates(item) for item in value]
+    return value
 
 
 def _error(request_id: Any, code: int, message: str) -> dict[str, Any]:
@@ -131,6 +149,11 @@ class McpServer:
                 response = self.handle(payload)
             if response is None:
                 continue
-            sink.write(json.dumps(response, ensure_ascii=False) + "\n")
+            safe_response = _scrub_json_surrogates(response)
+            encoded_line = json.dumps(safe_response, ensure_ascii=False) + "\n"
+            try:
+                sink.write(encoded_line)
+            except UnicodeEncodeError:
+                sink.write(json.dumps(safe_response, ensure_ascii=True) + "\n")
             sink.flush()
         return 0

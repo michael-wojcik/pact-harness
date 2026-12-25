@@ -28,7 +28,8 @@ export const NOT_APPLICABLE_DELAY_MS = 500;
 const PROVIDER_STATES = new Set(['ready', 'unauthenticated', 'unavailable']);
 // Matches Python's exact 28-codepoint `ch != " " and ch.isspace()` set (excludes U+FEFF BOM).
 const NON_ASCII_SPACE_WS = /[\t\n\v\f\r\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
-const UNSAFE_PATH_CONTROLS = /[\x00-\x1f\x7f]/;
+// Matches pact_harness.paths._has_unsafe_control_char (C0, DEL/C1, line-separator, and bidi controls).
+const UNSAFE_PATH_CONTROLS = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 
 /**
  * The bridge-side twin of pact_harness.paths.resolve_state_root (adapter dsh).
@@ -300,12 +301,27 @@ function stripEscape(text, index) {
   return Math.min(index + 2, text.length);
 }
 
+function isBidiOrZeroWidth(code) {
+  return (
+    code === 0x061c ||
+    code === 0x200b ||
+    code === 0x200e ||
+    code === 0x200f ||
+    (code >= 0x202a && code <= 0x202e) ||
+    code === 0x2060 ||
+    (code >= 0x2066 && code <= 0x2069) ||
+    code === 0xfeff
+  );
+}
+
 /**
  * One sanitized, bounded line of untrusted provider text.
  *
- * Same policy as the doctor's sanitize_directive_text (G-62/G-66): strip ANSI
- * escape sequences and C0/C1 controls, collapse whitespace, then bound. The
- * doctor re-sanitizes at display time; the record must not carry raw escapes.
+ * Same policy as the doctor's sanitize_directive_text (G-62/G-66/R101-SEC-S2):
+ * strip ANSI escape sequences, C0/C1 controls, bidi controls, and zero-width
+ * chars, replace lone UTF-16 surrogates with U+FFFD (preserving valid surrogate
+ * pairs), collapse whitespace, redact credentials, then bound by code point.
+ * The doctor re-sanitizes at display time; the record must not carry raw escapes.
  */
 export function sanitizeMessage(text, bound = MESSAGE_BOUND) {
   if (typeof text !== 'string') return null;
@@ -323,8 +339,15 @@ export function sanitizeMessage(text, bound = MESSAGE_BOUND) {
       index += width;
       continue;
     }
-    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || isBidiOrZeroWidth(code)) {
       index += width;
+      continue;
+    }
+    if (code >= 0xd800 && code <= 0xdfff) {
+      // codePointAt() decodes a valid high+low surrogate pair as an astral
+      // scalar (> 0xffff); any 0xd800..0xdfff here is an unpaired lone surrogate.
+      out += '\ufffd';
+      index += 1;
       continue;
     }
     out += String.fromCodePoint(code);

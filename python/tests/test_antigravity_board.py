@@ -547,6 +547,105 @@ def test_drain_and_acknowledge_session_roundtrip_antigravity(tmp_path: Path) -> 
         )
     assert wrong_ns.value.code == "state_not_found"
 
+    # R101-SEC-B1: Board.send_message() with lone UTF-16 surrogates ("\ud800"/"\udcff")
+    # persists valid UTF-8 with "\ufffd" (no UnicodeEncodeError), drains/acks cleanly,
+    # and task/journal/legacy writes scrub lone surrogates cleanly.
+    msg_sur = board.send_message(
+        lead,
+        to="coder-a",
+        message="Surrogate \ud800 body",
+        summary="Summary \udcff",
+        payload={"nested": "val \ud800"},
+    )["message"]
+    assert msg_sur["message"] == "Surrogate \ufffd body"
+    assert msg_sur["summary"] == "Summary \ufffd"
+    assert msg_sur["payload"] == {"nested": "val \ufffd"}
+    drained_sur = drain_session(
+        state_root,
+        project,
+        "session-drain",
+        "pact-backend-coder",
+        member_name="coder-a",
+        namespace="antigravity",
+    )
+    assert [m["id"] for m in drained_sur["messages"]] == [msg_sur["id"]]
+    assert drained_sur["messages"][0]["message"] == "Surrogate \ufffd body"
+    assert acknowledge_session(
+        state_root,
+        project,
+        "session-drain",
+        "pact-backend-coder",
+        [msg_sur["id"]],
+        member_name="coder-a",
+        namespace="antigravity",
+    ) == {"acknowledged": [msg_sur["id"]], "count": 1}
+    assert (
+        drain_session(
+            state_root,
+            project,
+            "session-drain",
+            "pact-backend-coder",
+            member_name="coder-a",
+            namespace="antigravity",
+        )["messages"]
+        == []
+    )
+
+    # Exercise board_journal._append_events() and board_legacy._encoded() with lone surrogates.
+    sur_task = board.create_task(
+        lead,
+        task_id="task-sur-r101",
+        subject="Subject \ud800 check",
+        description="Desc \udcff body",
+    )["task"]
+    assert sur_task["id"] == "task-sur-r101"
+
+    # Externally-seeded JSON-escaped "\\uD800" in state.json -> drain_session() ->
+    # acknowledge_session() succeeds without UnicodeEncodeError -> second drain_session() empty.
+    msg_ext = board.send_message(lead, to="coder-a", message="SEED_SURROGATE_MARKER")["message"]
+    state_files = list(state_root.glob("antigravity/board/projects/*/state.json"))
+    assert len(state_files) == 1
+    state_file = state_files[0]
+    raw_state_text = state_file.read_text(encoding="utf-8")
+    assert "SEED_SURROGATE_MARKER" in raw_state_text
+    seeded_text = raw_state_text.replace("SEED_SURROGATE_MARKER", "seeded \\uD800 msg")
+    state_file.write_text(seeded_text, encoding="utf-8")
+    os.chmod(state_file, 0o600)
+
+    drained_ext = drain_session(
+        state_root,
+        project,
+        "session-drain",
+        "pact-backend-coder",
+        member_name="coder-a",
+        namespace="antigravity",
+    )
+    assert [m["id"] for m in drained_ext["messages"]] == [msg_ext["id"]]
+    assert "\ud800" in drained_ext["messages"][0]["message"]
+    assert acknowledge_session(
+        state_root,
+        project,
+        "session-drain",
+        "pact-backend-coder",
+        [msg_ext["id"]],
+        member_name="coder-a",
+        namespace="antigravity",
+    ) == {"acknowledged": [msg_ext["id"]], "count": 1}
+    assert (
+        drain_session(
+            state_root,
+            project,
+            "session-drain",
+            "pact-backend-coder",
+            member_name="coder-a",
+            namespace="antigravity",
+        )["messages"]
+        == []
+    )
+    scrubbed_state_text = state_file.read_text(encoding="utf-8")
+    assert "seeded \ufffd msg" in scrubbed_state_text
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in scrubbed_state_text)
+
 
 def test_strict_namespace_isolation_and_digest_separation(tmp_path: Path) -> None:
     project = tmp_path / "shared-project"
@@ -1797,6 +1896,40 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
         )
         assert task["isError"] is False
         assert task["structuredContent"]["task"]["id"] == "ag-task"
+
+        # R101-SEC-B1: stdio MCP pact_message_send carrying JSON-escaped "\uD800"
+        # succeeds cleanly with scrubbed "\ufffd" without crashing McpServer.serve().
+        added_sur = request(
+            "tools/call",
+            {
+                "name": "pact_member_add",
+                "arguments": {
+                    "project_dir": str(project),
+                    "session_id": "stdio-ag",
+                    "team": "pact-ag-stdio",
+                    "actor": {"role": actor["role"], "name": actor["name"], "token": token},
+                    "name": "coder-stdio-sur",
+                    "agent_type": "pact-backend-coder",
+                },
+            },
+        )
+        assert added_sur["isError"] is False
+        sent_sur = request(
+            "tools/call",
+            {
+                "name": "pact_message_send",
+                "arguments": {
+                    "project_dir": str(project),
+                    "session_id": "stdio-ag",
+                    "team": "pact-ag-stdio",
+                    "actor": {"role": actor["role"], "name": actor["name"], "token": token},
+                    "to": "coder-stdio-sur",
+                    "message": "stdio surrogate \ud800 payload",
+                },
+            },
+        )
+        assert sent_sur["isError"] is False
+        assert sent_sur["structuredContent"]["message"]["message"] == "stdio surrogate \ufffd payload"
     finally:
         stderr = ""
         try:
@@ -1817,6 +1950,21 @@ def test_real_stdio_mcp_server_routes_antigravity_adapter_to_antigravity_namespa
     assert stat.S_IMODE(ag_states[0].stat().st_mode) == 0o600
     assert (state_root / "antigravity" / "legacy-project.json").is_file()
     assert not (state_root / "kimi-code").exists()
+
+    # R101-SEC-B1: McpServer.serve() scrubs lone surrogates and falls back to
+    # ensure_ascii=True when stdout is strict ASCII-encoded (LC_ALL=C).
+    import io
+
+    from pact_harness.mcp.server import McpServer
+
+    ascii_in = io.StringIO(
+        json.dumps({"jsonrpc": "2.0", "id": "id-\ud800-café", "method": "ping"}) + "\n"
+    )
+    ascii_buf = io.BytesIO()
+    ascii_out = io.TextIOWrapper(ascii_buf, encoding="ascii", errors="strict")
+    assert McpServer().serve(stdin=ascii_in, stdout=ascii_out) == 0
+    served = json.loads(ascii_buf.getvalue().decode("ascii").strip())
+    assert served == {"jsonrpc": "2.0", "id": "id-\ufffd-café", "result": {}}
 
 
 def test_live_antigravity_bridge_drains_board_and_acks_strictly_after_stdout_flush(

@@ -49,7 +49,6 @@ from .paths import (
     resolve_safe_home,
     resolve_state_root,
 )
-from .runtime.decode import sanitize_directive_text
 from .runtime.record_read import RecordReadError, read_regular_file
 from .runtime.registry import HookRegistry, RegistryError
 from .runtime.transport import warm_supported
@@ -198,7 +197,7 @@ def _cmd_version(args: argparse.Namespace) -> int:
             pin = load_pin(root)
             pin_text = f"v{pin.pact_version} ({pin.commit[:12]})"
         except VendorError as exc:
-            pin_text = f"unknown ({exc})"
+            pin_text = f"unknown ({_sanitize_diagnostic_text(str(exc), bound=240)})"
     payload = {
         "harness": __version__,
         "contract": CONTRACT_VERSION,
@@ -306,14 +305,20 @@ def _schema_problems() -> list[str]:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            problems.append(f"contract schema missing: {path}")
+            problems.append(
+                f"contract schema missing: {_sanitize_path_display(str(path), bound=512)}"
+            )
             continue
         except (OSError, json.JSONDecodeError) as exc:
-            problems.append(f"contract schema unreadable: {path}: {exc}")
+            problems.append(
+                f"contract schema unreadable: {_sanitize_path_display(str(path), bound=512)}: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
             continue
         if raw.get("$id") != schema_id:
             problems.append(
-                f"contract schema {name} has $id {raw.get('$id')!r}, expected {schema_id!r}"
+                f"contract schema {name} has $id {_forge_display_text(repr(raw.get('$id')), bound=120)}, "
+                f"expected {schema_id!r}"
             )
     return problems
 
@@ -551,20 +556,26 @@ def _task_mirror_report(state_root: Path) -> dict[str, Any]:
     teams: list[dict[str, str]] = []
 
     def classify(target: Path, label: str) -> str:
+        target_display = _sanitize_path_display(str(target), bound=512)
         try:
             # is_symlink() is the lstat-based check; it is False for an absent
             # path, so a dangling or planted link is still classified as a link.
             if target.is_symlink():
-                errors.append(f"task mirror {label} is a symlink, not a directory: {target}")
+                errors.append(
+                    f"task mirror {label} is a symlink, not a directory: {target_display}"
+                )
                 return "symlink"
             if not target.exists():
                 return "absent"
             if not target.is_dir():
-                errors.append(f"task mirror {label} is not a directory: {target}")
+                errors.append(f"task mirror {label} is not a directory: {target_display}")
                 return "not-a-directory"
             return "directory"
         except OSError as exc:
-            errors.append(f"task mirror {label} is not inspectable: {target}: {exc}")
+            errors.append(
+                f"task mirror {label} is not inspectable: {target_display}: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
             return "error"
 
     root_state = classify(tasks, "root")
@@ -572,11 +583,20 @@ def _task_mirror_report(state_root: Path) -> dict[str, Any]:
         try:
             children = sorted(tasks.iterdir())
         except OSError as exc:
-            errors.append(f"task mirror root is not readable: {tasks}: {exc}")
+            errors.append(
+                f"task mirror root is not readable: {_sanitize_path_display(str(tasks), bound=512)}: "
+                f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
+            )
             children = []
         for child in children:
-            teams.append({"name": child.name, "state": classify(child, "team " + child.name)})
-    return {"path": str(tasks), "root": root_state, "teams": teams, "errors": errors}
+            safe_name = _sanitize_diagnostic_text(child.name, bound=240)
+            teams.append({"name": safe_name, "state": classify(child, "team " + safe_name)})
+    return {
+        "path": _sanitize_path_display(str(tasks), bound=512),
+        "root": root_state,
+        "teams": teams,
+        "errors": errors,
+    }
 
 
 def _lifecycle_report() -> dict[str, str]:
@@ -748,10 +768,12 @@ _GITHUB_REACHABILITY_ARGS = (
 def _github_probe_text(raw: str) -> str:
     """One clean bounded line: this text becomes a doctor warning, not a transcript.
 
-    Reuses the G-66 strip-then-bound primitive so a misbehaving gh cannot inject
-    terminal control sequences, and collapses newlines so the row stays one line.
+    Routes through ``_forge_display_text`` so lone surrogates, terminal control
+    sequences, weak bidi (U+061C/U+200E/U+200F), and zero-width characters
+    (U+200B/U+2060/U+FEFF) are stripped before bounding, and collapses newlines
+    so the row stays one line (R101-SEC-S3).
     """
-    return " ".join(sanitize_directive_text(raw, bound=240).split())
+    return _forge_display_text(raw, bound=240)
 
 
 def _github_probe(
@@ -851,8 +873,11 @@ def _github_readiness(
     if resolved is None:
         return {
             "state": "unavailable",
-            "command": command,
-            "reason": f"gh is not installed ({command!r} is not an executable on PATH)",
+            "command": _sanitize_path_display(command, bound=512),
+            "reason": (
+                "gh is not installed "
+                f"({_format_whitespace_display(command, bound=240)} is not an executable on PATH)"
+            ),
         }
 
     code, text, timed_out = _github_probe(resolved, ("auth", "status"), timeout_seconds)
@@ -1352,14 +1377,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             vendor = inspect_vendor(root, pin)
             vendor_payload = vendor.to_dict()
             if not vendor.exists:
-                errors.append(f"vendored PACT tree missing: {vendor.path}")
+                errors.append(
+                    f"vendored PACT tree missing: {_sanitize_path_display(str(vendor.path), bound=512)}"
+                )
             for problem in vendor.problems:
-                if "uncommitted changes" in problem:
-                    warnings.append(problem)
+                safe_problem = _sanitize_diagnostic_text(str(problem), bound=512)
+                if "uncommitted changes" in safe_problem:
+                    warnings.append(safe_problem)
                 else:
-                    errors.append(problem)
+                    errors.append(safe_problem)
         except VendorError as exc:
-            errors.append(str(exc))
+            errors.append(_sanitize_diagnostic_text(str(exc), bound=512))
 
     python = resolve_python()
     if python.runtime is None:
@@ -1523,7 +1551,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "modules": len(registry.modules()),
             }
         except RegistryError as exc:
-            errors.append(str(exc))
+            errors.append(_sanitize_diagnostic_text(str(exc), bound=512))
 
     # ALERT fix: a warm worker that outlived its plugin tree still caches the
     # old imports and registry, so report live workers whose identity differs
@@ -1545,7 +1573,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         }
         try:
             worker_findings = [
-                _forge_display_text(item, bound=512)
+                _sanitize_diagnostic_text(item, bound=512)
                 for item in stale_worker_findings(
                     effective_state_root, effective_plugin_root
                 )
@@ -1649,13 +1677,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         inventory = read_kimi_bridge_inventory(root)
                     report = evaluate_coverage(effective_plugin_root, adapter, inventory)
                 except (CoverageError, PactHarnessError) as exc:
+                    safe_exc = _sanitize_diagnostic_text(str(exc), bound=512)
                     if adapter == "dsh":
                         # An installed wheel need not ship adapters/dsh, and node may be
                         # absent: the evidence is unreadable, not the platform broken. One
                         # warning keeps the doctor usable while saying the check did not run.
-                        warnings.append(f"event coverage unavailable: {exc}")
+                        warnings.append(f"event coverage unavailable: {safe_exc}")
                     else:
-                        errors.append(f"event_coverage_load_failed: {exc}")
+                        errors.append(f"event_coverage_load_failed: {safe_exc}")
                 else:
                     event_coverage_payload = summarize(report)
                     for declaration in report.unsupported:
@@ -1669,7 +1698,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     effective_plugin_root, adapter, read_antigravity_inventory()
                 )
             except (CoverageError, PactHarnessError) as exc:
-                errors.append(f"event_coverage_load_failed: {exc}")
+                errors.append(
+                    f"event_coverage_load_failed: {_sanitize_diagnostic_text(str(exc), bound=512)}"
+                )
             else:
                 event_coverage_payload = summarize(report)
                 for declaration in report.unsupported:
@@ -1695,8 +1726,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 )
                 matrix_obj = load_matrix(matrix_path)
             except GateMatrixError as exc:
-                matrix_error = str(exc)
-                errors.append(f"gate_matrix_load_failed: {exc}")
+                matrix_error = _sanitize_diagnostic_text(str(exc), bound=512)
+                errors.append(f"gate_matrix_load_failed: {matrix_error}")
 
     activation_payload: dict[str, object] | None = None
     activation_error: str | None = None
@@ -1712,7 +1743,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 loaded = json.loads(activation_path.read_text(encoding="utf-8"))
                 activation_payload = loaded if isinstance(loaded, dict) else {"unreadable": True}
             except (OSError, ValueError) as exc:
-                activation_error = f"cannot read {activation_path}: {exc}"
+                activation_error = (
+                    f"cannot read {_sanitize_path_display(str(activation_path), bound=512)}: "
+                    f"{_sanitize_diagnostic_text(str(exc), bound=240)}"
+                )
     elif adapter == "kimi-code" and isinstance(kimi_code_payload, dict):
         managed_gates = kimi_code_payload.get("gates")
         if isinstance(managed_gates, dict) and managed_gates.get("mode") in {"shadow", "enforce"}:
@@ -1888,10 +1922,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     live_drift_is_error=live_drift_is_error,
                 )
             except ToolCatalogError as exc:
+                safe_exc = _sanitize_diagnostic_text(str(exc), bound=512)
                 if adapter == "dsh":
-                    warnings.append(f"tool catalog unavailable: {exc}")
+                    warnings.append(f"tool catalog unavailable: {safe_exc}")
                 else:
-                    errors.append(f"tool_catalog_load_failed: {exc}")
+                    errors.append(f"tool_catalog_load_failed: {safe_exc}")
             else:
                 tool_catalog_payload = summarize_catalog(catalog_report)
                 errors.extend(catalog_report.failures)
@@ -1926,7 +1961,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 except (OSError, UnicodeDecodeError):
                     unsupported_doc = ""
                     warnings.append(
-                        f"claim matrix unsupported declaration unavailable: {unsupported_file}"
+                        "claim matrix unsupported declaration unavailable: "
+                        f"{_sanitize_path_display(str(unsupported_file), bound=512)}"
                     )
                 claim_report = evaluate_claim_matrix(
                     claim_payload,
@@ -1939,10 +1975,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     ).relative_to(root),
                 )
             except ClaimMatrixError as exc:
+                safe_exc = _sanitize_diagnostic_text(str(exc), bound=512)
                 if adapter == "dsh":
-                    warnings.append(f"claim matrix unavailable: {exc}")
+                    warnings.append(f"claim matrix unavailable: {safe_exc}")
                 else:
-                    errors.append(f"claim_matrix_load_failed: {exc}")
+                    errors.append(f"claim_matrix_load_failed: {safe_exc}")
             else:
                 claim_matrix_payload = summarize_claims(claim_report)
                 errors.extend(claim_report.failures)
@@ -2188,6 +2225,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         else None
     )
 
+    python_payload: dict[str, Any] | None = None
+    if python.runtime is not None:
+        python_payload = dict(python.runtime.to_dict())
+        if isinstance(python_payload.get("executable"), str):
+            python_payload["executable"] = _sanitize_path_display(
+                python_payload["executable"], bound=512
+            )
+
     payload = {
         "harness": __version__,
         "contract": CONTRACT_VERSION,
@@ -2196,7 +2241,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "available_adapters": list(available_adapters()),
         "tier": tier.value,
         "capabilities": list(declared.sorted_names()),
-        "python": python.runtime.to_dict() if python.runtime else None,
+        "python": python_payload,
         "state_root": state_root_payload,
         "memory_dir": memory_display,
         "backlog_dir": backlog_display,
@@ -2254,7 +2299,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         runtime = python.runtime
         if runtime:
             note = "" if runtime.certified else " (uncertified; upstream certifies 3.12)"
-            print(f"python       : {runtime.version_text} at {runtime.executable} via {runtime.source}{note}")
+            print(
+                f"python       : {runtime.version_text} at "
+                f"{_sanitize_path_display(str(runtime.executable), bound=512)} "
+                f"via {runtime.source}{note}"
+            )
         else:
             print("python       : none resolved")
         print(f"state root   : {state_root_payload['path']} ({effective_state.source})")
@@ -2364,12 +2413,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 print("agent memory : unavailable (cannot resolve home directory)")
             if mirror_payload is not None:
                 print(
-                    f"task mirror  : {mirror_payload['path']} "
+                    f"task mirror  : {_sanitize_path_display(str(mirror_payload['path']), bound=512)} "
                     f"(root {mirror_payload['root']}, {len(mirror_payload['teams'])} team dir(s))"
                 )
                 for team in mirror_payload["teams"]:
                     if team["state"] != "directory":
-                        print(f"  team {team['name']}: {team['state']}")
+                        print(
+                            f"  team {_sanitize_diagnostic_text(str(team['name']), bound=240)}: "
+                            f"{team['state']}"
+                        )
         journal_text = payload["journal"]
         if isinstance(journal_text, dict):
             unreadable_rows = journal_text["unreadable"]
@@ -3204,6 +3256,7 @@ def _resolve_cli_plugin_root(
     ),
 ) -> tuple[Path | None, int | None]:
     """Resolve a CLI plugin root, mapping explicit flag errors to EXIT_USAGE and env errors to EXIT_PROBLEM."""
+    env_label = "plugin root"
     if value is None:
         raw_env = os.environ.get("PACT_PLUGIN_ROOT") or ""
         if _has_unsafe_path_controls(raw_env):
@@ -3213,6 +3266,15 @@ def _resolve_cli_plugin_root(
                 file=sys.stderr,
             )
             return None, EXIT_PROBLEM
+        if any(ch != " " and ch.isspace() for ch in raw_env):
+            print(
+                "pact: invalid PACT_PLUGIN_ROOT: must not contain non-ASCII-space whitespace: "
+                f"{_format_whitespace_display(raw_env, bound=240)}",
+                file=sys.stderr,
+            )
+            return None, EXIT_PROBLEM
+        if raw_env.strip():
+            env_label = "PACT_PLUGIN_ROOT"
     try:
         plugin_root = _plugin_root_from(value)
     except (ValueError, RuntimeError, OSError) as exc:
@@ -3223,7 +3285,7 @@ def _resolve_cli_plugin_root(
             )
             return None, EXIT_USAGE
         print(
-            f"pact: invalid PACT_PLUGIN_ROOT: {_sanitize_diagnostic_text(str(exc), bound=240)}",
+            f"pact: invalid {env_label}: {_sanitize_diagnostic_text(str(exc), bound=240)}",
             file=sys.stderr,
         )
         return None, EXIT_PROBLEM
@@ -3240,7 +3302,7 @@ def _resolve_cli_plugin_root(
             )
             return None, EXIT_USAGE
         print(
-            "pact: invalid PACT_PLUGIN_ROOT: must not contain NUL or control/bidi characters: "
+            f"pact: invalid {env_label}: must not contain NUL or control/bidi characters: "
             f"{_sanitize_diagnostic_text(resolved_str, bound=240)}",
             file=sys.stderr,
         )
@@ -3254,7 +3316,7 @@ def _resolve_cli_plugin_root(
             )
             return None, EXIT_USAGE
         print(
-            "pact: invalid PACT_PLUGIN_ROOT: must not contain non-ASCII-space whitespace: "
+            f"pact: invalid {env_label}: must not contain non-ASCII-space whitespace: "
             f"{_format_whitespace_display(resolved_str, bound=240)}",
             file=sys.stderr,
         )

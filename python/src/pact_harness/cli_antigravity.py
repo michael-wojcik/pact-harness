@@ -112,6 +112,7 @@ _UNSAFE_PATH_CONTROL_RE = re.compile(
 _DIAGNOSTIC_CONTROL_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]"
 )
+_WEAK_BIDI_AND_ZW_RE = re.compile(r"[\u061c\u200b\u200e\u200f\u2060\ufeff]")
 _PATH_ANSI_ESCAPE_RE = re.compile(
     r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
     r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
@@ -174,13 +175,18 @@ def _forge_display_text(raw: object, *, bound: int = 240) -> str:
     """One sanitized, bounded display line of unparseable record text."""
     if not isinstance(raw, str):
         return ""
-    cleaned = sanitize_directive_text(raw, bound=bound)
-    # A JSON payload can carry a lone surrogate (U+D800..U+DFFF); stripping
-    # controls does not remove it, and printing it raises. Replace, never crash.
-    cleaned = _forge_scrub_surrogates(cleaned)
-    # Collapse whitespace before stripping controls so \r/\n/\t remain word
-    # separators while weak bidi (\u061c/\u200e/\u200f) and zero-width chars
-    # (\u200b/\u2060/\ufeff) are stripped at every display sink (R100-SEC-S1).
+    # Scrub lone UTF-16 surrogates (U+D800..U+DFFF) and strip weak bidi
+    # (\u061c/\u200e/\u200f) and zero-width chars (\u200b/\u2060/\ufeff) BEFORE
+    # sanitize_directive_text(..., bound=bound) so leading invisible runs cannot
+    # exhaust the truncation budget and crowd out real diagnostic text, and
+    # printing can never raise UnicodeEncodeError (R100-SEC-S1/R101-SEC-N1).
+    # Normalize \r, \u2028, and \u2029 to spaces before sanitize_directive_text
+    # (which keeps \n/\t but drops bare \r) so \r/\n/\t all stay word separators
+    # (R101-COD-N1).
+    pre = _forge_scrub_surrogates(raw)
+    pre = _WEAK_BIDI_AND_ZW_RE.sub("", pre)
+    pre = re.sub(r"[\r\u2028\u2029]+", " ", pre)
+    cleaned = sanitize_directive_text(pre, bound=bound)
     collapsed = _DIAGNOSTIC_CONTROL_RE.sub("", " ".join(cleaned.split()))
     collapsed = " ".join(collapsed.split())
     # The bound is the TOTAL: sanitize_directive_text may add a marker line,
@@ -1637,7 +1643,7 @@ def _validate_hook_shim_command(
     """Validate that ``command`` strictly invokes this plugin's ``scripts/pact-hook.py`` (R29-S3/R30-S1/R33-S2/R34-S2/R34-N1)."""
     shim_err_msg = (
         "handler command must strictly invoke this plugin's scripts/pact-hook.py: "
-        f"{_forge_display_text(command, bound=120)}"
+        f"{_sanitize_diagnostic_text(command, bound=120)}"
     )
     if not command.strip() or _has_unsafe_path_controls(command):
         return shim_err_msg
@@ -2778,6 +2784,7 @@ def _doctor_antigravity_plugin_with_paths(
                                     "antigravity_mcp_config_invalid: mcp_config.json pact server env must be a string map"
                                 )
                                 mcp_shape_ok = False
+                                mcp_env_unsafe = True
                             else:
                                 expanded_env = {
                                     k: _expand_antigravity_tokens(v, plugin_dir)
@@ -3599,7 +3606,7 @@ def _validate_antigravity_parity_matrix(
             "path": _sanitize_path_display(str(parity_path), bound=512),
             "schema_version": schema_version,
             "adapter": loaded["adapter"],
-            "tier": tier_val,
+            "tier": _forge_display_text(str(loaded["tier"]), bound=40),
             "events": len(loaded["events"]),
             "registrations": len(loaded["registrations"]),
             "modules": len(loaded["modules"]),
@@ -3628,7 +3635,7 @@ def _explicit_warm_socket_stale_findings(
         )
     except ValueError:
         return []
-    return [_forge_display_text(finding, bound=512) for finding in raw_findings]
+    return [_sanitize_diagnostic_text(finding, bound=512) for finding in raw_findings]
 
 
 def _has_dot_segments(raw_text: str) -> bool:
@@ -4358,11 +4365,17 @@ def _preflight_antigravity_install_args(
 
     mode = getattr(args, "mode", None)
     if mode is not None and mode not in MODES:
-        return None, f"mode must be one of {sorted(MODES)}, got {mode!r}"
+        return (
+            None,
+            f"mode must be one of {sorted(MODES)}, got {_format_whitespace_display(str(mode), bound=60)}",
+        )
 
     role = getattr(args, "role", None)
     if role is not None and role not in VALID_ROLES:
-        return None, f"default_role must be one of {sorted(VALID_ROLES)}, got {role!r}"
+        return (
+            None,
+            f"default_role must be one of {sorted(VALID_ROLES)}, got {_format_whitespace_display(str(role), bound=60)}",
+        )
 
     enforce_gates = getattr(args, "enforce_gate", None)
     if enforce_gates is not None:
@@ -4731,12 +4744,17 @@ def _cmd_install_antigravity(
     if getattr(args, "json", False):
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
         return EXIT_OK
-    print(f"installed antigravity plugin ({result.scope})")
-    print(f"plugin dir  : {result.plugin_dir}")
-    print(f"config      : {result.config_path}")
-    print(f"hooks       : {result.hooks_path}")
-    print(f"rules       : {result.rules_path}")
-    print(f"mcp         : {result.mcp_config_path or 'disabled (--no-mcp)'}")
+    print(f"installed antigravity plugin ({_sanitize_diagnostic_text(str(result.scope), bound=60)})")
+    print(f"plugin dir  : {_sanitize_path_display(str(result.plugin_dir), bound=512)}")
+    print(f"config      : {_sanitize_path_display(str(result.config_path), bound=512)}")
+    print(f"hooks       : {_sanitize_path_display(str(result.hooks_path), bound=512)}")
+    print(f"rules       : {_sanitize_path_display(str(result.rules_path), bound=512)}")
+    mcp_display = (
+        _sanitize_path_display(str(result.mcp_config_path), bound=512)
+        if result.mcp_config_path
+        else "disabled (--no-mcp)"
+    )
+    print(f"mcp         : {mcp_display}")
     print(f"mode        : {result.mode}")
     if result.mode == "enforce":
         non_enforced = [
@@ -4769,9 +4787,9 @@ def _cmd_install_antigravity(
         print("gates       : (none)")
     print(f"role        : {result.default_role}")
     if result.state_root is not None:
-        print(f"state root  : {result.state_root}")
+        print(f"state root  : {_sanitize_path_display(str(result.state_root), bound=512)}")
     if result.warm_socket is not None:
-        print(f"warm socket : {result.warm_socket}")
+        print(f"warm socket : {_sanitize_path_display(str(result.warm_socket), bound=512)}")
     print(
         "contents    : "
         f"{len(result.agents)} agents, "
@@ -4779,12 +4797,13 @@ def _cmd_install_antigravity(
         f"{len(result.vendored_skills)} vendored skills"
     )
     for name in result.skipped_skills:
-        print(f"skipped     : {name}")
+        print(f"skipped     : {_sanitize_diagnostic_text(str(name), bound=240)}")
     for note in result.notes:
-        if note.startswith("warning:"):
-            print(f"warning     : {note[len('warning:'):].strip()}")
+        safe_note = _sanitize_diagnostic_text(str(note), bound=1024)
+        if safe_note.startswith("warning:"):
+            print(f"warning     : {safe_note[len('warning:'):].strip()}")
         else:
-            print(f"note        : {note}")
+            print(f"note        : {safe_note}")
     print("next        : agy --agent pact-orchestrator")
     return EXIT_OK
 
@@ -4864,11 +4883,11 @@ def _cmd_uninstall_antigravity(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
         return EXIT_OK
-    print(f"uninstalled antigravity plugin ({result.scope})")
-    print(f"plugin dir  : {result.plugin_dir}")
+    print(f"uninstalled antigravity plugin ({_sanitize_diagnostic_text(str(result.scope), bound=60)})")
+    print(f"plugin dir  : {_sanitize_path_display(str(result.plugin_dir), bound=512)}")
     print(f"removed     : {'yes' if result.removed else 'no'}")
     for note in result.notes:
-        print(f"note        : {note}")
+        print(f"note        : {_sanitize_diagnostic_text(str(note), bound=1024)}")
     return EXIT_OK
 
 

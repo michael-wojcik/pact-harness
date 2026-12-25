@@ -161,6 +161,7 @@ from ._antigravity_config import (
     _role_session_key,
     _sanitize_project_dir,
     _sanitize_reason,
+    _scrub_json_surrogates,
     _stderr_log,
     _strip_pact_namespace,
     _utc_now_iso,
@@ -2088,7 +2089,15 @@ def _build_cli_parser(
 
 
 def _write_json_line(stream: TextIO, obj: Mapping[str, Any]) -> None:
-    stream.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+    safe_obj = _scrub_json_surrogates(obj)
+    line = json.dumps(safe_obj, ensure_ascii=False, separators=(",", ":")) + "\n"
+    try:
+        stream.write(line)
+    except UnicodeEncodeError:
+        ascii_line = (
+            json.dumps(safe_obj, ensure_ascii=True, separators=(",", ":")) + "\n"
+        )
+        stream.write(ascii_line)
     stream.flush()
 
 

@@ -208,7 +208,7 @@
       "evidenceClass": "A",
       "status": "claimed",
       "witnesses": [
-        "python/tests/test_install_antigravity.py (34 zero-symlink copied skills, <=24,000-byte SKILL.md wrappers with relative references/full.md, and bundled protocols)"
+        "python/tests/test_install_antigravity.py (34 zero-symlink copied skills, <=24,000-byte SKILL.md wrappers with relative references/full.md (or references/full-skill.md when a vendored skill already ships references/full.md), and bundled protocols)"
       ]
     },
     "native.subagents.named": {

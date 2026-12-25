@@ -49,6 +49,7 @@ from ..contract import (
     TeamRef,
     ToolRef,
 )
+from ..runtime.decode import scrub_surrogates
 from ..runtime.env import HookEnv, build_hook_env
 from ..runtime.manifest import MANIFEST_BY_KIND
 from .base import AdapterContext, LegacyFrame
@@ -528,6 +529,11 @@ def _apply_edit_hunk(
             args["replace_all"] = hunk["AllowMultiple"]
 
 
+def _safe_path_text(value: Path | str) -> str:
+    """Return string form of ``value`` with lone UTF-16 surrogates replaced by ``U+FFFD``."""
+    return scrub_surrogates(str(value))
+
+
 def _read_regular_file_for_simulation(
     file_path: str,
     *,
@@ -553,6 +559,7 @@ def _read_regular_file_for_simulation(
     )
     if target is None:
         return None
+    safe_target = _safe_path_text(target)
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -564,14 +571,14 @@ def _read_regular_file_for_simulation(
         if exc.errno == errno.ELOOP:
             if raise_on_symlink or strict:
                 raise ClaudeMdSimulationError(
-                    f"refusing simulation on symlinked CLAUDE.md: {target}"
+                    f"refusing simulation on symlinked CLAUDE.md: {safe_target}"
                 ) from exc
             return None
         if exc.errno == errno.ENOENT:
             return None
         if strict:
             raise ClaudeMdSimulationError(
-                f"refusing simulation on unreadable/non-regular CLAUDE.md: {target}: {exc}"
+                f"refusing simulation on unreadable/non-regular CLAUDE.md: {safe_target}: {scrub_surrogates(str(exc))}"
             ) from exc
         return None
 
@@ -581,14 +588,14 @@ def _read_regular_file_for_simulation(
         if not stat.S_ISREG(st.st_mode):
             if strict:
                 raise ClaudeMdSimulationError(
-                    f"refusing simulation on non-regular CLAUDE.md: {target}"
+                    f"refusing simulation on non-regular CLAUDE.md: {safe_target}"
                 )
             return None
         if st.st_size > _MAX_SIMULATION_FILE_BYTES:
             if strict:
                 raise ClaudeMdSimulationError(
                     f"refusing simulation on CLAUDE.md exceeding "
-                    f"{_MAX_SIMULATION_FILE_BYTES} bytes: {target}"
+                    f"{_MAX_SIMULATION_FILE_BYTES} bytes: {safe_target}"
                 )
             return None
         fd_owned = False
@@ -599,7 +606,7 @@ def _read_regular_file_for_simulation(
     except OSError as exc:
         if strict:
             raise ClaudeMdSimulationError(
-                f"refusing simulation on unreadable CLAUDE.md: {target}: {exc}"
+                f"refusing simulation on unreadable CLAUDE.md: {safe_target}: {scrub_surrogates(str(exc))}"
             ) from exc
         return None
     finally:
@@ -613,7 +620,7 @@ def _read_regular_file_for_simulation(
         if strict:
             raise ClaudeMdSimulationError(
                 f"refusing simulation on CLAUDE.md exceeding "
-                f"{_MAX_SIMULATION_FILE_BYTES} bytes: {target}"
+                f"{_MAX_SIMULATION_FILE_BYTES} bytes: {safe_target}"
             )
         return None
     try:
@@ -621,7 +628,7 @@ def _read_regular_file_for_simulation(
     except UnicodeDecodeError as exc:
         if strict:
             raise ClaudeMdSimulationError(
-                f"refusing simulation on invalid UTF-8 CLAUDE.md: {target}"
+                f"refusing simulation on invalid UTF-8 CLAUDE.md: {safe_target}"
             ) from exc
         return None
     # Match Path.read_text()'s universal newline normalization used by vendored
@@ -1812,7 +1819,7 @@ def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
             return expand_tilde_path_strict(file_path)
         except (OSError, ValueError, RuntimeError) as exc:
             raise ClaudeMdSimulationError(
-                f"refusing simulation on unexpandable home path: {file_path!r}: {exc}"
+                f"refusing simulation on unexpandable home path: {file_path!r}: {scrub_surrogates(str(exc))}"
             ) from exc
     target = Path(file_path)
     if not target.is_absolute() and isinstance(base_dir, str) and base_dir.strip():
@@ -1823,7 +1830,7 @@ def _resolve_simulation_target(file_path: str, base_dir: str | None) -> Path:
                 base_path = expand_tilde_path_strict(base_dir)
             except (OSError, ValueError, RuntimeError) as exc:
                 raise ClaudeMdSimulationError(
-                    f"refusing simulation on unexpandable base_dir path: {base_dir!r}: {exc}"
+                    f"refusing simulation on unexpandable base_dir path: {base_dir!r}: {scrub_surrogates(str(exc))}"
                 ) from exc
         else:
             base_path = Path(base_dir)
@@ -1853,6 +1860,7 @@ def _prepare_simulation_target(
         if strict:
             raise
         return None
+    safe_target = _safe_path_text(target)
     try:
         is_sym = target.is_symlink() or _has_symlink_ancestor(
             target, base_dir, extra_base_dirs=extra_base_dirs
@@ -1860,13 +1868,13 @@ def _prepare_simulation_target(
     except (OSError, ValueError) as exc:
         if strict:
             raise ClaudeMdSimulationError(
-                f"refusing simulation on invalid CLAUDE.md path: {target}: {exc}"
+                f"refusing simulation on invalid CLAUDE.md path: {safe_target}: {scrub_surrogates(str(exc))}"
             ) from exc
         return None
     if is_sym:
         if raise_on_symlink or strict:
             raise ClaudeMdSimulationError(
-                f"refusing simulation on symlinked CLAUDE.md: {target}"
+                f"refusing simulation on symlinked CLAUDE.md: {safe_target}"
             )
         return None
     return target

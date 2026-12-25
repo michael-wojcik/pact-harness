@@ -2053,11 +2053,56 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         for hidden_ch in ("\u061c", "\u200e", "\u200f", "\u200b", "\u2060", "\ufeff"):
             assert hidden_ch not in san_diag and hidden_ch not in san_path
 
-        # R100-SEC-S1: _forge_display_text strips weak bidi (\u061c/\u200e/\u200f) and
-        # zero-width (\u200b/\u2060/\ufeff) while preserving whitespace word-splitting.
+        # R100-SEC-S1 + R101-SEC-N1 + R101-COD-N1: _forge_display_text strips weak bidi
+        # (\u061c/\u200e/\u200f), zero-width (\u200b/\u2060/\ufeff), and lone surrogates BEFORE
+        # truncation budgeting, while preserving \r/\n/\t as word separators.
         assert cli._forge_display_text("a\u061c\u200e\u200f\u200b\u2060\ufeffb") == "ab"
-        assert cli._forge_display_text("foo\nbar\tbaz") == "foo bar baz"
+        assert cli._forge_display_text("foo\rbar\nbaz\tqux") == "foo bar baz qux"
         assert cli._forge_display_text("a \u200e b") == "a b"
+        assert cli._forge_display_text("\u200e" * 250 + "real diagnostic", bound=240) == "real diagnostic"
+        assert (
+            cli._forge_display_text("\u061c" * 250 + "\u200b" * 250 + "\ufeff" * 250 + "kept", bound=240)
+            == "kept"
+        )
+        assert cli._forge_display_text("bad" + chr(0xD83D) + "end") == "bad\ufffdend"
+
+        # R101-SEC-S3: _github_probe_text routes through _forge_display_text (weak-bidi/ZW/surrogate
+        # scrubbing before truncation budget), and _cmd_version / _schema_problems / _task_mirror_report
+        # sanitize exception & untrusted path text.
+        assert (
+            cli._github_probe_text(
+                "\u200e" * 250 + "auth\u061c\u200f\u2060\u200b\ufeff " + chr(0xD83D) + " ok"
+            )
+            == "auth \ufffd ok"
+        )
+        with monkeypatch.context() as mp_r101_ver:
+            from pact_harness.errors import VendorError as _VendorErrorR101
+
+            mp_r101_ver.setattr(cli, "find_harness_root", lambda: tmp_path)
+            mp_r101_ver.setattr(
+                cli,
+                "load_pin",
+                lambda _r: (_ for _ in ()).throw(_VendorErrorR101("pin \x1b[31mRED\x1b[0m\u202e\u200b")),
+            )
+            rc_ver = cli.main(["version", "--json"])
+            cap_ver = capsys.readouterr()
+            assert rc_ver == cli.EXIT_OK, cap_ver
+            assert "\\u001b" not in cap_ver.out and "\\u202e" not in cap_ver.out and "\\u200b" not in cap_ver.out
+            ver_doc = json.loads(cap_ver.out)
+            assert "\x1b" not in ver_doc["pact"] and "\u202e" not in ver_doc["pact"] and "\u200b" not in ver_doc["pact"]
+            assert "pin RED" in ver_doc["pact"]
+        r101_tm_state = tmp_path / "r101-tm-state"
+        (r101_tm_state / "tasks").mkdir(parents=True)
+        r101_tm_target = tmp_path / "r101-tm-target"
+        r101_tm_target.mkdir()
+        (r101_tm_state / "tasks" / "team-\x1b[31m\u200e\u200b-bad").symlink_to(
+            r101_tm_target, target_is_directory=True
+        )
+        tm_rep = cli._task_mirror_report(r101_tm_state)
+        assert tm_rep["teams"] == [{"name": "team--bad", "state": "symlink"}], tm_rep
+        assert all(
+            ch not in err for err in tm_rep["errors"] for ch in ("\x1b", "\u200e", "\u200b")
+        ), tm_rep["errors"]
 
         # R100-COD-N1 + R100-TST-N1: single canonical _validate_explicit_cli_path shared
         # across cli and cli_antigravity, with direct unit checks on both helpers.
@@ -2070,15 +2115,23 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
             with pytest.raises(ValueError):
                 cli_ag_r100._default_plugin_root_from(bad_pr_val)
 
-        # R100-SEC-N2: ambient PACT_PLUGIN_ROOT with C1/bidi controls fails closed with
-        # EXIT_PROBLEM and sanitized stderr via _resolve_cli_plugin_root(None), and legacy
-        # cli.py str(exc) stderr prints strip ANSI/bidi controls.
-        for bad_env_ch, bad_env_val in (
-            ("\u202e", "/tmp/\u202eevil"),
-            ("\x85", "/tmp/\x85evil"),
-            ("\x9b", "/tmp/\x9bevil"),
+        # R100-SEC-N2 + R101-TST-N1 + R101-SEC-N4 + R101-ARCH-N2 + R101-COD-N2:
+        # ambient PACT_PLUGIN_ROOT with C1/bidi controls or non-ASCII whitespace fails closed
+        # upfront BEFORE _plugin_root_from is invoked, and dev-link/checkout fallback errors
+        # emit "invalid plugin root:" rather than "invalid PACT_PLUGIN_ROOT:".
+        for bad_env_ch, bad_env_val, expected_phrase in (
+            ("\u202e", "/tmp/\u202eevil", "control/bidi"),
+            ("\x85", "/tmp/\x85evil", "control/bidi"),
+            ("\x9b", "/tmp/\x9bevil", "control/bidi"),
+            ("\u00a0", "/tmp/\u00a0evil", "non-ASCII-space whitespace"),
         ):
             with monkeypatch.context() as mp_r100_env:
+                pr_spy_calls: list[object] = []
+                mp_r100_env.setattr(
+                    cli,
+                    "_plugin_root_from",
+                    lambda v, _c=pr_spy_calls: (_c.append(v), Path("/should/not/run"))[1],
+                )
                 mp_r100_env.setenv("PACT_PLUGIN_ROOT", bad_env_val)
                 pr_env, pr_env_rc = cli._resolve_cli_plugin_root(None)
                 cap_pr_env = capsys.readouterr()
@@ -2088,14 +2141,30 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                     pr_env_rc,
                     cap_pr_env,
                 )
-                assert "invalid PACT_PLUGIN_ROOT" in cap_pr_env.err, cap_pr_env.err
+                assert pr_spy_calls == [], f"_plugin_root_from must not run on raw env failure: {pr_spy_calls}"
+                assert "invalid PACT_PLUGIN_ROOT:" in cap_pr_env.err, cap_pr_env.err
+                assert expected_phrase in cap_pr_env.err, (bad_env_val, cap_pr_env.err)
                 assert bad_env_ch not in cap_pr_env.err, (bad_env_val, cap_pr_env.err)
+        for devlink_path, devlink_phrase in (
+            (Path("/tmp/\u202edevlink"), "control/bidi"),
+            (Path("/tmp/\u00a0devlink"), "non-ASCII-space whitespace"),
+        ):
+            with monkeypatch.context() as mp_r101_dl:
+                mp_r101_dl.delenv("PACT_PLUGIN_ROOT", raising=False)
+                mp_r101_dl.setattr(cli, "_plugin_root_from", lambda _v, _p=devlink_path: _p)
+                dl_pr, dl_rc = cli._resolve_cli_plugin_root(None)
+                cap_dl = capsys.readouterr()
+                assert dl_pr is None and dl_rc == cli.EXIT_PROBLEM, cap_dl
+                assert "pact: invalid plugin root:" in cap_dl.err, cap_dl.err
+                assert "PACT_PLUGIN_ROOT" not in cap_dl.err, cap_dl.err
+                assert devlink_phrase in cap_dl.err, cap_dl.err
         with monkeypatch.context() as mp_r100_exp_env:
             mp_r100_exp_env.setenv("HOME", "/tmp/\u202eevil")
             mp_r100_exp_env.setenv("PACT_PLUGIN_ROOT", "~/plugin")
             pr_exp_env, pr_exp_env_rc = cli._resolve_cli_plugin_root(None)
             cap_pr_exp_env = capsys.readouterr()
             assert pr_exp_env is None and pr_exp_env_rc == cli.EXIT_PROBLEM, cap_pr_exp_env
+            assert "pact: invalid PACT_PLUGIN_ROOT:" in cap_pr_exp_env.err, cap_pr_exp_env.err
             assert "\u202e" not in cap_pr_exp_env.err, cap_pr_exp_env.err
         with monkeypatch.context() as mp_r100_exc:
             mp_r100_exc.setattr(
@@ -2112,6 +2181,186 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
                 cap_exc_san.err
             )
             assert "bad ANSI and bidi" in cap_exc_san.err, cap_exc_san.err
+
+        # R101-TST-N2: top-level main() PactHarnessError handler (cli.py:4629) sanitizes ANSI/bidi/ZW.
+        with monkeypatch.context() as mp_r101_phe:
+            from pact_harness.errors import PactHarnessError as _PactHarnessErrorR101
+
+            mp_r101_phe.setattr(
+                cli,
+                "normalize_adapter_id",
+                lambda _a: (_ for _ in ()).throw(
+                    _PactHarnessErrorR101("boom \x1b[31mRED\x1b[0m \u202ebidi\u200b")
+                ),
+            )
+            rc_phe = cli.main(["capabilities", "--adapter", "dsh"])
+            cap_phe = capsys.readouterr()
+            assert rc_phe == cli.EXIT_PROBLEM, cap_phe
+            assert "\x1b" not in cap_phe.err and "\u202e" not in cap_phe.err and "\u200b" not in cap_phe.err, (
+                cap_phe.err
+            )
+            assert "pact: boom RED bidi" in cap_phe.err, cap_phe.err
+
+        # R101-SEC-N2: invalid --mode and --role preflight errors are bounded and sanitized.
+        import argparse as _argparse_r101
+
+        huge_mode = "\x1b[31m" + "M" * 200 + "\u202e"
+        huge_role = "\x1b[31m" + "R" * 200 + "\u200e"
+        norm_m, err_m = cli_ag_r100._preflight_antigravity_install_args(
+            _argparse_r101.Namespace(mode=huge_mode, role=None)
+        )
+        assert norm_m is None and err_m is not None
+        assert "\x1b" not in err_m and "\u202e" not in err_m and "[truncated]" in err_m and len(err_m) < 160, err_m
+        norm_r, err_r = cli_ag_r100._preflight_antigravity_install_args(
+            _argparse_r101.Namespace(mode=None, role=huge_role)
+        )
+        assert norm_r is None and err_r is not None
+        assert "\x1b" not in err_r and "\u200e" not in err_r and "[truncated]" in err_r and len(err_r) < 160, err_r
+
+        # COLD-R101-N2: _validate_hook_shim_command (:1640) and _explicit_warm_socket_stale_findings (:3631)
+        # preserve consecutive ASCII spaces ("My  Work") while stripping controls/bidi/ZW.
+        shim_mw_err = cli._validate_hook_shim_command(
+            "/tmp/My  Work/evil\x1b[31m\u200e.py --arg", tmp_path
+        )
+        assert shim_mw_err is not None and "/tmp/My  Work/evil.py --arg" in shim_mw_err, shim_mw_err
+        assert "\x1b" not in shim_mw_err and "\u200e" not in shim_mw_err, shim_mw_err
+        with monkeypatch.context() as mp_r101_ws:
+            from pact_harness.runtime import worker_identity as _wi_r101
+
+            mp_r101_ws.setattr(
+                _wi_r101,
+                "stale_findings_for_socket",
+                lambda *_a, **_kw: ["stale worker at /tmp/My  Work/ag-123456789abc.sock \x1b[31m\u200e\u200b"],
+            )
+            ws_findings = cli._explicit_warm_socket_stale_findings(
+                Path("/tmp/My  Work/ag-123456789abc.sock"), tmp_path, tmp_path
+            )
+        assert len(ws_findings) == 1 and "/tmp/My  Work/ag-123456789abc.sock" in ws_findings[0], ws_findings
+        assert all(ch not in ws_findings[0] for ch in ("\x1b", "\u200e", "\u200b")), ws_findings
+
+        # R101-SEC-S1: _cmd_install_antigravity and _cmd_uninstall_antigravity sanitize ALL
+        # text-mode printed paths, skipped_skills, and notes.
+        import types as _types_r101
+        from pact_harness.install import antigravity as _inst_ag_r101
+
+        r101_fake_norm = cli_ag_r100._NormalizedAntigravityInstallArgs(
+            scope="global",
+            antigravity_home=tmp_path,
+            target=None,
+            plugin_root=tmp_path,
+            state_root=tmp_path,
+            python=sys.executable,
+        )
+        r101_poison = "\x1b[31m\u202e\u200e\u200b\ufeff"
+        r101_fake_inst = _types_r101.SimpleNamespace(
+            scope="global",
+            plugin_dir=f"/tmp/plug-{r101_poison}-dir",
+            config_path=f"/tmp/cfg-{r101_poison}.json",
+            hooks_path=f"/tmp/hooks-{r101_poison}.json",
+            rules_path=f"/tmp/rules-{r101_poison}.md",
+            mcp_config_path=f"/tmp/mcp-{r101_poison}.json",
+            mode="shadow",
+            enforce_gates=("git_commit_check",),
+            gates={},
+            default_role="unknown",
+            state_root=f"/tmp/state-{r101_poison}-root",
+            warm_socket=f"/tmp/warm-{r101_poison}.sock",
+            agents=("pact-orchestrator",),
+            command_skills=(),
+            vendored_skills=(),
+            skipped_skills=(f"skill-{r101_poison}-skip",),
+            notes=(f"warning: warn-{r101_poison}-msg", f"plain-{r101_poison}-note"),
+        )
+        with monkeypatch.context() as mp_r101_stdout:
+            mp_r101_stdout.setattr(
+                cli_ag_r100,
+                "_preflight_antigravity_install_args",
+                lambda _a: (r101_fake_norm, None),
+            )
+            mp_r101_stdout.setattr(_inst_ag_r101, "install_antigravity", lambda *_a, **_kw: r101_fake_inst)
+            rc_inst_txt = cli_ag_r100._cmd_install_antigravity(
+                _argparse_r101.Namespace(
+                    scope="global",
+                    antigravity_home=str(tmp_path),
+                    target=None,
+                    plugin_root=None,
+                    state_root=None,
+                    python=None,
+                    mode=None,
+                    enforce_gate=None,
+                    role=None,
+                    reset=False,
+                    no_mcp=False,
+                    no_skills=False,
+                    venv=False,
+                    json=False,
+                )
+            )
+            cap_inst_txt = capsys.readouterr()
+        assert rc_inst_txt == cli.EXIT_OK, cap_inst_txt
+        for bad_ch in ("\x1b", "\u202e", "\u200e", "\u200b", "\ufeff"):
+            assert bad_ch not in cap_inst_txt.out, (bad_ch, cap_inst_txt.out)
+        for expected_tok in (
+            "/tmp/plug--dir",
+            "/tmp/cfg-.json",
+            "/tmp/hooks-.json",
+            "/tmp/rules-.md",
+            "/tmp/mcp-.json",
+            "/tmp/state--root",
+            "/tmp/warm-.sock",
+            "skill--skip",
+            "warn--msg",
+            "plain--note",
+        ):
+            assert expected_tok in cap_inst_txt.out, (expected_tok, cap_inst_txt.out)
+
+        r101_fake_uninst = _types_r101.SimpleNamespace(
+            scope="global",
+            plugin_dir=f"/tmp/uninst-{r101_poison}-dir",
+            removed=True,
+            notes=(f"uninst-{r101_poison}-note",),
+        )
+        with monkeypatch.context() as mp_r101_uninst:
+            mp_r101_uninst.setattr(
+                _inst_ag_r101, "uninstall_antigravity", lambda *_a, **_kw: r101_fake_uninst
+            )
+            rc_uninst_txt = cli_ag_r100._cmd_uninstall_antigravity(
+                _argparse_r101.Namespace(
+                    scope="global",
+                    antigravity_home=str(tmp_path),
+                    target=None,
+                    json=False,
+                )
+            )
+            cap_uninst_txt = capsys.readouterr()
+        assert rc_uninst_txt == cli.EXIT_OK, cap_uninst_txt
+        for bad_ch in ("\x1b", "\u202e", "\u200e", "\u200b", "\ufeff"):
+            assert bad_ch not in cap_uninst_txt.out, (bad_ch, cap_uninst_txt.out)
+        assert "/tmp/uninst--dir" in cap_uninst_txt.out and "uninst--note" in cap_uninst_txt.out, cap_uninst_txt.out
+
+        # R101-SEC-N3: non-dict mcp_config.json pact server env emits antigravity_mcp_config_invalid
+        # WITHOUT emitting a spurious antigravity_mcp_env_incomplete warning even when stateRoot is pinned.
+        r101_n3_mcp_path = Path(r88_inst_res["mcp_config_path"])
+        r101_n3_orig_mcp = r101_n3_mcp_path.read_text(encoding="utf-8")
+        try:
+            r101_n3_bad_mcp = json.loads(r101_n3_orig_mcp)
+            r101_n3_bad_mcp["mcpServers"]["pact"]["env"] = ["not", "a", "dict"]
+            r101_n3_mcp_path.write_text(json.dumps(r101_n3_bad_mcp, indent=2) + "\n", encoding="utf-8")
+            with monkeypatch.context() as mp_r101_n3:
+                mp_r101_n3.setenv("ANTIGRAVITY_CONFIG_DIR", str(r88_agy))
+                rc_n3 = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+                cap_n3 = capsys.readouterr()
+            assert rc_n3 == cli.EXIT_PROBLEM, cap_n3
+            doc_n3 = json.loads(cap_n3.out)
+            assert any(
+                e.startswith("antigravity_mcp_config_invalid:") and "env must be a string map" in e
+                for e in doc_n3["errors"]
+            ), doc_n3["errors"]
+            assert not any(
+                w.startswith("antigravity_mcp_env_incomplete:") for w in doc_n3["warnings"]
+            ), doc_n3["warnings"]
+        finally:
+            r101_n3_mcp_path.write_text(r101_n3_orig_mcp, encoding="utf-8")
 
         sr_bidi_path, sr_bidi_rc = cli._resolve_cli_state_root("/tmp/\u200fevil")
         cap_sr_bidi = capsys.readouterr()
@@ -2141,10 +2390,23 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         )
         cap_doc_bidi = capsys.readouterr()
         assert rc_doc_bidi == cli.EXIT_PROBLEM, cap_doc_bidi
+        doc_bidi = json.loads(cap_doc_bidi.out)
+        assert any(
+            e.startswith("invalid_state_root:") and "/tmp/evil" in e for e in doc_bidi["errors"]
+        ), doc_bidi["errors"]
         for hidden_ch in ("\u061c", "\u200e", "\u200f", "\u200b", "\u2060", "\ufeff"):
-            assert hidden_ch not in cap_doc_bidi.out and hidden_ch not in cap_doc_bidi.err, (
+            escaped_ch = f"\\u{ord(hidden_ch):04x}"
+            assert escaped_ch not in cap_doc_bidi.out and hidden_ch not in cap_doc_bidi.err, (
                 hidden_ch,
                 cap_doc_bidi,
+            )
+            assert all(hidden_ch not in e for e in doc_bidi["errors"]), (
+                hidden_ch,
+                doc_bidi["errors"],
+            )
+            assert all(hidden_ch not in w for w in doc_bidi["warnings"]), (
+                hidden_ch,
+                doc_bidi["warnings"],
             )
 
         # Global install/doctor/uninstall on trailing-space --antigravity-home (sibling untouched)
@@ -2620,9 +2882,14 @@ def test_r62_cli_install_antigravity_repairs_broken_preserved_python_and_state_r
         # (a) direct symlink (expanded.is_symlink())
         sym_p1, sym_err1 = cli._validate_antigravity_cli_path(str(r100_mw_sym), "--target")
         assert sym_p1 is None and sym_err1 is not None and "My  Work" in sym_err1, sym_err1
-        # (b) normalized symlink via trailing "/." (norm_path.is_symlink())
-        sym_p2, sym_err2 = cli._validate_antigravity_cli_path(f"{r100_mw_sym}/.", "--target")
-        assert sym_p2 is None and sym_err2 is not None and "My  Work" in sym_err2, sym_err2
+        # (b) normalized symlink via relative "." when Path.cwd() resolves to r100_mw_sym:
+        # expanded = Path(".") has expanded.is_symlink() == False, then norm_path = Path.cwd() / norm_path
+        # hits norm_path.is_symlink() at cli_antigravity.py:4313 and preserves "My  Work" (R101-TST-S1).
+        with monkeypatch.context() as mp_mw_cwd:
+            mp_mw_cwd.setattr(Path, "cwd", lambda: r100_mw_sym)
+            sym_p2, sym_err2 = cli._validate_antigravity_cli_path(".", "--target")
+        assert sym_p2 is None and sym_err2 is not None, (sym_p2, sym_err2)
+        assert str(r100_mw_sym) in sym_err2 and "My  Work" in sym_err2, sym_err2
         # (c) leaf symlink (current.is_symlink())
         r100_mw_home = r100_mw_base / "agy-home"
         (r100_mw_home / "plugins").mkdir(parents=True, exist_ok=True)
@@ -5159,8 +5426,10 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
             cap = capsys.readouterr()
             assert rc == cli.EXIT_PROBLEM, (poisoned_home, agy_override, cap)
             assert "Traceback" not in cap.err
-            assert "\x1b" not in cap.out and "\x1b" not in cap.err
+            assert "\\u001b" not in cap.out and "\x1b" not in cap.err
             doc = json.loads(cap.out)
+            assert all("\x1b" not in err for err in doc["errors"]), doc["errors"]
+            assert all("\x1b" not in w for w in doc["warnings"]), doc["warnings"]
             assert any(err.startswith("invalid_state_root:") for err in doc["errors"]), (
                 poisoned_home,
                 agy_override,
@@ -5185,8 +5454,10 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
             cap = capsys.readouterr()
             assert rc == cli.EXIT_PROBLEM, (poisoned_home, agy_override, cap)
             assert "Traceback" not in cap.err
-            assert "\x1b" not in cap.out and "\x1b" not in cap.err
+            assert "\\u001b" not in cap.out and "\x1b" not in cap.err
             doc = json.loads(cap.out)
+            assert all("\x1b" not in err for err in doc["errors"]), doc["errors"]
+            assert all("\x1b" not in w for w in doc["warnings"]), doc["warnings"]
             assert any(err.startswith("antigravity_home_invalid:") for err in doc["errors"]), (
                 poisoned_home,
                 agy_override,
@@ -5272,8 +5543,10 @@ def test_r22_s1_s2_n1_doctor_hardens_home_pact_home_and_partial_mcp_env(
         cap_c = capsys.readouterr()
         assert rc_c == cli.EXIT_PROBLEM, cap_c
         assert "Traceback" not in cap_c.err
-        assert "\x1b" not in cap_c.out and "\x1b" not in cap_c.err
+        assert "\\u001b" not in cap_c.out and "\x1b" not in cap_c.err
         doc_c = json.loads(cap_c.out)
+        assert all("\x1b" not in err for err in doc_c["errors"]), doc_c["errors"]
+        assert all("\x1b" not in w for w in doc_c["warnings"]), doc_c["warnings"]
         assert any(err.startswith("antigravity_mcp_env_unsafe:") for err in doc_c["errors"]), (
             doc_c["errors"]
         )
@@ -7807,7 +8080,8 @@ def test_r46_doctor_and_install_reject_regular_file_and_enotdir_state_root(
     assert "\u200b" not in cap_zw_def.err and "\ufeff" not in cap_zw_def.err, cap_zw_def.err
     assert ensure_venv_calls == [], ensure_venv_calls
 
-    # Parity matrix errors (:3010/:3015/:3019) strip \u200b/\ufeff in --json doctor output
+    # Parity matrix errors (:3020/:3022/:3027/:3031) strip \u200b/\ufeff in --json doctor output
+    # (R101-TST-B1: assert against decoded JSON payload strings AND raw JSON escapes).
     zw_pm_root = tmp_path / "pm-\u200b-\ufeff-root"
     zw_pm_file = zw_pm_root / "docs" / "conformance" / "antigravity-parity-matrix.json"
     zw_pm_file.parent.mkdir(parents=True)
@@ -7826,15 +8100,141 @@ def test_r46_doctor_and_install_reject_regular_file_and_enotdir_state_root(
             rc_zw_pm = cli.main(["doctor", "--adapter", "antigravity", "--json"])
             cap_zw_pm = capsys.readouterr()
         assert rc_zw_pm == cli.EXIT_PROBLEM, (pm_case, cap_zw_pm)
-        assert "\u200b" not in cap_zw_pm.out and "\ufeff" not in cap_zw_pm.out, (
+        assert "\\u200b" not in cap_zw_pm.out and "\\ufeff" not in cap_zw_pm.out, (
             pm_case,
             cap_zw_pm.out,
         )
         doc_zw_pm = json.loads(cap_zw_pm.out)
-        assert any(e.startswith(pm_prefix) for e in doc_zw_pm["errors"]), (
+        assert all("\u200b" not in e and "\ufeff" not in e for e in doc_zw_pm["errors"]), (
             pm_case,
             doc_zw_pm["errors"],
         )
+        assert any(
+            e.startswith(pm_prefix) and "pm---root" in e for e in doc_zw_pm["errors"]
+        ), (
+            pm_case,
+            doc_zw_pm["errors"],
+        )
+
+    # R101-TST-S4: malformed parity matrix policies entry with ANSI/bidi/ZW policy_key
+    # is sanitized in decoded doctor JSON errors (cli_antigravity.py:3159).
+    zw_pm_file.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "adapter": "antigravity",
+                "tier": "T2",
+                "policies": {"pol\x1b[31m-\u202e-\u200b-\ufeff-bad": "not-a-dict"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with monkeypatch.context() as mp_zw_pol:
+        mp_zw_pol.setattr(cli, "find_harness_root", lambda *_a, **_kw: zw_pm_root)
+        rc_zw_pol = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+        cap_zw_pol = capsys.readouterr()
+    assert rc_zw_pol == cli.EXIT_PROBLEM, cap_zw_pol
+    for esc_seq in ("\\u001b", "\\u202e", "\\u200b", "\\ufeff"):
+        assert esc_seq not in cap_zw_pol.out, (esc_seq, cap_zw_pol.out)
+    doc_zw_pol = json.loads(cap_zw_pol.out)
+    assert all(
+        ch not in e
+        for e in doc_zw_pol["errors"]
+        for ch in ("\x1b", "\u202e", "\u200b", "\ufeff")
+    ), doc_zw_pol["errors"]
+    assert any(
+        "parity_matrix_invalid: policies.pol----bad must be an object" in e
+        for e in doc_zw_pol["errors"]
+    ), doc_zw_pol["errors"]
+
+    # R101-SEC-S3 (cli_antigravity.py:3602): parity matrix loaded["tier"] is sanitized and bounded.
+    real_root_r101 = paths.find_harness_root()
+    assert real_root_r101 is not None
+    tier_pm_root = tmp_path / "pm-tier-r101"
+    tier_pm_file = tier_pm_root / "docs" / "conformance" / "antigravity-parity-matrix.json"
+    tier_pm_file.parent.mkdir(parents=True)
+    tier_pm_doc = json.loads(
+        (real_root_r101 / "docs" / "conformance" / "antigravity-parity-matrix.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    tier_pm_doc["tier"] = "T2\x1b[31m\u200e\u200b" + chr(0xD83D) + "X" * 60
+    tier_pm_file.write_text(json.dumps(tier_pm_doc) + "\n", encoding="utf-8")
+    (tier_pm_root / "harness").symlink_to(real_root_r101 / "harness", target_is_directory=True)
+    (tier_pm_root / "python").symlink_to(real_root_r101 / "python", target_is_directory=True)
+    (tier_pm_root / "vendor").symlink_to(real_root_r101 / "vendor", target_is_directory=True)
+    tier_payload, tier_problems = cli._validate_antigravity_parity_matrix(
+        tier_pm_root, allow_resolve_plugin_root=False
+    )
+    assert tier_problems == [] and tier_payload is not None, (tier_payload, tier_problems)
+    assert len(tier_payload["tier"]) <= 40, tier_payload["tier"]
+    assert tier_payload["tier"].startswith("T2\ufffd"), tier_payload["tier"]
+    assert all(ch not in tier_payload["tier"] for ch in ("\x1b", "\u200e", "\u200b")), tier_payload["tier"]
+    assert all(not (0xD800 <= ord(ch) <= 0xDFFF) for ch in tier_payload["tier"]), tier_payload["tier"]
+
+    # R101-TST-S2: \u200b/\ufeff missing-dir and missing-hooks/hooks.json errors for both
+    # --plugin-root and PACT_PLUGIN_ROOT strip invisible chars (cli_antigravity.py:4448/4461/4494/4510).
+    zw_pr_missing = tmp_path / "pr-\u200b-\ufeff-missing"
+    zw_pr_nohooks = tmp_path / "pr-\u200b-\ufeff-nohooks"
+    zw_pr_nohooks.mkdir()
+    for pr_via_env in (False, True):
+        for pr_candidate, pr_expected_sub, pr_expected_clean in (
+            (zw_pr_missing, "is not an existing directory", "pr---missing"),
+            (zw_pr_nohooks, "missing hooks/hooks.json", "pr---nohooks"),
+        ):
+            with monkeypatch.context() as mp_zw_pr:
+                cmd_zw_pr = [
+                    "install",
+                    "antigravity",
+                    "--antigravity-home",
+                    str(empty_agy_r46),
+                    "--no-skills",
+                    "--no-mcp",
+                ]
+                if pr_via_env:
+                    mp_zw_pr.setenv("PACT_PLUGIN_ROOT", str(pr_candidate))
+                else:
+                    mp_zw_pr.delenv("PACT_PLUGIN_ROOT", raising=False)
+                    cmd_zw_pr.extend(["--plugin-root", str(pr_candidate)])
+                rc_zw_pr = cli.main(cmd_zw_pr)
+                cap_zw_pr = capsys.readouterr()
+            assert rc_zw_pr == cli.EXIT_PROBLEM, (pr_via_env, pr_candidate, cap_zw_pr)
+            assert pr_expected_sub in cap_zw_pr.err and pr_expected_clean in cap_zw_pr.err, (
+                pr_via_env,
+                cap_zw_pr.err,
+            )
+            assert "\u200b" not in cap_zw_pr.err and "\ufeff" not in cap_zw_pr.err, (
+                pr_via_env,
+                cap_zw_pr.err,
+            )
+
+    # R101-TST-S3: \u200b/\ufeff regular-file stateRoot in pact-config.json is sanitized in
+    # decoded doctor JSON errors (cli_antigravity.py:2315).
+    try:
+        zw_sr_cfg = json.loads(orig_cfg_r46)
+        zw_sr_cfg["stateRoot"] = str(zw_reg_file)
+        cfg_path_r46.write_text(json.dumps(zw_sr_cfg, indent=2) + "\n", encoding="utf-8")
+        with monkeypatch.context() as mp_zw_cfg_sr:
+            mp_zw_cfg_sr.setenv("PACT_HOME", str(pinned_state))
+            rc_zw_cfg_sr = cli.main(["doctor", "--adapter", "antigravity", "--json"])
+            cap_zw_cfg_sr = capsys.readouterr()
+        assert rc_zw_cfg_sr == cli.EXIT_PROBLEM, cap_zw_cfg_sr
+        assert "\\u200b" not in cap_zw_cfg_sr.out and "\\ufeff" not in cap_zw_cfg_sr.out, (
+            cap_zw_cfg_sr.out
+        )
+        doc_zw_cfg_sr = json.loads(cap_zw_cfg_sr.out)
+        assert all("\u200b" not in e and "\ufeff" not in e for e in doc_zw_cfg_sr["errors"]), (
+            doc_zw_cfg_sr["errors"]
+        )
+        assert any(
+            e.startswith("antigravity_config_invalid:")
+            and "exists and is not a directory" in e
+            and "sr---file" in e
+            for e in doc_zw_cfg_sr["errors"]
+        ), doc_zw_cfg_sr["errors"]
+    finally:
+        cfg_path_r46.write_text(orig_cfg_r46, encoding="utf-8")
 
 
 def test_r75_cold_b1_doctor_honors_nonexistent_cli_state_root_without_fallback(

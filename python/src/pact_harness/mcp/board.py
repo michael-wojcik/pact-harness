@@ -39,6 +39,7 @@ HOST_DRAIN_MAX_BYTES = 8 * 1024 * 1024
 HOST_MESSAGE_FIELDS = ("id", "from", "message", "text", "payload", "task_id", "timestamp")
 STATE_VERSION = 1
 NAME_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 LEAD_AGENT_TYPE = "pact-orchestrator"
 LEAD_IMPERSONATING_TOKENS: frozenset[str] = frozenset(
     {LEAD_AGENT_TYPE, "team-lead", "lead", "orchestrator"}
@@ -608,8 +609,37 @@ def _read_state(
     return _validate_state(decoded, canonical_path, project_id, namespace=namespace)
 
 
+def _scrub_surrogates(text: str) -> str:
+    """Replace lone UTF-16 surrogates (``U+D800..U+DFFF``) with ``U+FFFD``."""
+    return _LONE_SURROGATE_RE.sub("\ufffd", text)
+
+
+def _scrub_json_surrogates(value: Any) -> Any:
+    """Recursively replace lone UTF-16 surrogates in JSON-like payloads with ``U+FFFD``."""
+    if isinstance(value, str):
+        return _scrub_surrogates(value)
+    if isinstance(value, Mapping):
+        return {
+            (_scrub_surrogates(k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_json_surrogates(item) for item in value]
+    if isinstance(value, tuple):
+        return [_scrub_json_surrogates(item) for item in value]
+    return value
+
+
 def _write_state(directory_fd: int, state: Mapping[str, Any]) -> None:
-    encoded = (json.dumps(state, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    encoded = (
+        json.dumps(
+            _scrub_json_surrogates(state),
+            ensure_ascii=False,
+            sort_keys=True,
+            allow_nan=False,
+        )
+        + "\n"
+    ).encode("utf-8")
     if len(encoded) > MAX_STATE_BYTES:
         raise BoardError("state_too_large", "board state exceeds the 32 MiB limit")
     temporary = f".state.{os.getpid()}.{secrets.token_hex(6)}.tmp"
@@ -1789,8 +1819,15 @@ class Board:
         task_id: str | None = None,
         payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        if not message.strip():
+        safe_message = _scrub_surrogates(message)
+        if not safe_message.strip():
             raise BoardError("invalid_message", "message must be non-empty")
+        safe_summary = _scrub_surrogates(summary) if isinstance(summary, str) else summary
+        safe_payload = (
+            _scrub_json_surrogates(copy.deepcopy(dict(payload)))
+            if payload is not None
+            else {}
+        )
 
         def send(state: dict[str, Any]) -> dict[str, Any]:
             team, actor = self._authenticated_team(state, context)
@@ -1807,11 +1844,11 @@ class Board:
                 "from_id": actor["id"],
                 "to": recipient["name"],
                 "to_id": recipient["id"],
-                "message": message,
-                "text": message,
-                "summary": summary,
+                "message": safe_message,
+                "text": safe_message,
+                "summary": safe_summary,
                 "task_id": task_id,
-                "payload": copy.deepcopy(dict(payload)) if payload is not None else {},
+                "payload": safe_payload,
                 "timestamp": _now(),
                 "type": "message",
                 "acknowledged_at": None,

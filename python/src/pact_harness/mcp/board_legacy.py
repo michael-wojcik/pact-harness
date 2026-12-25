@@ -39,6 +39,7 @@ _BRIDGE_TEAM_ALLOWED_ENTRIES: frozenset[str] = frozenset(
     {"config.json", ".config.lock", "inboxes"}
 )
 SAFE_COMPONENT = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 _VENDORED_SESSION_TEAM_RE = re.compile(r"^session-[a-f0-9-]{1,56}$")
 CONFLICT_MESSAGE = (
     "this legacy root is bound to another canonical project; pass an empty absolute "
@@ -66,8 +67,32 @@ def _safe_component(value: Any, label: str) -> str:
 _is_cwd_or_home = is_cwd_or_home
 
 
+def _scrub_json_surrogates(value: Any) -> Any:
+    """Recursively replace lone UTF-16 surrogates in JSON-like payloads with ``U+FFFD``."""
+    if isinstance(value, str):
+        return _LONE_SURROGATE_RE.sub("\ufffd", value)
+    if isinstance(value, Mapping):
+        return {
+            (_LONE_SURROGATE_RE.sub("\ufffd", k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_json_surrogates(item) for item in value]
+    if isinstance(value, tuple):
+        return [_scrub_json_surrogates(item) for item in value]
+    return value
+
+
 def _encoded(value: Any) -> bytes:
-    return (json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    return (
+        json.dumps(
+            _scrub_json_surrogates(value),
+            ensure_ascii=False,
+            sort_keys=True,
+            allow_nan=False,
+        )
+        + "\n"
+    ).encode("utf-8")
 
 
 def _joined_at(value: str) -> int:

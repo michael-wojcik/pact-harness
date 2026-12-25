@@ -440,19 +440,44 @@ test('W5: record hygiene, token redaction, 0600 and atomic write', async (t) => 
     true,
   );
 
+  // R101-SEC-S2: sanitizeMessage strips bidi controls (\u061c, \u200e, \u200f,
+  // \u202a-\u202e, \u2066-\u2069) and zero-width chars (\u200b, \u2060, \ufeff)
+  // and replaces lone UTF-16 surrogates with U+FFFD while preserving valid
+  // surrogate pairs and surrogate-pair-safe truncation.
+  const bidiAndZeroWidth =
+    '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u2060\ufeff';
+  assert.equal(sanitizeMessage('pre' + bidiAndZeroWidth + 'post'), 'prepost');
+  assert.equal(sanitizeMessage('a \u200e b'), 'a b');
+  assert.equal(sanitizeMessage(bidiAndZeroWidth), null);
+  assert.equal(sanitizeMessage('ghp_\u200b' + 'A'.repeat(30)), '[redacted]');
+  assert.equal(sanitizeMessage('a\uD83Db'), 'a\ufffdb');
+  assert.equal(sanitizeMessage('a\uDE00b'), 'a\ufffdb');
+  assert.equal(sanitizeMessage('\uDE00\uD83D'), '\ufffd\ufffd');
+  assert.equal(sanitizeMessage('a\uD83D\uDE00b'), 'a' + emoji + 'b');
+  assert.equal(sanitizeMessage('\uD83D\uD83D\uDE00\uDE00'), '\ufffd' + emoji + '\ufffd');
+  assert.equal(
+    sanitizeMessage('a'.repeat(8) + bidiAndZeroWidth + '\uD83D' + emoji + 'tail', 10),
+    'a'.repeat(8) + '\ufffd' + emoji,
+  );
+
   // Every display sink is untrusted text at the write, not just message.
   const hostileRecord = buildForgeReadinessRecord({
-    service: { pluginVersion: 'ver\u001b]0;x\u0007sion' },
-    repository: { forge: 'github', host: 'h', owner: '\u001b[31mowner\u0007', name: 'n' },
+    service: { pluginVersion: 'ver\u001b]0;x\u0007\u202esion' },
+    repository: { forge: 'github', host: 'h', owner: '\u001b[31mown\u200ber\u0007', name: 'n\uD83D' },
     repositorySource: 'git-config',
     status: 'unknown',
-    message: 'm',
-    detail: 'before\u001b]0;x\u0007after',
+    message: 'm\u2066\uD83D\uDE00\uDE00\u2069',
+    detail: 'before\u001b]0;x\u0007\ufeffafter',
   });
   assert.equal(hostileRecord.repository.owner, 'owner');
+  assert.equal(hostileRecord.repository.name, 'n\ufffd');
+  assert.equal(hostileRecord.message, 'm' + emoji + '\ufffd');
   assert.equal(hostileRecord.detail, 'beforeafter');
   assert.equal(hostileRecord.service.pluginVersion, 'version');
   assert.equal(JSON.stringify(hostileRecord).includes('\u001b'), false);
+  assert.equal(JSON.stringify(hostileRecord).includes('\u202e'), false);
+  assert.equal(JSON.stringify(hostileRecord).includes('\u200b'), false);
+  assert.equal(JSON.stringify(hostileRecord).includes('\ufeff'), false);
 });
 
 test('R16: a planted predictable temp symlink is ignored; the record is a real regular file', (t) => {
@@ -707,11 +732,21 @@ test('the bridge and Python resolve one state root from the same environment', (
   const badPactHomes = [
     { value: '\u00a0', pattern: /PACT_HOME must not contain non-ASCII-space whitespace/ },
     { value: custom + '\u00a0', pattern: /PACT_HOME must not contain non-ASCII-space whitespace/ },
-    { value: custom + '\u0085', pattern: /PACT_HOME must not contain non-ASCII-space whitespace/ },
+    { value: custom + '\u2000', pattern: /PACT_HOME must not contain non-ASCII-space whitespace/ },
     { value: ' ' + custom, pattern: /PACT_HOME must not have leading whitespace/ },
     { value: custom + '\x00', pattern: /PACT_HOME must not contain control characters/ },
     { value: custom + '\x07', pattern: /PACT_HOME must not contain control characters/ },
     { value: custom + '\x7f', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u0085', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\x9b', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\x9d', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u061c', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u200e', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u200f', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u2028', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u2029', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u202e', pattern: /PACT_HOME must not contain control characters/ },
+    { value: custom + '\u2066', pattern: /PACT_HOME must not contain control characters/ },
     { value: custom + '\t', pattern: /PACT_HOME must not contain control characters/ },
     { value: custom + '\u001f', pattern: /PACT_HOME must not contain control characters/ },
     { value: '~ ', pattern: /PACT_HOME does not support ~<user> prefixes.*fs-only/ },
@@ -761,9 +796,19 @@ test('the bridge and Python resolve one state root from the same environment', (
     { value: home + '\x00', pattern: /home must not contain control characters/ },
     { value: home + '\x07', pattern: /home must not contain control characters/ },
     { value: home + '\x7f', pattern: /home must not contain control characters/ },
+    { value: home + '\u0085', pattern: /home must not contain control characters/ },
+    { value: home + '\x9b', pattern: /home must not contain control characters/ },
+    { value: home + '\x9d', pattern: /home must not contain control characters/ },
+    { value: home + '\u061c', pattern: /home must not contain control characters/ },
+    { value: home + '\u200e', pattern: /home must not contain control characters/ },
+    { value: home + '\u200f', pattern: /home must not contain control characters/ },
+    { value: home + '\u2028', pattern: /home must not contain control characters/ },
+    { value: home + '\u2029', pattern: /home must not contain control characters/ },
+    { value: home + '\u202e', pattern: /home must not contain control characters/ },
+    { value: home + '\u2066', pattern: /home must not contain control characters/ },
     { value: home + '\u001f', pattern: /home must not contain control characters/ },
     { value: home + '\u00a0', pattern: /home must not contain non-ASCII-space whitespace/ },
-    { value: home + '\u0085', pattern: /home must not contain non-ASCII-space whitespace/ },
+    { value: home + '\u2000', pattern: /home must not contain non-ASCII-space whitespace/ },
     { value: '', pattern: /home must not be empty/ },
     { value: '   ', pattern: /home must not be empty/ },
     { value: ' ' + home, pattern: /home must not have leading whitespace/ },
@@ -833,6 +878,17 @@ test('the bridge and Python resolve one state root from the same environment', (
         return true;
       },
     );
+    for (const ctrlCh of ['\x9b', '\x9d', '\u061c', '\u200e', '\u202e', '\u2066']) {
+      assert.throws(
+        () => resolveStateRoot({ env: { HOME: `/tmp/home${ctrlCh}` } }),
+        (err) => {
+          assert.ok(err instanceof TypeError);
+          assert.match(err.message, /home must not contain control characters/);
+          return true;
+        },
+        'resolveStateRoot must reject C1/bidi control in env.HOME: ' + JSON.stringify(ctrlCh),
+      );
+    }
     process.env.HOME = '';
     const savedAmbientPactHome = process.env.PACT_HOME;
     delete process.env.PACT_HOME;
@@ -904,13 +960,24 @@ test('an explicit empty or non-string stateRoot is refused, never falling back t
       'resolveStateRoot must refuse an explicit stateRoot of ' + JSON.stringify(value),
     );
   }
-  // R99-SEC-N3 / COLD-R100-S1 / R100-SEC-S2: explicit configStateRoot rejects C0/DEL
-  // control characters, non-ASCII-space whitespace, leading ASCII whitespace, "..",
-  // and ~<user> prefixes while matching Python/PACT_HOME on U+FEFF and fs-only ~/... expansion.
+  // R99-SEC-N3 / COLD-R100-S1 / R100-SEC-S2 / R101-SEC-S2: explicit configStateRoot
+  // rejects C0/DEL/C1 and bidi/line-separator control characters, non-ASCII-space whitespace,
+  // leading ASCII whitespace, "..", and ~<user> prefixes while matching Python/PACT_HOME on
+  // U+FEFF and fs-only ~/... expansion.
   for (const { value: badConfigRoot, pattern } of [
     { value: '/tmp/a\x07b', pattern: /stateRoot must not contain control characters/ },
     { value: '/tmp/a\x00b', pattern: /stateRoot must not contain control characters/ },
     { value: '/tmp/a\x7fb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\x85b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\x9bb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\x9db', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u061cb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u200eb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u200fb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u2028b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u2029b', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u202eb', pattern: /stateRoot must not contain control characters/ },
+    { value: '/tmp/a\u2066b', pattern: /stateRoot must not contain control characters/ },
     { value: '\t', pattern: /stateRoot must not contain control characters/ },
     { value: '/tmp/a\u00a0b', pattern: /stateRoot must not contain non-ASCII-space whitespace/ },
     { value: '\u00a0', pattern: /stateRoot must not contain non-ASCII-space whitespace/ },
@@ -950,6 +1017,7 @@ test('an explicit empty or non-string stateRoot is refused, never falling back t
     { label: 'configStateRoot U+FEFF BOM parity', configStateRoot: '\ufeff', env: { HOME: customHome } },
     { label: 'configStateRoot bare tilde', configStateRoot: '~', env: { HOME: customHome } },
     { label: 'configStateRoot tilde slash', configStateRoot: '~/', env: { HOME: customHome } },
+    { label: 'configStateRoot tilde double-slash only', configStateRoot: '~//', env: { HOME: customHome } },
     { label: 'configStateRoot tilde subdir', configStateRoot: '~/sub', env: { HOME: customHome } },
     { label: 'configStateRoot tilde double-slash containment', configStateRoot: '~//etc/passwd', env: { HOME: customHome } },
     { label: 'configStateRoot tilde backslash containment', configStateRoot: '~\\//etc/passwd', env: { HOME: customHome } },

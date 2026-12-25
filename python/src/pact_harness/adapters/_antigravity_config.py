@@ -37,6 +37,7 @@ from ..paths import (
 from ..runtime.decode import (
     DENY_REASON_MAX_CHARS,
     sanitize_directive_text,
+    scrub_surrogates,
 )
 from .antigravity import (
     _extract_conversation_leaf,
@@ -450,6 +451,27 @@ def _assert_no_control_chars_in_path(raw: str, name: str) -> None:
             )
 
 
+def _safe_path_text(value: Path | str) -> str:
+    """Return string form of ``value`` with lone UTF-16 surrogates replaced by ``U+FFFD``."""
+    return scrub_surrogates(str(value))
+
+
+def _scrub_json_surrogates(value: Any) -> Any:
+    """Recursively replace lone UTF-16 surrogates in JSON-like payloads with ``U+FFFD``."""
+    if isinstance(value, str):
+        return scrub_surrogates(value)
+    if isinstance(value, Mapping):
+        return {
+            (scrub_surrogates(k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_json_surrogates(item) for item in value]
+    if isinstance(value, tuple):
+        return [_scrub_json_surrogates(item) for item in value]
+    return value
+
+
 def _expand_path_strict(
     raw_text: str,
     *,
@@ -461,12 +483,12 @@ def _expand_path_strict(
         return expand_tilde_path_strict(raw_text, env=env)
     except ValueError as exc:
         if "must not contain control characters" in str(exc):
-            raise ValueError(f"invalid {label} path: {exc}") from exc
+            raise ValueError(f"invalid {label} path: {scrub_surrogates(str(exc))}") from exc
         raise ValueError(
             f"invalid {label} path: unexpandable home prefix {raw_text!r}"
         ) from exc
     except (OSError, RuntimeError) as exc:
-        raise ValueError(f"invalid {label} path: {exc}") from exc
+        raise ValueError(f"invalid {label} path: {scrub_surrogates(str(exc))}") from exc
 
 
 _BARE_PYTHON_EXE_RE = re.compile(
@@ -543,7 +565,7 @@ def _normalize_python_setting(
         exists_on_disk = os.path.lexists(candidate)
     except (OSError, ValueError) as exc:
         raise ValueError(
-            f"python executable path could not be inspected: {cleaned!r} ({exc})"
+            f"python executable path could not be inspected: {cleaned!r} ({scrub_surrogates(str(exc))})"
         ) from exc
     if exists_on_disk:
         try:
@@ -551,7 +573,7 @@ def _normalize_python_setting(
             resolved_st = os.lstat(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             raise ValueError(
-                f"python executable path could not be resolved: {cleaned!r} ({exc})"
+                f"python executable path could not be resolved: {cleaned!r} ({scrub_surrogates(str(exc))})"
             ) from exc
         if not stat.S_ISREG(resolved_st.st_mode):
             raise ValueError(
@@ -610,19 +632,21 @@ def _optional_path(
         try:
             expanded_is_symlink = expanded.is_symlink()
         except OSError as exc:
-            raise ValueError(f"invalid {name} path: {exc}") from exc
+            raise ValueError(f"invalid {name} path: {scrub_surrogates(str(exc))}") from exc
         if expanded_is_symlink:
             raise ValueError(
-                f"{name} path {expanded} is a symlink; refusing symlinked path"
+                f"{name} path {_safe_path_text(expanded)} is a symlink; refusing symlinked path"
             )
     if reject_parent_symlink:
         try:
             parent_is_symlink = expanded.parent.is_symlink()
         except OSError as exc:
-            raise ValueError(f"invalid {name} parent path: {exc}") from exc
+            raise ValueError(
+                f"invalid {name} parent path: {scrub_surrogates(str(exc))}"
+            ) from exc
         if parent_is_symlink:
             raise ValueError(
-                f"{name} parent {expanded.parent} is a symlink; refusing symlinked path"
+                f"{name} parent {_safe_path_text(expanded.parent)} is a symlink; refusing symlinked path"
             )
     return expanded
 
@@ -640,13 +664,17 @@ def _stderr_log(stream: TextIO | None, message: str) -> None:
     """Emit a secret-redacted, sanitized, single-line diagnostic to ``stream`` when non-None."""
     if stream is not None:
         sanitized = sanitize_directive_text(
-            _redact_secrets(str(message)[:4096]), bound=1024
+            _redact_secrets(scrub_surrogates(str(message)[:4096])), bound=1024
         )
         single_line = " ".join(sanitized.splitlines()).strip()
         if len(single_line) > 1024:
             single_line = single_line[:1024].rstrip()
         if single_line:
-            print(single_line, file=stream)
+            try:
+                print(single_line, file=stream)
+            except UnicodeEncodeError:
+                ascii_line = single_line.encode("ascii", errors="replace").decode("ascii")
+                print(ascii_line, file=stream)
 
 
 def _sanitize_reason(
@@ -656,19 +684,20 @@ def _sanitize_reason(
     fallback: str = "",
 ) -> str:
     """Redact credentials (before newline collapse) and head-bound reason text via G-63/G-66."""
+    safe_fallback = scrub_surrogates(fallback) if isinstance(fallback, str) else ""
     if not isinstance(text, str) or not text:
-        return fallback
-    capped = text[: max(bound * 8, 8192)]
+        return safe_fallback
+    capped = scrub_surrogates(text[: max(bound * 8, 8192)])
     redacted = _redact_secrets(capped)
     cleaned = sanitize_directive_text(redacted, bound=bound)
-    return cleaned if cleaned else fallback
+    return cleaned if cleaned else safe_fallback
 
 
 def _redact_shadow_reason(text: str | None) -> str:
     """Redact common credential patterns (before newline collapse) and bound shadow-log text."""
     if not isinstance(text, str) or not text:
         return ""
-    capped = text[: max(MAX_SHADOW_REASON_CHARS * 8, 8192)]
+    capped = scrub_surrogates(text[: max(MAX_SHADOW_REASON_CHARS * 8, 8192)])
     cleaned = sanitize_directive_text(
         _redact_secrets(capped), bound=MAX_SHADOW_REASON_CHARS * 4
     )
@@ -778,8 +807,9 @@ def _open_read_regular_safe(
     dir_fd: int | None = None,
 ) -> bytes:
     """Read a regular file without following symlinks, blocking on FIFOs, or leaking fds."""
+    safe_path = _safe_path_text(path)
     if dir_fd is None and path.is_symlink():
-        raise UnsafeStatePathError(f"refusing symlinked file: {path}")
+        raise UnsafeStatePathError(f"refusing symlinked file: {safe_path}")
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -790,19 +820,23 @@ def _open_read_regular_safe(
         fd = os.open(open_target, flags, dir_fd=dir_fd)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise UnsafeStatePathError(f"refusing symlinked file: {path}") from exc
+            raise UnsafeStatePathError(f"refusing symlinked file: {safe_path}") from exc
         if exc.errno == errno.ENXIO:
-            raise UnsafeStatePathError(f"refusing non-regular file (FIFO/device): {path}") from exc
+            raise UnsafeStatePathError(
+                f"refusing non-regular file (FIFO/device): {safe_path}"
+            ) from exc
         if exc.errno == errno.EISDIR:
-            raise UnsafeStatePathError(f"path is a directory: {path}") from exc
+            raise UnsafeStatePathError(f"path is a directory: {safe_path}") from exc
         raise
 
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise UnsafeStatePathError(f"refusing non-regular file: {path}")
+            raise UnsafeStatePathError(f"refusing non-regular file: {safe_path}")
         if st.st_size > max_bytes:
-            raise ValueError(f"file {path} exceeds maximum allowed size ({max_bytes} bytes)")
+            raise ValueError(
+                f"file {safe_path} exceeds maximum allowed size ({max_bytes} bytes)"
+            )
         handle = os.fdopen(fd, "rb")
     except BaseException:
         try:
@@ -813,7 +847,9 @@ def _open_read_regular_safe(
     with handle:
         raw = handle.read(max_bytes + 1)
     if len(raw) > max_bytes:
-        raise ValueError(f"file {path} exceeds maximum allowed size ({max_bytes} bytes)")
+        raise ValueError(
+            f"file {safe_path} exceeds maximum allowed size ({max_bytes} bytes)"
+        )
     return raw
 
 
@@ -833,7 +869,7 @@ def parse_bridge_config(
     unpadded interpreter string or ``None``) without re-opening the path.
     """
     if not isinstance(data, Mapping):
-        raise ValueError(f"config in {source} must be a JSON object")
+        raise ValueError(f"config in {scrub_surrogates(source)} must be a JSON object")
 
     mode = data.get("mode", DEFAULT_MODE)
     if "enforceGates" in data:
@@ -917,7 +953,9 @@ def load_bridge_config(
     try:
         data = json.loads(raw_text)
     except (json.JSONDecodeError, RecursionError) as exc:
-        raise ValueError(f"invalid JSON in {config_path}: {exc}") from exc
+        raise ValueError(
+            f"invalid JSON in {_safe_path_text(config_path)}: {scrub_surrogates(str(exc))}"
+        ) from exc
 
     resolved_config_dir: Path | None
     try:

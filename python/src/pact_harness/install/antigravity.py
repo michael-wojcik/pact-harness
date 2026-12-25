@@ -87,6 +87,7 @@ from ._antigravity_fs import (
     _assert_non_symlink_config_path as _assert_non_symlink_config_path,
     _has_unsafe_path_control as _has_unsafe_path_control,
     _assert_no_unsafe_path_control as _assert_no_unsafe_path_control,
+    _sanitize_note_text as _sanitize_note_text,
     _normalize_config_path as _normalize_config_path,
     ANTIGRAVITY_PYTHON_BASENAME_RE as ANTIGRAVITY_PYTHON_BASENAME_RE,
     normalize_antigravity_python as normalize_antigravity_python,
@@ -2649,20 +2650,20 @@ def install_antigravity(
                     else:
                         skipped_skills.append(skill_name)
                         notes.append(
-                            f"{dest_entry} is a link this installer does not own; left alone"
+                            f"{_sanitize_note_text(dest_entry)} is a link this installer does not own; left alone"
                         )
                         continue
                 elif dest_entry.exists():
                     if not dest_entry.is_dir():
                         skipped_skills.append(skill_name)
                         notes.append(
-                            f"{dest_entry} already exists and is not a directory; left alone"
+                            f"{_sanitize_note_text(dest_entry)} already exists and is not a directory; left alone"
                         )
                         continue
                     if not is_tracked_copied and not is_legacy_wrapped:
                         skipped_skills.append(skill_name)
                         notes.append(
-                            f"{dest_entry} already exists and is not owned by this installer; "
+                            f"{_sanitize_note_text(dest_entry)} already exists and is not owned by this installer; "
                             "left alone"
                         )
                         continue
@@ -2781,17 +2782,18 @@ def install_antigravity(
                 is_owned_cmd = cmd_name in previous_command_set
                 if not is_owned_cmd and (cmd_dir.is_symlink() or cmd_dir.exists()):
                     skipped_skills.append(cmd_name)
+                    safe_cmd_dir = _sanitize_note_text(cmd_dir)
                     if cmd_dir.is_symlink():
                         notes.append(
-                            f"{cmd_dir} is a link this installer does not own; left alone"
+                            f"{safe_cmd_dir} is a link this installer does not own; left alone"
                         )
                     elif not cmd_dir.is_dir():
                         notes.append(
-                            f"{cmd_dir} already exists and is not a directory; left alone"
+                            f"{safe_cmd_dir} already exists and is not a directory; left alone"
                         )
                     else:
                         notes.append(
-                            f"{cmd_dir} already exists and is not owned by this installer; "
+                            f"{safe_cmd_dir} already exists and is not owned by this installer; "
                             "left alone"
                         )
                     continue
@@ -2926,9 +2928,9 @@ def install_antigravity(
             notes.append("skills skipped (--no-skills)")
 
         for note in playbook.notes:
-            notes.append(f"playbook note: {note}")
+            notes.append(f"playbook note: {_sanitize_note_text(note)}")
         for warning in playbook.warnings:
-            notes.append(f"playbook warning: {warning}")
+            notes.append(f"playbook warning: {_sanitize_note_text(warning)}")
 
         # 8a) plugin.json (rendered after skills/ so suggestedPrompts only lists installed commands)
         _write_text_nofollow(
@@ -3267,8 +3269,12 @@ def uninstall_antigravity(
         if not remaining_skills:
             skills_dir.rmdir()
         else:
+            safe_skills = [
+                _sanitize_note_text(name) or "<unprintable>" for name in remaining_skills
+            ]
             notes.append(
-                f"preserved user-owned skills in {skills_dir}: {', '.join(remaining_skills)}"
+                f"preserved user-owned skills in {_sanitize_note_text(skills_dir)}: "
+                f"{', '.join(safe_skills)}"
             )
 
     remaining_root = sorted(
@@ -3297,9 +3303,12 @@ def uninstall_antigravity(
             manifest_path,
             json.dumps(stub_manifest, indent=2, sort_keys=True) + "\n",
         )
+        safe_root = [
+            _sanitize_note_text(name) or "<unprintable>" for name in remaining_root
+        ]
         notes.append(
-            f"left {destination} intact with empty ownership manifest because "
-            f"non-installer entries remain: {', '.join(remaining_root)}"
+            f"left {_sanitize_note_text(destination)} intact with empty ownership manifest because "
+            f"non-installer entries remain: {', '.join(safe_root)}"
         )
 
     return AntigravityUninstallResult(

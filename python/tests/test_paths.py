@@ -46,13 +46,21 @@ def test_pact_home_wins(tmp_path: Path) -> None:
             paths.dev_link_file(env={"PACT_HOME": bad_val})
         assert paths.read_dev_link(env={"PACT_HOME": bad_val}) is None
 
-    # COLD-R98-S2 / R99-TST-M2: reject C0/DEL control bytes (\x00, \x07, \x7f) on PACT_HOME,
+    # COLD-R98-S2 / R99-TST-M2 / R101-SEC-S2: reject C0/DEL/C1 and bidi control chars
+    # (\x00, \x07, \x7f, \x9b, \x9d, \u061c, \u200e, \u200f, \u202e, \u2066) on PACT_HOME,
     # PACT_PLUGIN_ROOT, and expand_tilde_path_strict with anchored variable-name prefixes
     # while keeping U+FEFF (not Python str.isspace) accepted.
     for ctrl_ch, expected_msg in (
         ("\x00", "must not contain NUL byte"),
         ("\x07", "must not contain control characters"),
         ("\x7f", "must not contain control characters"),
+        ("\x9b", "must not contain control characters"),
+        ("\x9d", "must not contain control characters"),
+        ("\u061c", "must not contain control characters"),
+        ("\u200e", "must not contain control characters"),
+        ("\u200f", "must not contain control characters"),
+        ("\u202e", "must not contain control characters"),
+        ("\u2066", "must not contain control characters"),
     ):
         bad_ctrl = f"{tmp_path / 'custom'}{ctrl_ch}"
         with pytest.raises(ValueError, match=f"PACT_HOME {expected_msg}"):
@@ -67,10 +75,23 @@ def test_pact_home_wins(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match=f"path {expected_msg}"):
             paths.expand_tilde_path_strict(f"~/state{ctrl_ch}", home=tmp_path)
 
-    # COLD-R99-S2 / R99-COD-N2: expand_tilde_path_strict rejects non-ASCII-space whitespace
-    # (including C0 whitespace controls \n, \t, \x1f and Unicode whitespace \u00a0) on literal
-    # and ~/... paths even when HOME is clean.
-    for ws_ch in ("\n", "\t", "\x1f", "\u00a0"):
+    # R101-SEC-S2: _has_unsafe_control_char matches the exact 79-codepoint C0/DEL/C1/bidi/LS/PS set.
+    expected_unsafe_cps = (
+        set(range(0x00, 0x20))
+        | set(range(0x7F, 0xA0))
+        | {0x061C, 0x200E, 0x200F, 0x2028, 0x2029}
+        | set(range(0x202A, 0x202F))
+        | set(range(0x2066, 0x206A))
+    )
+    assert len(expected_unsafe_cps) == 79
+    for cp in expected_unsafe_cps:
+        assert paths._has_unsafe_control_char(f"/tmp/p{chr(cp)}") is True, hex(cp)
+    assert paths._has_unsafe_control_char("/tmp/clean path\ufeff") is False
+
+    # COLD-R99-S2 / R99-COD-N2 / R101-SEC-S2: expand_tilde_path_strict rejects non-ASCII-space
+    # whitespace (including C0/C1/line-separator whitespace \n, \t, \x1f, \x85, \u2028, \u2029
+    # and Unicode whitespace \u00a0) on literal and ~/... paths even when HOME is clean.
+    for ws_ch in ("\n", "\t", "\x1f", "\x85", "\u00a0", "\u2028", "\u2029"):
         with pytest.raises(ValueError, match="path must not contain non-ASCII-space whitespace"):
             paths.expand_tilde_path_strict(f"/tmp/p{ws_ch}")
         with pytest.raises(ValueError, match="path must not contain non-ASCII-space whitespace"):
@@ -329,10 +350,15 @@ def test_plugin_root_override_wins(
             paths.resolve_plugin_root(env={"PACT_PLUGIN_ROOT": "~/plugin"})
         assert paths.read_dev_link(env={}) is None
 
-    # Corrupt/NUL pluginRoot recorded inside dev-link.json degrades cleanly to None.
+    # Corrupt/NUL/C1/bidi pluginRoot recorded inside dev-link.json degrades cleanly to None.
     bad_link = tmp_path / "bad-dev-link.json"
-    bad_link.write_text('{"pluginRoot": "/tmp/bad\\u0000root"}\n', encoding="utf-8")
-    assert paths.read_dev_link(env={"PACT_DEV_LINK": str(bad_link)}) is None
+    for bad_root_json in (
+        '{"pluginRoot": "/tmp/bad\\u0000root"}\n',
+        '{"pluginRoot": "/tmp/bad\\u009broot"}\n',
+        '{"pluginRoot": "/tmp/bad\\u202eroot"}\n',
+    ):
+        bad_link.write_text(bad_root_json, encoding="utf-8")
+        assert paths.read_dev_link(env={"PACT_DEV_LINK": str(bad_link)}) is None
 
     # R54-C-S3: resolve_state_root, resolve_kimi_code_home, resolve_memory_dir, and
     # resolve_backlog_dir enforce strict HOME validation lazily (explicit absolute
@@ -418,12 +444,19 @@ def test_plugin_root_override_wins(
         with pytest.raises(ValueError, match="non-ASCII-space whitespace"):
             paths.expand_tilde_path_strict("~alice/state", env={"HOME": str(explicit_home)})
 
-    # COLD-R98-S2: reject C0/DEL control bytes (\x00, \x07, \x7f) across all 4
+    # COLD-R98-S2 / R101-SEC-S2: reject C0/DEL/C1 and bidi controls across all 4
     # resolve_safe_home branches, resolve_state_root, and expand_tilde_path_strict.
     for ctrl_ch, expected_msg in (
         ("\x00", "must not contain NUL byte"),
         ("\x07", "must not contain control characters"),
         ("\x7f", "must not contain control characters"),
+        ("\x9b", "must not contain control characters"),
+        ("\x9d", "must not contain control characters"),
+        ("\u061c", "must not contain control characters"),
+        ("\u200e", "must not contain control characters"),
+        ("\u200f", "must not contain control characters"),
+        ("\u202e", "must not contain control characters"),
+        ("\u2066", "must not contain control characters"),
     ):
         ctrl_home = f"{tmp_path}{ctrl_ch}"
         with pytest.raises(ValueError, match=expected_msg):

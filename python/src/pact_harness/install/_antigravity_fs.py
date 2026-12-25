@@ -30,6 +30,7 @@ from ..adapters.antigravity_bridge import (
 )
 from ..errors import PactHarnessError
 from ..paths import expand_tilde_path_strict, resolve_safe_home
+from ..runtime.decode import scrub_surrogates, strip_format_controls
 from .generic import vendored_skills
 from .modes import MODES
 
@@ -70,6 +71,28 @@ _SAFE_ENTRY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _UNSAFE_PATH_CONTROL_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
 )
+
+
+_NOTE_C1_CSI_RE = re.compile(r"\x9b[0-?]*[ -/]*[@-~]")
+_NOTE_C1_OSC_RE = re.compile(r"\x9d[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?")
+_NOTE_EXTRA_BIDI_LINE_RE = re.compile(r"[\u061c\u200e\u200f\u2028\u2029]")
+
+
+def _sanitize_note_text(value: Path | str) -> str:
+    """Sanitize untrusted path/entry/note text for ``result.notes`` (R101-SEC-S1).
+
+    Scrubs lone UTF-16 surrogates (``U+D800..U+DFFF`` -> ``U+FFFD``),
+    strips 7-bit/8-bit ANSI CSI/OSC/DCS/ESC sequences, C0/C1 controls,
+    line separators, and bidi/zero-width format controls, and flattens
+    newlines/tabs so crafted filenames cannot inject terminal escapes,
+    spoof note lines, or trigger ``UnicodeEncodeError``.
+    """
+    raw = scrub_surrogates(str(value))
+    cleaned = _NOTE_C1_CSI_RE.sub("", raw)
+    cleaned = _NOTE_C1_OSC_RE.sub("", cleaned)
+    cleaned = strip_format_controls(cleaned)
+    cleaned = _NOTE_EXTRA_BIDI_LINE_RE.sub("", cleaned)
+    return cleaned.replace("\n", " ").replace("\t", " ")
 
 
 _IGNORED_VENDORED_METADATA_FILES: frozenset[str] = frozenset({".DS_Store", "__pycache__"})
@@ -511,6 +534,11 @@ def _normalize_config_path(
             )
         cwd = Path.cwd()
         _assert_no_unsafe_path_control(str(cwd), field_name, hint=hint)
+        if any(ch != " " and ch.isspace() for ch in str(cwd)):
+            raise AntigravityInstallError(
+                f"{field_name} current working directory must not contain "
+                f"non-ASCII-space whitespace: {str(cwd)!r}{hint}"
+            )
         _assert_no_dot_segments(str(cwd), field_name, hint=hint)
         expanded = cwd / expanded
     _assert_non_symlink_config_path(expanded, field_name, hint=hint)
@@ -1594,7 +1622,7 @@ def _remove_owned_copied_tree(
         return True
     if notes is not None:
         notes.append(
-            f"{target_dir} contains extra non-installer files; left directory intact"
+            f"{_sanitize_note_text(target_dir)} contains extra non-installer files; left directory intact"
         )
     return False
 
@@ -1981,7 +2009,7 @@ def _remove_owned_command_skill(
         cmd_dir.rmdir()
         return True
     notes.append(
-        f"{cmd_dir} contains extra non-installer files; left directory intact"
+        f"{_sanitize_note_text(cmd_dir)} contains extra non-installer files; left directory intact"
     )
     return False
 
@@ -2011,7 +2039,7 @@ def _remove_owned_wrapped_vendored_skill(
         skill_dir.rmdir()
         return True
     notes.append(
-        f"{skill_dir} contains extra non-installer files; left directory intact"
+        f"{_sanitize_note_text(skill_dir)} contains extra non-installer files; left directory intact"
     )
     return False
 

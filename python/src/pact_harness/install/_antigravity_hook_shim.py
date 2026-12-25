@@ -55,6 +55,7 @@ _CONTROL_BIDI_RE = re.compile(
 _UNSAFE_PATH_CONTROL_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
 )
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 _PRETOOLUSE_HINT_RE = re.compile(r'"hookEventName"\s*:\s*"\s*PreToolUse\s*"')
 _STOP_HINT_RE = re.compile(r'"hookEventName"\s*:\s*"\s*Stop\s*"')
 _SECRET_REDACTION_PATTERNS = (
@@ -638,9 +639,30 @@ def _stdlib_pretooluse_enforced(config_path: Path) -> bool:
     return False
 
 
+def _scrub_surrogates(text: str) -> str:
+    """Replace lone UTF-16 surrogates (U+D800..U+DFFF) with U+FFFD."""
+    return _LONE_SURROGATE_RE.sub("\ufffd", text)
+
+
+def _scrub_json_surrogates(value: object) -> object:
+    """Recursively replace lone UTF-16 surrogates in JSON-like payloads with U+FFFD."""
+    if isinstance(value, str):
+        return _scrub_surrogates(value)
+    if isinstance(value, dict):
+        return {
+            (_scrub_surrogates(k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_json_surrogates(item) for item in value]
+    if isinstance(value, tuple):
+        return [_scrub_json_surrogates(item) for item in value]
+    return value
+
+
 def _sanitize_error_detail(exc: BaseException) -> str:
-    """Strip ANSI/C0/C1/bidi controls and redact secret patterns from failure text."""
-    text = str(exc)
+    """Strip ANSI/C0/C1/bidi controls, lone surrogates, and secret patterns from failure text."""
+    text = _scrub_surrogates(str(exc))
     text = _ANSI_CSI_RE.sub("", text)
     text = _ANSI_OSC_RE.sub("", text)
     text = _ANSI_DCS_RE.sub("", text)
@@ -660,7 +682,15 @@ def _sanitize_error_detail(exc: BaseException) -> str:
 
 
 def _emit(payload: dict[str, object]) -> int:
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+    safe_payload = _scrub_json_surrogates(payload)
+    line = json.dumps(safe_payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+    try:
+        sys.stdout.write(line)
+    except UnicodeEncodeError:
+        ascii_line = (
+            json.dumps(safe_payload, ensure_ascii=True, separators=(",", ":")) + "\n"
+        )
+        sys.stdout.write(ascii_line)
     sys.stdout.flush()
     return 0
 
@@ -686,7 +716,13 @@ def main() -> int:
         if isinstance(exc, KeyboardInterrupt):
             raise
         safe_detail = _sanitize_error_detail(exc)
-        sys.stderr.write(f"pact-antigravity: shim startup failure: {safe_detail[:_MAX_REASON_CHARS]}\n")
+        stderr_line = f"pact-antigravity: shim startup failure: {safe_detail[:_MAX_REASON_CHARS]}\n"
+        try:
+            sys.stderr.write(stderr_line)
+        except UnicodeEncodeError:
+            sys.stderr.write(
+                stderr_line.encode("ascii", errors="replace").decode("ascii")
+            )
         resolved_event = (
             event_hint if event_hint in _VALID_EVENTS else _peek_event_from_stdin()
         )
@@ -697,9 +733,14 @@ def main() -> int:
                 or override_error is not None
                 or _stdlib_pretooluse_enforced(effective_config_path)
             ):
-                detail_text = (
-                    f"{override_error} ({safe_detail})"
+                safe_override = (
+                    _scrub_surrogates(override_error)
                     if override_error is not None
+                    else None
+                )
+                detail_text = (
+                    f"{safe_override} ({safe_detail})"
+                    if safe_override is not None
                     else safe_detail
                 )
                 return _emit(

@@ -2993,6 +2993,49 @@ def test_blk11_pending_queue_validation_caps_and_reason_sanitization(tmp_path: P
     err_reason = json.loads(out.getvalue())["reason"]
     assert "\x1b" not in err_reason and "\u202e" not in err_reason
 
+    # R101-SEC-B1: enqueue_pending_steps() & append_shadow_log() scrub lone UTF-16
+    # surrogates before UTF-8 writes so state persistence never raises UnicodeEncodeError.
+    enq_path = enqueue_pending_steps(
+        state_root,
+        conv_id,
+        [
+            {
+                "systemMessage": {
+                    "systemMessage": "queued \ud800\udcff notice",
+                    "metadata": {"user_markdown": "user \ud800 md"},
+                }
+            }
+        ],
+    )
+    assert enq_path is not None
+    raw_q_text = enq_path.read_text(encoding="utf-8")
+    assert "\ufffd" in raw_q_text
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_q_text)
+    sur_drained = drain_pending_steps(state_root, conv_id)
+    assert len(sur_drained) == 1
+    assert "\ufffd" in sur_drained[0]["systemMessage"]["systemMessage"]
+    assert "\ufffd" in sur_drained[0]["systemMessage"]["metadata"]["user_markdown"]
+
+    shadow_path = append_shadow_log(
+        state_root,
+        {
+            "at": "2026-01-01T00:00:00Z",
+            "event": "PreToolUse",
+            "sessionId": "sid-\ud800",
+            "gate": "gate-\udcff",
+            "kind": "deny",
+            "reason": "shadow \ud800 reason",
+            "tool": "write_file\ud800",
+        },
+    )
+    shadow_raw = shadow_path.read_text(encoding="utf-8")
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in shadow_raw)
+    shadow_rec = json.loads(shadow_raw.strip().splitlines()[-1])
+    assert shadow_rec["sessionId"] == "sid-\ufffd"
+    assert shadow_rec["gate"] == "gate-\ufffd"
+    assert "\ufffd" in shadow_rec["reason"]
+    assert shadow_rec["tool"] == "write_file\ufffd"
+
 
 def test_blk13_multiprocess_concurrent_team_mirror_and_pending_queue(tmp_path: Path) -> None:
     """BLK-13: concurrent multiprocess record_team_member and enqueue/drain lose zero updates; corrupt config not clobbered."""
@@ -5407,6 +5450,198 @@ def test_r03_blk01_invalid_utf8_and_surrogate_stdin_fail_closed(tmp_path: Path) 
     assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
     sub_parsed = json.loads(proc.stdout.decode("utf-8").strip())
     assert sub_parsed["decision"] == "deny"
+
+    # 6. R101-SEC-B1: Pure-JSON PreToolUse write_file with Path="/tmp/\uD800/CLAUDE.md"
+    # + Append=True under enforced pin_caps_gate fails closed at exit 0 in BOTH
+    # run_cli_hook() and rendered scripts/pact-hook.py with \ud800 scrubbed to \ufffd.
+    from pact_harness.adapters import _antigravity_config as agy_cfg_mod
+    from pact_harness.adapters import antigravity_bridge as bridge_mod
+    from pact_harness.install.antigravity import _render_hook_shim
+    from pact_harness.runtime.decode import decode_hook_output
+
+    pin_state = tmp_path / "state-r101-pin"
+    pin_plugin_dir = tmp_path / "plugin-r101"
+    (pin_plugin_dir / "scripts").mkdir(parents=True)
+    pin_cfg_path = pin_plugin_dir / "pact-config.json"
+    pin_cfg_path.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["pin_caps_gate"],
+                "stateRoot": str(pin_state),
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    shim_path = pin_plugin_dir / "scripts" / "pact-hook.py"
+    shim_path.write_text(_render_hook_shim(Path(src_root)), encoding="utf-8")
+    shim_path.chmod(0o755)
+
+    # Pure ASCII JSON carrying JSON-escaped lone surrogate \uD800 in Path
+    sur_claude_json = (
+        '{"hookEventName":"PreToolUse","conversationId":"r101-sur-1",'
+        '"toolCall":{"id":"t-sur-1","name":"write_file","args":{'
+        '"Path":"/tmp/\\uD800/CLAUDE.md","Content":"# pin","Append":true}}}'
+    )
+    out_buf_cli = io.BytesIO()
+    out_utf8_cli = io.TextIOWrapper(out_buf_cli, encoding="utf-8", errors="strict")
+    err_buf_cli = io.BytesIO()
+    err_utf8_cli = io.TextIOWrapper(err_buf_cli, encoding="utf-8", errors="strict")
+    rc_pin_cli = run_cli_hook(
+        ["--config", str(pin_cfg_path), "--event", "PreToolUse"],
+        stdin=io.TextIOWrapper(io.BytesIO(sur_claude_json.encode("utf-8")), encoding="utf-8"),
+        stdout=out_utf8_cli,
+        stderr=err_utf8_cli,
+    )
+    assert rc_pin_cli == 0
+    pin_cli_parsed = json.loads(out_buf_cli.getvalue().decode("utf-8"))
+    assert pin_cli_parsed["decision"] == "deny"
+    assert "\ufffd" in pin_cli_parsed["reason"]
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in pin_cli_parsed["reason"])
+
+    shim_env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+    shim_env["PYTHONPATH"] = src_root
+    shim_proc = subprocess.run(
+        [sys.executable, "-P", str(shim_path), "--event", "PreToolUse"],
+        input=sur_claude_json.encode("utf-8"),
+        capture_output=True,
+        env=shim_env,
+        timeout=15,
+    )
+    assert shim_proc.returncode == 0, shim_proc.stderr.decode("utf-8", errors="replace")
+    pin_shim_parsed = json.loads(shim_proc.stdout.decode("utf-8").strip())
+    assert pin_shim_parsed["decision"] == "deny"
+    assert "\ufffd" in pin_shim_parsed["reason"]
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in pin_shim_parsed["reason"])
+
+    # 7. R101-SEC-B1: Enforced PreToolUse hook returning JSON \udcff (surrogateescape path)
+    # scrubs \udcff -> \ufffd in runtime/decode.py and emits valid UTF-8 JSON deny at exit 0.
+    hook_json_sur = (
+        b'{"hookSpecificOutput":{"hookEventName":"PreToolUse",'
+        b'"permissionDecision":"deny",'
+        b'"permissionDecisionReason":"blocked /tmp/\\udcff/secret"}}'
+    )
+    decoded_sur = decode_hook_output(
+        hook="pin_caps_gate",
+        exit_code=0,
+        stdout=hook_json_sur,
+        stderr=b"",
+    )
+    assert decoded_sur.directives[0].kind == "deny"
+    assert decoded_sur.directives[0].reason == "blocked /tmp/\ufffd/secret"
+    out_buf_dcff = io.BytesIO()
+    out_utf8_dcff = io.TextIOWrapper(out_buf_dcff, encoding="utf-8", errors="strict")
+    bridge_mod._write_json_line(
+        out_utf8_dcff,
+        {
+            "decision": "deny",
+            "reason": agy_cfg_mod._sanitize_reason(
+                decoded_sur.directives[0].reason, fallback="Blocked."
+            ),
+        },
+    )
+    dcff_parsed = json.loads(out_buf_dcff.getvalue().decode("utf-8"))
+    assert dcff_parsed == {"decision": "deny", "reason": "blocked /tmp/\ufffd/secret"}
+
+    # Also exercise run_cli_hook end-to-end when an enforced hook emits JSON \udcff
+    # in its deny reason via Engine -> decode_hook_output -> _write_json_line on strict UTF-8 stdout.
+    sur_hook_dir = tmp_path / "sur-hook-plugin"
+    (sur_hook_dir / "hooks").mkdir(parents=True)
+    (sur_hook_dir / "hooks" / "hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "Bash",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/git_commit_check.py"',
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (sur_hook_dir / "hooks" / "git_commit_check.py").write_text(
+        'import sys\n'
+        'sys.stdout.write(\'{"hookSpecificOutput":{"hookEventName":"PreToolUse",'
+        '"permissionDecision":"deny","permissionDecisionReason":"refused /tmp/\\\\udcff/repo"}}\')\n',
+        encoding="utf-8",
+    )
+    sur_hook_cfg = tmp_path / "sur-hook-cfg.json"
+    sur_hook_cfg.write_text(
+        json.dumps(
+            {
+                "mode": "shadow",
+                "enforceGates": ["git_commit_check"],
+                "pluginRoot": str(sur_hook_dir),
+                "stateRoot": str(tmp_path / "state-sur-hook"),
+                "warmWorker": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    pre_bash_sur = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "conversationId": "r101-dcff-1",
+            "toolCall": {
+                "id": "t-dcff-1",
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m test"},
+            },
+        }
+    )
+    out_buf_hook = io.BytesIO()
+    out_utf8_hook = io.TextIOWrapper(out_buf_hook, encoding="utf-8", errors="strict")
+    rc_hook_dcff = run_cli_hook(
+        ["--config", str(sur_hook_cfg), "--event", "PreToolUse"],
+        stdin=io.TextIOWrapper(io.BytesIO(pre_bash_sur.encode("utf-8")), encoding="utf-8"),
+        stdout=out_utf8_hook,
+        stderr=io.StringIO(),
+    )
+    assert rc_hook_dcff == 0
+    hook_dcff_parsed = json.loads(out_buf_hook.getvalue().decode("utf-8"))
+    assert hook_dcff_parsed["decision"] == "deny"
+    assert "/tmp/\ufffd/repo" in hook_dcff_parsed["reason"]
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in hook_dcff_parsed["reason"])
+
+    # 8. R101-SEC-B1: _write_json_line() and _stderr_log() fall back cleanly on
+    # ASCII-encoded streams (LC_ALL=C) and config path errors scrub lone surrogates.
+    ascii_buf = io.BytesIO()
+    ascii_out = io.TextIOWrapper(ascii_buf, encoding="ascii", errors="strict")
+    bridge_mod._write_json_line(
+        ascii_out, {"decision": "deny", "reason": "bad \ud800 — café"}
+    )
+    raw_ascii = ascii_buf.getvalue().decode("ascii")
+    assert json.loads(raw_ascii) == {"decision": "deny", "reason": "bad \ufffd — café"}
+
+    ascii_err_buf = io.BytesIO()
+    ascii_err = io.TextIOWrapper(ascii_err_buf, encoding="ascii", errors="strict")
+    agy_cfg_mod._stderr_log(ascii_err, "stderr \ud800 — café")
+    ascii_err.flush()
+    assert "stderr" in ascii_err_buf.getvalue().decode("ascii")
+
+    sym_dir = tmp_path / "sym-sur-cfg"
+    sym_dir.mkdir()
+    sur_cfg_target = sym_dir / "real.json"
+    sur_cfg_target.write_text("{}", encoding="utf-8")
+    try:
+        sur_cfg_link = sym_dir / os.fsdecode(b"bad\xffcfg.json")
+        sur_cfg_link.symlink_to(sur_cfg_target)
+    except OSError:
+        sur_cfg_link = None
+    if sur_cfg_link is not None:
+        with pytest.raises(UnsafeStatePathError) as exc_info:
+            agy_cfg_mod._open_read_regular_safe(sur_cfg_link)
+        assert "\ufffd" in str(exc_info.value)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in str(exc_info.value))
 
 
 def test_r03_blk02_real_pin_caps_gate_crlf_multi_hunk_denies(tmp_path: Path) -> None:
@@ -8053,6 +8288,81 @@ def test_ws1_board_drain_and_post_stdout_flush_ack(
     assert drain_calls[0]["member_name"] == "coder-ws1"
     assert drain_calls[0]["namespace"] == "antigravity"
     assert len(ack_calls) == 1 and ack_calls[0]["namespace"] == "antigravity"
+
+    # 4. R101-SEC-B1: Board message containing "\uD800" drains cleanly on
+    # PreInvocation (exit 0, valid UTF-8 JSON with \ufffd) AND acknowledges so the
+    # second PreInvocation emits {} (zero persistent crash loop).
+    unread_sur_inbox: list[dict[str, Any]] = [
+        {
+            "id": "msg_r101_sur",
+            "from": "coder-sur",
+            "message": "Board payload with lone surrogate \ud800 end",
+            "payload": {"detail": "nested \udcff"},
+        }
+    ]
+
+    def stateful_sur_drain(
+        sr: Path,
+        proj: str,
+        sid: str,
+        profile: str,
+        *,
+        member_name: str | None = None,
+        namespace: str = "kimi-code",
+    ) -> dict[str, Any]:
+        return {"messages": list(unread_sur_inbox), "member_name": member_name}
+
+    def stateful_sur_ack(
+        sr: Path,
+        proj: str,
+        sid: str,
+        profile: str,
+        message_ids: list[str],
+        *,
+        member_name: str | None = None,
+        namespace: str = "kimi-code",
+    ) -> dict[str, Any]:
+        acked = set(message_ids)
+        unread_sur_inbox[:] = [m for m in unread_sur_inbox if m["id"] not in acked]
+        return {"acknowledged": list(message_ids), "count": len(message_ids)}
+
+    monkeypatch.setattr(board_mod, "drain_session", stateful_sur_drain)
+    monkeypatch.setattr(board_mod, "acknowledge_session", stateful_sur_ack)
+
+    pre_inv_sur = _base_frame(
+        "PreInvocation",
+        conversationId="ee101001-1111-4111-8111-000000000001",
+        rootConversationId="ee101001-1111-4111-8111-000000000001",
+        invocationNum=1,
+    )
+    out_buf_1 = io.BytesIO()
+    out_utf8_1 = io.TextIOWrapper(out_buf_1, encoding="utf-8", errors="strict")
+    rc_sur_1 = run_cli_hook(
+        ["--config", str(cfg_path)],
+        stdin=io.StringIO(json.dumps(pre_inv_sur)),
+        stdout=out_utf8_1,
+        stderr=io.StringIO(),
+    )
+    assert rc_sur_1 == 0
+    parsed_sur_1 = json.loads(out_buf_1.getvalue().decode("utf-8"))
+    assert "injectSteps" in parsed_sur_1 and len(parsed_sur_1["injectSteps"]) == 1
+    msg_sur_1 = parsed_sur_1["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "lone surrogate \ufffd end" in msg_sur_1
+    assert "nested \ufffd" in msg_sur_1
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in msg_sur_1)
+    assert unread_sur_inbox == []
+
+    # Second PreInvocation drains 0 unread messages and emits {} (no crash loop)
+    out_buf_2 = io.BytesIO()
+    out_utf8_2 = io.TextIOWrapper(out_buf_2, encoding="utf-8", errors="strict")
+    rc_sur_2 = run_cli_hook(
+        ["--config", str(cfg_path)],
+        stdin=io.StringIO(json.dumps(pre_inv_sur)),
+        stdout=out_utf8_2,
+        stderr=io.StringIO(),
+    )
+    assert rc_sur_2 == 0
+    assert json.loads(out_buf_2.getvalue().decode("utf-8")) == {}
 
 
 def _reap_pid(pid: int | None) -> None:

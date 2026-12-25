@@ -537,6 +537,41 @@ def test_workspace_install_and_uninstall_leaves_vendored_skills_intact(tmp_path:
     # Uninstalling must never delete symlink targets in the vendored tree.
     assert (source / "skills" / "pact-memory" / "SKILL.md").is_file()
 
+    # R101-SEC-S1: uninstall_antigravity() sanitizes crafted ANSI/C1/bidi/surrogate
+    # filenames under .agents/plugins/pact/skills/ and plugin root in result.notes.
+    ws_ansi = tmp_path / "project-ansi-notes"
+    ws_ansi.mkdir()
+    res_ansi = install_antigravity(source, scope="workspace", target=ws_ansi)
+    skills_ansi = res_ansi.plugin_dir / "skills"
+    (skills_ansi / "\x1b[31mansi-skill\x1b[0m").mkdir()
+    (skills_ansi / "\x9b31mc1-skill\x9b0m").mkdir()
+    (skills_ansi / "bidi\u202e\u2060\u200b\ufeff-skill").mkdir()
+    (res_ansi.plugin_dir / "\x1b]0;title\x07root-extra.txt").write_text(
+        "extra\n", encoding="utf-8"
+    )
+    sur_skill_created = False
+    try:
+        (skills_ansi / os.fsdecode(b"bad\xffsur-skill")).mkdir()
+        sur_skill_created = True
+    except OSError:
+        pass
+
+    removed_ansi = uninstall_antigravity(scope="workspace", target=ws_ansi)
+    assert removed_ansi.removed is True
+    assert removed_ansi.notes
+    joined_notes = "\n".join(removed_ansi.notes)
+    assert "ansi-skill" in joined_notes
+    assert "c1-skill" in joined_notes
+    assert "bidi-skill" in joined_notes
+    assert "root-extra.txt" in joined_notes
+    if sur_skill_created:
+        assert "bad\ufffdsur-skill" in joined_notes
+    for note in removed_ansi.notes:
+        note.encode("utf-8", errors="strict")
+        for forbidden in ("\x1b", "\x9b", "\u202e", "\u2060", "\u200b", "\ufeff", "\x07", "\n", "\r"):
+            assert forbidden not in note, (forbidden, note)
+        assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in note), note
+
 
 # ---------------------------------------------------------------------------
 # Idempotency, reinstall preservation, --reset, optional flags, safety checks
@@ -3315,6 +3350,49 @@ def test_f02_pure_stdlib_hook_shim_fails_closed_on_import_and_config_errors(
             assert sensitive_val not in text, f"unredacted secret in {channel_name}: {text!r}"
             assert "[REDACTED]" in text, f"missing [REDACTED] marker in {channel_name}: {text!r}"
 
+    # 11) R101-SEC-B1: broken-import startup exception containing "\ud800" fails closed
+    # at exit 0 with valid JSON deny and \ufffd under both UTF-8 and ASCII stdout,
+    # and _antigravity_hook_shim._emit() falls back to ensure_ascii=True on ASCII stdout.
+    import io
+    from unittest import mock
+
+    from pact_harness.install import _antigravity_hook_shim as shim_mod
+
+    config_path.write_text(json.dumps({"mode": "enforce"}), encoding="utf-8")
+    broken_init.write_text(
+        'raise RuntimeError("startup boom \\ud800 — café")\n',
+        encoding="utf-8",
+    )
+    _, out_sur, err_sur = _invoke("PreToolUse")
+    assert out_sur["decision"] == "deny"
+    assert "\ufffd" in out_sur["reason"]
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in out_sur["reason"])
+    assert "shim startup failure" in err_sur
+
+    ascii_env = {**broken_env, "PYTHONIOENCODING": "ascii", "LC_ALL": "C"}
+    proc_ascii = subprocess.run(
+        [sys.executable, "-P", "./scripts/pact-hook.py", "--event", "PreToolUse"],
+        input=b"{}",
+        capture_output=True,
+        cwd=str(plugin_dir),
+        env=ascii_env,
+        timeout=15,
+    )
+    assert proc_ascii.returncode == 0, proc_ascii.stderr.decode("ascii", errors="replace")
+    parsed_ascii = json.loads(proc_ascii.stdout.decode("ascii").strip())
+    assert parsed_ascii["decision"] == "deny"
+    assert "\ufffd" in parsed_ascii["reason"]
+    assert not any(0xD800 <= ord(ch) <= 0xDFFF for ch in parsed_ascii["reason"])
+
+    emit_buf = io.BytesIO()
+    emit_ascii = io.TextIOWrapper(emit_buf, encoding="ascii", errors="strict")
+    with mock.patch.object(sys, "stdout", emit_ascii):
+        assert shim_mod._emit({"decision": "deny", "reason": "bad \ud800 — café"}) == 0
+    assert json.loads(emit_buf.getvalue().decode("ascii")) == {
+        "decision": "deny",
+        "reason": "bad \ufffd — café",
+    }
+
 
 def test_f07_workspace_install_is_portable_with_no_machine_local_paths(tmp_path: Path) -> None:
     """F-07, REM-02 & REM-04: workspace install has zero host-local paths in ANY file (including manifest) and runnable skill script paths."""
@@ -4487,6 +4565,16 @@ def test_r7_b2_b3_rejects_nul_and_control_bidi_in_paths_while_preserving_spaces(
     assert _run_shim(
         {"mode": "shadow", "enforceGates": [], "stateRoot": "/tmp/My  Work"}
     ) == {"decision": "allow"}
+
+    # 5) R101-ARCH-N1: _normalize_config_path(..., require_absolute=False) rejects
+    # non-ASCII-space whitespace (\u00a0) in CWD when resolving a relative path.
+    from unittest import mock
+
+    from pact_harness.install._antigravity_fs import _normalize_config_path
+
+    with mock.patch.object(Path, "cwd", return_value=Path("/tmp/bad\u00a0cwd")):
+        with pytest.raises(AntigravityInstallError, match="non-ASCII-space whitespace"):
+            _normalize_config_path("rel/subdir", "target", require_absolute=False)
 
 
 def test_r7_s1_shim_stdin_peek_strips_whitespace_hook_event_name(

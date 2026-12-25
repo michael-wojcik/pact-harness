@@ -24,6 +24,23 @@ DIR_MODE = 0o700
 MAX_JOURNAL_BYTES = 32 * 1024 * 1024
 VALID_NAMESPACES: frozenset[str] = frozenset({"kimi-code", "antigravity"})
 PROJECT_ID_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _scrub_json_surrogates(value: Any) -> Any:
+    """Recursively replace lone UTF-16 surrogates in JSON-like payloads with ``U+FFFD``."""
+    if isinstance(value, str):
+        return _LONE_SURROGATE_RE.sub("\ufffd", value)
+    if isinstance(value, Mapping):
+        return {
+            (_LONE_SURROGATE_RE.sub("\ufffd", k) if isinstance(k, str) else k): _scrub_json_surrogates(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_json_surrogates(item) for item in value]
+    if isinstance(value, tuple):
+        return [_scrub_json_surrogates(item) for item in value]
+    return value
 
 
 def _validate_namespace(namespace: str) -> str:
@@ -205,7 +222,13 @@ def _append_events(session_fd: int, events: list[Mapping[str, Any]]) -> None:
             missing = [event for event in events if event["event_id"] not in identifiers]
             if missing:
                 payload = "".join(
-                    json.dumps(event, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n"
+                    json.dumps(
+                        _scrub_json_surrogates(event),
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        allow_nan=False,
+                    )
+                    + "\n"
                     for event in missing
                 ).encode("utf-8")
                 total = 0

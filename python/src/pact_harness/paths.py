@@ -17,6 +17,7 @@ interpreter DeepSeek Harness ships, which is the one we measured at 3.12.14.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -56,9 +57,14 @@ def _expanded(value: str, home: Path) -> Path:
     return Path(text)
 
 
+_UNSAFE_PATH_CONTROL_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
+
+
 def _has_unsafe_control_char(text: str) -> bool:
-    """Return True when ``text`` contains a non-whitespace C0 or DEL control byte."""
-    return any((ord(ch) < 32 or ord(ch) == 127) and not ch.isspace() for ch in text)
+    """Return True when ``text`` contains C0, DEL/C1, line-separator, or bidi control chars."""
+    return bool(_UNSAFE_PATH_CONTROL_RE.search(text))
 
 
 def resolve_safe_home(
@@ -157,7 +163,7 @@ def expand_tilde_path_strict(
     """Expand ``~`` strictly against validated ``HOME`` without escaping ``$HOME`` on ``~//<abs>``.
 
     Raises:
-      - ``ValueError``: NUL byte, C0/DEL control character, non-ASCII-space whitespace, empty/whitespace/relative/leading-space ``HOME``, or unexpanded/non-absolute ``~`` result.
+      - ``ValueError``: NUL byte, C0/DEL/C1 or bidi/line-separator control character, non-ASCII-space whitespace, empty/whitespace/relative/leading-space ``HOME``, or unexpanded/non-absolute ``~`` result.
       - ``RuntimeError`` / ``OSError``: OS/pwd failure when expanding an explicit ``~user`` prefix (e.g. unknown user).
     """
     raw_text = os.fspath(raw_value)
@@ -244,8 +250,9 @@ def plugin_dir(base: Path) -> Path:
 def _resolve_raw_env_override(raw: str, var_name: str) -> str | None:
     """Validate an env path override without stripping trailing POSIX ASCII spaces (COLD-R93-B2).
 
-    NUL bytes, non-ASCII whitespace (including pure NBSP ``\\u00a0``), and C0/DEL control bytes
-    are rejected BEFORE checking blankness so only empty or pure ASCII-space strings fall back as unset.
+    NUL bytes, non-ASCII whitespace (including pure NBSP ``\\u00a0``), and C0/DEL/C1 or
+    bidi/line-separator control characters are rejected BEFORE checking blankness so only
+    empty or pure ASCII-space strings fall back as unset.
     """
     if "\x00" in raw:
         raise ValueError(f"{var_name} must not contain NUL byte")
@@ -297,7 +304,12 @@ def read_dev_link(*, env: Mapping[str, str] | None = None) -> Path | None:
     except (OSError, ValueError, RuntimeError, RecursionError):
         return None
     recorded = data.get("pluginRoot") if isinstance(data, dict) else None
-    if not isinstance(recorded, str) or not recorded.strip() or "\x00" in recorded:
+    if (
+        not isinstance(recorded, str)
+        or not recorded.strip()
+        or "\x00" in recorded
+        or _has_unsafe_control_char(recorded)
+    ):
         return None
     try:
         candidate = plugin_dir(Path(recorded))

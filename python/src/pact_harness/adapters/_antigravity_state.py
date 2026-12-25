@@ -52,6 +52,7 @@ from ._antigravity_config import (
     _redact_shadow_reason,
     _resolve_override,
     _role_session_key,
+    _scrub_json_surrogates,
     _stderr_log,
     _utc_now_iso,
 )
@@ -596,7 +597,7 @@ def _write_json_atomic_safe(
     verified directory descriptor.
     """
     _assert_target_regular_or_missing(target, dir_fd=dir_fd)
-    body = json.dumps(dict(payload), indent=2, sort_keys=False) + "\n"
+    body = json.dumps(_scrub_json_surrogates(dict(payload)), indent=2, sort_keys=False) + "\n"
     if dir_fd is not None:
         tmp_name = f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         flags = (
@@ -775,7 +776,10 @@ def enqueue_pending_steps(
     path = pending_queue_path(state_root, session_id)
     lock_path = _pending_queue_lock_path(state_root)
     lines = "".join(
-        json.dumps(step, ensure_ascii=False, separators=(",", ":")) + "\n"
+        json.dumps(
+            _scrub_json_surrogates(step), ensure_ascii=False, separators=(",", ":")
+        )
+        + "\n"
         for step in validated
     )
     with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
@@ -1195,7 +1199,14 @@ def append_shadow_log(state_root: Path, entry: Mapping[str, Any]) -> Path:
         sanitized_entry["reason"] = _redact_shadow_reason(
             str(sanitized_entry["reason"]) if sanitized_entry["reason"] is not None else ""
         )
-    line = json.dumps(sanitized_entry, ensure_ascii=False, separators=(",", ":")) + "\n"
+    line = (
+        json.dumps(
+            _scrub_json_surrogates(sanitized_entry),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        + "\n"
+    )
 
     with _safe_dir_fd(state_dir, anchor=Path(state_root), create=True) as dir_fd:
         assert dir_fd is not None
