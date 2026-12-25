@@ -13,7 +13,42 @@ import pytest
 from pact_harness import cli
 
 
-def prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+def _write_ready_activation(state: Path) -> None:
+    """Stand in for the ready lead record a live DSH session writes.
+
+    Readiness fails closed without the mounted board's activation evidence;
+    these lifecycle tests isolate a fresh state root for reasons unrelated to
+    task-tool readiness.
+    """
+    from pact_harness.adapters.dsh import DshAdapter
+
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "dsh-activation.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "tools": {
+                    "capturedAt": "2026-12-02T00:00:00Z",
+                    "scope": "agent",
+                    "names": list(DshAdapter.required_agent_tools),
+                },
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def prepare(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    static_catalog: bool = False,
+) -> tuple[Path, Path]:
     home = tmp_path / "home"
     state = tmp_path / "state"
     memory = home / ".claude" / "agent-memory"
@@ -32,6 +67,16 @@ def prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
         "DSH_PROFILE",
     ):
         monkeypatch.delenv(marker, raising=False)
+    if static_catalog:
+        # Static-only catalog runs have no live tool capture. A readable
+        # mode-off record is the deliberate exemption: in off mode the bridge
+        # wires nothing, promises no host tools, and leaves catalog rows static.
+        (state / "pact-harness").mkdir(parents=True, exist_ok=True)
+        (state / "pact-harness" / "dsh-activation.json").write_text(
+            json.dumps({"schemaVersion": 1, "mode": "off"}), encoding="utf-8"
+        )
+    else:
+        _write_ready_activation(state)
     return home, state
 
 
@@ -238,7 +283,7 @@ def test_text_lines_name_lifecycle_ledger_and_memory(
 def test_doctor_static_reports_aliases_and_no_live_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    prepare(tmp_path, monkeypatch)
+    prepare(tmp_path, monkeypatch, static_catalog=True)
     payload = doctor_json(capsys)
     assert payload["errors"] == []
     catalog = payload["tool_catalog"]

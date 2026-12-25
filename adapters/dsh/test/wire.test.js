@@ -2055,7 +2055,7 @@ test('tool capture reads the live getAll(scope) view; definitions() is only a le
   );
 });
 
-test('agent/created captures the lead tools only after Agent Teams is enabled', async () => {
+test('agent/created waits for an async Agent Teams enable before capturing the lead tools', async () => {
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-capture-order-'));
   try {
     let enabled = false;
@@ -2063,6 +2063,9 @@ test('agent/created captures the lead tools only after Agent Teams is enabled', 
     const teams = {
       isEnabled: () => enabled,
       setEnabled: async (agent, on) => {
+        // The real dsh-tool-agent-team enable awaits registry work before the
+        // four team_task_* tools appear in the agent's view (F-05/T-01).
+        await new Promise((resolve) => setImmediate(resolve));
         enabled = on;
         registered = [...registered, { name: 'team_task_create' }, { name: 'send_message' }];
       },
@@ -2091,12 +2094,211 @@ test('agent/created captures the lead tools only after Agent Teams is enabled', 
       'team tools are in the capture, not only in the model-facing list',
     );
     assert.ok(deps.activation.tools.names.includes('send_message'));
-    assert.equal(records, 1, 'one record refresh after enabling and capturing');
-    assert.equal(extrasSeen[0].services.agentTeams, true, 'the refresh observes the mounted board');
+    assert.equal(records, 1, 'the awaited enable produces the first capture and record');
+    assert.equal(
+      extrasSeen[0].services.agentTeams,
+      true,
+      'the first refresh already observes the mounted board',
+    );
+    assert.ok(
+      extrasSeen[0].tools.names.includes('team_task_create'),
+      'the record written before agent/created returns already carries the team tools',
+    );
+
+    // The deferred post-dispatch pass then re-observes the same stable view.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(records, 2, 'the post-dispatch recapture refreshes the record once more');
+    assert.deepEqual(
+      extrasSeen[1].tools.names,
+      extrasSeen[0].tools.names,
+      'an async enable keeps the first capture current',
+    );
+    assert.equal(extrasSeen[1].services.agentTeams, true);
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
 });
+
+test('a resumed already-enabled lead is recaptured after the host agent/created dispatch completes', async () => {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-resumed-lead-'));
+  try {
+    let registered = [{ name: 'bash' }];
+    let setEnabledCalls = 0;
+    const teams = {
+      // Resumed lead: Team mode was already switched on before this process.
+      isEnabled: () => true,
+      setEnabled: async () => {
+        setEnabledCalls += 1;
+        registered = [...registered, { name: 'team_task_create' }];
+      },
+    };
+    const ctx = fakeCtx({
+      agentTeams: teams,
+      tools: {
+        getAll: (agent) =>
+          agent ? registered : [{ name: 'bash' }, { name: 'pact_agent' }],
+      },
+    });
+    const extrasSeen = [];
+    let records = 0;
+    const deps = depsFor(async () => envelope([]), ctx, {
+      recordActivation: () => {
+        records += 1;
+        extrasSeen.push(
+          buildActivationExtras(ctx, settings({ stateRoot }), {
+            tools: deps.activation?.tools,
+          }),
+        );
+      },
+    });
+    wire(ctx, settings({ stateRoot }), deps);
+    // dsh-tool-agent-team owns a serial agent/created listener registered
+    // after PACT's. It only syncs four team_task_* tools into the agent view
+    // once PACT's listener has returned.
+    const hostTeamTools = [
+      'team_task_create',
+      'team_task_get',
+      'team_task_list',
+      'team_task_update',
+    ];
+    let hostListenerCalls = 0;
+    ctx.on('agent/created', () => {
+      hostListenerCalls += 1;
+      registered = [...registered, ...hostTeamTools.map((name) => ({ name }))];
+    });
+    const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+
+    await ctx.emit('agent/created', { agent: lead, source: 'resume' });
+
+    assert.equal(setEnabledCalls, 0, 'an already-enabled lead is not enabled a second time');
+    assert.equal(hostListenerCalls, 1, 'the host listener ran after PACT returned');
+    assert.equal(records, 1, 'the pre-sync capture still records, as it did before the fix');
+    assert.ok(
+      !extrasSeen[0].tools.names.includes('team_task_create'),
+      'this reproduces the stale resumed-lead capture: our serial listener saw pre-sync tools',
+    );
+
+    // The macrotask recapture observes the view after the host's serial
+    // dispatch (including its later listeners) has completed.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(records, 2, 'the deferred recapture refreshed the activation record');
+    assert.equal(extrasSeen[1].tools.scope, 'agent');
+    for (const name of hostTeamTools) {
+      assert.ok(
+        extrasSeen[1].tools.names.includes(name),
+        `the refreshed record's agent-scoped capture includes ${name}`,
+      );
+      assert.ok(
+        deps.activation.tools.names.includes(name),
+        `the live capture includes ${name}`,
+      );
+    }
+    assert.equal(extrasSeen[1].services.agentTeams, true);
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+for (const laterView of ['empty', 'throwing']) {
+  test(`a later ${laterView} tool view never replaces a valid lead capture or records`, async () => {
+    const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-late-view-'));
+    try {
+      let agentViews = 0;
+      const ctx = fakeCtx({
+        agentTeams: { isEnabled: () => true, setEnabled: async () => {} },
+        tools: {
+          getAll: (agent) => {
+            if (!agent) return [{ name: 'bash' }];
+            agentViews += 1;
+            if (agentViews === 1) {
+              return [{ name: 'bash' }, { name: 'team_task_create' }, { name: 'send_message' }];
+            }
+            if (laterView === 'empty') return [];
+            throw new Error('registry view is no longer available');
+          },
+        },
+      });
+      const extrasSeen = [];
+      let records = 0;
+      const deps = depsFor(async () => envelope([]), ctx, {
+        recordActivation: () => {
+          records += 1;
+          extrasSeen.push(
+            buildActivationExtras(ctx, settings({ stateRoot }), {
+              tools: deps.activation?.tools,
+            }),
+          );
+        },
+      });
+      wire(ctx, settings({ stateRoot }), deps);
+      const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+
+      await ctx.emit('agent/created', { agent: lead, source: 'resume' });
+      assert.equal(records, 1);
+      assert.deepEqual(deps.activation.tools.names, ['bash', 'send_message', 'team_task_create']);
+
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(agentViews, 2, 'the deferred pass did re-observe the agent view');
+      assert.equal(records, 1, 'an empty or throwing later view is not a capture and records nothing');
+      assert.deepEqual(
+        deps.activation.tools.names,
+        ['bash', 'send_message', 'team_task_create'],
+        'the valid agent-scoped capture survives the later unusable view',
+      );
+      assert.deepEqual(extrasSeen[0].tools.names, ['bash', 'send_message', 'team_task_create']);
+      assert.equal(extrasSeen[0].tools.scope, 'agent');
+    } finally {
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const captureView of ['empty', 'throwing']) {
+  test(`a mounted board refreshes the record even when the lead capture is ${captureView} (F-07)`, async () => {
+    const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pact-dsh-board-only-'));
+    try {
+      const ctx = fakeCtx({
+        agentTeams: { isEnabled: () => true, setEnabled: async () => {} },
+        tools: {
+          getAll: (agent) => {
+            if (!agent) return [{ name: 'bash' }];
+            if (captureView === 'empty') return [];
+            throw new Error('agent tool view unavailable');
+          },
+        },
+      });
+      const extrasSeen = [];
+      let records = 0;
+      const deps = depsFor(async () => envelope([]), ctx, {
+        recordActivation: () => {
+          records += 1;
+          extrasSeen.push(
+            buildActivationExtras(ctx, settings({ stateRoot }), {
+              tools: deps.activation?.tools,
+            }),
+          );
+        },
+      });
+      wire(ctx, settings({ stateRoot }), deps);
+      const lead = { session: { id: 's', header: { cwd: '/tmp' } }, name: 'lead', inject: () => {} };
+
+      await ctx.emit('agent/created', { agent: lead, source: 'resume' });
+      assert.equal(records, 1, 'captured || teams refreshes for a mounted board without a capture');
+      assert.equal(extrasSeen[0].services.agentTeams, true);
+      assert.equal(
+        deps.activation?.tools,
+        undefined,
+        'no agent-scoped capture is stored when the lead view was unusable',
+      );
+
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(records, 1, 'the deferred pass also refuses to record an unusable view');
+      assert.equal(deps.activation?.tools, undefined);
+    } finally {
+      fs.rmSync(stateRoot, { recursive: true, force: true });
+    }
+  });
+}
 
 test('the activation-record builder populates the four doctor-facing fields (B2)', () => {
   const ctx = fakeCtx({

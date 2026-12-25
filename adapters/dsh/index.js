@@ -3135,6 +3135,31 @@ export function wire(ctx, settings, deps) {
     for (const message of messages) {
       agent?.inject?.(message);
     }
+
+    // dsh-tool-agent-team brings its four team_task_* tools into the lead's
+    // AgentToolRegistry from its own serial agent/created listener, which runs
+    // only after this async listener returns. A resumed lead already has Team
+    // mode enabled, so the enable await above is a no-op and the immediate
+    // capture can predate that sync (64 names, no team_task_*). Re-observe on
+    // the next macrotask, once the host's serial dispatch has completed, and
+    // refresh the record from that capture. An empty or throwing later view is
+    // not a capture: it never replaces a valid one and never records anything.
+    if (teams && payload?.agent && events.roleOf(ctx, payload.agent) === 'lead') {
+      const leadAgent = payload.agent;
+      setImmediate(() => {
+        try {
+          const recaptured = captureToolCatalog(ctx, leadAgent);
+          const valid = Array.isArray(recaptured?.names) && recaptured.names.length > 0;
+          if (!valid) return;
+          deps.activation = { ...(deps.activation ?? {}), tools: recaptured };
+          deps.recordActivation?.();
+        } catch (error) {
+          deps.logger?.warn?.(
+            'pact-dsh: could not refresh the agent tool capture: ' + (error?.message ?? error),
+          );
+        }
+      });
+    }
   });
 
   const runTurnStopping = async (payload, sessionId, continuation) => {

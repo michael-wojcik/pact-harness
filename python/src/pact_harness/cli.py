@@ -1173,22 +1173,58 @@ def _dsh_tool_capture(payload: object) -> tuple[object, object]:
 def _dsh_task_tool_readiness_errors(
     adapter_definition: object | None, activation_payload: object
 ) -> list[str]:
-    """G-21: readiness requires the lead's agent-scoped capture to name every host tool."""
-    if not isinstance(activation_payload, dict):
+    """G-21: readiness requires the lead's agent-scoped capture to name every host tool.
+
+    The check fails closed: absent, unreadable, or incomplete activation
+    evidence cannot prove the host mounted a task board with the required
+    tools in the lead's view. Only a deliberate ``mode == "off"`` record is
+    exempt -- ``apply()`` returns immediately in that mode, before any
+    task-board wiring or activation record is written, so PACT has no
+    task-tool contract to verify there.
+    """
+    required = tuple(getattr(adapter_definition, "required_agent_tools", ()))
+    required_text = ", ".join(required)
+    required_hint = (" -- required tools: " + required_text) if required_text else ""
+    if not isinstance(activation_payload, dict) or activation_payload.get("unreadable") is True:
+        return [
+            "task tool readiness unverified: no readable DSH activation record "
+            "was found for this state root; start or restart a PACT DSH session "
+            "and re-run `pact doctor`" + required_hint
+        ]
+    if activation_payload.get("mode") == "off":
+        # Deliberate exemption, consistent with apply(): in off mode the
+        # adapter returns before it mounts any board or writes a record, so no
+        # PACT task tools are promised and there is no readiness to verify.
         return []
     services = activation_payload.get("services")
-    if isinstance(services, dict) and services.get("agentTeams") is False:
+    if not isinstance(services, dict):
         return [
-            "task board unavailable: agentTeams is not mounted; "
-            "the G-21 amendment is void and the fallback tools are required"
+            "task tool readiness unverified: the DSH activation record has no "
+            "services block, so a mounted task board is not proven; restart a "
+            "PACT DSH session and re-run `pact doctor`" + required_hint
         ]
-    if not (
-        isinstance(services, dict)
-        and services.get("agentTeams") is True
-        and activation_payload.get("mode") != "off"
-    ):
-        return []
-    required = tuple(getattr(adapter_definition, "required_agent_tools", ()))
+    if "agentTeams" not in services:
+        return [
+            "task tool readiness unverified: the DSH activation record does not "
+            "report services.agentTeams, so a mounted task board is not "
+            "proven; restart a PACT DSH session and re-run `pact doctor`"
+            + required_hint
+        ]
+    agent_teams = services.get("agentTeams")
+    if agent_teams is False:
+        return [
+            (
+                "task board unavailable: agentTeams is not mounted; "
+                "PACT provides no fallback task tools (G-21)"
+            )
+        ]
+    if agent_teams is not True:
+        return [
+            "task tool readiness unverified: the DSH activation record's "
+            "services.agentTeams observation is not a boolean, so a mounted "
+            "task board is not proven; restart a PACT DSH session and re-run "
+            "`pact doctor`" + required_hint
+        ]
     if not required:
         return []
     names, scope = _dsh_tool_capture(activation_payload)
@@ -1196,13 +1232,13 @@ def _dsh_task_tool_readiness_errors(
         return [
             "task tool readiness unverified: the activation record has no "
             "agent-scoped tool capture; restart a PACT DSH session and re-run "
-            "`pact doctor` -- required tools: " + ", ".join(required)
+            "`pact doctor` -- required tools: " + required_text
         ]
     if scope != "agent":
         return [
             "task tool readiness unverified: the tool capture scope is "
             f"{scope!r} instead of 'agent'; the lead's own tool list was not "
-            "inspected -- required tools: " + ", ".join(required)
+            "inspected -- required tools: " + required_text
         ]
     visible = {str(name) for name in names}
     missing = [tool for tool in required if tool not in visible]

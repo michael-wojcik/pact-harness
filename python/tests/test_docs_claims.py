@@ -1103,6 +1103,7 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from pact_harness import cli
+    from pact_harness.adapters.dsh import DshAdapter
     from pact_harness.runtime.registry import HookRegistry
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -1110,6 +1111,26 @@ def test_t07_measured_counts_match_fresh_isolated_doctor_and_are_dated(
     monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
     for marker in ("PACT_ADAPTER", "DSH_SESSION_ID", "DSH_PROFILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CONFIG_DIR"):
         monkeypatch.delenv(marker, raising=False)
+    # Readiness fails closed: this census test needs the mounted-host evidence
+    # a live session records, independent of the README counts it measures.
+    record = tmp_path / "state" / "pact-harness" / "dsh-activation.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "tools": {
+                    "capturedAt": "2026-12-02T00:00:00Z",
+                    "scope": "agent",
+                    "names": list(DshAdapter.required_agent_tools),
+                },
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        )
+    )
     code = cli.main(["doctor", "--json", "--adapter", "dsh"])
     captured = capsys.readouterr()
     assert code == 0, captured.err
@@ -4536,7 +4557,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("R36 historical plan", plan_r36_history)):
         missing = _missing(surface, note_facts + living_facts)
         assert missing == [], (label, missing)
-    assert "P8_COLLECTED = 2412" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2441" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1849" not in _page("python/tests/test_docs_evidence_ledger.py")
 
     # Current measured identities: the landed evidence version-label derivation fix changed receipts.py, boundaries.py and test_parity_evidence.py; the other five retain their prior pinned identities.
@@ -4545,7 +4566,7 @@ def test_round36_ci_portability_maintenance_candidate_truth_is_bounded() -> None
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/boundaries.py": (153733, 1816, "f80f8428690f022ffdff168ce8d457be49f3ceba2eac7306391600250a6c8146"),
-        "adapters/dsh/index.js": (155032, 3505, "75fc9b069e54532c2efcb3d9824acf2c6477c268aae2c157b268a646f4fd09ef"),
+        "adapters/dsh/index.js": (156317, 3530, "8c35adfb48e12d2de9dc078033c7a5a662854453fd0b9fcfa3f4101f5371462a"),
         "adapters/dsh/lib/state_paths.js": (31449, 693, "17d4ed6e26fe04bd112f1e7f0cc38c1a22fd764e051b76646e79c6be25ce941b"),
         "python/tests/test_parity_evidence.py": (314252, 5445, "8b73d9c27820dd05f39dff0eb4b53e5fa6a13438bcc125da57410ce0c6b9019a"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
@@ -4651,14 +4672,14 @@ def test_round37_probe_fork_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2412" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2441" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Actual candidate file identities: the two accepted Round-37 candidate files retain their identities, receipts.py reflects the later accepted evidence version-label derivation fix, and index.js retains its current landed identity.
     expected_sources = {
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "python/tests/test_parity_boundaries.py": (116452, 1641, "10a19ae0fe5fdb741965ff4f52074d724eba900a747ae7885699b0354d73c2b3"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
-        "adapters/dsh/index.js": (155032, 3505, "75fc9b069e54532c2efcb3d9824acf2c6477c268aae2c157b268a646f4fd09ef"),
+        "adapters/dsh/index.js": (156317, 3530, "8c35adfb48e12d2de9dc078033c7a5a662854453fd0b9fcfa3f4101f5371462a"),
     }
     for path, (size, lines, digest) in expected_sources.items():
         source = _page(path)
@@ -4784,13 +4805,13 @@ def test_round38_native_tmp_fixture_portability_truth_is_bounded():
     assert _missing(living, living_facts) == []
     for label, surface in (("README", readme), ("DSH manual", dsh_manual_only), ("controlling plan", plan_controlling)):
         assert _missing(surface, living_facts) == [], label
-    assert "P8_COLLECTED = 2412" in _page("python/tests/test_docs_evidence_ledger.py")
+    assert "P8_COLLECTED = 2441" in _page("python/tests/test_docs_evidence_ledger.py")
     assert "P8_COLLECTED = 1852" not in _page("python/tests/test_docs_evidence_ledger.py")
     # Only the accepted test fixture changed in Round-38; the later accepted evidence version-label derivation fix updated receipts.py, while the production adapters/guard and probe_fork.py retain their measured identities.
     expected_sources = {
         "adapters/dsh/test/project_memory_guard.test.js": (192773, 2980, "2377bcbac9dfb8196589d8278f3a04e709e1da2f978afe2e6c90ae1cf6bde659"),
         "adapters/dsh/lib/project-memory-guard.js": (103699, 2012, "b542d84d4f0929be42b31abc69b43fc10c75e3d0e7050a231714b88abe7ee6a2"),
-        "adapters/dsh/index.js": (155032, 3505, "75fc9b069e54532c2efcb3d9824acf2c6477c268aae2c157b268a646f4fd09ef"),
+        "adapters/dsh/index.js": (156317, 3530, "8c35adfb48e12d2de9dc078033c7a5a662854453fd0b9fcfa3f4101f5371462a"),
         "tools/parity_evidence/probe_fork.py": (52441, 985, "081f978dbde3e873414934ee4803d9590c6a13ed7a49591fdf63777af4c211b0"),
         "tools/parity_evidence/receipts.py": (213481, 3456, "637e8ab6603aa4e5e669f2d0eb715c0392e19a1ed3a1d7a0d6c7625dcc0c717f"),
     }
