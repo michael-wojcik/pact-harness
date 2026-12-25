@@ -7089,6 +7089,31 @@ def test_r35_n1_probe_antigravity_mcp_server_skips_deeply_nested_stdout(
         assert probe_run_calls == 2, f"unsafe MCP env spawned subprocess: {probe_run_calls}"
 
 
+def _write_ready_dsh_activation(state: Path) -> None:
+    """Write mounted-host DSH activation evidence required by fail-closed readiness (PR #69)."""
+    from pact_harness.adapters.dsh import DshAdapter
+
+    directory = state / "pact-harness"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "dsh-activation.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "shadow",
+                "enforceGates": ["merge_guard_pre", "git_commit_check"],
+                "gates": {},
+                "tools": {
+                    "capturedAt": "2026-12-02T00:00:00Z",
+                    "scope": "agent",
+                    "names": list(DshAdapter.required_agent_tools),
+                },
+                "services": {"agentTeams": True, "subagents": True, "tools": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def _setup_r45_state_root_sandbox(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -7207,6 +7232,10 @@ def test_r45_c_b2_s1_s2_n1_doctor_install_state_root_precedence_and_non_agy_syml
 
     # 2) R45-C-B2: Non-Antigravity adapters tolerate symlinked ~/.claude and ~/.pact
     #    and NEVER emit the Antigravity-specific "antigravity_plugin" key (full or early error).
+    #    PR #69 readiness fails closed for DSH without mounted-host evidence; seed it through
+    #    the symlinked ~/.pact state root so DSH doctor exercises both symlink tolerance and
+    #    the ready path.
+    _write_ready_dsh_activation(home / ".pact")
     for non_ag_adapter in ("claude-code", "dsh"):
         with monkeypatch.context() as mp_non:
             mp_non.delenv("PACT_HOME", raising=False)
@@ -8303,6 +8332,7 @@ def test_cycle53_doctor_invalid_home_guards_memory_backlog_contract_and_gh(
 
     abs_state = tmp_path / "abs-state-c53"
     abs_state.mkdir()
+    _write_ready_dsh_activation(abs_state)
     empty_agy = tmp_path / "empty-agy-c53"
     empty_agy.mkdir()
     for bad_home_label, bad_home_val in (
